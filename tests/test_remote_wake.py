@@ -334,7 +334,7 @@ def test_a_phone_that_leaves_stops_the_woken_scans_at_the_next_commit(
 class _Broken(StoreWake):
     """A wake whose every turn raises inside: a bug in a look."""
 
-    def _poll(self) -> bool:
+    def _turn_taken(self) -> bool:
         raise ValueError("a bug in a look")
 
 

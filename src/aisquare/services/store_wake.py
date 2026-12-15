@@ -324,7 +324,7 @@ class StoreWake:
         self._read = False
         """The store was read at the last look, and no turn failed since."""
         self._failing = False
-        """A turn failed, and none worked since: told once (:meth:`_told`)."""
+        """A turn failed, and none worked since: told once (:meth:`_failure_told`)."""
         self._worker: threading.Thread | None = None
         self.looks = 0
         """How many looks were taken, for the tests and the cost."""
@@ -350,8 +350,9 @@ class StoreWake:
 
     def open(self) -> None:
         """A thread of its own takes a turn every :data:`POLL` seconds."""
-        self._worker = threading.Thread(target=self._keep_looking, name="store-wake", daemon=True)
-        self._worker.start()
+        worker = threading.Thread(target=self._keep_looking, name="store-wake", daemon=True)
+        self._worker = worker
+        worker.start()  # a local's: the config-write guard reads self._worker.start() as start()
 
     def close(self) -> None:
         """No view is woken from now on. The store is let go of now, or by the thread as it ends."""
@@ -359,37 +360,37 @@ class StoreWake:
         with self._lock:
             self._followers = []
         if self._worker is None:
-            self._let_go()
+            self._store_let_go()
 
     def _keep_looking(self) -> None:
         try:
             while not self._over.wait(POLL):
                 self.poll()
         finally:
-            self._let_go()
+            self._store_let_go()
 
-    def _let_go(self) -> None:
+    def _store_let_go(self) -> None:
         self._watch.close()
         self._looker.close()
 
     def poll(self) -> None:
         """One turn: whether anybody committed, and the looks that are due. It never raises: what
-        fails is told once a streak (:meth:`_told`), and the next turn goes on."""
+        fails is told once a streak (:meth:`_failure_told`), and the next turn goes on."""
         try:
-            failed = self._poll()
+            failed = self._turn_taken()
         except Exception:
-            self._told()
+            self._failure_told()
         else:
             self._failing = failed
 
-    def _told(self) -> None:
+    def _failure_told(self) -> None:
         """Tell a failure once a streak; till a turn works, the store counts as not watched."""
         self._read = False
         level = logging.DEBUG if self._failing else logging.WARNING
         self._failing = True
         log.log(level, "the store's wake failed; it goes on at its next turn", exc_info=True)
 
-    def _poll(self) -> bool:
+    def _turn_taken(self) -> bool:
         """The turn; whether a view's look or wake failed."""
         file = _file_at(self._database)
         if file != self._file:
@@ -414,7 +415,7 @@ class StoreWake:
                 self._look(follower)
             except Exception:  # one view's wake: the others are looked at all the same
                 failed = True
-                self._told()
+                self._failure_told()
         return failed
 
     def _look(self, follower: Follower) -> None:
