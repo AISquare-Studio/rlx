@@ -70,6 +70,10 @@ pub struct StatusData {
     /// an rlxd before it, which reads as not wanted.
     #[serde(default)]
     pub service: crate::Service,
+    /// The fleet watcher, which rlxd runs while clients follow `fleet` or `board` (#105).
+    /// Absent from the status of an rlxd before it, which reads as none running.
+    #[serde(default)]
+    pub watcher: crate::Watcher,
     /// Start at login (handoff addendum 7.2, #19 SP2), as rlx last said it: read as the
     /// service starts, every ten minutes while it runs, and on `rlxd autostart` or
     /// `autostart.refresh`. Absent until one of those has read it, so on an rlxd that does
@@ -124,6 +128,8 @@ struct UncheckedStatus {
     brain: Brain,
     #[serde(default)]
     service: crate::Service,
+    #[serde(default)]
+    watcher: crate::Watcher,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -396,6 +402,7 @@ impl StatusData {
             gate_holder_trust: None,
             brain: Brain::default(),
             service: crate::Service::default(),
+            watcher: crate::Watcher::default(),
             autostart: None,
             claude: Claude::default(),
             runs: Runs::default(),
@@ -420,6 +427,12 @@ impl StatusData {
         }
         if let Some(pid) = self.service.tray_pid {
             check::pid("service.tray_pid", pid)?;
+        }
+        if let Some(pid) = self.watcher.pid {
+            check::pid("watcher.pid", pid)?;
+        }
+        if let Some(since) = self.watcher.since {
+            check::at_least("watcher.since", since, 1)?;
         }
         check::non_empty("platform", &self.platform)?;
         check::at_least("protocol_version", u64::from(self.protocol_version), 1)?;

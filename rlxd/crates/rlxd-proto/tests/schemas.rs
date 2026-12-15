@@ -2833,6 +2833,68 @@ fn a_status_says_the_service_rlxd_runs_and_one_from_before_it_reads_as_none() {
 }
 
 #[test]
+fn the_fleet_and_board_events_the_watcher_tells_validate_and_nothing_else_does() {
+    let event = |topic: &str, r#type: &str, data: Value| {
+        json!({"schema_version": 1, "seq": 7, "time": "2026-12-15T12:00:00.000Z",
+               "topic": topic, "type": r#type, "data": data})
+    };
+    let spawned = event("fleet", "fleet.agent_spawned",
+        json!({"agent_id": "agt_1", "project": "prj_1", "role": "coder", "pty_id": "pty_1"}));
+    assert_valid("fleet-event.json", &spawned);
+    assert_valid("event.json", &spawned);
+    let tmux = event("fleet", "fleet.agent_spawned",
+        json!({"agent_id": "agt_1", "project": "prj_1", "role": "coder", "pty_id": null}));
+    assert_valid("fleet-event.json", &tmux);
+    assert_valid("fleet-event.json", &event("fleet", "fleet.agent_ended",
+        json!({"agent_id": "agt_1", "status": null})));
+    assert_valid("board-event.json", &event("board", "board.task_changed",
+        json!({"project": "prj_1", "task_id": "tsk_1", "status": "todo"})));
+    assert_valid("board-event.json", &event("board", "board.note_added",
+        json!({"project": "prj_1", "seq": 41})));
+    let words = event("fleet", "fleet.agent_state",
+        json!({"agent_id": "agt_1", "state": "waiting", "text": "an agent's own words"}));
+    assert!(!validator("fleet-event.json").is_valid(&words), "a field nobody checked");
+    let elsewhere = event("board", "board.note_added", json!({"project": "p", "seq": 1}));
+    assert!(!validator("fleet-event.json").is_valid(&elsewhere), "another topic");
+    let hello = json!({"type": "hello", "protocol": rlxd_proto::WATCH_PROTOCOL, "pid": 4243,
+        "rlx_version": "0.11.0"});
+    assert_valid("watch-output.json", &hello);
+    let line = json!({"type": "board.note_added", "data": {"project": "prj_1", "seq": 41}});
+    assert_valid("watch-output.json", &line);
+    assert!(rlxd_proto::WatchOutput::read(line.to_string().as_bytes()).is_ok());
+    for refused in [
+        json!({"type": "needs_you.raised", "data": {"id": "x"}}),
+        json!({"type": "board.note_added", "data": {"project": "p", "seq": 1}, "more": 1}),
+        json!({"type": "board.note_added", "data": {"project": "p", "seq": 1, "more": 1}}),
+    ] {
+        assert!(!validator("watch-output.json").is_valid(&refused), "{refused}");
+        assert!(rlxd_proto::WatchOutput::read(refused.to_string().as_bytes()).is_err());
+    }
+    let topics = json!({"type": "topics", "topics": ["fleet", "board"]});
+    assert_valid("watch-input.json", &topics);
+}
+
+#[test]
+fn a_status_says_the_fleet_watcher_and_one_from_before_it_reads_as_none() {
+    let mut status = example("status-reply.json");
+    status["watcher"] = json!({"running": true, "pid": 4242, "topics": ["fleet", "board"],
+        "since": 41, "restarts": 1});
+    assert_eq!(agrees::<StatusData>("status-reply.json", &status), status);
+    status["watcher"] = json!({"running": false, "topics": ["fleet"], "restarts": 3,
+        "backoff_ms": 1000, "error": {"code": "watcher_exited", "message": "it ended"}});
+    assert_eq!(agrees::<StatusData>("status-reply.json", &status), status);
+    status["watcher"] = json!({"running": true, "topics": [], "restarts": 0, "pid": 0});
+    both_refuse::<StatusData>("status-reply.json", status.clone());
+    status["watcher"] = json!({"running": true, "topics": [], "restarts": 0, "since": null});
+    both_refuse::<StatusData>("status-reply.json", status);
+    let mut before = example("status-reply.json");
+    before.as_object_mut().unwrap().remove("watcher");
+    assert_valid("status-reply.json", &before);
+    let read: StatusData = serde_json::from_value(before).unwrap();
+    assert_eq!(read.watcher, rlxd_proto::Watcher::default(), "none running");
+}
+
+#[test]
 fn a_status_says_start_at_login_a_choice_never_made_null_and_at_login_when_so() {
     let mut status = example("status-reply.json");
     status["autostart"] = json!({"choice": null, "registered": false});

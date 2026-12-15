@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WatchOutput",
+  "description": "A line the watcher writes on its stdout.\n\n```json\n{\"type\": \"hello\", \"protocol\": 1, \"pid\": 4243, \"rlx_version\": \"0.11.0\"}\n{\"type\": \"fleet.agent_spawned\", \"data\": {\"agent_id\": \"agt_1\", \"project\": \"prj_1\", \"role\": \"coder\", \"pty_id\": \"pty_1\"}}\n{\"type\": \"board.note_added\", \"data\": {\"project\": \"prj_1\", \"seq\": 41}}\n```",
+  "oneOf": [
+    {
+      "description": "The watcher's first line: the protocol it speaks, and who it is.",
+      "type": "object",
+      "properties": {
+        "pid": {
+          "description": "Its process id, from 1 to 2147483647.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 2147483647,
+          "minimum": 1
+        },
+        "protocol": {
+          "description": "The watcher protocol it speaks.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1
+        },
+        "rlx_version": {
+          "description": "The version of the rlx it runs.",
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "const": "hello"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "protocol",
+        "pid",
+        "rlx_version"
+      ]
+    },
+    {
+      "description": "`fleet.agent_spawned`.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "description": "Its fields.",
+          "$ref": "#/$defs/FleetAgentSpawned"
+        },
+        "type": {
+          "type": "string",
+          "const": "fleet.agent_spawned"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "`fleet.agent_state`.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "description": "Its fields.",
+          "$ref": "#/$defs/FleetAgentState"
+        },
+        "type": {
+          "type": "string",
+          "const": "fleet.agent_state"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "`fleet.agent_ended`.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "description": "Its fields.",
+          "$ref": "#/$defs/FleetAgentEnded"
+        },
+        "type": {
+          "type": "string",
+          "const": "fleet.agent_ended"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "`board.task_changed`.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "description": "Its fields.",
+          "$ref": "#/$defs/BoardTaskChanged"
+        },
+        "type": {
+          "type": "string",
+          "const": "board.task_changed"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    {
+      "description": "`board.note_added`.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "description": "Its fields.",
+          "$ref": "#/$defs/BoardNoteAdded"
+        },
+        "type": {
+          "type": "string",
+          "const": "board.note_added"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "data"
+      ]
+    }
+  ],
+  "$defs": {
+    "BoardNoteAdded": {
+      "description": "`board.note_added`: a line is on the board that was not, of any kind.",
+      "type": "object",
+      "properties": {
+        "project": {
+          "description": "The board's project, by id.",
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "seq": {
+          "description": "The line's place on the board, as `rlx board` numbers it.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "project",
+        "seq"
+      ]
+    },
+    "BoardTaskChanged": {
+      "description": "`board.task_changed`: a task was added, or its status is not what it was.",
+      "type": "object",
+      "properties": {
+        "project": {
+          "description": "The board's project, by id.",
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "status": {
+          "description": "Its status now, such as `todo` or `done`.",
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "task_id": {
+          "description": "The task, `tsk_…`.",
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "project",
+        "task_id",
+        "status"
+      ]
+    },
+    "FleetAgentEnded": {
+      "description": "`fleet.agent_ended`: an agent the fleet ran has ended.",
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "description": "The agent's row.",
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "status": {
+          "description": "Its exit status, when one is known; `null` when not.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "agent_id"
+      ]
+    },
+    "FleetAgentSpawned": {
+      "description": "`fleet.agent_spawned`: an agent is in the fleet that was not.",
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "description": "The agent's row, `agt_…`.",
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "project": {
+          "description": "The project it works in, by id.",
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "pty_id": {
+          "description": "Its PTY, as `pty.list` names it, for an agent on rlxd; `null` for one on tmux.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "role": {
+          "description": "Its role, such as `coder`.",
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "agent_id",
+        "project",
+        "role"
+      ]
+    },
+    "FleetAgentState": {
+      "description": "`fleet.agent_state`: an agent's state is not what it was, such as `working` to `waiting`.",
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "description": "The agent's row.",
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "state": {
+          "description": "Its state now, as `fleet ls` says it.",
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "agent_id",
+        "state"
+      ]
+    }
+  }
+}

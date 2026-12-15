@@ -88,9 +88,21 @@ pub mod kinds {
     /// The rlx service's child, `rlx service run --under-rlxd`, which rlxd runs when asked
     /// (#19, SP1).
     pub const SERVICE: &str = "service";
+    /// The fleet watcher, `rlx fleet watch --under-rlxd`, which rlxd runs while clients
+    /// follow `fleet` or `board` (#105).
+    pub const FLEET_WATCH: &str = "fleet_watch";
 
     /// Every kind above.
-    pub const ALL: &[&str] = &[RLXD, BRAIN, WATCH, SERVE, REMOTE, BOARD_WATCH, SERVICE];
+    pub const ALL: &[&str] = &[
+        RLXD,
+        BRAIN,
+        WATCH,
+        SERVE,
+        REMOTE,
+        BOARD_WATCH,
+        SERVICE,
+        FLEET_WATCH,
+    ];
 }
 
 impl DaemonRecord {

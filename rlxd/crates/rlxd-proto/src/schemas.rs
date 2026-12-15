@@ -98,6 +98,10 @@ pub fn all() -> Vec<SchemaFile> {
         file::<EnvValues>("env.json"),
         file::<Envelope>("envelope.json"),
         file::<Event>("event.json"),
+        file::<crate::BoardEvent>("board-event.json"),
+        file::<crate::FleetEvent>("fleet-event.json"),
+        file::<crate::WatchInput>("watch-input.json"),
+        file::<crate::WatchOutput>("watch-output.json"),
         file::<SubscribeParams>("events-subscribe.json"),
         list_of::<Event>(
             "event-list.json",
