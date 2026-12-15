@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from typer.testing import CliRunner
@@ -13,7 +14,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.cli.ui.views.accounts import account_kinds
 from aisquare.core import agents as agent_core
-from aisquare.core import claude_accounts, experimental, kimi_accounts, program
+from aisquare.core import claude_accounts, experimental, kimi_accounts, paths, program
 from aisquare.core.agent_adapters import (
     adapters,
     every_agent,
@@ -136,7 +137,7 @@ def test_doctor_says_whether_native_kimi_is_on(off: None, monkeypatch: pytest.Mo
 def reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Each time the switch loads the config, a ``1``."""
     seen: list[int] = []
-    real = experimental.load_config
+    real = load_config  # what `experimental` imported, under its own name there
 
     def counted(*args: Any, **kwargs: Any) -> Any:
         seen.append(1)
@@ -151,8 +152,8 @@ def test_the_config_is_read_once_while_it_stands_and_again_when_a_save_replaces_
 ) -> None:
     """The registry asks at every walk. Each ask found the home (eight stats) and read the
     config, or with no file built the defaults whole: now once, until the file moves."""
-    at = experimental.time.monotonic()
-    monkeypatch.setattr(experimental.time, "monotonic", lambda: at)  # no second passes here
+    at = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: at)  # no second passes here
     assert [experimental.kimi_enabled() for _ in range(200)] == [False] * 200
     assert len(reads) == 1, "no config file: asked once"
 
@@ -180,8 +181,8 @@ def test_an_edit_that_moves_no_stat_is_read_within_the_bound(
     assert (after.st_mtime_ns, after.st_size) == (before.st_mtime_ns, before.st_size)
     assert experimental.kimi_enabled() is False, "no stat moved: what was read is kept"
 
-    later = experimental.time.monotonic() + experimental.KIMI_READ_AGAIN_AFTER
-    monkeypatch.setattr(experimental.time, "monotonic", lambda: later)
+    later = time.monotonic() + experimental.KIMI_READ_AGAIN_AFTER
+    monkeypatch.setattr(time, "monotonic", lambda: later)
     assert experimental.kimi_enabled() is True, "and read again after the bound"
 
 
@@ -191,19 +192,24 @@ def test_an_ask_while_the_config_stands_finds_no_home_and_costs_one_stat(
     """Finding the home is eight stats, half a millisecond measured: kept with the answer."""
     isolated_home.mkdir(parents=True, exist_ok=True)
     (isolated_home / "config.toml").write_text("[experimental]\nkimi = true\n", encoding="utf-8")
-    at = experimental.time.monotonic()
-    monkeypatch.setattr(experimental.time, "monotonic", lambda: at)
+    at = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: at)
     assert experimental.kimi_enabled() is True
 
     found: list[int] = []
     stats: list[Any] = []
-    real_path, real_stat = experimental.paths.config_path, experimental.os.stat
-    monkeypatch.setattr(
-        experimental.paths, "config_path", lambda: (found.append(1), real_path())[1]
-    )
-    monkeypatch.setattr(
-        experimental.os, "stat", lambda path, *a, **k: (stats.append(path), real_stat(path))[1]
-    )
+    real_path, real_stat = paths.config_path, os.stat
+
+    def find_the_home() -> Path:
+        found.append(1)
+        return real_path()
+
+    def stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        stats.append(path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(paths, "config_path", find_the_home)
+    monkeypatch.setattr(os, "stat", stat)
     assert [experimental.kimi_enabled() for _ in range(50)] == [True] * 50
     assert found == [] and len(stats) == 50
 
@@ -317,10 +323,11 @@ def test_a_spawn_hands_the_switch_to_a_kimi_code_window_and_to_no_other(
 ) -> None:
     monkeypatch.setenv(ENV, "1")  # for this shell alone: the config says nothing
     fleet_service.spawn(project, "coder", worktree=False)
-    assert ENV not in tmux.spawned[-1]["env"], "Claude Code's window is as it was"
+    env = cast(dict[str, str], tmux.spawned[-1]["env"])
+    assert ENV not in env, "Claude Code's window is as it was"
 
     fakebin.executable_fake(
         claude_on_path.parent, "kimi", posix="read line", windows="set /p line="
     )
     fleet_service.spawn(project, "coder", worktree=False, agent="kimi")
-    assert tmux.spawned[-1]["env"][ENV] == "1"
+    assert cast(dict[str, str], tmux.spawned[-1]["env"])[ENV] == "1"
