@@ -61,6 +61,7 @@ from tests.test_ui_accounts import (  # noqa: F401 — `no_real_tmux` is an auto
 from tests.ui_workers import settle_until
 
 CODEX = "codex"
+KIMI_CODE = "kimi"
 DEVICE_AUTH = ["login", "--device-auth"]
 """Every Codex sign-in the page opens: ``codex login --device-auth`` (R13 of #113)."""
 NOW = datetime.now(tz=UTC).replace(microsecond=0)
@@ -343,13 +344,20 @@ def test_the_add_menu_draws_codex_s_install_page_on_one_line_at_100_columns(widt
     menu's left edge. Where the widest line fits, every detail starts in one column, as at 160;
     where it would not, the column narrows to what lets every detail fit
     (``account_menus.name_column``) and a name wider than it runs on into its own row, so every
-    entry is still drawn on one line."""
+    entry is still drawn on one line. The Kimi-key entry has that name only beside native Kimi
+    Code's (0.10.5: else it reads *Kimi Code*, as 0.10.5 has it), so the frame lists native Kimi
+    Code; Amazon Ergo's entry is last."""
     from textual.widgets import OptionList
 
+    native = ClaudeInstall(installed=True, binary="/opt/bin/kimi", version="2.9.0")
     overview = AccountsOverview(
         claude=INSTALLED[core.AGENT],
         accounts=[],
-        installs={core.AGENT: INSTALLED[core.AGENT], CODEX: ClaudeInstall(installed=False)},
+        installs={
+            core.AGENT: INSTALLED[core.AGENT],
+            CODEX: ClaudeInstall(installed=False),
+            KIMI_CODE: native,
+        },
     )
 
     async def go(pilot: Pilot[None]) -> tuple[list[str], int]:
@@ -367,16 +375,18 @@ def test_the_add_menu_draws_codex_s_install_page_on_one_line_at_100_columns(widt
 
     prompts, drawn = drive(go, overview=overview)
     install = "install it from https://developers.openai.com/codex/cli"
-    claude, codex, key = prompts
+    claude, codex, kimi, key, ergo = prompts
     assert drawn == len(prompts), f"an entry wrapped at {width} columns: {prompts}"
     assert codex.endswith(f"not installed · {install}")
     if width == 160:  # room for the widest name: every detail in one column
         assert codex.endswith(f"{'Codex':32}  not installed · {install}")
         assert key.endswith("Kimi (Claude Code on a Kimi key)  a Kimi Code Console key")
         assert claude.index("2.1.266") == codex.index("not installed") == key.index("a Kimi Code")
-    else:  # the column narrowed: Claude Code and Codex still line up; the key entry runs on
-        assert claude.index("2.1.266") == codex.index("not installed")
+        assert kimi.index("2.9.0") == ergo.index("Claude Code on") == key.index("a Kimi Code")
+    else:  # the column narrowed: the short names still line up; the two long ones run on
+        assert claude.index("2.1.266") == codex.index("not installed") == ergo.index("Claude")
         assert key.endswith("Kimi (Claude Code on a Kimi key)  a Kimi Code Console key")
+        assert kimi.endswith("Kimi Code (native, experimental)  2.9.0 · /opt/bin/kimi")
 
 
 # --- the page ----------------------------------------------------------------------------------

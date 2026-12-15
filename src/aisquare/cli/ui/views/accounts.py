@@ -1313,9 +1313,8 @@ def account_kinds(
             name = label + stage_mark_of(agent)
         mark = marks.get(agent, Text())
         kinds.append(AccountKind(agent, mark, name, words or "installed", installed))
-    native = any(
-        each.kind != core.AGENT and each.name.startswith(claude_provider.LABEL) for each in kinds
-    )
+    # Past Claude Code's own entry, the first: an agent's named Kimi Code is the native one.
+    native = any(each.name.startswith(claude_provider.LABEL) for each in kinds[1:])
     if not ready:
         kimi = f"needs Claude Code · {install_hint(core.AGENT)}"
     elif native:

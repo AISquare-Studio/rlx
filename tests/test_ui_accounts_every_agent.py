@@ -552,8 +552,9 @@ KIMI_CODE = "kimi"
 
 def test_kimi_code_the_agent_is_listed_beside_the_kimi_key_entry_only_where_offered() -> None:
     """The rc/kimi-0.10.3 sync into rc/kimi-cli: Kimi Code the agent is an opt-in agent, so
-    *+ Add account*'s ▾ lists it only where the frame offers it (its ``installs``: installed or
-    with a slot, decision 103), and a machine without it reads as before. Beside it the entry
+    the add button's ▾ lists it only where the frame offers it (its ``installs``: installed or
+    with a slot, decision 103), and a machine without it reads as before, 0.10.5's Amazon Ergo
+    entry last. Beside it the entry
     for Claude Code on a Kimi key keeps an id no agent has (:data:`KIMI_KEY`), so the menu never
     holds one id twice, and choosing the agent never opens the Kimi box."""
 
@@ -563,18 +564,18 @@ def test_kimi_code_the_agent_is_listed_beside_the_kimi_key_entry_only_where_offe
     def offering(found: ClaudeInstall) -> AccountsOverview:
         return CLAUDE_ONLY.model_copy(update={"installs": {**INSTALLS, KIMI_CODE: found}})
 
-    assert kinds_of(None) == kinds_of(CLAUDE_ONLY) == [core.AGENT, CODEX, KIMI_KEY]
+    assert kinds_of(None) == kinds_of(CLAUDE_ONLY) == [core.AGENT, CODEX, KIMI_KEY, ERGO]
 
     installed = offering(ClaudeInstall(installed=True, binary="/opt/bin/kimi", version="2.9.0"))
     kinds = {entry.kind: entry for entry in accounts_view.account_kinds(installed)}
-    assert list(kinds) == [core.AGENT, CODEX, KIMI_CODE, KIMI_KEY]
+    assert list(kinds) == [core.AGENT, CODEX, KIMI_CODE, KIMI_KEY, ERGO]
     assert kinds[KIMI_CODE].installed and kinds[KIMI_CODE].detail == "2.9.0 · /opt/bin/kimi"
 
     # Offered for a slot of its own, not installed: dim, with its install page (R13: no command).
     hint = accounts_view.install_hint(KIMI_CODE)
     slot_only = offering(ClaudeInstall(installed=False))
     kinds = {entry.kind: entry for entry in accounts_view.account_kinds(slot_only)}
-    assert list(kinds) == [core.AGENT, CODEX, KIMI_CODE, KIMI_KEY]
+    assert list(kinds) == [core.AGENT, CODEX, KIMI_CODE, KIMI_KEY, ERGO]
     assert not kinds[KIMI_CODE].installed
     assert kinds[KIMI_CODE].detail == f"not installed · {hint}"
 

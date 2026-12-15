@@ -7440,7 +7440,7 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
 def _key_deleted(provider: claude_provider.SlotProvider) -> str:
     """What a removal says of a provider-backed slot's key file: deleted here, still valid at
     its provider until revoked there."""
-    if provider.name == claude_provider.KIMI:
+    if claude_provider.names_kimi(provider.name):
         return (
             "its Kimi Code key file was deleted (the key itself stays valid in the "
             "Kimi Code Console until you revoke it there)"
