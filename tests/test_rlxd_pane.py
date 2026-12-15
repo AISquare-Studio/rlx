@@ -1242,6 +1242,7 @@ def test_with_pane_clipboard_off_a_programs_copy_is_not_taken_and_its_person_is_
             assert "pane_clipboard" in said and "shift" in said, said
             assert all(text == "" for _, text in view.copies)
             _pane_clipboard("on")
+            await pilot.pause(rlxd_host.CLIPBOARD_SECONDS)
             await drag(pilot, pane, (2, 2), (12, 2))
             await _until_so(pilot, lambda: app.clipboard == "copy 4 日")
 

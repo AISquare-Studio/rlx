@@ -105,6 +105,8 @@ START_SECONDS = 60.0
 (up to about 30 s), or one that is starting has yet to answer."""
 COPIES = 5
 """How many of a program's copies a view keeps (:class:`RlxdView`)."""
+CLIPBOARD_SECONDS = 1.0
+"""How long what ``[fleet] pane_clipboard`` says is taken to stand (:meth:`RlxdView.copied`)."""
 NOT_TAKEN = "not-taken"
 """What a kept copy is named after when ``[fleet] pane_clipboard`` is off: it has no text."""
 WRITE_BYTES = 120 * 1024
@@ -840,12 +842,19 @@ class RlxdView(RlxdHost):
         self._copied = 0
         self._copying = threading.Lock()
         """``copies`` is added to on the connection's thread, and read on the UI's."""
+        self._taken = False
+        self._asked_at = -CLIPBOARD_SECONDS
 
     def copied(self, text: str) -> None:
         """The program copied ``text``: a new buffer each time, as tmux makes one, so the same
-        words copied again are seen to be. With ``[fleet] pane_clipboard`` off, read at each
-        copy, the text is dropped here, and the buffer says only that (:data:`NOT_TAKEN`)."""
-        taken = pane_clipboard_on()
+        words copied again are seen to be. With ``[fleet] pane_clipboard`` off, the text is
+        dropped here, and the buffer says only that (:data:`NOT_TAKEN`). The setting is read again
+        after :data:`CLIPBOARD_SECONDS`, not at each copy: a program that prints nothing else
+        would have the stream wait for the file each time."""
+        now = time.monotonic()
+        if now - self._asked_at >= CLIPBOARD_SECONDS:
+            self._taken, self._asked_at = pane_clipboard_on(), now
+        taken = self._taken
         with self._copying:
             self._copied += 1
             name = "copy" if taken else NOT_TAKEN

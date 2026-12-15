@@ -92,6 +92,8 @@ class StoreWatch:
         self._database = database
         self._connection: sqlite3.Connection | None = None
         self._version: int | None = None
+        self.readable = False
+        """The store answered the last look: one that does not never says it changed."""
 
     def _connect(self) -> None:
         """Opened at the first look, once the store exists (the first read made it)."""
@@ -114,8 +116,10 @@ class StoreWatch:
     def changed(self) -> bool:
         if self._connection is None:
             self._connect()
+            self.readable = self._version is not None
             return False
         now = self._read()
+        self.readable = now is not None
         if now is None:
             return False
         moved = now != self._version

@@ -108,12 +108,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   picture refreshed on a timer, and keys went nowhere. Now keys, pastes, the mouse and scrolling
   work as they do on tmux, and what it prints is on screen at once rather than up to half a
   second later. A copy the agent itself makes as you select in its pane reaches your clipboard
-  through rlx only with `[fleet] pane_clipboard = "on"`, which applies to it at once; off, the
+  through rlx only with `[fleet] pane_clipboard = "on"`, which applies to it within a second; off, the
   default, the TUI says so once. Shift and drag copies either way. The pane takes its size when
   you open it or resize your terminal, and for good once you type in it; when rlx.app or another
   rlx sizes the agent instead, the corner says so, and typing takes it back. If the connection to
   rlxd goes, the pane says it is read-only, and types again once it is back. Anything typed as it
   went is never sent twice: the pane asks you to check.
+- **The TUI shows what an agent or a command did at once, not up to 2 seconds later (#89).** An
+  agent that starts to wait, a task that is claimed or done, a project renamed in another
+  terminal: each is on screen in about a quarter of a second. While nobody writes to the store
+  the board reads it once in 30 seconds instead of every 2, and its reads no longer hold the
+  screen up.
 - **A terminal rlxd holds tells every view of it when its size changes, and one client owns the
   size (#89).** Two programs showing one agent no longer disagree on its width: each gets the
   screen again at the new size, at most ten times a second while someone drags a window.
