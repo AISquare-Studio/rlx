@@ -12,6 +12,7 @@ stand-in, and every figure is made up (``tests/share_weeks.py``).
 from __future__ import annotations
 
 import asyncio
+import functools
 import textwrap
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -23,6 +24,7 @@ from typing import Any, TypeVar
 import pytest
 from textual.app import App
 from textual.pilot import Pilot
+from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Collapsible, Input, Select, Static, TextArea
 
 from aisquare.cli.ui import share_ask
@@ -810,11 +812,18 @@ def test_where_a_picture_went_can_always_be_reached(
         assert await until(pilot, lambda: laid_out(app))
         button = view.query_one("#week-show", Button)
         saved = view.query_one("#week-saved", Static)
-        for part in (saved, button):
+
+        def reached(part: Widget) -> bool:
+            """Scrolled to: a save grows the card, and the page grows with it a message later,
+            which a slow runner (Windows CI's) had not handled before a single look."""
             view.scroll_to_widget(part, animate=False)
-            await settle_page(app)
-            room = view.scrollable_content_region
-            assert part.region.area and room.contains_region(part.region), (part, room)
+            return bool(part.region.area) and view.scrollable_content_region.contains_region(
+                part.region
+            )
+
+        for part in (saved, button):
+            done = functools.partial(reached, part)
+            assert await until(pilot, done), (part, view.scrollable_content_region)
             for row in range(part.region.y, part.region.bottom):
                 found, _ = app.screen.get_widget_at(part.region.x, row)
                 assert found is part, (part, row)
