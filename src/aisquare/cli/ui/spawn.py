@@ -2540,15 +2540,15 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
 
     @on(Button.Pressed, "#spawn-submit")
     def _submit(self) -> None:
-        self._press(anyway=False)
+        self._spawn_pressed(anyway=False)
 
     @on(Button.Pressed, "#spawn-anyway")
     def _spawn_anyway(self) -> None:
         """*Spawn anyway* (AD1): the person's choice over auto admission's hold, and only
         that; every other refusal still answers. Shown only once a press was held."""
-        self._press(anyway=True)
+        self._spawn_pressed(anyway=True)
 
-    def _press(self, *, anyway: bool) -> None:
+    def _spawn_pressed(self, *, anyway: bool) -> None:
         """A person's press: the spawn (or the hand-off) with this press's fresh check
         (``fleet.PersonsPress``), over auto admission's hold with ``anyway``."""
         if self._spawning or not self._validate():
@@ -2635,7 +2635,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         elif state is WorkerState.ERROR:
             error = worker.error
             if isinstance(error, fleet_service.BusyHeld):
-                self._held(error)
+                self._show_hold(error)
             elif isinstance(error, fleet_service.FleetError):
                 self._refused(str(error))
             else:
@@ -2668,7 +2668,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         # A Text, not a markup string: the reason can carry a path with [brackets].
         self._note("#spawn-status", reason, style="bold red")
 
-    def _held(self, held: fleet_service.BusyHeld) -> None:
+    def _show_hold(self, held: fleet_service.BusyHeld) -> None:
         """Auto admission held this press (AD1): two plain lines, not a red wall; the numbers
         dim under them; and *Spawn anyway* beside *Spawn*, which checks again when pressed."""
         self._set_spawning(False)
