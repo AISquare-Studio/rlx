@@ -9,6 +9,9 @@ wrong (review of #958, item 2):
 - Kimi's words holding a closing tag (``[/dev]``) raised ``MarkupError`` on hover, which took
   the whole app down.
 
+The row's other hovers that say words rlx did not write had the same hole: the session cell's,
+which says why the newer try of a kept reading failed, and the name's, which says the alias.
+
 So the hover is taken as the mouse takes it, and read back from the tooltip Textual draws. Every
 key here is a fake; every request goes to a scripted Kimi.
 """
@@ -16,6 +19,7 @@ key here is a fake; every request goes to a scripted Kimi.
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -24,7 +28,7 @@ from textual.widgets._tooltip import Tooltip
 
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.core.agent_adapters import claude_kimi
-from aisquare.models import ClaudeAccountStatus, ClaudeUsage
+from aisquare.models import ClaudeAccountStatus, ClaudeUsage, UsageCause
 from aisquare.services import claude_accounts as service
 from tests.test_kimi_accounts_usage import _kimi_slot
 from tests.test_kimi_refusal_reasons import Kimi, _error, _serve
@@ -35,8 +39,13 @@ from tests.test_ui_accounts import shown
 HOVER_WAIT = 10.0
 
 
-def _hovered(status: ClaudeAccountStatus, reading: ClaudeUsage) -> str:
-    """What the tooltip says once the mouse rests on the row's problem cell."""
+def _hovered(
+    status: ClaudeAccountStatus,
+    reading: ClaudeUsage,
+    key: str = accounts_view.PROBLEM_COLUMN.key,
+) -> str:
+    """What the tooltip says once the mouse rests on the row's cell ``key``: its problem cell,
+    unless another is named."""
 
     class Row(App[None]):
         def compose(self) -> ComposeResult:
@@ -49,8 +58,8 @@ def _hovered(status: ClaudeAccountStatus, reading: ClaudeUsage) -> str:
             row = app.query_one(accounts_view.AccountRow)
             row.show(status, reading)
             await pilot.pause()
-            cell = row.cell(accounts_view.PROBLEM_COLUMN.key)
-            assert cell.display, "the row has no problem to hover"
+            cell = row.cell(key)
+            assert cell.display, f"the row shows no {key} cell to hover"
             await pilot.hover(f"#{cell.id}")
             tooltip = app.screen.get_child_by_type(Tooltip)
             deadline = asyncio.get_running_loop().time() + HOVER_WAIT
@@ -102,3 +111,38 @@ def test_kimis_words_that_look_like_markup_are_shown_as_kimi_said_them(
     said = _hovered(status, reading)  # never a MarkupError
 
     assert words in " ".join(said.split()), said
+
+
+def test_a_kept_readings_hover_says_why_the_newer_try_failed_as_kimi_said_it(
+    fake_home: Path,
+) -> None:
+    """The session cell of a kept reading says the failed try's reason on hover: Kimi's words
+    again, with the marker and whatever brackets they hold."""
+    slot = _kimi_slot("kept")
+    why = (
+        f"{claude_kimi.TURNED_AWAY} (HTTP 403): Kimi said "
+        f'"Key {claude_kimi.REDACTED} has no [/dev] access."'
+    )
+    reading = ClaudeUsage(
+        available=True,
+        session_percent=12.0,
+        fetched_at=service._now() - timedelta(minutes=12),
+        last_failed_reason=why,
+        last_failed_cause=UsageCause.turned_away,
+    )
+
+    said = _hovered(service.describe(slot), reading, accounts_view.SESSION_WINDOW)
+
+    assert why in " ".join(said.split()), said
+
+
+def test_an_alias_that_looks_like_markup_is_shown_whole_in_the_names_hover(
+    fake_home: Path,
+) -> None:
+    """An alias is any name its owner types (``core.ALIAS_HINT``), brackets included."""
+    slot = _kimi_slot("named")
+    status = service.describe(service.set_alias(str(slot.slot), "work [/dev] [the key]"))
+
+    said = _hovered(status, ClaudeUsage(available=True, session_percent=12.0), "name")
+
+    assert "work [/dev] [the key]" in said, said
