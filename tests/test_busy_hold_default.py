@@ -3,7 +3,9 @@
 ``[fleet] busy_hold_minutes`` defaults to 0.25 (``config.BUSY_HOLD_DEFAULT_MINUTES``), the
 owner's own setting made the default: a spawn held while the machine is busy may be tried
 again 15 s later, when the machine is read again, and the burst guard's window on a calm
-machine is the same 15 s. A ``busy_hold_minutes`` in a person's config still wins. Nothing
+machine is the same 15 s. A ``busy_hold_minutes`` in a person's config still wins. A hold or
+a window under a minute reads in seconds wherever a person meets it (``per 15 s``, ``in 15 s``,
+``read 10 s ago``), never ``0.25 min`` or ``0m 11s``; a minute or more reads as before. Nothing
 else in admission changed: tests/test_fleet_auto_admission.py times its holds by a person's
 own 5 minutes, and still passes as it did.
 
@@ -17,11 +19,16 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from aisquare.cli.app import app
 from aisquare.core import config as config_module
+from aisquare.core.claude_accounts import format_reset
 from aisquare.core.config import FleetSettings, load_config
 from aisquare.models import ProjectInfo
+from aisquare.services import diagnostics
 from aisquare.services import fleet as fleet_service
+from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
 from tests import test_fleet_auto_admission as admission
 from tests import test_fleet_service as fleet_suite
@@ -121,3 +128,94 @@ def test_a_busy_hold_minutes_in_the_config_still_wins(
     with pytest.raises(fleet_service.CapacityRefused) as held:
         _coder(project)
     assert held.value.retry_at == now[0] + timedelta(minutes=5)
+
+
+# --- the words: under a minute, in seconds -------------------------------------------------
+
+
+def test_a_hold_or_window_under_a_minute_reads_in_seconds() -> None:
+    """``span_said``: the default's 0.25 is ``15 s``, never ``0.25 min``; from a minute up, as
+    it read before."""
+    assert fleet_service.span_said(0.25) == "15 s"
+    assert fleet_service.span_said(0.5) == "30 s"
+    assert fleet_service.span_said(1) == "1 min"
+    assert fleet_service.span_said(5) == "5 min"
+    assert fleet_service.span_said(2.5) == "2.5 min"
+
+
+def test_a_wait_under_a_minute_reads_in_seconds_never_0m() -> None:
+    """``left_said``: ``11 s``, never ``0m 11s``; ``4m 59s`` from a minute up, as before."""
+    assert fleet_service.left_said(11) == "11 s"
+    assert fleet_service.left_said(59) == "59 s"
+    assert fleet_service.left_said(60) == "1m 00s"
+    assert fleet_service.left_said(299) == "4m 59s"
+
+
+def test_a_retry_under_a_minute_reads_in_seconds_not_in_1m() -> None:
+    """``retry_said``: ``in 15 s``, where an account reset's words round it up to ``in 1m``;
+    from a minute up, those words."""
+    assert format_reset(NOW + FIFTEEN_SECONDS, now=NOW) == "in 1m"
+    assert fleet_service.retry_said(NOW + FIFTEEN_SECONDS, NOW) == "in 15 s"
+    later = NOW + timedelta(minutes=5)
+    assert fleet_service.retry_said(later, NOW) == format_reset(later, now=NOW) == "in 5m"
+
+
+def test_a_busy_holds_refusal_says_its_read_and_retry_in_seconds(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+) -> None:
+    machine.busy()
+    _three(project)
+    with pytest.raises(fleet_service.CapacityRefused):
+        _coder(project)
+    now[0] = NOW + timedelta(seconds=10)
+    with pytest.raises(fleet_service.CapacityRefused) as again:
+        _coder(project)
+    message = str(again.value)
+    assert "read 10 s ago; retry at " in message, message
+    assert " or later (in 5 s)" in message, message
+    assert "0m" not in message, message
+
+
+def test_a_burst_says_15_s_in_its_refusal_fleet_capacity_and_the_doctor(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    runner: CliRunner,
+) -> None:
+    """The burst guard at its 15 s window, in each place a person reads it."""
+    _three(project)
+    now[0] = NOW + timedelta(seconds=1)
+    _coder(project)
+    now[0] = NOW + timedelta(seconds=2)
+    _coder(project)
+    now[0] = NOW + timedelta(seconds=3)
+    with pytest.raises(fleet_service.CapacityRefused) as held:
+        _coder(project)
+    message = str(held.value)
+    assert "burst: 2 agents started above busy_floor in the last 15 s, busy_burst = 2" in message
+    assert " or later (in 13 s)" in message, message
+    assert "0.25" not in message and "0m" not in message, message
+    lines = runner.invoke(app, ["fleet", "capacity"]).stdout.splitlines()
+    name = project_service.display_name(project)
+    assert (
+        "burst:    at most 2 new agents per project per 15 s above busy_floor (busy_burst)"
+    ) in lines, lines
+    assert any(
+        line.startswith(f"held:     {name}, retry in 13 s (burst: 2 agents started above ")
+        and "in the last 15 s" in line
+        for line in lines
+    ), lines
+    assert lines[-1] == (
+        f"⚠ a spawn would be admitted, held in {name}: 2 agents started in the last 15 s with "
+        "3 or more running, the most a project may start in that time"
+    )
+    row = diagnostics._check_fleet_capacity()
+    assert "admission auto, at most 2 new agents per 15 s in a project running 3" in row.detail
+    assert f"held in {name}: 2 agents started in the last 15 s with 3 or more" in row.detail
+    assert "0.25" not in row.detail, row.detail
