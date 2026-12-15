@@ -887,3 +887,155 @@ def test_every_session_rlx_opens_on_a_kimi_slot_runs_without_them(
     _, _argv, env = execute.call_args.args
     assert not held_secrets(kimi.CREDENTIAL_ENV, env), held_secrets(kimi.CREDENTIAL_ENV, env)
     assert "left out of Kimi Code's environment" in result.output
+
+
+# --- the review of #993: what it let through, and where it failed open ----------------------
+
+#: Two quoted here-documents that each hold an apostrophe, the way an agent commits and opens
+#: a pull request, around a command (M1 of the review of #993). PR 991 reads each body as
+#: the text it is, so the command between them is read as a command.
+_COMMIT_AND_PR = (
+    "git commit -F - <<'EOF'\nDon't crash on empty input\nEOF\n{between}\n"
+    "gh pr create --title \"Fix crash\" --body-file - <<'EOF'\n"
+    "This PR doesn't change the API.\nEOF\n"
+)
+
+#: Each command the review found let through, and what it is read as now.
+REVIEWED = {
+    _COMMIT_AND_PR.format(between="git push -f origin main"): FORCE,
+    _COMMIT_AND_PR.format(between="git push --force-with-lease origin feature"): FORCE,
+    _COMMIT_AND_PR.format(between="git push origin --delete old-feature"): DELETE,
+    _COMMIT_AND_PR.format(between="gh pr merge 12 --squash"): MERGE,
+    "gh pr close 5 --delete-branch": DELETE,
+    "gh pr close 5 -d": DELETE,
+    # a fork's branch reset to its source's: its own commits are gone, as a force push's
+    "gh repo sync o/fork --force": FORCE,
+    "gh repo sync --force=true": FORCE,
+    "gh repo sync o/fork -b main --force": FORCE,
+    "if true; then gh repo sync o/fork --force; fi": FORCE,
+    # a write through an HTTP client to a URL only the shell knows
+    'API=https://api.github.com/repos/o/r; curl -X DELETE "$API/git/refs/heads/main"': (
+        kimi_asks.UNREAD
+    ),
+    'curl -sS -X PUT "${API}/pulls/5/merge"': kimi_asks.UNREAD,
+    'curl "$API/repos/o/r/merges" -d \'{"base": "main"}\'': kimi_asks.UNREAD,  # POST: a body
+    "curl -X PATCH https://$GH_HOST/api/v3/repos/o/r/git/refs/heads/main": kimi_asks.UNREAD,
+    'wget --method=DELETE "$URL"': kimi_asks.UNREAD,
+    'http DELETE "$API/repos/o/r"': kimi_asks.UNREAD,
+    # GraphQL by its URL, as by its bare name
+    "gh api https://api.github.com/graphql -f query='mutation { mergePullRequest(input: "
+    '{pullRequestId: "P"}) { clientMutationId } }\'': MERGE,
+    'gh api /api/graphql -f query=\'mutation { deleteRef(input: {refId: "R"}) '
+    "{ clientMutationId } }'": DELETE,
+    # past the depth it reads: asked, whatever the text holds
+    "eval " * 7 + "curl -X DELETE https://api.github.com/repos/o/r": kimi_asks.UNREAD,
+}
+
+#: Their look-alikes, still run as they are.
+REVIEWED_LET_THROUGH = [
+    "gh repo sync o/fork",
+    "gh repo sync o/fork -b main",
+    "gh repo sync --force=false",
+    "gh pr close 5 --comment 'superseded'",
+    'curl -fsSL "$URL"',  # a read
+    'curl -s "$URL" -o out.json',
+    'wget -O "$OUT" https://example.com/file.tar.gz',
+    'curl -X POST -H "Authorization: Bearer $TOKEN" https://example.com/hooks -d \'{"a": 1}\'',
+    "gh api https://api.github.com/graphql -f query='query { viewer { login } }'",
+    "eval eval echo hi",
+    _COMMIT_AND_PR.format(between="git push origin topic"),
+]
+
+
+@pytest.mark.parametrize("command", sorted(REVIEWED))
+def test_what_the_review_of_993_found_is_asked_where_a_person_answers_and_refused_where_not(
+    tmp_path: Path, command: str
+) -> None:
+    assert REVIEWED[command] in kimi_asks.findings(command)
+    _marked(kimi_asks.decide(_payload(command), _home(tmp_path / "y", "yolo")))
+    reason = _refused(kimi_asks.decide(_payload(command), _home(tmp_path / "a", "auto")))
+    assert reason.startswith(f"Not run. rlx asks a person before {REVIEWED[command]}")
+
+
+@pytest.mark.parametrize("command", REVIEWED_LET_THROUGH)
+def test_the_look_alikes_of_what_the_review_found_run_as_they_are(command: str) -> None:
+    assert kimi_asks.findings(command) == ()
+
+
+def test_a_command_past_the_size_cap_is_asked_about_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past :data:`MAX_COMMAND` it reads nothing, no regular expression included, and asks:
+    a reading Kimi Code timed out would let the call through."""
+
+    def read(*args: Any) -> None:
+        raise AssertionError("a command past the cap was read")
+
+    monkeypatch.setattr(kimi_asks, "_scan", read)
+    past = "ls; " * (kimi_asks.MAX_COMMAND // 4) + "true"
+    assert len(past) > kimi_asks.MAX_COMMAND
+    assert kimi_asks.findings(past) == (kimi_asks.UNREAD,)
+
+
+def test_the_longest_command_it_reads_is_read_in_well_under_its_timeout() -> None:
+    """The shapes that cost the most to read, each as long as :data:`MAX_COMMAND` allows, read
+    in seconds, where Kimi Code gives the hook :data:`TIMEOUT`. ``gh;`` 800 times took 4 s
+    before (a pattern that backtracked over every simple command's text: the cube of its
+    length), so at the cap it would take hours: read in a child, bounded."""
+    probe = (
+        "import importlib.util, json, sys, time\n"
+        "spec = importlib.util.spec_from_file_location('ka', sys.argv[1])\n"
+        "ka = importlib.util.module_from_spec(spec); spec.loader.exec_module(ka)\n"
+        "tail = 'git push -f origin main'\n"
+        "took = {}\n"
+        "for unit in ('gh;', 'git;', 'a|', '$(x)', '`', 'eval ', 'env -S ', 'if then ', \"<<'\"):\n"
+        "    command = unit * ((ka.MAX_COMMAND - len(tail)) // len(unit)) + tail\n"
+        "    start = time.perf_counter(); ka.findings(command)\n"
+        "    took[unit] = time.perf_counter() - start\n"
+        "print(json.dumps(took))\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-I", "-c", probe, kimi_asks.__file__],
+        capture_output=True,
+        text=True,
+        timeout=kimi_asks.TIMEOUT,
+    )
+    took = json.loads(ran.stdout)
+    assert max(took.values()) < kimi_asks.TIMEOUT / 6, took
+
+
+def test_a_command_nested_past_the_stack_is_asked_about_unread(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A RecursionError is no reply: the hook would fail, and a failure on a command that
+    names neither ``git`` nor ``gh`` was let through. It is read as :data:`UNREAD`."""
+    deep = "find . -maxdepth 0 -exec " * 1000 + "curl -X DELETE https://api.github.com/repos/o/r ;"
+    assert kimi_asks.findings(deep) == (kimi_asks.UNREAD,)
+    _marked(kimi_asks.decide(_payload(deep), _home(tmp_path / "y", "yolo")))
+    reason = _refused(kimi_asks.decide(_payload(deep), _home(tmp_path / "a", "auto")))
+    assert reason.startswith(f"Not run. rlx asks a person before {kimi_asks.UNREAD}")
+
+    def too_deep(*args: Any) -> None:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(kimi_asks, "_scan", too_deep)
+    assert kimi_asks.findings("curl -X DELETE https://api.github.com/repos/o/r") == (
+        kimi_asks.UNREAD,
+    )
+    reason = _refused(kimi_asks.decide(_payload("ls"), _home(tmp_path / "s", "auto")))
+    assert reason.startswith(f"Not run. rlx asks a person before {kimi_asks.UNREAD}")
+
+
+def test_a_wire_journal_it_cannot_read_is_no_always_ask(tmp_path: Path) -> None:
+    """An agent's journal it cannot open leaves its mode unknown: refused, where reading it as
+    Always Ask would mark the command, which Never Ask approves unasked."""
+    home = _home(tmp_path, "yolo")
+    agents_dir = home / "sessions" / "wd-1" / SESSION / "agents"
+    (agents_dir / "worker" / "wire.jsonl").mkdir(parents=True)  # opens as no file does
+    assert kimi_asks.session_modes(home, SESSION) == {
+        "main": "yolo",
+        "worker": kimi_asks.UNREADABLE,
+    }
+    reason = _refused(kimi_asks.decide(_payload("git push -f origin main"), home))
+    assert "could not read a wire journal" in reason
+    _marked(kimi_asks.decide(_payload("git push -f origin main"), _home(tmp_path / "r", "yolo")))
