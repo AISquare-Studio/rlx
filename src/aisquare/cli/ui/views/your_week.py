@@ -643,9 +643,9 @@ class YourWeekView(VerticalScroll, can_focus=False):
             self.query_one("#week-names", Checkbox).value = ticks["names"]
             self.query_one("#week-mark", Checkbox).value = ticks["mark"]
 
-    def _keep_for_the_agent(self, *, pressed: bool = False) -> None:
+    def _keep_for_the_agent(self, *, pressed: str | None = None) -> None:
         """The page as it is now, kept where the agent's way out reads it (``maker.page_now``),
-        while there is an agent; ``pressed``: their press changed a tick."""
+        while there is an agent; ``pressed``: the tick their press changed (``maker.TICKS``)."""
         week = self.week
         now = (None if week is None else week.key, self.choices, self._seen)
         if week is None or self.agent is None or (now == self._told and not pressed):
@@ -880,15 +880,18 @@ class YourWeekView(VerticalScroll, can_focus=False):
         event.stop()
         field = (event.checkbox.id or "").removeprefix("week-")
         if field in HOURS_TICKS:
-            self.choices = replace(self.choices, hours=event.value)
+            field = "hours"
             with self.prevent(Checkbox.Changed):
                 for tick in HOURS_TICKS:
                     self.query_one(f"#week-{tick}", Checkbox).value = event.value
+        if field == "hours":
+            self.choices = replace(self.choices, hours=event.value)
         elif field == "names":
             self.choices = replace(self.choices, names=event.value)
         elif field == "mark":
             self.choices = replace(self.choices, mark=event.value)
-        self._keep_for_the_agent(pressed=True)
+        if field in maker.TICKS:
+            self._keep_for_the_agent(pressed=field)
         self._paint_week()
 
     @on(Button.Pressed, ".week-network")
@@ -897,13 +900,14 @@ class YourWeekView(VerticalScroll, can_focus=False):
         wanted = (event.button.id or "").removeprefix("week-to-")
         self.network = next((one for one in NETWORK_IDS if one == wanted), self.network)
         network = self.network
-        self.run_worker(
-            lambda: maker.chose(network),
-            name=PLACE_WORKER,
-            group=PLACE_WORKER,
-            thread=True,
-            exit_on_error=False,
-        )
+        if self.agent is not None:  # the place chosen for the card their agent is making
+            self.run_worker(
+                lambda: maker.chose(network),
+                name=PLACE_WORKER,
+                group=PLACE_WORKER,
+                thread=True,
+                exit_on_error=False,
+            )
         self.shape = places.NETWORKS[self.network].shape
         if self.voice in words.VOICES and self.voice not in words.voices_for(self.network):
             self.voice = "playful"

@@ -825,13 +825,14 @@ def test_a_tick_taken_off_after_start_holds_on_its_way_out(
     _start(monkeypatch, CardChoices(hours=True, names=True))
     _there()
     maker.hand_in(_write_draft())
-    maker.page_now(week(), CardChoices(hours=False, names=False), pressed=True)
+    maker.page_now(week(), CardChoices(hours=False, names=False))  # off needs no press
     _turn("post it on linkedin")
     maker.open_for_person("linkedin", 1, environ=ENV)
     ((projects, choices),) = drawn
     assert (projects, choices.hours, choices.names) == ((), False, False)
     assert (choices.angle, choices.line, choices.sky) == ("hands-off", "I was not missed.", "night")
-    maker.page_now(week(), CardChoices(hours=True, names=True), pressed=True)
+    maker.page_now(week(), CardChoices(hours=True, names=False), pressed="hours")
+    maker.page_now(week(), CardChoices(hours=True, names=True), pressed="names")
     _turn("post it on x")
     maker.open_for_person("x", 1, environ=ENV)
     projects, choices = drawn[-1]
@@ -864,7 +865,7 @@ def test_words_that_name_a_project_stay_here_once_the_tick_is_off(
     rows = [dict(row) for row in DRAFT["versions"]]
     rows[0]["x"] = "14 pull requests merged in Atlas-API."
     maker.hand_in(_write_draft(versions=rows))
-    maker.page_now(week(), CardChoices(names=False), pressed=True)
+    maker.page_now(week(), CardChoices(names=False), pressed="names")
     _turn("post it on x")
     with pytest.raises(maker.MakerError, match="version 1 names atlas-api, and Name my projects"):
         maker.open_for_person("x", 1, environ=ENV)
@@ -887,7 +888,7 @@ def test_a_tick_taken_off_on_another_period_holds_on_its_way_out(
     rows = [dict(row) for row in DRAFT["versions"]]
     rows[0]["x"] = "14 pull requests merged in atlas-api."
     maker.hand_in(_write_draft(versions=rows))
-    maker.page_now(MONTH, CardChoices(hours=False, names=False), pressed=True)
+    maker.page_now(MONTH, CardChoices(hours=False, names=False), pressed="hours")
     _turn("post it on linkedin")
     maker.open_for_person("linkedin", 1, environ=ENV)
     ((projects, choices),) = drawn
@@ -905,23 +906,72 @@ def test_nothing_but_their_press_turns_a_tick_on(monkeypatch: pytest.MonkeyPatch
     for period in (week(), MONTH):
         maker.page_now(period, CardChoices())  # a page that opens with every tick on
         assert maker.ticks_kept() == CardChoices(hours=False, names=False, mark=False)
-    maker.page_now(MONTH, CardChoices(hours=True, names=True, mark=False), pressed=True)
+    maker.page_now(MONTH, CardChoices(hours=True, names=False, mark=False), pressed="hours")
+    maker.page_now(MONTH, CardChoices(hours=True, names=True, mark=False), pressed="names")
     kept = maker.ticks_kept()
     assert kept is not None and (kept.hours, kept.names, kept.mark) == (True, True, False)
     found, _ = maker._making()
     assert found.projects == (), "names on, on another period: it names none of its own"
 
 
+def test_a_stale_page_turns_on_no_tick_but_the_one_it_presses(
+    monkeypatch: pytest.MonkeyPatch, out: list[str], drawn: list[Any]
+) -> None:
+    """Two windows on one home. B shows the hours and the names, as they were at *Start*; A has
+    taken the hours off. B then presses the mark alone: the hours came back, and the projects."""
+    _start(monkeypatch, CardChoices(hours=True, names=True))
+    _there()
+    maker.hand_in(_write_draft())
+    maker.page_now(week(), CardChoices(hours=False, names=True), pressed="hours")  # A
+    maker.page_now(week(), CardChoices(hours=True, names=True, mark=False), pressed="mark")  # B
+    kept = maker.ticks_kept()
+    assert kept is not None and (kept.hours, kept.names, kept.mark) == (False, True, False)
+    maker.page_now(week(), CardChoices(hours=False, names=False), pressed="names")  # A again
+    maker.page_now(week(), CardChoices(hours=True, names=True, mark=True), pressed="mark")  # B
+    _turn("post it on linkedin")
+    maker.open_for_person("linkedin", 1, environ=ENV)
+    ((projects, choices),) = drawn
+    assert (projects, choices.hours, choices.names, choices.mark) == ((), False, False, True)
+    assert "atlas-api" not in out[0]
+
+
+def test_names_turned_on_from_another_period_name_the_agents_projects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Started with names on; a page opened since took them off, which empties what is kept. On
+    the month, their press turns them on: the card names the week's projects, as the tick says."""
+    _start(monkeypatch, CardChoices(names=True))
+    maker.page_now(week(), CardChoices(names=False))
+    assert maker._making()[0].projects == ()
+    maker.page_now(MONTH, CardChoices(names=True), pressed="names")
+    assert maker._making()[0].projects == ("atlas-api", "harbor-web")
+
+
+def test_a_new_card_has_no_place_chosen_for_it(
+    monkeypatch: pytest.MonkeyPatch, out: list[str]
+) -> None:
+    """X pressed for an earlier card; then a new *Start*: "post it" asks which, as it did."""
+    maker.chose("x")
+    _start(monkeypatch)
+    _there()
+    maker.hand_in(_write_draft())
+    _turn("post it")
+    for place in places.NETWORKS:
+        with pytest.raises(maker.NotAsked, match="did not say where: ask them which"):
+            maker.open_for_person(place, 1, environ=ENV)
+    assert out == []
+
+
 def test_another_periods_look_is_not_its_card(monkeypatch: pytest.MonkeyPatch) -> None:
     _start(monkeypatch, CardChoices(line="Mine.", sky="dawn"))
-    maker.page_now(MONTH, CardChoices(line="The month's.", sky="night"), seen="x", pressed=True)
+    maker.page_now(MONTH, CardChoices(line="The month's.", sky="night"), seen="x")
     kept = maker.ticks_kept()
     assert kept is not None and (kept.line, kept.sky) == ("Mine.", "dawn")
     assert maker._read(maker._kept_path()).get("seen", "") == ""
     maker.page_now(week(), CardChoices(line="Theirs.", sky="night"))
     kept = maker.ticks_kept()
     assert kept is not None and (kept.line, kept.sky) == ("Theirs.", "night")
-    maker.page_now(MONTH, CardChoices(hours=False), pressed=True)
+    maker.page_now(MONTH, CardChoices(hours=False))
     assert maker.ticks_kept() == CardChoices(line="Theirs.", sky="night", hours=False)
     maker._kept_path().unlink()
     assert maker.ticks_kept() is None, "no card is being made"
@@ -938,7 +988,7 @@ def test_the_agents_way_out_never_writes_back_what_the_page_keeps(
     taken = places.take_to
 
     def meanwhile(*args: Any) -> places.Opened:
-        maker.page_now(week(), CardChoices(hours=False, names=False), pressed=True)
+        maker.page_now(week(), CardChoices(hours=False, names=False))
         return taken(*args)
 
     monkeypatch.setattr(places, "take_to", meanwhile)

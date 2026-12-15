@@ -1047,6 +1047,47 @@ def test_a_tick_taken_off_on_the_month_holds_for_the_weeks_agent(
     assert "atlas-api" not in link and "harbor-web" not in link
 
 
+def test_a_place_pressed_with_no_agent_there_is_chosen_for_nothing(out: Out) -> None:
+    """A look at X's shape, with no card being made: no later card's place."""
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _share(app, view)
+        await _press(app, "#week-to-x")
+
+    _page(go)
+    assert maker.last_chosen() is None
+
+
+class TwoWindows(Shelf):
+    """Two windows on one home: two pages, each with the ticks it was shown."""
+
+    def compose(self) -> Any:
+        yield YourWeekView(loader=self.load, id="first")
+        yield YourWeekView(loader=self.load, id="second")
+
+
+def test_a_stale_window_turns_on_no_tick_but_the_one_pressed(out: Out, making: None) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        first, second = (
+            app.query_one("#first", YourWeekView),
+            app.query_one("#second", YourWeekView),
+        )
+        second.query_one("#week-names", Checkbox).value = True  # their press, in the second
+        await settle_page(app)
+        first.query_one("#week-hours", Checkbox).value = False  # the first takes the hours off
+        await settle_page(app)
+        assert second.query_one("#week-hours", Checkbox).value, "the second still shows them"
+        second.query_one("#week-mark", Checkbox).value = False  # and presses the mark alone
+        await settle_page(app)
+
+    _page(go, app=TwoWindows())
+    kept = maker.ticks_kept()
+    # The first opened with names off, as every page does: the more private of the two.
+    assert kept is not None and (kept.hours, kept.names, kept.mark) == (False, False, False)
+    found, _ = maker._making()
+    assert found.projects == (), "no project came back with the mark"
+
+
 def test_the_app_says_once_and_quietly_that_it_is_done(
     offer: Seams, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -284,6 +284,7 @@ def start(
     for name in (DRAFT_NAME,):
         (folder / name).unlink(missing_ok=True)
     made_path().unlink(missing_ok=True)
+    _place_path().unlink(missing_ok=True)  # a new card: no place is chosen for it yet
     told = list(week.projects[:3]) if choices.names else []
     body = {"week": kept(week, choices.names), "choices": asdict(choices), "told": told}
     with _KEEPING:
@@ -319,14 +320,18 @@ TICKS = ("hours", "names", "mark")
 
 
 def page_now(
-    week: Highlight, choices: CardChoices, *, seen: str = "", pressed: bool = False
+    week: Highlight, choices: CardChoices, *, seen: str = "", pressed: str | None = None
 ) -> None:
     """The page as it is now, kept for what the agent opens for the person, while it makes a card.
 
-    Its privacy ticks (:data:`TICKS`) whatever period the page shows: they are one choice. Taken
-    as they are only on a press of the person's (``pressed``); otherwise only turned off, so that
-    the more private of the page and what was kept always wins and nothing turns one on by itself.
-    Names, turned on, name the projects of the page's own period alone: on another, none.
+    Its privacy ticks (:data:`TICKS`) whatever period the page shows: they are one choice. The one
+    the person just pressed (``pressed``) is taken as the page shows it; every other only ever
+    turned off, so that the more private of the page and what was kept wins, and nothing turns a
+    tick on but its own press. Two windows on one home show two pages, one of them stale: its press
+    of the mark must not turn the hours back on.
+
+    Names, turned on, name the agent's period's projects: the page's own when it shows that period,
+    else those the agent was told of at *Start* (none, unless names were on then).
 
     Its look (``choices``' first line, second line and sky) only when the page shows the agent's
     period. ``seen``: the draft (:attr:`Made.at`) the page took its card from, whose look is then
@@ -340,17 +345,19 @@ def page_now(
         was = _choices_in(body)
         ticks = {
             tick: getattr(choices, tick)
-            if pressed
+            if tick == pressed
             else getattr(choices, tick) and getattr(was, tick)
             for tick in TICKS
         }
         same = there.key == week.key
+        told = body.get("told")
         if not ticks["names"]:
             projects: list[str] = []
         elif same:
             projects = list(week.projects)
         else:
-            projects = list(there.projects)
+            known = [one for one in told if isinstance(one, str)] if isinstance(told, list) else []
+            projects = list(there.projects) or known
         now = replace(choices if same else was, **ticks)
         _write(
             _kept_path(),
@@ -386,7 +393,7 @@ def _place_path() -> Path:
 
 
 def chose(network: Network) -> None:
-    """``network`` is the place the person chose last."""
+    """``network`` is the place the person chose last, for the card being made."""
     _write(_place_path(), {"place": network})
 
 
