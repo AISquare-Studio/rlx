@@ -79,20 +79,22 @@ again.
   `rlx agents disconnect kimi` takes them out. Claude Code on a Kimi key isn't behind the
   switch. [Kimi Code (native)](docs/kimi-code.md#kimi-code-native) says when to choose it over
   Claude Code on a Kimi account, and how to set it up.
-- **A Kimi Code agent never force-pushes, deletes a remote branch, tag or repository, or
-  merges a pull request without you (experimental).** In each Kimi Code mode that asks, Kimi
-  Code shows its own approval with the command. In *Never Ask*, where nobody would answer, rlx
-  refuses the command and tells the agent why. A command rlx cannot read well enough to be
-  sure of is handled the same way: asking about a harmless one costs you one answer.
-- **Kimi Code accounts, each signed in with Kimi's own sign-in (experimental).**
+- **A native Kimi Code agent never force-pushes, deletes a remote branch, tag or repository,
+  or merges a pull request without you (experimental).** In each Kimi Code mode that asks,
+  Kimi Code shows its own approval with the command. In *Never Ask*, where nobody would
+  answer, rlx refuses the command and tells the agent why. A command rlx cannot read well
+  enough to be sure of is handled the same way: asking about a harmless one costs you one
+  answer.
+- **Native Kimi Code accounts, each signed in with Kimi's own sign-in (experimental).**
   `rlx accounts add --agent kimi`, or *Kimi Code (native, experimental)* from the ▾ beside the
   Accounts page's add button, makes an account with its own Kimi Code home and runs Kimi
   Code's device-code sign-in in it, on kimi.ai, or kimi.com with `--region china`. A new one
   stays out of automatic choice until you enable it. The Accounts page and `rlx accounts list`
-  show its 5-hour window and its month, the name it signed in as and its plan. When an agent's
-  account reaches its monthly quota, rlx moves the agent to another enabled Kimi Code account
-  with room, where it starts fresh with a hand-off brief.
-- **A Kimi Code account on a Kimi Business seat says which workspace it is on
+  show its 5-hour window and its month, the name it signed in as and its plan; its row says
+  *experimental* under its name, as a beta kind's says *beta*. When an agent's account reaches
+  its monthly quota, rlx moves the agent to another enabled Kimi Code account with room, where
+  it starts fresh with a hand-off brief.
+- **A native Kimi Code account on a Kimi Business seat says which workspace it is on
   (experimental).** Kimi Code's sign-in is for one workspace, your personal one or a Business
   one. `rlx accounts list` and the Accounts page show the workspace with the plan, and
   `rlx accounts workspace <slot>` lists the workspaces the login can move to, then opens Kimi
@@ -149,18 +151,18 @@ again.
   deletes its `rlx.db-wal` and `rlx.db-shm` files, which macOS's file-event service had to
   follow. While rlx runs, the newest writes may be in `rlx.db-wal` alone, so copy the three
   files together. Not on native Windows.
-- **rlx refuses Kimi's retired K3 models by name.** Kimi retires K3 (`k3`, `k3-256k`) on
-  2026-12-18. Claude Code on a Kimi account asked for one is refused with the date and the
-  models to use instead, where it used to be sent on to fail at Kimi, and rlx no longer offers
-  it. A session that ran on K3 reads and is counted as before. The default, K3.1 Pro, is not
-  affected.
-- **A Kimi model runs on a Kimi account, never on an Anthropic or a Codex one,** whether a
-  flag, a role binding or a default names it. A spawn or launch that names a Kimi model and no
-  agent (`rlx fleet spawn coder --model k3.1-pro`) runs Claude Code on an enabled Kimi
-  account. With none, it is refused before anything starts, naming your Kimi account that is
-  out of automatic choice and how to enable it, or, with none, how to add one. While native
-  Kimi Code is on, a Kimi Code account of its own runs it too, when it is the only enabled
-  Kimi account.
+- **On a Kimi Code (beta) account, rlx refuses Kimi's retired K3 models by name.** Kimi
+  retires K3 (`k3`, `k3-256k`) on 2026-12-18. Claude Code on a Kimi account asked for one is
+  refused with the date and the models to use instead, where it used to be sent on to fail at
+  Kimi, and rlx no longer offers it. A session that ran on K3 reads and is counted as before.
+  The default, K3.1 Pro, is not affected.
+- **A Kimi model runs on a Kimi Code (beta) account, never on an Anthropic or a Codex one,**
+  whether a flag, a role binding or a default names it. A spawn or launch that names a Kimi
+  model and no agent (`rlx fleet spawn coder --model k3.1-pro`) runs Claude Code on an
+  enabled Kimi account. With none, it is refused before anything starts, naming your Kimi
+  account that is out of automatic choice and how to enable it, or, with none, how to add
+  one. While native Kimi Code is on, a native Kimi Code account runs it too, when it is the
+  only enabled Kimi account.
 - **While native Kimi Code is on, the Spawn dialog's Account field lists every agent's
   accounts (experimental),** each marked by its agent, and the one you pick sets the Agent
   field. While it is off, the field lists the picked agent's accounts, as before.
