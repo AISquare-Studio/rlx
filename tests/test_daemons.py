@@ -253,6 +253,16 @@ def test_the_schema_checks_times_by_rlxd_protos_rule(value: str, takes: bool) ->
             _conforms(record)
 
 
+def test_python_knows_every_kind_rlxd_names_and_no_other() -> None:
+    """rlxd-proto's ``daemon_kinds`` (``rlxd/crates/rlxd-proto/src/daemon.rs``), read from the
+    source: a kind added on one side alone, as #19 SP1's ``service`` and #105's
+    ``fleet_watch`` were added on both, fails here."""
+    source = Path(__file__).resolve().parents[1] / "rlxd/crates/rlxd-proto/src/daemon.rs"
+    module = source.read_text(encoding="utf-8").split("pub mod kinds", 1)[1]
+    named = re.findall(r'pub const [A-Z_]+: &str = "([a-z_]+)";', module)
+    assert named and set(named) == set(daemons.KINDS), (named, daemons.KINDS)
+
+
 @pytest.mark.parametrize("kind", daemons.KINDS)
 def test_every_kind_python_registers_writes_a_record_rlxds_schema_takes(kind: daemons.Kind) -> None:
     registration = daemons.register(kind, argv=selfcli.argv_for([kind]), restartable=False)

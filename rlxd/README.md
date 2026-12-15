@@ -116,6 +116,25 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
   SIGTERM, 3 s, SIGKILL), then the child (its stdin closed, 10 s to wind Remote down,
   SIGTERM, 2 s, SIGKILL); `rlxd stop` waits 30 s for it all, past the about 23 s rlxd's
   whole stop takes at most. One the OS started at login says so: `status.service.at_login`.
+- **The fleet watcher** (#105; handoff 3.3, 7.3) is the `fleet` and `board` topics' one
+  publisher. rlxd runs `rlx fleet watch --under-rlxd` (the `rlx` the brain runs, with
+  `RLXD_WATCH_PARENT` naming rlxd's pid, in a tree of its own with its stdin as its
+  lifeline) while a followed `events.subscribe` of an `app`, `cli` or `tui` connection
+  NAMES `fleet` or `board`, and ends it 30 s after the last such stream ends, so a window
+  hidden and shown inside that time restarts nothing. A stream of every topic, a replay and
+  a `remote` stream start none. rlxd tells it the topics wanted (`watch-input.json`), and
+  publishes, for `app`, `cli` and `tui` alone, only its lines that decode
+  (`watch-output.json`): five types, every field known, after its hello. A line over 64 KiB
+  or one that doesn't decode is dropped, told once a streak; past 600 lines at once, or 200
+  a second on end, the rest are dropped, and one `daemon.gap` per topic says so once it has
+  been quiet a second. A watcher that ends while streams follow is started again with the
+  brain's backoff; one whose hello names another protocol is `watcher_incompatible`. It is
+  registered as kind `fleet_watch`, logs to `<home>/rlxd/logs/watch.log`, never keeps rlxd
+  running, and is ended first when rlxd stops. `status.watcher` says `running`, `pid`, the
+  `topics` followed, `since` (the seq of the gaps its start published), `restarts`, why none
+  runs (`error`: `watcher_not_found`, `watcher_start_failed`, `watcher_exited`,
+  `watcher_incompatible`) and `backoff_ms`. A test build alone can shorten the 30 s
+  (`RLXD_TEST_WATCH_LINGER_MS`).
 - **Start at login** (#19, SP2; handoff addendum 7.2) is rlx's: one login item per home, the
   one 0.10.2's `rlx service` made, which runs `<rlxd> serve --at-login` where rlxd is
   installed (`services/service_login.py`). `rlxd autostart on` runs `rlx --json service
@@ -419,7 +438,19 @@ One numbered stream of events per home (1.7, 7.3), the `crate::bus` module:
   release build has neither flag (a usage error, exit 2, and neither is in `--help`) nor
   the file's name: `tests/release_build.rs` checks both, with `strings`.
 - **The `daemon` topic:** `daemon.started {version, pid}`, `daemon.stopping {reason}`
-  and `daemon.gap {from, to}`.
+  and `daemon.gap {from, to}`, or `{from, to, topics}` when only those topics' events are
+  missing from the span (the `pty.output` partition's, and the fleet watcher's).
+- **`fleet` and `board`** come from the fleet watcher alone (above), for `app`, `cli` and
+  `tui`: `fleet.agent_spawned {agent_id, project, role, pty_id}` (`pty_id` null for an agent
+  on tmux), `fleet.agent_state {agent_id, state}`, `fleet.agent_ended {agent_id, status}`,
+  `board.task_changed {project, task_id, status}` and `board.note_added {project, seq}`
+  (`fleet-event.json`, `board-event.json`). An event is a hint to read again, never the
+  state: a `fleet` follower reads `rlx --json fleet ls --all --project=<id>` (or follows
+  `--every-project --follow`), a `board` follower `rlx --json board --project=<id>`. Each time
+  the watcher starts to speak for a topic, the first time included, rlxd publishes
+  `daemon.gap {from, to, topics: [<topic>]}` from where it last spoke for it, filed under
+  that topic alone (never `daemon`, never another, never for `remote`): what changed
+  meanwhile was never told, and a follower reads again.
 - **`debug.emit {count}`** publishes `count` events, for tests. It exists only with the
   cargo feature `debug-methods`, which only rlxd's dev-dependency on itself turns on:
   `cargo test` has it, `cargo build --release` never does, and
