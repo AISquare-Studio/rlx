@@ -13,6 +13,7 @@ import sqlite3
 import statistics
 import threading
 import time
+import uuid
 import warnings
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -198,7 +199,7 @@ def _line(home: Home, text: str) -> None:
     with store_session() as store:
         store.add_team_event(
             TeamEvent(
-                id=f"evt_{time.monotonic_ns()}",
+                id=f"evt_{uuid.uuid4().hex}",  # not the clock's: Windows' ticks every 15.6 ms
                 project_id="prj_w",
                 text=text,
                 session_id="ses_0000",
