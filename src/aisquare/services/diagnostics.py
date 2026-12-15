@@ -3389,8 +3389,9 @@ def _check_fleet_capacity() -> DoctorCheck:
         f"{head.available_mb} MB available" if head.available_mb is not None else "memory unread"
     )
     budget = f" of {report.max_agents_total}" if report.max_agents_total else ""
+    window = fleet_service.span_said(report.busy_hold_minutes)  # 15 s, never 0.25 min
     burst = (  # in words, never the setting's name (R13): the app's Doctor shows this row
-        f"at most {report.busy_burst} new agents per {report.busy_hold_minutes:g} min in a "
+        f"at most {report.busy_burst} new agents per {window} in a "
         f"project running {report.busy_floor} or more"
         if report.busy_burst
         else "no limit on new agents in a project while the machine is calm"

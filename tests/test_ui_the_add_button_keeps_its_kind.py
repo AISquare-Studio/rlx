@@ -199,7 +199,9 @@ def test_a_kind_chosen_from_the_menu_starts_at_once_and_is_the_buttons_own_from_
     label, tooltip = seen["button"]
     assert label == LABELS[kind]
     name = label.removeprefix("+ Add ").removesuffix(" account")
-    assert tooltip == f"add a new {name} account · ▾ changes which kind this button adds"
+    # The button says the kind by its name; its hover, with its beta mark as the ▾ says it.
+    shown = name + (" (beta)" if kind == KIMI_KEY else "")
+    assert tooltip == f"add a new {shown} account · ▾ changes which kind this button adds"
     assert marked(seen["entries"]) == [kind] and seen["at"] == kind
     assert [k for k, words in seen["entries"].items() if words.endswith("· the default")] == [kind]
     assert seen["pressed"] == kind

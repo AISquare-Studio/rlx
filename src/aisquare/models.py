@@ -363,6 +363,34 @@ class AccountProvider(BaseModel):
         found = claude_provider.provider_row(self.name)
         return found.short if found is not None else self.name
 
+    @property
+    def stage_mark(self) -> str:
+        """``" (beta)"`` after the kind's name where a person sees it (Spawn's account list),
+        ``""`` for a stable one and for one the table has no row for
+        (``claude_provider.Provider.stage_mark``)."""
+        from aisquare.core.agent_adapters import claude_provider
+
+        return claude_provider.provider_stage_mark(self.name)
+
+    @property
+    def label(self) -> str:
+        """``Kimi Code``, ``Amazon Ergo``: the kind's name (``claude_provider.Provider.label``);
+        its name for one the table has no row for."""
+        from aisquare.core.agent_adapters import claude_provider
+
+        found = claude_provider.provider_row(self.name)
+        return found.label if found is not None else self.name
+
+    @property
+    def shown(self) -> str:
+        """``Amazon Ergo (beta)``, ``Kimi Code (beta)``: the kind as the add menu names it, how a
+        picker names a slot of it (``claude_provider.Provider.shown``); its name for one the
+        table has no row for."""
+        from aisquare.core.agent_adapters import claude_provider
+
+        found = claude_provider.provider_row(self.name)
+        return found.shown if found is not None else self.name
+
 
 class ClaudeIdentity(BaseModel):
     """Who a Claude Code config directory is signed in as, read from its ``.claude.json``.

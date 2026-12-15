@@ -63,14 +63,15 @@ WITH_KIMI_CODE = {**INSTALLS, KIMI_CODE: KIMI_INSTALLED}
 Kimi Code (decision 103)."""
 
 MENU = """\
-✓ ✻  Claude Code                       2.1.266 · /opt/bin/claude · the default
-  >_ Codex                             0.162.1 · /opt/bin/codex
-  ⬢  Kimi Code (native, experimental)  2.9.0 · /opt/bin/kimi
-  ✻  Kimi (Claude Code on a Kimi key)  a Kimi Code Console key
-  ✻  Amazon Ergo                       Claude Code on an Amazon Bedrock API key"""
+✓ ✻  Claude Code                              2.1.266 · /opt/bin/claude · the default
+  >_ Codex                                    0.162.1 · /opt/bin/codex
+  ⬢  Kimi Code (native, experimental)         2.9.0 · /opt/bin/kimi
+  ✻  Kimi (Claude Code on a Kimi key) (beta)  a Kimi Code Console key
+  ✻  Amazon Ergo (beta)                       Claude Code on an Amazon Bedrock API key"""
 """The add button's ▾ where Kimi Code is installed: the agent's own entry, *(native,
-experimental)* in one parenthesis, beside the one that runs Claude Code on a Kimi key, which then
-reads :data:`claude_provider.MENU_NAME`; Amazon Ergo's last (0.10.5)."""
+experimental)* in one parenthesis as its mark, beside the one that runs Claude Code on a Kimi
+key, which then reads :data:`claude_provider.MENU_NAME` with its *(beta)*; Amazon Ergo's last,
+beta too (0.10.5)."""
 
 
 @pytest.fixture
@@ -248,10 +249,13 @@ def test_kimi_code_native_opens_its_device_sign_in_in_a_new_kimi_code_slot(
 
 def test_the_two_kimi_entries_are_named_apart_by_their_adapters() -> None:
     """The names come from the adapters, never from a word the page keeps for one agent: the
-    key entry's is ``claude_provider.MENU_NAME``, and an agent whose label is that provider's
-    reads ``(native, experimental)`` after it, one parenthesis (``native_name``)."""
+    key entry's is ``claude_provider.MENU_NAME``, with its provider row's mark, and an agent
+    whose label is that provider's reads ``(native, experimental)`` after it as its mark, one
+    parenthesis (``native_mark``), dim where a beta kind's ``(beta)`` is (RP3c's style)."""
     kinds = {entry.kind: entry for entry in accounts_view.account_kinds(_with())}
-    assert kinds[KIMI_CODE].name == f"{claude_provider.LABEL} (native, experimental)"
-    assert accounts_view.native_name("Kimi Code", core.AGENT) == "Kimi Code (native)"  # stable
+    assert kinds[KIMI_CODE].name == claude_provider.LABEL  # the add button's own words
+    assert kinds[KIMI_CODE].shown == f"{claude_provider.LABEL} (native, experimental)"
+    assert accounts_view.native_mark(core.AGENT) == " (native)"  # a stable agent's
     assert kinds[KIMI_KEY].name == claude_provider.MENU_NAME
+    assert kinds[KIMI_KEY].shown == claude_provider.MENU_NAME + " (beta)"
     assert [entry.kind for entry in kinds.values()][-2:] == [KIMI_KEY, ERGO]

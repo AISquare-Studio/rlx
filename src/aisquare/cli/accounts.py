@@ -181,23 +181,33 @@ BrowserOpt = Annotated[
     ),
 ]
 
+
+def staged_kind(row: claude_provider.Provider) -> str:
+    """``Kimi Code (beta)``: a kind of account on another provider's key as its option's help
+    opens, by its name and its stage's mark (``types.stage_mark``), as the app's add menu
+    names it."""
+    return row.label + row.stage_mark
+
+
 KimiOpt = Annotated[
     bool,
     typer.Option(
         "--kimi",
-        help="A Claude Code account backed by your Kimi Code subscription: asks for the Kimi "
-        "Code Console key (hidden), checks it with Kimi, and makes a slot whose Claude Code "
-        "runs on Kimi. Again later: replaces that slot's key in place.",
+        help=f"{staged_kind(claude_provider.KIMI_ROW)}: a Claude Code account backed by your "
+        "Kimi Code subscription. Asks for the Kimi Code Console key (hidden), checks it with "
+        "Kimi, and makes a slot whose Claude Code runs on Kimi. Again later: replaces that "
+        "slot's key in place.",
     ),
 ]
 ErgoOpt = Annotated[
     bool,
     typer.Option(
         "--ergo",
-        help="A Claude Code account on Amazon Ergo, billed to your AWS account: asks for an "
-        "Amazon Bedrock API key (hidden; long-term, from the Bedrock console), checks it with "
-        "Bedrock, and makes a slot whose Claude Code runs on Ergo through rlx's own local "
-        "Bedrock bridge. Again later: replaces that slot's key in place.",
+        help=f"{staged_kind(claude_provider.ERGO_ROW)}: a Claude Code account on Amazon Ergo, "
+        "billed to your AWS account. Asks for an Amazon Bedrock API key (hidden; long-term, "
+        "from the Bedrock console), checks it with Bedrock, and makes a slot whose Claude Code "
+        "runs on Ergo through rlx's own local Bedrock bridge. Again later: replaces that "
+        "slot's key in place.",
     ),
 ]
 KeyFileOpt = Annotated[
@@ -487,8 +497,11 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             who = Text(f"{status.identity.email} (token missing)", style="yellow")
         provider = status.provider
         if provider is not None:  # a provider-backed slot: where it runs, where an email
-            # would be, and its model, which the plan cell said before it said the tier (#106)
-            who = Text(f"{provider.short} · {provider.region} · {provider.model}")
+            # would be, and its model, which the plan cell said before it said the tier (#106);
+            # a beta kind's mark after its name, dim, as the add menu has it (0.10.5)
+            who = Text(provider.short)
+            who.append(provider.stage_mark, style="dim")
+            who.append(f" · {provider.region} · {provider.model}")
             if not status.signed_in:
                 # Why, in its usage's and doctor's words: a file there may hold no one key.
                 reason = accounts_service.no_key_reason(status.account)

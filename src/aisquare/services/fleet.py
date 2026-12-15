@@ -9528,7 +9528,7 @@ def _verify_burst(store: ContextStore, stored: FleetAgent, seats: _Seats) -> Non
     raise CapacityRefused(
         "capacity_busy",
         f"that would be {seats.burst + 1} agents started above busy_floor = {seats.floor} "
-        f"in the last {seats.hold_minutes:g} min (busy_burst = {seats.burst}) — another "
+        f"in the last {span_said(seats.hold_minutes)} (busy_burst = {seats.burst}) — another "
         f"spawn took the burst's last seat while this one was starting; {_retry(hold, now)}",
         retry_at=hold.until,
     )
@@ -9585,7 +9585,7 @@ def _busy_burst(config: FleetSettings) -> int:
 def _burst_signal(burst: int, minutes: float) -> str:
     """A burst hold's signal, as ``fleet capacity`` and the watcher say it."""
     return (
-        f"burst: {burst} agents started above busy_floor in the last {minutes:g} min, "
+        f"burst: {burst} agents started above busy_floor in the last {span_said(minutes)}, "
         f"busy_burst = {burst}"
     )
 
@@ -9660,13 +9660,38 @@ def _after_stopping_finished(project: ProjectInfo, live: int, notes: list[str]) 
 def _held(project: ProjectInfo, live: int, floor: int, hold: Hold, now: datetime) -> str:
     """A hold's refusal: the signal, its value and threshold, and the earliest retry."""
     ago = int((now - hold.held_at).total_seconds())
-    read = f", read {ago // 60}m {ago % 60:02d}s ago" if ago > 0 else ""
+    read = f", read {left_said(ago)} ago" if ago > 0 else ""
     return (
         f"{_name(project)} is held, nothing started: it runs {live} live agents "
         f"(busy_floor = {floor}) and the machine is busy — {hold.signal}{read}; "
         f"{_retry(hold, now)}; a number for max_agents_per_project in [fleet] turns auto "
         "admission off"
     )
+
+
+def span_said(minutes: float) -> str:
+    """A hold or a burst's window (``busy_hold_minutes``) as a person reads it: ``15 s`` under
+    a minute, as the default's 0.25 is (0.10.5), and ``5 min`` from a minute up, as it read
+    before: never ``0.25 min``."""
+    return f"{minutes * 60:g} s" if minutes < 1 else f"{minutes:g} min"
+
+
+def left_said(seconds: int) -> str:
+    """How long until a hold lifts, or since it was read, in whole seconds: ``11 s`` under a
+    minute, never ``0m 11s``, and ``4m 59s`` from a minute up, as it read before."""
+    return f"{seconds} s" if seconds < 60 else f"{seconds // 60}m {seconds % 60:02d}s"
+
+
+def retry_said(until: datetime, now: datetime | None = None) -> str:
+    """When a hold lifts, as ``fleet capacity`` says it: ``in 15 s`` under a minute, where
+    ``core.format_reset`` (an account reset's words) would round it up to ``in 1m``; from a
+    minute up, its words (``in 4m``, ``in 3h 10m (18:00)``). ``now``: the fleet's clock when
+    ``None``."""
+    moment = now if now is not None else _now()
+    left = int((until - moment).total_seconds())
+    if 0 < left < 60:
+        return f"in {left} s"
+    return claude_accounts_core.format_reset(until, now=moment)
 
 
 def _retry(hold: Hold, now: datetime) -> str:
@@ -9676,7 +9701,7 @@ def _retry(hold: Hold, now: datetime) -> str:
     the one it refused."""
     left = max(int((hold.until - now).total_seconds()), 0)
     at = hold.until.astimezone().isoformat(timespec="seconds")
-    return f"retry at {at} or later (in {left // 60}m {left % 60:02d}s)" + prog.shell_advice(
+    return f"retry at {at} or later (in {left_said(left)})" + prog.shell_advice(
         f"; while `{prog.word()} watch` runs, it wakes this project's manager when a seat frees up"
     )
 
@@ -9739,7 +9764,7 @@ def freed_holds(now: datetime | None = None) -> list[Freed]:
                 continue
             why = (
                 f"fewer than busy_burst = {_busy_burst(config)} agents started above "
-                f"busy_floor in the last {_hold_minutes(config):g} min"
+                f"busy_floor in the last {span_said(_hold_minutes(config))}"
                 if _busy_burst(config)
                 else "busy_burst = 0: the burst guard holds nothing now"
             )
@@ -10068,7 +10093,7 @@ def capacity() -> CapacityReport:
         else:
             reason = (  # words, not settings: the Doctor's row says it in the app (R13)
                 f"a spawn would be admitted, held in {', '.join(held)}: {burst} agents "
-                f"started in the last {minutes:g} min with {busy_floor} or more running, the "
+                f"started in the last {span_said(minutes)} with {busy_floor} or more running, the "
                 "most a project may start in that time"
             )
     elif report.auto and report.busy is not None:

@@ -524,28 +524,38 @@ def account_name(account: ClaudeAccount, statuses: Iterable[ClaudeAccountStatus]
     names it (``accounts_service.display_name``, the 0.10.2 UX audit's Q1), its identity read
     off ``statuses`` (the dialog's one accounts read: no file read here). Its built-in name,
     ``account 2``, only while it is signed in as no one or not read yet (finding 7 of #4295:
-    the no-account option said ``account 2`` of an account every other page names by email)."""
-    identity = next(
+    the no-account option said ``account 2`` of an account every other page names by email).
+    A provider's slot with no alias reads as its kind, as Spawn's list names it
+    (``Amazon Ergo (beta)``, :func:`account_choice`)."""
+    found = next(
         (
-            status.identity
+            status
             for status in statuses
             if (status.account.agent, status.account.slot) == (account.agent, account.slot)
         ),
         None,
     )
+    identity = found.identity if found is not None else None
+    provider = found.provider if found is not None else None
+    if not account.alias and identity is not None and provider is not None:
+        return provider.shown
     return accounts_service.display_name(account, identity)
 
 
 def account_choice(status: ClaudeAccountStatus, mark: Text | None = None) -> str | Text:
     """``2 · me@example.com``, ``3 · work · w@example.com`` for an aliased one: the slot, then
     who it is as the Accounts page and the target picker name it (Q1), never its built-in
-    ``account 2``; ``2 · not signed in`` for one signed in as no one.
+    ``account 2`` (finding 7 of #4295); ``2 · not signed in`` for one signed in as no one. A
+    provider's slot names its kind as the add menu does, a beta one with its mark
+    (``4 · Kimi Code (beta)``, ``5 · aws · Amazon Ergo (beta)``: ``AccountProvider.shown``).
 
     With ``mark``, its agent's first, as the Accounts page's rows carry it
     (``views.accounts.agent_mark``: ``✻  2 · me@example.com``, ``>_ 5 · w@example.com``): for a
     list of more than one agent's accounts. The agent's name would not fit: at 80 columns the
     field is 36 cells, and ``Claude Code · 2 ·`` before an email wrapped it onto two lines."""
     who = status.identity.email if status.identity is not None else "not signed in"
+    if status.identity is not None and status.provider is not None:
+        who = status.provider.shown
     named = [status.account.alias, who] if status.account.alias else [who]
     plain = " · ".join([str(status.account.slot), *named])
     # Appended as data, never markup: an alias and an email are the user's.

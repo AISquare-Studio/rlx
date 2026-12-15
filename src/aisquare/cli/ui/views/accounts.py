@@ -99,7 +99,7 @@ from aisquare.cli.ui.terminal import InPlaceField, TerminalPane
 from aisquare.cli.ui.ticks import while_running
 from aisquare.core import browser, paths
 from aisquare.core import claude_accounts as core
-from aisquare.core.agent_adapters import get_adapter, mark_of, stage_mark_of
+from aisquare.core.agent_adapters import claude_provider, get_adapter, mark_of, stage_mark_of
 from aisquare.core.agent_adapters.claude_provider import ERGO as ERGO_NAME
 from aisquare.core.config import FleetSettings
 from aisquare.core.store import store_session
@@ -881,6 +881,17 @@ def kept_tooltip(
 DISABLED_WORD = "disabled"
 """What a disabled account's name cell says on its second line (:func:`name_text`)."""
 
+BETA_MEANS = "it works, it is new, and it may change"
+"""What a beta kind of account is, for a person: the name's hover on its row says it."""
+
+def stage_word(status: ClaudeAccountStatus) -> str:
+    """``beta`` for an account of a kind rlx ships as beta (a Kimi Code or Amazon Ergo
+    account: its provider row's ``release_stage``), ``""`` for a stable kind's (Claude Code's,
+    Codex's)."""
+    provider = status.provider
+    found = claude_provider.provider_row(provider.name) if provider is not None else None
+    return found.release_stage if found is not None and found.release_stage != "stable" else ""
+
 
 def name_text(status: ClaudeAccountStatus) -> Text:
     """The name's cell: ``me@example.com``, or ``work`` and the email after it, dim; a slot
@@ -888,7 +899,12 @@ def name_text(status: ClaudeAccountStatus) -> Text:
     Cyan, dim while the account is disabled, and :data:`DISABLED_WORD` under it, dim: in words,
     at every width. At #824's head a disabled row said so by its dimmed name alone wherever the
     table is narrow (120 columns and less), its *Enable* folded into its ⋯ (K1T, seq 8711;
-    K2b's addendum 3); the row is two lines tall, so the name is never cut for it."""
+    K2b's addendum 3); the row is two lines tall, so the name is never cut for it.
+
+    An account of a beta kind (Kimi Code, Amazon Ergo: :func:`stage_word`) says ``beta`` on
+    that line too, dim, after ``disabled`` where both are said: the word the add menu's
+    ``(beta)`` says, where a mark after the name would be cut (``Amazon Bedrock key (beta)``
+    is wider than the column)."""
     account = status.account
     text = Text(
         accounts_service.display_name(account, status.identity),
@@ -897,8 +913,10 @@ def name_text(status: ClaudeAccountStatus) -> Text:
     email = status.identity.email if status.identity is not None else None
     if account.alias and email:
         text.append(f" {email}", style="dim")
-    if account.disabled:
-        text.append(f"\n{DISABLED_WORD}", style="dim")
+    under = [DISABLED_WORD] if account.disabled else []
+    under += [word] if (word := stage_word(status)) else []
+    if under:
+        text.append("\n" + " · ".join(under), style="dim")
     return text
 
 
@@ -1254,16 +1272,16 @@ def add_label(name: str) -> str:
 NATIVE = "native"
 """What the add menu writes after the name of an agent that bears a Claude Code provider's name
 (Kimi Code's), told apart from the entry that runs Claude Code on that provider's key: in one
-parenthesis with its release stage, *Kimi Code (native, experimental)* (:func:`native_name`)."""
+parenthesis with its release stage, *Kimi Code (native, experimental)* (:func:`native_mark`)."""
 
 
-def native_name(label: str, agent: str) -> str:
-    """``label`` with :data:`NATIVE` and ``agent``'s release stage in one parenthesis: ``Kimi
-    Code (native, experimental)``, and ``Kimi Code (native)`` once the agent is stable, whose
-    stage mark is none (``types.stage_mark``). Two parentheses read as two asides (the manager,
-    #861)."""
+def native_mark(agent: str) -> str:
+    """``" (native, experimental)"``: :data:`NATIVE` and ``agent``'s release stage in one
+    parenthesis, the add menu's mark after Kimi Code's name (``AccountKind.stage``, dim, where a
+    beta kind's ``(beta)`` is), and ``" (native)"`` once the agent is stable, whose stage mark
+    is none (``types.stage_mark``). Two parentheses read as two asides (the manager, #861)."""
     stage = stage_mark_of(agent).strip().removeprefix("(").removesuffix(")")
-    return f"{label} ({', '.join(word for word in (NATIVE, stage) if word)})"
+    return f" ({', '.join(word for word in (NATIVE, stage) if word)})"
 
 
 def account_kinds(
@@ -1272,12 +1290,13 @@ def account_kinds(
     """Every kind of account the add button's ▾ adds (#106), in its order: Claude Code, each
     other agent with account slots (Codex, Kimi Code), Kimi — Claude Code on a Kimi Code Console
     key — and Amazon Ergo — Claude Code on an Amazon Bedrock API key —, each installed when
-    Claude Code is. Each by its agent's mark and its name with its release
-    stage (``types.stage_mark``), and what is installed or how to install it. An agent whose
-    name is that provider's too (``claude_provider.LABEL``: Kimi Code the agent) reads
-    ``(native, experimental)`` after it (:func:`native_name`), and the Kimi-key entry then
-    reads ``claude_provider.MENU_NAME``, so the two Kimi entries are told apart (#112); with
-    no native entry listed it reads as before.
+    Claude Code is. Each by its agent's mark and its name with its release stage
+    (``types.stage_mark``, ``AccountKind.stage``: Kimi Code's and Amazon Ergo's ``(beta)``, the
+    provider row's ``release_stage``), and what is installed or how to install it. An agent
+    whose name is that provider's too (``claude_provider.LABEL``: Kimi Code the agent) reads
+    ``(native, experimental)`` after it, as its mark (:func:`native_mark`), and the Kimi-key
+    entry then reads ``claude_provider.MENU_NAME``, so the two Kimi entries are told apart
+    (#112); with no native entry listed it reads as before.
 
     Every kind is listed, installed or not: Codex's *Add* hid until Codex was installed, and
     the owner asked where Codex was. An opt-in agent (``AgentAccounts.opt_in``, Kimi Code's) is
@@ -1291,7 +1310,6 @@ def account_kinds(
     One is the default, the button's own (``AccountKind.default``): ``chosen``, the kind last
     chosen from the ▾, or Claude Code where that is none, not installed, or no longer listed."""
     from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY, AccountKind
-    from aisquare.core.agent_adapters import claude_provider
 
     unread = ClaudeInstall(installed=True)  # no frame yet: nothing known, nothing refused
     claude = overview.claude if overview is not None else unread
@@ -1306,15 +1324,13 @@ def account_kinds(
             continue  # decision 103: offered only where installed or with a slot
         found = installs.get(agent) if overview is not None else unread
         installed, words = install_words(agent, found)
-        label = core.agent_label(agent)
-        if label == claude_provider.LABEL:  # the agent the Kimi-key entry below is not
-            name = native_name(label, agent)
-        else:
-            name = label + stage_mark_of(agent)
         mark = marks.get(agent, Text())
-        kinds.append(AccountKind(agent, mark, name, words or "installed", installed))
+        name = core.agent_label(agent)
+        # The agent the Kimi-key entry below is not: its parenthesis says so (native_mark).
+        stage = native_mark(agent) if name == claude_provider.LABEL else stage_mark_of(agent)
+        kinds.append(AccountKind(agent, mark, name, words or "installed", installed, stage=stage))
     # Past Claude Code's own entry, the first: an agent's named Kimi Code is the native one.
-    native = any(each.name.startswith(claude_provider.LABEL) for each in kinds[1:])
+    native = any(each.name == claude_provider.LABEL for each in kinds[1:])
     if not ready:
         kimi = f"needs Claude Code · {install_hint(core.AGENT)}"
     elif native:
@@ -1322,13 +1338,17 @@ def account_kinds(
     else:
         kimi = "Claude Code on a Kimi Code Console key"
     kimi_name = claude_provider.MENU_NAME if native else claude_provider.LABEL
-    kinds.append(AccountKind(KIMI_KEY, claude_mark, kimi_name, kimi, ready))
+    stage = claude_provider.KIMI_ROW.stage_mark
+    kinds.append(AccountKind(KIMI_KEY, claude_mark, kimi_name, kimi, ready, stage=stage))
     ergo = (
         "Claude Code on an Amazon Bedrock API key"
         if ready
         else f"needs Claude Code · {install_hint(core.AGENT)}"
     )
-    kinds.append(AccountKind(ERGO, claude_mark, claude_provider.ERGO_LABEL, ergo, ready))
+    stage = claude_provider.ERGO_ROW.stage_mark
+    kinds.append(
+        AccountKind(ERGO, claude_mark, claude_provider.ERGO_LABEL, ergo, ready, stage=stage)
+    )
     at = next((i for i, each in enumerate(kinds) if each.kind == chosen and each.installed), 0)
     own = kinds[at]
     words = " · ".join(filter(None, (own.detail, "the default"))) if own.installed else own.detail
@@ -1981,7 +2001,7 @@ class AccountRow(Vertical, can_focus=True):
                 if not core.auto_selectable(account)
                 else ""
             )
-            name = text.plain.split("\n", 1)[0]  # its first line: the second says disabled
+            name = text.plain.split("\n", 1)[0]  # its first line: the second, disabled or beta
             said = f"{name}{disabled} — double-click (or Enter / F2) to rename"
             plan = f" · {self.status.subscription}" if self.status.subscription else ""
             if self.status.workspace is not None:
@@ -1991,7 +2011,10 @@ class AccountRow(Vertical, can_focus=True):
                 plan += f"\n{refused.short}: {refused.why}\nfix: {refused.fix}"
             provider = self.status.provider
             model = f" · {provider.model}" if provider is not None else ""
-            return f"{said}\nslot {self.ref}{plan}{model}"
+            found = claude_provider.provider_row(provider.name) if provider is not None else None
+            stage = stage_word(self.status)
+            beta = f"\n{found.label} is in {stage}: {BETA_MEANS}" if found and stage else ""
+            return f"{said}\nslot {self.ref}{plan}{model}{beta}"
         if key in (SESSION_WINDOW, MONTH_WINDOW) and (spent := spend_tooltip(self.usage)):
             return spent  # pay per token: its dollars and how they were reckoned
         if key == "plan" and PLAN_PARTS in (self.status.subscription or ""):
@@ -2319,13 +2342,14 @@ class AccountsView(SavesAsYouGo, Vertical):
         return next(entry for entry in kinds if entry.default)
 
     def _paint_add(self) -> None:
-        """The add button's words: the kind it adds, and on hover that ▾ changes it."""
-        name = self._own_kind().name
+        """The add button's words: the kind it adds, and on hover that kind with its stage's
+        mark (``Amazon Ergo (beta)``, as the ▾ names it) and that ▾ changes it."""
+        own = self._own_kind()
         add = self.query_one("#claude-add", Button)
-        if str(add.label) != (words := add_label(name)):
+        if str(add.label) != (words := add_label(own.name)):
             add.label = words
             add.refresh(layout=True)  # Textual repaints a new label in the old one's width
-        add.tooltip = f"add a new {name} account · ▾ changes which kind this button adds"
+        add.tooltip = f"add a new {own.shown} account · ▾ changes which kind this button adds"
 
     def _paint_claude(self, overview: AccountsOverview) -> None:
         self._paint_add()

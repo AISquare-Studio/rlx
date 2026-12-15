@@ -329,7 +329,7 @@ def test_its_release_stage_marks_its_name_wherever_an_agent_is_chosen_or_seen(
     found = ClaudeInstall(installed=True, binary=f"/opt/bin/{third.binary}", version="1.0")
     overview = AccountsOverview(claude=ClaudeInstall(installed=True), installs={third.id: found})
     [entry] = [kind for kind in account_kinds(overview) if kind.kind == third.id]
-    assert entry.name == shown and entry.installed
+    assert entry.shown == shown and entry.installed
     assert entry.detail.startswith("1.0 · /opt/bin/")
     assert f", {third.id}{mark}" in agents_named()
     assert accounts_cli.whose_account_help().endswith(f" or {third.id}{mark}.")
