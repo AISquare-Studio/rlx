@@ -1200,6 +1200,9 @@ class HelpScreen(ModalScreen[None]):
         text.append("  ● Codex: 1 account · 70% left\n", style="bold cyan")
         text.append("     another agent's accounts (Codex's), read the same way, on a line\n")
         text.append("     of their own under the first\n")
+        text.append("  ~58%", style="bold cyan")
+        text.append("  an old figure: the last reading of an account whose token has\n")
+        text.append("     expired, which its next session renews; it still counts\n")
         text.append("\nEsc closes this", style="dim")
         return text
 

@@ -4438,7 +4438,7 @@ def fleet_headroom(
     readings: Mapping[int, ClaudeUsage],
     *,
     now: datetime | None = None,
-    held_out: bool = False,
+    once_signed_in: bool = False,
 ) -> HeadroomSummary:
     """How much room the fleet has LEFT, from readings already taken. No network; on disk, only
     each slot's marker, which says whether a Kimi slot is in automatic selection
@@ -4470,8 +4470,8 @@ def fleet_headroom(
       account whose week resets first, and when.
 
     ``accounts`` are the accounts to summarise (disabled ones are skipped, and so is one an
-    automatic pick is held out of until its owner enables it, a Kimi slot not opted in, unless
-    ``held_out``: :func:`read_fleet_headroom` counts those too);
+    automatic pick is held out of until its owner enables it, a Kimi slot not opted in:
+    :func:`counts_in_fleet`);
     ``readings`` is slot → reading (:func:`cached_usage`'s, for one agent's accounts, whose
     numbers are their own: ``read_fleet_headroom``), and an account without one has not been
     read yet; :func:`fleet_headroom_by_account` takes readings by agent and number, for every
@@ -4479,9 +4479,19 @@ def fleet_headroom(
     read shows) counts only while it is under :data:`USAGE_MAX_AGE_SECONDS` old at ``now``;
     an older one is not the fleet's room (review of #408, MAJ-1). Its windows that have reset
     are already empty (``_without_reset_windows``).
+
+    ``once_signed_in`` is the line under *Settings*' own (:func:`read_fleet_headroom`), for the
+    accounts of an agent whose every slot waits for its owner's opt-in (a native Kimi Code
+    account: :func:`counts_once_signed_in`). Such an account counts before that opt-in; and
+    once its token has expired, which rlx never renews (its next session does), it still
+    counts, with its last reading however old, or with none (:attr:`HeadroomSummary.stale`).
+    A reading that old is in ``usable`` and in ``percent left``, which the line draws as an
+    old figure, and nowhere else: no per-account field has it, so an agent's row and the
+    tray's room show live figures alone. Every other account is weighed as above, with it
+    or without.
     """
     keyed = {account_key(a): readings[a.slot] for a in accounts if a.slot in readings}
-    return fleet_headroom_by_account(accounts, keyed, now=now, held_out=held_out)
+    return fleet_headroom_by_account(accounts, keyed, now=now, once_signed_in=once_signed_in)
 
 
 def fleet_headroom_by_account(
@@ -4489,19 +4499,16 @@ def fleet_headroom_by_account(
     readings: Mapping[AccountKey, ClaudeUsage],
     *,
     now: datetime | None = None,
-    held_out: bool = False,
+    once_signed_in: bool = False,
 ) -> HeadroomSummary:
     """:func:`fleet_headroom`, from readings by :data:`AccountKey` (:func:`usage_by_account`'s):
     each account counts on its own, two in one number (a 0.9.2 rollback's) too (#106). The
     per-number fields (``left_by_slot`` and the rest, 0.9.2's keys) give such a number's figure
     as Claude Code's account's (:func:`_by_number`); :attr:`HeadroomSummary.limit_by_account`
-    and ``week_left_by_account`` give each account's. ``held_out``: every account that is not
-    disabled counts, one held out of automatic selection too (:func:`counts_in_fleet`)."""
-    enabled = [
-        account
-        for account in accounts
-        if (not account.disabled if held_out else counts_in_fleet(account))
-    ]
+    and ``week_left_by_account`` give each account's. ``once_signed_in`` is
+    :func:`fleet_headroom`'s."""
+    counts = counts_once_signed_in if once_signed_in else counts_in_fleet
+    enabled = [account for account in accounts if counts(account)]
     read = [readings[key] for key in map(account_key, enabled) if key in readings]
     needs_login = sum(1 for reading in read if reading.needs_login)
     if not enabled:
@@ -4515,13 +4522,25 @@ def fleet_headroom_by_account(
     resets: list[tuple[datetime, int, str]] = []
     taken: list[datetime] = []
     oldest = (now or _now()) - timedelta(seconds=USAGE_MAX_AGE_SECONDS)
+    old: list[float] = []  # the share left, as last read, of an account counted on no live one
+    unread = 0
     for account in enabled:
         key = account_key(account)
         reading = readings.get(key)
         used = headroom_percent(reading) if reading is not None else None
+        # A token only the account's next session renews: the account is still one a spawn
+        # runs on, so it counts, with what was last read of it.
+        waits = once_signed_in and reading is not None and _waits_for_its_session(account, reading)
         if reading is None or used is None:
+            unread += waits
             continue
         if is_kept(reading) and (reading.fetched_at is None or reading.fetched_at < oldest):
+            if waits:
+                # An old figure is the line's alone, which draws it as one. It is no room
+                # now: not an agent row's figure, the tray's room or a week's.
+                old.append(min(100.0, max(0.0, 100.0 - used)))
+                if reading.fetched_at is not None:
+                    taken.append(reading.fetched_at)
             continue
         left_by[key] = min(100.0, max(0.0, 100.0 - used))
         used_by[key] = used
@@ -4533,14 +4552,20 @@ def fleet_headroom_by_account(
                 resets.append((reading.week_resets_at, account.slot, account.agent))
         if reading.fetched_at is not None:
             taken.append(reading.fetched_at)
-    if not left_by:
+    shares = [*left_by.values(), *old]
+    if not shares:
+        if unread:  # signed in, and nothing read of them: counted, with no figure
+            return HeadroomSummary(
+                level="unknown", usable=unread, stale=unread, needs_login=needs_login
+            )
         return HeadroomSummary(level="empty", needs_login=needs_login)
-    mean = sum(left_by.values()) / len(left_by)
+    mean = sum(shares) / len(shares)
     soonest = min(resets, default=None)
     return HeadroomSummary(
         level=headroom_level(mean),
         percent_left=mean,
-        usable=len(left_by),
+        usable=len(shares) + unread,
+        stale=len(old) + unread,
         needs_login=needs_login,
         left_by_slot=_by_number(left_by),
         limit_by_slot=_by_number(used_by),
@@ -4566,6 +4591,45 @@ def counts_in_fleet(account: ClaudeAccount) -> bool:
     them (:func:`counted_words`) apply, so the line never counts an account whose figures it
     leaves out (#124 FL1)."""
     return not account.disabled and core.auto_selectable(account)
+
+
+def _waits_for_opt_in(account: ClaudeAccount) -> bool:
+    """Whether every slot of ``account``'s agent waits for its owner's opt-in
+    (``AgentAccounts.opt_in``: a native Kimi Code account, decision 100). Not a Claude Code
+    slot on a Kimi key, which waits by its provider (``core.needs_opt_in``)."""
+    try:
+        return core.kind(account.agent).opt_in
+    except ValueError:
+        return False
+
+
+def counts_once_signed_in(account: ClaudeAccount) -> bool:
+    """Whether ``account`` counts on its agent's line under *Settings*
+    (:func:`read_fleet_headroom`): as :func:`counts_in_fleet` says, and an account of an agent
+    whose every slot waits for its owner's opt-in (:func:`_waits_for_opt_in`) from its sign-in
+    on, before ``accounts enable``. A spawn, a role's preset or a default can name it, and its
+    usage was always read there; two signed-in Kimi Code accounts read ``0 accounts`` (the
+    owner, 2026-12-15).
+
+    Its agent's accounts alone. Claude Code's line, the tray's room and ``fleet.json`` are as
+    released: a Claude Code slot on a Kimi key that is not enabled stays out of them
+    (:func:`counts_in_fleet`). What an automatic pick may take is ``core.auto_selectable``'s
+    to say, here as everywhere."""
+    if account.disabled:
+        return False
+    return _waits_for_opt_in(account) or core.auto_selectable(account)
+
+
+def _waits_for_its_session(account: ClaudeAccount, reading: ClaudeUsage) -> bool:
+    """Whether ``reading`` is all there is of ``account`` until its next session: its token
+    has expired, and rlx never renews one of its agent's (a native Kimi Code account's, whose
+    renewal is Kimi Code's own, in that session; ``kimi_accounts.usage``). Its last good
+    reading, kept (``last_failed_cause``), or none (``cause``). Never a login to give
+    (``needs_login``), which the line's ``⚠`` says."""
+    if reading.needs_login or not _waits_for_opt_in(account):
+        return False
+    cause = reading.last_failed_cause if reading.available else reading.cause
+    return cause is UsageCause.token_expired
 
 
 def limit_by_account(
@@ -4706,11 +4770,11 @@ def read_fleet_headroom(
     status line's dot is the room left across the Claude accounts); a slot that is not
     signed in is never fetched, and with none signed in the level is ``empty``.
 
-    Enabled here is not disabled: an account held out of automatic selection until its owner
-    opts it in (a Kimi slot, decision 100) counts, as its usage was always read here. It is
-    one a spawn, a role's preset or a default can name, so the sidebar's line and the tray
-    count it; two signed-in Kimi Code accounts read ``0 accounts`` (the owner, 2026-12-15).
-    What an automatic pick may take is :func:`counts_in_fleet`'s to say, as before.
+    The summary returned is the line's (``once_signed_in``, :func:`fleet_headroom`): a native
+    Kimi Code account counts from its sign-in on, and after its token expired. Claude Code's
+    accounts are weighed as released, and so is every agent's for ``fleet.json``, which has one
+    rule whoever writes it (this read, ``accounts usage``): :func:`counts_in_fleet`, on
+    readings fresh enough to be the fleet's room.
     """
     listed = (
         [account for account in list_accounts() if account.agent == agent]
@@ -4720,8 +4784,14 @@ def read_fleet_headroom(
     signed = signed_in_slots(listed, now=now)
     candidates = [account for account in listed if not account.disabled and account.slot in signed]
     readings = cached_usage(candidates, max_age=max_age, force=force, now=now, fetch=fetch)
-    summary = fleet_headroom(candidates, readings, now=now, held_out=True)
-    write_statusline_fleet(summary, candidates, now=now, readings=readings)
+    summary = fleet_headroom(candidates, readings, now=now, once_signed_in=True)
+    # The two rules are one where no account waits for an opt-in of its agent's.
+    released = (
+        fleet_headroom(candidates, readings, now=now)
+        if any(_waits_for_opt_in(account) for account in candidates)
+        else summary
+    )
+    write_statusline_fleet(released, candidates, now=now, readings=readings)
     return summary
 
 

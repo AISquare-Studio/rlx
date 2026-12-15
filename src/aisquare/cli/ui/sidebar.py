@@ -1031,7 +1031,12 @@ def _append_agent(
     ``● Claude: 2 accounts · 58% left ⚠``, its dot, the agent, its usable accounts, the room
     LEFT across them in the dot's colour, and a ``⚠`` when one needs a login. ``room`` is the
     cells the line has: `` left`` gives way first, then the figure, never the ``⚠`` (something to
-    do). Before the first reading, the agent's name alone."""
+    do). Before the first reading, the agent's name alone.
+
+    A figure that stands on an old reading (``HeadroomSummary.stale``: an account whose token
+    has expired, counted with what was last read of it) is drawn as one, ``~58%`` in the
+    words' tone, never in a band's colour: ``● Kimi: 2 accounts · ~58%``. With nothing read of
+    them, the count alone."""
     line = Text()
     dot, colour = headroom_dot(headroom, every_needs_login=every_needs_login)
     words = palette.muted if palette is not None else "dim"
@@ -1053,6 +1058,8 @@ def _append_agent(
     if headroom.percent_left is not None:
         # The figure the dot's band stands for (#287): percent LEFT, in the dot's colour.
         figure = f"{round(headroom.percent_left)}%"
+        if headroom.stale:
+            figure, figured = f"~{figure}", words
         for said in (" left", ""):
             if room is None or line.cell_len + cell_len(f" · {figure}{said}{warning}") <= room:
                 line.append(" · ", style=words)
