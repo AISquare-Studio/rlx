@@ -922,7 +922,7 @@ def denied_rules(provider: SlotProvider) -> list[str]:
     its new place."""
     if not provider.spec.denied:
         return []
-    key = Path(os.path.abspath(provider.key_path))
+    key = provider.key_path.absolute()
     places = [(key, key.parent)]
     real = (Path(os.path.realpath(key)), Path(os.path.realpath(key.parent)))
     if real not in places:
