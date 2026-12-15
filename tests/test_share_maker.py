@@ -15,6 +15,7 @@ import json
 import shlex
 import subprocess
 import sys
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1053,6 +1054,31 @@ def test_another_windows_write_is_waited_for(monkeypatch: pytest.MonkeyPatch) ->
         maker.page_now(week(), CardChoices(hours=False), pressed="hours")
     assert maker._kept_path().read_bytes() == before
     maker.page_now(week(), CardChoices(hours=False), pressed="hours")
+    kept = maker.ticks_kept()
+    assert kept is not None and kept.hours is False
+
+
+def test_a_write_waits_out_another_windows_and_lands(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another window holds ``making.lock`` for a moment: this one waits for it, up to
+    ``KEEP_WAIT``, and then writes. A write that gave up at once lost a press in every other
+    run of three windows."""
+    _start(monkeypatch, CardChoices(hours=True))
+    _there()
+    monkeypatch.setattr(maker, "KEEP_WAIT", 1.0)
+    held, free = threading.Event(), threading.Event()
+
+    def another_window() -> None:
+        with locking.holding(paths.share_dir() / "making.lock", wait_s=1):
+            held.set()
+            free.wait(0.2)
+
+    other = threading.Thread(target=another_window)
+    other.start()
+    try:
+        assert held.wait(5)
+        maker.page_now(week(), CardChoices(hours=False), pressed="hours")
+    finally:
+        other.join(5)
     kept = maker.ticks_kept()
     assert kept is not None and kept.hours is False
 

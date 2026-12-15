@@ -63,6 +63,14 @@ SHOW_WORKER = "your-week-show"
 ACCOUNT_WORKER = "your-week-account"
 MAKER_WORKER = "your-week-maker"
 KEEP_WORKER = "your-week-keep"
+KEEP_TRIES = 5
+"""How many times a keep is tried before the page says it could not be."""
+KEEP_AGAIN = 1.0
+"""Seconds before a keep that could not be written is tried again."""
+NOT_KEPT = (
+    "Your card's choices could not be passed to your agent. Change one again in Your week before "
+    "you ask it to post."
+)
 PLACE_WORKER = "your-week-place"
 
 VIEW_ID = "your-week"
@@ -401,6 +409,8 @@ class YourWeekView(VerticalScroll, can_focus=False):
         self._told: object = None
         """The choices last kept for their agent (:meth:`_keep_for_the_agent`)."""
         self._keeping = threading.Lock()
+        self._keep_tries = 0
+        """Keeps in a row that could not be written (:meth:`_not_kept`)."""
         self._asked = 0
         self.set_reactive(YourWeekView.when, when)
 
@@ -673,11 +683,34 @@ class YourWeekView(VerticalScroll, can_focus=False):
             with self._keeping:
                 if self.week is not None:
                     found, choices, seen = self.week, self.choices, self._seen
-                    maker.page_now(found, choices, seen=seen, pressed=pressed)
+                    try:
+                        maker.page_now(found, choices, seen=seen, pressed=pressed)
+                    except Exception:  # another window's write past the wait, a disk that refused
+                        self._on_ui(self._not_kept, pressed, tries)
+                        return
+                    self._on_ui(self._kept_ok)
 
+        tries = self._keep_tries
         self.run_worker(
             keep_them, name=KEEP_WORKER, group=KEEP_WORKER, thread=True, exit_on_error=False
         )
+
+    def _not_kept(self, pressed: str | None, tries: int) -> None:
+        """A keep that could not be written: nothing counts as kept, and it is tried again shortly,
+        a few times, so that a press never quietly differs from what reaches the agent. Past the
+        last, the page says so; its next change tries again."""
+        self._told = None
+        if not self.is_attached:
+            return
+        if tries + 1 < KEEP_TRIES:
+            self._keep_tries = tries + 1
+            self.set_timer(KEEP_AGAIN, lambda: self._keep_for_the_agent(pressed=pressed))
+            return
+        self._keep_tries = 0
+        self.app.notify(NOT_KEPT, severity="warning", timeout=12, markup=False)
+
+    def _kept_ok(self) -> None:
+        self._keep_tries = 0
 
     def _set_select(
         self, selector: str, options: list[tuple[str, str]], value: str | None = None

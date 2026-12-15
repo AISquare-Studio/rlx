@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import sqlite3
+import subprocess
+import sys
 import textwrap
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -1249,28 +1252,37 @@ def _listed(
 
 
 @pytest.mark.parametrize(
-    ("pressed", "shown"),
+    ("set_before", "shown"),
     [
-        (("names",), {"hours": True, "names": False}),
-        ((), {"hours": True, "names": False}),  # never pressed: names off, as a page opens
-        (("hours",), {"hours": False, "names": False}),
+        ({"names": False}, {"hours": True, "names": False, "mark": True}),
+        ({}, {"hours": True, "names": False, "mark": True}),  # names off, as a page opens
+        ({"hours": False}, {"hours": False, "names": False, "mark": True}),
+        ({"names": True, "hours": False}, {"hours": False, "names": True, "mark": True}),
+        ({"names": True, "mark": False}, {"hours": True, "names": True, "mark": False}),
     ],
-    ids=["names off by a press", "nothing pressed", "hours off by a press"],
-)
+    ids=[
+        "names off by a press", "nothing pressed", "hours off by a press",
+        "hours alone, names on in both", "the mark alone, names on in both",
+    ],
+)  # fmt: skip
 def test_a_window_more_private_than_the_start_keeps_the_agent_to_it(
-    out: Out, monkeypatch: pytest.MonkeyPatch, pressed: tuple[str, ...], shown: dict[str, bool]
+    out: Out,
+    monkeypatch: pytest.MonkeyPatch,
+    set_before: dict[str, bool],
+    shown: dict[str, bool],
 ) -> None:
     """This window shows a tick off before any agent; another, still showing it on, presses
-    *Start*. The frame tells this one of the agent: what reaches the agent is what it shows."""
+    *Start*. The frame tells this one of the agent: what reaches the agent is what it shows, for
+    each tick, not only the names."""
     from tests import test_share_maker as agent
 
     monkeypatch.setattr(maker, "_start", lambda _message, _size: None)
 
     async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
-        for tick in pressed:
-            view.query_one(f"#week-{tick}", Checkbox).value = False
-        await settle_page(app)
-        maker.start(week(), CardChoices(hours=True, names=True))  # the other window's Start
+        for tick, on in set_before.items():
+            view.query_one(f"#week-{tick}", Checkbox).value = on
+            await settle_page(app)
+        maker.start(week(), CardChoices(hours=True, names=True, mark=True))  # the other's Start
         agent._there()
         theirs = maker.at_work()
         assert theirs is not None
@@ -1283,15 +1295,195 @@ def test_a_window_more_private_than_the_start_keeps_the_agent_to_it(
     _page(go)
     kept = maker.ticks_kept()
     assert kept is not None
-    assert (kept.hours, kept.names) == (shown["hours"], shown["names"])
-    assert maker._making()[0].projects == ()
+    assert (kept.hours, kept.names, kept.mark) == (shown["hours"], shown["names"], shown["mark"])
+    named = ("atlas-api", "harbor-web") if shown["names"] else ()
+    assert maker._making()[0].projects == named
     maker.hand_in(agent._write_draft())
     agent._turn("post it on linkedin")
     maker.open_for_person("linkedin", 1, environ=agent.ENV)
     (png,) = out.pngs
-    assert f"hours={shown['hours']}".encode() in png and b"names=False" in png
+    for tick, on in shown.items():
+        assert f"{tick}={on}".encode() in png, tick
     (link,) = out.opened
     assert "atlas-api" not in link and "harbor-web" not in link
+
+
+@pytest.fixture
+def keep_soon(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A keep that cannot be written is tried again at once, not in a second."""
+    monkeypatch.setattr(page, "KEEP_AGAIN", 0.05, raising=False)
+
+
+async def _kept_off(app: Shelf, pilot: Pilot[None], tick: str = "names") -> bool:
+    """Until what was kept for the agent has ``tick`` off, at most a bounded wait."""
+
+    def off() -> bool:
+        kept = maker.ticks_kept()
+        return kept is not None and getattr(kept, tick) is False
+
+    return await until(pilot, off, seconds=10)
+
+
+def _go_ahead_names_nothing(out: Out) -> None:
+    """Words that name a project are refused, and the picture names none."""
+    from tests import test_share_maker as agent
+
+    rows = [dict(row) for row in agent.DRAFT["versions"]]
+    rows[0]["x"] = "14 pull requests merged in atlas-api."
+    maker.hand_in(agent._write_draft(versions=rows))
+    agent._turn("post it on x")
+    with pytest.raises(maker.MakerError, match="names atlas-api, and Name my projects is off"):
+        maker.open_for_person("x", 1, environ=agent.ENV)
+    assert out.opened == []
+
+
+def test_a_store_that_cannot_say_whether_the_agent_is_there_loses_no_press(
+    out: Out, making: None, keep_soon: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store fails once as the press is kept (locked, unreadable): taken for the agent there,
+    the press is kept all the same. A write with no agent is harmless; a lost untick is not."""
+    looks = {"n": 0}
+    real = maker.at_work
+
+    def failing_once(store: Any = None) -> Any:
+        looks["n"] += 1
+        if looks["n"] == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(store)
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        view.query_one("#week-names", Checkbox).value = True
+        await settle_page(app)
+        monkeypatch.setattr(maker, "at_work", failing_once)
+        view.query_one("#week-names", Checkbox).value = False
+        assert await _kept_off(app, pilot)
+
+    _page(go)
+    assert looks["n"] >= 1
+    _go_ahead_names_nothing(out)
+
+
+def test_a_store_held_past_its_wait_by_another_connection_loses_no_press(
+    out: Out, making: None, keep_soon: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.core import paths as core_paths
+
+    monkeypatch.setenv("AISQUARE_DB_BUSY_MS", "100")
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        view.query_one("#week-names", Checkbox).value = True
+        await settle_page(app)
+        other = sqlite3.connect(core_paths.db_path(), timeout=1)
+        try:
+            # The store is in WAL mode: only an exclusive locking mode keeps its readers out.
+            other.execute("PRAGMA locking_mode=EXCLUSIVE")
+            other.execute("BEGIN EXCLUSIVE")
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                maker.at_work()
+            view.query_one("#week-names", Checkbox).value = False
+            assert await _kept_off(app, pilot), "kept while the store is held"
+        finally:
+            other.rollback()
+            other.close()
+
+    _page(go)
+    _go_ahead_names_nothing(out)
+
+
+def test_making_lock_held_past_the_wait_by_another_process_loses_no_press(
+    out: Out, making: None, keep_soon: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another window's process holds the lock past the wait: the keep is tried again, and lands
+    once it is free. Nothing is said: nothing was lost."""
+    from aisquare.core import paths as core_paths
+
+    monkeypatch.setattr(maker, "KEEP_WAIT", 0.2)
+    said: list[str] = []
+    lock = core_paths.share_dir() / "making.lock"
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLD_THE_LOCK, str(lock), "1.0"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
+
+        async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+            monkeypatch.setattr(app, "notify", lambda message, **_kw: said.append(str(message)))
+            view.query_one("#week-names", Checkbox).value = True
+            view.query_one("#week-names", Checkbox).value = False
+            assert await _kept_off(app, pilot), "kept once the other let go"
+
+        _page(go)
+    finally:
+        holder.wait(timeout=30)
+    assert page.NOT_KEPT not in said
+    _go_ahead_names_nothing(out)
+
+
+def test_a_page_that_opens_more_private_while_the_lock_is_held_keeps_it_once_free(
+    out: Out, making: None, keep_soon: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Started with names on; a page opens, with names off as every page does, while another
+    window holds the lock. That keep had nothing pressed in it: tried again, it must not be taken
+    for one already made."""
+    from aisquare.core import paths as core_paths
+
+    monkeypatch.setattr(maker, "KEEP_WAIT", 0.2)
+    lock = core_paths.share_dir() / "making.lock"
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLD_THE_LOCK, str(lock), "1.0"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
+
+        async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+            assert not view.query_one("#week-names", Checkbox).value
+            assert await _kept_off(app, pilot), "kept once the other let go"
+
+        _page(go)
+    finally:
+        holder.wait(timeout=30)
+    _go_ahead_names_nothing(out)
+
+
+HOLD_THE_LOCK = """
+import sys, time
+from pathlib import Path
+from aisquare.core import locking
+with locking.holding(Path(sys.argv[1]), wait_s=5):
+    print("held", flush=True)
+    time.sleep(float(sys.argv[2]))
+"""
+"""Another rlx window's process, writing ``making.json``: it holds the lock for a while."""
+
+
+def test_a_keep_that_never_lands_is_said_and_tried_again_on_the_next_change(
+    out: Out, making: None, keep_soon: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the last try the page says so, once, and counts nothing as kept: its next change
+    keeps again."""
+    from aisquare.core import locking as core_locking
+    from aisquare.core import paths as core_paths
+
+    monkeypatch.setattr(maker, "KEEP_WAIT", 0.02)
+    said: list[str] = []
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        monkeypatch.setattr(app, "notify", lambda message, **_kw: said.append(str(message)))
+        lock = core_paths.share_dir() / "making.lock"
+        with core_locking.holding(lock, wait_s=1):
+            view.query_one("#week-hours", Checkbox).value = False
+            assert await until(pilot, lambda: page.NOT_KEPT in said, seconds=10)
+        kept = maker.ticks_kept()
+        assert kept is not None and kept.hours is True, "nothing landed while it was held"
+        assert said.count(page.NOT_KEPT) == 1
+        view.query_one("#week-names", Checkbox).value = True  # their next change
+        assert await _kept_off(app, pilot, "hours"), "kept with it, now that it is free"
+
+    _page(go)
 
 
 def test_a_frame_that_misses_their_agent_changes_nothing(
@@ -1360,6 +1552,62 @@ def test_a_window_that_meets_the_agent_after_its_hand_in_says_nothing_of_it(
             asked.share_frame(_listed(theirs))
             await settle_page(app)
         assert asked._made_timer is None, "and the same agent's frames do not start it again"
+
+    _page(go)
+
+
+def test_a_hand_in_while_the_watch_runs_is_toasted_though_the_agent_was_missed(
+    out: Out, making: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two frames miss the agent while its watch runs; it hands in; the next frame lists it again.
+    That frame starts no new watch, which would take the new draft for one already seen."""
+    from tests import test_share_maker as agent
+
+    said: list[str] = []
+    theirs = maker.at_work()
+    assert theirs is not None
+    monkeypatch.setattr(page, "_agent_there", lambda: theirs)
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        monkeypatch.setattr(app, "notify", lambda message, **_kw: said.append(str(message)))
+        asked = ShareAsk(app)
+        asked.share_frame(_listed(theirs))
+        await settle_page(app)
+        asked._look_for_made()
+        await settle_page(app)
+        assert asked._made_timer is not None and said == []
+        for _ in range(2):  # two frames that do not list it
+            asked.share_frame({})
+            await settle_page(app)
+        maker.hand_in(agent._write_draft())
+        asked.share_frame(_listed(theirs))
+        await settle_page(app)
+        asked._look_for_made()
+        await settle_page(app)
+        assert said.count(share_ask.MADE_SAID) == 1
+
+    _page(go)
+
+
+def test_a_paused_row_with_an_end_on_record_is_not_theirs(out: Out, making: None) -> None:
+    """A row with an end on record is no agent at work, whatever its state says: not theirs when
+    first seen, and gone at once when it was."""
+    ended = THEIRS.model_copy(
+        update={"label": maker.LABEL, "cwd": maker.project().root, "ended_at": START}
+    )
+    theirs = ended.model_copy(update={"ended_at": None})
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        asked = ShareAsk(app)
+        asked.share_frame(_listed(ended, "paused"))
+        await settle_page(app)
+        assert asked._theirs is None
+        asked.share_frame(_listed(theirs))
+        await settle_page(app)
+        assert asked._theirs == theirs.id
+        asked.share_frame(_listed(ended, "paused"))  # one frame: its end is on record
+        await settle_page(app)
+        assert asked._theirs is None
 
     _page(go)
 

@@ -348,9 +348,15 @@ def page_now(
 
     Its look (``choices``' first line, second line and sky) only when the page shows the agent's
     period. ``seen``: the draft (:attr:`Made.at`) the page took its card from, whose look is then
-    the page's. Nothing unless their agent is there: a card is being made only while it is. Off
-    the UI thread."""
-    if at_work() is None:
+    the page's. Nothing unless their agent is there: a card is being made only while it is. A
+    store that cannot say (locked, unreadable) is taken for the agent there: a write with no agent
+    is harmless, a press lost is not. Off the UI thread; raises ``TimeoutError`` when another
+    window holds ``making.lock`` past :data:`KEEP_WAIT`, for its caller to try again."""
+    try:
+        agent_there = at_work() is not None
+    except Exception:
+        agent_there = True
+    if not agent_there:
         return
     with _keeping():
         body = _read(_kept_path())

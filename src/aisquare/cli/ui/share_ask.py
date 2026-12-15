@@ -84,10 +84,11 @@ PICTURE_ROWS = 6
 EYEBROWS = {"week": "your week", "month": "your month"}
 
 MADE_WORKER = "your-week-made"
+"""The thread worker that looks whether their agent has handed something in."""
+
 MISSED_FRAMES = 2
 """Frames in a row that must leave their agent out, with no end of it on record, before a window
 takes it for gone."""
-"""The thread worker that looks whether their agent has handed something in."""
 
 MADE_EVERY = 3.0
 MADE_FOR = timedelta(hours=2)
