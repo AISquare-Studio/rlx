@@ -43,6 +43,7 @@ from aisquare.core import claude_sharing
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import (
     adapters,
+    claude_ergo,
     claude_kimi,
     claude_provided,
     claude_provider,
@@ -162,7 +163,8 @@ ErgoOpt = Annotated[
         help="A Claude Code account on Amazon Ergo, billed to your AWS account: asks for an "
         "Amazon Bedrock API key (hidden; long-term, from the Bedrock console), checks it with "
         "Bedrock, and makes a slot whose Claude Code runs on Ergo through rlx's own local "
-        "Bedrock bridge. Again later: replaces that slot's key in place.",
+        f"Bedrock bridge. Again later: replaces that slot's key in place. "
+        f"{claude_ergo.KEY_ADVICE}",
     ),
 ]
 KeyFileOpt = Annotated[

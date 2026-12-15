@@ -292,6 +292,22 @@ def test_claude_codes_warming_probe_is_answered_without_a_token(bridge: Bridge) 
     response.read()
 
 
+def test_the_warming_probe_is_answered_only_under_a_loopback_host_name(bridge: Bridge) -> None:
+    """Claude Code's warm-up names the base URL's host, ``127.0.0.1:<port>`` (as
+    ``http.client`` does above); ``localhost`` and ``[::1]`` are loopback's too. A name a DNS
+    server rebinds to 127.0.0.1 is refused, as on every other route, token or not."""
+    port = bridge.srv.port
+    for host in (f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}", "127.0.0.1"):
+        response = bridge.call("HEAD", "/api/hello", None, token=None, host=host)
+        assert response.status == 200, host
+        response.read()
+    for host in ("evil.example", f"127.0.0.1.nip.io:{port}", ""):
+        for token in (None, ""):  # without the token, and with it
+            response = bridge.call("HEAD", "/api/hello", None, token=token, host=host)
+            assert response.status == 403, (host, token)
+            assert response.read() == b""
+
+
 def test_an_unknown_route_is_a_404(bridge: Bridge) -> None:
     response = bridge.call("POST", "/v1/complete", {"x": 1})
     assert response.status == 404

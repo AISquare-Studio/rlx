@@ -57,7 +57,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 from types import MappingProxyType
 from typing import Any, Final, Literal
 from urllib.parse import urlparse
@@ -263,9 +263,18 @@ BRIDGE_TTL_MS: Final = 60_000
 that exited comes back within a minute, not at Claude Code's default of five. Set here, not by
 the bridge: only this package spells a Claude Code variable."""
 
-ERGO_DENIED: tuple[str, ...] = ("WebSearch",)
-"""Tools an Ergo slot's settings deny: Claude Code's web search is a server tool Anthropic's API
-runs, which no other provider serves."""
+ERGO_DENIED: tuple[str, ...] = (
+    "WebSearch",
+    "Read({key})",
+    "Edit({key})",
+    "Read({slot}/bedrock-bridge/**)",
+)
+"""What an Ergo slot's settings deny (:func:`denied_rules` fills in ``{key}`` and ``{slot}``):
+Claude Code's web search, a server tool Anthropic's API runs, which no other provider serves;
+and Claude Code's file tools on the slot's Bedrock key file and on its bridge's folder
+(``services.bedrock_bridge.slot_files.FOLDER``: its token, config and log). The key is long-term
+and the bridge alone reads it: no agent's tool has a reason to. A ``Read`` rule also keeps the
+Edit and Write tools off a path; ``Edit`` keeps NotebookEdit off the key too."""
 
 _REGION = re.compile(r"[a-z]{2}(?:-gov)?-[a-z]+-\d{1,2}")
 """An AWS Region's spelling (``us-west-2``, ``eu-central-1``, ``ap-southeast-2``), matched
@@ -335,7 +344,9 @@ class Provider:
     extra_env: Mapping[str, str]
     """What else the slot's settings ``env`` carries for this provider."""
     denied: tuple[str, ...]
-    """Tools the slot's settings deny (``permissions.deny``): ones only Anthropic serves."""
+    """What the slot's settings deny (``permissions.deny``): tools only Anthropic serves, and
+    file-tool rules on the slot's own files, ``{key}`` and ``{slot}`` in them filled in with
+    absolute paths (:func:`denied_rules`)."""
     bridged: bool
     """Whether rlx's own local bridge stands between Claude Code and the provider (Ergo on
     Bedrock): the slot's base URL is then the bridge's, and its key helper the bridge's."""
@@ -899,14 +910,53 @@ def apply_settings(
         merged[EFFORT_SETTING] = spec.default_effort
     from aisquare.core.claude_sharing import with_allowed
 
-    return _denying(with_allowed(merged, board_rules(), retired=retired_board_rules()), spec)
+    allowed = with_allowed(merged, board_rules(), retired=retired_board_rules())
+    return _denying(allowed, denied_rules(provider))
 
 
-def _denying(settings: dict[str, Any], spec: Provider) -> dict[str, Any]:
-    """``settings`` with ``spec``'s denied tools in its ``permissions.deny`` where it lacks
-    them, its other rules kept; a ``permissions`` or ``deny`` Claude Code would not read left
-    as it is."""
-    if not spec.denied:
+def denied_rules(provider: SlotProvider) -> list[str]:
+    """The rules a slot of ``provider`` denies (:attr:`Provider.denied`), with ``{key}`` its key
+    file and ``{slot}`` its directory as absolute paths (:func:`rule_path`): each spelled as
+    the slot's directory is, and again as it really is (links resolved) where the two differ.
+    Written at the add, at a re-key and at every launch, so a home moved since has them for
+    its new place."""
+    if not provider.spec.denied:
+        return []
+    key = Path(os.path.abspath(provider.key_path))
+    places = [(key, key.parent)]
+    real = (Path(os.path.realpath(key)), Path(os.path.realpath(key.parent)))
+    if real not in places:
+        places.append(real)
+    rules: list[str] = []
+    for template in provider.spec.denied:
+        for file, slot in places:
+            rule = template.format(key=rule_path(file), slot=rule_path(slot))
+            if rule not in rules:
+                rules.append(rule)
+    return rules
+
+
+_RULE_GLOB = re.compile(r"([\\*?\[])")
+"""What a permission rule's gitignore-style path reads as a pattern: escaped in a path rlx
+names, so a home with ``[`` or ``*`` in it is matched as it is spelled."""
+
+
+def rule_path(path: PurePath) -> str:
+    """Absolute ``path`` as a Claude Code permission rule spells an absolute path: ``//`` then
+    its POSIX form (a single ``/`` would anchor at the settings file's folder), a Windows
+    drive as Claude Code normalizes it (``C:\\Users\\a`` is ``//c/Users/a``)."""
+    posix = path.as_posix()
+    if isinstance(path, PureWindowsPath) and path.drive.endswith(":"):
+        posix = "/" + path.drive[:-1].lower() + posix[len(path.drive) :]
+    return "/" + _RULE_GLOB.sub(r"\\\1", posix)
+
+
+def _denying(settings: dict[str, Any], rules: Sequence[str]) -> dict[str, Any]:
+    """``settings`` with ``rules`` in its ``permissions.deny`` where it lacks them, its other
+    rules kept, one naming a place the slot had before (a home moved) among them: a deny is
+    never dropped, and the old home stays a link to the new for a release. A ``permissions``
+    or ``deny`` Claude Code would not read is left as it is."""
+    if not rules:
         return settings
     permissions = settings.get("permissions", {})
     if not isinstance(permissions, dict):
@@ -914,7 +964,7 @@ def _denying(settings: dict[str, Any], spec: Provider) -> dict[str, Any]:
     deny = permissions.get("deny", [])
     if not isinstance(deny, list):
         return settings
-    missing = [tool for tool in spec.denied if tool not in deny]
+    missing = [rule for rule in rules if rule not in deny]
     if not missing:
         return settings
     return {**settings, "permissions": {**permissions, "deny": [*deny, *missing]}}

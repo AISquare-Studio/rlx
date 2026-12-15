@@ -519,6 +519,35 @@ def test_accounts_add_ergo_with_a_refused_key_exits_non_zero_and_adds_nothing(
     assert core.managed_accounts() == []
 
 
+def test_the_add_help_says_to_make_the_key_with_an_expiry_and_two_permissions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``accounts add --help`` tells the person, in one sentence, to give the key an expiry
+    and its IAM user only the two actions rlx needs; drawn as on a 100-column terminal with no
+    styles (CI forces one), its box and wrapping aside."""
+    import typer.rich_utils
+    from rich.console import Console
+
+    monkeypatch.setattr(
+        typer.rich_utils,
+        "_get_rich_console",
+        lambda stderr=False: Console(
+            width=100,
+            color_system=None,
+            force_terminal=False,
+            legacy_windows=False,
+            highlight=False,
+            stderr=stderr,
+        ),
+    )
+    result = CliRunner().invoke(app, ["accounts", "add", "--help"])
+    assert result.exit_code == 0, result.output
+    words = result.output.translate(str.maketrans("", "", "─│╭╮╰╯")).split()
+    advice = claude_ergo.KEY_ADVICE.split()
+    assert any(words[at : at + len(advice)] == advice for at in range(len(words))), words
+    assert "expiry" in claude_ergo.KEY_ADVICE and claude_ergo.IAM_ACTIONS in claude_ergo.KEY_ADVICE
+
+
 def test_the_key_flags_go_with_kimi_or_ergo_and_ergos_model_is_its_profile(
     fake_home: Path, bedrock: Bedrock, key_file: Path
 ) -> None:

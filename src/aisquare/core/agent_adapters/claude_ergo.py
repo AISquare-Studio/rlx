@@ -439,6 +439,11 @@ IAM_ACTIONS: Final = "bedrock:InvokeModelWithResponseStream and bedrock:CallWith
 itself (``CallWithBearerToken``, the action AWS names in the usual API-key 403). EG1's Doctor
 names the same two (``bedrock_bridge.converse.IAM``); the add says them where it says IAM."""
 
+KEY_ADVICE: Final = f"Give the key an expiry, and its IAM user only what rlx needs: {IAM_ACTIONS}."
+"""The one line the add says about the key itself (``accounts add --ergo``'s help and the add
+box): the key is long-term and sits in the slot's folder, so it is best made to run out and to
+call Ergo alone."""
+
 SHORT_TERM_PREFIX: Final = "bedrock-api-key-"
 """How a short-term Bedrock API key starts (one minted from an AWS session, valid 12 hours at
 most); a long-term one, made in the Bedrock console, starts ``ABSK``."""

@@ -35,6 +35,7 @@ from textual.widgets import Button, Input, Select, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.core import claude_accounts as core
+from aisquare.core.agent_adapters import claude_ergo
 from aisquare.core.agent_adapters import claude_provider as provider_core
 from aisquare.models import ClaudeAccountStatus
 from aisquare.services import claude_accounts as accounts_service
@@ -43,12 +44,6 @@ from aisquare.services import ergo_slots, provider_slots
 ADD_ANOTHER = "new"
 """The *What this key is for* pick that adds an account beside the ones there are."""
 
-LONG_TERM_ADVICE = (
-    "AWS advises long-term keys for exploration only; give the key's IAM user access to Ergo "
-    "and nothing else."
-)
-"""AWS's advice on long-term Bedrock API keys, as the box says it: a limit, not an endorsement
-(the docs page says the same)."""
 
 REGION_TITLE = "AWS Region"
 """The Region field's title, on its border: the Region the Bedrock key was made in."""
@@ -342,10 +337,7 @@ class ErgoAddScreen(ProviderAddScreen):
             "account's folder alone.",
             style="dim",
         )
-        intro.append(
-            f"\n{LONG_TERM_ADVICE}",
-            style="dim",
-        )
+        intro.append(f"\n{claude_ergo.KEY_ADVICE}", style="dim")
         return intro
 
     def pins(self, replacing: KeySlot | None) -> ComposeResult:
