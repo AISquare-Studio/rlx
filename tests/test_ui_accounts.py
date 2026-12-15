@@ -4499,7 +4499,8 @@ def test_the_whole_table_fits_160_by_48_with_no_sideways_scroll(
                 "scrollbar": table.show_horizontal_scrollbar,
                 "header": screen[header.region.y],
                 "lines": {r.slot: screen[r.region.y] for r in view.rows()},
-                "week": (shown(week), week.tooltip),
+                # A row's hover is a Text (accounts_view.hover_text): read as it is shown.
+                "week": (shown(week), None if week.tooltip is None else str(week.tooltip)),
             }
 
     out = asyncio.run(run())
