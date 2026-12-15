@@ -51,6 +51,11 @@ from tests import private_fleets, shards
 from tests.keychain_guard import rlx_keychain_guard, rlx_network_guard
 from tests.usage_stats_support import Machine, pin_hook_clock
 
+# The suite runs with native Kimi Code ON (`kimi_on`). In the process's own environment too:
+# the Kimi suites ask the registry for its adapter as they are collected (`get_adapter` at a
+# module's top), before any fixture runs, and a child a test starts inherits it.
+os.environ[experimental.KIMI_ENV] = "1"
+
 SRC = Path(__file__).resolve().parents[1] / "src"
 
 
@@ -2615,6 +2620,15 @@ def captain_gate_off(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
     from aisquare.services.captain import gate
 
     monkeypatch.setattr(gate, "configured", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def kimi_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The suite runs with native Kimi Code ON (``AISQUARE_EXPERIMENTAL_KIMI=1``): every Kimi
+    Code pin was written while the agent was always there, and runs unchanged. The switch has
+    its own pins (``tests/test_kimi_experimental.py``), which unset the variable or set it to
+    ``0`` themselves: off is how it ships."""
+    monkeypatch.setenv(experimental.KIMI_ENV, "1")
 
 
 @pytest.fixture(autouse=True)

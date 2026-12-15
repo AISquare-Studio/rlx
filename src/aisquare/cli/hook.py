@@ -352,6 +352,7 @@ def event(
     The one entry an adapter needs (``agent_adapters.types.hook_args`` writes it): the
     event is ``--event`` or the payload's ``hook_event_name``.
     """
+    from aisquare.core import experimental
     from aisquare.core.agent_adapters import get_adapter
 
     try:
@@ -359,6 +360,10 @@ def event(
         payload = _payload()
         if hook_event:
             payload = {**payload, "hook_event_name": hook_event}
+    except experimental.ExperimentalAgentOff:
+        # Its switch was turned off under a session still running, or under hooks connected
+        # while it was on: nothing of the agent runs, and nothing is said into its every event.
+        return
     except Exception as exc:  # never disrupt the agent
         _cost_of_failing_open(GENERIC_HOOK, exc, cost=_NATIVE_COST)
         return

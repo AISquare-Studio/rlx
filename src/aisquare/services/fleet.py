@@ -82,6 +82,7 @@ from aisquare.core.agent_adapters import (
     adapters,
     get_adapter,
     recorded_adapter,
+    switch_environment,
 )
 from aisquare.core.agent_adapters.native_models import configured as configured_models
 from aisquare.core.agent_adapters.types import (
@@ -6821,6 +6822,10 @@ def spawn(
     # name it (AW1). Every window, not only a move's: a resume on the slot a session was
     # moved to is asked again, as that slot never records itself as the session's owner.
     env.update(selected.adapter.account_move_env())
+    # An experimental agent's switch as THIS process has it, when it has it: set for one
+    # shell only, the window's own `launch` read the tmux server's and the config, and
+    # refused the agent this spawn had just allowed (`experimental.kimi_environment`).
+    env.update(switch_environment(selected.adapter))
     if experimental.captain_role(role):
         flags += _the_captains_environment(project)
         # The launcher activates a board BEFORE it hands the agent its `-e` pairs,

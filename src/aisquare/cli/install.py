@@ -25,7 +25,7 @@ from aisquare.cli.common import fail
 from aisquare.core import agents as agent_core
 from aisquare.core import paths, selfcli
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import default_adapter, get_adapter
+from aisquare.core.agent_adapters import default_adapter, every_agent, get_adapter
 from aisquare.core.agent_adapters.types import LastingInstall
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
@@ -1519,6 +1519,7 @@ def _left_out(plan: lifecycle_service.UninstallPlan) -> str:
     return f"{_listed(parts)} {stay}"
 
 
+@every_agent()  # a removal: the hooks written while an agent's switch was on go, off or not
 def uninstall(
     purge: Annotated[
         bool,

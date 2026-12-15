@@ -39,7 +39,7 @@ from aisquare.cli.common import expected_config_write_errors, fail, format_reset
 from aisquare.cli.fleet import not_interactive_reason
 from aisquare.cli.native_args import PassthroughCommand
 from aisquare.core import claude_accounts as core
-from aisquare.core import claude_sharing, kimi_accounts
+from aisquare.core import claude_sharing, experimental, kimi_accounts
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import (
     adapters,
@@ -252,6 +252,10 @@ def _agent(raw: str | None) -> str:
     """``--agent``'s value as an adapter id with account slots (``claude-code`` unless given)."""
     if raw is None:
         return core.AGENT
+    try:
+        get_adapter(raw)
+    except experimental.ExperimentalAgentOff as exc:
+        fail(str(exc), error="usage", ref=raw, hint=str(exc))
     agents = core.account_agents()
     if raw not in agents:
         fail(

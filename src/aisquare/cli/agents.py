@@ -18,6 +18,7 @@ from aisquare.cli.common import (
 )
 from aisquare.core import agents as agent_core
 from aisquare.core import program as prog
+from aisquare.core.agent_adapters import every_agent
 from aisquare.core.agents import AgentSettingsError
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
@@ -119,6 +120,7 @@ def connect(name: AgentName, config_dir: ConfigDir = None, take_over: TakeOver =
 
 
 @app.command("disconnect")
+@every_agent()  # a removal: hooks connected while an agent's switch was on go, off or not
 def disconnect(
     name: AgentName,
     config_dir: ConfigDir = None,

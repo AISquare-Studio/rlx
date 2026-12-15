@@ -369,6 +369,21 @@ permission modes, not Claude Code.
 
 ### Set it up
 
+Native Kimi Code is experimental and off until you turn it on:
+
+```sh
+rlx config set experimental.kimi true
+```
+
+While it's off, rlx offers no Kimi Code agent or account: not in an agent picker, the Spawn
+dialog, `rlx accounts add` or the sidebar. `--agent kimi` is refused with that command.
+`AISQUARE_EXPERIMENTAL_KIMI=1` turns it on for one shell, and `0` turns it off there.
+`rlx doctor`'s `experimental` row says which it is. Claude Code on a Kimi account
+(`rlx accounts add --kimi`, above) isn't behind the switch.
+
+Turning it off leaves a Kimi Code home's hooks in place, and each then does nothing.
+`rlx agents disconnect kimi` and `rlx uninstall` take them out, on or off.
+
 rlx drives Kimi Code 2.9.0 or newer:
 
 ```sh
