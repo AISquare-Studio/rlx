@@ -24,7 +24,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app as cli_app
 from aisquare.core import agents as agents_core
-from aisquare.core import clipboard, folders, paths, workspace
+from aisquare.core import clipboard, folders, locking, paths, workspace
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import adapters, default_adapter
 from aisquare.core.ids import new_entry_id, new_trace_id
@@ -903,6 +903,7 @@ def test_a_tick_taken_off_on_another_period_holds_on_its_way_out(
 def test_nothing_but_their_press_turns_a_tick_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The page shows the more private of itself and what was kept; it never turns one on."""
     _start(monkeypatch, CardChoices(hours=False, names=False, mark=False))
+    _there()
     for period in (week(), MONTH):
         maker.page_now(period, CardChoices())  # a page that opens with every tick on
         assert maker.ticks_kept() == CardChoices(hours=False, names=False, mark=False)
@@ -941,6 +942,7 @@ def test_names_turned_on_from_another_period_name_the_agents_projects(
     """Started with names on; a page opened since took them off, which empties what is kept. On
     the month, their press turns them on: the card names the week's projects, as the tick says."""
     _start(monkeypatch, CardChoices(names=True))
+    _there()
     maker.page_now(week(), CardChoices(names=False))
     assert maker._making()[0].projects == ()
     maker.page_now(MONTH, CardChoices(names=True), pressed="names")
@@ -964,6 +966,7 @@ def test_a_new_card_has_no_place_chosen_for_it(
 
 def test_another_periods_look_is_not_its_card(monkeypatch: pytest.MonkeyPatch) -> None:
     _start(monkeypatch, CardChoices(line="Mine.", sky="dawn"))
+    _there()
     maker.page_now(MONTH, CardChoices(line="The month's.", sky="night"), seen="x")
     kept = maker.ticks_kept()
     assert kept is not None and (kept.line, kept.sky) == ("Mine.", "dawn")
@@ -1022,6 +1025,36 @@ def test_a_press_while_it_draws_the_picture_is_not_undone(
     assert maker._kept_path().read_bytes() != before, "the page's press is what is kept"
     maker.page_now(week(), CardChoices(hours=True, names=True), pressed="hours")
     assert json.loads(maker._kept_path().read_bytes())["choices"]["hours"] is True
+
+
+def test_with_no_agent_there_nothing_is_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A card is being made only while its agent is there: a press after it has gone writes
+    nothing, so no window's press outlives it."""
+    _start(monkeypatch, CardChoices(hours=True))
+    before = maker._kept_path().read_bytes()
+    maker.page_now(week(), CardChoices(hours=False), pressed="hours")
+    assert maker._kept_path().read_bytes() == before
+    _there()
+    maker.page_now(week(), CardChoices(hours=False), pressed="hours")
+    assert maker._kept_path().read_bytes() != before
+
+
+def test_another_windows_write_is_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two windows are two processes: each takes ``making.lock`` for its write, so neither is
+    lost under the other's. Held by another, a write waits, and past the wait writes nothing."""
+    _start(monkeypatch, CardChoices(hours=True))
+    _there()
+    monkeypatch.setattr(maker, "KEEP_WAIT", 0.2)
+    before = maker._kept_path().read_bytes()
+    with (
+        locking.holding(paths.share_dir() / "making.lock", wait_s=1),
+        pytest.raises(TimeoutError),
+    ):
+        maker.page_now(week(), CardChoices(hours=False), pressed="hours")
+    assert maker._kept_path().read_bytes() == before
+    maker.page_now(week(), CardChoices(hours=False), pressed="hours")
+    kept = maker.ticks_kept()
+    assert kept is not None and kept.hours is False
 
 
 # --- the command ------------------------------------------------------------------------------

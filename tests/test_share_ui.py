@@ -36,7 +36,7 @@ from aisquare.cli.ui.views import your_week as page
 from aisquare.cli.ui.views.your_week import CardPreview, MakeItYourOwnScreen, YourWeekView
 from aisquare.core import folders
 from aisquare.core.config import PowerSaverSettings, load_config
-from aisquare.models import FleetAgent, FleetAgentStatus
+from aisquare.models import FleetAgent, FleetAgentState, FleetAgentStatus
 from aisquare.services.share import card, maker, places, state, words
 from aisquare.services.share.card import CardChoices
 from aisquare.services.share.highlight import NO_HOURS, Highlight, Period
@@ -998,6 +998,9 @@ def making(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(maker, "_start", lambda _message, _size: None)
     monkeypatch.setattr(page, "_agent_there", lambda: THEIRS)
     maker.start(week(), CardChoices(hours=True, names=True))
+    from tests import test_share_maker as agent
+
+    agent._there()  # its row in the fleet: a card is being made while it is there
 
 
 def test_what_is_ticked_on_the_page_is_what_its_agent_opens(out: Out, making: None) -> None:
@@ -1234,6 +1237,154 @@ def test_every_window_learns_of_the_agent_from_the_apps_frame(
         asked.share_frame({"prj_yw": [FleetAgentStatus(agent=ours, state="exited")]})
         await settle_page(app)
         assert view.agent is None and view.query_one("#week-make").display
+
+    _page(go)
+
+
+def _listed(
+    agent: FleetAgent, state: FleetAgentState = "working"
+) -> dict[str, list[FleetAgentStatus]]:
+    """One frame of the app's, listing ``agent`` as ``state``."""
+    return {agent.project_id: [FleetAgentStatus(agent=agent, state=state)]}
+
+
+@pytest.mark.parametrize(
+    ("pressed", "shown"),
+    [
+        (("names",), {"hours": True, "names": False}),
+        ((), {"hours": True, "names": False}),  # never pressed: names off, as a page opens
+        (("hours",), {"hours": False, "names": False}),
+    ],
+    ids=["names off by a press", "nothing pressed", "hours off by a press"],
+)
+def test_a_window_more_private_than_the_start_keeps_the_agent_to_it(
+    out: Out, monkeypatch: pytest.MonkeyPatch, pressed: tuple[str, ...], shown: dict[str, bool]
+) -> None:
+    """This window shows a tick off before any agent; another, still showing it on, presses
+    *Start*. The frame tells this one of the agent: what reaches the agent is what it shows."""
+    from tests import test_share_maker as agent
+
+    monkeypatch.setattr(maker, "_start", lambda _message, _size: None)
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        for tick in pressed:
+            view.query_one(f"#week-{tick}", Checkbox).value = False
+        await settle_page(app)
+        maker.start(week(), CardChoices(hours=True, names=True))  # the other window's Start
+        agent._there()
+        theirs = maker.at_work()
+        assert theirs is not None
+        ShareAsk(app).share_frame(_listed(theirs))
+        await settle_page(app)
+        assert view.agent == theirs
+        for tick, on in shown.items():
+            assert view.query_one(f"#week-{tick}", Checkbox).value is on, tick
+
+    _page(go)
+    kept = maker.ticks_kept()
+    assert kept is not None
+    assert (kept.hours, kept.names) == (shown["hours"], shown["names"])
+    assert maker._making()[0].projects == ()
+    maker.hand_in(agent._write_draft())
+    agent._turn("post it on linkedin")
+    maker.open_for_person("linkedin", 1, environ=agent.ENV)
+    (png,) = out.pngs
+    assert f"hours={shown['hours']}".encode() in png and b"names=False" in png
+    (link,) = out.opened
+    assert "atlas-api" not in link and "harbor-web" not in link
+
+
+def test_a_frame_that_misses_their_agent_changes_nothing(
+    out: Out, making: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A frame whose read failed, or that reads it lost, then the same agent again: no second
+    done toast, and the page never stops knowing it. Frames after the toast bring none either."""
+    from tests import test_share_maker as agent
+
+    said: list[str] = []
+    theirs = maker.at_work()
+    assert theirs is not None
+    monkeypatch.setattr(page, "_agent_there", lambda: theirs)  # one agent, read the same each way
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        monkeypatch.setattr(app, "notify", lambda message, **_kw: said.append(str(message)))
+        asked = ShareAsk(app)
+        asked.share_frame(_listed(theirs))
+        await settle_page(app)
+        maker.hand_in(agent._write_draft())
+        asked._look_for_made()
+        await settle_page(app)
+        assert said.count(share_ask.MADE_SAID) == 1
+        for frame in ({}, _listed(theirs), _listed(theirs, "lost"), _listed(theirs), {}):
+            asked.share_frame(frame)
+            await settle_page(app)
+            assert view.agent == theirs, frame
+            asked._look_for_made()
+            await settle_page(app)
+        assert said.count(share_ask.MADE_SAID) == 1
+        asked.share_frame({})  # a second frame in a row without it: it is gone
+        await settle_page(app)
+        assert view.agent is None
+
+    _page(go)
+
+
+def test_a_window_that_meets_the_agent_after_its_hand_in_says_nothing_of_it(
+    out: Out, making: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A window opened, or told of the agent again, after it handed in: that is no news to toast.
+    Once the toast has come, frames that list the agent start no watch again."""
+    from tests import test_share_maker as agent
+
+    said: list[str] = []
+    theirs = maker.at_work()
+    assert theirs is not None
+    monkeypatch.setattr(page, "_agent_there", lambda: theirs)
+    maker.hand_in(agent._write_draft())  # before this window has seen the agent
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        monkeypatch.setattr(app, "notify", lambda message, **_kw: said.append(str(message)))
+        asked = ShareAsk(app)
+        for frame in (_listed(theirs), _listed(theirs), {}, {}, _listed(theirs)):
+            asked.share_frame(frame)
+            await settle_page(app)
+            asked._look_for_made()
+            await settle_page(app)
+        assert said.count(share_ask.MADE_SAID) == 0, "the same draft, seen anew"
+        maker.hand_in(agent._write_draft(line="Drier."))
+        asked._look_for_made()
+        await settle_page(app)
+        assert said.count(share_ask.MADE_SAID) == 1, "a new one is news"
+        assert asked._made_timer is None, "the watch stops at the toast"
+        for _ in range(3):
+            asked.share_frame(_listed(theirs))
+            await settle_page(app)
+        assert asked._made_timer is None, "and the same agent's frames do not start it again"
+
+    _page(go)
+
+
+@pytest.mark.parametrize(
+    ("label", "where", "state"),
+    [
+        ("your-week", "elsewhere", "working"),
+        ("coder-1", "its folder", "working"),
+        ("your-week", "its folder", "lost"),
+        ("your-week", "its folder", "exited"),
+    ],
+    ids=["its label elsewhere", "another label in its folder", "lost", "exited"],
+)
+def test_only_their_agent_in_its_own_folder_is_theirs(
+    out: Out, tmp_path: Path, label: str, where: str, state: FleetAgentState
+) -> None:
+    folder = maker.project().root if where == "its folder" else tmp_path
+    other = THEIRS.model_copy(update={"label": label, "cwd": folder})
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        asked = ShareAsk(app)
+        asked.share_frame(_listed(other, state))
+        await settle_page(app)
+        assert view.agent is None and asked._made_timer is None
 
     _page(go)
 

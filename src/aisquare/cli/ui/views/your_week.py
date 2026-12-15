@@ -645,6 +645,11 @@ class YourWeekView(VerticalScroll, can_focus=False):
         shows: the more private of the page and what was kept for the agent. A tick is turned off
         here, never on: only their own press turns one on."""
         ticks = {tick: getattr(self.choices, tick) and getattr(last, tick) for tick in maker.TICKS}
+        if any(ticks[tick] != getattr(last, tick) for tick in maker.TICKS):
+            # This page is the more private: what was kept follows it, whatever this page last
+            # kept (before a card was made, its keep kept nothing) and wherever its ticks came
+            # from, a press or a page's defaults. A page and the agent's way out never differ.
+            self._told = None
         self.choices = replace(self.choices, **ticks)
         with self.prevent(Checkbox.Changed):
             for tick in HOURS_TICKS:

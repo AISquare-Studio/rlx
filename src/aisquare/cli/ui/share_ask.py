@@ -84,6 +84,9 @@ PICTURE_ROWS = 6
 EYEBROWS = {"week": "your week", "month": "your month"}
 
 MADE_WORKER = "your-week-made"
+MISSED_FRAMES = 2
+"""Frames in a row that must leave their agent out, with no end of it on record, before a window
+takes it for gone."""
 """The thread worker that looks whether their agent has handed something in."""
 
 MADE_EVERY = 3.0
@@ -391,6 +394,8 @@ class ShareAsk:
         self._agents: dict[str, list[FleetAgentStatus]] = {}
         self._theirs: str | None = None
         """Their agent of Your week in the last frame, by its row's id."""
+        self._missed = 0
+        """Frames in a row that did not list it, though it had not ended."""
 
     # --- the good moments -------------------------------------------------------------
 
@@ -422,39 +427,62 @@ class ShareAsk:
         the one that started it. Its pages are told, and what it hands in is watched for."""
         from aisquare.cli.ui.views.your_week import YourWeekView
 
+        rows = [
+            status
+            for statuses in agents.values()
+            for status in statuses
+            if status.agent.label == maker.LABEL and paths.in_your_week(status.agent.cwd)
+        ]
         found = next(
             (
                 status.agent
-                for statuses in agents.values()
-                for status in statuses
-                if status.agent.label == maker.LABEL
-                and status.agent.ended_at is None
-                and status.state not in ("exited", "lost")
-                and paths.in_your_week(status.agent.cwd)
+                for status in rows
+                if status.agent.ended_at is None and status.state not in ("exited", "lost")
             ),
             None,
         )
+        ended = any(
+            status.agent.id == self._theirs
+            and (status.agent.ended_at is not None or status.state == "exited")
+            for status in rows
+        )
+        if found is None and self._theirs is not None and not ended:
+            # A frame whose read of it failed, or that reads it lost for a moment: it is gone
+            # only when two in a row say so, so one does not flip the page or bring the toast back.
+            self._missed += 1
+            if self._missed < MISSED_FRAMES:
+                return
+        self._missed = 0
         theirs = None if found is None else found.id
         if theirs == self._theirs:
             return
         self._theirs = theirs
         if found is not None and self._made_timer is None:
-            self.watch_for_made()
+            self._look_for_made(arm=True)  # what it handed in already is no news
         for page in self.app.query(YourWeekView):
             page.agent_seen(found)
 
     def watch_for_made(self) -> None:
-        """Their agent was just started: look every :data:`MADE_EVERY` seconds, for
-        :data:`MADE_FOR` at most, whether it has handed something in."""
-        self._made_seen, self._made_until = None, state._now() + MADE_FOR
+        """Their agent was just started, here: look every :data:`MADE_EVERY` seconds, for
+        :data:`MADE_FOR` at most, whether it has handed something in. *Start* took away the
+        last draft, so whatever comes is new."""
+        self._watch_from(None)
+
+    def _watch_from(self, seen: float | None) -> None:
+        """Watch for a hand-in other than the one at ``seen`` (``maker.made_at``)."""
+        self._made_seen, self._made_until = seen, state._now() + MADE_FOR
         if self._made_timer is None:
             self._made_timer = self.app.set_interval(MADE_EVERY, self._look_for_made)
 
-    def _look_for_made(self, *, first: bool = False) -> None:
+    def _look_for_made(self, *, first: bool = False, arm: bool = False) -> None:
+        """One look at what was handed in. ``first``: this run's first, which watches on only for
+        an agent at work with nothing handed in. ``arm``: a frame has just listed their agent, so
+        watch on from what is there now."""
+
         def look() -> None:
             made = maker.made_at()
-            there = first and made is None and maker.at_work() is not None
-            self._on_ui(self._made_looked, made, first, there)
+            there = arm or (first and made is None and maker.at_work() is not None)
+            self._on_ui(self._made_looked, made, first or arm, there)
 
         self.app.run_worker(
             look, name=MADE_WORKER, group=MADE_WORKER, thread=True, exit_on_error=False
@@ -464,7 +492,7 @@ class ShareAsk:
         if first:
             self._made_seen = made
             if there:
-                self.watch_for_made()
+                self._watch_from(made)
             return
         over = self._made_until is not None and state._now() > self._made_until
         if made is None or made == self._made_seen:

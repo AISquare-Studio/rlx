@@ -40,13 +40,13 @@ import json
 import os
 import re
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from aisquare.core import atomic, paths, prompt_origin
+from aisquare.core import atomic, locking, paths, prompt_origin
 from aisquare.core import program as prog
 from aisquare.core.redaction import redact
 from aisquare.core.store import ContextStore, store_session
@@ -287,7 +287,7 @@ def start(
     _place_path().unlink(missing_ok=True)  # a new card: no place is chosen for it yet
     told = list(week.projects[:3]) if choices.names else []
     body = {"week": kept(week, choices.names), "choices": asdict(choices), "told": told}
-    with _KEEPING:
+    with _keeping():
         _write(_kept_path(), body)
     return _start(message, size)
 
@@ -312,8 +312,21 @@ def _write(target: Path, body: Mapping[str, object]) -> None:
 
 
 _KEEPING = threading.Lock()
-"""Held for every write of ``making.json``, which this process alone writes: the agent's process
-reads it and never writes it back."""
+"""Held, with :func:`_making_lock`, for every write of ``making.json``."""
+
+KEEP_WAIT = 5.0
+"""Seconds a window waits for another's write of ``making.json``, which takes a millisecond."""
+
+
+@contextlib.contextmanager
+def _keeping() -> Iterator[None]:
+    """Every write of ``making.json``, read, merged and replaced whole: one at a time in this
+    process (:data:`_KEEPING`) and across them (``making.lock``, ``core.locking``), as every rlx
+    window of this home writes it, and two windows are two processes. The agent's own process reads
+    it and never writes it."""
+    with _KEEPING, locking.holding(paths.share_dir() / "making.lock", wait_s=KEEP_WAIT):
+        yield
+
 
 TICKS = ("hours", "names", "mark")
 """What the picture may show of the person: the ticks a page's press alone may turn on."""
@@ -335,8 +348,11 @@ def page_now(
 
     Its look (``choices``' first line, second line and sky) only when the page shows the agent's
     period. ``seen``: the draft (:attr:`Made.at`) the page took its card from, whose look is then
-    the page's. Nothing when no card is being made. Off the UI thread."""
-    with _KEEPING:
+    the page's. Nothing unless their agent is there: a card is being made only while it is. Off
+    the UI thread."""
+    if at_work() is None:
+        return
+    with _keeping():
         body = _read(_kept_path())
         started_on = body.get("week")
         there = week_from(started_on) if isinstance(started_on, dict) else None
