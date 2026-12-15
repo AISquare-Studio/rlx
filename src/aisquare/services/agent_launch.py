@@ -582,11 +582,18 @@ def model_for(
     effort: str | None = None,
     raw_args: list[str] | NativeArguments | None = None,
     env_pins: bool = True,
+    home: Path | None = None,
+    any_home: bool = False,
 ) -> harness.ModelResolution | None:
     """The model and effort ``selected`` runs as ``role``, by its adapter's
     ``resolve_model``, what ``raw_args`` name natively over it. ``env_pins`` off reads it with
     no ``AISQUARE_MODEL_<ROLE>`` / ``AISQUARE_EFFORT_<ROLE>``, in the shell's environment or
-    the binding's: a fleet spawn's (:func:`launch_model_for`)."""
+    the binding's: a fleet spawn's (:func:`launch_model_for`).
+
+    The model rlx starts the agent on in place of its own default is one its home can run
+    (:func:`default_in_home`): ``home`` where the caller knows it (a launch on an account),
+    else the binding's or the shell's. ``any_home`` leaves that to a caller that has not
+    chosen the home yet (a fleet spawn, which asks once its account is chosen)."""
     if effort is not None:
         if not effort.strip():
             raise BadEffortError(
@@ -615,6 +622,8 @@ def model_for(
     )
     if result is None:
         return None
+    if not any_home:
+        result = default_in_home(selected, result, home or _launch_home(selected, effective))
     if model is not None:
         # Report the actual native option value. Literal dash-prefixed prompts
         # need the native CLI's -- separator; guessing intent changes argv.
@@ -689,6 +698,8 @@ def launch_model_for(
     *,
     ladder: bool = False,
     env_pins: bool = True,
+    home: Path | None = None,
+    any_home: bool = False,
 ) -> harness.ModelResolution | None:
     """The model and effort a launch passes, never probing (no paid call at a launch).
 
@@ -701,11 +712,42 @@ def launch_model_for(
     takes its pins at either. ``env_pins`` off is a fleet spawn's, which takes no
     ``AISQUARE_MODEL_<ROLE>`` / ``AISQUARE_EFFORT_<ROLE>`` for any agent, as on main for Claude
     Code (review r28 of #113, M1): ``[agents.models.<agent>]`` alone. What the native
-    arguments already choose wins (:func:`resolved_model_args`)."""
+    arguments already choose wins (:func:`resolved_model_args`). ``home`` and ``any_home``
+    are :func:`model_for`'s."""
     arguments = _arguments(selected, raw_args)
     if selected.adapter.capabilities.model_ladders and not ladder:
         return None
-    return model_for(selected, role, probe=False, raw_args=arguments, env_pins=env_pins)
+    return model_for(
+        selected,
+        role,
+        probe=False,
+        raw_args=arguments,
+        env_pins=env_pins,
+        home=home,
+        any_home=any_home,
+    )
+
+
+def default_in_home(
+    selected: ResolvedAgent, resolution: harness.ModelResolution, home: Path
+) -> harness.ModelResolution:
+    """``resolution`` as ``home`` can run it. The model rlx starts an agent on in place of
+    its own default (source ``default``: ``AgentAdapter.default_model``, Kimi Code's K3.1
+    Pro) is asked again of the home the launch runs under. One that home cannot run (Kimi
+    Code refuses a model its ``config.toml`` does not list) is left out: the agent starts on
+    its own default, and the resolution's last note says so. Any other resolution, a model
+    someone chose, is returned as it is."""
+    if resolution.source != "default":
+        return resolution
+    adapter = selected.adapter
+    if adapter.default_model(home) == resolution.model:
+        return resolution
+    note = (
+        f"{adapter.label} in {home} lists no model {resolution.model}: it starts on its own default"
+    )
+    return resolution.model_copy(
+        update={"model": "", "source": "native-default", "notes": [*resolution.notes, note]}
+    )
 
 
 def resolved_model_args(

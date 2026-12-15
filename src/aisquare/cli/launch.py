@@ -911,7 +911,11 @@ def launch(
         # already: no pin of the tmux server's environment, no configured effort the spawn
         # left out, is added to them here (`agent_launch.FLEET_DECIDED_FLAG`).
         native_model = (
-            None if fleet_decided else agent_launch.launch_model_for(selected, role, arguments)
+            None
+            if fleet_decided
+            else agent_launch.launch_model_for(
+                selected, role, arguments, home=agent_launch._launch_home(selected, env)
+            )
         )
         for message in native_model.notes if native_model else []:
             stderr_console().print(message, markup=False)

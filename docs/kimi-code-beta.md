@@ -135,10 +135,11 @@ rlx fleet ls
   field then lists Kimi Code's own modes.
 - **Every coder on Kimi:** `rlx team bind coder --agent kimi` makes every later coder a Kimi
   agent. `rlx team bind coder --clear` undoes it.
-- **Modes:** a coder runs *Ask When Needed* (`--yolo`), and a reviewer adds `--plan`.
-  `workspace:never` is refused, since Kimi Code's *Never Ask* keeps to no workspace; use
-  `full:never` if you mean it. [Kimi Code (native)](kimi-code.md#kimi-code-native) has the
-  whole table.
+- **What it starts with:** K3.1 Pro (thinking high) in *Never Ask* (`--auto`), so it works
+  with no one watching. A reviewer runs the same way and read-only: rlx refuses its Write and
+  Edit tools. The Spawn dialog's Model and Permission fields, `--model`,
+  `--permission-mode` and a role's own settings each change that for a spawn or a role.
+  [Kimi Code (native)](kimi-code.md#kimi-code-native) has the whole table.
 
 What to expect from a Kimi agent in this beta:
 
@@ -152,9 +153,9 @@ What to expect from a Kimi agent in this beta:
 - **Approvals show the agent as needing you,** in `rlx fleet ls` and the TUI. Answer in its
   pane.
 - **It asks you before a force push, a remote branch or tag delete, a merge (a pull
-  request's, or a branch's through GitHub's API) or a repository delete,** in every mode, Ask
-  When Needed included. The command runs only on your yes. In Never Ask (`--auto`) nobody
-  answers, so rlx refuses it. [What it asks you first](kimi-code.md#what-it-asks-you-first)
+  request's, or a branch's through GitHub's API) or a repository delete,** in Always Ask and
+  Ask When Needed. The command runs only on your yes. In Never Ask (`--auto`), which an agent
+  starts in, nobody answers, so rlx refuses it. [What it asks you first](kimi-code.md#what-it-asks-you-first)
   lists every form. It reads the commands the agent runs, not the scripts they run, so keep
   branch protection on the branches that matter.
 - **The Kimi keys in your environment don't reach it:** `KIMI_API_KEY`, the web search and

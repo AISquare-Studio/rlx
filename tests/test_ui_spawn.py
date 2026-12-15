@@ -2597,17 +2597,18 @@ def test_the_permission_controls_are_the_launch_agents_own_and_sent_in_its_words
 
 
 KIMI_INTENTS = [
-    ("role default (workspace:auto — Ask When Needed (--yolo))", ROLE_DEFAULT),
-    ("read_only:ask — Plan, Always Ask (--plan)", "read_only:ask"),
-    ("read_only:auto — Plan, Ask When Needed (--plan --yolo)", "read_only:auto"),
+    ("role default (full:never — Never Ask (--auto))", ROLE_DEFAULT),
+    ("read_only:ask — Read-only, Always Ask", "read_only:ask"),
+    ("read_only:auto — Read-only, Ask When Needed (--yolo)", "read_only:auto"),
+    ("read_only:never — Read-only, Never Ask (--auto)", "read_only:never"),
     ("workspace:ask — Always Ask", "workspace:ask"),
     ("workspace:auto — Ask When Needed (--yolo)", "workspace:auto"),
     ("full:ask — Always Ask", "full:ask"),
     ("full:auto — Ask When Needed (--yolo)", "full:auto"),
     ("full:never — Never Ask (--auto)", "full:never"),
 ]
-"""Kimi Code's Permission field (KB3): the intents it takes, each by its mode's name and flags;
-not ``workspace:never`` nor ``read_only:never``, which its spawn refuses."""
+"""Kimi Code's Permission field (KB3): the intents it takes, each by its mode's name and flags,
+its own for the role first (Never Ask, #9); not ``workspace:never``, which its spawn refuses."""
 
 
 def test_a_kimi_spawn_offers_its_own_modes_by_name_and_sends_the_intent_chosen(
@@ -2632,7 +2633,7 @@ def test_a_kimi_spawn_offers_its_own_modes_by_name_and_sends_the_intent_chosen(
         ]
         options = [(str(prompt), value) for prompt, value in select(dialog, "intent")._options]
         default_line = shown(dialog.query_one("#spawn-launch", Static))
-        select(dialog, "intent").value = "full:never"
+        select(dialog, "intent").value = "workspace:auto"
         await settle(pilot)
         line = shown(dialog.query_one("#spawn-launch", Static))
         await pilot.click("#spawn-submit")
@@ -2642,10 +2643,12 @@ def test_a_kimi_spawn_offers_its_own_modes_by_name_and_sends_the_intent_chosen(
     rows, options, default_line, line = drive(git_project, scenario)
     assert rows == [False, False, False]
     assert options == KIMI_INTENTS
-    assert "--yolo" in default_line and "--permission-mode" not in default_line, default_line
-    assert "--auto" in line, line
+    # Left at the role's: Kimi Code's own for it, Never Ask (#9), and no Claude Code mode.
+    assert "--auto" in default_line and "--yolo" not in default_line, default_line
+    assert "--permission-mode" not in default_line, default_line
+    assert "--yolo" in line and "--auto" not in line, line
     [(_, _, kwargs)] = spawns.calls
-    assert kwargs["agent"] == "kimi" and kwargs["permission_mode"] == "full:never"
+    assert kwargs["agent"] == "kimi" and kwargs["permission_mode"] == "workspace:auto"
     assert kwargs["sandbox"] is None and kwargs["approval_policy"] is None
 
 

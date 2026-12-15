@@ -931,6 +931,11 @@ class PermissionArgs:
     (--yolo)``): what the Spawn dialog's Permission field calls the intent, offering that
     agent the intents it takes, by these names, in place of Claude Code's modes (KB3). ``None``
     for an agent that names none (the field reads as it did)."""
+    env: Mapping[str, str] = field(default_factory=dict)
+    """What the intent sets in the agent's environment, for an agent with no flag for a part
+    of it (Kimi Code's ``read_only``: no flag keeps it from writing files without its Plan
+    mode, which waits for a person; its ``PreToolUse`` hook reads this and refuses its
+    file-writing tools). A fleet spawn carries it into the window (``fleet.permission_flags``)."""
 
 
 def stepped_down(
@@ -1979,6 +1984,15 @@ class AgentAdapter(Protocol):
         refresh: bool,
         effort: str | None,
     ) -> harness.ModelResolution | None: ...
+    def default_model(self, home: Path | None = None) -> str | None:
+        """The model rlx starts it on where nothing names one: under a launch's own arguments,
+        the spawn's pick, ``[agents.models.<agent>]`` and the owner's last pick, in place of
+        the agent's own default (Kimi Code: K3.1 Pro, where its own is another). ``home`` is
+        the config dir it would start under, once known: ``None`` there for a model that home
+        cannot run, which a spawn then leaves out, with a note. ``None`` for an agent that
+        starts on its own default (Claude Code, Codex)."""
+        ...
+
     def native_args(self, args: list[str]) -> list[str]:
         """``args`` with AISquare's spellings of native values made native (effort aliases)."""
         ...
@@ -2075,6 +2089,12 @@ class AgentAdapter(Protocol):
         the notes a receipt says of them (:class:`PermissionArgs`): an agent without
         ``capabilities.approves_for_me`` runs ``auto`` as ``ask`` (:func:`stepped_down`).
         Raises ``ValueError`` for an intent the agent cannot express."""
+        ...
+
+    def default_intent(self, role: str) -> PermissionIntent | None:
+        """The intent a spawn of ``role`` runs it with where neither the role's settings nor
+        the spawn names a permission, for an agent whose own differs from every agent's
+        (:meth:`PermissionIntent.for_role`): Kimi Code's Never Ask. ``None`` for that one."""
         ...
 
     def store_access(self, write: WriteScope, store: Path) -> list[str]:

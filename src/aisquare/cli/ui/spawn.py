@@ -278,8 +278,10 @@ def intent_options(
     """The Permission field's options for a spawn of ``agent`` as ``role``: every intent
     (:data:`INTENT_CHOICES`) for an agent that names no mode of its own; for one that does
     (:func:`names_its_modes`), only the intents it takes, each by its name
-    (``workspace:auto — Ask When Needed (--yolo)``), the role's own named in the first, so
-    none is offered that its spawn would refuse (Kimi Code's ``workspace:never``)."""
+    (``workspace:auto — Ask When Needed (--yolo)``), the role's own named in the first (its
+    setting, else the agent's own for the role, ``AgentAdapter.default_intent``: Kimi Code's
+    ``full:never — Never Ask (--auto)``), so none is offered that its spawn would refuse
+    (Kimi Code's ``workspace:never``)."""
     if not names_its_modes(agent):
         return INTENT_CHOICES
     adapter = get_adapter(agent or DEFAULT_AGENT)
@@ -290,7 +292,9 @@ def intent_options(
         except ValueError:
             continue  # a mode it has not
         named[intent] = granted.named or intent
-    own = settings.permission or str(PermissionIntent.for_role(role))
+    own = settings.permission or str(
+        adapter.default_intent(role) or PermissionIntent.for_role(role)
+    )
     default = f"role default ({own} — {named[own]})" if own in named else "role default"
     return [(default, ROLE_DEFAULT), *((f"{i} — {name}", i) for i, name in named.items())]
 

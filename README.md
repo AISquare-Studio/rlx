@@ -142,8 +142,9 @@ remove it.
 ### Kimi Code (native)
 
 rlx also runs Kimi's own coding agent, Kimi Code, as a fleet agent. For work nobody watches,
-choose it over Claude Code on a Kimi account: its *Ask When Needed* mode decides routine edits
-and commands itself, where Claude Code on Kimi asks about shell commands its rules don't allow.
+choose it over Claude Code on a Kimi account: rlx starts it on K3.1 Pro in its *Never Ask*
+mode, which decides edits and commands itself, where Claude Code on Kimi asks about shell
+commands its rules don't allow.
 
 ```sh
 npm install -g @moonshot-ai/kimi-code && kimi login && rlx agents connect kimi

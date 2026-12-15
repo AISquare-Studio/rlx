@@ -877,6 +877,12 @@ class FakeAgentAdapter:
     def merged_args(self, under: Sequence[str], over: Sequence[str]) -> list[str]:
         return without_options_named(under, over, once=(("--model",), ("--effort",)))
 
+    def default_model(self, home: Path | None = None) -> str | None:
+        return None  # its own default
+
+    def default_intent(self, role: str) -> PermissionIntent | None:
+        return None  # every agent's (``PermissionIntent.for_role``)
+
     def permission_args(
         self, intent: PermissionIntent, role: str, native: Sequence[str] = ()
     ) -> PermissionArgs:

@@ -804,7 +804,8 @@ def launch_line(role: str, agent: str, settings: FleetRoleSettings) -> Text:
     sandboxed permissions (Codex) its ``sandbox``, ``approval_policy`` and
     ``approve_for_me``, never Claude's mode. The label's flag is left out (it is the
     agent's label, not its permission). A combination an agent refuses reads as that
-    refusal, which is what the spawn would say.
+    refusal, which is what the spawn would say. What a permission sets in the agent's
+    environment comes first, as a shell writes it (``AISQUARE_KIMI_READ_ONLY=1 --auto``).
     """
     text = Text(f"  {role} → ", style="dim")
     try:
@@ -828,9 +829,10 @@ def _append_flags(
 ) -> None:
     role_args = fleet_extra_args(adapter, settings.extra_args, settings.agent_args)
     said: list[str] = []
+    env: dict[str, str] = {}
     try:
         flags, _recorded = fleet_service.permission_flags(
-            adapter, role, role, settings, native=role_args, notes=said
+            adapter, role, role, settings, native=role_args, notes=said, env=env
         )
     except fleet_service.FleetError as exc:
         text.append(f"{adapter.label}: refused at spawn — {exc}", style="red")
@@ -839,7 +841,9 @@ def _append_flags(
     if labelled and flags[-len(labelled) :] == labelled:
         flags = flags[: -len(labelled)]
     shown, store = _without_store_access(adapter, flags)
-    shown += role_args
+    # What the permission sets in its environment, as a shell writes it before a command
+    # (a read-only Kimi Code agent's, which no flag of its says: ``PermissionArgs.env``).
+    shown = [*(f"{name}={value}" for name, value in env.items()), *shown, *role_args]
     text.append(f"{adapter.label} ", style="dim")
     text.append(shlex.join(shown) if shown or store else "(no permission flag)", style="dim")
     if store:

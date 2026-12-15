@@ -30,6 +30,8 @@ _ANY_HEADER = re.compile(r"^\s*\[")
 _RULES_HEADER = re.compile(r"^\s*\[\[\s*permission\s*\.\s*rules\s*\]\]\s*(#.*)?$")
 #: rlx's ``kimi-asks`` hook command, however its program is spelled.
 _ASKS_COMMAND = re.compile(rf"(^|\s)hook\s+{re.escape(kimi_asks.HOOK)}(\s|$)")
+#: A ``[[hooks]]`` table's ``matcher`` line.
+_MATCHER_LINE = re.compile(r"^\s*matcher\s*=")
 #: The keys of a ``[[hooks]]`` table, in the order its documentation writes them.
 _ORDER = ("event", "matcher", "command", "timeout")
 
@@ -125,6 +127,40 @@ def _asks(table: Mapping[str, Any]) -> bool:
         and isinstance(command, str)
         and _ASKS_COMMAND.search(command) is not None
     )
+
+
+def asks_matchers(text: str) -> list[str | None]:
+    """The ``matcher`` of each of rlx's ``kimi-asks`` hooks in ``text`` (Kimi Code's
+    ``config.toml``), ``None`` for one with none; ``[]`` for a file that holds no such hook,
+    or is no TOML."""
+    try:
+        tables = _loads(text).get("hooks")
+    except ValueError:
+        return []
+    if not isinstance(tables, list):
+        return []
+    return [t.get("matcher") for t in tables if isinstance(t, dict) and _asks(t)]
+
+
+def with_asks_matcher(text: str, matcher: str) -> str:
+    """``text`` with ``matcher`` in each of rlx's ``kimi-asks`` ``[[hooks]]`` tables that has
+    another (one a release wrote that matched fewer tools), every other line as it was:
+    that table is rlx's own, and its hook reads only the tools Kimi Code hands it. ``text``
+    itself where each has it already, or where a table cannot be rewritten."""
+    out: list[str] = []
+    for is_block, part in _segments(text.splitlines(keepends=True)):
+        table = _block_table(part) if is_block else None
+        if table is None or not _asks(table) or table.get("matcher") == matcher:
+            out.extend(part)
+            continue
+        ending = "\r\n" if part[0].endswith("\r\n") else "\n"
+        line = _dumps({"matcher": matcher}).strip() + ending
+        at = next((i for i, said in enumerate(part) if _MATCHER_LINE.match(said)), None)
+        new = [*part[:1], line, *part[1:]] if at is None else [*part[:at], line, *part[at + 1 :]]
+        if _block_table(new) != {**table, "matcher": matcher}:
+            return text
+        out.extend(new)
+    return "".join(out)
 
 
 def has_ask_rule(text: str) -> bool:

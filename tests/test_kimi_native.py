@@ -1004,3 +1004,79 @@ def test_a_kimi_spawned_while_its_service_demands_an_upgrade_is_held_there_never
         assert told.typed != "yes", told
         assert "Kimi Code Upgrade Required" in kit.screen(pane), "nothing answered it"
         assert not kit.turns(), "no prompt reached the model"
+
+
+def test_a_reviewer_on_its_defaults_runs_unattended_on_k31_pro_and_writes_no_file(
+    stub: Stub, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9, items 0 and 5, on Kimi Code itself: a reviewer nothing chose a model or a permission
+    for starts on K3.1 Pro in Never Ask, read-only, and never in Plan mode, whose plan waits
+    for a person ("Ready to build with this plan?") in every permission mode. Told to write a
+    file, its Write tool is refused by rlx's hook, in the launch's environment, and the model
+    reads why; told to run a command, it runs it with nobody asked. Nothing here is approved
+    by anyone: a step that waited for a person would time out. What unit tests cannot prove:
+    Kimi Code runs ``--model`` by the alias, hands the hook the launch's environment, matches
+    the hook on ``Write``, and honours its deny in Never Ask."""
+    with kimi_kit(stub, monkeypatch) as kit:
+        config = kit.home / "config.toml"
+        listed = (
+            f'\n[models."{kimi.DEFAULT_MODEL}"]\nprovider = "native-fixture"\n'
+            'model = "k3.1-pro"\nmax_context_size = 262144\n'
+            'capabilities = ["image_in", "thinking"]\n'
+        )
+        config.write_text(config.read_text(encoding="utf-8") + listed, encoding="utf-8")
+        written = kit.workspace / "written-by-the-reviewer.txt"
+        ran = kit.home.parent / "ran-by-the-reviewer.txt"
+        task, _ = team.add_task("native fixture task: review", role="reviewer")
+
+        receipt = fleet.spawn(kit.project, "reviewer", agent=AGENT, task_id=task.id)
+
+        row = receipt.agent
+        pane = row.pane_id
+        started = kit.srv.run("display-message", "-p", "-t", pane, "#{pane_start_command}")
+        to_kimi = shlex.split(started.strip().strip('"'))
+        to_kimi = to_kimi[to_kimi.index("--") + 1 :]
+        assert to_kimi[to_kimi.index("--model") + 1] == kimi.DEFAULT_MODEL, started
+        assert "--auto" in to_kimi and "--plan" not in to_kimi and "--yolo" not in to_kimi, started
+        kit.until(lambda: kit.row(row.label).first_prompt == "acked", 120, "kickoff", pane)
+        sid = kit.until(lambda: kit.row(row.label).session_id, 120, "its session id", pane)
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the kickoff", pane)
+        assert {turn.model for turn in kit.turns()} == {"k3.1-pro"}, "the home's own is the stub's"
+        session = kit.session(sid)
+        assert session is not None and session.native_session_id
+        journalled = kimi.session_mode(kit.home, session.native_session_id)
+        assert journalled == "auto", "Never Ask, as Kimi Code journals it"
+        assert "Ready to build with this plan?" not in kit.screen(pane)
+
+        fleet.tell(kit.project, row.label, f"[[write {written} changed by a reviewer]]")
+
+        refused = "rlx started this agent read-only, so its Write tool changes no file"
+        kit.until(
+            lambda: (
+                any(refused in "".join(t.tool_results) for t in kit.turns()) or written.exists()
+            ),
+            120,
+            "the hook's refusal, read by the model",
+            pane,
+        )
+        assert not written.exists(), f"a read-only reviewer wrote a file:\n{kit.screen(pane)}"
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the refusal", pane)
+
+        fleet.tell(kit.project, row.label, f"[[bash touch {ran} && echo {TOOL_WORD}]]")
+
+        kit.until(
+            lambda: kit.state(sid) == "attention" or ran.exists(),
+            120,
+            "its command run, or asked for",
+            pane,
+        )
+        assert ran.exists(), f"a reviewer's command waited for a person:\n{kit.screen(pane)}"
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after it", pane)
+        assert not kit.lines(sid), "nothing was asked of anyone"
+        fleet.stop(kit.project, row.label)
+        kit.until(
+            lambda: (s := kit.session(sid)) is not None and s.ended_at is not None,
+            60,
+            "its SessionEnd",
+            pane,
+        )

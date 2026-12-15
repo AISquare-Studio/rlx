@@ -119,9 +119,9 @@ EXPECTED_PERMISSIONS: dict[str, dict[str, list[str]]] = {
         "coder": ["--approval-mode", "default"],
         "reviewer": ["--approval-mode", "plan"],
     },
-    "kimi": {  # Ask When Needed; the reviewer's in its Plan mode too (no sandbox)
+    "kimi": {  # Ask When Needed; the reviewer's read-only is its environment's, no flag
         "coder": ["--yolo"],
-        "reviewer": ["--plan", "--yolo"],
+        "reviewer": ["--yolo"],
     },
 }
 
@@ -585,7 +585,15 @@ def test_permission_intent_maps_every_combination(adapter: AgentAdapter) -> None
     for role, flags in expected.items():
         intent = PermissionIntent.for_role(role)
         assert list(adapter.permission_args(intent, role).args) == _expected(adapter, intent, flags)
-    assert expected["reviewer"] != expected["coder"], "the reviewer's seats are read-only"
+    coder, reviewer = (
+        adapter.permission_args(PermissionIntent.for_role(role), role)
+        for role in ("coder", "reviewer")
+    )
+    # In its flags, or, for an agent with no flag for it, in its environment (Kimi Code's
+    # hook reads it: its only read-only flag is a Plan mode that waits for a person).
+    assert (reviewer.args, dict(reviewer.env)) != (coder.args, dict(coder.env)), (
+        "the reviewer's seats are read-only"
+    )
     with pytest.raises(ValueError):
         PermissionIntent.parse("everything:yes")
 

@@ -66,6 +66,15 @@ line rewritten; on Windows only ``>NUL`` becomes ``>/dev/null``), in ``/bin/bash
 which it runs as bash unchecked. The mark's own line is ``: <words> &&`` and a new line,
 written here (the hook's reply is JSON, its new line an escape, so no CR reaches it).
 
+A READ-ONLY agent (a reviewer's ``read_only`` permission) is kept from writing files here
+too. Kimi Code's own read-only state is its Plan mode, which ends every plan at a person's
+approval ("Ready to build with this plan?", in every permission mode, Never Ask included): a
+reviewer nobody watches stopped there. So rlx starts no agent in Plan mode. It sets
+:data:`READ_ONLY_ENV` in the agent's environment, which Kimi Code hands to this hook, and the
+hook, matched on ``Write`` and ``Edit`` beside ``Bash`` (:data:`MATCHER`), refuses those two
+tools there (:data:`WRITE_TOOLS`, the two Plan mode refuses) and lets them through anywhere
+else. Its shell runs as its mode has it, as in Plan mode: a command can still change a file.
+
 The session's mode is the last ``permission.set_mode`` its agents' wire journals record
 (Kimi Code journals each mode it commits: its flags', its config's, a ``/auto`` mid-session);
 a session with none runs Always Ask (``permissionModeKey``'s default).
@@ -93,8 +102,18 @@ from typing import Any
 
 #: The ``aisquare hook`` subcommand Kimi Code's ``PreToolUse`` runs.
 HOOK = "kimi-asks"
-#: Kimi Code's ``PreToolUse`` matcher (a regular expression over the tool's name).
-MATCHER = "^Bash$"
+#: Kimi Code's ``PreToolUse`` matcher (a regular expression over the tool's name): its shell,
+#: and its tools that write a file (:data:`WRITE_TOOLS`).
+MATCHER = "^(Bash|Write|Edit)$"
+#: Its tools that write a file: the two its own Plan mode refuses (2.10.0, read on its source,
+#: ``planService``'s ``guardToolExecution``). Its shell is not one of them, there or here.
+WRITE_TOOLS = frozenset({"Write", "Edit"})
+#: Set in the environment of a native Kimi Code agent rlx started read-only (a reviewer's
+#: ``read_only`` permission, ``KimiAdapter.permission_args``). Kimi Code hands its environment
+#: to every hook it runs, so this one reads it, and refuses :data:`WRITE_TOOLS` where it is
+#: set: in every permission mode, Never Ask included, where its Plan mode would wait for a
+#: person to approve a plan (``ExitPlanMode`` is reviewed "in every permission mode").
+READ_ONLY_ENV = "AISQUARE_KIMI_READ_ONLY"
 #: Seconds Kimi Code gives the hook (1 to 600) before it lets the call through unasked.
 TIMEOUT = 60
 
@@ -915,8 +934,14 @@ def decide(
 ) -> dict[str, Any] | None:
     """Kimi Code's ``PreToolUse`` reply for ``payload``: ``None`` to let it run as it is, else
     ``{"hookSpecificOutput": …}`` with the command marked to be asked about, or refused.
-    ``environ`` and ``platform`` are the hook's (:func:`shell_unknown`)."""
-    if payload.get("tool_name") != "Bash":
+    ``environ`` and ``platform`` are the hook's (:func:`shell_unknown`, :func:`read_only`).
+    A file-writing tool (:data:`WRITE_TOOLS`) is refused in a read-only agent, whatever its
+    mode, and let through in any other."""
+    environ = os.environ if environ is None else environ
+    tool = payload.get("tool_name")
+    if tool in WRITE_TOOLS:
+        return _refuse_write(str(tool)) if read_only(environ) else None
+    if tool != "Bash":
         return None
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
@@ -956,13 +981,33 @@ def decide(
                 f"; `{program.words('agents', 'connect', 'kimi')}` writes the rule"
             ),
         )
-    unknown = shell_unknown(os.environ if environ is None else environ, platform)
+    unknown = shell_unknown(environ, platform)
     if unknown is not None:
         return _refuse(what, unknown)
     if command.startswith(MARK):
         return None  # marked already: the rule asks
     marked = f"{MARK}, {what} &&\n{command}"
     return {"hookSpecificOutput": {"updatedInput": {**tool_input, "command": marked}}}
+
+
+def read_only(environ: Mapping[str, str]) -> bool:
+    """Whether the agent this hook runs for was started read-only (:data:`READ_ONLY_ENV`):
+    any value but none and ``0``, so one rlx did not write still keeps its files unwritten."""
+    return environ.get(READ_ONLY_ENV, "").strip() not in ("", "0")
+
+
+def _refuse_write(tool: str) -> dict[str, Any]:
+    reason = (
+        f"Not run. rlx started this agent read-only, so its {tool} tool changes no file. "
+        "Say what you would change, in your reply or in a note on the board, and leave the "
+        "change to a person or to an agent that may write."
+    )
+    return {
+        "hookSpecificOutput": {
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
 
 
 def _refuse(what: str, why: str) -> dict[str, Any]:

@@ -14,8 +14,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rlx's MCP server in its `mcp.json`. A fleet window reaches its prompt with no dialog of its
   own (folder trust, auto-update, fullscreen notice, feedback survey), has its kickoff typed,
   joins the board with its first message, and takes `tell`, `stop` (`/exit`) and `restart`,
-  which resumes the same session (`kimi -S <id>`). A coder runs Ask When Needed (`--yolo`);
-  a reviewer adds `--plan`; `full:never` is `--auto`, and only when a role names it. An
+  which resumes the same session (`kimi -S <id>`). Where nothing says otherwise, an agent
+  starts on K3.1 Pro (`--model kimi-code/k3.1-pro`, thinking high: Kimi Code takes no effort
+  at a launch, and high is K3.1 Pro's own) in Never Ask (`--auto`), so it works with no one
+  watching. The Spawn dialog's Model and Permission fields, `--model`, `--permission-mode`,
+  a role's `agent_args.kimi` and `permission`, and `[agents.models.kimi]` each win over that,
+  and a home that doesn't list K3.1 Pro starts on its own default model, which the spawn
+  says. A reviewer is read-only in the same mode: rlx refuses its Write and Edit tools
+  through its hook, and starts no agent in Kimi Code's Plan mode, whose plan waits for a
+  person in every mode. Ask When Needed is `--yolo` (`workspace:auto`). An
   intent that asks (`workspace:ask`, `read_only:ask`, `full:ask`) has no flag of Kimi Code's:
   it starts in its home's `default_permission_mode`, which Kimi Code's own `/yolo` writes. So
   a spawn there refuses, naming the file and the line, when your home sets another mode, or
@@ -69,8 +76,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no longer types a spawn's first prompt or a `fleet tell` into it, and the agent shows as at
   that dialog, with its words, until you choose in its pane. With Kimi Code picked, the Spawn
   dialog's Permission field lists the permissions Kimi Code runs, each by its own mode's name
-  (`workspace:auto — Ask When Needed (--yolo)`), leaves out the two it refuses
-  (`workspace:never`, `read_only:never`), and hides Claude Code's *Permission mode*, which no
+  (`workspace:auto — Ask When Needed (--yolo)`), the role's own first
+  (`full:never — Never Ask (--auto)`), leaves out the one it refuses (`workspace:never`),
+  and hides Claude Code's *Permission mode*, which no
   longer reaches a Kimi Code spawn (a mode chosen there before switching agents made the
   spawn fail). `rlx doctor` gains a `kimi-version` row and Welcome a line when the installed
   Kimi Code is older than 2.9.0, the oldest rlx drives, with how to upgrade it.

@@ -6291,7 +6291,11 @@ def spawn(
         # Another agent's `[agents.models.<agent>]`, validated and in its own words, with no
         # `AISQUARE_MODEL_<ROLE>` (`_configured`); none for an agent with AISquare's ladders,
         # whose flags `_model_choice` worked out (#441).
-        model_resolution = agent_launch.launch_model_for(selected, role, arguments, env_pins=False)
+        # The home is its account's, chosen below: the model rlx starts it on in place of
+        # its own default is asked of that home there (`agent_launch.default_in_home`).
+        model_resolution = agent_launch.launch_model_for(
+            selected, role, arguments, env_pins=False, any_home=True
+        )
         if spec is None and model_resolution is not None:
             # An agent that keeps its own models: the pick, this spawn's or its last, through
             # its own model slot (SCOPE #113 091, item 2).
@@ -6535,6 +6539,7 @@ def spawn(
     # The agent's own flags, refused (a sandbox for Claude Code, a Claude mode for Codex,
     # an intent the agent cannot express) before a worktree or a codename is made for a
     # spawn that cannot start.
+    permission_env: dict[str, str] = {}
     native, native_mode = permission_flags(
         selected.adapter,
         role,
@@ -6545,6 +6550,7 @@ def spawn(
         approval_policy=approval_policy,
         native=arguments.argv,
         notes=notes,
+        env=permission_env,
     )
     # Where the session's own id goes (`identity.inject_args`, below): before the label's
     # flags, where main's launch put it (`--session-id <id> --name <label>`), so Claude Code's
@@ -6604,6 +6610,30 @@ def spawn(
             prog.shell_advice("--account selects an account", app="an Account was chosen")
             + f", and {selected.adapter.label} has no account slots"
         )
+    if (
+        spec is None
+        and model_resolution is not None
+        and model_resolution.source == "default"
+        and models.why.model == "default"
+    ):
+        # The model rlx starts the agent on in place of its own default, asked again of the
+        # home its window runs under now that its account is chosen: one that home cannot run
+        # (Kimi Code refuses a model its config.toml does not list) is left out, and the
+        # agent starts on its own default, which the receipt says.
+        runs_in = choice.account.config_dir if choice.account is not None else selected.config_dir
+        in_home = agent_launch.default_in_home(selected, model_resolution, runs_in)
+        if in_home is not model_resolution:
+            model_resolution = in_home
+            notes.append(model_resolution.notes[-1])
+            try:
+                model_args = agent_launch.resolved_model_args(selected, model_resolution, arguments)
+            except ValueError as exc:
+                raise FleetError(str(exc)) from exc
+            models = replace(
+                models,
+                runs=model_memory.Pick(None, models.runs.effort),
+                why=model_memory.Pick(None, models.why.effort),
+            )
     if choice.account is not None:
         # A model the account's provider cannot run (an Anthropic id on a Kimi-backed slot) is
         # refused now, before a window that would only say so in its first line.
@@ -6821,6 +6851,9 @@ def spawn(
     # name it (AW1). Every window, not only a move's: a resume on the slot a session was
     # moved to is asked again, as that slot never records itself as the session's owner.
     env.update(selected.adapter.account_move_env())
+    # What its permission sets in its environment, where it has no flag for it
+    # (`PermissionArgs.env`: a read-only Kimi Code agent's, which its hook reads).
+    env.update(permission_env)
     if experimental.captain_role(role):
         flags += _the_captains_environment(project)
         # The launcher activates a board BEFORE it hands the agent its `-e` pairs,
@@ -7379,11 +7412,13 @@ def permission_flags(
     approval_policy: str | None = None,
     native: Sequence[str] = (),
     notes: list[str] | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[list[str], str | None]:
     """The permission flags (and the label's) a spawn of ``role`` passes ``adapter``'s agent,
     with the value its launch spec records (``LaunchSpec.permission_mode``), and in ``notes``
     what the receipt says of them (``PermissionArgs.notes``: an ``auto`` run as ``ask`` by
-    an agent with no reviewer of its own).
+    an agent with no reviewer of its own), and in ``env`` what they set in the agent's
+    environment (``PermissionArgs.env``).
 
     One permission for every agent — the role's ``permission``, or ``WRITE:APPROVALS``
     as this spawn's (or a replayed) ``permission_mode`` — is the adapter's to map
@@ -7392,6 +7427,10 @@ def permission_flags(
     ``approval_policy``, take the agent's own path (``AgentAdapter.fleet_args``) with the
     role's agent-specific settings, as they always did. Raises :class:`FleetError` for
     what the agent refuses. ``spawn`` and the Settings page's launch line both ask this.
+
+    Where nothing names a permission, an agent with an intent of its own for the role
+    (``AgentAdapter.default_intent``: Kimi Code's Never Ask) runs that, mapped as a chosen
+    one is and recorded as none: a restart runs the agent's own of that day.
     """
     intent = _permission_intent(
         role,
@@ -7399,6 +7438,9 @@ def permission_flags(
         permission_mode,
         native_given=sandbox is not None or approval_policy is not None,
     )
+    written = intent is not None
+    if intent is None and not permission_mode and sandbox is None and approval_policy is None:
+        intent = adapter.default_intent(role)
     if intent is not None:
         try:
             granted = adapter.permission_args(intent, role, native)
@@ -7407,8 +7449,10 @@ def permission_flags(
         flags = [*granted.args, *adapter.label_args(label).args]
         if notes is not None:
             notes.extend(granted.notes)
+        if env is not None:
+            env.update(granted.env)
         # Recorded as written, so a restart maps it again for whichever agent it starts.
-        return flags, str(intent)
+        return flags, str(intent) if written else None
     mode = role_config.permission_mode if permission_mode is None else permission_mode
     # The role config's modes are in the legacy (Claude Code's) vocabulary; another agent
     # takes only an explicit one, in its own (a replay's "" is "none recorded": its default).
@@ -13059,12 +13103,14 @@ class _ModelChoice:
         ]
 
 
-SPAWN_SOURCES = ("picked", "native", "configured", "remembered", "recorded", "running")
+SPAWN_SOURCES = ("picked", "native", "configured", "remembered", "default", "recorded", "running")
 """The words :func:`_model_choice` says each of a spawn's model and effort came from: this
 spawn's pick (the Spawn dialog's fields, ``fleet restart … --model``), its arguments (the
 role's, its binding's, its own: ``native`` as ``team harness`` says of a flag), its
-``[agents.models.<agent>]`` (``configured``), the owner's last pick (``remembered``); for a
-replay, what its spawn recorded, or what the agent runs now."""
+``[agents.models.<agent>]`` (``configured``), the owner's last pick (``remembered``), the
+model rlx starts the agent on in place of its own default (``default``:
+``AgentAdapter.default_model``, Kimi Code's K3.1 Pro); for a replay, what its spawn recorded,
+or what the agent runs now."""
 
 
 def _model_choice(
@@ -13134,7 +13180,7 @@ def _model_choice(
         )
         kept = model_memory.remembered(agent=kind.id)
         passed = kind.native_choice([*harness.binding_args(role), *role_args, *extra])
-        own, why = _own_runs(passed, chose, _configured(kind, role), kept)
+        own, why = _own_runs(passed, chose, _configured(kind, role), kept, kind.default_model())
         return _ModelChoice(role_args, extra, model_memory.Pick(), own, chose, kept, why)
     bound = harness.binding_args(role)
     # The owner's last pick names a model of the agent's own, so only a binary whose name
@@ -13277,13 +13323,15 @@ def _own_runs(
     picked: model_memory.Pick,
     pinned: model_memory.Pick,
     kept: model_memory.Pick,
+    default: str | None = None,
 ) -> tuple[model_memory.Pick, model_memory.Pick]:
     """What a new spawn of an agent that keeps its own models runs (:func:`_model_choice`'s
     ``runs``), each of the model and the effort on its own, as its argv passes it, and which
     rung decided each (its ``why``, :data:`SPAWN_SOURCES`): what its native arguments name
     (``named``: the binding's, the role's, the spawn's), else this spawn's pick, else
-    ``[agents.models.<agent>]`` (``pinned``), else its last pick (``kept``), else its own
-    default (``None``). A cleared field (``""``) is no pick, and forgets the last: the pin
+    ``[agents.models.<agent>]`` (``pinned``), else its last pick (``kept``), else the model
+    rlx starts it on (``default``, ``AgentAdapter.default_model``), else its own default
+    (``None``). A cleared field (``""``) is no pick, and forgets the last: the pin
     runs, else its default. :func:`_own_pick` and ``agent_launch.resolved_model_args`` give
     its argv the same order. Native arguments that name the model take the effort too (#129
     b): the argv then passes no other effort, so none is said (#43 reopen, tester-43 (3))."""
@@ -13300,10 +13348,17 @@ def _own_runs(
             if value:
                 return str(value), source
         last = getattr(kept, name) if chose is None else None
-        return last, "remembered" if last else None
+        if last or name != "model" or not default:
+            return last, "remembered" if last else None
+        return default, "default"
 
     (model, model_why), (effort, effort_why) = one("model"), one("effort")
     return model_memory.Pick(model, effort), model_memory.Pick(model_why, effort_why)
+
+
+_UNDER_THE_LAST_PICK = frozenset({"native-default", "default"})
+"""A resolution's sources the owner's last pick replaces (:func:`_own_pick`): nothing named,
+or only the model rlx starts the agent on."""
 
 
 def _own_pick(resolution: harness.ModelResolution, models: _ModelChoice) -> harness.ModelResolution:
@@ -13314,13 +13369,14 @@ def _own_pick(resolution: harness.ModelResolution, models: _ModelChoice) -> harn
     over its own last pick (``models.kept``), as Claude Code's are (#441). A cleared field
     (``""``) is no pick: the pins run, else its default. What its native arguments name wins
     over all of it (``agent_launch.resolved_model_args``). :func:`_own_runs` is the same order,
-    for the answer the Spawn dialog reads (:func:`spawn_runs`)."""
+    for the answer the Spawn dialog reads (:func:`spawn_runs`). The last pick is over the
+    model rlx starts the agent on, too (``default``, ``AgentAdapter.default_model``)."""
     update: dict[str, str] = {}
     for name, source in (("model", "source"), ("effort", "effort_source")):
         chose, kept = getattr(models.picked, name), getattr(models.kept, name)
         if chose:
             update[name], update[source] = chose, "picked"
-        elif chose is None and kept and getattr(resolution, source) == "native-default":
+        elif chose is None and kept and getattr(resolution, source) in _UNDER_THE_LAST_PICK:
             update[name], update[source] = kept, "remembered"
     return resolution.model_copy(update=update) if update else resolution
 

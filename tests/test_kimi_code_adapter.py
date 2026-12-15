@@ -189,8 +189,9 @@ def test_a_launch_writes_its_home_files_and_names_the_home(tmp_path: Path) -> No
 @pytest.mark.parametrize(
     ("intent", "flags"),
     [
-        ("read_only:ask", ["--plan"]),
-        ("read_only:auto", ["--plan", "--yolo"]),
+        ("read_only:ask", []),
+        ("read_only:auto", ["--yolo"]),
+        ("read_only:never", ["--auto"]),
         ("workspace:ask", []),
         ("workspace:auto", ["--yolo"]),
         ("full:ask", []),
@@ -202,10 +203,9 @@ def test_each_intent_is_its_mode(intent: str, flags: list[str]) -> None:
     assert list(KIMI.permission_args(PermissionIntent.parse(intent), "coder").args) == flags
 
 
-@pytest.mark.parametrize("intent", ["read_only:never", "workspace:never"])
-def test_never_ask_is_refused_short_of_full(intent: str) -> None:
+def test_never_ask_is_refused_for_a_workspace_it_does_not_keep_to() -> None:
     with pytest.raises(ValueError, match="Never Ask"):
-        KIMI.permission_args(PermissionIntent.parse(intent), "coder")
+        KIMI.permission_args(PermissionIntent.parse("workspace:never"), "coder")
 
 
 def test_a_mode_flag_of_the_launchs_own_wins() -> None:
