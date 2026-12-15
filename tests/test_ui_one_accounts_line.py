@@ -20,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
+from textual.content import Content
 from textual.pilot import Pilot
 from textual.style import Style
 
@@ -87,9 +88,12 @@ def _drive(
         await to_the_sidebar(app)
         await settle_page(app)
         line = app.query_one(StatusLine)
-        first = next(span.style for span in line.render().spans if span.start == 0)
+        drawn = line.render()
+        assert isinstance(drawn, Content)
+        first = next(span.style for span in drawn.spans if span.start == 0)
         # The frame's own colour of the dot, as the band's is written (``#ff5f00``).
-        dot = first.foreground.hex.lower() if isinstance(first, Style) else str(first)
+        assert isinstance(first, Style) and first.foreground is not None, first
+        dot = first.foreground.hex.lower()
         return painted(app), line.content_size.width, str(line.tooltip), dot
 
     async def run() -> Shown:

@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from textual.content import Content
 from textual.pilot import Pilot
 
 from aisquare.cli.ui.app import FleetApp
@@ -37,8 +38,9 @@ from aisquare.cli.ui.sidebar import StatusLine
 from aisquare.cli.ui.views.accounts import AccountsChanged
 from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import claude_kimi
-from aisquare.models import ClaudeAccount, ClaudeUsage, HeadroomSummary
+from aisquare.models import ClaudeAccount, ClaudeUsage, HeadroomSummary, UsageCause
 from aisquare.services import claude_accounts as accounts_service
+from aisquare.statusline import FLEET_FILE
 from tests.test_kimi_accounts_usage import _kimi_slot, _usages
 from tests.test_kimi_cli_accounts import ME, _Kimi, _sign_in
 from tests.test_ui_shell import to_the_sidebar
@@ -74,7 +76,7 @@ def painted(app: FleetApp) -> list[str]:
 
 def fleet_json() -> dict[str, Any]:
     """``fleet.json``, which Claude Code's status line prints the fleet's figure from."""
-    path = accounts_service.statusline_dir() / accounts_service.STATUSLINE_FLEET_FILE
+    path = accounts_service.statusline_dir() / FLEET_FILE
     written: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     return written
 
@@ -239,7 +241,7 @@ def test_a_kimi_code_account_whose_token_has_expired_still_counts_with_its_last_
 
     assert all(reading.kept for reading in readings.values()), "the premise: last readings, kept"
     assert {reading.last_failed_cause for reading in readings.values()} == {
-        accounts_service.UsageCause.token_expired
+        UsageCause.token_expired
     }
     assert (summary.usable, summary.stale, summary.percent_left) == (2, 2, 70.0)
     assert summary.needs_login == 0, "no login to give: its next session renews the token"
@@ -273,7 +275,7 @@ def test_one_never_read_counts_with_no_figure_and_a_claude_code_account_never_do
         session_percent=USED,
         fetched_at=old,
         last_failed_reason="the stored token has expired",
-        last_failed_cause=accounts_service.UsageCause.token_expired,
+        last_failed_cause=UsageCause.token_expired,
     )
     theirs = accounts_service.fleet_headroom([claude], {claude.slot: kept}, once_signed_in=True)
     assert (theirs.usable, theirs.stale, theirs.level) == (0, 0, "empty")
@@ -301,6 +303,7 @@ def test_the_sidebar_counts_kimi_code_accounts_whose_tokens_have_expired(
             (kimi,) = app.sidebar.more_headroom
             line = app.query_one(StatusLine)
             drawn = line.render()
+            assert isinstance(drawn, Content)
             at = drawn.plain.index("~80%")
             styles = {str(span.style) for span in drawn.spans if span.start <= at < span.end}
             word = drawn.plain.index("Accounts")
