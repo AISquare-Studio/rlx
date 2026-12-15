@@ -57,7 +57,7 @@ kimi --version
 
 rlx drives Kimi Code 2.9.0 or newer. 2.9.0 is the oldest rlx drives and the release its
 native tests run on. It has `/workspace`, the command that moves a login to a Business
-workspace. The owner's machine runs the beta on 2.10.0, but rlx's full native tests haven't
+workspace. The beta has been used on 2.10.0, but rlx's full native tests haven't
 been run on it yet. 2.10.0 fixes "valid `config.toml` configurations causing errors during
 sign-in, sign-out, or workspace switching". rlx writes its hooks into that file, which is why
 step 3 comes before step 5.
@@ -208,9 +208,9 @@ What to expect from a Kimi agent in this beta:
   - Kimi Code 2.10.0, whose workspace-switch fix rlx's hooks may need.
 
   rlx's native tests run a loopback model with a fake key, so none of this is covered yet.
-- **Owner's call:** whether a Kimi agent whose Kimi accounts are full may start fresh on a
+- **Still to decide:** whether a Kimi agent whose Kimi accounts are full may start fresh on a
   Claude Code or Codex account (`[accounts] cross_agent_handover`), and the reverse. The
-  agent ships behind `[experimental] kimi`, off by default (the owner, 2026-12-15).
+  agent ships behind `[experimental] kimi`, off by default.
 - **The release itself:** the branch moves onto a release train, with its CHANGELOG entries
   and the full Linux, macOS and Windows matrix and install checks green.
 - **Console keys:** settled. A key made in a Business workspace's console runs Claude Code

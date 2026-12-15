@@ -2568,7 +2568,7 @@ def test_kimi_agents_and_accounts_follow_the_experimental_flag(
     async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
         agents = [value for _prompt, value in select(dialog, "agent")._options]
         accounts = {value: str(prompt) for prompt, value in select(dialog, "account")._options}
-        if enabled:  # the owner's case: its account picked from a role that is Claude Code's
+        if enabled:  # its account picked from a role that is Claude Code's
             select(dialog, "account").value = "8"
             await settle(pilot)
         return [agents, accounts, select(dialog, "agent").value]
@@ -2662,7 +2662,7 @@ KIMI_INTENTS = [
     ("full:never — Never Ask (--auto)", "full:never"),
 ]
 """Kimi Code's Permission field (KB3): the intents it takes, each by its mode's name and flags,
-its own for the role first (Never Ask, #9); not ``workspace:never``, which its spawn refuses."""
+its own for the role first (Never Ask); not ``workspace:never``, which its spawn refuses."""
 
 
 def test_a_kimi_spawn_offers_its_own_modes_by_name_and_sends_the_intent_chosen(
@@ -2697,7 +2697,7 @@ def test_a_kimi_spawn_offers_its_own_modes_by_name_and_sends_the_intent_chosen(
     rows, options, default_line, line = drive(git_project, scenario)
     assert rows == [False, False, False]
     assert options == KIMI_INTENTS
-    # Left at the role's: Kimi Code's own for it, Never Ask (#9), and no Claude Code mode.
+    # Left at the role's: Kimi Code's own for it, Never Ask, and no Claude Code mode.
     assert "--auto" in default_line and "--yolo" not in default_line, default_line
     assert "--permission-mode" not in default_line, default_line
     assert "--yolo" in line and "--auto" not in line, line
@@ -3231,7 +3231,7 @@ def test_another_agent_picked_for_a_hand_off_starts_it_fresh_there_with_the_brie
     teammates: list[FleetAgentStatus],
     take_over: bool,
 ) -> None:
-    """Task #15: a Codex teammate handed off onto Claude Code. Every agent's accounts stay
+    """A Codex teammate handed off onto Claude Code. Every agent's accounts stay
     offered, Start fresh is checked and locked (no conversation moves between
     agents), the note says the brief goes instead, and the hand-off sends the agent. Its own
     agent picked again gives Start fresh back as the owner left it."""

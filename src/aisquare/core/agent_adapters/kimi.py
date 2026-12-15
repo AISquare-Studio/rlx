@@ -677,7 +677,7 @@ class KimiAdapter:
         return PermissionArgs(tuple(flags), named=mode_words(intent, flags), env=env)
 
     def default_intent(self, role: str) -> PermissionIntent | None:
-        """Never Ask (``--auto``), the owner's choice for an agent nobody watches (#9): a
+        """Never Ask (``--auto``), so an agent nobody watches never waits on an ask: a
         reviewer's read-only (``read_only:never``), any other role's ``full:never``. Its deny
         rules hold there as in every mode: a force push, a remote delete, a merge and a
         repository delete are refused (``kimi_asks``), as nobody answers an ask."""

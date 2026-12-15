@@ -100,8 +100,8 @@ def whose_account_help() -> str:
     their ids, a beta one's with its mark (``types.stage_mark``): ``Whose account:
     claude-code (the default) or codex.`` Not an opt-in agent's (``AgentAccounts.opt_in``:
     Kimi Code's): it is offered where it is here, on ``aisquare accounts``' last line
-    (:func:`_other_agents_choice`), and a help is drawn before anything is looked at
-    (decision 103). ``--agent`` takes it all the same.
+    (:func:`_other_agents_choice`), and a help is drawn before anything is looked at.
+    ``--agent`` takes it all the same.
 
     Drawn as this module is imported, so from the agents this build has (``registered``),
     never the ones offered (``adapters``): that walk asks an experimental agent's switch,

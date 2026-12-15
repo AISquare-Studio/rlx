@@ -1,8 +1,8 @@
-"""The sidebar's accounts line counts a Kimi Code account a person can spawn on (task #9, 1).
+"""The sidebar's accounts line counts a Kimi Code account a person can spawn on.
 
-The owner's first run on rc/kimi-cli (2026-12-15): two signed-in Kimi Code accounts, the plain
-``~/.kimi-code`` and slot 8, and the line under *Settings* said ``● Kimi: 0 accounts``. Neither
-was opted into automatic selection yet (decision 100: ``accounts enable``), and the line's read
+With two signed-in Kimi Code accounts, the plain ``~/.kimi-code`` and slot 8, the line under
+*Settings* said ``● Kimi: 0 accounts``. Neither was opted into automatic selection yet
+(``accounts enable``), and the line's read
 left such an account out as it leaves out a disabled one, though ``--account 8``, a role's
 preset and a default all run it, and the read had asked Kimi for its usage all the same.
 
@@ -10,11 +10,11 @@ Kimi Code's line counts the accounts a spawn can be put on: every one that is si
 not disabled. Automatic selection is as it was (``core.auto_selectable``), and so is the
 Accounts page's own sentence, which counts the accounts in it and says ``enabled``.
 
-The review of #980 (board 17373, the manager's 17375 and 17376):
+Three more rules:
 
 - **A token that has expired.** rlx never renews a Kimi Code token (its next session does),
   and a reading kept behind a failed read stops counting after five minutes, so an hour
-  after the owner's last session the line read ``0 accounts`` again. Such an account
+  after the account's last session the line read ``0 accounts`` again. Such an account
   counts, with its last reading drawn as an old one (``~80%``), or with none.
 - **Native Kimi Code accounts alone.** Claude Code's line, the tray's room and ``fleet.json``
   are as released: a Claude Code slot on a Kimi key that is not enabled stays out of them.
@@ -126,7 +126,7 @@ def test_the_lines_read_counts_a_kimi_code_account_that_is_not_in_automatic_sele
 def test_the_sidebar_counts_a_kimi_code_account_added_since_it_started(
     fake_home: Path, size: tuple[int, int]
 ) -> None:
-    """The owner's steps, on the real readers: the TUI is up with no Kimi Code account, one is
+    """On the real readers: the TUI is up with no Kimi Code account, one is
     added and signed in (the Accounts page's ``AccountsChanged``), and the line under *Settings*
     counts it under Kimi Code's mark with its room, at 80x24 and 120x40. It read ``● Kimi: 0
     accounts``, on a line of its own under Claude Code's."""
@@ -159,7 +159,7 @@ def test_the_sidebar_counts_a_kimi_code_account_added_since_it_started(
     assert after == ["● Accounts: ✻0 ⬢1 80% ⚠"], after
 
 
-# --- Claude Code's line is as released (review of #980, MAJOR 2) --------------------------------
+# --- Claude Code's line is as released ----------------------------------------------------------
 
 
 def test_claude_codes_line_the_trays_room_and_fleet_json_leave_out_a_kimi_key_slot_not_enabled(
@@ -171,7 +171,7 @@ def test_claude_codes_line_the_trays_room_and_fleet_json_leave_out_a_kimi_key_sl
     accounts), and what it leaves in ``fleet.json`` is what Claude Code's status line prints."""
     anthropic = [core.create_account(), core.create_account()]
     on_a_kimi_key = _kimi_slot("spent")
-    assert not core.auto_selectable(on_a_kimi_key), "the premise: its owner has not enabled it"
+    assert not core.auto_selectable(on_a_kimi_key), "the premise: the user has not enabled it"
     used = {account.slot: 10.0 for account in anthropic} | {on_a_kimi_key.slot: 100.0}
     monkeypatch.setattr(
         accounts_service,
@@ -198,11 +198,11 @@ def test_claude_codes_line_the_trays_room_and_fleet_json_leave_out_a_kimi_key_sl
     assert (fleet_json()["accounts"], fleet_json()["percent_left"]) == (3, 60.0)
 
 
-# --- a token that has expired (review of #980, MAJOR 1) -----------------------------------------
+# --- a token that has expired -------------------------------------------------------------------
 
 
 def _read_then_expired(name: str, *, ago: timedelta, used: float = USED) -> ClaudeAccount:
-    """A Kimi Code account as the owner's stood at 08:47: read ``ago`` (``used`` of its five
+    """A Kimi Code account read ``ago`` (``used`` of its five
     hours), while its token was good, and the token expired since. Nothing renews it here:
     rlx never does, and no session of it has run. ``ago`` is by the suite's clock
     (``conftest.CLAUDE_ACCOUNTS_NOW``, which the readers' cache reads); the token has expired
@@ -227,7 +227,7 @@ def _never_read() -> ClaudeAccount:
 def test_a_kimi_code_account_whose_token_has_expired_still_counts_with_its_last_reading(
     fake_home: Path,
 ) -> None:
-    """The owner's machine at 08:47: both Kimi Code accounts signed in, both tokens expired,
+    """Both Kimi Code accounts signed in, both tokens expired,
     their last readings 54 and 27 minutes old. On the real readers (no usage stubbed, and no
     request: an expired token is never sent), the line's read counts both, on those
     readings, and says they are old ones. It read ``0 accounts``."""
@@ -259,7 +259,7 @@ def test_one_never_read_counts_with_no_figure_and_a_claude_code_account_never_do
 ) -> None:
     """Signed in, its token expired before anything was read of it: counted, with no figure
     to draw. The rule is a native Kimi Code account's alone: a Claude Code account's old kept
-    reading is not the fleet's room (review of #408), and its expired token is a login to
+    reading is not the fleet's room, and its expired token is a login to
     give, the line's ``⚠``."""
     late = _never_read()
 
@@ -285,7 +285,7 @@ def test_one_never_read_counts_with_no_figure_and_a_claude_code_account_never_do
 def test_the_sidebar_counts_kimi_code_accounts_whose_tokens_have_expired(
     fake_home: Path, size: tuple[int, int]
 ) -> None:
-    """The TUI an hour after the owner's last Kimi session, on the real readers, at 80x24 and
+    """The TUI an hour after the last Kimi session, on the real readers, at 80x24 and
     120x40: one account last read 54 minutes ago (80% left then), one never read, both tokens
     expired. The line under *Settings* counts both and draws the figure as an old one, in the
     words' tone and never in a band's colour, under Kimi Code's mark. It read ``● Kimi: 0

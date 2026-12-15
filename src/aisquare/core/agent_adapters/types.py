@@ -1986,7 +1986,7 @@ class AgentAdapter(Protocol):
     ) -> harness.ModelResolution | None: ...
     def default_model(self, home: Path | None = None) -> str | None:
         """The model rlx starts it on where nothing names one: under a launch's own arguments,
-        the spawn's pick, ``[agents.models.<agent>]`` and the owner's last pick, in place of
+        the spawn's pick, ``[agents.models.<agent>]`` and the user's last pick, in place of
         the agent's own default (Kimi Code: K3.1 Pro, where its own is another). ``home`` is
         the config dir it would start under, once known: ``None`` there for a model that home
         cannot run, which a spawn then leaves out, with a note. ``None`` for an agent that

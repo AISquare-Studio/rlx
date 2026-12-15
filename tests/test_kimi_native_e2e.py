@@ -30,8 +30,8 @@ The steps (:data:`STEPS`), each asserting what the owner would see:
    was handed to; its tokens by model and by account (both slots), those of ``k3.1-pro``
    included in the Kimi plan; its brief and its note; and each slot read off nothing, as rlx
    sends a slot's token to Kimi's own hosts alone: "nothing was sent", the stub never asked;
-10. ``fleet spawn`` a reviewer for that task, now in review, with nothing chosen for it (#9,
-   items 0 and 5): Never Ask, and never Plan mode, whose plan waits for a person ("Ready to
+10. ``fleet spawn`` a reviewer for that task, now in review, with nothing chosen for it:
+   Never Ask, and never Plan mode, whose plan waits for a person ("Ready to
    build with this plan?") in every mode. It reads the task and posts its verdict with rlx
    commands, nobody asked (the task stays in review: a reviewer claims nothing); told to
    write a file, its Write tool is refused by rlx's hook and the model reads why; nothing of

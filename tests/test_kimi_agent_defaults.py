@@ -1,13 +1,13 @@
-"""What a native Kimi Code agent starts with where nothing says (#9, items 0 and 5).
+"""What a native Kimi Code agent starts with where nothing says.
 
-The owner's three defaults: K3.1 Pro, thinking high, Never Ask. Before, a Kimi agent started
+Three defaults: K3.1 Pro, thinking high, Never Ask. Before, a Kimi agent started
 on Kimi Code's own default model (a signed-in home's ``default_model``: K2.8 Preview, thinking
 max) in Ask When Needed (``--yolo``), and a reviewer in its Plan mode (``--plan``), which ends
 every plan at a person's approval ("Ready to build with this plan?"): a reviewer nobody
 watched stopped there.
 
 - **Model.** ``--model kimi-code/k3.1-pro``, the lowest rung: under the spawn's own arguments,
-  its pick, the role's ``agent_args``, ``[agents.models.kimi]`` and the owner's last pick. Only
+  its pick, the role's ``agent_args``, ``[agents.models.kimi]`` and the user's last pick. Only
   in a home whose ``config.toml`` lists it: Kimi Code 2.10.0 refuses to run on one it does not
   (measured: ``Model "kimi-code/k3.1-pro" is not configured in config.toml.``).
 - **Thinking.** Kimi Code 2.10.0 takes no effort at a launch (no flag; its
@@ -143,7 +143,7 @@ def test_a_kimi_reviewer_runs_unattended_in_never_ask_read_only_and_never_in_pla
     claude_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
 ) -> None:
-    """Item 5. Its Plan mode stops at "Ready to build with this plan?" in every permission
+    """Its Plan mode stops at "Ready to build with this plan?" in every permission
     mode; Never Ask with its file-writing tools refused stops for nobody."""
     command, env, _ = _spawned(project, tmux, role="reviewer")
 
@@ -214,7 +214,7 @@ def test_the_roles_own_kimi_arguments_and_permission_win_over_the_defaults(
     assert READ_ONLY not in env
 
 
-def test_a_configured_model_and_the_owners_last_pick_win_over_the_default(
+def test_a_configured_model_and_the_users_last_pick_win_over_the_default(
     tmux: FakeTmux,  # noqa: F811
     kimi_on_path: Path,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
@@ -222,7 +222,7 @@ def test_a_configured_model_and_the_owners_last_pick_win_over_the_default(
 ) -> None:
     """``[agents.models.kimi]`` over the last pick, the last pick over the default: the order
     every agent that keeps its own models has, K3.1 Pro under all of it. The pick here is an
-    alias of the owner's own: the memory keeps no id with a ``/`` in it
+    alias of the user's own: the memory keeps no id with a ``/`` in it
     (``harness.clean_model_id``, as before), so a ``kimi-code/…`` alias picked for one spawn
     is that spawn's alone."""
     account = _account(K31, K28, "kimi-code/k3.1-pro-highspeed")
@@ -446,9 +446,9 @@ def test_a_read_only_agents_file_writing_tools_are_refused_in_every_mode(
     [
         "aisquare task show tsk_1",
         "rlx note 'two findings' --as 6d506dc9",
-        "gh pr view 980 --json headRefOid",
-        "gh pr review 980 --comment --body 'see the board'",
-        "git fetch origin && git diff origin/rc/kimi-cli...HEAD --stat",
+        "gh pr view 123 --json headRefOid",
+        "gh pr review 123 --comment --body 'see the board'",
+        "git fetch origin && git diff origin/main...HEAD --stat",
         "python -m pytest -q tests/test_kimi_asks.py",
     ],
 )
@@ -467,7 +467,7 @@ def test_a_read_only_reviewer_in_never_ask_runs_its_rlx_and_gh_commands_unasked(
     [
         ("git push --force origin main", kimi_asks.FORCE),
         ("git push origin --delete release/0.10.4", kimi_asks.DELETE),
-        ("gh pr merge 980 --squash", kimi_asks.MERGE),
+        ("gh pr merge 123 --squash", kimi_asks.MERGE),
         ("gh repo delete AISquare-Studio/rlx --yes", kimi_asks.REPO_DELETE),
     ],
 )
@@ -475,7 +475,7 @@ def test_a_read_only_reviewer_in_never_ask_runs_its_rlx_and_gh_commands_unasked(
 def test_never_ask_the_default_still_refuses_what_a_person_cannot_take_back(
     tmp_path: Path, command: str, what: str, read_only: bool
 ) -> None:
-    """#972's safety under the new default: the mode a Kimi agent now starts in is the one
+    """The deny rules (#972) under the new default: the mode a Kimi agent now starts in is the one
     where nobody answers an ask, so each of these is refused, never run."""
     role = "reviewer" if read_only else "coder"
     assert KIMI.fleet_args(role, f"{role}-1", None) == ["--auto"]
@@ -623,7 +623,7 @@ def test_a_model_someone_chose_is_never_left_out_for_its_home(
     assert "lists no model" not in said
 
 
-# --- the experimental switch (#982): the defaults with it on, a plain refusal with it off -----
+# --- the experimental switch: the defaults with it on, a plain refusal with it off ------------
 
 
 def test_with_the_switch_on_a_reviewers_window_carries_its_read_only_mark_and_the_switch(

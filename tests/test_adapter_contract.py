@@ -2235,8 +2235,8 @@ def test_the_default_binary_is_the_default_agents_own(
         created_at=datetime.now(UTC),
     )
     assert row.binary == fake_agent.binary
-    # The line is one count of every agent's accounts and names none in words (the owner,
-    # 2026-12-15); its hover says the count by agent, the unnamed summary's as the default's.
+    # The line is one count of every agent's accounts and names none in words; its hover
+    # says the count by agent, the unnamed summary's as the default's.
     assert status_line_text(None).plain == "● Accounts"
     room = HeadroomSummary(level="good", percent_left=80.0, usable=1)
     other = next(each for each in agent_adapters.adapters() if each.id != fake_agent.id)

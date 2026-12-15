@@ -13123,7 +13123,7 @@ SPAWN_SOURCES = ("picked", "native", "configured", "remembered", "default", "rec
 """The words :func:`_model_choice` says each of a spawn's model and effort came from: this
 spawn's pick (the Spawn dialog's fields, ``fleet restart … --model``), its arguments (the
 role's, its binding's, its own: ``native`` as ``team harness`` says of a flag), its
-``[agents.models.<agent>]`` (``configured``), the owner's last pick (``remembered``), the
+``[agents.models.<agent>]`` (``configured``), the user's last pick (``remembered``), the
 model rlx starts the agent on in place of its own default (``default``:
 ``AgentAdapter.default_model``, Kimi Code's K3.1 Pro); for a replay, what its spawn recorded,
 or what the agent runs now."""
@@ -13373,7 +13373,7 @@ def _own_runs(
 
 
 _UNDER_THE_LAST_PICK = frozenset({"native-default", "default"})
-"""A resolution's sources the owner's last pick replaces (:func:`_own_pick`): nothing named,
+"""A resolution's sources the user's last pick replaces (:func:`_own_pick`): nothing named,
 or only the model rlx starts the agent on."""
 
 

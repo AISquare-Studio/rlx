@@ -538,7 +538,7 @@ def account_name(account: ClaudeAccount, statuses: Iterable[ClaudeAccountStatus]
 def account_choice(status: ClaudeAccountStatus, mark: Text | None = None) -> str | Text:
     """``2 · me@example.com``, ``3 · work · w@example.com`` for an aliased one: the slot, then
     who it is as the Accounts page and the target picker name it (Q1), never its built-in
-    ``account 2`` (finding 7 of #4295); ``2 · not signed in`` for one signed in as no one.
+    ``account 2``; ``2 · not signed in`` for one signed in as no one.
 
     With ``mark``, its agent's first, as the Accounts page's rows carry it
     (``views.accounts.agent_mark``: ``✻  2 · me@example.com``, ``>_ 5 · w@example.com``): for a
@@ -1047,8 +1047,8 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         slots, each marked by its agent where they are of more than one
         (``views.accounts.marks_shown``, the Accounts page's rule): the one picked brings its
         agent (:meth:`_account_changed`). Only ``agent``'s were listed, and an account of
-        another agent's could not be found from a role whose agent it is not (the owner,
-        2026-12-15). None of an agent this install does not offer: Kimi Code's while its
+        another agent's could not be found from a role whose agent it is not. None of an
+        agent this install does not offer: Kimi Code's while its
         experimental switch is off. ``agent`` still decides whether a preset belongs."""
         listed = [status for status in statuses if offered(status.account.agent)]
         accounts = [status.account for status in listed]

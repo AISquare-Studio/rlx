@@ -31,7 +31,7 @@ from the CLI. ``AISQUARE_EXPERIMENTAL_REMOTE`` wins in both directions, as the c
 Off, nothing of Remote loads: no tab, worker, server or module (the TUI, the rlx service), and
 ``rlx remote`` exits 2 with :func:`remote_off`. Nothing here imports Remote.
 
-``kimi`` — native Kimi Code CLI agents — ships OFF (the owner, 2026-12-15). ``[experimental]
+``kimi`` — native Kimi Code CLI agents — ships OFF. ``[experimental]
 kimi = true`` turns them on (``rlx config set experimental.kimi true``), and
 ``AISQUARE_EXPERIMENTAL_KIMI`` wins in both directions, as the captain's does. Off, this
 install is one without Kimi Code: the adapter registry (``core.agent_adapters``) leaves its
@@ -231,8 +231,8 @@ def _stat_of(path: Path) -> tuple[int, int, int] | None:
 
 def kimi_environment() -> dict[str, str]:
     """The variable as THIS process has it, as the pair a Kimi Code agent's window is started
-    with; unset here, nothing. As the captain's (:func:`captain_environment`, review of #240,
-    finding 13): a window's environment is the tmux SERVER's plus the pairs its spawn passes,
+    with; unset here, nothing. As the captain's (:func:`captain_environment`): a window's
+    environment is the tmux SERVER's plus the pairs its spawn passes,
     so a switch set for one shell, the way :func:`kimi_off` itself suggests, passed the
     spawner's check and was off in the window, whose own ``launch`` then refused the agent:
     a dead pane under "spawned". The value travels as it is, so the window, and the agent's

@@ -41,7 +41,7 @@ def resolve_model(
 ) -> harness.ModelResolution:
     """``default`` is the model rlx starts the agent on under every pin (its adapter's
     ``default_model``): the resolution's where nothing else names one, its source
-    ``default``, which the owner's last pick still replaces (``fleet._own_pick``)."""
+    ``default``, which the user's last pick still replaces (``fleet._own_pick``)."""
     configured_model, configured_effort = configured(agent, role)
     model = harness.role_model_override(role, env)
     source = "pinned" if model else "configured"

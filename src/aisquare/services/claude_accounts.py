@@ -4470,7 +4470,7 @@ def fleet_headroom(
       account whose week resets first, and when.
 
     ``accounts`` are the accounts to summarise (disabled ones are skipped, and so is one an
-    automatic pick is held out of until its owner enables it, a Kimi slot not opted in:
+    automatic pick is held out of until the user enables it, a Kimi slot not opted in:
     :func:`counts_in_fleet`);
     ``readings`` is slot → reading (:func:`cached_usage`'s, for one agent's accounts, whose
     numbers are their own: ``read_fleet_headroom``), and an account without one has not been
@@ -4481,7 +4481,7 @@ def fleet_headroom(
     are already empty (``_without_reset_windows``).
 
     ``once_signed_in`` is the line under *Settings*' own (:func:`read_fleet_headroom`), for the
-    accounts of an agent whose every slot waits for its owner's opt-in (a native Kimi Code
+    accounts of an agent whose every slot waits for the user's opt-in (a native Kimi Code
     account: :func:`counts_once_signed_in`). Such an account counts before that opt-in; and
     once its token has expired, which rlx never renews (its next session does), it still
     counts, with its last reading however old, or with none (:attr:`HeadroomSummary.stale`).
@@ -4594,8 +4594,8 @@ def counts_in_fleet(account: ClaudeAccount) -> bool:
 
 
 def _waits_for_opt_in(account: ClaudeAccount) -> bool:
-    """Whether every slot of ``account``'s agent waits for its owner's opt-in
-    (``AgentAccounts.opt_in``: a native Kimi Code account, decision 100). Not a Claude Code
+    """Whether every slot of ``account``'s agent waits for the user's opt-in
+    (``AgentAccounts.opt_in``: a native Kimi Code account). Not a Claude Code
     slot on a Kimi key, which waits by its provider (``core.needs_opt_in``)."""
     try:
         return core.kind(account.agent).opt_in
@@ -4606,10 +4606,9 @@ def _waits_for_opt_in(account: ClaudeAccount) -> bool:
 def counts_once_signed_in(account: ClaudeAccount) -> bool:
     """Whether ``account`` counts on its agent's line under *Settings*
     (:func:`read_fleet_headroom`): as :func:`counts_in_fleet` says, and an account of an agent
-    whose every slot waits for its owner's opt-in (:func:`_waits_for_opt_in`) from its sign-in
+    whose every slot waits for the user's opt-in (:func:`_waits_for_opt_in`) from its sign-in
     on, before ``accounts enable``. A spawn, a role's preset or a default can name it, and its
-    usage was always read there; two signed-in Kimi Code accounts read ``0 accounts`` (the
-    owner, 2026-12-15).
+    usage was always read there; two signed-in Kimi Code accounts read ``0 accounts``.
 
     Its agent's accounts alone. Claude Code's line, the tray's room and ``fleet.json`` are as
     released: a Claude Code slot on a Kimi key that is not enabled stays out of them

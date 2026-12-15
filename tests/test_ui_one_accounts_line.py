@@ -1,13 +1,11 @@
-"""One line for every agent's accounts under *Settings* (task #9, 2).
+"""One line for every agent's accounts under *Settings*.
 
-The owner, on their first run with three agents' accounts (2026-12-15): "we should just combine
-into accounts simple and if we can add icons for each type for further bifurcation that would
-be nice otherwise based on space just combine all into a single [n] accounts number". The
-sidebar drew a line an agent, ``● Claude: 6 accounts · 80% left`` over ``● Codex: 1 account``
-over ``● Kimi: 0 accounts``.
+The sidebar drew a line an agent, ``● Claude: 6 accounts · 80% left`` over ``● Codex: 1 account``
+over ``● Kimi: 0 accounts``. It is one line now, with a mark for each agent where there is room,
+else one count of every account.
 
-And the manager's rule for it (board 17376): never blend two agents' quotas into one
-percentage, so each agent's figure is shown with its mark where it fits, else the count alone.
+Two agents' quotas are never blended into one percentage, so each agent's figure is shown with
+its mark where it fits, else the count alone.
 
 Here the line is read off the screen's composited frame, at 80x24 and 120x40, in the sidebar's
 own 28 cells. Its words at every other width are ``tests/test_ui_settings_hub.py``'s.
@@ -41,7 +39,7 @@ KIMI = "kimi"
 
 def _kimi(slot: int, *, signed_in: bool = True) -> ClaudeAccountStatus:
     """A Kimi Code slot's row in the frame."""
-    status = _status(slot, "owner@kimi.example", signed_in=signed_in, managed=True)
+    status = _status(slot, "user@kimi.example", signed_in=signed_in, managed=True)
     home = Path("/h/.aisquare/kimi-accounts") / str(slot)
     account = status.account.model_copy(update={"agent": KIMI, "config_dir": home})
     return status.model_copy(update={"account": account, "label": core.label(account)})
@@ -134,7 +132,7 @@ def test_two_agents_accounts_are_one_line_each_with_its_own_count_and_figure(
 def test_three_agents_figures_do_not_fit_so_the_line_says_each_agents_count_alone(
     size: tuple[int, int],
 ) -> None:
-    """The owner's machine: three agents' figures need 33 cells and the sidebar has 28. The
+    """Three agents' figures need 33 cells and the sidebar has 28. The
     line never falls back on one figure for all nine accounts (76 %, nobody's room): it says
     each agent's count under its mark, and the hover says each agent's figure in words."""
     rows, cells, hover, dot = _drive(size, _three_agents())

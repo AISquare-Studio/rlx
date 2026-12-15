@@ -850,7 +850,7 @@ def test_the_sidebar_names_no_aisquare_and_the_accounts_page_has_the_sign_in(
 def test_the_help_legend_of_the_line_names_no_aisquare_and_is_the_line_as_drawn() -> None:
     """R21: the ``?`` help's legend of the line under *⚙ Settings* reads as the line does. Its
     ``● aisquare  green signed in · red signed out · grey not known`` row went with the dot. The
-    line is one line for every agent's accounts now (the owner, 2026-12-15), and the legend
+    line is one line for every agent's accounts now, and the legend
     shows it each way, drawn by the line's own function: one agent's accounts, two agents'
     with each one's own figure under its mark, and their counts alone."""
     text = HelpScreen("f12").keys_text().plain
@@ -1182,11 +1182,11 @@ def _codex(slot: int, email: str | None, *, signed_in: bool | None = None) -> Cl
 
 
 def test_every_agents_accounts_are_one_line_each_agent_with_its_own_count_and_figure() -> None:
-    """The owner's design (2026-12-15): "combine into accounts simple", with a mark an agent
-    type where there is room, "otherwise … a single [n] accounts number". It was a line an
-    agent, ``● Claude: 3 accounts · 80% left`` over ``● Codex: 1 account · 10% left ⚠``.
+    """Every agent's accounts on one line, with a mark an agent where there is room, else one
+    count of every account. It was a line an agent, ``● Claude: 3 accounts · 80% left`` over
+    ``● Codex: 1 account · 10% left ⚠``.
 
-    One line, and no figure that blends two agents' quotas (the manager, board 17376): three
+    One line, and no figure that blends two agents' quotas: three
     Claude Code accounts at 80 % and one Codex account at 10 % are never "62 %". Each agent
     keeps its own count and its own figure, in its own band's colour, under its own mark in
     its own colour; the ⚠ is for the Codex slot that is signed out. In less room the figures

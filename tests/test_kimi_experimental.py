@@ -254,7 +254,7 @@ def test_off_it_is_not_offered_and_what_names_it_is_still_its_own(off: None) -> 
     assert "kimi" not in {adapter.id for adapter in adapters()}, "off again after a removal"
 
 
-# --- a Kimi Code session that is running, with the switch off (the review of #982) ------------
+# --- a Kimi Code session that is running, with the switch off ---------------------------------
 
 
 class _Pane:
@@ -269,7 +269,7 @@ class _Pane:
 
 @pytest.mark.parametrize("line", ["/auto", "!touch x", "  /model", "\ufeff/auto"])
 def test_off_rlx_still_types_no_command_line_into_a_kimi_code_pane(off: None, line: str) -> None:
-    """The blocker. The typing guard found Kimi Code's command prefixes through the record's
+    """The typing guard found Kimi Code's command prefixes through the record's
     adapter, which the switch had made ``None``: "no guard". So with it off, the state of every
     machine between installing this build and turning the switch on, ``fleet tell``, a nudge,
     Remote and the captain could type ``/auto`` (its mode picker, whose next Enter picks Never
@@ -313,8 +313,8 @@ def test_off_a_role_bound_to_kimi_code_is_a_row_that_says_so(
     project: ProjectInfo,  # noqa: F811
 ) -> None:
     """``team bind reviewer --agent kimi`` stores the agent and no binary. With the switch off
-    the target picker's bind rows raised ``ExperimentalAgentOff`` in its paint (the review's
-    finding 3): the row is painted, and says the agent is off."""
+    the target picker's bind rows raised ``ExperimentalAgentOff`` in its paint: the row is
+    painted, and says the agent is off."""
     bound = RoleLaunchProfile(agent="kimi")
     assert attach.bind_binary(bound) == "kimi"
     assert attach.bind_text("reviewer", bound, None).endswith(" · Kimi Code is off (experimental)")
@@ -352,7 +352,7 @@ def test_off_binding_a_role_or_connecting_it_is_refused_with_the_hint(
 def test_an_agent_no_adapter_has_is_refused_in_one_line_on_or_off(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The review's finding 4: asking the registry first turned ``accounts add --agent <typo>``
+    """Asking the registry first turned ``accounts add --agent <typo>``
     into a ``ValueError`` traceback, where it was a one-line refusal."""
     for switch in ("1", "0"):
         monkeypatch.setenv(ENV, switch)
@@ -391,7 +391,7 @@ def test_what_is_drawn_at_import_asks_no_switch() -> None:
     """Two command helps and two Settings texts were built as their modules were imported.
     Walked by the offered agents, each asked the switch, which reads the config: at every
     start of rlx, and at the suite's collection before a test's home is its own
-    (``test_importing_every_cli_module_reads_no_config_file``, red in #982's CI). The helps
+    (``test_importing_every_cli_module_reads_no_config_file``). The helps
     and the binding variables are drawn from the agents the build has, and say the same on
     and off; the hub's Accounts line is asked for when the hub is drawn (the next test)."""
     done = subprocess.run(
@@ -424,11 +424,11 @@ def test_the_settings_hubs_accounts_line_follows_the_switch_when_it_is_drawn(
     assert "Kimi Code" in accounts_line()
 
 
-# --- a Kimi model's refusals, with the switch off (the review's finding 5) ---------------------
+# --- a Kimi model's refusals, with the switch off ----------------------------------------------
 
 
 def test_whose_a_kimi_model_is_does_not_turn_on_the_switch(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two agents claim a Kimi model, so no one agent owns it and decision 105's rung places
+    """Two agents claim a Kimi model, so no one agent owns it and ``kimi_routing``'s rung places
     it. Asked of the offered agents alone, it read as Claude Code's own with the switch off,
     and the rung that names the Kimi slot to enable was skipped."""
     for switch in ("1", "0"):

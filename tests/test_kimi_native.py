@@ -1009,7 +1009,7 @@ def test_a_kimi_spawned_while_its_service_demands_an_upgrade_is_held_there_never
 def test_a_reviewer_on_its_defaults_runs_unattended_on_k31_pro_and_writes_no_file(
     stub: Stub, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#9, items 0 and 5, on Kimi Code itself: a reviewer nothing chose a model or a permission
+    """On Kimi Code itself: a reviewer nothing chose a model or a permission
     for starts on K3.1 Pro in Never Ask, read-only, and never in Plan mode, whose plan waits
     for a person ("Ready to build with this plan?") in every permission mode. Told to write a
     file, its Write tool is refused by rlx's hook, in the launch's environment, and the model

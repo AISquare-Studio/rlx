@@ -966,7 +966,7 @@ class AgentHeadroom(NamedTuple):
 
 
 ACCOUNTS_WORD = "Accounts"
-"""What the status line calls every agent's accounts together (the owner, 2026-12-15)."""
+"""What the status line calls every agent's accounts together."""
 
 
 class StatusPalette(NamedTuple):
@@ -1023,7 +1023,7 @@ def status_line_text(
 ) -> Text:
     """``● Accounts: ✻6 80% >_1 10%``, under *⚙ Settings*: every agent's accounts in one line.
 
-    The owner's design (2026-12-15): one line, not a line an agent (it read ``● Claude: 6
+    One line, not a line an agent (it read ``● Claude: 6
     accounts`` over ``● Codex: 1 account`` over ``● Kimi: 0 accounts``). ``headroom`` is one
     agent's accounts, ``name`` the word its binary goes by (the default agent's unless given),
     and ``more`` every other agent's. ``headroom`` is ``None`` until the first summary lands:
@@ -1045,7 +1045,7 @@ def status_line_text(
     (``● Accounts: 9``, the one count). The one count is all the line says where Display ▸
     *Agent marks* is off (``marks``) or an agent has no mark of its own: a figure with no mark
     beside it would be nobody's. With one agent's: `` left``, then the figure. Never the ``⚠``
-    (something to do), nor a number cut in two (review of #357). In the sidebar's 28 cells two
+    (something to do), nor a number cut in two. In the sidebar's 28 cells two
     agents' figures fit (``● Accounts: ✻6 80% >_1 10% ⚠``); three agents' do not, and the
     line's hover says them (:func:`status_line_tooltip`).
     """
