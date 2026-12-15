@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import textwrap
+import threading
 from collections.abc import Callable
 from dataclasses import replace
 from functools import lru_cache
@@ -62,6 +63,7 @@ SHOW_WORKER = "your-week-show"
 ACCOUNT_WORKER = "your-week-account"
 MAKER_WORKER = "your-week-maker"
 KEEP_WORKER = "your-week-keep"
+PLACE_WORKER = "your-week-place"
 
 VIEW_ID = "your-week"
 
@@ -394,12 +396,11 @@ class YourWeekView(VerticalScroll, can_focus=False):
         """What they edited, by network and voice."""
         self._written = ""
         """The words the page last wrote into the box: any other text there is theirs."""
-        self._place: Network | None = None
-        """The place they chose here, if they chose one."""
         self._seen = ""
         """The draft of their agent's that the card here was taken from (``maker.Made.at``)."""
         self._told: object = None
         """The choices last kept for their agent (:meth:`_keep_for_the_agent`)."""
+        self._keeping = threading.Lock()
         self._asked = 0
         self.set_reactive(YourWeekView.when, when)
 
@@ -571,7 +572,7 @@ class YourWeekView(VerticalScroll, can_focus=False):
                         self._on_ui(self._week_not_loaded, asked, why)
                     return
                 there = _agent_there()
-                last = maker.choices_for(week.key) if there is not None else None
+                last = maker.ticks_kept() if there is not None else None
                 made = maker.made_for(week.key)
                 self._on_ui(self._week_loaded, asked, week, made, there, last)
                 if week.empty:
@@ -613,11 +614,11 @@ class YourWeekView(VerticalScroll, can_focus=False):
             self._own_line = False
             self.voice = "playful"
             self.saved = None
-            self._place, self._seen = None, ""
+            self._seen = ""
             self._say_saved("")
             self._say_next("")
-            if last is not None:
-                self._take_ticks(last)
+        if last is not None:
+            self._take_ticks(last)
         self.made = made
         self._say_status("")
         self.query_one("#week-body").display = True
@@ -631,29 +632,32 @@ class YourWeekView(VerticalScroll, can_focus=False):
         self._paint_week()
 
     def _take_ticks(self, last: CardChoices) -> None:
-        """What the picture may show, as they left it while their agent makes a card of this
-        period: what the page shows and what the agent opens are one choice."""
-        self.choices = replace(self.choices, hours=last.hours, names=last.names, mark=last.mark)
+        """What the picture may show, while their agent makes a card, whatever period the page
+        shows: the more private of the page and what was kept for the agent. A tick is turned off
+        here, never on: only their own press turns one on."""
+        ticks = {tick: getattr(self.choices, tick) and getattr(last, tick) for tick in maker.TICKS}
+        self.choices = replace(self.choices, **ticks)
         with self.prevent(Checkbox.Changed):
             for tick in HOURS_TICKS:
-                self.query_one(f"#week-{tick}", Checkbox).value = last.hours
-            self.query_one("#week-names", Checkbox).value = last.names
-            self.query_one("#week-mark", Checkbox).value = last.mark
+                self.query_one(f"#week-{tick}", Checkbox).value = ticks["hours"]
+            self.query_one("#week-names", Checkbox).value = ticks["names"]
+            self.query_one("#week-mark", Checkbox).value = ticks["mark"]
 
-    def _keep_for_the_agent(self) -> None:
-        """The choices as they are now, kept where the agent's way out reads them
-        (``maker.page_now``), while there is one."""
+    def _keep_for_the_agent(self, *, pressed: bool = False) -> None:
+        """The page as it is now, kept where the agent's way out reads it (``maker.page_now``),
+        while there is an agent; ``pressed``: their press changed a tick."""
         week = self.week
-        now = (None if week is None else week.key, self.choices, self._place, self._seen)
-        if week is None or self.agent is None or now == self._told:
+        now = (None if week is None else week.key, self.choices, self._seen)
+        if week is None or self.agent is None or (now == self._told and not pressed):
             return
         self._told = now
 
         def keep_them() -> None:
-            if (
-                self.week is not None
-            ):  # as they are when it runs: the last one kept is the last made
-                maker.page_now(self.week, self.choices, place=self._place, seen=self._seen)
+            # Read under the lock, as it is when this runs: whichever runs last keeps the latest.
+            with self._keeping:
+                if self.week is not None:
+                    found, choices, seen = self.week, self.choices, self._seen
+                    maker.page_now(found, choices, seen=seen, pressed=pressed)
 
         self.run_worker(
             keep_them, name=KEEP_WORKER, group=KEEP_WORKER, thread=True, exit_on_error=False
@@ -884,6 +888,7 @@ class YourWeekView(VerticalScroll, can_focus=False):
             self.choices = replace(self.choices, names=event.value)
         elif field == "mark":
             self.choices = replace(self.choices, mark=event.value)
+        self._keep_for_the_agent(pressed=True)
         self._paint_week()
 
     @on(Button.Pressed, ".week-network")
@@ -891,7 +896,14 @@ class YourWeekView(VerticalScroll, can_focus=False):
         event.stop()
         wanted = (event.button.id or "").removeprefix("week-to-")
         self.network = next((one for one in NETWORK_IDS if one == wanted), self.network)
-        self._place = self.network
+        network = self.network
+        self.run_worker(
+            lambda: maker.chose(network),
+            name=PLACE_WORKER,
+            group=PLACE_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
         self.shape = places.NETWORKS[self.network].shape
         if self.voice in words.VOICES and self.voice not in words.voices_for(self.network):
             self.voice = "playful"

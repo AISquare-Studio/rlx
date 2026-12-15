@@ -986,13 +986,18 @@ def test_what_is_ticked_on_the_page_is_what_its_agent_opens(out: Out, making: No
     """Both privacy ticks taken off after *Start*, with nothing else pressed."""
 
     async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
-        assert view.query_one("#week-names", Checkbox).value, "as it was started with"
+        # A page opens with names off: the more private of it and what was kept wins.
+        assert not view.query_one("#week-names", Checkbox).value
+        view.query_one("#week-names", Checkbox).value = True  # their press turns it on again
+        await settle_page(app)
+        kept = maker.ticks_kept()
+        assert kept is not None and kept.names
         view.query_one("#week-hours", Checkbox).value = False
         view.query_one("#week-names", Checkbox).value = False
         await settle_page(app)
 
     _page(go)
-    kept = maker.choices_for("2026-W50")
+    kept = maker.ticks_kept()
     assert kept is not None and (kept.hours, kept.names) == (False, False)
     found, _ = maker._making()
     assert found.projects == ()
@@ -1006,14 +1011,40 @@ def test_what_is_ticked_on_the_page_is_what_its_agent_opens(out: Out, making: No
 
 def test_the_place_pressed_on_the_page_is_the_one_they_last_chose(out: Out, making: None) -> None:
     async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
-        assert not maker._read(maker._kept_path()).get("place"), (
-            "LinkedIn is only where the page starts"
-        )
+        assert maker.last_chosen() is None, "LinkedIn is only where the page starts"
         await _share(app, view)
         await _press(app, "#week-to-x")
 
     _page(go)
-    assert maker._read(maker._kept_path())["place"] == "x"
+    assert maker.last_chosen() == "x"
+
+
+def test_a_tick_taken_off_on_the_month_holds_for_the_weeks_agent(
+    out: Out, making: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its card is of this week. Both ticks taken off with the page on This month: back on the
+    week they stay off, and what the agent opens has neither."""
+    from tests import test_share_maker as agent
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> tuple[bool, ...]:
+        await _press(app, "#week-this-month")
+        view.query_one("#week-hours", Checkbox).value = False
+        view.query_one("#week-names", Checkbox).value = False
+        await settle_page(app)
+        await _press(app, "#week-this-week")
+        ticks = ("hours", "hours-too", "names")
+        return tuple(view.query_one(f"#week-{tick}", Checkbox).value for tick in ticks)
+
+    shelf = Shelf({("week", 0): week(), ("month", 0): week(period="month")})
+    assert _page(go, app=shelf) == (False, False, False), "nothing turns one back on"
+    agent._there()
+    maker.hand_in(agent._write_draft())
+    agent._turn("post it on linkedin")
+    maker.open_for_person("linkedin", 1, environ=agent.ENV)
+    (png,) = out.pngs
+    assert b"hours=False" in png and b"names=False" in png
+    (link,) = out.opened
+    assert "atlas-api" not in link and "harbor-web" not in link
 
 
 def test_the_app_says_once_and_quietly_that_it_is_done(

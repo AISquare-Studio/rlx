@@ -286,7 +286,8 @@ def start(
     made_path().unlink(missing_ok=True)
     told = list(week.projects[:3]) if choices.names else []
     body = {"week": kept(week, choices.names), "choices": asdict(choices), "told": told}
-    _write(_kept_path(), body)
+    with _KEEPING:
+        _write(_kept_path(), body)
     return _start(message, size)
 
 
@@ -310,41 +311,87 @@ def _write(target: Path, body: Mapping[str, object]) -> None:
 
 
 _KEEPING = threading.Lock()
+"""Held for every write of ``making.json``, which this process alone writes: the agent's process
+reads it and never writes it back."""
+
+TICKS = ("hours", "names", "mark")
+"""What the picture may show of the person: the ticks a page's press alone may turn on."""
 
 
 def page_now(
-    week: Highlight, choices: CardChoices, *, place: Network | None = None, seen: str = ""
+    week: Highlight, choices: CardChoices, *, seen: str = "", pressed: bool = False
 ) -> None:
-    """The page's choices for ``week`` as they are now: what the agent opens for the person goes by
-    these and not by those it was started with, so a tick taken off after *Start* holds on its way
-    out too. ``place``: the one they chose there, if they chose one. ``seen``: the draft
-    (:attr:`Made.at`) the page took its card from, whose look is then the page's. Nothing when no
-    card of this period is being made. Off the UI thread."""
+    """The page as it is now, kept for what the agent opens for the person, while it makes a card.
+
+    Its privacy ticks (:data:`TICKS`) whatever period the page shows: they are one choice. Taken
+    as they are only on a press of the person's (``pressed``); otherwise only turned off, so that
+    the more private of the page and what was kept always wins and nothing turns one on by itself.
+    Names, turned on, name the projects of the page's own period alone: on another, none.
+
+    Its look (``choices``' first line, second line and sky) only when the page shows the agent's
+    period. ``seen``: the draft (:attr:`Made.at`) the page took its card from, whose look is then
+    the page's. Nothing when no card is being made. Off the UI thread."""
     with _KEEPING:
         body = _read(_kept_path())
         started_on = body.get("week")
         there = week_from(started_on) if isinstance(started_on, dict) else None
-        if there is None or not isinstance(started_on, dict) or there.key != week.key:
+        if there is None or not isinstance(started_on, dict):
             return
+        was = _choices_in(body)
+        ticks = {
+            tick: getattr(choices, tick)
+            if pressed
+            else getattr(choices, tick) and getattr(was, tick)
+            for tick in TICKS
+        }
+        same = there.key == week.key
+        if not ticks["names"]:
+            projects: list[str] = []
+        elif same:
+            projects = list(week.projects)
+        else:
+            projects = list(there.projects)
+        now = replace(choices if same else was, **ticks)
         _write(
             _kept_path(),
             {
                 **body,
-                "week": {**started_on, "projects": list(week.projects) if choices.names else []},
-                "choices": asdict(choices),
-                "place": place or body.get("place"),
-                "seen": seen,
+                "week": {**started_on, "projects": projects},
+                "choices": asdict(now),
+                "seen": seen if same else body.get("seen", ""),
             },
         )
 
 
-def choices_for(key: str) -> CardChoices | None:
-    """The page's choices as they were last, for the period a card is being made of."""
+def ticks_kept() -> CardChoices | None:
+    """The choices kept for the card being made, its privacy ticks among them; ``None`` when no
+    card is being made."""
     try:
-        week, choices = _making()
+        return _making()[1]
     except MakerError:
         return None
-    return choices if week.key == key else None
+
+
+def _choices_in(body: Mapping[str, Any]) -> CardChoices:
+    try:
+        return CardChoices(**(body.get("choices") or {}))
+    except TypeError:
+        return CardChoices()
+
+
+def _place_path() -> Path:
+    """The place the person last chose: on the page, or in a go-ahead that named it. A file of its
+    own, written by the page and by the agent's ``share open``, so neither writes the other's."""
+    return paths.share_dir() / "place.json"
+
+
+def chose(network: Network) -> None:
+    """``network`` is the place the person chose last."""
+    _write(_place_path(), {"place": network})
+
+
+def last_chosen() -> Network | None:
+    return place_named(str(_read(_place_path()).get("place") or ""))
 
 
 def _read(source: Path) -> dict[str, Any]:
@@ -597,10 +644,7 @@ def _making() -> tuple[Highlight, CardChoices]:
     week = week_from(body.get("week") or {})
     if week is None:
         raise MakerError("there is no card being made: it starts from Your week")
-    try:
-        return week, CardChoices(**(body.get("choices") or {}))
-    except TypeError:
-        return week, CardChoices()
+    return week, _choices_in(body)
 
 
 def hand_in(file: Path) -> Made:
@@ -762,7 +806,7 @@ def go_ahead(
     if told is None or (told.places and network not in told.places):
         raise NotAsked(f"what they typed does not tell you to open {name}: {ask}")
     if not told.places:
-        last = place_named(str(_read(_kept_path()).get("place") or ""))
+        last = last_chosen()
         if last is None:
             raise NotAsked("they did not say where: ask them which, LinkedIn, X or Instagram")
         if last != network:
@@ -821,7 +865,7 @@ def open_for_person(
         )
     _spend(key)
     png = card.draw_card(week, shape, picked)
-    _write(_kept_path(), {**_read(_kept_path()), "place": network})
+    chose(network)
     return places.take_to(network, text, png, places.picture_name(week, shape))
 
 
