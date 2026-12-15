@@ -179,8 +179,9 @@ def test_rlxd_push_a_need_is_on_the_phone_within_2_s_of_the_commit_that_raises_i
             assert _needs(ws) == []
             watcher = app.kit.lane_state["needs"]
             assert isinstance(watcher, RemoteNeedsWatcher)
-            for n in range(3):
-                time.sleep(NEEDS_WOKEN_GAP)
+            # Asked as a scan ends, the worst case (the next is a second off), and at other times.
+            for n, after in enumerate((0.0, 0.1, 0.6, NEEDS_WOKEN_GAP, NEEDS_WOKEN_GAP + 0.15)):
+                time.sleep(after)
                 due = watcher._scan_ended + remote_needs.NEEDS_SCAN_SECONDS
                 asked = time.monotonic()
                 home.ask(f"Which cache, {n}?")
@@ -306,6 +307,29 @@ def test_with_nobody_to_hear_of_it_no_scan_and_the_store_is_let_go(
         watcher.stop_watching()
 
 
+def test_a_phone_that_leaves_stops_the_woken_scans_at_the_next_commit(
+    runtime: Runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nobody left to hear of it, a commit is asked about and scanned for by nobody, and the
+    store is let go of then, not at the next scan every 3 s (here 30)."""
+    home = Home(tmp_path / "web", monkeypatch)
+    app = build_app(runtime, sources=_server_sources(), dist_dir=tmp_path)
+    scans = Scans()
+    watcher = RemoteNeedsWatcher(app.kit, sources=scans.sources, interval=30.0)
+    closed = _a_page_open(app, runtime)
+    watcher.start_watching()
+    try:
+        _until(lambda: len(scans.began) == 1 and watcher._wake is not None)
+        time.sleep(NEEDS_WOKEN_GAP)
+        closed()
+        home.ask()
+        _until(lambda: watcher._wake is None, 3.0)
+        time.sleep(0.5)
+        assert len(scans.began) == 1, "a scan for nobody"
+    finally:
+        watcher.stop_watching()
+
+
 class _Broken(StoreWake):
     """A wake whose every turn raises inside: a bug in a look."""
 
@@ -398,6 +422,45 @@ def test_a_phone_that_went_while_a_scan_ran_gets_nothing_of_it(
         finally:
             phone.watcher.stop_watching()
     assert closed == code and "needs_you" not in kinds, (closed, kinds)
+
+
+def test_a_socket_takes_one_turn_a_scan_and_reads_no_snapshot_in_it(
+    runtime: Runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The board, the fleet and the panes keep the tick's time: a scan's turn sends what needs no
+    read. And a turn is taken once a scan, not over and over."""
+    phone = Phone(runtime, tmp_path, monkeypatch)
+    turns, reads = [0], [0]
+    frames, read = remote_needs.needs_ws_frames, remote_server._Cache.cached_snapshot
+
+    def counted_frames(kit: Any) -> list[tuple[str, object]]:
+        turns[0] += 1
+        return frames(kit)
+
+    async def counted_read(self: Any, *args: Any, **kw: Any) -> object:
+        reads[0] += 1
+        return await read(self, *args, **kw)
+
+    monkeypatch.setattr(remote_needs, "needs_ws_frames", counted_frames)
+    monkeypatch.setattr(remote_server._Cache, "cached_snapshot", counted_read)
+    with phone.client.websocket_connect(phone.url()) as ws:
+        ws.send_text(json.dumps({"subscribe_fleet": None, "subscribe_board": None}))
+        phone.watcher.start_watching()
+        try:
+            assert _needs(ws) == []
+            time.sleep(1.0)
+            took, read_before = turns[0], reads[0]
+            assert took <= 3, f"{took} turns for one scan"
+            for n in range(2):
+                time.sleep(NEEDS_WOKEN_GAP)
+                phone.home.ask(f"Which cache, {n}?")
+                (card,) = _needs(ws)
+                assert f"Which cache, {n}?" in card["excerpt"]
+            time.sleep(0.5)
+        finally:
+            phone.watcher.stop_watching()
+    assert turns[0] - took == 2, f"{turns[0] - took} turns for two scans"
+    assert reads[0] == read_before, "a scan's turn read a snapshot"
 
 
 @pytest.mark.parametrize("how", ["answered", "dismissed"])

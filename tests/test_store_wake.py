@@ -534,6 +534,14 @@ def test_a_wake_polled_by_its_owner_lets_go_of_the_store_when_closed(home: Home)
         watch.execute("SELECT 1")
 
 
+def test_a_read_that_begins_on_a_closed_wake_opens_nothing(home: Home) -> None:
+    """Remote's scans run on other threads too: one may begin as the wake's owner closes it."""
+    home.wake.close()
+    with home.fleet.reading():
+        pass
+    assert home.wake._looker._connection is None
+
+
 def test_no_store_yet_is_no_error(tmp_path: Path) -> None:
     wake = StoreWake(tmp_path / "none.db", HOUR)
     follower = wake.follow(FLEET, lambda: None)
