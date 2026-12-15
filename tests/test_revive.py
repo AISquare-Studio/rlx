@@ -1,0 +1,565 @@
+"""rlx brings back the agents a signal it did not send ended (PK1).
+
+One agent's pattern kill once ended every agent on the machine with SIGTERM (exit 143). Their
+panes stayed, so each could be resumed, but nothing did until the person noticed. Now rlx
+does (``services.revive``): after 15 s, once per agent per 10 minutes, as ``fleet restart``
+resumes it, with spawn admission (the burst guard) for the whole batch; never for an agent rlx
+or the person stopped, paused or quit, never during a shutdown, never for a done task; and
+one notice for the batch.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from aisquare.cli.ui import board as board_ui
+from aisquare.core import event_time
+from aisquare.core import store as store_module
+from aisquare.core import tmux as tmux_module
+from aisquare.core.store import store_session
+from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
+from aisquare.services import fleet as fleet_service
+from aisquare.services import needs, revive, service_host, tray
+from tests import test_fleet_auto_admission as admission_suite
+from tests import test_fleet_service as fleet_suite
+from tests.test_fleet_auto_admission import NOW, Machine
+from tests.test_fleet_service import (
+    FakeTmux,
+    _add_task,
+    _coder,
+    _command,
+    _events,
+    _flag,
+    _settings,
+    _with_transcript,
+)
+
+tmux = fleet_suite.tmux
+clock = fleet_suite.clock
+claude_on_path = fleet_suite.claude_on_path
+repo = fleet_suite.repo
+project = fleet_suite.project
+machine = admission_suite.machine
+nudges = admission_suite.nudges  # autouse: no manager is woken for real
+
+
+@pytest.fixture
+def now(monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
+    """The fleet's clock and the store's, moved by a test (``now[0]``): a death is stamped by
+    the store (``end_fleet_agent_if_live``), a spawn's admission by the fleet."""
+    at = [NOW]
+    monkeypatch.setattr(fleet_service, "_now", lambda: at[0])
+    monkeypatch.setattr(store_module, "_now_iso", lambda: at[0].isoformat())
+    return at
+
+
+SIGTERM, SIGKILL, SIGHUP = 143, 137, 129
+
+
+def _transcribed(project: ProjectInfo, tmp_path: Path, **kwargs: Any) -> FleetAgent:
+    """A coder whose session has a transcript on disk: a restart resumes it."""
+    agent = _coder(project, **kwargs)
+    transcript = tmp_path / f"{agent.session_id}.jsonl"
+    transcript.write_text('{"type":"user"}\n', encoding="utf-8")
+    _with_transcript(agent, transcript)
+    return agent
+
+
+def _kill(tmux: FakeTmux, project: ProjectInfo, *agents: FleetAgent, status: int = SIGTERM) -> None:
+    """``agents`` ended by a signal from outside rlx, and the next listing records it."""
+    for agent in agents:
+        tmux.die(agent.pane_id, status)
+    fleet_service.list_agents(project)
+
+
+def _at(now: list[datetime], moment: datetime) -> revive.Look:
+    """A look at ``moment``, with the fleet's clock there too."""
+    now[0] = moment
+    return revive.look_for_killed(now=moment)
+
+
+def _statuses(project: ProjectInfo) -> dict[str, FleetAgentStatus]:
+    return {status.agent.id: status for status in fleet_service.list_agents(project)}
+
+
+def _live_labels(project: ProjectInfo) -> list[str]:
+    with store_session() as store:
+        return sorted(a.label for a in store.fleet_agents(project.id, live_only=True))
+
+
+def _clock(moment: datetime) -> str:
+    return event_time.stamp(moment, now=moment)
+
+
+# --- which deaths --------------------------------------------------------------------------------
+
+
+def test_three_agents_killed_by_sigterm_come_back_once_resuming_their_sessions(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    agents = [_transcribed(project, tmp_path) for _ in range(3)]
+    started = len(tmux.spawned)
+    killed_at = NOW + timedelta(minutes=1)
+    now[0] = killed_at
+    _kill(tmux, project, *agents)
+
+    # Not before 15 s, and the rows ask nothing of the person meanwhile: rlx acts.
+    early = _at(now, killed_at + timedelta(seconds=5))
+    assert early.revived == [] and len(tmux.spawned) == started
+    for status in _statuses(project).values():
+        assert status.state == "exited" and status.reviving, status.agent.label
+        assert needs.agent_need(status) is None, status.agent.label
+
+    look = _at(now, killed_at + timedelta(seconds=20))
+
+    assert look.back == 3
+    assert len(tmux.spawned) == started + 3
+    for index in range(started, started + 3):
+        command = _command(tmux, index)
+        assert _flag(command, "--resume") is not None, "the session resumes"
+        assert "--session-id" not in command
+    assert _live_labels(project) == ["coder-1", "coder-2", "coder-3"]
+    with store_session() as store:
+        live = store.fleet_agents(project.id, live_only=True)
+    assert {row.spawned_by for row in live} == {revive.ACTOR}
+    said = f"3 agents were killed at {_clock(killed_at)}; rlx brought them back."
+    assert said in _events(project, "restarted")
+    notice = revive.current_notice(killed_at + timedelta(seconds=21))
+    assert notice is not None and notice.in_words(now=killed_at) == said
+
+    # Once: a later look finds nothing to do.
+    assert _at(now, killed_at + timedelta(minutes=1)).revived == []
+    assert len(tmux.spawned) == started + 3
+
+
+@pytest.mark.parametrize("status", [SIGKILL, SIGHUP, 130, 131])
+def test_every_signal_one_process_ends_another_with_is_a_kill(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    status: int,
+) -> None:
+    agent = _transcribed(project, tmp_path)
+    _kill(tmux, project, agent, status=status)
+    assert _at(now, NOW + timedelta(seconds=20)).back == 1
+
+
+def test_a_sigkilled_pane_reads_137_from_tmux() -> None:
+    """tmux leaves ``pane_dead_status`` empty for a process a signal ended, and says the signal
+    in ``pane_dead_signal``: read as 128 plus it, as a shell says it."""
+    assert tmux_module._dead_status("143:") == 143
+    assert tmux_module._dead_status(":term") == 143, "tmux 3.8 on macOS says the name"
+    assert tmux_module._dead_status(":kill") == 137
+    assert tmux_module._dead_status(":HUP") == 129
+    assert tmux_module._dead_status(":SIGINT") == 130
+    assert tmux_module._dead_status(":9") == 137, "a tmux that knows no name says the number"
+    assert tmux_module._dead_status(":15") == 143
+    assert tmux_module._dead_status(":nonsense") is None
+    assert tmux_module._dead_status("0:") == 0
+    assert tmux_module._dead_status(":") is None
+    assert tmux_module._dead_status("") is None
+    assert tmux_module._dead_status("3") == 3, "a bare number is the exit status"
+
+
+def test_an_agent_rlx_or_the_person_ended_never_comes_back(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    """``fleet stop``, a clean exit, a crash of its own, and the one a signal ended: only the
+    last comes back."""
+    stopped, clean, crashed, killed = (_transcribed(project, tmp_path) for _ in range(4))
+    tmux.honours_exit = True
+    fleet_service.stop(project, stopped.label)
+    _kill(tmux, project, clean, status=0)
+    _kill(tmux, project, crashed, status=1)
+    _kill(tmux, project, killed)
+    started = len(tmux.spawned)
+
+    look = _at(now, NOW + timedelta(seconds=20))
+
+    assert [one.row.label for one in look.revived if one.outcome == "back"] == [killed.label]
+    assert len(tmux.spawned) == started + 1
+    statuses = _statuses(project)
+    assert needs.agent_need(statuses[crashed.id]) == needs.CRASHED, "a crash is the person's"
+
+
+def test_a_stop_that_ends_its_agent_with_sigterm_is_still_a_stop(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    """``fleet stop`` of an agent that ignores ``/exit``: rlx's own SIGTERM, recorded as the
+    stop it is."""
+    agent = _transcribed(project, tmp_path)
+    tmux.honours_exit = False
+    fleet_service.stop(project, agent.label, grace=0.0)
+    with store_session() as store:
+        row = store.get_fleet_agent(agent.id)
+    assert row is not None and row.ended_by == "stopped"
+    assert _at(now, NOW + timedelta(seconds=20)).revived == []
+
+
+def test_a_paused_project_or_a_done_task_keeps_its_agent_down(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    task = _add_task(project, "Ship auth")
+    finished = _transcribed(project, tmp_path, task_id=task.id)
+    with store_session() as store:
+        store.set_task_status(task.id, "done")
+    _kill(tmux, project, finished)
+    assert _at(now, NOW + timedelta(seconds=20)).revived == [], "its work is done"
+
+
+def test_a_death_seen_after_ten_minutes_is_the_persons(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    agent = _transcribed(project, tmp_path)
+    _kill(tmux, project, agent)
+    assert _at(now, NOW + revive.WINDOW + timedelta(seconds=1)).revived == []
+    (status,) = _statuses(project).values()
+    assert not status.reviving and needs.agent_need(status) == needs.CRASHED
+
+
+# --- at most once per agent per 10 minutes -------------------------------------------------------
+
+
+def test_an_agent_killed_again_within_ten_minutes_is_left_for_the_person_with_a_need(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    agent = _transcribed(project, tmp_path)
+    _kill(tmux, project, agent)
+    assert _at(now, NOW + timedelta(seconds=20)).back == 1
+    (again,) = [s.agent for s in fleet_service.list_agents(project) if s.agent.ended_at is None]
+    killed_again_at = NOW + timedelta(minutes=1)  # within the first batch's span: news alone
+    now[0] = killed_again_at
+    _kill(tmux, project, again)
+    started = len(tmux.spawned)
+
+    look = _at(now, killed_again_at + timedelta(seconds=20))
+
+    assert [(one.row.id, one.outcome) for one in look.revived] == [(again.id, "left")]
+    assert len(tmux.spawned) == started, "nothing started"
+    status = _statuses(project)[again.id]
+    assert status.killed_again and not status.reviving
+    assert needs.agent_need(status) == needs.KILLED_AGAIN
+    assert needs.agent_said(status, needs.KILLED_AGAIN) == (
+        f"{again.label} was killed again: open it to resume it"
+    )
+    assert needs.KILLED_AGAIN in needs.RINGS and needs.KILLED_AGAIN in board_ui.SELECTS
+    notice = revive.current_notice(killed_again_at + timedelta(seconds=21))
+    assert notice is not None
+    assert notice.in_words(now=killed_again_at) == (
+        f"1 agent was killed again at {_clock(killed_again_at)}, soon after rlx brought it "
+        "back; it waits for you."
+    )
+    assert _at(now, killed_again_at + timedelta(minutes=1)).revived == [], "left: left"
+    # The person's Restart brings it back, as any exited row's does.
+    receipt = fleet_service.restart(project, again.label, agent_id=again.id)
+    assert receipt.resumed is True
+
+
+def test_killed_again_after_ten_minutes_comes_back_again(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    agent = _transcribed(project, tmp_path)
+    _kill(tmux, project, agent)
+    assert _at(now, NOW + timedelta(seconds=20)).back == 1
+    (again,) = [s.agent for s in fleet_service.list_agents(project) if s.agent.ended_at is None]
+    later = NOW + timedelta(minutes=11)
+    now[0] = later
+    _kill(tmux, project, again)
+    assert _at(now, later + timedelta(seconds=20)).back == 1
+
+
+# --- the batch and spawn admission ---------------------------------------------------------------
+
+
+def test_a_batch_waits_for_the_burst_guard_and_comes_back_whole(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With ``busy_floor = 1`` and ``busy_burst = 1``, three killed agents: two come back at
+    once (the floor's one, the burst's one), the third once the burst's hold has passed, and
+    meanwhile its row stays quiet. One notice for the batch, widened, never a second."""
+    _settings(monkeypatch, busy_floor=1, busy_burst=1, busy_hold_minutes=5.0)
+    agents = []
+    for minutes in (60, 50, 40):  # spawned an hour ago, each past the last one's hold
+        now[0] = NOW - timedelta(minutes=minutes)
+        agents.append(_transcribed(project, tmp_path))
+    now[0] = NOW
+    _kill(tmux, project, *agents)
+    started = len(tmux.spawned)
+
+    first = _at(now, NOW + timedelta(seconds=20))
+
+    assert sorted(one.outcome for one in first.revived) == ["back", "back", "held"]
+    assert len(tmux.spawned) == started + 2
+    (held,) = [one for one in first.revived if one.outcome == "held"]
+    assert held.until == NOW + timedelta(seconds=20) + timedelta(minutes=5)
+    status = _statuses(project)[held.row.id]
+    assert status.reviving and needs.agent_need(status) is None, "rlx still acts on it"
+    assert first.notice is not None
+    assert first.notice.in_words(now=NOW) == (
+        f"3 agents were killed at {_clock(NOW)}; rlx brought 2 back, and brings the other 1 "
+        "back as the machine has room."
+    )
+
+    assert _at(now, NOW + timedelta(minutes=2)).revived == [], "its hold has not passed"
+    assert len(tmux.spawned) == started + 2
+
+    last = _at(now, NOW + timedelta(minutes=5, seconds=30))
+
+    assert [(one.row.id, one.outcome) for one in last.revived] == [(held.row.id, "back")]
+    assert len(tmux.spawned) == started + 3
+    assert last.notice is not None and last.notice.id == first.notice.id, "one batch"
+    assert (
+        last.notice.in_words(now=NOW)
+        == f"3 agents were killed at {_clock(NOW)}; rlx brought them back."
+    )
+
+
+# --- never during a shutdown or a quit -----------------------------------------------------------
+
+
+def test_no_agent_comes_back_while_a_hold_is_in_force(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = _transcribed(project, tmp_path)
+    monkeypatch.setattr(revive, "_now", lambda: NOW)
+    revive.hold_revives(revive.SHUTDOWN_HOLD_WHY, seconds=60)
+    _kill(tmux, project, agent)
+    started = len(tmux.spawned)
+
+    look = _at(now, NOW + timedelta(seconds=20))
+
+    assert look.held == revive.SHUTDOWN_HOLD_WHY and look.revived == []
+    assert len(tmux.spawned) == started
+    (status,) = _statuses(project).values()
+    assert not status.reviving, "a hold quiets nothing: its row says what it is"
+    assert _at(now, NOW + timedelta(seconds=61)).back == 1, "the hold over, it comes back"
+
+
+def test_a_shutdown_holds_revives_while_it_runs_and_a_minute_after(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _coder(project)
+    holds: list[tuple[str, float]] = []
+    real = revive.hold_revives
+
+    def record(why: str, *, seconds: float) -> None:
+        holds.append((why, seconds))
+        real(why, seconds=seconds)
+
+    monkeypatch.setattr(revive, "hold_revives", record)
+    fleet_service.shutdown(project, grace=0.0)
+    assert holds == [
+        (revive.SHUTDOWN_HOLD_WHY, revive.SHUTDOWN_HOLD.total_seconds()),
+        (revive.SHUTDOWN_HOLD_WHY, revive.SHUTDOWN_TAIL.total_seconds()),
+    ]
+    with store_session() as store:
+        assert revive.revive_held(store, datetime.now(UTC)) == revive.SHUTDOWN_HOLD_WHY
+
+
+# --- two lookers, one revive ---------------------------------------------------------------------
+
+
+def test_two_lookers_never_restart_one_agent_twice(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    """The service and an asq that thought no service ran: the store's claim decides."""
+    agent = _transcribed(project, tmp_path)
+    _kill(tmux, project, agent)
+    calls: list[str] = []
+
+    def restart(*args: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs["agent_id"])
+        # The other looker, inside this one's restart: it finds the row taken.
+        assert revive.look_for_killed(now=NOW + timedelta(seconds=21)).revived == []
+        return fleet_service.restart(*args, **kwargs)
+
+    now[0] = NOW + timedelta(seconds=20)
+    look = revive.look_for_killed(now=now[0], restart=restart)
+    assert look.back == 1 and calls == [agent.id]
+
+
+def test_a_restart_that_refuses_is_kept_and_never_tried_again(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    agent = _transcribed(project, tmp_path)
+    _kill(tmux, project, agent)
+    tries: list[str] = []
+
+    def refuses(*args: Any, **kwargs: Any) -> Any:
+        tries.append(kwargs["agent_id"])
+        raise fleet_service.FleetError("no account has room")
+
+    now[0] = NOW + timedelta(seconds=20)
+    look = revive.look_for_killed(now=now[0], restart=refuses)
+    assert [(one.outcome, one.why) for one in look.revived] == [("refused", "no account has room")]
+    assert revive.look_for_killed(now=NOW + timedelta(seconds=40), restart=refuses).revived == []
+    assert tries == [agent.id]
+    (status,) = _statuses(project).values()
+    assert needs.agent_need(status) == needs.CRASHED, "the person's now"
+
+
+# --- the notice: the service's status, the menu bar, asq ---------------------------------------
+
+
+def test_the_notice_says_the_batch_in_plain_words() -> None:
+    at = datetime(2026, 12, 15, 11, 1, tzinfo=UTC)
+    local = event_time.stamp(at, now=at)
+
+    def notice(**kwargs: Any) -> revive.Notice:
+        return revive.Notice(id="rvv_x", at=at, killed_at=at, **kwargs)
+
+    assert notice(killed=9, back=9).in_words(now=at) == (
+        f"9 agents were killed at {local}; rlx brought them back."
+    )
+    assert notice(killed=1, back=1).in_words(now=at) == (
+        f"1 agent was killed at {local}; rlx brought it back."
+    )
+    assert notice(killed=9, back=4, held_rows=tuple("abcde")).in_words(now=at) == (
+        f"9 agents were killed at {local}; rlx brought 4 back, and brings the other 5 back as "
+        "the machine has room."
+    )
+    assert notice(killed=3, back=1, left=2).in_words(now=at) == (
+        f"3 agents were killed at {local}; rlx brought 1 back; 2 were killed again soon after "
+        "and wait for you."
+    )
+
+
+def test_the_service_part_runs_the_look_and_says_the_notice_for_the_tooltip() -> None:
+    looks: list[str] = []
+
+    class Looker:
+        failed: str | None = None
+        last: revive.Look | None = None
+
+        def begin(self) -> bool:
+            looks.append("look")
+            return True
+
+        def wait(self, timeout: float | None = None) -> None:
+            return None
+
+    line = "9 agents were killed at 11:01; rlx brought them back."
+    part = service_host.RevivePart(looker=Looker(), notice=lambda: line)
+    health = part.tick_part()
+    assert looks == ["look"] and health.state == "ok"
+    assert health.extra == {"notice": line}
+    assert any(isinstance(one, service_host.RevivePart) for one in service_host.default_parts())
+
+    summary = tray.summary_of({"parts": {"revive": {"notice": line}}})
+    assert summary.revived == line
+    assert line in tray.status_lines(summary)
+    assert tray.tooltip_text(summary) == f"rlx\n{line}"
+    assert tray.tooltip_text(tray.summary_of({"parts": {}})) == "rlx"
+
+
+def test_a_look_that_fails_is_the_next_ones_to_try() -> None:
+    def broken() -> revive.Look:
+        raise RuntimeError("store busy")
+
+    looker = revive.Looker(broken)
+    assert looker.begin()
+    looker.wait(5)
+    assert looker.failed == "store busy" and not looker.looking
+
+
+def test_a_look_reads_only_what_has_a_killed_agent_and_the_service_s_the_live_ones_too(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An asq's frame reads only what it shows (#83): its look reads no project, and starts no
+    worker, until the store holds a killed agent to act on. The service, with no frame to
+    record a death for it, reads the projects with a live agent as well."""
+    agent = _transcribed(project, tmp_path)
+    read: list[list[str]] = []
+    real = fleet_service.read_listings
+
+    def noted(store: Any, projects: Any, **kwargs: Any) -> Any:
+        read.append([one.id for one in projects])
+        return real(store, projects, **kwargs)
+
+    monkeypatch.setattr(fleet_service, "read_listings", noted)
+    later = NOW + timedelta(seconds=20)
+    assert revive.look_for_killed(now=later).revived == [] and read == []
+    assert not revive.worth_a_look(later)
+    assert revive.look_for_killed(now=later, with_live=True).revived == []
+    assert read == [[project.id]], "the service's look: the live project"
+    read.clear()
+    now[0] = NOW
+    tmux.die(agent.pane_id, SIGTERM)
+    fleet_service.list_agents(project)  # an asq frame records the death
+    assert not revive.worth_a_look(NOW + timedelta(seconds=5)), "not before 15 s"
+    assert revive.worth_a_look(later)
+    assert _at(now, later).back == 1 and read == [[project.id]]

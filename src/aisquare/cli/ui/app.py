@@ -42,7 +42,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
@@ -264,6 +264,7 @@ from aisquare.services import (
     first_run_mark,
     install_route,
     project_groups,
+    revive,
     service_host,
 )
 from aisquare.services import fleet as fleet_service
@@ -391,6 +392,10 @@ POWER_SAVER_WORKER = "power-saver-tick"
 """The thread worker that takes power saver's tick where no rlx service hosts it (PS1,
 ``FleetApp._tick_power_saver``): its own, since a pause waits out its grace and a turn-off
 resumes agents, never inside the frame's read."""
+REVIVE_WORKER = "revive-look"
+"""The thread worker that brings back the agents a signal rlx did not send ended, where no rlx
+service hosts the look (PK1, ``FleetApp._look_for_killed``): a restart takes seconds, never
+inside the frame's read."""
 HEADROOM_WORKER = "sidebar-headroom"
 """The thread worker that reads the status line's headroom (``FleetApp.refresh_headroom``)."""
 HOUSEKEEPING_SECONDS = 30.0
@@ -676,6 +681,13 @@ class _FleetRead:
     power_saver_due: bool = False
     """Whether this asq takes power saver's tick now (:func:`_power_saver_frame`), in a worker
     of its own the paint starts (``FleetApp._tick_power_saver``)."""
+    revive_due: bool = False
+    """Whether this asq looks for agents a signal rlx did not send ended now (PK1,
+    :func:`_revive_frame`): no rlx service hosting the look, at most every
+    ``revive.EVERY`` seconds, in a worker the paint starts (``FleetApp._look_for_killed``)."""
+    revive_notice: revive.Notice | None = None
+    """The last batch of killed agents while it is news (``revive.latest_notice``), which asq
+    says once (``FleetApp._say_revived``); ``None`` when there is none, or the read did not ask."""
     power_saver_saves: int | None = None
     """How many times this asq had saved power saver's switch (``FleetApp._power_saver_saves``:
     the bottom bar's toggle, App settings' switch) when the read began: a save after it is newer
@@ -717,6 +729,7 @@ def _read_frame(
     )
     read = replace(_read_captain(read), captain_asked=True) if captain else read
     power_saver, due = _power_saver_frame(enforce=service is None and not first)
+    revive_due, notice = _revive_frame(enforce=service is None and not first)
     return replace(
         read,
         asqs=asqs,
@@ -724,7 +737,26 @@ def _read_frame(
         silence=settings_service.silence_setting(),
         power_saver=power_saver,
         power_saver_due=due,
+        revive_due=revive_due,
+        revive_notice=notice,
     )
+
+
+def _revive_frame(*, enforce: bool) -> tuple[bool, revive.Notice | None]:
+    """Whether this asq looks for killed agents now (PK1), and the last batch's notice. The look
+    is the rlx service's (``service_host.RevivePart``); with none hosting it, an asq takes it,
+    the same pick as the held-back nudges and power saver (#32), at most once every
+    ``revive.EVERY`` seconds in this process (:func:`revive.tui_look_due`), and only when the
+    store holds a killed agent to look at (``revive.worth_a_look``): no worker and no read
+    otherwise. Not on Windows, where rlx runs no agents. Never raises."""
+    due = False
+    if enforce and sys.platform != "win32":
+        with contextlib.suppress(Exception):
+            due = revive.tui_look_due() and revive.worth_a_look()
+    notice: revive.Notice | None = None
+    with contextlib.suppress(Exception):
+        notice = revive.current_notice()
+    return due, notice
 
 
 def _power_saver_frame(*, enforce: bool) -> tuple[PowerSaverSettings | None, bool]:
@@ -1899,6 +1931,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.headroom_seconds = headroom_seconds
         self._headroom_worker: Worker[list[_AgentHeadroomRead]] | None = None
         self._power_saver_worker: Worker[object] | None = None
+        self._revive_worker: Worker[object] | None = None
+        self._revive_said: set[str] = set()
+        """The batches of killed agents this asq has said (``FleetApp._say_revived``)."""
+        self._opened_at = datetime.now(UTC)
+        """When this asq started: a batch from before it is not news to say."""
         """The headroom read in flight, or the last one; only one runs at a time."""
         self._headroom_owed = False
         """A headroom read was asked for while one ran: read once more after it."""
@@ -2189,6 +2226,33 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             thread=True,
             exit_on_error=False,
         )
+
+    def _look_for_killed(self) -> None:
+        """The look for agents a signal rlx did not send ended (PK1,
+        ``revive.look_for_killed``), where no rlx service hosts it, in a thread worker of its
+        own (:data:`REVIVE_WORKER`): a restart takes seconds, which never hold up the sidebar's
+        read. None while one still runs; a look that fails is the next one's to try."""
+        running = self._revive_worker
+        if running is not None and not running.is_finished:
+            return
+        self._revive_worker = self.run_worker(
+            revive.look_for_killed,
+            name=REVIVE_WORKER,
+            group=REVIVE_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
+
+    def _say_revived(self, notice: revive.Notice) -> None:
+        """A batch of killed agents rlx brought back, said once (PK1): ``9 agents were killed at
+        11:01; rlx brought them back.`` Not one from before this asq started, which the person
+        could not have missed here; one that leaves an agent for the person as a warning."""
+        if notice.id in self._revive_said or notice.at < self._opened_at:
+            return
+        self._revive_said.add(notice.id)
+        whole = not notice.left and notice.back >= notice.killed
+        severity: SeverityLevel = "information" if whole else "warning"
+        self.notify(notice.in_words(), severity=severity, timeout=10, markup=False)
 
     async def on_remote_switched(self, event: RemoteSwitched) -> None:
         """Settings' *Remote* box (#46): all that :attr:`remote_on` gates, at once, with no
@@ -2815,6 +2879,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             sidebar.show_power_saver(read.power_saver)
             if read.power_saver_due:
                 self._tick_power_saver(read.power_saver)
+        if read.revive_due:
+            self._look_for_killed()
+        if read.revive_notice is not None:
+            self._say_revived(read.revive_notice)
         if read.asqs is not None:  # read beside the store, so said whatever the store said
             mine = instances.this_instance()
             sidebar.show_instances(read.asqs, None if mine is None else mine.id)
@@ -6158,6 +6226,7 @@ def _waited_reads() -> dict[str, str]:
         ACCOUNTS_WORKER: "the accounts' read",
         HEADROOM_WORKER: "the accounts' headroom",
         POWER_SAVER_WORKER: "power saver's tick",
+        REVIVE_WORKER: "bringing back agents killed from outside rlx",
         doctor.ROUTE_WORKER: "how rlx was installed",
         accounts.USAGE_WORKER: "the accounts' usage",
         accounts.CREDITS_WORKER: "the workspaces' credits",

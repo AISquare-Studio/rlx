@@ -2464,9 +2464,12 @@ def _needs_scan_project(
             undated = item.kind == "lost" or item.since == now
             items.append(_needs_dated(item, first_seen, seen) if undated else item)
     own = board_id == project.id
+    # A row rlx brings back within seconds (PK1: a signal from outside ended it) is no crash
+    # and no manager down: rlx acts on it, not the person (``FleetAgentStatus.reviving``).
+    reviving = {status.agent.id for status in statuses if status.reviving}
     items.extend(
         _needs_crashed(
-            ended or [],
+            [row for row in ended or [] if row.id not in reviving],
             rows,
             days,
             project=project,
@@ -2475,7 +2478,8 @@ def _needs_scan_project(
             task_status=lambda ref: reads.needs_read(partial(sources.task_status, ref), "a task"),
         )
     )
-    items.extend(_needs_manager_down(manager, days, project=project, now=now))
+    if manager is None or manager.id not in reviving:
+        items.extend(_needs_manager_down(manager, days, project=project, now=now))
     items.extend(
         _needs_fleet_down(statuses, project=project, now=now, first_seen=first_seen, seen=seen)
     )
