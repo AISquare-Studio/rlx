@@ -159,7 +159,7 @@ from aisquare.cli.ui.views.settings_captain import ExperimentalSection
 from aisquare.cli.ui.views.start_at_login import StartAtLogin
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import experimental, paths, personas
-from aisquare.core.agent_adapters import adapters, get_adapter, registered
+from aisquare.core.agent_adapters import adapters, get_adapter, registered, requested_adapter
 from aisquare.core.agent_adapters.codex import APPROVAL_POLICIES
 from aisquare.core.agent_adapters.types import (
     AgentAdapter,
@@ -809,10 +809,15 @@ def launch_line(role: str, agent: str, settings: FleetRoleSettings) -> Text:
     agent's label, not its permission). A combination an agent refuses reads as that
     refusal, which is what the spawn would say. What a permission sets in the agent's
     environment comes first, as a shell writes it (``AISQUARE_KIMI_READ_ONLY=1 --auto``).
+    An agent whose experimental switch is off reads as the spawn's refusal of it too, with
+    how to turn it on, never as flags no spawn would pass.
     """
     text = Text(f"  {role} → ", style="dim")
     try:
-        adapter = get_adapter(agent)
+        adapter = requested_adapter(agent)
+    except experimental.ExperimentalAgentOff as exc:
+        text.append(f"{get_adapter(agent).label}: refused at spawn — {exc}", style="red")
+        return text
     except ValueError:
         text.append(f"{agent} is not an agent this version knows", style="yellow")
         return text
