@@ -34,7 +34,7 @@ from aisquare.cli.ui.views import your_week as page
 from aisquare.cli.ui.views.your_week import CardPreview, MakeItYourOwnScreen, YourWeekView
 from aisquare.core import folders
 from aisquare.core.config import PowerSaverSettings, load_config
-from aisquare.models import FleetAgent
+from aisquare.models import FleetAgent, FleetAgentStatus
 from aisquare.services.share import card, maker, places, state, words
 from aisquare.services.share.card import CardChoices
 from aisquare.services.share.highlight import NO_HOURS, Highlight, Period
@@ -1145,6 +1145,79 @@ def test_a_stale_window_turns_on_no_tick_but_the_one_pressed(out: Out, making: N
     assert kept is not None and (kept.hours, kept.names, kept.mark) == (False, False, False)
     found, _ = maker._making()
     assert found.projects == (), "no project came back with the mark"
+
+
+def test_a_window_open_before_another_started_the_agent_still_keeps_its_ticks(
+    out: Out, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This window opened on This week with names ticked, before the other pressed *Start*. With
+    no period pressed since, it unticks both: they reach the agent all the same."""
+    from tests import test_share_maker as agent
+
+    monkeypatch.setattr(maker, "_start", lambda _message, _size: None)
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        view.query_one("#week-names", Checkbox).value = True
+        await settle_page(app)
+        assert view.agent is None, "no agent yet"
+        maker.start(week(), CardChoices(hours=True, names=True))  # the other window's Start
+        agent._there()
+        view.query_one("#week-hours", Checkbox).value = False
+        view.query_one("#week-names", Checkbox).value = False
+        await settle_page(app)
+        assert view.agent is None, "this page has not looked again"
+
+    _page(go)
+    kept = maker.ticks_kept()
+    assert kept is not None and (kept.hours, kept.names) == (False, False)
+    assert maker._making()[0].projects == ()
+    maker.hand_in(agent._write_draft())
+    agent._turn("post it on linkedin")
+    maker.open_for_person("linkedin", 1, environ=agent.ENV)
+    (png,) = out.pngs
+    assert b"hours=False" in png and b"names=False" in png
+    (link,) = out.opened
+    assert "atlas-api" not in link and "harbor-web" not in link
+
+
+def test_a_place_is_chosen_for_an_agent_another_window_started(
+    out: Out, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        assert view.agent is None
+        monkeypatch.setattr(page, "_agent_there", lambda: THEIRS)  # started meanwhile
+        await _share(app, view)
+        await _press(app, "#week-to-x")
+
+    _page(go)
+    assert maker.last_chosen() == "x"
+
+
+def test_every_window_learns_of_the_agent_from_the_apps_frame(
+    out: Out, making: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MakerStarted reaches the window that pressed *Start* alone. The frame every window paints
+    lists the agent: a page learns of it there, reads its ticks as kept, and its work is watched
+    for; once it is gone, the page knows that too."""
+    monkeypatch.setattr(page, "_agent_there", lambda: None)  # not there when the page first read
+    ours = THEIRS.model_copy(update={"cwd": maker.project().root, "label": maker.LABEL})
+    maker.page_now(week(), CardChoices(hours=False))  # another window took the hours off
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        assert view.agent is None and view.query_one("#week-hours", Checkbox).value
+        monkeypatch.setattr(page, "_agent_there", lambda: ours)
+        asked = ShareAsk(app)
+        asked.share_frame({"prj_yw": [FleetAgentStatus(agent=ours, state="working")]})
+        await settle_page(app)
+        assert view.agent == ours
+        assert not view.query_one("#week-hours", Checkbox).value, "its ticks, as kept"
+        assert view.query_one("#week-agent").display, "See your agent"
+        assert asked._made_timer is not None, "what it hands in is watched for"
+        asked.share_frame({"prj_yw": [FleetAgentStatus(agent=ours, state="exited")]})
+        await settle_page(app)
+        assert view.agent is None and view.query_one("#week-make").display
+
+    _page(go)
 
 
 def test_the_app_says_once_and_quietly_that_it_is_done(

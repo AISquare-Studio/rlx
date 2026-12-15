@@ -49,6 +49,7 @@ from aisquare.cli.ui import star_card, toasts
 from aisquare.cli.ui.star_ask import all_at_rest, any_need, any_working
 from aisquare.cli.ui.star_card import CardButton, StarCard, StarCorner
 from aisquare.cli.ui.theme import contrast_ratio
+from aisquare.core import paths
 from aisquare.services import star
 from aisquare.services.share import card, maker, state, words
 from aisquare.services.share.card import CardChoices
@@ -388,6 +389,8 @@ class ShareAsk:
         self._made_until: datetime | None = None
         self._made_timer: Timer | None = None
         self._agents: dict[str, list[FleetAgentStatus]] = {}
+        self._theirs: str | None = None
+        """Their agent of Your week in the last frame, by its row's id."""
 
     # --- the good moments -------------------------------------------------------------
 
@@ -405,6 +408,7 @@ class ShareAsk:
     def share_frame(self, agents: dict[str, list[FleetAgentStatus]]) -> None:
         """One painted frame: a look where every agent has just come to rest."""
         self._agents = agents
+        self._their_agent(agents)
         working = any_working(agents.values())
         calm = self._was_working and all_at_rest(agents.values())
         self._was_working = working
@@ -412,6 +416,32 @@ class ShareAsk:
             self.consider()
 
     # --- what their agent made --------------------------------------------------------
+
+    def _their_agent(self, agents: dict[str, list[FleetAgentStatus]]) -> None:
+        """Their agent of Your week, as every frame lists it: any window learns of it, not only
+        the one that started it. Its pages are told, and what it hands in is watched for."""
+        from aisquare.cli.ui.views.your_week import YourWeekView
+
+        found = next(
+            (
+                status.agent
+                for statuses in agents.values()
+                for status in statuses
+                if status.agent.label == maker.LABEL
+                and status.agent.ended_at is None
+                and status.state not in ("exited", "lost")
+                and paths.in_your_week(status.agent.cwd)
+            ),
+            None,
+        )
+        theirs = None if found is None else found.id
+        if theirs == self._theirs:
+            return
+        self._theirs = theirs
+        if found is not None and self._made_timer is None:
+            self.watch_for_made()
+        for page in self.app.query(YourWeekView):
+            page.agent_seen(found)
 
     def watch_for_made(self) -> None:
         """Their agent was just started: look every :data:`MADE_EVERY` seconds, for

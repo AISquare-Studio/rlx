@@ -644,11 +644,13 @@ class YourWeekView(VerticalScroll, can_focus=False):
             self.query_one("#week-mark", Checkbox).value = ticks["mark"]
 
     def _keep_for_the_agent(self, *, pressed: str | None = None) -> None:
-        """The page as it is now, kept where the agent's way out reads it (``maker.page_now``),
-        while there is an agent; ``pressed``: the tick their press changed (``maker.TICKS``)."""
+        """The page as it is now, kept where the agent's way out reads it (``maker.page_now``);
+        ``pressed``: the tick their press changed (``maker.TICKS``). Whether a card is being made
+        is ``page_now``'s to say, never this page's memory of an agent: another window may have
+        started one since this page last looked."""
         week = self.week
         now = (None if week is None else week.key, self.choices, self._seen)
-        if week is None or self.agent is None or (now == self._told and not pressed):
+        if week is None or (now == self._told and not pressed):
             return
         self._told = now
 
@@ -900,14 +902,14 @@ class YourWeekView(VerticalScroll, can_focus=False):
         wanted = (event.button.id or "").removeprefix("week-to-")
         self.network = next((one for one in NETWORK_IDS if one == wanted), self.network)
         network = self.network
-        if self.agent is not None:  # the place chosen for the card their agent is making
-            self.run_worker(
-                lambda: maker.chose(network),
-                name=PLACE_WORKER,
-                group=PLACE_WORKER,
-                thread=True,
-                exit_on_error=False,
-            )
+
+        def choose() -> None:
+            if _agent_there() is not None:  # the store says, as another window may have started it
+                maker.chose(network)
+
+        self.run_worker(
+            choose, name=PLACE_WORKER, group=PLACE_WORKER, thread=True, exit_on_error=False
+        )
         self.shape = places.NETWORKS[self.network].shape
         if self.voice in words.VOICES and self.voice not in words.voices_for(self.network):
             self.voice = "playful"
@@ -1105,6 +1107,19 @@ class YourWeekView(VerticalScroll, can_focus=False):
         event.stop()
         if self.agent is not None:
             self.post_message(AgentSelected(self.agent.project_id, self.agent.id))
+
+    def agent_seen(self, agent: FleetAgent | None) -> None:
+        """Their agent of Your week as the app's last frame lists it, whichever window started it:
+        a page that did not start it learns of it here, and reads its period again, so that its
+        ticks are what was kept for the agent and its versions are there."""
+        if (None if agent is None else agent.id) == (None if self.agent is None else self.agent.id):
+            return
+        self.agent = agent
+        if agent is not None and self.week is not None:
+            self.load_the_period()
+            return
+        self._paint_versions()
+        self._paint_buttons()
 
     def made_came(self) -> None:
         """Their agent handed something in: shown now, the first of its versions chosen, unless the
