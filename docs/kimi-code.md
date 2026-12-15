@@ -510,9 +510,11 @@ rlx fleet spawn coder --agent kimi --task <n>
 rlx team bind coder --agent kimi        # every coder from now on
 ```
 
-In the TUI, pick *Kimi Code (beta)* in the Spawn dialog's Agent field. Its Permission field
-then lists Kimi Code's own modes for each rlx permission it can run, and hides Claude Code's
-*Permission mode*:
+In the TUI, pick *Kimi Code (beta)* in the Spawn dialog's Agent field, or pick a Kimi Code
+account in its Account field: that field lists every agent's accounts, each marked by its agent
+(⬢ for Kimi Code), and the one you pick sets the Agent field. The Permission field then lists
+Kimi Code's own modes for each rlx permission it can run, and hides Claude Code's *Permission
+mode*:
 
 | rlx permission | Kimi Code mode |
 | --- | --- |
