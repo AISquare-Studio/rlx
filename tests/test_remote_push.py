@@ -296,11 +296,19 @@ class World:
     clock: Clock
     roster: set[str]
     browsers: dict[str, Browser]
+    scans: int = 0
 
     def scan(self, *items: NeedsItem) -> None:
-        """One needs scan: the watcher's feed becomes ``items``, the sender hears of it."""
+        """One needs scan: the watcher's feed becomes ``items``, the sender hears of it.
+
+        It ends 3 s after the last on the scan's own clock, as the scans every 3 s did (#89):
+        two of them in a row are an item seen for :data:`remote_push.PUSH_SEEN_SECONDS`, as two
+        scans meant before scans the store wakes could come a second apart. The sender's clock
+        is the test's alone."""
         self.watcher.items = list(items)
-        self.sender.push_scan_seen(list(items), self.clock.now)
+        self.scans += 1
+        seen_at = self.scans * remote_push.PUSH_SEEN_SECONDS
+        self.sender.push_scan_seen(list(items), self.clock.now, seen_at)
         self.sender.push_run_due()
 
     def later(self, seconds: float) -> None:
@@ -2271,6 +2279,7 @@ def test_two_scans_through_the_listener_push_each_new_id_once(
     """The real thread, on the listener contract (``(all items, scanned_at)`` after every
     scan); then a restart with ``pushed`` on file, which pushes none of it again."""
     monkeypatch.setattr(remote_push, "PUSH_COALESCE_SECONDS", 0.05)
+    monkeypatch.setattr(remote_push, "PUSH_SEEN_SECONDS", 0.0)  # two scans, back to back
     transport = Transport()
     monkeypatch.setattr(remote_push, "push_https_transport", transport)
     roster.add("dev_aaaaaaaa")
@@ -2312,6 +2321,7 @@ def test_the_sender_carries_on_after_a_failure_and_warns_once_a_streak(
     says so once a streak: a warning, then debug lines, and a warning again after a
     success."""
     monkeypatch.setattr(remote_push, "PUSH_COALESCE_SECONDS", 0.05)
+    monkeypatch.setattr(remote_push, "PUSH_SEEN_SECONDS", 0.0)  # two scans, back to back
     monkeypatch.setattr(remote_push, "PUSH_SYSTEM_CHECK_SECONDS", 0.05)
     transport = Transport()
     monkeypatch.setattr(remote_push, "push_https_transport", transport)

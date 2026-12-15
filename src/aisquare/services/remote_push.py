@@ -3,11 +3,11 @@
 The decision is split the way the lanes are. Needs-you decides WHETHER and WHEN
 an item may be pushed (``NeedsItem.push_after``; ``None`` keeps it in the feed
 only). This module decides HOW, and is strict about it: an item is pushed once,
-only after two consecutive scans saw it, only if it is still there when its
-5-second coalescing window closes, at most one notification per device every
-20 s, and the payload holds fixed sentences and bounded names only. Never an
-excerpt, a detail or anything else an agent wrote: a lock screen shows it to
-whoever holds the phone.
+only after the scans showed it for 3 s on end, two of them at least, only if it is
+still there when its 5-second coalescing window closes, at most one notification
+per device every 20 s, and the payload holds fixed sentences and bounded names
+only. Never an excerpt, a detail or anything else an agent wrote: a lock screen
+shows it to whoever holds the phone.
 
 **Keys and subscriptions** live in ``~/.rlx/remote/push.json``, owner-only
 like ``remote.json``: one VAPID key pair (P-256, made on first use and never
@@ -87,6 +87,10 @@ device. A needs push goes at the device's next turn, each turn twice as far off 
 before (:meth:`RemotePushSender._push_gap`); a system push at the next system check."""
 PUSH_COALESCE_SECONDS = 5.0
 """How long the sender waits once an item becomes pushable, so a burst is one notification."""
+PUSH_SEEN_SECONDS = 3.0
+"""How long the scans must have seen an item on end, two of them at least, before it is pushable:
+what two scans in a row meant while one ran every 3 s. Scans the store wakes may be a second
+apart (#89), and two in a row would push what one blink of a prompt showed."""
 AUTO_OFF_WARNING = timedelta(minutes=10)
 """How long before auto-off the phones are told, so one of them can extend it."""
 EXPIRY_WARNING = timedelta(hours=24)
@@ -1101,12 +1105,15 @@ class RemotePushSender:
     window open, every gap unrun and no system check due for that hour: no needs push
     went out, and no auto-off or expiry warning (review of #259, round 8, 3/9).
 
-    An item is pushed when its ``push_after`` has passed, two consecutive scans
-    showed it, and it is still in the watcher's feed when its coalescing window
-    closes. Each subscribed device then gets ONE notification covering every
-    such item, no sooner than 20 s after its last, and the ids it covered are
-    then recorded as pushed once its push service took it, so neither a later
-    scan nor a restart pushes them again. One its service did not take (no
+    An item is pushed when its ``push_after`` has passed, the scans have shown it
+    for :data:`PUSH_SEEN_SECONDS` on end, two of them at least, and it is still in
+    the watcher's feed when its coalescing window closes. That time is ``ticks`` as
+    the scan's thread read it when the scan ended (:meth:`enqueue_needs_push`), not
+    as this thread reads it: a push service that held a send 10 s would otherwise
+    age by 10 s an item seen half a second ago. Each subscribed device then gets ONE
+    notification covering every such item, no sooner than 20 s after its last, and
+    the ids it covered are then recorded as pushed once its push service took it, so
+    neither a later scan nor a restart pushes them again. One its service did not take (no
     answer, 429, 5xx) is owed to that device again, a few times
     (:data:`PUSH_RETRIES_MAX`), each turn further off: recorded at once, a 503
     lost the push for good, for a prompt its agent sat blocked on. Without a
@@ -1130,6 +1137,8 @@ class RemotePushSender:
         self._thread: threading.Thread | None = None
         self._streak: dict[str, int] = {}
         """Per item id, how many consecutive scans showed it. An absence forgets it."""
+        self._seen_since: dict[str, float] = {}
+        """Per item id, when the first of those scans ended, in ``ticks``."""
         self._window: set[str] = set()
         """Ids that became pushable since the coalescing window opened."""
         self._window_closes: float | None = None
@@ -1179,8 +1188,9 @@ class RemotePushSender:
         return bool(held) and not push_device_ids(self._kit).isdisjoint(held)
 
     def enqueue_needs_push(self, items: list[NeedsItem], scanned_at: datetime) -> None:
-        """The needs watcher's listener: queue one scan, and return at once."""
-        self._queue.put((list(items), scanned_at))
+        """The needs watcher's listener: queue one scan, when it ended in ``ticks`` with it, and
+        return at once."""
+        self._queue.put((list(items), scanned_at, self._ticks()))
 
     def push_sender_loop(self) -> None:
         """Take each scan as it comes, and wake between scans for whatever falls due."""
@@ -1194,8 +1204,8 @@ class RemotePushSender:
                 return
             try:
                 if isinstance(message, tuple):
-                    items, scanned_at = message
-                    self.push_scan_seen(items, scanned_at)
+                    items, scanned_at, seen_at = message
+                    self.push_scan_seen(items, scanned_at, seen_at)
                 wait = self.push_run_due()
                 self._failing = False
             except Exception:  # one bad scan or send must not end every phone's notifications
@@ -1206,14 +1216,23 @@ class RemotePushSender:
 
     # --- the state machine ---
 
-    def push_scan_seen(self, items: Sequence[NeedsItem], scanned_at: datetime) -> None:
-        """One scan: count each item's consecutive scans, and gather what is now pushable.
+    def push_scan_seen(
+        self, items: Sequence[NeedsItem], scanned_at: datetime, seen_at: float | None = None
+    ) -> None:
+        """One scan, which ended at ``seen_at`` in ``ticks`` (now, for ``None``): count each
+        item's consecutive scans and how long they have shown it, and gather what is now
+        pushable.
 
         An item that keeps its id for as long as its condition lasts (a pane that stays
         lost, an agent idle at its question) has its mark dated again once a day: pruned a
         week after its push, it was pushed again the next scan (review of #243, sweep 3).
         """
+        seen = self._ticks() if seen_at is None else seen_at
         self._streak = {item.id: self._streak.get(item.id, 0) + 1 for item in items}
+        # From this scan for an item new to it, and for one whose first sighting reads as later
+        # than this scan: a ``ticks`` that went back ages nothing.
+        earlier = self._seen_since
+        self._seen_since = {item.id: min(earlier.get(item.id, seen), seen) for item in items}
         # An item gone from this scan leaves the window too; back, it starts over.
         self._window.intersection_update(self._streak)
         pushed = self._push_pushed()
@@ -1232,6 +1251,7 @@ class RemotePushSender:
                 item.push_after is not None
                 and item.push_after <= scanned_at
                 and self._streak[item.id] >= 2
+                and seen - self._seen_since[item.id] >= PUSH_SEEN_SECONDS
                 and item.id not in pushed
             ):
                 self._window.add(item.id)
@@ -1701,6 +1721,7 @@ __all__ = [
     "EXPIRY_WARNING",
     "PUSH_COALESCE_SECONDS",
     "PUSH_MIN_INTERVAL_SECONDS",
+    "PUSH_SEEN_SECONDS",
     "PushState",
     "PushSubscriptionRecord",
     "RemotePushSender",

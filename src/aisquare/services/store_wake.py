@@ -141,6 +141,18 @@ def board(project_id: str) -> Look:
     )
 
 
+NEEDS = Look(
+    (
+        *FLEET.tables,
+        ("team_task", "team_task WHERE status NOT IN ('done', 'dropped')"),
+    ),
+    sums=(("newest line", "SELECT MAX(seq) FROM team_event"),),
+)
+"""The phone's needs' (``remote_needs``): the fleet's, every open task, whose close ends a card,
+and the newest line of every board, whatever its kind: the scan reads a board's newest lines as
+they come. What no commit says, a dialog on a screen or tmux gone, is the 3 s scan's."""
+
+
 Seen = dict[Key, Row]
 
 
@@ -440,7 +452,9 @@ class StoreWake:
             follower.pending = follower.news = False
             follower.read_at = self.clock()
             follower.wrote = frozenset()
-        seen = self._seen(follower.look)  # before the read: what lands between is looked at twice
+        # Before the read: what lands between is looked at twice. Nothing once closed: a read on
+        # another thread (Remote's) may begin as the wake's owner closes it.
+        seen = None if self._over.is_set() else self._seen(follower.look)
         with self._lock:
             follower.seen = seen
 
