@@ -447,8 +447,11 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             who = Text(f"{status.identity.email} (token missing)", style="yellow")
         provider = status.provider
         if provider is not None:  # a provider-backed slot: where it runs, where an email
-            # would be, and its model, which the plan cell said before it said the tier (#106)
-            who = Text(f"{provider.short} · {provider.region} · {provider.model}")
+            # would be, and its model, which the plan cell said before it said the tier (#106);
+            # a beta kind's mark after its name, dim, as the add menu has it (0.10.5)
+            who = Text(provider.short)
+            who.append(provider.stage_mark, style="dim")
+            who.append(f" · {provider.region} · {provider.model}")
             if not status.signed_in:
                 # Why, in its usage's and doctor's words: a file there may hold no one key.
                 reason = accounts_service.no_key_reason(status.account)

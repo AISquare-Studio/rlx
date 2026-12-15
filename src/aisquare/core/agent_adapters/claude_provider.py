@@ -376,6 +376,13 @@ class Provider:
 
         return stage_mark(self)
 
+    @property
+    def shown(self) -> str:
+        """``Amazon Ergo (beta)``: the kind as the add menu names it, with its mark; how a
+        picker names a slot of it (Spawn's account list and default, the target picker,
+        App settings' preset account), where an email would be."""
+        return self.label + self.stage_mark
+
     def base_url(self, region: str) -> str | None:
         """Where this provider's requests for ``region`` go (Kimi: the region's own base URL;
         Ergo: Bedrock's runtime in that AWS Region), else ``None``: no host of this

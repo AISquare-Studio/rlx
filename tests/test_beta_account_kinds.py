@@ -4,8 +4,11 @@ A label only, the agents' own (``types.stage_mark``, which Codex wore in 0.10.0)
 row of ``claude_provider.PROVIDERS`` says ``release_stage="beta"``, and wherever a person
 chooses or sees the kind its name reads `` (beta)``: the Accounts page's add menu (dim, after
 the name), the account's row (``beta`` under its name, where ``disabled`` goes, and what beta
-means on hover), Spawn's account list and ``accounts add --kimi`` / ``--ergo``'s help. Claude
-Code's and Codex's read as they did (tests/test_release_stage.py).
+means on hover), Spawn's account list, its default and its target picker (each names a slot
+by its kind, ``Amazon Ergo (beta)``, as the add menu does) and ``accounts add --kimi`` /
+``--ergo``'s help; App settings' preset account and ``rlx accounts`` in
+tests/test_kimi_slots.py, on a real slot. Claude Code's and Codex's read as they did
+(tests/test_release_stage.py).
 """
 
 from __future__ import annotations
@@ -22,7 +25,8 @@ from textual.widgets import Button, OptionList
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.cli.ui.spawn import account_choice
+from aisquare.cli.ui.attach import account_text
+from aisquare.cli.ui.spawn import account_choice, default_account_label
 from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import adapters, claude_provider
 from aisquare.core.agent_adapters.types import stage_mark
@@ -33,6 +37,7 @@ from aisquare.models import (
     ClaudeAccountStatus,
     ClaudeIdentity,
 )
+from aisquare.services import claude_accounts as accounts_service
 from tests.test_ui_accounts import (  # noqa: F401 - the two fixtures guard every test here
     _status,
     drive,
@@ -173,14 +178,40 @@ def test_a_kimi_and_an_ergo_row_say_beta_under_the_name_and_what_it_means_on_hov
     assert "beta" not in tips[1], tips[1]
 
 
-def test_spawns_account_list_names_a_beta_kind_with_its_mark() -> None:
-    """Spawn's account list names a provider slot by its login (``Kimi Code key``): a beta
-    kind's with its mark, as the add menu; a Claude Code account's as it was."""
+def test_spawns_account_list_names_a_beta_kind_as_the_add_menu_does() -> None:
+    """Spawn's account list names a provider slot by its kind in the add menu's words, with
+    its mark (``Amazon Ergo (beta)``: Ergo is the beta part, not the Bedrock key it signs in
+    with); a Claude Code account's as it was."""
     assert account_choice(_status(2, "two@example.com")) == "2 · two@example.com"
-    assert account_choice(_kimi(4)) == "4 · Kimi Code key (beta)"
-    assert account_choice(_ergo(5, alias="aws")) == "5 · aws · Amazon Bedrock key (beta)"
+    assert account_choice(_kimi(4)) == "4 · Kimi Code (beta)"
+    assert account_choice(_ergo(5, alias="aws")) == "5 · aws · Amazon Ergo (beta)"
     unsigned = _ergo(7).model_copy(update={"identity": None, "signed_in": False})
     assert account_choice(unsigned) == "7 · not signed in"
+
+
+def test_spawns_default_line_names_a_beta_kind_as_its_list_does() -> None:
+    """The Account field's no-account option, ``(default: headroom · …)``, names a provider
+    slot as Spawn's list does; its alias when it has one, as before."""
+
+    def default(status: ClaudeAccountStatus) -> str:
+        choice = accounts_service.AccountChoice(status.account, "headroom")
+        return default_account_label(
+            accounts_service.LaunchDefault(choice), "coder", None, [status]
+        )
+
+    assert default(_ergo(5)) == "(default: headroom · Amazon Ergo (beta))"
+    assert default(_kimi(4)) == "(default: headroom · Kimi Code (beta))"
+    assert default(_ergo(6, alias="aws")) == "(default: headroom · aws)"
+    assert default(_status(2, "two@example.com")) == "(default: headroom · two@example.com)"
+
+
+def test_the_target_picker_names_a_beta_kind_as_the_add_menu_does() -> None:
+    """Spawn's *Pick…* (and a bind's account list) names a provider slot by its kind with its
+    mark, once: Ergo's plan, ``Amazon Ergo · pay per token``, does not say the kind again."""
+    assert account_text(_ergo(5)) == "5 · Amazon Ergo (beta) · pay per token"
+    assert account_text(_ergo(5, alias="aws")) == "5 · aws · Amazon Ergo (beta) · pay per token"
+    assert account_text(_kimi(4)).startswith("4 · Kimi Code (beta) · "), account_text(_kimi(4))
+    assert account_text(_status(2, "two@example.com")).startswith("2 · two@example.com · ")
 
 
 def test_accounts_add_help_opens_kimi_and_ergo_with_their_beta_mark(

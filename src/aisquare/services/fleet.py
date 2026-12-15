@@ -9676,7 +9676,7 @@ def freed_holds(now: datetime | None = None) -> list[Freed]:
                 continue
             why = (
                 f"fewer than busy_burst = {_busy_burst(config)} agents started above "
-                f"busy_floor in the last {_hold_minutes(config):g} min"
+                f"busy_floor in the last {span_said(_hold_minutes(config))}"
                 if _busy_burst(config)
                 else "busy_burst = 0: the burst guard holds nothing now"
             )

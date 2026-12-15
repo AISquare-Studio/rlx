@@ -219,3 +219,30 @@ def test_a_burst_says_15_s_in_its_refusal_fleet_capacity_and_the_doctor(
     assert "admission auto, at most 2 new agents per 15 s in a project running 3" in row.detail
     assert f"held in {name}: 2 agents started in the last 15 s with 3 or more" in row.detail
     assert "0.25" not in row.detail, row.detail
+
+
+def test_the_watchers_freed_line_to_the_manager_says_15_s(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    nudges: list[str],
+) -> None:
+    """A burst hold that ages out wakes the project's manager (``capacity_freed``); its line
+    says the 15 s window in seconds too (``freed_holds``), never ``0.25 min``."""
+    _three(project)
+    now[0] = NOW + timedelta(seconds=1)
+    _coder(project)
+    now[0] = NOW + timedelta(seconds=2)
+    _coder(project)
+    now[0] = NOW + timedelta(seconds=3)
+    with pytest.raises(fleet_service.CapacityRefused):
+        _coder(project)
+    watcher = admission._watcher()
+    assert watcher.tick(NOW + timedelta(seconds=10)).new == [], "inside the 15 s window"
+    [item] = watcher.tick(NOW + timedelta(seconds=20)).new
+    assert item.kind == "capacity_freed" and item.summary == (
+        "a held spawn may start: fewer than busy_burst = 2 agents started above busy_floor in "
+        "the last 15 s — retry it"
+    )

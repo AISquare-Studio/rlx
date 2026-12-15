@@ -478,27 +478,33 @@ def account_name(account: ClaudeAccount, statuses: Iterable[ClaudeAccountStatus]
     names it (``accounts_service.display_name``, the 0.10.2 UX audit's Q1), its identity read
     off ``statuses`` (the dialog's one accounts read: no file read here). Its built-in name,
     ``account 2``, only while it is signed in as no one or not read yet (finding 7 of #4295:
-    the no-account option said ``account 2`` of an account every other page names by email)."""
-    identity = next(
+    the no-account option said ``account 2`` of an account every other page names by email).
+    A provider's slot with no alias reads as its kind, as Spawn's list names it
+    (``Amazon Ergo (beta)``, :func:`account_choice`)."""
+    found = next(
         (
-            status.identity
+            status
             for status in statuses
             if (status.account.agent, status.account.slot) == (account.agent, account.slot)
         ),
         None,
     )
+    identity = found.identity if found is not None else None
+    provider = found.provider if found is not None else None
+    if not account.alias and identity is not None and provider is not None:
+        return provider.shown
     return accounts_service.display_name(account, identity)
 
 
 def account_choice(status: ClaudeAccountStatus) -> str:
     """``2 · me@example.com``, ``3 · work · w@example.com`` for an aliased one: the slot, then
     who it is as the Accounts page and the target picker name it (Q1), never its built-in
-    ``account 2`` (finding 7 of #4295); ``2 · not signed in`` for one signed in as no one. An
-    account of a beta kind names it with its mark (``4 · Kimi Code key (beta)``,
-    ``AccountProvider.stage_mark``), as the add menu does."""
+    ``account 2`` (finding 7 of #4295); ``2 · not signed in`` for one signed in as no one. A
+    provider's slot names its kind as the add menu does, a beta one with its mark
+    (``4 · Kimi Code (beta)``, ``5 · aws · Amazon Ergo (beta)``: ``AccountProvider.shown``)."""
     who = status.identity.email if status.identity is not None else "not signed in"
     if status.identity is not None and status.provider is not None:
-        who += status.provider.stage_mark
+        who = status.provider.shown
     named = [status.account.alias, who] if status.account.alias else [who]
     return " · ".join([str(status.account.slot), *named])
 

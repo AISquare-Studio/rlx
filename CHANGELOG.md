@@ -66,16 +66,17 @@ again.
   you open rlx. The ▾ marks it as the default. A kind that cannot be added now, such as an
   agent no longer installed, leaves the button on Claude Code until it can.
 - **Kimi Code and Amazon Ergo accounts are marked beta:** they work, they are new, and they
-  may change. The Accounts page's ▾ and Spawn's account list name each with *(beta)*, an
-  account's row says *beta* under its name and, on hover, what beta means, and
-  `rlx accounts add --help` marks `--kimi` and `--ergo`. Only the words are new: each is
-  added, picked and run as before.
+  may change. The Accounts page's ▾ names each with *(beta)*, and so does every list you pick
+  an account from: Spawn's, its default, *Pick…*, and the preset accounts in App settings. An
+  account's row says *beta* under its name and, on hover, what beta means; `rlx accounts`
+  marks the kind, and `rlx accounts add --help` marks `--kimi` and `--ergo`. Only the words
+  are new: each is added, picked and run as before.
 - **A busy machine holds a new agent for 15 seconds, not 5 minutes.** While the machine reads
-  busy, a spawn into a project already running three agents is held, and may be tried again
-  15 seconds later, when rlx reads the machine again. What protects the machine still runs:
-  each try after the hold reads the load afresh, and on a calm machine a project of three or
-  more starts at most two new agents in any 15 seconds. A `busy_hold_minutes` you set in
-  `[fleet]` still wins: `rlx config set fleet.busy_hold_minutes 5` keeps the old hold.
+  busy, a spawn into a project already running three or more agents is held, and may be tried
+  again 15 seconds later, when rlx reads the machine again. What protects the machine still
+  runs: each try after the hold reads the load afresh, and on a calm machine a project of
+  three or more starts at most two new agents in any 15 seconds. A `busy_hold_minutes` you
+  set in `[fleet]` still wins: `rlx config set fleet.busy_hold_minutes 5` keeps the old hold.
 - **The Manager tab shows one header line over the manager's screen instead of three,** so
   the screen gets the two rows back. The line of agents counted by role and state is gone,
   as the sidebar lists the same agents with the same marks, and so is the hint under it: F12

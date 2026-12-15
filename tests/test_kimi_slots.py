@@ -1136,6 +1136,21 @@ def test_accounts_add_kimi_without_a_terminal_asks_for_a_key_file(fake_home: Pat
     assert result.exit_code != 0 and "--key-file" in result.output
 
 
+def test_app_settings_preset_account_names_a_kimi_slot_by_its_kind_with_its_mark(
+    fake_home: Path, kimi: Kimi
+) -> None:
+    """App settings' preset account select names a Kimi Code slot as the add menu does,
+    ``Kimi Code (beta)``, where an email would be (RP3c, 0.10.5); a plain slot as before."""
+    from aisquare.cli.ui.views.app_settings import account_options
+    from aisquare.models import ClaudeAccount
+
+    account = kimi_slots.add(FAKE_KEY).status.account
+    plain = ClaudeAccount(slot=1, config_dir=fake_home / ".claude")
+    shown = {value: label.plain for label, value in account_options([plain, account], None)}
+    assert shown[str(account.slot)] == f"{account.slot} · Kimi Code (beta)"
+    assert shown["1"] == "1 · not signed in"
+
+
 def test_accounts_list_shows_the_provider(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
 ) -> None:
@@ -1144,7 +1159,8 @@ def test_accounts_list_shows_the_provider(
     result = CliRunner().invoke(app, ["accounts", "list"], env={"COLUMNS": "200"})
     assert result.exit_code == 0, result.output
     (row,) = [line for line in result.output.splitlines() if line.startswith(str(account.slot))]
-    assert "Kimi · global" in row and "k3.1-pro" in row and "✓" in row
+    # its kind with the beta mark, as every place a person sees it (RP3c, 0.10.5)
+    assert "Kimi (beta) · global" in row and "k3.1-pro" in row and "✓" in row
     assert "not signed in" not in row and "@" not in row
 
     result = CliRunner().invoke(app, ["--json", "accounts", "list"])

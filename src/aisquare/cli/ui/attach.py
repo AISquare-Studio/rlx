@@ -241,9 +241,15 @@ def account_prompt(status: ClaudeAccountStatus, *, agent: bool = False, dark: bo
     ``2 · ✻ Claude Code · …`` and ``5 · >_ Codex · …``, so the two agents' rows read apart by
     shape and by colour; an agent that declares no mark by its name alone. ``dark``: the
     theme's darkness, which of the mark's two colours it takes (``AgentMark.colour``). Every
-    part is appended as data: an email is the user's."""
+    part is appended as data: an email is the user's. A provider's slot names its kind where an
+    email would be, as the add menu does, a beta one with its mark (``4 · Amazon Ergo (beta)``,
+    ``AccountProvider.shown``)."""
     who = status.identity.email if status.identity is not None else "not signed in"
-    parts = [Text(str(status.account.slot)), Text(who), Text(status.subscription or "plan unknown")]
+    plan = status.subscription or "plan unknown"
+    if status.identity is not None and status.provider is not None:
+        who = status.provider.shown
+        plan = plan.removeprefix(f"{status.provider.label} · ")  # Ergo's names the kind again
+    parts = [Text(str(status.account.slot)), Text(who), Text(plan)]
     if status.account.alias:  # the name the Accounts page gives it, before its email (Q1)
         parts.insert(1, Text(status.account.alias))
     if agent:
