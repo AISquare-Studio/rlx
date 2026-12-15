@@ -47,6 +47,7 @@ from aisquare.core.agent_adapters import (
     claude_provider,
     default_adapter,
     get_adapter,
+    requested_adapter,
     stage_mark_of,
 )
 from aisquare.core.agent_adapters.types import held_secrets, stage_mark
@@ -253,9 +254,11 @@ def _agent(raw: str | None) -> str:
     if raw is None:
         return core.AGENT
     try:
-        get_adapter(raw)
+        requested_adapter(raw)
     except experimental.ExperimentalAgentOff as exc:
         fail(str(exc), error="usage", ref=raw, hint=str(exc))
+    except ValueError:
+        pass  # a name no adapter has: refused below, with the agents that have accounts
     agents = core.account_agents()
     if raw not in agents:
         fail(

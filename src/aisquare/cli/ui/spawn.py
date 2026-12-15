@@ -197,6 +197,7 @@ from aisquare.core.agent_adapters import (
     DEFAULT_AGENT,
     adapters,
     get_adapter,
+    offered,
     recorded_adapter,
 )
 from aisquare.core.agent_adapters.types import PermissionIntent, staged_label
@@ -1043,11 +1044,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         (``views.accounts.marks_shown``, the Accounts page's rule): the one picked brings its
         agent (:meth:`_account_changed`). Only ``agent``'s were listed, and an account of
         another agent's could not be found from a role whose agent it is not (the owner,
-        2026-12-15). None of an agent this install does not have: Kimi Code's while its
+        2026-12-15). None of an agent this install does not offer: Kimi Code's while its
         experimental switch is off. ``agent`` still decides whether a preset belongs."""
-        listed = [
-            status for status in statuses if recorded_adapter(status.account.agent) is not None
-        ]
+        listed = [status for status in statuses if offered(status.account.agent)]
         accounts = [status.account for status in listed]
         marked, dark = marks_shown(listed), self.app.current_theme.dark
         options: list[tuple[str | Text, str]] = [(self._default_label, THIS_SHELL)]
@@ -1062,7 +1061,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         ]
         preset = self._preset_account
         qualified = accounts_core.qualified_slot(preset or "")
-        preset_off = qualified is not None and recorded_adapter(qualified[0]) is None
+        preset_off = qualified is not None and not offered(qualified[0])
         if (
             preset
             and not preset_off

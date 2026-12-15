@@ -567,9 +567,9 @@ def merge_binding(
     """
     profile = config.team.profiles.setdefault(role, RoleLaunchProfile())
     if agent is not None:
-        from aisquare.core.agent_adapters import get_adapter
+        from aisquare.core.agent_adapters import requested_adapter
 
-        get_adapter(agent)
+        requested_adapter(agent)  # unknown, or one whose experimental switch is off: refused
         profile.agent = agent
     if agent_bin is not None:
         profile.bin = agent_bin
@@ -617,9 +617,11 @@ def replace_role_binding(
     field, written whole as the others are: ``None`` (the binary's) clears a pick.
     """
     if agent is not None:
-        from aisquare.core.agent_adapters import get_adapter
+        from aisquare.core.agent_adapters import requested_adapter
 
-        get_adapter(agent)  # an unknown agent is refused here, as `bind_role` refuses it
+        # An unknown agent is refused here, as `bind_role` refuses it, and so is one whose
+        # experimental switch is off.
+        requested_adapter(agent)
     config = load_config()
     kept = config.team.profiles.get(role, RoleLaunchProfile())
     # A copy, not a new profile: whatever else a binding holds stays, a field added later too.

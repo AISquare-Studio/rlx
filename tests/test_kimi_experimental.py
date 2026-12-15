@@ -11,7 +11,9 @@ from typing import Any, cast
 import pytest
 from typer.testing import CliRunner
 
+from aisquare.cli import hook as hook_cli
 from aisquare.cli.app import app
+from aisquare.cli.ui import attach
 from aisquare.cli.ui.views.accounts import account_kinds
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts, experimental, kimi_accounts, paths, program
@@ -19,13 +21,18 @@ from aisquare.core.agent_adapters import (
     adapters,
     every_agent,
     get_adapter,
+    kimi_routing,
+    mark_of,
+    model_owner,
+    offered,
     recorded_adapter,
     registered,
+    requested_adapter,
     switch_environment,
 )
-from aisquare.core.config import load_config
-from aisquare.models import ProjectInfo
-from aisquare.services import agent_launch, diagnostics
+from aisquare.core.config import RoleLaunchProfile, load_config
+from aisquare.models import ClaudeAccount, ProjectInfo
+from aisquare.services import agent_launch, delivery, diagnostics
 from aisquare.services import fleet as fleet_service
 from tests import fakebin
 from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
@@ -53,14 +60,14 @@ def test_native_kimi_is_off_by_default(off: None) -> None:
     assert "kimi" not in {adapter.id for adapter in adapters()}
     assert "kimi" not in claude_accounts.account_agents()
     with pytest.raises(ValueError, match=r"experimental\.kimi"):
-        get_adapter("kimi")
+        requested_adapter("kimi")
 
 
 def test_config_turns_native_kimi_on_and_off(off: None, runner: CliRunner) -> None:
     turned = runner.invoke(app, ["config", "set", "experimental.kimi", "true"])
     assert turned.exit_code == 0, turned.output
     assert experimental.kimi_enabled() is True
-    assert get_adapter("kimi").id == "kimi"
+    assert requested_adapter("kimi").id == "kimi"
 
     turned = runner.invoke(app, ["config", "set", "experimental.kimi", "false"])
     assert turned.exit_code == 0, turned.output
@@ -227,15 +234,178 @@ def test_another_home_is_never_answered_with_this_ones(
 # --- off is an install without it; only a removal looks past the switch ----------------------
 
 
-def test_a_record_of_a_kimi_code_session_reads_as_an_agent_this_install_does_not_have(
-    off: None,
-) -> None:
-    assert recorded_adapter("kimi") is None
-    assert [adapter.id for adapter in registered()][-1] == "kimi", "the build still has it"
+def test_off_it_is_not_offered_and_what_names_it_is_still_its_own(off: None) -> None:
+    """The switch decides what a person is offered and may ask for, never what a thing that
+    exists is: a record, a pane, a hook or a binding that names Kimi Code is Kimi Code's."""
+    assert "kimi" not in {adapter.id for adapter in adapters()}
+    assert not offered("kimi") and offered("claude-code") and offered(None)
+    with pytest.raises(experimental.ExperimentalAgentOff, match=r"experimental\.kimi true"):
+        requested_adapter("kimi")
+    assert get_adapter("kimi").id == "kimi"
+    found = recorded_adapter("kimi")
+    assert found is not None and found.id == "kimi"
+    assert mark_of("kimi") is not None
+    assert [adapter.id for adapter in registered()][-1] == "kimi"
     with every_agent():
-        assert get_adapter("kimi").id == "kimi"
         assert "kimi" in {adapter.id for adapter in adapters()}
-    assert recorded_adapter("kimi") is None, "and off again once the removal is done"
+    assert "kimi" not in {adapter.id for adapter in adapters()}, "off again after a removal"
+
+
+# --- a Kimi Code session that is running, with the switch off (the review of #982) ------------
+
+
+class _Pane:
+    """A tmux server that keeps what it is asked to paste."""
+
+    def __init__(self) -> None:
+        self.pasted: list[tuple[str, str]] = []
+
+    def paste(self, pane_id: str, text: str) -> None:
+        self.pasted.append((pane_id, text))
+
+
+@pytest.mark.parametrize("line", ["/auto", "!touch x", "  /model", "\ufeff/auto"])
+def test_off_rlx_still_types_no_command_line_into_a_kimi_code_pane(off: None, line: str) -> None:
+    """The blocker. The typing guard found Kimi Code's command prefixes through the record's
+    adapter, which the switch had made ``None``: "no guard". So with it off, the state of every
+    machine between installing this build and turning the switch on, ``fleet tell``, a nudge,
+    Remote and the captain could type ``/auto`` (its mode picker, whose next Enter picks Never
+    Ask) or a ``!`` shell line into a Kimi Code session still running. The pane's launch record
+    says what runs there, whatever the switch says now."""
+    pane = _Pane()
+    refused = delivery.typed_command("kimi", line)
+    assert refused is not None and "Kimi Code takes a line that opens with" in refused
+    with pytest.raises(delivery.TypedCommand):
+        delivery.paste(cast(Any, pane), "%1", line, agent="kimi")
+    assert pane.pasted == []
+    delivery.paste(cast(Any, pane), "%1", "carry on", agent="kimi")
+    assert pane.pasted == [("%1", "carry on")]
+
+
+def test_off_a_kimi_code_pane_is_still_read_as_kimi_codes(off: None) -> None:
+    """The same lookup picks the reader of the pane's input box: read as Claude Code's, Kimi
+    Code's approval panel and its *Upgrade Required* screen went unseen before a message."""
+    assert delivery._box_reader("kimi") is not delivery._CLAUDE_BOX
+    assert delivery._box_reader("claude-code") is delivery._CLAUDE_BOX
+
+
+def test_off_a_hook_of_a_session_still_running_is_handled_as_kimi_codes(
+    off: None, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its hooks fire at every event of a session that is running, and the board goes on
+    following it: silenced with the switch, nobody watched a session rlx still typed into."""
+    handled: list[tuple[str, object]] = []
+
+    def run(hook: str, adapter: Any, payload: dict[str, Any], **_: Any) -> None:
+        handled.append((adapter.id, payload.get("hook_event_name")))
+
+    monkeypatch.setattr(hook_cli, "_run", run)
+    fired = runner.invoke(app, ["hook", "event", "--agent", "kimi", "--event", "Stop"], input="{}")
+    assert fired.exit_code == 0, fired.output
+    assert handled == [("kimi", "Stop")]
+
+
+def test_off_a_role_bound_to_kimi_code_is_a_row_that_says_so(
+    off: None,
+    project: ProjectInfo,  # noqa: F811
+) -> None:
+    """``team bind reviewer --agent kimi`` stores the agent and no binary. With the switch off
+    the target picker's bind rows raised ``ExperimentalAgentOff`` in its paint (the review's
+    finding 3): the row is painted, and says the agent is off."""
+    bound = RoleLaunchProfile(agent="kimi")
+    assert attach.bind_binary(bound) == "kimi"
+    assert attach.bind_text("reviewer", bound, None).endswith(" · Kimi Code is off (experimental)")
+    picker = attach.AttachTargetScreen(project, persona=None, intent="new", accounts=None)
+    picker.targets = attach.Targets(
+        binds={"reviewer": bound, "coder": RoleLaunchProfile(agent="codex")}
+    )
+    rows = dict(picker.rows("binds"))
+    assert rows["bind:reviewer"].startswith("reviewer · kimi · ")
+    assert "is off (experimental)" in rows["bind:reviewer"]
+    assert "is off" not in rows["bind:coder"]
+
+
+def test_on_a_role_bound_to_kimi_code_reads_as_any_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENV, "1")
+    assert "is off" not in attach.bind_text("reviewer", RoleLaunchProfile(agent="kimi"), None)
+
+
+def test_a_bind_to_an_agent_this_build_does_not_know_is_painted_by_its_name() -> None:
+    assert attach.bind_binary(RoleLaunchProfile(agent="aider")) == "aider"
+    assert attach.bind_binary(RoleLaunchProfile(agent="aider", bin="ai")) == "ai"
+
+
+def test_off_binding_a_role_or_connecting_it_is_refused_with_the_hint(
+    off: None, runner: CliRunner
+) -> None:
+    """Asked for by name, as ``--agent kimi`` on a launch is: refused, with how to turn it on."""
+    for words in (["team", "bind", "coder", "--agent", "kimi"], ["agents", "connect", "kimi"]):
+        refused = runner.invoke(app, words)
+        assert refused.exit_code != 0, words
+        assert "rlx config set experimental.kimi true" in refused.output, refused.output
+    assert load_config().team.profiles.get("coder") is None
+
+
+def test_an_agent_no_adapter_has_is_refused_in_one_line_on_or_off(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review's finding 4: asking the registry first turned ``accounts add --agent <typo>``
+    into a ``ValueError`` traceback, where it was a one-line refusal."""
+    for switch in ("1", "0"):
+        monkeypatch.setenv(ENV, switch)
+        refused = runner.invoke(app, ["accounts", "add", "--agent", "nonsense"])
+        assert refused.exit_code != 0
+        assert isinstance(refused.exception, SystemExit), repr(refused.exception)
+        assert "no accounts for agent 'nonsense'" in refused.output, refused.output
+
+
+# --- a Kimi model's refusals, with the switch off (the review's finding 5) ---------------------
+
+
+def test_whose_a_kimi_model_is_does_not_turn_on_the_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two agents claim a Kimi model, so no one agent owns it and decision 105's rung places
+    it. Asked of the offered agents alone, it read as Claude Code's own with the switch off,
+    and the rung that names the Kimi slot to enable was skipped."""
+    for switch in ("1", "0"):
+        monkeypatch.setenv(ENV, switch)
+        assert model_owner("k3.1-pro") is None
+        assert model_owner("opus") == "claude-code"
+
+
+def test_off_a_kimi_models_refusals_offer_no_kimi_code_cli(off: None) -> None:
+    said = [
+        kimi_routing.no_account("k3.1-pro"),
+        kimi_routing.agent_refusal("Codex", "k3.1-pro"),
+        kimi_routing.account_refusal(
+            ClaudeAccount(slot=3, agent="codex", config_dir=Path("/nonexistent/codex")), "k3.1-pro"
+        ),
+    ]
+    for words in said:
+        assert "Kimi Code CLI" not in words and "--agent kimi" not in words, words
+        assert "Kimi-backed" in words, words
+    assert "rlx accounts add --kimi" in said[0]
+
+
+def test_on_a_kimi_models_refusals_offer_both_ways(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENV, "1")
+    assert "Kimi Code CLI (beta)" in kimi_routing.no_account("k3.1-pro")
+    assert "rlx accounts add --agent kimi" in kimi_routing.no_account("k3.1-pro")
+    assert "Kimi Code CLI (beta)" in kimi_routing.agent_refusal("Codex", "k3.1-pro")
+
+
+def test_off_a_kimi_model_is_never_routed_to_kimi_code_cli_by_its_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rung 3 places a bare ``--model k3.1-pro`` on Kimi Code CLI where one of its slots is
+    enabled: not while it is off, and the refusal then names none of its slots to enable."""
+    monkeypatch.setattr(kimi_routing, "auto_selectable", lambda account: True)
+    native = ClaudeAccount(slot=8, agent="kimi", config_dir=Path("/nonexistent/kimi"))
+    monkeypatch.setenv(ENV, "1")
+    assert kimi_routing.agent_for("k3.1-pro", default=None, accounts=[native]) == "kimi"
+    monkeypatch.setenv(ENV, "0")
+    with pytest.raises(ValueError, match="no enabled account here runs one") as refused:
+        kimi_routing.agent_for("k3.1-pro", default=None, accounts=[native])
+    assert "slot 8" not in str(refused.value) and "Kimi Code CLI" not in str(refused.value)
 
 
 def test_the_refusal_names_the_command_at_a_shell_and_the_configs_line_in_rlx(off: None) -> None:
@@ -247,17 +417,6 @@ def test_the_refusal_names_the_command_at_a_shell_and_the_configs_line_in_rlx(of
         program.leave_app()
     assert "config set" not in said and ENV not in said  # R13: never a command in rlx
     assert said.endswith(experimental.KIMI_IN_CONFIG)
-
-
-def test_a_hook_of_a_session_still_running_does_nothing_and_says_nothing(
-    off: None, runner: CliRunner
-) -> None:
-    """Hooks connected while it was on fire at every event of a Kimi Code session. Off, each is
-    a no-op that prints nothing: the "this native event was not recorded" line would be said
-    into the agent at every tool call."""
-    fired = runner.invoke(app, ["hook", "event", "--agent", "kimi", "--event", "Stop"], input="{}")
-    assert fired.exit_code == 0
-    assert fired.output == ""
 
 
 @pytest.fixture
@@ -281,7 +440,7 @@ def test_uninstall_takes_out_the_hooks_connected_while_it_was_on(
     assert planned.exit_code == 0, planned.output
     sites = [site for site in json.loads(planned.output)["hooks"] if site["agent"] == "kimi"]
     assert [Path(site["config_dir"]) for site in sites] == [connected_while_on]
-    assert recorded_adapter("kimi") is None, "the switch is off again after the command"
+    assert not offered("kimi"), "the switch is off again after the command"
 
 
 def test_disconnect_takes_out_the_hooks_connected_while_it_was_on(

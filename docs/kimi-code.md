@@ -376,13 +376,18 @@ rlx config set experimental.kimi true
 ```
 
 While it's off, rlx offers no Kimi Code agent or account: not in an agent picker, the Spawn
-dialog, `rlx accounts add` or the sidebar. `--agent kimi` is refused with that command.
+dialog, `rlx accounts add` or the sidebar. Asking for it by name is refused with that command:
+`--agent kimi`, a role bound to it, `rlx team bind <role> --agent kimi` and
+`rlx agents connect kimi`.
 `AISQUARE_EXPERIMENTAL_KIMI=1` turns it on for one shell, and `0` turns it off there.
 `rlx doctor`'s `experimental` row says which it is. Claude Code on a Kimi account
 (`rlx accounts add --kimi`, above) isn't behind the switch.
 
-Turning it off leaves a Kimi Code home's hooks in place, and each then does nothing.
-`rlx agents disconnect kimi` and `rlx uninstall` take them out, on or off.
+The switch decides what rlx offers and starts, not what already runs. A Kimi Code agent
+that is running when you turn it off stays on the board and is handled as before: its hooks
+still report, and rlx still types no `/` or `!` line into it. A role bound to Kimi Code keeps
+its binding, and its row in the target picker says Kimi Code is off. `rlx agents disconnect
+kimi` and `rlx uninstall` take rlx's hooks out of Kimi Code, on or off.
 
 rlx drives Kimi Code 2.9.0 or newer:
 

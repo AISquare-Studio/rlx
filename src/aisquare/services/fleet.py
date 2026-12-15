@@ -82,6 +82,7 @@ from aisquare.core.agent_adapters import (
     adapters,
     get_adapter,
     recorded_adapter,
+    requested_adapter,
     switch_environment,
 )
 from aisquare.core.agent_adapters.native_models import configured as configured_models
@@ -16693,7 +16694,7 @@ def _handover_target(
 
     if agent is not None:
         try:
-            whose = get_adapter(agent).id
+            whose = requested_adapter(agent).id
         except ValueError as exc:
             raise FleetError(str(exc)) from exc
         return among(to, whose, strict=automatic), whose
@@ -18526,7 +18527,7 @@ def _crossing_to(record: launch_seal.LaunchRecord, to_agent: str | None, label: 
     if to_agent is None:
         return None
     try:
-        onto = get_adapter(to_agent).id
+        onto = requested_adapter(to_agent).id
     except ValueError as exc:
         raise FleetError(f"{exc} — nothing was done") from exc
     if not handoff.crosses(record, onto):

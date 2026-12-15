@@ -35,8 +35,10 @@ On macOS, write `aisquare-cli[tray]` in place of `aisquare-cli` to keep the menu
 - **Native Kimi Code is experimental, and off until you turn it on.** While it's off, rlx
   offers no Kimi Code agent or account anywhere, and `--agent kimi` is refused with the
   command above. If you ran this branch before it had the switch, your Kimi Code accounts
-  and agents are hidden until you run it. `rlx config set experimental.kimi false` turns it
-  off again. Claude Code on a Kimi key (`rlx accounts add --kimi`) isn't behind the switch.
+  are hidden and no new Kimi Code agent starts until you run it. An agent that is already
+  running stays on the board and is handled as before. `rlx config set experimental.kimi
+  false` turns it off again. Claude Code on a Kimi key (`rlx accounts add --kimi`) isn't
+  behind the switch.
 
 - `rlx --version` reads 0.10.4 for the branch and the release alike. `uv tool list
   --show-version-specifiers` says which one you have.

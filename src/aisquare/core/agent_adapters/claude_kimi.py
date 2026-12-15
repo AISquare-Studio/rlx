@@ -1130,6 +1130,7 @@ __all__ = [
     "KIMI_IDS",
     "NOT_REPORTED",
     "REKEY_FIX",
+    "RETIRED_IDS",
     "Check",
     "LaunchModel",
     "ModelRefused",

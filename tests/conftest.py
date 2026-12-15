@@ -51,10 +51,16 @@ from tests import private_fleets, shards
 from tests.keychain_guard import rlx_keychain_guard, rlx_network_guard
 from tests.usage_stats_support import Machine, pin_hook_clock
 
+KIMI_SWITCH_ENV = "AISQUARE_TEST_EXPERIMENTAL_KIMI"
+"""``0`` runs the suite with native Kimi Code OFF, the state rlx ships in: a sweep of what
+stands without it (``AISQUARE_TEST_EXPERIMENTAL_KIMI=0 pytest …``; the Kimi Code suites then
+fail, as they ask for the agent). Unset, the suite runs with it on."""
+KIMI_SWITCH = "0" if os.environ.get(KIMI_SWITCH_ENV, "").strip() == "0" else "1"
+
 # The suite runs with native Kimi Code ON (`kimi_on`). In the process's own environment too:
 # the Kimi suites ask the registry for its adapter as they are collected (`get_adapter` at a
 # module's top), before any fixture runs, and a child a test starts inherits it.
-os.environ[experimental.KIMI_ENV] = "1"
+os.environ[experimental.KIMI_ENV] = KIMI_SWITCH
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -2627,8 +2633,9 @@ def kimi_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The suite runs with native Kimi Code ON (``AISQUARE_EXPERIMENTAL_KIMI=1``): every Kimi
     Code pin was written while the agent was always there, and runs unchanged. The switch has
     its own pins (``tests/test_kimi_experimental.py``), which unset the variable or set it to
-    ``0`` themselves: off is how it ships."""
-    monkeypatch.setenv(experimental.KIMI_ENV, "1")
+    ``0`` themselves: off is how it ships. :data:`KIMI_SWITCH_ENV` set to ``0`` runs the whole
+    suite with it off instead."""
+    monkeypatch.setenv(experimental.KIMI_ENV, KIMI_SWITCH)
 
 
 @pytest.fixture(autouse=True)

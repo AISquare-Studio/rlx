@@ -18,7 +18,7 @@ from aisquare.core.agent_adapters import (
     DEFAULT_AGENT,
     adapter_for_binary,
     default_adapter,
-    get_adapter,
+    requested_adapter,
 )
 from aisquare.core.agent_adapters.types import (
     AgentAdapter,
@@ -365,7 +365,9 @@ def resolve(
         (DEFAULT_AGENT, "default"),
     )
     name, source = next((value, origin) for value, origin in choices if value)
-    adapter = get_adapter(name)
+    # A launch asks for its agent, by whichever rung names it: one whose experimental switch
+    # is off is refused here with how to turn it on, a role's binding and a default too.
+    adapter = requested_adapter(name)
     refused = agent_adapters.model_refusal(adapter, named_model)
     if refused is not None:  # a Kimi model on Codex, by any rung (decision 105)
         raise ValueError(refused)
@@ -498,7 +500,7 @@ def _undeclared_binding(
 
 
 def use(name: str, *, project: bool = False, cwd: Path | None = None) -> str:
-    get_adapter(name)
+    requested_adapter(name)
     if project:
         target = orchestrator.team_project(cwd)
         with store_session() as store:
