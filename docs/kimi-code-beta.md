@@ -136,9 +136,11 @@ rlx fleet ls
 - **Every coder on Kimi:** `rlx team bind coder --agent kimi` makes every later coder a Kimi
   agent. `rlx team bind coder --clear` undoes it.
 - **What it starts with:** K3.1 Pro (thinking high) in *Never Ask* (`--auto`), so it works
-  with no one watching. A reviewer runs the same way and read-only: rlx refuses its Write and
-  Edit tools. The Spawn dialog's Model and Permission fields, `--model`,
-  `--permission-mode` and a role's own settings each change that for a spawn or a role.
+  with no one watching. A reviewer runs the same way, with its Write and Edit tools refused by
+  rlx. It can still change files through its shell, the same as a Claude Code reviewer, which
+  is denied Edit and Write and keeps Bash. The Spawn dialog's Model and Permission fields,
+  `--model`, `--permission-mode` and a role's own settings each change that for a spawn or a
+  role.
   [Kimi Code (native)](kimi-code.md#kimi-code-native) has the whole table.
 
 What to expect from a Kimi agent in this beta:

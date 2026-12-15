@@ -21,9 +21,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a role's `agent_args.kimi` and `permission`, and `[agents.models.kimi]` each win over that,
   and a home that doesn't list K3.1 Pro starts on its own default model, which the spawn
   says; a restart, and a hand-over to another account on a quota, ask the home they start
-  in. A reviewer is read-only in the same mode: rlx refuses its Write and Edit tools
-  through its hook, and starts no agent in Kimi Code's Plan mode, whose plan waits for a
-  person in every mode. Ask When Needed is `--yolo` (`workspace:auto`). An
+  in. A reviewer runs in the same mode with its Write and Edit tools refused by rlx's hook,
+  and rlx starts no agent in Kimi Code's Plan mode, whose plan waits for a person in every
+  mode. A Kimi reviewer can still change files through its shell, the same as a Claude Code
+  reviewer, which is denied Edit and Write and keeps Bash: its brief, and the rules that
+  refuse a force push, a remote delete, a merge and a repo delete, are what stand there.
+  After you update, restarting a Kimi agent that is already running moves it to Never Ask,
+  and a reviewer out of Plan mode, onto K3.1 Pro where its home lists it: rlx's defaults
+  were never recorded as the agent's own choice. To keep a coder on Ask When Needed, give
+  its restart the mode (`rlx fleet restart <label> --permission-mode workspace:auto`). Ask
+  When Needed is `--yolo` (`workspace:auto`). An
   intent that asks (`workspace:ask`, `read_only:ask`, `full:ask`) has no flag of Kimi Code's:
   it starts in its home's `default_permission_mode`, which Kimi Code's own `/yolo` writes. So
   a spawn there refuses, naming the file and the line, when your home sets another mode, or

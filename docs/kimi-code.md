@@ -525,13 +525,15 @@ K3.1 Pro (`--model kimi-code/k3.1-pro`) in Never Ask (`--auto`). Each is a defau
   so does a hand-over to another account on a quota: K3.1 Pro is rlx's default, never
   recorded as the agent's own choice, so each start is on it only where its home lists it.
 
-**Read-only.** A reviewer may not change files. Kimi Code's own read-only state is its Plan
-mode, and a plan there always waits for a person to approve it ("Ready to build with this
-plan?"), in every permission mode. So rlx starts no agent in Plan mode. It marks a read-only
-agent in its environment (`AISQUARE_KIMI_READ_ONLY=1`), and its hook (below) refuses that
-agent's Write and Edit tools, the two Plan mode refuses. The agent is told: *rlx started
-this agent read-only, so its Write tool changes no file.* Its shell runs as its mode has it,
-as in Plan mode, so a command can still change a file.
+**Read-only.** A reviewer's brief says never to change files, and rlx refuses the two tools
+that write them. That is not a sandbox: a Kimi reviewer can still change files through its
+shell, the same as a Claude Code reviewer, which is denied Edit and Write and keeps Bash.
+Kimi Code's own read-only state is its Plan mode, and a plan there always waits for a person
+to approve it ("Ready to build with this plan?"), in every permission mode. So rlx starts no
+agent in Plan mode. It marks a read-only agent in its environment
+(`AISQUARE_KIMI_READ_ONLY=1`), and its hook (below) refuses that agent's Write and Edit
+tools, the two Plan mode refuses. The agent is told: *rlx started this agent read-only, so
+its Write tool changes no file.* Its shell runs as its mode has it, as it does in Plan mode.
 
 Kimi Code's Never Ask runs every command, inside the workspace or not, so there is no
 `workspace:never`: `rlx fleet spawn coder --agent kimi --permission-mode workspace:never` is

@@ -354,6 +354,26 @@ def test_a_model_someone_chose_is_replayed_to_any_home_as_it_was(
     assert [note for note in notes if "lists no model" in note] == []
 
 
+def test_settings_shows_a_kimi_reviewers_read_only_mark_before_its_flag(
+    fake_home: Path,
+) -> None:
+    """Settings ▸ a role's launch line is what ``fleet spawn <role>`` passes for permission.
+    A read-only Kimi Code agent is marked in its environment, which no flag of Kimi Code's
+    says, so the line shows the mark as a shell writes it, before the flags: without it a
+    reviewer's line read ``--auto``, a coder's."""
+    from aisquare.cli.ui.views.app_settings import launch_line
+
+    reviewer = launch_line("reviewer", "kimi", FleetRoleSettings()).plain
+    coder = launch_line("coder", "kimi", FleetRoleSettings()).plain
+    asked = launch_line("reviewer", "kimi", FleetRoleSettings(permission="read_only:auto")).plain
+
+    assert reviewer == f"  reviewer → Kimi Code {READ_ONLY}=1 --auto"
+    assert coder == "  coder → Kimi Code --auto"
+    # The role's own permission, said for every agent: Kimi Code's part keeps the mark.
+    assert f"Kimi Code {READ_ONLY}=1 --yolo" in asked, asked
+    assert "--plan" not in reviewer + coder + asked
+
+
 # --- the permission's mapping ----------------------------------------------------------------
 
 
