@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -14,6 +16,7 @@ from typer.testing import CliRunner
 from aisquare.cli import hook as hook_cli
 from aisquare.cli.app import app
 from aisquare.cli.ui import attach
+from aisquare.cli.ui.views import settings_hub
 from aisquare.cli.ui.views.accounts import account_kinds
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts, experimental, kimi_accounts, paths, program
@@ -357,6 +360,68 @@ def test_an_agent_no_adapter_has_is_refused_in_one_line_on_or_off(
         assert refused.exit_code != 0
         assert isinstance(refused.exception, SystemExit), repr(refused.exception)
         assert "no accounts for agent 'nonsense'" in refused.output, refused.output
+
+
+# --- the switch is read when it is asked, never as a module is imported -------------------------
+
+
+_IMPORTS_THAT_DRAW = r"""
+import json
+from aisquare.core import experimental
+
+
+def asked():
+    raise AssertionError("the switch was asked as a module was imported")
+
+
+experimental.kimi_enabled = asked
+from aisquare.cli import accounts
+from aisquare.cli.ui.views import app_settings, settings_hub
+
+drawn = {
+    "whose": accounts.whose_account_help(),
+    "share": accounts._share_help(),
+    "called_out": list(app_settings.CALLED_OUT),
+}
+print(json.dumps(drawn))
+"""
+
+
+def test_what_is_drawn_at_import_asks_no_switch() -> None:
+    """Two command helps and two Settings texts were built as their modules were imported.
+    Walked by the offered agents, each asked the switch, which reads the config: at every
+    start of rlx, and at the suite's collection before a test's home is its own
+    (``test_importing_every_cli_module_reads_no_config_file``, red in #982's CI). The helps
+    and the binding variables are drawn from the agents the build has, and say the same on
+    and off; the hub's Accounts line is asked for when the hub is drawn (the next test)."""
+    done = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", _IMPORTS_THAT_DRAW],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    drawn = json.loads(done.stdout.strip().splitlines()[-1])
+    assert drawn["whose"].startswith("Whose account: claude-code") and "kimi" not in drawn["whose"]
+    assert "Claude Code: " in drawn["share"] and "Kimi Code" not in drawn["share"]
+    assert "KIMI_CODE_HOME" in drawn["called_out"], "a binding that names it is Kimi Code's"
+
+
+def test_the_settings_hubs_accounts_line_follows_the_switch_when_it_is_drawn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It names every agent with accounts here, so it was built at import and asked the switch
+    there. Asked for as the hub is drawn, it follows a switch turned while the TUI is up."""
+
+    def accounts_line() -> str:
+        (about,) = [about for stem, _label, about in settings_hub.links() if stem == "accounts"]
+        return about
+
+    monkeypatch.setenv(ENV, "0")
+    assert "Kimi Code" not in accounts_line() and "Codex" in accounts_line()
+    monkeypatch.setenv(ENV, "1")
+    assert "Kimi Code" in accounts_line()
 
 
 # --- a Kimi model's refusals, with the switch off (the review's finding 5) ---------------------

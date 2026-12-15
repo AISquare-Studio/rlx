@@ -75,41 +75,49 @@ from aisquare.core import experimental
 from aisquare.core.claude_accounts import account_agents_named
 from aisquare.services import fleet as fleet_service
 
-LINKS: tuple[tuple[str, str, str], ...] = (
-    (
-        "app-settings",
-        "App settings",
-        "agent settings (roles, the fleet, accounts' rules) and your preferences",
-    ),
-    ("remote", "Remote control", "the fleet on your phone: a link, its QR code and a password"),
-    (
-        "experimental",
-        "Experimental",
-        "the captain and Remote, each off until you turn it on (App settings, last)",
-    ),
-    (
-        "accounts",
-        "Accounts",
-        f"the AISquare sign-in and the {account_agents_named('and')} accounts",
-    ),
-    ("personas", "Personas", "who an agent can be: browse, edit and import personas"),
-    (
-        "usage-stats",
-        "Usage & stats",
-        "tokens, cost, repositories and accounts across all your agents' sessions",
-    ),
-    (
-        "resources",
-        "Agent resources",
-        "CPU, memory, processes and tokens of every running agent, live while open",
-    ),
-    (
-        "tmux",
-        "tmux",
-        "every window on rlx's tmux server: open one, close or adopt what no agent owns",
-    ),
-    ("doctor", "Doctor", "the checks — they run when the page opens"),
-)
+
+def links() -> tuple[tuple[str, str, str], ...]:
+    """The hub's links, top to bottom: each one's stem, its label and what it opens, said
+    under the link the mouse or the keyboard is on. Asked for when the hub is drawn, never
+    built as this module is imported: the Accounts line names every agent that has accounts
+    here, and that asks an experimental agent's switch, which reads the config."""
+    return (
+        (
+            "app-settings",
+            "App settings",
+            "agent settings (roles, the fleet, accounts' rules) and your preferences",
+        ),
+        ("remote", "Remote control", "the fleet on your phone: a link, its QR code and a password"),
+        (
+            "experimental",
+            "Experimental",
+            "the captain and Remote, each off until you turn it on (App settings, last)",
+        ),
+        (
+            "accounts",
+            "Accounts",
+            f"the AISquare sign-in and the {account_agents_named('and')} accounts",
+        ),
+        ("personas", "Personas", "who an agent can be: browse, edit and import personas"),
+        (
+            "usage-stats",
+            "Usage & stats",
+            "tokens, cost, repositories and accounts across all your agents' sessions",
+        ),
+        (
+            "resources",
+            "Agent resources",
+            "CPU, memory, processes and tokens of every running agent, live while open",
+        ),
+        (
+            "tmux",
+            "tmux",
+            "every window on rlx's tmux server: open one, close or adopt what no agent owns",
+        ),
+        ("doctor", "Doctor", "the checks — they run when the page opens"),
+    )
+
+
 """The hub's links, top to bottom: each one's id stem, label and what it opens (the panel's)."""
 
 DOCTOR_FOUND = "hub-doctor-found"
@@ -126,7 +134,7 @@ FLEET_ABOUT = "Untick an agent to skip it. Paused agents keep their work; Resume
 
 
 class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
-    """Settings: a title, then one link per :data:`LINKS`; what the one under the mouse or the
+    """Settings: a title, then one link per :func:`links`; what the one under the mouse or the
     keyboard opens, in the panel at the bottom (SU2)."""
 
     DEFAULT_CSS = """
@@ -145,7 +153,7 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
     def compose(self) -> ComposeResult:
         yield Static(Text(icons.SETTINGS_NAME), id="settings-title")
         remote = bool(getattr(self.app, "remote_on", experimental.remote_enabled()))
-        for stem, label, about in LINKS:
+        for stem, label, about in links():
             # What the newest doctor run found is so now: drawn under Doctor, hidden when clear.
             found = Note(id=DOCTOR_FOUND) if stem == "doctor" else None
             if found is not None:
@@ -247,7 +255,7 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
 
     def focus_first(self) -> None:
         """Put the keyboard on the first link, as the page opens from the keyboard."""
-        self.query_one(f"#hub-{LINKS[0][0]}", Button).focus()
+        self.query_one(f"#hub-{links()[0][0]}", Button).focus()
 
     # --- Fleet: every running agent at once ------------------------------------------
 

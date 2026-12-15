@@ -58,9 +58,9 @@ from aisquare.cli.ui.views.settings_captain import CaptainToggle, ExperimentalSe
 from aisquare.cli.ui.views.settings_hub import (
     DOCTOR_FOUND,
     FLEET_ABOUT,
-    LINKS,
     SettingsHubView,
 )
+from aisquare.cli.ui.views.settings_hub import links as hub_links
 from aisquare.cli.ui.views.tmux_page import ConfirmPaneScreen, TmuxView
 from aisquare.core import claude_accounts as core
 from aisquare.core.store import store_session
@@ -393,7 +393,9 @@ def test_the_hub_is_titled_settings_and_says_what_each_link_opens() -> None:
                 await settle_page(app)
                 said.append(panel.said)
         # Remote's link shows only while Remote is on (#46).
-        shown = [about for stem, _l, about in LINKS if hub.query_one(f"#hub-{stem}-row").display]
+        shown = [
+            about for stem, _l, about in hub_links() if hub.query_one(f"#hub-{stem}-row").display
+        ]
         drawn = [
             _shown(line)
             for line in hub.query(Static).results(Static)
@@ -578,7 +580,7 @@ def test_the_usage_link_names_no_agent() -> None:
     hub's line for the page names none (review r28 of #113, n4)."""
     from aisquare.core.agent_adapters import adapters
 
-    [about] = [about for stem, _label, about in LINKS if stem == "usage-stats"]
+    [about] = [about for stem, _label, about in hub_links() if stem == "usage-stats"]
 
     assert not [adapter.label for adapter in adapters() if adapter.label in about]
     assert "sessions" in about
