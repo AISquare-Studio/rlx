@@ -9,9 +9,8 @@ quota instead of an Anthropic plan.
 rlx can also run Kimi Code CLI itself as a fleet agent, in beta. For work nobody watches,
 choose that one: see [Kimi Code (native)](#kimi-code-native).
 
-On a Kimi Business seat, use Kimi Code CLI. As of 2026-12-14, Kimi refuses Business console
-keys for every client (401 "The API Key appears to be invalid or may have expired"), but a
-Business account works in Kimi Code CLI after its own sign-in.
+A Kimi Business seat works both ways: a key made in the Business workspace's console runs
+Claude Code on Kimi (this page), and Kimi's own sign-in runs Kimi Code CLI.
 [Kimi Code CLI agents on a Kimi Business seat](kimi-code-beta.md) walks through the
 install, the sign-in and workspace steps, a one-minute check that the seat works, and the
 spawn.
@@ -413,9 +412,15 @@ starts fresh with a hand-off brief.
 
 ### On a Kimi Business seat
 
-Kimi refuses Kimi Business console keys: every client gets a 401 "The API Key appears to be
-invalid or may have expired" (measured 2026-12-14, Claude Code included). A Business seat
-works through Kimi Code CLI's own sign-in, so on a Business seat run Kimi Code natively.
+A Business seat works both ways. A Kimi API key made in the Business workspace's console
+runs Claude Code on Kimi (`rlx accounts add --kimi`; a Business-plan key passed rlx's live
+check on 2026-12-15). Kimi Code CLI's own sign-in runs Kimi Code natively, which the steps
+below set up.
+
+A key Kimi refuses with a 401 "The API Key appears to be invalid or may have expired" was
+made outside the Business workspace, or belongs to a seat without Kimi Code. Make the key in
+the Business workspace's console, or ask the workspace's admin for a seat that includes Kimi
+Code.
 
 A Kimi Code sign-in is for one **workspace**: your personal one, or a Kimi Business workspace
 your account is a member of. A login on the wrong one looks exactly like a seat without Kimi

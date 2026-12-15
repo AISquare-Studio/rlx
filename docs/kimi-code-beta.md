@@ -7,12 +7,15 @@ The route is rlx's native Kimi Code agent: rlx runs Kimi's own `kimi` binary, wh
 in with Kimi's own `kimi login`. That agent lives on the `rc/kimi-cli` branch and is in beta.
 It is not in a release yet.
 
-**Don't use a Kimi Business console API key.** As of 2026-12-14, Kimi refuses those keys
-for every client, real Claude Code included: every Kimi Code endpoint answers 401 "The API
-Key appears to be invalid or may have expired". So `rlx accounts add --kimi` (Claude Code
-on a Kimi key, see [Kimi Code](kimi-code.md)) can't serve a Business seat until Kimi fixes
-that. A Business account does work in Kimi Code CLI after its own sign-in, which is what
-this page sets up.
+**A Business seat works both ways.** A Kimi API key made in your Business workspace's
+console runs Claude Code on Kimi (`rlx accounts add --kimi`, see [Kimi Code](kimi-code.md)):
+a Business-plan key passed rlx's live check on 2026-12-15. Kimi's own sign-in runs Kimi Code
+CLI, which is what this page sets up.
+
+If Kimi refuses a key (every Kimi Code endpoint answers 401 "The API Key appears to be
+invalid or may have expired"), the key was made outside the Business workspace, or the seat
+has no Kimi Code. Make the key in the Business workspace's console, or ask your admin for a
+seat that includes Kimi Code.
 
 ## 1. Install rlx from rc/kimi-cli, and turn Kimi Code on
 
@@ -46,15 +49,16 @@ On macOS, write `aisquare-cli[tray]` in place of `aisquare-cli` to keep the menu
 Kimi Code CLI is an npm package and needs Node.js (rlx's CI uses Node 22).
 
 ```sh
-npm install -g @moonshot-ai/kimi-code@2.9.0
+npm install -g @moonshot-ai/kimi-code
 kimi --version
 ```
 
-2.9.0 is the release rlx's native tests run on, and the oldest rlx drives. It has
-`/workspace`, the command that moves a login to a Business workspace.
-rlx hasn't measured 2.9.1 or 2.10.0 yet. 2.10.0 fixes "valid `config.toml` configurations
-causing errors during sign-in, sign-out, or workspace switching". rlx writes its hooks into
-that file, which is why step 3 comes before step 5.
+rlx drives Kimi Code 2.9.0 or newer. 2.9.0 is the oldest rlx drives and the release its
+native tests run on. It has `/workspace`, the command that moves a login to a Business
+workspace. The owner's machine runs the beta on 2.10.0, but rlx's full native tests haven't
+been run on it yet. 2.10.0 fixes "valid `config.toml` configurations causing errors during
+sign-in, sign-out, or workspace switching". rlx writes its hooks into that file, which is why
+step 3 comes before step 5.
 
 ## 3. Sign in, then move to your Business workspace
 
@@ -75,6 +79,14 @@ account that holds the seat, and approve. It ends with one of:
 - `Logged in to managed:kimi-code.`: Kimi Code found no Business workspace for the
   account, or couldn't read its list. `/workspace` below says which: "No business
   workspaces available for this account." means you need an invitation from your admin.
+
+On WSL, `kimi login` can fail with "OAuth request to https://auth.kimi.ai/api/oauth/token
+failed: fetch failed:". WSL has no IPv6 route, and Node gives up when its IPv4 try is slow.
+Run it again. If it keeps failing, make Node use IPv4 only:
+
+```sh
+NODE_OPTIONS="--dns-result-order=ipv4first --no-network-family-autoselection" kimi login --region global
+```
 
 **A sign-in is scoped to one workspace, and a fresh one may land in your personal
 workspace.** There the plan is Free, and Kimi refuses every request with 403 "Your current
@@ -196,5 +208,5 @@ What to expect from a Kimi agent in this beta:
   agent ships behind `[experimental] kimi`, off by default (the owner, 2026-12-15).
 - **The release itself:** the branch moves onto a release train, with its CHANGELOG entries
   and the full Linux, macOS and Windows matrix and install checks green.
-- **Console keys (Kimi's side):** Kimi-backed Claude Code slots wait on Kimi accepting
-  Business console keys. The owner has asked Kimi support.
+- **Console keys:** settled. A key made in a Business workspace's console runs Claude Code
+  on Kimi: a Business-plan key passed rlx's live check on 2026-12-15.
