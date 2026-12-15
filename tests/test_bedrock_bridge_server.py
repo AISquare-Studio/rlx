@@ -1325,6 +1325,33 @@ def test_a_request_that_comes_once_a_stop_was_taken_is_refused_for_a_retry(
     assert bridge.fake.received == []
 
 
+def test_a_long_request_that_comes_once_a_stop_was_taken_gets_its_503_and_a_clean_close(
+    bridge: Bridge,
+) -> None:
+    """A connection closed over a body the bridge never read ends in a reset, and Windows then
+    throws away the 503 before Claude Code reads it ([WinError 10053], run 49553708528,
+    windows-py3.12 shard 9/10). A long conversation's request is far past the handler's first
+    read, so its body is left in the socket unless the bridge reads it; macOS resets too, but
+    still hands over what came first, so the reset is seen after the 503 here."""
+    import socket
+
+    assert bridge.srv.stop_when(idle_only=True)
+    body = json.dumps(_ask(messages=[{"role": "user", "content": "x" * 256_000}])).encode()
+    head = (
+        f"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Api-Key: {bridge.token}\r\n"
+        f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+    ).encode()
+    said = b""
+    with socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=30) as sock:
+        sock.sendall(head)
+        sock.sendall(body)
+        while chunk := sock.recv(65536):  # a reset raises here, past the 503 or instead of it
+            said += chunk
+    assert said.startswith(b"HTTP/1.1 503 ")
+    assert b"\r\nx-should-retry: true\r\n" in said.lower()
+    assert bridge.fake.received == []
+
+
 def test_health_says_how_many_requests_are_in_flight(bridge: Bridge) -> None:
     held = threading.Event()
     reply = bedrock_fake.stream_reply(text="held")
