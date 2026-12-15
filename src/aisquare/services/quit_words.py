@@ -33,7 +33,7 @@ PEOPLE_ONLY = (
     f"{PRODUCT_NAME} doesn't let an agent stop every agent."
 )
 """Why the two that stop agents refuse here: this process is an agent's, or one an agent
-started (``services.quit_choices.agent_marks``). Nothing is stopped."""
+started (``services.quit_choices.agent_marks_in``). Nothing is stopped."""
 
 
 def count_words(count: int, singular: str) -> str:

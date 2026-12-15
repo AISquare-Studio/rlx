@@ -45,6 +45,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -471,14 +472,6 @@ def _spawn_rlx(args: Sequence[str]) -> None:
     )
 
 
-def _in_the_background(run: Callable[[], None]) -> None:
-    """QR1's stop or restart of every agent, off the menu's thread: each agent takes a few
-    seconds to stop and to come back. The suite runs it in place."""
-    import threading
-
-    threading.Thread(target=run, name="tray-quit-choices", daemon=True).start()
-
-
 # --- the tray -----------------------------------------------------------------------------------
 
 
@@ -501,6 +494,13 @@ class Tray:
     """What *Open rlx*'s ``.command`` carries of this environment, the service's own, beside
     the home (``--carry``: ``core.spawn.place_env_vars``, read off the agents' adapters, which
     this process does not load)."""
+    quit_worker: Callable[[Callable[[], None]], None] = field(
+        default=lambda work: threading.Thread(
+            target=work, name="tray-quit-choices", daemon=True
+        ).start()
+    )
+    """How QR1's stop or restart of every agent runs off the menu's thread: each agent takes a
+    few seconds to stop and to come back. A test runs it in place."""
     look: Look = field(default_factory=Look)
     """How the icon is drawn now: as the service passed it, then as :meth:`follow_config` reads
     it."""
@@ -647,9 +647,9 @@ class Tray:
             elif action in COMMANDS:
                 _spawn_rlx(list(COMMANDS[action]))
             elif action == QUIT_AND_STOP_NOW:
-                _in_the_background(self.stop_agents_and_quit)
+                self.quit_worker(self.stop_agents_and_quit)
             elif action == RESTART_AGENTS_NOW:
-                _in_the_background(self.restart_agents)
+                self.quit_worker(self.restart_agents)
             elif action in ASKS:
                 return  # the backend asks first, then acts on its yes (COMMANDS)
             elif action == POWER_SAVER:

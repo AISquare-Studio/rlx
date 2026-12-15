@@ -43,7 +43,7 @@ result says so (the restarted agents then run on it, its environment unchanged).
 For people only, as *Spawn anyway* (AD1) and *Flush DNS* (NR1) are: one call stops every agent
 on the Mac, the manager's too. :func:`stop_agents` and :func:`restart_agents` refuse
 (:class:`PeopleOnly`) before they read or stop anything when this process carries a mark rlx
-or an agent puts on an agent's processes (:data:`AGENT_MARKS`, :func:`agent_marks`). That
+or an agent puts on an agent's processes (:data:`AGENT_MARKS`, :func:`agent_marks_in`). That
 refusal is the guard. Beside it, no command of the CLI reaches them, nor any board command or
 ``fleet tell``: the app's menu and the menu bar's own process are their only callers
 (``tests/test_quit_and_restart.py`` scans for it).
@@ -121,10 +121,10 @@ def _agent_marks_names() -> tuple[str, ...]:
 
 
 AGENT_MARKS = _agent_marks_names()
-"""Every mark that makes this process an agent's for :func:`agent_marks`."""
+"""Every mark that makes this process an agent's for :func:`agent_marks_in`."""
 
 
-def agent_marks(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+def agent_marks_in(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
     """The marks of an agent (:data:`AGENT_MARKS`) that ``env`` (this process's) carries, set
     and not blank: none for a person's terminal, the app it opens, or the service's menu bar
     (``service_login.service_env`` carries none)."""
@@ -141,14 +141,14 @@ class PeopleOnly(Exception):
         self.marks = tuple(marks)
 
 
-def refusal(env: Mapping[str, str] | None = None) -> str | None:
+def people_only_line(env: Mapping[str, str] | None = None) -> str | None:
     """The line the two that stop agents refuse with in ``env`` (this process's), else
     ``None``: a person's."""
-    return quit_words.PEOPLE_ONLY if agent_marks(env) else None
+    return quit_words.PEOPLE_ONLY if agent_marks_in(env) else None
 
 
 def _for_people_only() -> None:
-    marks = agent_marks()
+    marks = agent_marks_in()
     if marks:
         raise PeopleOnly(marks)
 
@@ -259,7 +259,7 @@ class Plan:
     """Why there is no tmux here (Windows, or none installed): then no agent runs, and none
     is stopped or restarted."""
     refused: str | None = None
-    """Why the two that stop agents refuse here (:func:`refusal`): this process is an
+    """Why the two that stop agents refuse here (:func:`people_only_line`): this process is an
     agent's. ``None`` for a person's."""
 
     @property
@@ -309,7 +309,7 @@ def plan() -> Plan:
     """What a stop would stop now, and who an earlier one left to bring back. Never raises:
     a fleet that cannot be read is said in :attr:`Plan.unread`. In an agent's environment, a
     plan that says so (:attr:`Plan.refused`)."""
-    refused = refusal()
+    refused = people_only_line()
     kept = waiting()
     missing = no_tmux()
     if missing is not None:

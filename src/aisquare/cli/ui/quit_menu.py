@@ -17,8 +17,8 @@ The two that stop agents ask first, in one line that counts the agents and their
 (:data:`PLAN_WORKER`). Their work runs in a thread, one at a time and never beside Settings ▸
 Fleet's restart, stop, pause or resume of many agents; ``q`` waits for it, as it waits for
 those. Where there is no tmux (Windows, none installed) rlx runs no agents, and the two are
-greyed with why. They are greyed too in an app an agent runs (``quit_choices.refusal``: they
-are for people), and the functions behind them refuse there all the same.
+greyed with why. They are greyed too in an app an agent runs, as they are for people
+(``quit_choices.people_only_line``), and the functions behind them refuse there all the same.
 """
 
 from __future__ import annotations
@@ -280,10 +280,10 @@ def open_menu(app: App[Any], quit_now: Callable[[], Any]) -> None:
     app.push_screen(QuitMenu(), chosen)
 
 
-def _refused(app: App[Any]) -> bool:
+def _may_not_run(app: App[Any]) -> bool:
     """Whether the stop or restart asked for may not run now: in an agent's environment
     (for people only), or beside another that writes the fleet. Said in a toast."""
-    people_only = quit_choices.refusal()
+    people_only = quit_choices.people_only_line()
     if people_only is not None:
         app.notify(people_only, severity="warning", timeout=8, markup=False)
         return True
@@ -297,7 +297,7 @@ def _refused(app: App[Any]) -> bool:
 def start_stop(app: App[Any], plan: quit_choices.Plan | None) -> None:
     """*Quit rlx and stop agents*, confirmed: the stop, in a thread; rlx quits once it is
     done (:func:`worker_done`)."""
-    if _refused(app):
+    if _may_not_run(app):
         return
     if plan is not None and plan.agents:
         said = quit_words.agents_in_projects(plan.agents, plan.projects)
@@ -313,7 +313,7 @@ def start_stop(app: App[Any], plan: quit_choices.Plan | None) -> None:
 
 def start_restart(app: App[Any], plan: quit_choices.Plan | None) -> None:
     """*Restart agents*, confirmed: the stop and the bring-back, in a thread."""
-    if _refused(app):
+    if _may_not_run(app):
         return
     if plan is not None:
         agents, projects = plan.to_restart

@@ -233,7 +233,7 @@ def test_in_an_agent_s_environment_the_two_that_stop_agents_are_greyed_and_refus
     them with the plain line, and a stop or restart asked all the same is refused with it,
     nothing called and rlx left open."""
     monkeypatch.setenv("AISQUARE_FLEET_AGENT", "agt_someone")
-    calls.plan = quit_choices.Plan(running=_agents(), refused=quit_choices.refusal())
+    calls.plan = quit_choices.Plan(running=_agents(), refused=quit_choices.people_only_line())
 
     async def go(pilot: Pilot[None]) -> tuple[str, list[bool], list[str], bool]:
         told = toast_log.record(pilot.app)

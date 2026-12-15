@@ -431,11 +431,15 @@ def test_on_linux_each_asks_in_a_submenu_with_its_count() -> None:
 
 @pytest.fixture
 def handed(tray_seams: None, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
-    """What the menu bar hands a detached rlx, recorded; its own thread run in place."""
+    """What the menu bar hands a detached rlx, recorded."""
     seen: list[list[str]] = []
     monkeypatch.setattr(tray, "_spawn_rlx", lambda args: seen.append(list(args)))
-    monkeypatch.setattr(tray, "_in_the_background", lambda run: run())
     return seen
+
+
+def _tray(agents: list[str], projects: int) -> tray.Tray:
+    """The menu bar's own half, its stop or restart of every agent run in place."""
+    return tray.Tray(read_status=lambda: _status(agents, projects), quit_worker=lambda run: run())
 
 
 @dataclass
@@ -468,7 +472,7 @@ def test_the_menu_bar_runs_the_app_s_own_functions_in_its_own_process(
 ) -> None:
     """Each yes runs what the app runs, in the tray's process: no command of rlx's CLI is
     handed either. *Quit rlx and stop agents* then stops the service as *Quit rlx* does."""
-    shown = tray.Tray(read_status=lambda: _status(["coder-1 (a)"], 1))
+    shown = _tray(["coder-1 (a)"], 1)
 
     for action in (QUIT_AND_STOP, RESTART_AGENTS):  # the backend asks first: nothing here
         shown.act(action)
@@ -484,12 +488,28 @@ def test_the_menu_bar_runs_the_app_s_own_functions_in_its_own_process(
     assert shown.error is None
 
 
+def test_the_menu_bar_runs_them_off_its_menu_s_thread() -> None:
+    """Each agent takes seconds to stop and come back: the menu never waits on them."""
+    import threading
+
+    ran = threading.Event()
+    where: list[str] = []
+
+    def work() -> None:
+        where.append(threading.current_thread().name)
+        ran.set()
+
+    tray.Tray().quit_worker(work)
+
+    assert ran.wait(10) and where == ["tray-quit-choices"]
+
+
 def test_the_menu_bar_s_quit_and_stop_stops_every_agent_then_the_service(
     crew: Crew, handed: list[list[str]]
 ) -> None:
     """The real stop, run by the tray: every agent paused and written down for the next start,
     rlx's tmux server ended, then the service stopped."""
-    shown = tray.Tray(read_status=lambda: _status(["coder-1 (a)"], 2))
+    shown = _tray(["coder-1 (a)"], 2)
 
     shown.act(QUIT_AND_STOP_NOW)
 
@@ -508,7 +528,7 @@ def test_the_menu_bar_says_an_agent_the_restart_could_not_bring_back(
         return quit_choices.Restarted(quit_choices.Stopped(), brought)
 
     monkeypatch.setattr(quit_choices, "restart_agents", restart)
-    shown = tray.Tray(read_status=lambda: _status(["coder-1 (a)"], 1))
+    shown = _tray(["coder-1 (a)"], 1)
 
     shown.act(RESTART_AGENTS_NOW)
 
@@ -548,7 +568,7 @@ def test_the_guard_reads_every_mark_rlx_puts_on_an_agent(
     assert len(windows) == len(crew.agents), "the premise: a window per agent"
     for env in windows:
         assert isinstance(env, dict)
-        assert orchestrator.FLEET_AGENT_ENV_VAR in quit_choices.agent_marks(env), env
+        assert orchestrator.FLEET_AGENT_ENV_VAR in quit_choices.agent_marks_in(env), env
     launch = {
         "AISQUARE_LAUNCH_ID",
         spawn.LAUNCH_AGENT_ENV,
@@ -560,8 +580,8 @@ def test_the_guard_reads_every_mark_rlx_puts_on_an_agent(
     }
     assert launch | set(spawn.agent_identity_env_vars()) <= set(quit_choices.AGENT_MARKS)
     assert {"CLAUDECODE", "CODEX_THREAD_ID"} <= set(quit_choices.AGENT_MARKS)
-    assert quit_choices.agent_marks({orchestrator.FLEET_AGENT_ENV_VAR: " "}) == ()
-    assert quit_choices.agent_marks({}) == () and quit_choices.refusal({}) is None
+    assert quit_choices.agent_marks_in({orchestrator.FLEET_AGENT_ENV_VAR: " "}) == ()
+    assert quit_choices.agent_marks_in({}) == () and quit_choices.people_only_line({}) is None
 
 
 @pytest.mark.parametrize("choice", ["stop", "restart"])
@@ -608,7 +628,7 @@ def test_the_menu_bar_refuses_an_agent_with_nothing_stopped(
     """The tray's own yes from an agent's environment (a process Claude Code started): the
     plain line is the menu's next, nothing stops, and the service is not stopped."""
     monkeypatch.setenv("CLAUDECODE", "1")
-    shown = tray.Tray(read_status=lambda: _status(["coder-1 (a)"], 2))
+    shown = _tray(["coder-1 (a)"], 2)
     typed = list(tmux.typed)
 
     shown.act(QUIT_AND_STOP_NOW)
@@ -633,7 +653,7 @@ def test_the_menu_bar_is_a_person_s_its_service_carries_no_agent_mark() -> None:
     env = service_login.service_env(agent_shell)
 
     assert env.get("PATH") == "/usr/bin:/bin", "the premise: it carries what it should"
-    assert quit_choices.agent_marks(env) == ()
+    assert quit_choices.agent_marks_in(env) == ()
 
 
 def _every_command(command: Any, path: tuple[str, ...] = ()) -> Iterator[tuple[Any, Any]]:
