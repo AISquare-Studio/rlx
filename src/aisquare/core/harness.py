@@ -438,13 +438,25 @@ def tool_policy(
 def denied_for(role: str, fleet: FleetSettings) -> tuple[set[str], str]:
     """``role``'s deny set and skill listing before any launch's own arguments: its safety
     list, ``[fleet] deny_tools`` and its table's ``deny_tools``, less its ``allow_tools``,
-    with ``Skill`` for ``skill_listing = "off"``. Every agent's, whatever it does with them."""
+    with ``Skill`` for ``skill_listing = "off"``. Every agent's, whatever it does with them.
+
+    Every role's safety list holds :data:`~aisquare.core.kill_guard.DENY_RULES` (PK1): no
+    fleet agent runs ``pkill``, ``killall``, or ``kill`` of ``-1`` or ``0``, which end other
+    agents' processes as well as its own. Built in, not a ``[fleet] deny_tools`` default, so
+    a saved list of its own leaves them in force; an ``allow_tools`` that names one, the
+    operator's explicit word, takes it back as it takes back any tool of the safety list."""
     from aisquare.core.config import FleetRoleSettings
+    from aisquare.core.kill_guard import DENY_RULES
 
     seat = base_role(role)
     profile = ROLE_PROFILES.get(seat)
     settings = fleet.roles.get(seat) or FleetRoleSettings()
-    denied = {*(profile.denied_tools if profile else ()), *fleet.deny_tools, *settings.deny_tools}
+    denied = {
+        *(profile.denied_tools if profile else ()),
+        *DENY_RULES,
+        *fleet.deny_tools,
+        *settings.deny_tools,
+    }
     denied -= set(settings.allow_tools)
     if settings.skill_listing == "off":
         denied.add("Skill")
@@ -1384,6 +1396,11 @@ _CLEANUP = (
 )
 _CLEANS_UP = frozenset({"coder", "runner", "tester", "reviewer", "validator", "ui-tester"})
 
+#: Said to every role with a shell (PK1): an agent's ``pkill -f <its path> -n`` once ended
+#: every agent on the machine. Its deny rules and rlx's kill guard refuse such a command
+#: (``core.kill_guard``); this line says the way that is never refused.
+PID_ONLY_LINE = "Stop processes only by PID, never by name or pattern."
+
 
 FleetCommand = Callable[[str], str]
 """``aisquare fleet <verb> --project <the project>`` for a verb: what a cycle tells an agent
@@ -1458,6 +1475,8 @@ def role_cycle(
         core = [*core, *_GATE_LINE]
     if role in _CLEANS_UP:
         core = [*core, *(line.format(reap=fleet("reap")) for line in _CLEANUP)]
+    if role != "captain":  # the captain has no shell (T2): nothing of its own to stop
+        core = [*core, PID_ONLY_LINE]
     merge_said = any("merge" in line.lower() for line in core)
     return [*core, *_lane_rule(role, session_short_id, merge_said=merge_said, fleet=fleet)]
 

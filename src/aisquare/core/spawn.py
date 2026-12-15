@@ -572,6 +572,12 @@ SEAMS: dict[str, Seam] = {
         "`ps -E -p <pid>` on macOS and the BSDs: one asq's AISQUARE_HOME and HOME, whether it "
         "runs on this home (#21). No model",
     ),
+    "aisquare/core/kill_guard.py::_process_groups": Seam(
+        EXCLUDED,
+        "`ps -A -o pid=,ppid=,pgid=`: which processes are in the group an agent asks to kill, "
+        "for rlx's kill guard (PK1), which lets an agent signal only a group of its own. A "
+        "listing, no model",
+    ),
     "aisquare/core/process_table.py::ps_text": Seam(
         EXCLUDED,
         "`ps -A -o pid=,ppid=,pcpu=,rss=,etime=,state=,comm=`: every process at once, for `fleet "

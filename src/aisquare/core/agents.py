@@ -248,6 +248,12 @@ def _quote(path: str) -> str:
     return f'"{path}"' if " " in path else path
 
 
+def quote_for_hook(part: str) -> str:
+    """One word of a hook command, quoted for the shell that runs it (:func:`_quote`): the
+    kill guard a fleet launch carries in its own ``--settings`` (PK1) is written so too."""
+    return _quote(part)
+
+
 def _split_command(command: str) -> list[str]:
     """Tokenise a hook command the way the shell that runs it would.
 
