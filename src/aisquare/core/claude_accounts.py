@@ -181,7 +181,7 @@ def account_agents() -> tuple[str, ...]:
 
 def offered_agents() -> tuple[str, ...]:
     """:func:`account_agents` as rlx offers them to a person or a hand-over: each, but an opt-in
-    agent's (``AgentAccounts.opt_in``: Kimi Code's, in beta) only where it is installed or has
+    agent's (``AgentAccounts.opt_in``: Kimi Code's, experimental) only where it is installed or has
     a slot here (decision 103). ``aisquare accounts`` lists the installs of these and names
     their ``--agent``, and the SSH refusal names these, so a machine with no such agent reads
     as it did before it had accounts."""

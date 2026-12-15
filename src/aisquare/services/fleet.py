@@ -13825,9 +13825,9 @@ def role_agent(
     - With none named, the accounts rung weighs the family :func:`ladder_family` says (#277),
       and may cross (f163791d).
     - A Kimi model, which two agents claim, has its own rung (``agent_adapters.model_runner``,
-      decision 105): Claude Code on an enabled Kimi-backed slot first; Kimi Code CLI (beta)
-      where the default agent is it or only a slot of its own is enabled; ``ValueError``
-      naming both ways to add one where neither is, and where Codex is named.
+      decision 105): Claude Code on an enabled Kimi-backed slot first; Kimi Code CLI
+      (experimental) where the default agent is it or only a slot of its own is enabled;
+      ``ValueError`` naming both ways to add one where neither is, and where Codex is named.
     A ``replay`` names its agent and asks no rung of these. What the Spawn dialog's Agent field
     names (``(role's: …)``) and its label reads (:func:`launch_default`): asked another way,
     the field named Claude Code while the spawn ran Codex. Raises ``ValueError`` as

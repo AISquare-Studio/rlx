@@ -1,4 +1,4 @@
-"""Kimi Code CLI (npm ``@moonshot-ai/kimi-code``), rlx's third agent family, in beta.
+"""Kimi Code CLI (npm ``@moonshot-ai/kimi-code``), rlx's third agent family, experimental.
 
 Read on 2.9.0 (its bundle) and measured against a loopback model (``tests/test_kimi_native.py``):
 
