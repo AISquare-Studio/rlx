@@ -2209,12 +2209,13 @@ def test_the_default_binary_is_the_default_agents_own(
 ) -> None:
     """Nothing shared spells the binary a launch runs when none is named: it is the default
     agent's (``agent_adapters.default_binary``), so the fake made the default gives its own
-    to a role's resolution, to a fleet row recorded without one and to the status line."""
+    to a role's resolution, to a fleet row recorded without one and to the status line's count
+    of an agent's accounts it was given no name for."""
     from datetime import UTC, datetime
 
-    from aisquare.cli.ui.sidebar import status_line_text
+    from aisquare.cli.ui.sidebar import AgentHeadroom, status_line_text, status_line_tooltip
     from aisquare.core import agent_adapters
-    from aisquare.models import FleetAgent
+    from aisquare.models import FleetAgent, HeadroomSummary
 
     monkeypatch.setattr(agent_adapters, "DEFAULT_AGENT", fake_agent.id)
     for name in (harness._BIN_ENV_GLOBAL, harness._bin_env_var("coder")):
@@ -2234,8 +2235,15 @@ def test_the_default_binary_is_the_default_agents_own(
         created_at=datetime.now(UTC),
     )
     assert row.binary == fake_agent.binary
-    # Named in words (Q8): the binary, its first letter a capital.
-    assert status_line_text(None).plain.lower().endswith(fake_agent.binary.lower())
+    # The line is one count of every agent's accounts and names none in words (the owner,
+    # 2026-12-15); its hover says the count by agent, the unnamed summary's as the default's.
+    assert status_line_text(None).plain == "● Accounts"
+    room = HeadroomSummary(level="good", percent_left=80.0, usable=1)
+    other = next(each for each in agent_adapters.adapters() if each.id != fake_agent.id)
+    hover = status_line_tooltip(room, None, [AgentHeadroom(other.binary, room)])
+    assert hover.startswith(
+        f"{fake_agent.label}: 1 account, 80% left · {other.label}: 1 account, 80% left."
+    ), hover
 
 
 def test_a_binarys_flags_session_id_and_account_are_its_adapters(

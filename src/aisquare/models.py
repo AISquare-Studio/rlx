@@ -762,6 +762,13 @@ class HeadroomSummary(BaseModel):
     ``--json``, whose keys are numbers."""
     week_left_by_account: dict[tuple[str, int], float] = Field(default_factory=dict, exclude=True)
     """:attr:`week_left_by_slot` by agent and number, as :attr:`limit_by_account` is."""
+    stale: int = Field(default=0, exclude=True)
+    """How many of the :attr:`usable` accounts are counted on no live reading: signed in, their
+    token expired, which only their next session renews (a native Kimi Code account's; rlx
+    never renews one). Each counts in :attr:`usable`, and its last reading, however old, in
+    :attr:`percent_left`, which is then drawn as an old figure (``~58%``); the per-account
+    fields have live readings alone. Only in the summary the line under *Settings* is drawn
+    from (``read_fleet_headroom``), and not in ``--json``."""
 
 
 class StatuslineSession(BaseModel):

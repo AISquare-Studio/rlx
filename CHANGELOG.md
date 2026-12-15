@@ -108,6 +108,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [On a Kimi Business seat](docs/kimi-code.md#on-a-kimi-business-seat) has the steps and a
   one-minute live check.
 
+### Changed
+
+- **One line for every agent's accounts in the sidebar.** The line under Settings was a line
+  an agent (`● Claude: 6 accounts · 80% left`, then Codex's, then Kimi's). It's one now. With
+  one agent's accounts it reads `● Accounts: 6 · 80% left`. With more than one agent's, each
+  agent keeps its own count and its own room left under its mark, `● Accounts: ✻6 80% >_1
+  10%`, and no figure ever blends two agents' quotas. Where the figures don't fit, the line
+  says the counts alone (`● Accounts: ✻6 >_1 ⬢2`) and its hover says the figures in words;
+  with Display ▸ *Agent marks* off it says one count. The dot is the band of the agent with
+  the least room left, red only when every enabled account of every agent needs a login, and
+  the `⚠` reads as before. It also counts a signed-in Kimi account that isn't in automatic
+  selection yet, which read `0 accounts`, and one whose token has expired, with its last
+  figure drawn as an old one (`~97%`).
+
 ### For contributors
 
 - **A hooks file need not be JSON.** An adapter's `hooks_file` (`types.AgentHooksFile`)

@@ -721,11 +721,11 @@ def test_a_codex_account_with_a_week_alone_counts_by_it_and_reads_limited_when_s
     tmp_path: Path,
 ) -> None:
     """A Codex plan with one weekly window and no five-hour one (measured on a business plan)
-    is usable in the sidebar's Codex headroom by its week: counted in ``● Codex: N accounts``,
+    is usable in the sidebar's Codex headroom by its week: counted in ``● Accounts: N``,
     in the dot's colour and as ``#slot·NN%`` (skipped before S6, as the CHANGELOG now says: review
     r18 of #113, finding 8). A week it has spent is no room: the dot is the empty one and
     its figure is 100 %, red."""
-    from aisquare.cli.ui.sidebar import AgentHeadroom, headroom_dot, status_line_text
+    from aisquare.cli.ui.sidebar import headroom_dot, status_line_text
     from aisquare.models import WEEK_WINDOW
 
     week = 7 * 24 * 60
@@ -737,8 +737,8 @@ def test_a_codex_account_with_a_week_alone_counts_by_it_and_reads_limited_when_s
     both = accounts_service.fleet_headroom([room, spent], readings)
     assert (both.usable, both.limit_by_slot) == (2, {room.slot: 30.0, spent.slot: 100.0})
     assert both.percent_left == 35.0 and both.level == "fair"
-    line = status_line_text(None, more=[AgentHeadroom("codex", both)]).plain
-    assert "● Codex: 2 accounts" in line, line
+    line = status_line_text(both, name="codex").plain
+    assert line == "● Accounts: 2 · 35% left", line
     assert agent_row_text(_codex_status(_codex_turn(tmp_path)), 30.0).plain.endswith("#5·30%")
 
     limited = accounts_service.fleet_headroom([spent], {spent.slot: readings[spent.slot]})
