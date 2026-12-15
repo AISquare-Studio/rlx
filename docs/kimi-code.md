@@ -581,8 +581,8 @@ answers:
   `updateRef` with `force`;
 - deleting a remote branch or tag: `git push --delete` (or `-d`), a `:` refspec
   (`git push origin :old`, `git push origin :refs/tags/v1`), `git push --prune`,
-  `gh release delete --cleanup-tag`, `gh api -X DELETE` on a `git/refs/` path, or GraphQL's
-  `deleteRef`;
+  `gh release delete --cleanup-tag`, `gh pr close --delete-branch` (or `-d`),
+  `gh api -X DELETE` on a `git/refs/` path, or GraphQL's `deleteRef`;
 - merging a pull request: `gh pr merge`, `gh api -X PUT` on a `pulls/<n>/merge` path, or
   GraphQL's `mergePullRequest` or `enablePullRequestAutoMerge`;
 - deleting a whole repository: `gh repo delete`, `gh api -X DELETE repos/<owner>/<repo>`, or
@@ -610,8 +610,11 @@ comments as a shell would, splits each command into shell words, and reads every
 it: after `&&`, `;`, pipes and new lines; inside `if`, `while`, `until`, `for`, `case`,
 functions, `{ }` and `( )`; in `sh -c` and `bash -c`, `eval` and `$(…)`; behind variable
 prefixes such as `GIT_SSH_COMMAND=…`, wrappers such as `env`, `sudo`, `setsid` or `flock`,
-`find -exec`, `script -c`, and `git -C <dir>`. It isn't a shell, so where it can't know, it
-asks (see below). When it finds one of the commands above:
+the string `env -S` splits, `find -exec`, `script -c`, and `git -C <dir>`; and behind a
+launcher it has no list for, such as `uv run git push -f` or `poetry run`, from the `git`,
+`gh` or `sh -c` among its words. A here-document's body is taken out of its command first,
+as a shell takes it, and read as a script of its own. It isn't a shell, so where it can't
+know, it asks (see below). When it finds one of the commands above:
 
 - In Always Ask or Ask When Needed, it puts a no-op line in front,
   `: rlx asks a person first, a force push &&`, and the ask rule makes Kimi Code show its
@@ -646,10 +649,12 @@ harmless command, but never lets a destructive one it can see through:
   remote's push refspecs, or mirroring. That covers one set with `git -c`, in
   `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_KEY_<n>`, by `git config`, or by
   `git remote add --mirror`;
-- shell syntax it doesn't follow (here-documents, a function that runs git by a variable)
-  wrapped around a risky word anywhere in the text: `push` with a force, delete, mirror or
-  prune flag, a `+`, `:` or `$` refspec, `pr merge`, `mergePullRequest`, `deleteRef`,
-  `updateRef`, or `git/refs` beside `DELETE` or `PATCH`;
+- shell syntax it doesn't follow (a here-document's body, a function that runs git by a
+  variable) wrapped around a risky word anywhere in the text: `push` with a force, delete,
+  mirror or prune flag, a `+`, `:` or `$` refspec, `pr merge`, `pr` with `--delete-branch`,
+  `mergePullRequest`, `deleteRef`, `updateRef`, or `git/refs` beside `DELETE` or `PATCH`.
+  So a commit message or a file written through a here-document is asked about when its
+  text spells one of these out;
 - a hook run that fails, when the command names `git` or `gh` at all.
 
 In Never Ask, the refusal of such a command tells the agent to write it plainly, and a plain
