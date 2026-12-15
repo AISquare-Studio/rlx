@@ -1000,6 +1000,30 @@ def test_the_agents_way_out_never_writes_back_what_the_page_keeps(
     assert "place" not in maker._read(maker._kept_path())
 
 
+def test_a_press_while_it_draws_the_picture_is_not_undone(
+    monkeypatch: pytest.MonkeyPatch, out: list[str]
+) -> None:
+    """The press comes between the agent's read of what was kept and anything it writes: as it
+    draws the picture, before it keeps the place. Round 2 wrote what it had read back there."""
+    _start(monkeypatch, CardChoices(hours=True, names=True))
+    _there()
+    maker.hand_in(_write_draft())
+
+    def drawing(*_args: object) -> bytes:
+        maker.page_now(week(), CardChoices(hours=False, names=True))  # another window's untick
+        return b"png"
+
+    monkeypatch.setattr(card, "draw_card", drawing)
+    before = maker._kept_path().read_bytes()
+    _turn("post it on linkedin")
+    maker.open_for_person("linkedin", 1, environ=ENV)
+    kept = maker.ticks_kept()
+    assert kept is not None and (kept.hours, kept.names) == (False, True)
+    assert maker._kept_path().read_bytes() != before, "the page's press is what is kept"
+    maker.page_now(week(), CardChoices(hours=True, names=True), pressed="hours")
+    assert json.loads(maker._kept_path().read_bytes())["choices"]["hours"] is True
+
+
 # --- the command ------------------------------------------------------------------------------
 
 

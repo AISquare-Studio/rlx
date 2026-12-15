@@ -1009,6 +1009,65 @@ def test_what_is_ticked_on_the_page_is_what_its_agent_opens(out: Out, making: No
     assert _page(again) == (False, False, False), "and the page opens as they left it"
 
 
+def test_a_page_that_opens_with_a_tick_off_takes_it_off_for_the_agent(
+    out: Out, making: None
+) -> None:
+    """Started with names on. A page opened since shows names off, as every page opens: with no
+    press at all, what the agent opens names nothing either."""
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        assert not view.query_one("#week-names", Checkbox).value
+
+    _page(go)
+    kept = maker.ticks_kept()
+    assert kept is not None and (kept.hours, kept.names) == (True, False)
+    assert maker._making()[0].projects == ()
+    from tests import test_share_maker as agent
+
+    agent._there()
+    maker.hand_in(agent._write_draft())
+    agent._turn("post it on linkedin")
+    maker.open_for_person("linkedin", 1, environ=agent.ENV)
+    (png,) = out.pngs
+    assert b"names=False" in png and b"atlas-api" not in png
+
+
+def test_a_reload_of_the_same_period_takes_a_tick_another_window_took_off(
+    out: Out, making: None
+) -> None:
+    """Not only a period read afresh: the same one read again shows what was kept since."""
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> bool:
+        assert view.query_one("#week-hours", Checkbox).value
+        maker.page_now(week(), CardChoices(hours=False))  # another window, meanwhile
+        view.load_the_period()
+        await settle_page(app)
+        return view.query_one("#week-hours", Checkbox).value
+
+    assert _page(go) is False
+
+
+def test_what_is_kept_for_the_agent_is_the_page_as_it_is_when_it_is_kept(
+    out: Out, making: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A keep runs after the presses that came before it: it keeps the page as it is then, not as
+    it was when it was asked for, so the last one kept is the latest."""
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        held: list[Callable[[], None]] = []
+        monkeypatch.setattr(view, "run_worker", lambda work, **_kw: held.append(work))
+        view.query_one("#week-hours", Checkbox).value = False  # a press: asks for a keep
+        await settle_page(app)
+        assert held, "a keep was asked for"
+        view.choices = replace(view.choices, hours=True)  # their next press, not kept yet
+        for keep in held:
+            keep()
+
+    _page(go)
+    kept = maker.ticks_kept()
+    assert kept is not None and kept.hours is True, "as the page is, not as it was"
+
+
 def test_the_place_pressed_on_the_page_is_the_one_they_last_chose(out: Out, making: None) -> None:
     async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
         assert maker.last_chosen() is None, "LinkedIn is only where the page starts"
