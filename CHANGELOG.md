@@ -8,30 +8,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.10.5] - 2026-12-14
 
-**After upgrading:** Claude Code can run on Amazon Ergo, paid per token to your AWS account:
-add one from the Accounts page's ▾ or with `rlx accounts add --ergo`. On a Mac, the Doctor
-offers *Free it* once macOS's file-event service holds 1 GB. Usage counts under the account
-each turn ran on, past moves too; with usage sharing on, changed days are sent again.
+**After upgrading:** Claude Code can run on Amazon Ergo, billed per token to your AWS
+account: add one from the Accounts page's ▾ or with `rlx accounts add --ergo`. On a Mac, the
+Doctor offers *Free it* once macOS's file-event service holds 1 GB. Usage counts under the
+account each turn ran on, past moves too; with usage sharing on, changed days are sent again.
 
 ### Added
 
 - **A new kind of account, Amazon Ergo, runs Claude Code on Amazon's open-weight model
-  through Amazon Bedrock,** paid per token to your AWS account. Choose *Amazon Ergo* from
+  through Amazon Bedrock,** billed per token to your AWS account. Choose *Amazon Ergo* from
   the ▾ beside the Accounts page's add button, or run `rlx accounts add --ergo`. You need an
   AWS account with Bedrock access to Ergo in an AWS Region, and an Amazon Bedrock API key
   made in that Region, a long-term one from the Bedrock console, whose IAM user may call
-  `bedrock:InvokeModelWithResponseStream` and `bedrock:CallWithBearerToken`. The add asks
-  for the key, the Region (`us-west-2` unless you name another) and the inference profile:
-  *global*, or *us* to keep requests in US Regions at 10% more. rlx checks the key with
-  Bedrock before it adds anything: a key Bedrock refuses adds no account, and rlx shows
-  AWS's own words and what to do about them. Claude Code reaches Bedrock through a small
-  bridge rlx runs for the account on your own machine, with no third-party proxy, and is
-  never given the key itself. Bedrock bills each token to your AWS account: the Accounts
-  page and `rlx accounts usage` show what the account spent today and this month, an
-  estimate from its own transcripts at Bedrock's list price, not your AWS bill. Adding again
-  replaces the key in place. As on a Kimi Code account, Remote Control, tracing and auto
-  mode stand aside, Claude Code's web search is off, and a conversation never moves between
-  Ergo and another provider. [Amazon Ergo](docs/amazon-ergo.md) has the rest.
+  `bedrock:InvokeModelWithResponseStream` and `bedrock:CallWithBearerToken`. The app asks
+  for the key, its Region and the inference profile; the command asks for the key and takes
+  the other two as `--region` and `--model`. The Region is `us-west-2` unless you name
+  another, and the profile *global*, or *us* to keep requests in US Regions at 10% more. rlx
+  checks the key with Bedrock before it adds anything: a key Bedrock refuses adds no
+  account, and rlx shows AWS's own words and what to do about them. Until you press *Enable*
+  on its row or run `rlx accounts enable`, rlx picks the new account only where a spawn, a
+  preset or a default names it. Claude Code reaches Bedrock through a small bridge rlx runs
+  for the account on your own machine, with no third-party proxy, and is never given the key
+  itself. Bedrock bills each token to your AWS account: the Accounts page and
+  `rlx accounts usage` show what the account spent today and this month, an estimate from
+  its own transcripts at Bedrock's list price, not your AWS bill. With an Ergo account
+  already, the command replaces its key in place (`--slot` names which, once there are two)
+  and `--new` adds another; the app asks which you want. As on a Kimi Code account, Remote
+  Control, tracing and auto mode stand aside, and a conversation never moves to another
+  provider. Claude Code's web search is off on Ergo. [Amazon Ergo](docs/amazon-ergo.md) has
+  the rest.
 - **The Doctor frees the memory macOS's file-event service holds.** After days of file
   activity, macOS's `fseventsd` can keep memory it no longer needs, tens of GB of it, until
   it restarts. rlx now reads its true size, compressed memory included, as Activity Monitor
@@ -129,20 +134,21 @@ each turn ran on, past moves too; with usage sharing on, changed days are sent a
   It no longer makes an agent's temp folder through one, copies what one leads to into a
   persona or a shared folder, or follows one when it cleans up, and the Doctor warns of an
   account's `projects/` folder shared by a junction, as it does of a symlink.
-- **When Kimi turns down a Kimi Code account, rlx says what Kimi said, and the fix that fits.**
-  A key Kimi calls "invalid or may have expired" now gets the fix for that: make a new key in
-  the Kimi Code Console, and if a brand-new key is refused too, ask Kimi support. rlx no longer
-  calls it an Open Platform key; that hint is now kept for Kimi's "Invalid Authentication". When
-  Kimi answers one of rlx's checks with "does not have access to Kimi Code", rlx now says the
-  plan has no Kimi Code, at the add, in `rlx accounts usage` and in `rlx doctor --live`. It used
-  to call that a refused key and send you to re-add it. Kimi may only send that answer to
-  prompts, so a session can show it first. Kimi's other 403s, such as membership it couldn't
-  verify just then, no longer count as a refused key either. rlx says Kimi took the key and
-  wouldn't answer, in Kimi's words: the Accounts page reads "Kimi: could not be read", and
-  `rlx doctor --live` shows the key ✓. Automatic choice still takes the account. Kimi's words
-  are shortened to 200 characters and can't change your terminal. They never include your key:
-  if 12 characters of it in a row are still there after redaction, rlx shows none of Kimi's
-  words.
+- **When Kimi turns down a Kimi Code account, rlx says what Kimi said, and the fix that
+  fits.** A key Kimi calls "invalid or may have expired" now gets the fix for that: make a
+  new key in the Kimi Code Console, and if a brand-new key is refused too, ask Kimi support.
+  rlx no longer calls it an Open Platform key; that hint is now kept for Kimi's "Invalid
+  Authentication", and for a refusal in which Kimi says nothing. When Kimi answers one of
+  rlx's checks with "does not have access to Kimi Code", rlx now says the plan has no Kimi
+  Code, at the add, in `rlx accounts usage` and in `rlx doctor --live`. It used to call that
+  a refused key and send you to re-add it. Kimi may only send that answer to prompts, so a
+  session can show it first. Kimi's other 403s, such as membership it couldn't verify just
+  then, no longer count as a refused key either. rlx says Kimi took the key and wouldn't
+  answer, in Kimi's words: the Accounts page reads "Kimi: could not be read", and
+  `rlx doctor --live` shows the key ✓. Automatic choice still takes the account. Kimi's
+  words are shortened to 200 characters and can't change your terminal. They never include
+  your key: if 12 characters of it in a row are still there after redaction, rlx shows none
+  of Kimi's words.
 
 ### For contributors
 
