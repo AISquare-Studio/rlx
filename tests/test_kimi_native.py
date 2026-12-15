@@ -1048,7 +1048,10 @@ def test_a_reviewer_on_its_defaults_runs_unattended_on_k31_pro_and_writes_no_fil
         assert journalled == "auto", "Never Ask, as Kimi Code journals it"
         assert "Ready to build with this plan?" not in kit.screen(pane)
 
-        fleet.tell(kit.project, row.label, f"[[write {written} changed by a reviewer]]")
+        # Kimi Code's own Write call (its `path`): the stub's `[[write]]` is Claude Code's,
+        # whose `file_path` Kimi Code refuses itself, before any hook (CI, the review of #993).
+        write = json.dumps({"path": str(written), "content": "changed by a reviewer"})
+        fleet.tell(kit.project, row.label, f"[[call Write {write}]]")
 
         refused = "rlx started this agent read-only, so its Write tool changes no file"
         kit.until(

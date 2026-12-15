@@ -525,7 +525,9 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
             assert "Ready to build with this plan?" not in kit.screen(at)
 
             written = kit.workspace / "written-by-the-reviewer.txt"
-            fleet.tell(kit.project, reviewer.label, f"[[write {written} changed by a reviewer]]")
+            # Kimi Code's own Write call (its `path`), as `test_kimi_native`'s reviewer's.
+            write = json.dumps({"path": str(written), "content": "changed by a reviewer"})
+            fleet.tell(kit.project, reviewer.label, f"[[call Write {write}]]")
             kit.until(
                 lambda: (
                     any(READ_ONLY_REFUSAL in "".join(t.tool_results) for t in kit.turns())
