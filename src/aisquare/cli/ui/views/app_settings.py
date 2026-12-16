@@ -160,7 +160,7 @@ from aisquare.cli.ui.views.settings_captain import ExperimentalSection
 from aisquare.cli.ui.views.start_at_login import StartAtLogin
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import experimental, paths, personas
-from aisquare.core.agent_adapters import adapters, get_adapter
+from aisquare.core.agent_adapters import adapters, claude_provider, get_adapter
 from aisquare.core.agent_adapters.codex import APPROVAL_POLICIES
 from aisquare.core.agent_adapters.types import (
     AgentAdapter,
@@ -918,6 +918,10 @@ def account_options(
     for account in accounts:
         identity = accounts_core.identity(account)
         who = f" · {identity.email}" if identity else " · not signed in"
+        # A provider's slot by its kind, as the add menu names it: `4 · Amazon Ergo (beta)`.
+        provider = claude_provider.provider_of(account) if identity else None
+        if provider is not None:
+            who = f" · {provider.spec.shown}"
         # Another agent's slot says whose it is: a launch refuses one for the wrong agent.
         if account.agent != agent:
             who += f" · {accounts_core.agent_label(account.agent)}"
