@@ -520,7 +520,15 @@ def _on(adapter: AgentAdapter) -> bool:
     still the agent's they name (:func:`get_adapter`, :func:`recorded_adapter`). Read by the
     switch instead, a Kimi Code pane was typed into as Claude Code's, its ``/`` and ``!``
     lines unguarded."""
-    return adapter.id != KimiAdapter.id or _EVERY_AGENT.get() or experimental.kimi_enabled()
+    return _EVERY_AGENT.get() or switched_on(adapter)
+
+
+def switched_on(adapter: AgentAdapter) -> bool:
+    """Whether ``adapter``'s experimental switch is on, or it has none: :func:`_on` without
+    :func:`every_agent`. For a removal's words, which run within :func:`every_agent` and still
+    name a switched-off agent's folders only where it left one
+    (``services.lifecycle.hooks_looked_for``)."""
+    return adapter.id != KimiAdapter.id or experimental.kimi_enabled()
 
 
 def switch_environment(adapter: AgentAdapter) -> dict[str, str]:

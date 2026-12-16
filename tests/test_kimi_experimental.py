@@ -36,7 +36,7 @@ from aisquare.core.agent_adapters import (
 )
 from aisquare.core.config import RoleLaunchProfile, load_config
 from aisquare.models import ClaudeAccount, ProjectInfo
-from aisquare.services import agent_launch, delivery, diagnostics
+from aisquare.services import agent_launch, delivery, diagnostics, lifecycle
 from aisquare.services import fleet as fleet_service
 from tests import fakebin, rendered
 from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
@@ -628,6 +628,27 @@ def test_disconnect_takes_out_the_hooks_connected_while_it_was_on(
         app, ["agents", "connect", "kimi", "--config-dir", str(connected_while_on)]
     )
     assert refused.exit_code != 0, "connecting is an offer: refused while it is off"
+
+
+def test_uninstall_names_kimi_codes_folders_while_it_is_on_or_where_one_is_here(
+    off: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off, uninstall still looks in Kimi Code's folders (the test above), but its question
+    names them only where one is here: on a machine that never had Kimi Code it reads as
+    0.10.5's (m2 of the review of #993, rc/0.10.5's own uninstall tests with the switch off)."""
+    kimi = get_adapter("kimi")
+    named = f"~/{kimi.home_name}*, ${kimi.home_env}"
+    with every_agent():  # as uninstall asks it
+        assert named not in lifecycle.hooks_looked_for()
+        assert "~/.claude*, $CLAUDE_CONFIG_DIR, ~/.codex*, $CODEX_HOME" in (
+            lifecycle.hooks_looked_for()
+        )
+        (agent_core.home() / kimi.home_name).mkdir(parents=True)
+        assert named in lifecycle.hooks_looked_for(), "a folder of its own is here"
+        (agent_core.home() / kimi.home_name).rmdir()
+        assert named not in lifecycle.hooks_looked_for()
+        monkeypatch.setenv(ENV, "1")
+        assert named in lifecycle.hooks_looked_for(), "on, it is named wherever it is"
 
 
 @pytest.mark.parametrize("value", ["1", "0", "true"])
