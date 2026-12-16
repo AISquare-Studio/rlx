@@ -207,6 +207,30 @@ def test_the_accounts_help_lists_workspace_only_while_it_is_on(
     assert set(commands(on.output)) - set(commands(listed.output)) == {"workspace"}
 
 
+def test_the_hidden_hook_help_lists_kimi_asks_only_while_it_is_on_in_plain_words(
+    off: None, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NIT-4 of the test of #993: ``rlx hook --help`` (hidden) listed ``kimi-asks`` with the
+    switch off, in its docstring's markup (````PreToolUse````). Off, it is not listed, and
+    still runs when named: a Kimi Code session started while it was on still calls it. Its
+    help is plain words, on or off."""
+
+    def commands(output: str) -> list[str]:
+        return re.findall(r"^│ ([a-z][a-z-]*) ", rendered.ANSI.sub("", output), re.MULTILINE)
+
+    listed = runner.invoke(app, ["hook", "--help"], terminal_width=120)
+    assert listed.exit_code == 0 and "kimi-asks" not in commands(listed.output)
+    assert {"session-start", "stop", "event"} <= set(commands(listed.output))
+    named = runner.invoke(app, ["hook", "kimi-asks", "--help"], terminal_width=120)
+    said = rendered.plain(named.output)
+    assert named.exit_code == 0 and "``" not in said, said
+    assert "Kimi Code's check before a Bash command: a force push" in said
+    monkeypatch.setenv(ENV, "1")
+    on = runner.invoke(app, ["hook", "--help"], terminal_width=120)
+    assert set(commands(on.output)) - set(commands(listed.output)) == {"kimi-asks"}
+    assert "``" not in rendered.plain(on.output).split("kimi-asks", 1)[1].split("│ event")[0]
+
+
 # --- what the registry's every ask costs ------------------------------------------------------
 
 

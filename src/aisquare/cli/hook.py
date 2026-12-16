@@ -21,14 +21,33 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from typer.core import TyperGroup
 
-from aisquare.core import paths
+from aisquare.core import experimental, paths
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters.types import GENERIC_HOOK, AgentAdapter
 from aisquare.services import hooks as hooks_service
 from aisquare.services.team import ManagerWakeupError, TurnEndDeliveryError
 
+KIMI_ONLY_HOOKS = frozenset({"kimi-asks"})
+"""The handlers native Kimi Code brought: listed in the group's help only while it is on
+(:class:`_Hooks`). Off, they still run when named: a Kimi Code session started while it was on
+still calls its hook (NIT-4 of the test of #993)."""
+
+
+class _Hooks(TyperGroup):
+    """``rlx hook``: its help lists :data:`KIMI_ONLY_HOOKS` only while native Kimi Code is on,
+    as ``rlx accounts`` lists ``workspace``. Asked when the help is drawn, never at import."""
+
+    def list_commands(self, ctx: Any) -> list[str]:
+        names: list[str] = super().list_commands(ctx)
+        if experimental.kimi_enabled():
+            return names
+        return [name for name in names if name not in KIMI_ONLY_HOOKS]
+
+
 app = typer.Typer(
+    cls=_Hooks,
     help="Internal hook handlers for agent integrations.",
     hidden=True,
     no_args_is_help=True,
@@ -325,7 +344,11 @@ def codex(
     )
 
 
-@app.command("kimi-asks")
+@app.command(
+    "kimi-asks",
+    help="Kimi Code's check before a Bash command: a force push, a remote delete or a merge is "
+    "asked of a person first, or refused where nobody would answer.",
+)
 def kimi_asks(
     config_dir: str | None = typer.Option(None, "--config-dir"),
 ) -> None:
