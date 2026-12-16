@@ -1254,21 +1254,27 @@ its ▾ (an agent's id, or one of ``account_menus.KEY_KINDS``), no row until one
 
 
 def _remembered_add_kind() -> str | None:
-    """The kind last chosen from the add button's ▾; ``None`` when there is none, or the store
-    cannot say."""
+    """The kind last chosen from the add button's ▾, as it was kept (``account_menus.kept_kind``:
+    a Kimi-key choice rc/0.10.5 kept as ``kimi`` is the key's); ``None`` when there is none, or
+    the store cannot say."""
+    from aisquare.cli.ui.account_menus import kept_kind
+
     try:
         with store_session() as store:
-            return store.ui_state(ADD_KIND_KEY)
+            word = store.ui_state(ADD_KIND_KEY)
     except Exception:
         return None
+    return None if word is None else kept_kind(word)
 
 
 def _remember_add_kind(kind: str) -> None:
-    """Keep ``kind`` for the next start; a store that will not take it costs the memory, never
-    the choice."""
+    """Keep ``kind`` for the next start, as ``account_menus.kept_as`` keeps it; a store that will
+    not take it costs the memory, never the choice."""
+    from aisquare.cli.ui.account_menus import kept_as
+
     try:
         with store_session() as store:
-            store.set_ui_state(ADD_KIND_KEY, kind)
+            store.set_ui_state(ADD_KIND_KEY, kept_as(kind))
     except Exception:
         return
 

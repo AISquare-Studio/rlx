@@ -46,6 +46,26 @@ KEY_KINDS: frozenset[str] = frozenset({KIMI_KEY, ERGO})
 """The entries that add a Claude Code account on another provider's key (a box, no sign-in
 window): Kimi's and Ergo's (``claude_provider.PROVIDERS``)."""
 
+NATIVE_KIMI = "kimi"
+"""Native Kimi Code's entry: its agent's id (``kimi_accounts.AGENT``)."""
+
+_KEPT_AS = {KIMI_KEY: "kimi", NATIVE_KIMI: "kimi-native"}
+"""How a chosen kind is kept for the next start (``views.accounts.ADD_KIND_KEY``) where that is
+not its id. rc/0.10.5 kept its Kimi-key entry as ``kimi`` before native Kimi Code took that id,
+so a choice kept then still lands on the key; native Kimi Code is kept as a word nothing kept
+before (NIT-1 of the test of #993)."""
+
+
+def kept_as(kind: str) -> str:
+    """The word ``kind`` is kept as (:data:`_KEPT_AS`)."""
+    return _KEPT_AS.get(kind, kind)
+
+
+def kept_kind(word: str) -> str:
+    """The kind a kept ``word`` names: :func:`kept_as` undone. A word kept as a kind's own id
+    (``kimi-key``, by a build between the two) names that kind still."""
+    return next((kind for kind, kept in _KEPT_AS.items() if kept == word), word)
+
 
 class AccountKind(NamedTuple):
     """One entry of the add menu: what it adds (an agent's id, or one of :data:`KEY_KINDS`), its

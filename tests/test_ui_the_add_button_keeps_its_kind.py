@@ -20,11 +20,12 @@ from rich.text import Text
 from textual.pilot import Pilot
 from textual.widgets import Button, OptionList
 
-from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY
+from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY, NATIVE_KIMI
 from aisquare.cli.ui.kimi_dialog import KimiAddScreen
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.cli.ui.views.accounts import AccountsTable, AccountsView, account_kinds
 from aisquare.core import claude_accounts as core
+from aisquare.core import experimental, kimi_accounts
 from aisquare.core.store import store_session
 from aisquare.core.tmux import WindowInfo
 from aisquare.models import AccountsOverview, ClaudeAccount, ClaudeInstall
@@ -47,6 +48,8 @@ from tests.ui_workers import settle_until
 CLAUDE = core.AGENT
 CODEX = "codex"
 KEY = "accounts.add_kind"
+RC_KIMI_KEY = "kimi"
+"""The word rc/0.10.5 kept a Kimi-key choice as, still the one kept (NIT-1 of the test of #993)."""
 LABELS = {
     CLAUDE: "+ Add Claude Code account",
     CODEX: "+ Add Codex account",
@@ -228,7 +231,7 @@ def test_the_choice_is_there_in_the_next_start_of_the_app_and_claude_code_can_be
     assert drive(choosing(CODEX), overview=EVERYTHING) == (LABELS[CLAUDE], [CLAUDE])
     assert stored() == CODEX
     assert drive(choosing(KIMI_KEY), overview=EVERYTHING) == (LABELS[CODEX], [CODEX])
-    assert stored() == KIMI_KEY
+    assert stored() == RC_KIMI_KEY
     assert drive(choosing(CLAUDE), overview=EVERYTHING) == (LABELS[KIMI_KEY], [KIMI_KEY])
     assert stored() == CLAUDE
     assert drive(choosing(None), overview=EVERYTHING) == (LABELS[CLAUDE], [CLAUDE])
@@ -255,7 +258,7 @@ def test_the_button_is_as_wide_as_the_words_of_the_kind_chosen(kept: str, chosen
 def test_a_choice_whose_agent_is_not_installed_makes_nothing_and_does_not_stick(
     started: list[str],
 ) -> None:
-    remember(KIMI_KEY)
+    remember(RC_KIMI_KEY)
 
     async def go(pilot: Pilot[None]) -> tuple[str, str, list[str]]:
         view = await open_accounts(pilot)
@@ -265,7 +268,7 @@ def test_a_choice_whose_agent_is_not_installed_makes_nothing_and_does_not_stick(
     said, label, marks = drive(go, overview=_machine(CLAUDE))
     assert said.startswith("Codex is not installed — install it from "), said
     assert (label, marks) == (LABELS[KIMI_KEY], [KIMI_KEY]), "the one before it stands"
-    assert started == [] and stored() == KIMI_KEY
+    assert started == [] and stored() == RC_KIMI_KEY
 
 
 def test_a_choice_refused_while_a_sign_in_is_open_does_not_stick(started: list[str]) -> None:
@@ -407,3 +410,56 @@ def test_every_hint_that_names_the_button_is_true_whichever_kind_it_adds() -> No
         if words in " ".join(path.read_text(encoding="utf-8").split())
     ]
     assert not left, left
+
+
+NATIVE = ClaudeInstall(installed=True, binary="/opt/bin/kimi", version="2.9.0")
+WITH_NATIVE = EVERYTHING.model_copy(
+    update={"installs": {**EVERYTHING.installs, NATIVE_KIMI: NATIVE}}
+)
+
+
+@pytest.mark.parametrize("switch", ["0", "1"], ids=["native-off", "native-on"])
+def test_a_kimi_key_choice_rc_0_10_5_kept_still_lands_on_the_key(
+    switch: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NIT-1 of the test of #993: rc/0.10.5 kept a Kimi-key choice as ``kimi``, the id native
+    Kimi Code has here. Read back it is the key's, with native Kimi Code off, and on and
+    installed, where it would have been a native sign-in nobody chose."""
+    assert NATIVE_KIMI == kimi_accounts.AGENT
+    monkeypatch.setenv(experimental.KIMI_ENV, switch)
+    on = switch == "1"
+    remember(RC_KIMI_KEY)
+
+    async def go(pilot: Pilot[None]) -> tuple[str, list[str]]:
+        view = await open_accounts(pilot)
+        return button(view)[0], marked((await menu(pilot))[0])
+
+    label, marks = drive(go, overview=WITH_NATIVE)
+    assert marks == [KIMI_KEY]
+    # Beside native Kimi Code the key's entry has its long name (claude_provider.MENU_NAME).
+    assert label == ("+ Add Kimi (Claude Code on a Kimi key) account" if on else LABELS[KIMI_KEY])
+    assert stored() == RC_KIMI_KEY
+
+
+def test_a_native_kimi_code_choice_is_kept_as_its_own_word_and_comes_back_native(
+    monkeypatch: pytest.MonkeyPatch, started: list[str]
+) -> None:
+    monkeypatch.setenv(experimental.KIMI_ENV, "1")
+
+    async def choose(pilot: Pilot[None]) -> None:
+        view = await open_accounts(pilot)
+        await add_account_of(pilot, NATIVE_KIMI)
+        await leave(pilot, view)
+
+    drive(choose, overview=WITH_NATIVE)
+    assert started == [NATIVE_KIMI]
+    assert stored() == "kimi-native"
+
+    async def back(pilot: Pilot[None]) -> tuple[str, list[str]]:
+        view = await open_accounts(pilot)
+        return button(view)[0], marked((await menu(pilot))[0])
+
+    label, marks = drive(back, overview=WITH_NATIVE)
+    # The button names the kind, never its stage (RP3c): native Kimi Code is "Kimi Code" there,
+    # and beside it the key's entry is "Kimi (Claude Code on a Kimi key)", as above.
+    assert (label, marks) == ("+ Add Kimi Code account", [NATIVE_KIMI])
