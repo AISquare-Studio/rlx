@@ -138,7 +138,7 @@ def test_a_key_bedrock_takes_closes_the_box_with_the_slot(monkeypatch: pytest.Mo
             key = screen.query_one("#ergo-key", Input)
             focused = app.focused is key
             intro = str(screen.query_one(".picker-header", Static).render())
-            focused = focused and provider_dialog.LONG_TERM_ADVICE in " ".join(intro.split())
+            focused = focused and claude_ergo.KEY_ADVICE in " ".join(intro.split())
             region_field = screen.query_one("#ergo-region", Input)
             region = region_field.value
             focused = (
