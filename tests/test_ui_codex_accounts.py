@@ -340,7 +340,7 @@ def test_codex_is_in_the_add_menu_installed_or_not_and_says_how_to_install_it() 
 
 @pytest.mark.parametrize("width", [100, 160])
 def test_the_add_menu_draws_codex_s_install_page_on_one_line_at_100_columns(width: int) -> None:
-    """N2 of #861: the Kimi-key entry's name (32 cells, decision 134; 39 with RP3c's *(beta)*)
+    """N2 of #861: the Kimi-key entry's name (32 cells, decision 134; 38 with RP3c's *beta*)
     set the ▾'s name column so wide that, at 100 columns, Codex's not-installed line wrapped,
     its install page from the menu's left edge. Where the widest line fits, every detail
     starts in one column, as at 160; where it would not, the column narrows to what lets every
@@ -380,13 +380,13 @@ def test_the_add_menu_draws_codex_s_install_page_on_one_line_at_100_columns(widt
     assert drawn == len(prompts), f"an entry wrapped at {width} columns: {prompts}"
     assert codex.endswith(f"not installed · {install}")
     if width == 160:  # room for the widest name: every detail in one column
-        assert codex.endswith(f"{'Codex':39}  not installed · {install}")
-        assert key.endswith("Kimi (Claude Code on a Kimi key) (beta)  a Kimi Code Console key")
+        assert codex.endswith(f"{'Codex':38}  not installed · {install}")
+        assert key.endswith("Kimi (Claude Code on a Kimi key, beta)  a Kimi Code Console key")
         assert claude.index("2.1.266") == codex.index("not installed") == key.index("a Kimi Code")
         assert kimi.index("2.9.0") == ergo.index("Claude Code on") == key.index("a Kimi Code")
     else:  # the column narrowed: the short names still line up; the two long ones run on
         assert claude.index("2.1.266") == codex.index("not installed") == ergo.index("Claude")
-        assert key.endswith("Kimi (Claude Code on a Kimi key) (beta)  a Kimi Code Console key")
+        assert key.endswith("Kimi (Claude Code on a Kimi key, beta)  a Kimi Code Console key")
         assert kimi.endswith("Kimi Code (native, experimental)  2.9.0 · /opt/bin/kimi")
 
 

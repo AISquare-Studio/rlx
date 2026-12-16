@@ -84,9 +84,21 @@ class AccountKind(NamedTuple):
     stage: str = ""
 
     @property
+    def parts(self) -> tuple[str, str, str]:
+        """The name as the menu says it, in three parts: the name's words, the stage's (dim),
+        and what closes them. ``("Amazon Ergo", " (beta)", "")``; a name that ends in its own
+        parenthesis takes the stage into it, so no name reads two in a row:
+        ``("Kimi (Claude Code on a Kimi key", ", beta", ")")`` (the test of #993)."""
+        word = self.stage.strip()
+        if self.name.endswith(")") and word.startswith("(") and word.endswith(")"):
+            return self.name[:-1], f", {word[1:-1]}", ")"
+        return self.name, self.stage, ""
+
+    @property
     def shown(self) -> str:
-        """``Amazon Ergo (beta)``: the name as the menu says it, with its stage's mark."""
-        return self.name + self.stage
+        """``Amazon Ergo (beta)``: the name as the menu says it, with its stage's mark
+        (:attr:`parts`: ``Kimi (Claude Code on a Kimi key, beta)``)."""
+        return "".join(self.parts)
 
 
 MENU_FRAME = 4
@@ -123,14 +135,17 @@ def kind_line(entry: AccountKind, *, name_width: int) -> Text:
     """``✓ ✻  Claude Code  2.1.335 · /usr/bin/claude · the default``: one entry's words (its mark
     two cells wide, ``agent_marks``), the ✓ on the default alone and first, where a narrow
     terminal never cuts it; dim as a whole where what it needs is not installed. A beta or
-    experimental kind's mark follows its name, dim (``✻  Amazon Ergo (beta)``)."""
+    experimental kind's mark follows its name, dim (``✻  Amazon Ergo (beta)``), inside the
+    name's own parenthesis where it ends in one (:attr:`AccountKind.parts`)."""
     line = Text(no_wrap=True, overflow="ellipsis")
     line.append("✓ " if entry.default else "  ", style="" if entry.installed else "dim")
     # Not installed: its mark too, in no agent's colour (AC5 of #6762: a fact, not an alarm).
     line.append_text(entry.mark if entry.installed else Text(entry.mark.plain, style="dim"))
     line.append(" ")
-    line.append(entry.name, style="" if entry.installed else "dim")
-    line.append(entry.stage, style="dim")
+    name, stage, close = entry.parts
+    line.append(name, style="" if entry.installed else "dim")
+    line.append(stage, style="dim")
+    line.append(close, style="" if entry.installed else "dim")
     line.append(" " * (name_width - cell_len(entry.shown)))
     line.append("  ")
     line.append(entry.detail, style="dim")

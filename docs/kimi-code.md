@@ -39,7 +39,7 @@ the Accounts page lists *Kimi Code* (Claude Code on a Kimi Code Console key), wh
 same. Choose it once and the button itself reads *+ Add Kimi Code account*, until you choose
 another kind. Where native Kimi Code is on and listed there too (see
 [Kimi Code (native)](#kimi-code-native)), this entry reads
-*Kimi (Claude Code on a Kimi key) (beta)*, so the two are told apart.
+*Kimi (Claude Code on a Kimi key, beta)*, so the two are told apart.
 
 - `--key-file PATH` reads the key from a file instead (`--key-file -` reads stdin).
 - rlx finds your region by trying kimi.ai, then kimi.com. `--region global` or
@@ -450,7 +450,7 @@ out of automatic selection until you enable it; `--account <slot>` runs it befor
 `rlx accounts list` and the Accounts page show its 5-hour and monthly windows, the name it
 signed in as and its plan; its row says *experimental* under its name. In the TUI, the ▾
 beside the Accounts page's add button lists *Kimi Code (native, experimental)* beside
-*Kimi (Claude Code on a Kimi key) (beta)*. When an agent's account reaches its monthly
+*Kimi (Claude Code on a Kimi key, beta)*. When an agent's account reaches its monthly
 quota, rlx moves the agent to another enabled Kimi Code account with room, where it starts
 fresh with a hand-off brief.
 

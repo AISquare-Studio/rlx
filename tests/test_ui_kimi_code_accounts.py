@@ -16,7 +16,7 @@ from textual.containers import Vertical
 from textual.pilot import Pilot
 from textual.widgets import Button, Static
 
-from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY
+from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY, kind_line
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.core import claude_accounts as core
 from aisquare.core import kimi_accounts as kimi
@@ -63,15 +63,15 @@ WITH_KIMI_CODE = {**INSTALLS, KIMI_CODE: KIMI_INSTALLED}
 Kimi Code (decision 103)."""
 
 MENU = """\
-✓ ✻  Claude Code                              2.1.266 · /opt/bin/claude · the default
-  >_ Codex                                    0.162.1 · /opt/bin/codex
-  ⬢  Kimi Code (native, experimental)         2.9.0 · /opt/bin/kimi
-  ✻  Kimi (Claude Code on a Kimi key) (beta)  a Kimi Code Console key
-  ✻  Amazon Ergo (beta)                       Claude Code on an Amazon Bedrock API key"""
+✓ ✻  Claude Code                             2.1.266 · /opt/bin/claude · the default
+  >_ Codex                                   0.162.1 · /opt/bin/codex
+  ⬢  Kimi Code (native, experimental)        2.9.0 · /opt/bin/kimi
+  ✻  Kimi (Claude Code on a Kimi key, beta)  a Kimi Code Console key
+  ✻  Amazon Ergo (beta)                      Claude Code on an Amazon Bedrock API key"""
 """The add button's ▾ where Kimi Code is installed: the agent's own entry, *(native,
 experimental)* in one parenthesis as its mark, beside the one that runs Claude Code on a Kimi
-key, which then reads :data:`claude_provider.MENU_NAME` with its *(beta)*; Amazon Ergo's last,
-beta too (0.10.5)."""
+key, which then reads :data:`claude_provider.MENU_NAME` with its *beta* inside that name's own
+parenthesis, never a second one (the test of #993); Amazon Ergo's last, beta too (0.10.5)."""
 
 
 @pytest.fixture
@@ -258,5 +258,13 @@ def test_the_two_kimi_entries_are_named_apart_by_their_adapters() -> None:
     assert kinds[KIMI_CODE].shown == f"{claude_provider.LABEL} (native, experimental)"
     assert accounts_view.native_mark(core.AGENT) == " (native)"  # a stable agent's
     assert kinds[KIMI_KEY].name == claude_provider.MENU_NAME
-    assert kinds[KIMI_KEY].shown == claude_provider.MENU_NAME + " (beta)"
+    # MENU_NAME ends in its own parenthesis: the stage goes in it, never a second one beside
+    # it (the merge-in point of the test of #993), dim as a mark is.
+    assert kinds[KIMI_KEY].shown == "Kimi (Claude Code on a Kimi key, beta)"
+    assert kinds[KIMI_KEY].parts == ("Kimi (Claude Code on a Kimi key", ", beta", ")")
+    assert [entry.shown for entry in kinds.values() if ") (" in entry.shown] == []
+    line = kind_line(kinds[KIMI_KEY], name_width=40)
+    assert [line.plain[span.start : span.end] for span in line.spans if span.style == "dim"][
+        -2:
+    ] == [", beta", "a Kimi Code Console key"]
     assert [entry.kind for entry in kinds.values()][-2:] == [KIMI_KEY, ERGO]
