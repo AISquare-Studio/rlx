@@ -25,10 +25,11 @@ from textual.widgets import Button, OptionList
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
+from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY
 from aisquare.cli.ui.attach import account_text, bind_text
 from aisquare.cli.ui.spawn import account_choice, default_account_label
 from aisquare.core import claude_accounts as core
-from aisquare.core.agent_adapters import adapters, claude_provider
+from aisquare.core.agent_adapters import claude_provider, registered
 from aisquare.core.agent_adapters.types import stage_mark
 from aisquare.core.config import RoleLaunchProfile
 from aisquare.models import (
@@ -110,7 +111,9 @@ def test_kimi_code_and_amazon_ergo_are_beta_by_the_agents_own_mark() -> None:
         assert claude_provider.provider_stage_mark(each.name) == MARK
     assert claude_provider.provider_stage_mark(None) == ""  # an Anthropic slot's
     assert claude_provider.provider_stage_mark("no-such-provider") == ""
-    assert [stage_mark(adapter) for adapter in adapters()] == ["" for _ in adapters()]
+    # The agents stay stable but native Kimi Code (rc/kimi-cli), experimental, switch or not.
+    marks = {adapter.id: stage_mark(adapter) for adapter in registered()}
+    assert marks == {"claude-code": "", "codex": "", "kimi": " (experimental)"}
 
 
 def test_the_add_menu_marks_kimi_and_ergo_beta_dim_after_the_name() -> None:
@@ -134,9 +137,11 @@ def test_the_add_menu_marks_kimi_and_ergo_beta_dim_after_the_name() -> None:
 
     seen = drive(go, overview=MACHINE)
     prompts: dict[str, Text] = seen["prompts"]
-    assert "Kimi Code (beta)  " in prompts["kimi"].plain, prompts["kimi"].plain
-    assert "Amazon Ergo (beta)  " in prompts["ergo"].plain, prompts["ergo"].plain
-    for kind in ("kimi", "ergo"):
+    # The Kimi-key entry's id is KIMI_KEY beside native Kimi Code's "kimi" (KM1); no native
+    # Kimi Code is installed here, so it reads by its 0.10.5 name.
+    assert "Kimi Code (beta)  " in prompts[KIMI_KEY].plain, prompts[KIMI_KEY].plain
+    assert "Amazon Ergo (beta)  " in prompts[ERGO].plain, prompts[ERGO].plain
+    for kind in (KIMI_KEY, ERGO):
         line = prompts[kind]
         at = line.plain.index(MARK)
         dim = [span for span in line.spans if span.start <= at and span.end >= at + len(MARK)]
