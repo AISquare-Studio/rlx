@@ -49,15 +49,18 @@ from typing import Any, Literal
 
 import pytest
 
-from aisquare.core.agent_adapters import adapters
+from aisquare.core.agent_adapters import registered
 from aisquare.core.agent_adapters.types import AgentAdapter
 from tests.test_adapter_contract import SYNTHETIC
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "aisquare"
 PACKAGE = Path("core") / "agent_adapters"
 #: Every agent whose words the guard reads: the registered ones, and the synthetic ones the
-#: suites register (``tests.test_adapter_contract.SYNTHETIC``).
-AGENTS: tuple[AgentAdapter, ...] = (*adapters(), *(cls() for cls in SYNTHETIC))
+#: suites register (``tests.test_adapter_contract.SYNTHETIC``). Every registered one, whatever
+#: its switch (``registered``, not ``adapters``): native Kimi Code's words are in the tree with
+#: its switch off too, so the guard reads the same tree the same way either way (m2 of the
+#: review of #993: the suite with the switch off).
+AGENTS: tuple[AgentAdapter, ...] = (*registered(), *(cls() for cls in SYNTHETIC))
 
 
 def _home_variables(adapter: AgentAdapter) -> set[str]:

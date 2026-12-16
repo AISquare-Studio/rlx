@@ -31,7 +31,8 @@ from textual.screen import ModalScreen
 from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
-from aisquare.core import experimental
+from aisquare.core import experimental, kimi_accounts
+from aisquare.core.agent_adapters import claude_provider
 
 KIMI_KEY = "kimi-key"
 """The add menu's entry for a Claude Code account on a Kimi Code key: not an agent of its own,
@@ -46,14 +47,14 @@ KEY_KINDS: frozenset[str] = frozenset({KIMI_KEY, ERGO})
 """The entries that add a Claude Code account on another provider's key (a box, no sign-in
 window): Kimi's and Ergo's (``claude_provider.PROVIDERS``)."""
 
-NATIVE_KIMI = "kimi"
-"""Native Kimi Code's entry: its agent's id (``kimi_accounts.AGENT``)."""
+NATIVE_KIMI = kimi_accounts.AGENT
+"""Native Kimi Code's entry: its agent's id."""
 
-_KEPT_AS = {KIMI_KEY: "kimi", NATIVE_KIMI: "kimi-native"}
+_KEPT_AS = {KIMI_KEY: claude_provider.KIMI, NATIVE_KIMI: "kimi-native"}
 """How a chosen kind is kept for the next start (``views.accounts.ADD_KIND_KEY``) where that is
-not its id. rc/0.10.5 kept its Kimi-key entry as ``kimi`` before native Kimi Code took that id,
-so a choice kept then still lands on the key; native Kimi Code is kept as a word nothing kept
-before (NIT-1 of the test of #993)."""
+not its id. rc/0.10.5 kept its Kimi-key entry as its provider's name (``claude_provider.KIMI``,
+``kimi``) before native Kimi Code took that word as its id, so a choice kept then still lands on
+the key; native Kimi Code is kept as a word nothing kept before (NIT-1 of the test of #993)."""
 
 
 def kept_as(kind: str) -> str:
