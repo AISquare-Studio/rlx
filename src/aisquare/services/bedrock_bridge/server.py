@@ -981,6 +981,22 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return found
 
+    def _drop_body(self) -> None:
+        """Read the request's body and drop it, before an answer that closes the connection
+        unread: a socket closed over bytes it never read ends in a reset, and Windows then
+        throws the answer away before the client reads it (``WinError 10053``). Only a body
+        that says a length the bridge would read anyway, in ASCII digits ``int`` takes (one past
+        its digit limit is refused): any other is answered as it comes."""
+        length = self.headers.get("content-length") or ""
+        if not (length.isascii() and length.isdigit()):
+            return
+        with contextlib.suppress(OSError, ValueError):
+            left = int(length)
+            if left > MAX_BODY_BYTES:
+                return
+            while left > 0 and (chunk := self.rfile.read(min(left, 1 << 16))):
+                left -= len(chunk)
+
     # -- routes -------------------------------------------------------------------------
 
     def do_HEAD(self) -> None:
@@ -1056,6 +1072,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self.server.request_began():
             self.close_connection = True
+            self._drop_body()  # its 503 is then read, never reset away (Windows)
             self._error(503, "the slot's bridge is stopping; retrying reaches the next one")
             return
         started = time.monotonic()

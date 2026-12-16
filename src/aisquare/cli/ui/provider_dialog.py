@@ -296,15 +296,21 @@ class ProviderAddScreen(ModalScreen[Any]):
     def _say(self, text: str, *, refused: bool = False) -> None:
         """``text`` on the box's status line: a refusal in the theme's own error ink (its CSS's
         ``$text-error``), anything else dim. Never a colour of its own, which no theme follows:
-        it was ``bold red`` on every one (K1R of #824, MINOR 7). The box scrolls to its end once
-        the words are laid out, so they and *Add* stay in view on a short terminal: a 403's
-        words ran four lines and pushed the buttons below an 80x24 box (#146, N3)."""
+        it was ``bold red`` on every one (K1R of #824, MINOR 7). The box keeps to its end as the
+        words are laid out, so they and *Add* stay in view on a short terminal: a 403's words
+        ran four lines and pushed the buttons below an 80x24 box (#146, N3).
+
+        Anchored, not scrolled once: the layout that grows the box puts it at its end. One
+        ``scroll_end`` after the next refresh read the box's old height whenever the screen ran
+        it before the words' relayout reached it (a batch update open, or a slow runner's
+        order), and left the words below the box at 0 of 6 rows. Any scroll of the user's, or a
+        focus moving up the box, lets go of the anchor; the next words take it again. A resize
+        does not: the words and *Add* stay in view, and a focused key field may scroll out."""
         status = self.query_one(f"#{self._part_id('status')}", Static)
         status.set_class(refused, "-refused")
         status.update(Text(text, style="" if refused else "dim"))
         status.display = True
-        box = self.query_one(Vertical)
-        self.call_after_refresh(box.scroll_end, animate=False, immediate=True)
+        self.query_one(Vertical).anchor()
 
 
 class ErgoAddScreen(ProviderAddScreen):

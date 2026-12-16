@@ -723,10 +723,19 @@ def test_a_stream_that_ends_well_is_read_whole_chunked_or_ended_by_its_connectio
     assert [name for name, _ in events][-2:] == ["message_delta", "message_stop"]
 
 
-@pytest.mark.usefixtures("quick")
-def test_an_error_status_whose_body_is_cut_off_is_answered_by_its_status(bridge: Bridge) -> None:
+@pytest.mark.parametrize("late", [0.0, 0.3])
+def test_an_error_status_whose_body_is_cut_off_is_answered_by_its_status(
+    bridge: Bridge, late: float
+) -> None:
+    """``late``: Bedrock's head comes that long after the request, as when a busy runner holds
+    a thread back (windows-py3.12, run 49606294423 shard 2/10): within the bridge's wait for
+    the head, it is still answered by its status. So the bridge waits its real
+    :data:`server.HEADERS_GRACE_S` here, never ``quick``'s 0.05 s, which such a runner
+    outlasts: the 400 then went out inside a begun stream."""
     bridge.fake.queue.append(
-        Reply(status=400, cut=True, error={"message": "a refusal whose body never ends"})
+        Reply(
+            status=400, cut=True, delay=late, error={"message": "a refusal whose body never ends"}
+        )
     )
     response = bridge.call("POST", "/v1/messages", _ask())
     body = json.loads(response.read())
@@ -1338,6 +1347,68 @@ def test_a_request_that_comes_once_a_stop_was_taken_is_refused_for_a_retry(
     assert response.status == 503
     assert response.getheader("x-should-retry") == "true"
     response.read()
+    assert bridge.fake.received == []
+
+
+def test_a_long_request_that_comes_once_a_stop_was_taken_gets_its_503_and_a_clean_close(
+    bridge: Bridge,
+) -> None:
+    """A connection closed over a body the bridge never read ends in a reset, and Windows then
+    throws away the 503 before Claude Code reads it ([WinError 10053], run 49553708528,
+    windows-py3.12 shard 9/10). A long conversation's request is far past the handler's first
+    read, so its body is left in the socket unless the bridge reads it; macOS resets too, but
+    still hands over what came first, so the reset is seen after the 503 here."""
+    import socket
+
+    assert bridge.srv.stop_when(idle_only=True)
+    body = json.dumps(_ask(messages=[{"role": "user", "content": "x" * 256_000}])).encode()
+    head = (
+        f"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Api-Key: {bridge.token}\r\n"
+        f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+    ).encode()
+    said = b""
+    with socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=30) as sock:
+        sock.sendall(head)
+        sock.sendall(body)
+        while chunk := sock.recv(65536):  # a reset raises here, past the 503 or instead of it
+            said += chunk
+    assert said.startswith(b"HTTP/1.1 503 ")
+    assert b"\r\nx-should-retry: true\r\n" in said.lower()
+    assert bridge.fake.received == []
+
+
+@pytest.mark.parametrize(
+    ("sender", "length", "status"),
+    [
+        pytest.param("no token", "1000000", 401, id="unauthenticated"),
+        pytest.param("another host", "1000000", 403, id="foreign-host"),
+        pytest.param("token", str(server.MAX_BODY_BYTES + 1), 503, id="past-the-bound"),
+        pytest.param("token", "\xb2", 503, id="a-digit-int-refuses"),
+        pytest.param("token", "1" * 5000, 503, id="past-ints-digit-limit"),
+    ],
+)
+def test_a_stopping_bridge_reads_only_a_body_it_would_read_anyway(
+    bridge: Bridge, sender: str, length: str, status: int
+) -> None:
+    """The body before the 503 is read for a request with the slot's token and a length the
+    bridge takes, and for no other: only the head is sent here, so a bridge that waited for
+    the body would answer nothing until this socket's timeout. A length ``str.isdigit`` takes
+    and ``int`` refuses (a superscript digit, or past ``int``'s digit limit) still gets its
+    503, never a connection closed without one."""
+    import socket
+
+    assert bridge.srv.stop_when(idle_only=True)
+    lines = ["POST /v1/messages HTTP/1.1"]
+    lines.append("Host: evil.example" if sender == "another host" else "Host: 127.0.0.1")
+    if sender != "no token":
+        lines.append(f"X-Api-Key: {bridge.token}")
+    lines += ["Content-Type: application/json", f"Content-Length: {length}", "", ""]
+    said = b""
+    with socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=10) as sock:
+        sock.sendall("\r\n".join(lines).encode("latin-1"))  # and never the body
+        while chunk := sock.recv(65536):  # a bridge waiting for the body times this out
+            said += chunk
+    assert said.startswith(f"HTTP/1.1 {status} ".encode())
     assert bridge.fake.received == []
 
 
