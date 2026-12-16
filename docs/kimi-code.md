@@ -645,6 +645,8 @@ harmless command, but never lets a destructive one it can see through:
   that program, as `./bin/python` would;
 - `git $CMD` or `gh pr $ACTION`, `xargs` or `parallel` feeding `git` or `gh`, a script fed
   to a shell on stdin, a GraphQL query read from a file or a variable;
+- any word ending in `/git` or `/gh` followed by a `$VAR`, even in a harmless command such as
+  `cp -r ~/.config/gh "$BACKUP"`: rlx reads it as `gh $BACKUP`, so it asks;
 - a setting that makes a later plain push rewrite or delete: an alias that pushes, a
   remote's push refspecs, or mirroring. That covers one set with `git -c`, in
   `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_KEY_<n>`, by `git config`, or by

@@ -1,15 +1,15 @@
 """A native Kimi Code agent asks a person before it rewrites or deletes what a remote holds.
 
 What it asks first: a force push (``--force``, ``-f``, ``--force-with-lease``, a ``+``
-refspec, ``--mirror``, ``gh api -X PATCH …/git/refs/… -F force=true``, GraphQL's
-``updateRef`` with ``force``), a remote branch or tag deleted (``--delete``, ``-d``, a ``:``
-refspec, ``--prune``, ``gh release delete --cleanup-tag``, ``gh pr close --delete-branch``,
-``gh api -X DELETE …/git/refs/…``, GraphQL's ``deleteRef``) and a pull request merged (``gh
-pr merge``, ``gh api -X PUT …/pulls/<n>/merge``, GraphQL's ``mergePullRequest`` and
-``enablePullRequestAutoMerge``); and,
-as destructive, a repository deleted (``gh repo delete``, ``gh api -X DELETE repos/<o>/<r>``,
-GraphQL's ``deleteRepository``) and branches merged through the API (a POST to ``…/merges``
-or ``…/merge-upstream``, GraphQL's ``mergeBranch``).
+refspec, ``--mirror``, ``gh repo sync --force``, ``gh api -X PATCH …/git/refs/… -F
+force=true``, GraphQL's ``updateRef`` with ``force``), a remote branch or tag deleted
+(``--delete``, ``-d``, a ``:`` refspec, ``--prune``, ``gh release delete --cleanup-tag``,
+``gh pr close --delete-branch``, ``gh api -X DELETE …/git/refs/…``, GraphQL's
+``deleteRef``) and a pull request merged (``gh pr merge``, ``gh api -X PUT
+…/pulls/<n>/merge``, GraphQL's ``mergePullRequest`` and ``enablePullRequestAutoMerge``);
+and, as destructive, a repository deleted (``gh repo delete``, ``gh api -X DELETE
+repos/<o>/<r>``, GraphQL's ``deleteRepository``) and branches merged through the API (a
+POST to ``…/merges`` or ``…/merge-upstream``, GraphQL's ``mergeBranch``).
 ``git push``'s long options count by git's own rule, any prefix (``--del``, ``--mirr``),
 ``git-push`` is ``git push``, and the API's forms count through ``curl``, ``wget``, ``http``
 and ``xh`` to GitHub's API (:func:`_http`) as through ``gh api``. Each is one a person cannot
@@ -31,18 +31,25 @@ it into shell words (``shlex``) and reads each simple command in it: after ``&&`
 ``|`` and new lines, after ``if``/``then``/``else``/``while``/``until``/``do`` and in ``{ }``
 and ``( )`` groups, in ``sh -c``/``bash -c``, ``eval``, ``$(…)`` and backticks, behind
 ``NAME=value`` prefixes and ``env``/``command``/``sudo``/``setsid``-like wrappers, in the
-string ``env -S`` splits, in ``find -exec``, ``flock``, ``script -c`` and ``parallel``, behind
-a launcher it does not model (``uv run git push -f``: :func:`_launched`), ``git -C
-<dir>``/``-c k=v``, combined short flags (``-uf``). A here-document's body is taken out of its
-command's words, as a shell takes it, and read as a script of its own (:func:`_joined`). It
-is no shell, and FAILS CLOSED where it cannot know:
+string ``env -S`` splits (behind ``env``'s options by any prefix, GNU's and BSD's), in
+``find -exec``, ``flock``, ``script -c`` and ``parallel``, in the command line ``ssh <host>
+'…'``, ``watch '…'`` and ``su -c '…'`` hand a shell, behind a launcher it does not model
+(``uv run git push -f``: :func:`_launched`), ``git -C <dir>``/``-c k=v``, combined short
+flags (``-uf``, ``curl -sXDELETE``). A here-document's body is taken out of its command's
+words, as a shell takes it, and read as a script of its own (:func:`_joined`). It is no
+shell, and FAILS CLOSED where it cannot know:
 
 - a ``git push`` word it cannot know (a ``$VAR``, a ``$(…)``); code only the shell has
   (``$CMD``, ``eval $CMD``, ``bash -c "$CMD"``, ``source <(…)``) where the text names a push or
   a ``gh`` merge; an alias or remote push spec set by ``git -c``, ``GIT_CONFIG_*``, ``git
-  config`` or ``git remote add --mirror``; ``xargs`` feeding ``git``/``gh`` or a shell; a
-  shell reading its script from a pipe; a GraphQL query from a file or a variable; text it
-  cannot split; a hook that fails: each is :data:`UNREAD`, asked about;
+  config`` or ``git remote add --mirror``, or a ``gh`` alias set; ``xargs`` feeding
+  ``git``/``gh`` or a shell; a shell, or one a launcher or ``ssh`` starts, reading its script
+  from a pipe; a ``gh`` command's flag in a variable (``gh pr close 5 $FLAGS``, ``$GH pr
+  close 5 -d``); a GraphQL query from a file or a variable; a write through an HTTP client
+  to a URL only the shell knows that may be GitHub's API (``curl -X DELETE "$API/…"``);
+  text it cannot split; a comment to it that a shell may run on past (:func:`_hides`);
+  commands nested deeper than :data:`_DEPTH`; a check that runs past :data:`BUDGET` or
+  raises; a hook that fails: each is :data:`UNREAD`, asked about;
 - shell syntax it does not model (``if``/``for``/``while``/``case``, functions, groups,
   here-docs and their bodies) around a risky word anywhere (:func:`_risky`: ``push`` then a
   force, delete, mirror or prune flag, a ``+``/``:``/``$`` refspec; ``gh pr merge``, ``gh pr``
@@ -53,13 +60,16 @@ is no shell, and FAILS CLOSED where it cannot know:
 
 Where it finds one of the above:
 
-- in Always Ask or Ask When Needed (``--yolo``), it puts :data:`MARK` before the command, a
-  shell no-op joined by ``&&`` (the command runs as it was), and :data:`ASK_RULE`, which rlx
-  writes in the home's ``config.toml`` beside its hooks (``kimi_config.KimiHooksFile``),
-  matches exactly that: Kimi Code asks the person, in its own approval, with the command;
-- in Never Ask, where nobody answers, it refuses the call and says why;
-- where it cannot read the session's mode or the home's rule, it refuses too, and says
-  which: an ask nobody would see is no ask;
+- in Always Ask or Ask When Needed (``--yolo``), :data:`ASKING_MODES`, it puts :data:`MARK`
+  before the command, a shell no-op joined by ``&&`` (the command runs as it was), and
+  :data:`ASK_RULE`, which rlx writes in the home's ``config.toml`` beside its hooks
+  (``kimi_config.KimiHooksFile``), matches exactly that: Kimi Code asks the person, in its
+  own approval, with the command;
+- in Never Ask, or any mode rlx does not know to ask, where nobody answers, it refuses the
+  call and says why;
+- where it cannot read the session's mode (no journal found, one it cannot open, a mode
+  record it cannot parse) or the home's rule, it refuses too, and says which: an ask nobody
+  would see is no ask;
 - where the shell Kimi Code runs it in may be no POSIX shell, it refuses (:func:`shell_unknown`):
   the mark is a no-op only in one.
 
@@ -90,7 +100,9 @@ where a refusal names a command; no ``typer``, ``rich``, ``pydantic``, ``sqlite3
 ``tests/test_kimi_asks.py``. ``aisquare.__main__`` loads it from its file, so neither the CLI
 nor this package's ``__init__`` (every adapter, ``pydantic``) is imported first. A full
 ``aisquare`` start costs seconds on a loaded machine, and a hook that times out is let
-through by Kimi Code (it fails open).
+through by Kimi Code (it fails open). So it reads in linear time (no pattern that
+backtracks over the whole command, each search once per script), and what it has not read
+when :data:`BUDGET` runs out is :data:`UNREAD`.
 """
 
 from __future__ import annotations
@@ -100,7 +112,9 @@ import os
 import re
 import shlex
 import sys
+import time
 import tomllib
+from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -121,6 +135,9 @@ WRITE_TOOLS = frozenset({"Write", "Edit"})
 READ_ONLY_ENV = "AISQUARE_KIMI_READ_ONLY"
 #: Seconds Kimi Code gives the hook (1 to 600) before it lets the call through unasked.
 TIMEOUT = 60
+#: Seconds the check may read a command before what it has not read counts as
+#: :data:`UNREAD`: well inside :data:`TIMEOUT`, which also holds Python's start.
+BUDGET = 10.0
 
 #: What a command rlx asks about starts with: ``:``, the shell's no-op, with its words.
 MARK = ": rlx asks a person first"
@@ -143,7 +160,7 @@ UNREAD = "a git push or gh command rlx could not read"
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"})
 #: Wrappers that run the rest of their words as a command, and their options with a value.
 _WRAPPERS: Mapping[str, frozenset[str]] = {
-    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "env": frozenset(),  # its options, prefixes and split strings: _env_options
     "command": frozenset(),
     "builtin": frozenset(),
     "exec": frozenset({"-a"}),
@@ -197,11 +214,22 @@ _WRAPPERS: Mapping[str, frozenset[str]] = {
         }
     ),
     "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
-    "watch": frozenset({"-n", "--interval", "-d"}),
     "setsid": frozenset(),
     "chronic": frozenset(),
     "busybox": frozenset(),
 }
+#: Programs that run a command line given among their words, through a shell: ``ssh <host>
+#: '<command>'``, ``watch '<command>'``, ``su -c '<command>'``; and each one's options that
+#: take a value (short ones by letter: the rest of their word, or the next word).
+_SSH = frozenset({"ssh", "ssh.exe"})
+_SSH_VALUED = "BbcDEeFIiJLlmOopQRSWw"
+_WATCH_VALUED = "nq"
+_WATCH_VALUED_LONG = frozenset({"--interval", "--equexit"})
+_SU = frozenset({"su", "runuser"})
+_SU_VALUED = "sgGwu"
+_SU_VALUED_LONG = frozenset(
+    {"--shell", "--group", "--supp-group", "--whitelist-environment", "--user"}
+)
 #: Wrappers whose first plain word is theirs, not the command's (``timeout 30 git push``).
 _WRAPPER_ARG = frozenset({"timeout"})
 _FLOCK_VALUED = frozenset({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code"})
@@ -271,6 +299,9 @@ _REPO_PATH = re.compile(r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/?(?:[?#]\S*)?$")
 _MERGES_PATH = re.compile(
     r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/(?:merges|merge-upstream)/?(?:[?#]\S*)?$"
 )
+#: A word longer than this is taken for an API path wherever it holds ``repos/``: no URL runs
+#: that long, and the two patterns above slow down on such a word.
+_LONG_WORD = 1024
 _RISKY_WORD = re.compile(
     r"mergePullRequest|enablePullRequestAutoMerge|deleteRef|updateRef|pulls/[^/\s]+/merge"
     r"|deleteRepository|mergeBranch|/merges\b|/merge-upstream\b"
@@ -279,33 +310,83 @@ _RISKY_WORD = re.compile(
 _VARIABLE_PATH = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/[^$`]*")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 _SUBSTITUTION = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`|<\(([^()]*)\)")
-#: A command shlex cannot split mentions one of these: asked about, as unread.
-_ROUGH = re.compile(r"\bgit\b.*\bpush\b|\bgh\b.*\b(?:merge|delete|api)\b", re.DOTALL)
+#: The words :func:`_rough` looks for, each found by a search of its own (linear time).
+_GIT_WORD = re.compile(r"\bgit\b")
+_PUSH_WORD = re.compile(r"\bpush\b")
+_GH_WORD = re.compile(r"\bgh\b")
+_GH_RISKY_WORD = re.compile(r"\b(?:merge|delete|api)\b")
 #: A hook that failed on a payload that names ``git`` or ``gh`` at all refuses it.
 _MENTIONS = re.compile(r"\bgit\b|\bgh\b|git-push")
+#: How deep it reads commands inside commands (``eval``, ``sh -c``, ``$(…)``, ``find -exec``):
+#: what lies deeper is :data:`UNREAD`.
 _DEPTH = 6
+#: How many commands it reads among one program's words (``uv run git … git …``): past them,
+#: what names a push or a merge is :data:`UNREAD`.
+_LAUNCHED_MAX = 32
+#: What may close a quote or an expansion a shell holds open where the reader saw a comment.
+_CLOSERS = frozenset("'\"`)}]")
+#: A comment's words with no quotes at all: runs of separators, and runs of anything else.
+_BLIND_WORD = re.compile(r"[;&|()\n]+|[^\s;&|()]+")
+
+
+class _OutOfTime(Exception):
+    """The check ran past :data:`BUDGET`."""
+
+
+class _Found(set[str]):
+    """What the check found so far, and when its time is up."""
+
+    deadline = float("inf")
+
+
+def _tick(found: set[str]) -> None:
+    """Stop the check where its time is up: what it has not read is then :data:`UNREAD`."""
+    if time.monotonic() >= getattr(found, "deadline", float("inf")):
+        raise _OutOfTime
 
 
 def findings(command: str) -> tuple[str, ...]:
     """What of :data:`FORCE`, :data:`DELETE`, :data:`MERGE` (or :data:`UNREAD`) ``command``
-    would do, each once, in that order; ``()`` for none."""
-    found: set[str] = set()
-    _scan(command, found, 0)
+    would do, each once, in that order; ``()`` for none.
+
+    What it cannot read within :data:`BUDGET` seconds, or at all (a reading that raises), is
+    :data:`UNREAD`: a check Kimi Code timed out, or one that failed, would let it through."""
+    found = _Found()
+    found.deadline = time.monotonic() + BUDGET
+    try:
+        _scan(command, found, 0)
+    except Exception:  # out of time, out of stack, a fault: what it could not read is asked
+        found.add(UNREAD)
     return tuple(
         what for what in (FORCE, DELETE, MERGE, REPO_DELETE, BRANCH_MERGE, UNREAD) if what in found
     )
 
 
+def _rough(text: str) -> bool:
+    """Whether ``text`` names ``git`` and after it ``push``, or ``gh`` and after it ``merge``,
+    ``delete`` or ``api``, wherever: what a command rlx cannot read must not mention. Each is
+    one search from the first ``git`` or ``gh``, which has every later word after it."""
+    git = _GIT_WORD.search(text)
+    if git is not None and _PUSH_WORD.search(text, git.end()) is not None:
+        return True
+    gh = _GH_WORD.search(text)
+    return gh is not None and _GH_RISKY_WORD.search(text, gh.end()) is not None
+
+
 def _scan(source: str, found: set[str], depth: int, body: bool = False) -> None:
     """Read ``source``, a script: its commands, and each here-document's body as a script of
-    its own (``body``), which the program it feeds may run (``sh <<EOF``, ``ssh host <<EOF``)."""
-    whole = source
-    source, bodies = _joined(source)
+    its own (``body``), which the program it feeds may run (``sh <<EOF``, ``ssh host <<EOF``).
+    One nested deeper than :data:`_DEPTH` (``eval eval …``) is :data:`UNREAD`."""
+    _tick(found)
     if depth > _DEPTH:
-        if _ROUGH.search(whole):
-            found.add(UNREAD)
+        found.add(UNREAD)  # deeper than it follows: asked about, never let through
         return
-    said = "\n".join([source, *bodies])  # what a command's `_ROUGH` is asked of: bodies too
+    dropped: list[str] = []
+    source, bodies = _joined(source, dropped)
+    said = "\n".join([source, *bodies])  # what `rough` is asked of: bodies too
+    rough = _rough(said)
+    if any(_hides(comment, body) for comment in dropped):
+        found.add(UNREAD)  # a comment to rlx that a shell may run as commands
     for text in bodies:
         _scan(text, found, depth + 1, body=True)
     for match in _SUBSTITUTION.finditer(source):
@@ -314,16 +395,30 @@ def _scan(source: str, found: set[str], depth: int, body: bool = False) -> None:
     try:
         words = _split(source)
     except ValueError:
-        if _ROUGH.search(source):
+        if rough:
             found.add(UNREAD)
         return
     for word in words:
         if _sets_git_config(word):
             found.add(UNREAD)  # GIT_CONFIG_* in the environment: as `git -c`, an alias or more
-    for simple in _simple_commands(words):
-        _command(simple, found, depth, said)
+    for simple, piped in _simple_commands(words):
+        _command(simple, found, depth, rough, piped)
     if not found and (body or _unmodelled(words)) and _risky(words):
         found.add(UNREAD)  # syntax it does not model, around a risky word: asked (fails closed)
+
+
+def _hides(comment: str, body: bool) -> bool:
+    """Whether ``comment``, text :func:`_joined` dropped as a comment, may be commands a shell
+    runs. A shell reads a ``#`` inside a quote or an expansion the reader took as closed as
+    text (``x="${y:-"a #"}"``, ``echo $'it\\'s #'``), and runs what follows the quote or the
+    bracket that closes it. So a comment that holds one (:data:`_CLOSERS`) counts where its
+    words, read with no quotes at all, are risky (:func:`_risky`), or, in a command and not a
+    here-document's body, where it names a push or a ``gh`` merge, delete or API call at all
+    (:func:`_rough`). One that holds none is a comment to the shell too."""
+    if not _CLOSERS.intersection(comment):
+        return False
+    blind = [word.strip("'\"`{}<>") for word in _BLIND_WORD.findall(comment)]
+    return _risky([word for word in blind if word]) or (not body and _rough(comment))
 
 
 def _unmodelled(words: Sequence[str]) -> bool:
@@ -341,14 +436,15 @@ def _risky(words: Sequence[str]) -> bool:
     """Whether any of ``words`` reads as part of a force push, a remote delete or a merge,
     wherever it stands in its simple command: ``push`` (or ``git-push``) and after it a force,
     delete, mirror or prune flag or a ``+``, ``:`` or ``$`` refspec; ``pr`` then ``merge`` or
-    ``--delete-branch``; a GraphQL mutation that merges or rewrites; ``git/refs`` beside a
-    ``DELETE`` or ``PATCH``."""
-    pushed = pr = repo = refs = rewrite = False
+    ``--delete-branch``, ``pr close`` then ``-d``; ``repo sync`` then ``--force``; ``release``
+    then ``--cleanup-tag``; ``alias set`` or ``alias import``; a GraphQL mutation that merges
+    or rewrites; ``git/refs`` beside a ``DELETE`` or ``PATCH``."""
+    pushed = pr = closing = repo = syncing = release = alias = refs = rewrite = False
     for word in words:
         if _separates(word):
             if refs and rewrite:
                 return True
-            pushed = pr = repo = refs = rewrite = False  # each simple command apart
+            pushed = pr = closing = repo = syncing = release = alias = refs = rewrite = False
             continue
         if word == "push" or os.path.basename(word) in {"git-push", "git-push.exe"}:
             pushed = True
@@ -357,11 +453,20 @@ def _risky(words: Sequence[str]) -> bool:
             return True
         if _RISKY_WORD.search(word) or (pr and word == "merge") or (repo and word == "delete"):
             return True
-        if pr and word.split("=", 1)[0] == "--delete-branch":
+        option = word.split("=", 1)[0]
+        if (pr and option == "--delete-branch") or (closing and _deletes_branch([word])):
             return True
+        if (syncing and option == "--force") or (release and option == "--cleanup-tag"):
+            return True
+        if alias and word in {"set", "import"}:
+            return True
+        closing = closing or (pr and word == "close")
+        syncing = syncing or (repo and word == "sync")
         pr = pr or word == "pr"
         repo = repo or word == "repo"
-        refs = refs or "git/refs" in word or _REPO_PATH.search(word) is not None
+        release = release or word == "release"
+        alias = alias or word == "alias"
+        refs = refs or "git/refs" in word or _repo_path(word)
         rewrite = rewrite or word.upper().endswith(("DELETE", "PATCH"))
     return refs and rewrite
 
@@ -385,18 +490,32 @@ def _push_long(word: str) -> frozenset[str]:
     return frozenset().union(*(what for full, what in _PUSH_LONG.items() if full.startswith(name)))
 
 
+def _repo_path(word: str) -> bool:
+    """Whether ``word`` is a REST path to a repository itself (:data:`_REPO_PATH`)."""
+    if len(word) > _LONG_WORD:
+        return "repos/" in word
+    return _REPO_PATH.search(word) is not None
+
+
+def _merges_path(word: str) -> bool:
+    """Whether ``word`` is a REST path that merges branches (:data:`_MERGES_PATH`)."""
+    if len(word) > _LONG_WORD:
+        return "repos/" in word and "/merge" in word
+    return _MERGES_PATH.search(word) is not None
+
+
 _HEREDOC = re.compile(r"<<(-?)[ \t]*((?:'[^']*'|\"[^\"]*\"|\\.|[^\s;&|()<>'\"\\])+)")
 """A here-document's operator and its delimiter, quoted or not: ``<<EOF``, ``<<-EOF``,
 ``<< 'EOF'``, ``<<"EOF"``, ``<<\\EOF``."""
 
 
-def _joined(source: str) -> tuple[str, list[str]]:
+def _joined(source: str, dropped: list[str] | None = None) -> tuple[str, list[str]]:
     """``source`` as a shell has it before it splits words, and its here-documents' bodies.
 
     Each backslash-newline is joined (outside single quotes: ``git push origin main \\<NL>
     --force`` is one command), and each comment dropped, a ``#`` that starts a word outside
-    quotes, to the end of its line (one inside a word, ``feature#12``, is the word's). A
-    comment's backslash joins nothing.
+    quotes, to the end of its line (one inside a word, ``feature#12``, is the word's), into
+    ``dropped`` where one is given (:func:`_hides`). A comment's backslash joins nothing.
 
     Each here-document's body is taken out, the lines after its command's to its delimiter's
     (to the end where none closes it, as a shell reads it): a body is text its command reads,
@@ -438,7 +557,10 @@ def _joined(source: str) -> tuple[str, list[str]]:
             continue
         if char == "#" and (not out or out[-1][-1:] in " \t\r\n;&|()<>"):
             line_end = source.find("\n", at)
-            at = end if line_end < 0 else line_end
+            line_end = end if line_end < 0 else line_end
+            if dropped is not None:
+                dropped.append(source[at:line_end])
+            at = line_end
             continue
         if source.startswith("<<<", at):  # a here-string: one word, no body
             out.append("<<<")
@@ -495,29 +617,39 @@ def _separates(word: str) -> bool:
     return word in _SEPARATORS or (bool(word) and set(word) <= set(";&|()\n"))
 
 
-def _simple_commands(words: Sequence[str]) -> Iterable[list[str]]:
+def _simple_commands(words: Sequence[str]) -> Iterable[tuple[list[str], bool]]:
+    """Each simple command in ``words``, and whether a pipe feeds it (``… | sh``)."""
     current: list[str] = []
+    piped = False
     for word in words:
         if _separates(word):
             if current:
-                yield current
+                yield current, piped
             current = []
+            piped = "|" in word and "||" not in word
         else:
             current.append(word)
     if current:
-        yield current
+        yield current, piped
 
 
-def _command(words: list[str], found: set[str], depth: int, source: str) -> None:
+def _command(words: list[str], found: set[str], depth: int, rough: bool, fed: bool = False) -> None:
+    """Read one simple command. ``rough`` is whether its script names a push or a ``gh``
+    merge, delete or API call anywhere (:func:`_rough`); ``fed`` whether a pipe feeds it, where
+    a shell it runs reads its script from."""
+    _tick(found)
+    if depth > _DEPTH:
+        found.add(UNREAD)  # deeper than it follows (`find -exec find -exec …`)
+        return
     for at, word in enumerate(words[:-1]):
         if word == "<<<":  # a here-string: what the command reads, a shell's script
             _scan(words[at + 1], found, depth + 1)
-    words, xargs = _unwrapped(words)
+    fed = fed or any("<" in word and _is_redirection(word) for word in words)
+    words, xargs = _unwrapped(words, found)
     if not words:
         return
     name = os.path.basename(words[0])
     rest = words[1:]
-    rough = _ROUGH.search(source) is not None
     if _unknowable(words[0]) and not _VARIABLE_PATH.fullmatch(words[0]) and rough:
         found.add(UNREAD)  # `$CMD`, `` `echo git push -f` ``: code only the shell has
     if name in _SHELLS:
@@ -550,20 +682,41 @@ def _command(words: list[str], found: set[str], depth: int, source: str) -> None
         at = 0
         while at < len(rest) and rest[at].startswith("-"):
             at += 2 if rest[at] in _FLOCK_VALUED else 1
-        _command(list(rest[at + 1 :]), found, depth + 1, source)
+        _command(list(rest[at + 1 :]), found, depth + 1, rough, fed)
         return
     if name == "find":
         for at, word in enumerate(rest):
             if word in _FIND_EXEC:
-                _command([w for w in rest[at + 1 :] if w != "+"], found, depth + 1, source)
+                _command([w for w in rest[at + 1 :] if w != "+"], found, depth + 1, rough, fed)
                 return
     if name == "parallel":  # its command, and words it adds that rlx never sees
         _scan(" ".join(word for word in rest if not word.startswith("-")), found, depth + 1)
-        if _ROUGH.search(source):
+        if rough:
             found.add(UNREAD)
         return
+    if name == "watch":  # `sh -c` of its words joined, or (`-x`) its words as they are
+        command = rest[_options_end(rest, _WATCH_VALUED, _WATCH_VALUED_LONG) :]
+        if command:
+            _scan(" ".join(command), found, depth + 1)
+            _command(list(command), found, depth + 1, rough, fed)
+        return
+    if name in _SSH:  # ssh [options] <host> [options] [<command>…]: the remote shell's script
+        host = _options_end(rest, _SSH_VALUED)
+        command = rest[_options_end(rest, _SSH_VALUED, start=host + 1) :] if rest[host:] else []
+        if command:
+            _scan(" ".join(command), found, depth + 1)
+            _command(list(command), found, depth + 1, rough, fed)
+        elif fed and rough:
+            found.add(UNREAD)  # the remote shell reads its script from a pipe
+        return
+    if name in _SU:  # su [options] [<user>] -c <command>: the command a shell runs
+        script = _su_script(rest)
+        if script is not None:
+            _scan(script, found, depth + 1)
+        elif fed and rough:
+            found.add(UNREAD)  # its shell reads its script from a pipe
     if name in _HTTP:
-        _http(rest, found)
+        _http(name, rest, found)
         return
     if name in {"git", "git.exe"}:
         _git(rest, found)
@@ -571,97 +724,147 @@ def _command(words: list[str], found: set[str], depth: int, source: str) -> None
         _git(["push", *rest], found)
     elif name in {"gh", "gh.exe"}:
         _gh(rest, found)
-    elif name.startswith("$") and ("push" in rest or {"pr", "merge"} <= set(rest)):
-        found.add(UNREAD)  # a program named by a variable: git or gh, for all rlx can tell
+    elif _unknowable(name):
+        if _as_git_gh_or_http(rest) or "push" in rest or {"pr", "merge"} <= set(rest):
+            found.add(UNREAD)  # a program named by a variable: git or gh, for all rlx can tell
     elif name not in _TEXT_ONLY:
-        for launched in _launched(rest):
+        for count, at in enumerate(_launched(rest, fed)):
+            if count == _LAUNCHED_MAX:
+                if rough or _risky(rest):
+                    found.add(UNREAD)  # more commands than it reads, one a push or a merge
+                break
             if xargs:
                 found.add(UNREAD)  # xargs adds words rlx never sees
-            _command(launched, found, depth + 1, source)
+            _command(list(rest[at:]), found, depth + 1, rough, fed)
 
 
-def _launched(args: Sequence[str]) -> Iterable[list[str]]:
-    """The commands a program rlx does not model may run from its own words (``uv run git push
-    -f``, ``poetry run``, ``npx``, ``docker exec <c>``): its words from each ``git`` or ``gh``
-    on, and from each shell handed a ``-c`` script. No launcher's options are listed here:
-    the command behind one is found by its own name."""
+def _as_git_gh_or_http(args: Sequence[str]) -> bool:
+    """Whether ``args``, the words of a program named by a variable (``$GH pr close 5 -d``),
+    read as ``git``'s, ``gh``'s or ``curl``'s, do anything rlx asks about: that program, for
+    all rlx can tell. A word only the shell knows among them is no finding here."""
+    guess: set[str] = set()
+    _git(args, guess)
+    _gh(args, guess)
+    _http("curl", args, guess)
+    return bool(guess - {UNREAD})
+
+
+def _launched(args: Sequence[str], fed: bool) -> Iterable[int]:
+    """Where among its words a program rlx does not model may start a command it runs (``uv
+    run git push -f``, ``poetry run``, ``npx``, ``docker exec <c>``): at each ``git`` or ``gh``,
+    each shell handed a ``-c`` script and, where a pipe feeds it (``printf … | uv run bash``),
+    each shell, which reads its script from there. No launcher's options are listed here: the
+    command behind one is found by its own name."""
     for at, word in enumerate(args):
         name = os.path.basename(word)
-        if name in _GIT_OR_GH or (name in _SHELLS and _shell_script(args[at + 1 :]) is not None):
-            yield list(args[at:])
+        if name in _GIT_OR_GH or (
+            name in _SHELLS and (fed or _shell_script(args, at + 1) is not None)
+        ):
+            yield at
 
 
-def _unwrapped(words: list[str]) -> tuple[list[str], bool]:
+def _unwrapped(words: list[str], found: set[str]) -> tuple[list[str], bool]:
     """``words`` without ``NAME=value`` prefixes, redirections, the reserved words a command
     follows (``then``, ``do``) and the wrappers before the command they run (``env A=1 nohup
-    git push``); and whether ``xargs`` was one of them."""
-    words = _without_redirections(words)
+    git push``); and whether ``xargs`` was one of them. Each word is taken off once, and a
+    string ``env -S`` splits goes back in front as its words (:func:`_env_options`)."""
+    pending = deque(_without_redirections(words))
     xargs = False
-    while words:
-        if _ASSIGNMENT.match(words[0]) or words[0] in _LEADING_RESERVED:
-            words = words[1:]
+    while pending:
+        _tick(found)
+        word = pending[0]
+        if _ASSIGNMENT.match(word) or word in _LEADING_RESERVED:
+            pending.popleft()
             continue
-        name = os.path.basename(words[0])
+        name = os.path.basename(word)
         valued = _WRAPPERS.get(name)
         if valued is None:
-            return words, xargs
-        if name == "env":
-            words = _env_split(words)
+            break
+        pending.popleft()
         xargs = xargs or name == "xargs"
-        at, plain_taken = 1, name not in _WRAPPER_ARG
-        while at < len(words):
-            word = words[at]
-            if word == "--":
-                at += 1
+        if name == "env":
+            _env_options(pending)
+            continue
+        plain_taken = name not in _WRAPPER_ARG
+        while pending:
+            option = pending[0]
+            if option == "--":
+                pending.popleft()
                 break
-            if word.startswith("-") and len(word) > 1:
-                at += 2 if word in valued else 1
+            if option.startswith("-") and len(option) > 1:
+                pending.popleft()
+                if option in valued and pending:
+                    pending.popleft()
                 continue
-            if _ASSIGNMENT.match(word):
-                at += 1
+            if _ASSIGNMENT.match(option):
+                pending.popleft()
                 continue
             if not plain_taken:
-                plain_taken, at = True, at + 1
+                plain_taken = True
+                pending.popleft()
                 continue
             break
-        words = words[at:]
-    return words, xargs
+    return list(pending), xargs
 
 
-#: ``env``'s short options that take a value: the rest of their word, or the next one.
-_ENV_VALUED = frozenset("uCPa")
+#: ``env``'s short options that take a value, the rest of their word or the next one: GNU's
+#: ``-u``, ``-C``, ``-a``, and BSD's and macOS's ``-u``, ``-P``, ``-L``, ``-U``.
+_ENV_VALUED = frozenset("uCPaLU")
+#: ``env``'s long options (GNU), by what each does with a value: splits it into words
+#: (``split``), takes it (``value``), or takes none (``flag``; a signal only joined by ``=``).
+_ENV_LONG: Mapping[str, str] = {
+    "split-string": "split",
+    "unset": "value",
+    "chdir": "value",
+    "argv0": "value",
+    "ignore-environment": "flag",
+    "null": "flag",
+    "block-signal": "flag",
+    "default-signal": "flag",
+    "ignore-signal": "flag",
+    "list-signal-handling": "flag",
+    "debug": "flag",
+    "help": "flag",
+    "version": "flag",
+}
 
 
-def _env_split(words: list[str]) -> list[str]:
-    """``env``'s words with each string it splits itself put in as the words it makes of it:
+def _env_long(option: str) -> str:
+    """What ``env`` does with a long option's value (:data:`_ENV_LONG`), by GNU's prefix rule:
+    an abbreviation counts as every option it may stand for (``--un`` is ``--unset``), the
+    string it splits first."""
+    kinds = {kind for full, kind in _ENV_LONG.items() if full.startswith(option)}
+    return "split" if "split" in kinds else "value" if "value" in kinds else "flag"
+
+
+def _env_options(pending: deque[str]) -> None:
+    """Take ``env``'s options off the front of ``pending`` (its words after ``env``), each
+    value too, and put each string it splits back in front as the words it makes of it:
     ``-S '<words>'``, ``-S'<words>'``, ``--split-string=<words>`` (or any prefix, as env takes
     one), and ``-S`` last among its short options (``-iS``). ``env -S 'git push' -f`` runs
     ``git push -f``, and the string may hold env's own options and assignments first."""
-    at = 1
-    while at < len(words) and words[at].startswith("-") and words[at] not in {"-", "--"}:
-        word = words[at]
+    while pending and pending[0].startswith("-"):
+        word = pending.popleft()
+        if word == "--":
+            return
         if word.startswith("--"):
-            option, attached, value = word.partition("=")
-            if "split-string".startswith(option[2:]):
-                string = value if attached else "".join(words[at + 1 : at + 2])
-                words = [*words[:at], *_env_words(string), *words[at + (1 if attached else 2) :]]
-                continue
-            at += 1 if attached or option not in _WRAPPERS["env"] else 2
+            option, joined, value = word.partition("=")
+            kind = _env_long(option[2:])
+            if kind == "split":
+                string = value if joined else (pending.popleft() if pending else "")
+                pending.extendleft(reversed(_env_words(string)))
+            elif kind == "value" and not joined and pending:
+                pending.popleft()
             continue
         for n, letter in enumerate(word[1:], 1):
             if letter == "S":
-                string = word[n + 1 :] or "".join(words[at + 1 : at + 2])
-                before = [word[:n]] if n > 1 else []
-                after = words[at + (1 if word[n + 1 :] else 2) :]
-                words = [*words[:at], *before, *_env_words(string), *after]
-                at += len(before)
+                string = word[n + 1 :] or (pending.popleft() if pending else "")
+                pending.extendleft(reversed(_env_words(string)))
                 break
             if letter in _ENV_VALUED:
-                at += 1 if word[n + 1 :] else 2
+                if not word[n + 1 :] and pending:
+                    pending.popleft()
                 break
-        else:
-            at += 1
-    return words
 
 
 def _env_words(string: str) -> list[str]:
@@ -674,7 +877,18 @@ def _env_words(string: str) -> list[str]:
         return string.split()
 
 
-_REDIRECTION = re.compile(r"[<>&]*[<>][<>&|]*-?")
+_REDIRECT_CHARS = frozenset("<>&|")
+
+
+def _is_redirection(word: str) -> bool:
+    """Whether ``word`` is a redirection's operator (``>``, ``2>&``, ``<<-``, ``&>>``, ``>|``):
+    ``&``, ``<`` and ``>`` to its first ``<`` or ``>``, those and ``|`` after it, a ``-`` last.
+    Read by hand, in one pass: a pattern for it backtracks on a long word of them."""
+    body = word.removesuffix("-")
+    if not body or not _REDIRECT_CHARS.issuperset(body):
+        return False
+    arrows = [at for at in (body.find("<"), body.find(">")) if at >= 0]
+    return bool(arrows) and "|" not in body[: min(arrows)]
 
 
 def _without_redirections(words: list[str]) -> list[str]:
@@ -684,9 +898,9 @@ def _without_redirections(words: list[str]) -> list[str]:
     at = 0
     while at < len(words):
         word = words[at]
-        if _REDIRECTION.fullmatch(word):
+        if _is_redirection(word):
             at += 2
-        elif word.isdigit() and at + 1 < len(words) and _REDIRECTION.fullmatch(words[at + 1]):
+        elif word.isdigit() and at + 1 < len(words) and _is_redirection(words[at + 1]):
             at += 3
         else:
             kept.append(word)
@@ -694,9 +908,10 @@ def _without_redirections(words: list[str]) -> list[str]:
     return kept
 
 
-def _shell_script(args: Sequence[str]) -> str | None:
-    """The script of ``sh -c '<script>'`` (``-c`` alone or among other letters: ``-ec``)."""
-    at = 0
+def _shell_script(args: Sequence[str], start: int = 0) -> str | None:
+    """The script of ``sh -c '<script>'`` (``-c`` alone or among other letters: ``-ec``), its
+    words from ``start`` in ``args``."""
+    at = start
     while at < len(args):
         word = args[at]
         if word in {"-o", "+o", "-O", "+O"}:
@@ -707,6 +922,56 @@ def _shell_script(args: Sequence[str]) -> str | None:
         if not word.startswith(("-", "+")):
             return None
         at += 1
+    return None
+
+
+def _options_end(
+    args: Sequence[str], valued: str, valued_long: frozenset[str] = frozenset(), start: int = 0
+) -> int:
+    """Where the options from ``start`` in ``args`` end: at the first word that is none, or
+    after ``--``. A short option in ``valued`` takes the rest of its word or the next word
+    (``-p 22``, ``-p22``, ``-tp 22``), a long one in ``valued_long`` the next word unless one
+    is joined by ``=``."""
+    at = start
+    while at < len(args):
+        word = args[at]
+        if word == "--":
+            return at + 1
+        if not word.startswith("-") or word == "-":
+            return at
+        at += 1
+        if word.startswith("--"):
+            at += 1 if "=" not in word and word in valued_long else 0
+            continue
+        for n, letter in enumerate(word[1:], 1):
+            if letter in valued:
+                at += 0 if word[n + 1 :] else 1
+                break
+    return at
+
+
+def _su_script(args: Sequence[str]) -> str | None:
+    """The command ``su`` (or ``runuser``) hands its shell: ``-c <command>``, ``-c`` last among
+    its short options (``-lc``), ``--command``, ``--session-command`` or a prefix of either,
+    before its user or after it; None where there is none."""
+    at = 0
+    while at < len(args):
+        word = args[at]
+        at += 1
+        if word.startswith("--"):
+            option, joined, value = word.partition("=")
+            name = option[2:]
+            if name and ("command".startswith(name) or "session-command".startswith(name)):
+                return value if joined else (args[at] if at < len(args) else None)
+            at += 1 if not joined and option in _SU_VALUED_LONG else 0
+            continue
+        if word.startswith("-") and len(word) > 1:
+            for n, letter in enumerate(word[1:], 1):
+                if letter == "c":
+                    return word[n + 1 :] or (args[at] if at < len(args) else None)
+                if letter in _SU_VALUED:
+                    at += 0 if word[n + 1 :] else 1
+                    break
     return None
 
 
@@ -774,39 +1039,161 @@ def _flag_value(args: Sequence[str], flag: str) -> str | None:
     return None
 
 
-def _http(args: Sequence[str], found: set[str]) -> None:
+#: What marks a request as one to GitHub's API: its host, an Enterprise server's path, GraphQL.
+_API_MARK = re.compile(r"api\.github\.com|/api/v3/|/graphql\b")
+_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"})
+#: Methods that change nothing on the server.
+_READS = frozenset({"GET", "HEAD", "OPTIONS"})
+#: httpie and xh, which take a method as a word of its own (``http DELETE <url>``).
+_HTTPIE = frozenset({"http", "https", "xh", "xhs"})
+#: ``curl``'s short options that take a value: the rest of their word, or the next word.
+_CURL_VALUED = frozenset("AbcCdDeEFHKmoPQrtTuUwxXyYz")
+#: Long options of ``curl``, ``wget`` and httpie whose value is the next word.
+_HTTP_VALUED_LONG = frozenset(
+    {
+        "--header",
+        "--data",
+        "--data-raw",
+        "--data-binary",
+        "--data-urlencode",
+        "--data-ascii",
+        "--json",
+        "--form",
+        "--form-string",
+        "--user",
+        "--proxy-user",
+        "--user-agent",
+        "--cookie",
+        "--cookie-jar",
+        "--output",
+        "--referer",
+        "--write-out",
+        "--config",
+        "--oauth2-bearer",
+        "--upload-file",
+        "--request",
+        "--method",
+        "--url",
+        "--post-data",
+        "--post-file",
+        "--body-data",
+        "--body-file",
+        "--password",
+        "--http-user",
+        "--http-password",
+        "--output-document",
+        "--auth",
+        "--session",
+    }
+)
+#: Short options of ``wget`` and httpie whose value is the next word.
+_HTTP_VALUED_SHORT = frozenset({"-O", "-o", "-a", "-A", "-U", "-e", "-i", "-P"})
+
+
+def _http(name: str, args: Sequence[str], found: set[str]) -> None:
     """A request to GitHub's API through an HTTP client: ``curl -X DELETE …/git/refs/…``, a
     ``PATCH`` there with ``force``, a ``PUT`` on ``…/pulls/<n>/merge``, a GraphQL mutation;
-    a GraphQL body from a file, unread."""
+    a GraphQL body from a file, and a write to a URL only the shell knows that may be
+    GitHub's API (:func:`_hidden_api`), unread."""
+    sent, targets = _http_request(name, args)
+    if sent not in _READS and any(_hidden_api(word) for word in targets):
+        found.add(UNREAD)  # a write to what may be GitHub's API, its URL only the shell knows
     said = " ".join(args)
-    if not re.search(r"api\.github\.com|/api/v3/|/graphql\b", said):
+    if not _API_MARK.search(said):
         return
-    method: str | None = None
-    for at, word in enumerate(args):
-        if word in {"-X", "--request", "--method"} and at + 1 < len(args):
-            method = args[at + 1].upper()
-        elif word.startswith(("--request=", "--method=")):
-            method = word.split("=", 1)[1].upper()
-        elif word.startswith("-X") and len(word) > 2:
-            method = word[2:].upper()
-        elif word in {"DELETE", "PATCH", "PUT", "POST"}:  # httpie's and xh's method word
-            method = word
-    body = re.search(r"(?:^|\s)(?:-d|--data\S*|--json|-F|--form|--post-data|--post-file)\b", said)
-    sent = method or ("POST" if body else "GET")
-    if any(_REPO_PATH.search(word) for word in args) and method == "DELETE":
+    if sent == "DELETE" and any(_repo_path(word) for word in args):
         found.add(REPO_DELETE)
-    if any(_MERGES_PATH.search(word) for word in args) and sent == "POST":
+    if sent == "POST" and any(_merges_path(word) for word in args):
         found.add(BRANCH_MERGE)
     if "graphql" in said:
         _graphql(said, found)
         if re.search(r"(?:^|\s)(?:-d|--data\S*|-T|--upload-file|-F)\s*@|--post-file", said):
             found.add(UNREAD)  # the query in a file rlx never reads
-    if "git/refs/" in said and method == "DELETE":
+    if "git/refs/" in said and sent == "DELETE":
         found.add(DELETE)
-    elif "git/refs/" in said and method == "PATCH" and ("force" in said.lower() or "@" in said):
+    elif "git/refs/" in said and sent == "PATCH" and ("force" in said.lower() or "@" in said):
         found.add(FORCE)
-    elif method == "PUT" and re.search(r"pulls/[^/\s]+/merge\b", said):
+    elif sent == "PUT" and re.search(r"pulls/[^/\s]+/merge\b", said):
         found.add(MERGE)
+
+
+def _http_request(name: str, args: Sequence[str]) -> tuple[str, list[str]]:
+    """The method a request sends: the one named (``-X``, ``-sXDELETE``, ``--request``,
+    ``--method``, httpie's word), else PUT with an upload, POST with a body (unless ``-G``),
+    GET; and the words that may be its URL, every one that is no option nor an option's
+    value."""
+    method: str | None = None
+    body = upload = get = False
+    targets: list[str] = []
+    at = 0
+    while at < len(args):
+        word = args[at]
+        at += 1
+        if word == "--":
+            targets += args[at:]
+            break
+        if word.startswith("--"):
+            option, joined, value = word.partition("=")
+            if not joined and option in _HTTP_VALUED_LONG and at < len(args):
+                value, at = args[at], at + 1
+            if option in {"--request", "--method"}:
+                method = value.upper()
+            elif option == "--url":
+                targets.append(value)
+            elif option == "--get":
+                get = True
+            elif option == "--head":
+                method = method or "HEAD"
+            elif option == "--upload-file":
+                upload = True
+            elif option.startswith(("--data", "--json", "--form", "--post-")):
+                body = True
+            continue
+        if word.startswith("-") and len(word) > 1:
+            if name != "curl":
+                at += 1 if word in _HTTP_VALUED_SHORT and at < len(args) else 0
+                continue
+            for n, letter in enumerate(word[1:], 1):
+                get = get or letter == "G"
+                if letter == "I":
+                    method = method or "HEAD"
+                if letter in _CURL_VALUED:
+                    value = word[n + 1 :]
+                    if not value and at < len(args):
+                        value, at = args[at], at + 1
+                    if letter == "X":
+                        method = value.upper()
+                    body = body or letter in "dF"
+                    upload = upload or letter == "T"
+                    break
+            continue
+        if word in _METHODS or (
+            name in _HTTPIE and not targets and word.isalpha() and word.upper() in _METHODS
+        ):
+            method = word.upper()  # httpie's and xh's method word
+            continue
+        if name in _HTTPIE and targets and "=" in word and "==" not in word:
+            body = True  # an httpie data field: its request is a POST
+        targets.append(word)
+    sent = method or ("PUT" if upload else "POST" if body and not get else "GET")
+    return sent, targets
+
+
+def _hidden_api(word: str) -> bool:
+    """Whether ``word``, a URL handed to an HTTP client, may be GitHub's API with only the
+    shell knowing: its host is a ``$VAR`` or a ``$(…)``, whole or in part
+    (``"$API/git/refs/heads/main"``, ``https://$HOST/…``), or it is GitHub's API with its path
+    one (``https://api.github.com/$P``). One whose host is written out, and is no GitHub API's
+    (``http://localhost:$PORT/x``), is not; nor is a header or a field (``name=$V``)."""
+    if not _unknowable(word):
+        return False
+    seen = re.split(r"[$`]", word, maxsplit=1)[0]
+    if "=" in seen or any(char.isspace() for char in seen):
+        return False
+    host = seen.split("://", 1)[-1]
+    if not any(stop in host for stop in "/:?#"):
+        return True  # its host, or part of it, only the shell knows
+    return _API_MARK.search(seen) is not None
 
 
 def _graphql(said: str, found: set[str]) -> None:
@@ -845,7 +1232,8 @@ def _sets_push(sub: str, args: Sequence[str]) -> bool:
 
 
 _GIT_CONFIG_ENV = re.compile(r"(GIT_CONFIG_PARAMETERS|GIT_CONFIG_KEY_\d+)=(.*)", re.DOTALL)
-_PARAMETER_PUSH = re.compile(r"alias\.|remote\.[^=\s']*\.(?:push|mirror)\b", re.IGNORECASE)
+#: A remote's push or mirror key, after its ``remote.`` (``remote.origin.push``).
+_PUSH_KEY_END = re.compile(r"\.(?:push|mirror)\b")
 
 
 def _sets_git_config(word: str) -> bool:
@@ -855,8 +1243,21 @@ def _sets_git_config(word: str) -> bool:
     if match is None:
         return False
     if match.group(1) == "GIT_CONFIG_PARAMETERS":
-        return _PARAMETER_PUSH.search(match.group(2)) is not None
+        return _parameters_rewrite_push(match.group(2))
     return _rewrites_push(match.group(2))
+
+
+def _parameters_rewrite_push(value: str) -> bool:
+    """Whether ``GIT_CONFIG_PARAMETERS``'s ``value`` sets an alias, or a remote's push or
+    mirror key: each key it holds, its pieces between ``=``, blanks and quotes, read once."""
+    value = value.lower()
+    if "alias." in value:
+        return True
+    for piece in re.split(r"[=\s']", value):
+        at = piece.find("remote.")
+        if at >= 0 and _PUSH_KEY_END.search(piece, at + len("remote.")) is not None:
+            return True
+    return False
 
 
 def _rewrites_push(setting: str) -> bool:
@@ -866,6 +1267,28 @@ def _rewrites_push(setting: str) -> bool:
     return key.startswith("alias.") or (
         key.startswith("remote.") and key.endswith((".push", ".mirror"))
     )
+
+
+#: ``gh``'s options, across its commands, that take the next word as their value.
+_GH_VALUED = frozenset(
+    {
+        "-R",
+        "--repo",
+        "-H",
+        "--header",
+        "--jq",
+        "-q",
+        "--template",
+        "-t",
+        "--hostname",
+        "-p",
+        "--preview",
+        "--cache",
+    }
+)
+#: The values of ``gh pr close``, ``gh release delete`` and ``gh repo sync`` options: a word
+#: only the shell knows there is a comment, a repository or a branch, no flag.
+_GH_VALUES = _GH_VALUED | {"-c", "--comment", "-b", "--branch", "-s", "--source"}
 
 
 def _gh(args: Sequence[str], found: set[str]) -> None:
@@ -891,20 +1314,7 @@ def _gh(args: Sequence[str], found: set[str]) -> None:
             from_file = True
             at += 0 if "=" in word else 1
             continue
-        if word in {
-            "-R",
-            "--repo",
-            "-H",
-            "--header",
-            "--jq",
-            "-q",
-            "--template",
-            "-t",
-            "--hostname",
-            "-p",
-            "--preview",
-            "--cache",
-        }:
+        if word in _GH_VALUED:
             at += 1
             continue
         if word in {"-X", "--method"}:
@@ -914,36 +1324,51 @@ def _gh(args: Sequence[str], found: set[str]) -> None:
         if word.startswith("--method="):
             method = word.split("=", 1)[1].upper()
             continue
-        if word.startswith("-X") and len(word) > 2:
-            method = word[2:].upper()
-            continue
+        if word.startswith("-") and not word.startswith("--") and "X" in word:
+            flags, _, value = word[1:].partition("X")  # `-XDELETE`, `-iX DELETE`
+            if set(flags) <= {"i"}:
+                if not value and at < len(args):
+                    value, at = args[at], at + 1
+                method = value.upper()
+                continue
         if word.startswith("-"):
             continue
         plain.append(word)
-    if plain[:1] != ["api"] and any(_unknowable(word) for word in plain[:2]):
+    command = plain[:2]
+    if plain[:1] != ["api"] and any(_unknowable(word) for word in command):
         found.add(UNREAD)  # `gh $SUB …`, `gh pr $ACTION`: a merge, for all rlx knows
-    elif plain[:2] == ["pr", "merge"]:
+    elif command == ["pr", "merge"]:
         found.add(MERGE)
-    elif (plain[:2] == ["release", "delete"] and "--cleanup-tag" in args) or (
-        plain[:2] == ["pr", "close"] and _deletes_branch(args)
-    ):
-        found.add(DELETE)
-    elif plain[:2] == ["repo", "delete"]:
+    elif command in (["pr", "close"], ["release", "delete"], ["repo", "sync"]):
+        deletes = (command == ["pr", "close"] and _deletes_branch(args)) or (
+            command == ["release", "delete"] and _gh_set(args, "--cleanup-tag")
+        )
+        if deletes:
+            found.add(DELETE)
+        elif command == ["repo", "sync"] and _gh_set(args, "--force"):
+            found.add(FORCE)  # the fork's branch reset to its source's, by force
+        elif _gh_unknown(args):
+            found.add(UNREAD)  # `gh pr close 5 $FLAGS`: a `-d`, for all rlx knows
+    elif command == ["repo", "delete"]:
         found.add(REPO_DELETE)
+    elif command in (["alias", "set"], ["alias", "import"]):
+        found.add(UNREAD)  # a name that later runs `gh pr merge`, for all rlx knows
     elif plain[:1] == ["api"] and len(plain) > 1:
         endpoint = plain[1]
         said = "\n".join(fields)
         # gh api's own default: POST when it sends fields or a body, else GET
         sent = method or ("POST" if fields or from_file else "GET")
-        if endpoint.strip("/") == "graphql":
+        path = endpoint.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+        queried = any(field.startswith("query=") for field in fields)
+        if path == "graphql" or path.endswith("/graphql") or (_unknowable(path) and queried):
             if from_file or any(
                 field.startswith("query=") and field[6:7] in {"$", "@", "`"} for field in fields
             ):
                 found.add(UNREAD)  # a query from a file, stdin or a variable: never read
             _graphql(said, found)
-        elif method == "DELETE" and _REPO_PATH.search(endpoint):
+        elif method == "DELETE" and _repo_path(endpoint):
             found.add(REPO_DELETE)
-        elif sent == "POST" and _MERGES_PATH.search(endpoint):
+        elif sent == "POST" and _merges_path(endpoint):
             found.add(BRANCH_MERGE)
         elif method == "DELETE" and "git/refs/" in endpoint:
             found.add(DELETE)
@@ -954,6 +1379,29 @@ def _gh(args: Sequence[str], found: set[str]) -> None:
             found.add(MERGE)
         elif method in {"DELETE", "PATCH", "PUT"} and _unknowable(endpoint):
             found.add(UNREAD)  # a rewrite of an endpoint rlx cannot read
+
+
+def _gh_set(args: Sequence[str], flag: str) -> bool:
+    """Whether a ``gh`` boolean ``flag`` is set: alone, or ``=`` anything but false."""
+    for word in args:
+        option, joined, value = word.partition("=")
+        if option == flag and (not joined or value.lower() not in {"false", "f", "0"}):
+            return True
+    return False
+
+
+def _gh_unknown(args: Sequence[str]) -> bool:
+    """Whether any of a ``gh`` command's words, but an option's value (:data:`_GH_VALUES`), is
+    only known once the shell expands it: it may be a flag (``gh pr close 5 $FLAGS``)."""
+    at = 0
+    while at < len(args):
+        word = args[at]
+        at += 1
+        if word in _GH_VALUES:
+            at += 1
+        elif _unknowable(word) and word.split("=", 1)[0] not in _GH_VALUES:
+            return True
+    return False
 
 
 def _deletes_branch(args: Sequence[str]) -> bool:
@@ -982,12 +1430,19 @@ MODE_NAMES: Mapping[str, str] = {
     "yolo": "Ask When Needed (--yolo)",
     "auto": "Never Ask (--auto)",
 }
+#: The modes in which Kimi Code asks a person what its ask rule matches: Always Ask and Ask
+#: When Needed. Any other, Never Ask or one rlx does not know, counts as Never Ask.
+ASKING_MODES = frozenset({"manual", "yolo"})
 
 
 def session_modes(home: Path, session_id: str) -> dict[str, str] | None:
     """Each agent's last ``permission.set_mode`` in ``session_id``'s wire journals under
     ``home`` (``sessions/<workdir>/<id>/agents/<agent>/wire.jsonl``), by agent id: ``{}``
-    for a session that recorded none (Always Ask), ``None`` for no such session."""
+    for a session that recorded none (Always Ask), ``None`` for no such session.
+
+    A journal it cannot open or read raises :class:`OSError`, and a mode record it cannot
+    parse :class:`ValueError`: the session's mode is unknown then, which is no Always Ask. A
+    mode recorded as no string is kept as its JSON (``null``), a mode rlx does not know."""
     if not _SESSION_ID.fullmatch(session_id):
         return None
     sessions = sorted((home / "sessions").glob(f"*/{session_id}"))
@@ -995,25 +1450,31 @@ def session_modes(home: Path, session_id: str) -> dict[str, str] | None:
         return None
     modes: dict[str, str] = {}
     for session in sessions:
-        for wire in sorted(session.glob("agents/*/wire.jsonl")):
+        try:
+            with os.scandir(session / "agents") as entries:
+                agents = sorted(entry.name for entry in entries if entry.is_dir())
+        except FileNotFoundError:
+            continue  # no agent has journaled yet
+        for agent in agents:
+            wire = session / "agents" / agent / "wire.jsonl"
             try:
-                with wire.open(encoding="utf-8", errors="replace") as lines:
-                    for line in lines:
-                        if "permission.set_mode" not in line:
-                            continue
-                        try:
-                            record = json.loads(line)
-                        except ValueError:
-                            continue
-                        if (
-                            isinstance(record, dict)
-                            and record.get("type") == "permission.set_mode"
-                            and isinstance(record.get("mode"), str)
-                        ):
-                            agent = record.get("agentId")
-                            modes[str(agent) if agent else wire.parent.name] = record["mode"]
-            except OSError:
-                continue
+                journal = wire.open(encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                continue  # an agent that has journaled nothing yet
+            with journal as lines:
+                for line in lines:
+                    if "permission.set_mode" not in line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except ValueError as exc:
+                        raise ValueError(f"{wire} holds a mode record rlx cannot parse") from exc
+                    if isinstance(record, dict) and record.get("type") == "permission.set_mode":
+                        mode = record.get("mode")
+                        recorded = record.get("agentId")
+                        modes[str(recorded) if recorded else agent] = (
+                            mode if isinstance(mode, str) else json.dumps(mode)
+                        )
     return modes
 
 
@@ -1123,20 +1584,23 @@ def decide(
     if home is None:
         return _refuse(what, "rlx's hook was not told which Kimi Code home it runs for")
     session = payload.get("session_id")
-    modes = session_modes(home, session) if isinstance(session, str) else None
+    try:
+        modes = session_modes(home, session) if isinstance(session, str) else None
+    except (OSError, ValueError) as exc:
+        return _refuse(
+            what,
+            f"rlx could not read session {session!r}'s journal ({exc}), so it cannot tell "
+            "which permission mode it runs in, nor whether anyone would answer",
+        )
     if modes is None:
         return _refuse(
             what,
             f"rlx could not find session {session!r} under {home / 'sessions'}, so it cannot "
             "tell which permission mode it runs in, nor whether anyone would answer",
         )
-    if "auto" in modes.values():
-        return _refuse(
-            what,
-            f"this Kimi Code session runs in {MODE_NAMES['auto']}, where Kimi Code approves "
-            "every ask itself and nobody answers. Ask the person to run it, or to start the "
-            "agent in Ask When Needed or Always Ask",
-        )
+    unasked = sorted(set(modes.values()) - ASKING_MODES)
+    if unasked:
+        return _refuse(what, _nobody_answers(unasked))
     missing = rule_missing(home)
     if missing is not None:
         from aisquare.core import program  # the standard library's weight: kept off the hot path
@@ -1155,6 +1619,21 @@ def decide(
         return None  # marked already: the rule asks
     marked = f"{MARK}, {what} &&\n{command}"
     return {"hookSpecificOutput": {"updatedInput": {**tool_input, "command": marked}}}
+
+
+def _nobody_answers(modes: Sequence[str]) -> str:
+    """Why a session in ``modes``, none of :data:`ASKING_MODES`, is refused: nobody answers."""
+    if "auto" in modes:
+        where = f"{MODE_NAMES['auto']}, where Kimi Code approves every ask itself"
+    else:
+        where = (
+            f"permission mode {modes[0]!r}, which rlx does not know to ask a person, so it "
+            "counts as Never Ask"
+        )
+    return (
+        f"this Kimi Code session runs in {where} and nobody answers. Ask the person to run "
+        "it, or to start the agent in Ask When Needed or Always Ask"
+    )
 
 
 def read_only(environ: Mapping[str, str]) -> bool:
@@ -1192,9 +1671,19 @@ def _refuse(what: str, why: str) -> dict[str, Any]:
     }
 
 
+def _asked_about(payload: Mapping[str, Any]) -> bool:
+    """Whether ``payload`` is a shell command :func:`findings` finds anything in (it raises
+    nothing: what it cannot read is :data:`UNREAD`)."""
+    tool_input = payload.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    return isinstance(command, str) and bool(findings(command))
+
+
 def main(argv: Sequence[str]) -> int:
     """``aisquare hook kimi-asks [--config-dir <home>]``: the payload on stdin, the reply on
-    stdout. Exits 0 always: a reply it cannot make lets the call run, as Kimi Code would."""
+    stdout. Exits 0 always. A reply it cannot make refuses a call that may matter (one that
+    names ``git`` or ``gh``, or one :func:`findings` finds anything in), and lets the rest run,
+    as Kimi Code would."""
     home: Path | None = None
     args = list(argv)
     for at, word in enumerate(args):
@@ -1213,7 +1702,7 @@ def main(argv: Sequence[str]) -> int:
         reply = decide(payload, home)
     except Exception as exc:  # a reply it could not make: refused where it may matter
         reply = _refuse(UNREAD, f"rlx's hook failed ({type(exc).__name__}: {exc})")
-        if not _MENTIONS.search(raw):
+        if not _MENTIONS.search(raw) and not _asked_about(payload):
             reply = None
     if reply is not None:
         # ASCII alone, escapes for the rest: a Windows pipe in its ANSI code page takes it

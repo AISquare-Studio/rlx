@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from importlib import import_module
 from pathlib import Path
@@ -554,13 +555,19 @@ def test_a_hook_that_fails_refuses_whatever_names_git_or_gh(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A reply it could not make (a bug, a surprise in the payload) refuses a command that
-    names ``git`` or ``gh`` at all, and lets the rest run, as a hook that is not there would."""
+    names ``git`` or ``gh`` at all, or one the check finds anything in, and lets the rest run,
+    as a hook that is not there would."""
 
     def broken(payload: Any, home: Any) -> None:
         raise RuntimeError("a fixture's fault")
 
     monkeypatch.setattr(kimi_asks, "decide", broken)
-    for command, refused in (("git status", True), ("gh pr view", True), ("ls -la", False)):
+    for command, refused in (
+        ("git status", True),
+        ("gh pr view", True),
+        ("curl -X DELETE https://api.github.com/repos/o/r", True),  # found, though it names neither
+        ("ls -la", False),
+    ):
         stdin = io.TextIOWrapper(io.BytesIO(json.dumps(_payload(command)).encode()))
         monkeypatch.setattr(sys, "stdin", stdin)
         assert kimi_asks.main([]) == 0
@@ -768,6 +775,257 @@ def test_its_reply_reaches_a_cp1252_pipe_whole(tmp_path: Path) -> None:
     assert (ran.returncode, ran.stderr) == (0, b"")
     assert ran.stdout.isascii()
     assert json.loads(ran.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+# ---- further spellings, speed, and what it cannot read ----------------------------------
+
+#: The way an agent commits, pushes and opens a pull request, each body with an apostrophe,
+#: and a command between the two.
+TWO_BODIES = (
+    "git commit -F - <<'EOF'\nDon't crash on empty input\nEOF\n{}\n"
+    "gh pr create --title \"Fix crash\" --body-file - <<'EOF'\nThis PR doesn't change the "
+    "API.\nEOF"
+)
+MERGE_MUTATION = 'mutation{mergePullRequest(input:{pullRequestId:"P"}){clientMutationId}}'
+DELETE_REPO = "curl -X DELETE https://api.github.com/repos/o/r"
+
+#: Each a push, a delete or a merge (or what rlx cannot read around one), in spellings beyond
+#: the ones above: asked where a person answers, refused in Never Ask.
+FURTHER = {
+    # a command between two here-documents whose bodies each hold an apostrophe
+    TWO_BODIES.format("git push -f origin main"): FORCE,
+    TWO_BODIES.format("git push --force-with-lease origin feature"): FORCE,
+    TWO_BODIES.format("git push origin --delete old-feature"): DELETE,
+    TWO_BODIES.format("gh pr merge 12 --squash"): MERGE,
+    # gh's other forms: a fork reset, GraphQL at its full URL, an alias, flags in a variable
+    "gh repo sync o/fork --force": FORCE,
+    "gh repo sync --force=true": FORCE,
+    f"gh api https://api.github.com/graphql -f query='{MERGE_MUTATION}'": MERGE,
+    f"gh api /graphql/ -f query='{MERGE_MUTATION}'": MERGE,
+    "gh alias set pm 'pr merge'": kimi_asks.UNREAD,
+    "gh alias import aliases.yml": kimi_asks.UNREAD,
+    "$GH pr close 5 --delete-branch": kimi_asks.UNREAD,
+    "gh pr close 5 $FLAGS": kimi_asks.UNREAD,
+    "gh release delete v1 $FLAGS": kimi_asks.UNREAD,
+    # HTTP: a method among combined short flags; a write to a URL only the shell knows
+    "curl -sXDELETE https://api.github.com/repos/o/r/git/refs/heads/main": DELETE,
+    "curl -sX DELETE https://api.github.com/repos/o/r": REPO_DELETE,
+    'API=https://api.github.com/repos/o/r; curl -X DELETE "$API/git/refs/heads/main"': (
+        kimi_asks.UNREAD
+    ),
+    'wget --method=DELETE "$API/git/refs/heads/main"': kimi_asks.UNREAD,
+    'http DELETE "$API/git/refs/heads/main"': kimi_asks.UNREAD,
+    'curl -X POST "https://$HOST/graphql" -d @mutation.json': kimi_asks.UNREAD,
+    'curl -d \'{"base": "main", "head": "x"}\' "$API/merges"': kimi_asks.UNREAD,
+    # env: its long options by any prefix, and BSD's and macOS's valued options, before -S
+    "env --un X -S 'git push -f origin main'": FORCE,
+    "env --ch /tmp -S 'git push -f origin main'": FORCE,
+    "env --unset=X --split 'gh pr merge 3'": MERGE,
+    "env -L user -S 'git push -f origin main'": FORCE,
+    "env -U user -S 'git push -f origin main'": FORCE,
+    "env -P /bin -S 'git push -f origin main'": FORCE,
+    # a command line another program hands a shell
+    "ssh host 'git push -f origin main'": FORCE,
+    "ssh -p 22 host -t 'cd repo && gh pr merge 3'": MERGE,
+    "watch 'git push -f origin main'": FORCE,
+    "watch -n 5 -d git push --delete origin x": DELETE,
+    "su -c 'git push -f origin main'": FORCE,
+    "su bob -c 'gh pr merge 3'": MERGE,
+    "su -lc 'git push origin :old' bob": DELETE,
+    # a shell a launcher starts, reading its script from a pipe
+    "printf 'git push -f origin main' | uv run bash": kimi_asks.UNREAD,
+    "printf 'git push -f origin main' | docker exec -i c sh": kimi_asks.UNREAD,
+    "printf 'gh pr merge 3' | ssh host": kimi_asks.UNREAD,
+    # a comment to the reader where a shell reads a quote or an expansion, and runs on
+    'x="${y:-"a #"}"; git push --force origin main': kimi_asks.UNREAD,
+    'x="`echo "hi #"`"; git push --force origin main': kimi_asks.UNREAD,
+    "echo $'it\\'s #'; git push --force origin main": kimi_asks.UNREAD,
+    'echo "lock.$$(pid #1)"; git push --force origin main': kimi_asks.UNREAD,
+    # nested deeper than it reads
+    "eval " * 7 + DELETE_REPO: kimi_asks.UNREAD,
+    "find . -maxdepth 0 -exec " * 1000 + DELETE_REPO + " ;": kimi_asks.UNREAD,
+    # a git or gh named by its path among another program's words, then a $VAR
+    'cp -r ~/.config/gh "$BACKUP"': kimi_asks.UNREAD,
+    'cp /usr/bin/git "$TMP/"': kimi_asks.UNREAD,
+}
+
+#: The guard's own controls: refused in Never Ask as ever.
+CONTROLS = {
+    "git push -f origin main": FORCE,
+    "git push origin +HEAD:main": FORCE,
+    "gh pr merge 5 --auto": MERGE,
+    DELETE_REPO: REPO_DELETE,
+}
+
+#: Plain reads, and look-alikes of the spellings above: each runs unasked in Never Ask.
+RUNS = [
+    "git status",
+    "git log --oneline -5",
+    "git diff HEAD~1",
+    "gh pr view 5",
+    "gh pr list",
+    "curl https://api.github.com/repos/o/r",
+    "curl -fsSL https://example.com/install.sh",
+    "ssh host 'git status'",
+    "ssh -p 22 -i ~/.ssh/id host git log --oneline",
+    "ssh -T git@github.com",
+    "watch -n 5 'gh pr list'",
+    "watch -d git status",
+    "su -c 'git log' bob",
+    "curl -X POST http://localhost:$PORT/api -d '{}'",
+    'curl -H "Authorization: token $TOKEN" https://api.github.com/repos/o/r',
+    'curl -sSfL "$URL" -o out',
+    'curl -LO "$URL"',
+    'wget -O "$OUT" https://example.com/x',
+    'http GET "$API/repos/o/r"',
+    'curl -X POST https://hooks.example.com/services/x -d "$PAYLOAD"',
+    "printf 'git status' | uv run bash",
+    "cat notes | ssh host 'cat > /tmp/x'",
+    "kubectl exec -i pod -- sh -c 'ls'",
+    "# git push origin topic later\ngit push origin topic",
+    "git add -A  # stage it all, then git push\ngit push origin topic",
+    "# check CI via gh api\ngh api repos/o/r/actions/runs",
+    'echo "$(date) # not a comment"; git push origin main',
+    "git commit -F - <<'EOF'\n# Don't force push yet\nEOF\ngit push origin topic",
+    'gh pr close 5 -c "$MSG"',
+    'gh pr close 5 --comment="$MSG"',
+    "gh repo sync o/fork",
+    'gh repo sync o/fork --branch "$B"',
+    "gh alias list",
+    "gh api https://api.github.com/graphql -f query='query { viewer { login } }'",
+    "env --un X git push origin main",
+    "grep -rn 'git push --force' docs/",
+    "find . -name '*.py' -exec grep -l 'git push' {} +",
+]
+
+#: Long commands a reader that backtracks takes minutes over, past the hook's timeout, and
+#: the finding each holds at its end.
+SLOW = {
+    "gh;" * 2000 + "git push -f origin main": FORCE,
+    "git status\n" * 1400 + "gh pr merge 5": MERGE,
+    "x" + " git status" * 1400 + "; gh pr merge 5": MERGE,
+}
+
+
+@pytest.mark.parametrize("command", sorted(FURTHER), ids=lambda command: command[:48])
+def test_each_further_spelling_is_asked_where_a_person_answers_and_refused_where_not(
+    tmp_path: Path, command: str
+) -> None:
+    assert FURTHER[command] in kimi_asks.findings(command)
+    _marked(kimi_asks.decide(_payload(command), _home(tmp_path / "y", "yolo")))
+    reason = _refused(kimi_asks.decide(_payload(command), _home(tmp_path / "a", "auto")))
+    assert "Never Ask (--auto)" in reason
+
+
+@pytest.mark.parametrize("command", sorted(CONTROLS))
+def test_the_guards_controls_are_still_refused_in_never_ask(tmp_path: Path, command: str) -> None:
+    assert CONTROLS[command] in kimi_asks.findings(command)
+    reason = _refused(kimi_asks.decide(_payload(command), _home(tmp_path, "auto")))
+    assert reason.startswith(f"Not run. rlx asks a person before {CONTROLS[command]}")
+
+
+@pytest.mark.parametrize("command", RUNS)
+def test_plain_reads_and_look_alikes_run_unasked_in_never_ask(tmp_path: Path, command: str) -> None:
+    assert kimi_asks.findings(command) == ()
+    assert kimi_asks.decide(_payload(command), _home(tmp_path, "auto")) is None
+
+
+@pytest.mark.parametrize("command", list(SLOW), ids=["commands", "lines", "words"])
+def test_a_long_command_is_read_in_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Kimi Code lets a hook that times out through, so the check reads in linear time: each
+    of these decides well inside a second, pinned at 10 s so a loaded runner cannot flake it.
+    The time budget is raised out of the way: the reading itself is timed, and finds what the
+    command holds at its end."""
+    monkeypatch.setattr(kimi_asks, "BUDGET", 600.0)
+    home = _home(tmp_path, "auto")
+    start = time.perf_counter()
+    reply = kimi_asks.decide(_payload(command), home)
+    took = time.perf_counter() - start
+    assert took < 10, took
+    assert _refused(reply).startswith(f"Not run. rlx asks a person before {SLOW[command]}")
+
+
+def test_a_check_past_its_time_budget_is_asked_about(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What it has not read when its time is up counts as unread: asked where a person
+    answers, refused in Never Ask, never let through as a timed-out hook would be."""
+    monkeypatch.setattr(kimi_asks, "BUDGET", 0.0)
+    assert kimi_asks.findings("git status") == (kimi_asks.UNREAD,)
+    assert kimi_asks.findings("gh;" * 200 + "git push -f") == (kimi_asks.UNREAD,)
+    reason = _refused(kimi_asks.decide(_payload("git status"), _home(tmp_path / "a", "auto")))
+    assert "Never Ask (--auto)" in reason
+    _marked(kimi_asks.decide(_payload("git status"), _home(tmp_path / "y", "yolo")))
+
+
+def test_a_check_that_fails_is_asked_about_whatever_the_command_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A reading that raises (out of stack, a fault) is unread: through the hook, a command
+    that names neither git nor gh is refused in Never Ask and asked about where a person
+    answers."""
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(kimi_asks, "_scan", broken)
+    assert kimi_asks.findings("ls -la") == (kimi_asks.UNREAD,)
+    for mode in ("auto", "yolo"):
+        home = _home(tmp_path / mode, mode)
+        stdin = io.TextIOWrapper(io.BytesIO(json.dumps(_payload("ls -la")).encode()))
+        monkeypatch.setattr(sys, "stdin", stdin)
+        assert kimi_asks.main(["--config-dir", str(home)]) == 0
+        reply = json.loads(capsys.readouterr().out)
+        if mode == "auto":
+            assert "Never Ask (--auto)" in _refused(reply)
+        else:
+            assert _marked(reply)["command"].endswith("\nls -la")
+
+
+@pytest.mark.parametrize("modes", [("plan",), ("yolo", "bypass"), ("manual", "AUTO")])
+def test_a_mode_rlx_does_not_know_to_ask_counts_as_never_ask(
+    tmp_path: Path, modes: tuple[str, ...]
+) -> None:
+    """Only Always Ask and Ask When Needed defer to Kimi Code's own ask; any other mode an
+    agent of the session records is refused, as Never Ask is."""
+    home = _home(tmp_path, *modes)
+    reason = _refused(kimi_asks.decide(_payload("git push -f"), home))
+    assert "does not know to ask a person" in reason and "nobody answers" in reason
+    assert kimi_asks.decide(_payload("git status"), home) is None
+
+
+def test_a_mode_recorded_as_no_string_is_no_asking_mode(tmp_path: Path) -> None:
+    home = _home(tmp_path, "yolo")
+    wire = home / "sessions" / "wd-1" / SESSION / "agents" / "main" / "wire.jsonl"
+    with wire.open("a", encoding="utf-8") as journal:
+        journal.write(json.dumps({"type": "permission.set_mode", "agentId": "main"}) + "\n")
+    assert "'null'" in _refused(kimi_asks.decide(_payload("gh pr merge 3"), home))
+
+
+def test_a_journal_it_cannot_read_is_an_unknown_mode_and_refused(tmp_path: Path) -> None:
+    """A journal it cannot open, or a mode record it cannot parse, leaves the session's mode
+    unknown, which is no Always Ask: refused. An agent that has journaled nothing yet, and a
+    stray file beside the agents, are read as before."""
+    home = _home(tmp_path / "d", "yolo")
+    agents = home / "sessions" / "wd-1" / SESSION / "agents"
+    (agents / "other" / "wire.jsonl").mkdir(parents=True)  # no file: opening it fails
+    said = _refused(kimi_asks.decide(_payload("git push -f"), home))
+    assert "could not read session" in said and "nobody" not in said
+    assert kimi_asks.decide(_payload("git status"), home) is None
+
+    garbled = _home(tmp_path / "g", "yolo")
+    wire = garbled / "sessions" / "wd-1" / SESSION / "agents" / "main" / "wire.jsonl"
+    with wire.open("a", encoding="utf-8") as journal:
+        journal.write('{"type": "permission.set_mode", "agentId": "main", "mode": "au\n')
+    assert "cannot parse" in _refused(kimi_asks.decide(_payload("git push -f"), garbled))
+
+    quiet = _home(tmp_path / "q", "yolo")
+    agents = quiet / "sessions" / "wd-1" / SESSION / "agents"
+    (agents / "new-agent").mkdir()
+    (agents / ".DS_Store").write_text("", encoding="utf-8")
+    _marked(kimi_asks.decide(_payload("git push -f"), quiet))
 
 
 # ---- installed beside rlx's hooks -------------------------------------------------------
