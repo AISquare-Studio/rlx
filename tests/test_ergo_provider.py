@@ -1150,3 +1150,24 @@ def test_an_ergo_only_machine_leaves_an_ergo_key_bedrock_refused_out_of_automati
         service._remember_refusals(store, [ergo], {ergo.slot: refused})
     assert service.auto_pickable([claude, ergo]) == [claude]
     assert service.auto_pickable([ergo]) == []
+
+
+def test_an_ergo_slot_with_no_reading_now_keeps_its_place_as_a_kimi_one_does(
+    fake_home: Path, bridge: Bridge
+) -> None:
+    """NIT-5 of the test of #993: the "unread, but room" rule of ``headroom_decision``
+    (``_UNREAD_ROOM``) asks ``is_provided``, not ``is_kimi``. An Ergo slot's limits come from
+    the errors its sessions hit, as a Kimi one's (its throttles are limit marks, passed over
+    before the rule), so a reading that fails to come is no reason to pass it over. Ergo's own
+    reader is a local scan that yields no such cause today, so nothing told the two apart:
+    this reading is injected."""
+    from aisquare.models import ClaudeUsage, UsageCause
+
+    ergo = _slot()
+    claude_kimi.set_auto(ergo, True)
+    unread = ClaudeUsage(available=False, cause=UsageCause.unreachable, reason="no network")
+    decision = service.headroom_decision(
+        [ergo], switch_at=80, known={service.account_key(ergo): unread}, least_bad=False
+    )
+    assert decision.account is not None and decision.account.slot == ergo.slot, decision.notes
+    assert any("no limit mark: counted as having room" in note for note in decision.notes)

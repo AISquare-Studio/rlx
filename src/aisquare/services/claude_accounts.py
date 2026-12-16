@@ -5757,12 +5757,13 @@ def headroom_decision(
         elif reading.cause in _UNREAD_ROOM and (
             claude_provider.is_provided(account) or core.kind(account.agent).limits_from_errors
         ):
-            # A Kimi-backed slot, or a Kimi Code CLI one, with no figures now: none reported
-            # for its key (a 404, no window), or none taken (an edge's 403, a 5xx, a timeout,
-            # no network, a CLI slot's token its next session renews). Its limits come from
-            # the errors its sessions hit, and an account with one in force was passed over
-            # above, so it has room. Unmeasured, it keeps its place in the order (manager's
-            # decisions, board seq 31237 and 31309). Never a key Kimi refused
+            # A provider-backed slot (Kimi's, Ergo's: is_provided, not is_kimi, as an Ergo
+            # slot's throttles are limit marks too), or a Kimi Code CLI one, with no figures
+            # now: none reported for its key (a 404, no window), or none taken (an edge's 403,
+            # a 5xx, a timeout, no network, a CLI slot's token its next session renews). Its
+            # limits come from the errors its sessions hit, and an account with one in force
+            # was passed over above, so it has room. Unmeasured, it keeps its place in the order
+            # (manager's decisions, board seq 31237 and 31309). Never a key Kimi refused
             # (``key_refused``), which an automatic pick has left out before this.
             measured.append((account, None))
             notes.append(
