@@ -564,17 +564,24 @@ def _named_actions(text: str) -> set[str]:
 
 
 def test_every_place_that_says_what_the_key_needs_names_the_same_three_actions() -> None:
-    """The add's advice, its IAM words, the bridge's (and so the Doctor's) and the page in
-    docs name the same actions, each one in full: a key made to the letter of any of them runs
-    every call the bridge makes, a call without a stream too."""
+    """The add's advice, its IAM words, the bridge's (and so the Doctor's), the page in docs
+    and the Changelog's Amazon Ergo entry name the same actions, each one in full: a key made
+    to the letter of any of them runs every call the bridge makes, a call without a stream
+    too."""
     from aisquare.services.bedrock_bridge import converse
 
     assert _named_actions(claude_ergo.IAM_ACTIONS) == ERGO_ACTIONS
     assert _named_actions(converse.IAM) == ERGO_ACTIONS
-    docs = Path(__file__).resolve().parents[1] / "docs" / "amazon-ergo.md"
-    lines = [line for line in docs.read_text(encoding="utf-8").split("\n\n") if "bedrock:" in line]
+    root = Path(__file__).resolve().parents[1]
+    docs = (root / "docs" / "amazon-ergo.md").read_text(encoding="utf-8")
+    lines = [line for line in docs.split("\n\n") if "bedrock:" in line]
     assert len(lines) == 2, lines  # the key's paragraph and the AccessDenied row
     for said in lines:
+        assert _named_actions(said) == ERGO_ACTIONS, said
+    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    entries = [entry for entry in changelog.split("\n- ") if "bedrock:" in entry]
+    assert any("Amazon Ergo" in entry for entry in entries), entries  # the entry that adds it
+    for said in entries:
         assert _named_actions(said) == ERGO_ACTIONS, said
 
 
