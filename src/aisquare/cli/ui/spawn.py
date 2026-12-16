@@ -548,7 +548,8 @@ def account_choice(status: ClaudeAccountStatus, mark: Text | None = None) -> str
     who it is as the Accounts page and the target picker name it (Q1), never its built-in
     ``account 2`` (finding 7 of #4295); ``2 · not signed in`` for one signed in as no one. A
     provider's slot names its kind as the add menu does, a beta one with its mark
-    (``4 · Kimi Code (beta)``, ``5 · aws · Amazon Ergo (beta)``: ``AccountProvider.shown``).
+    (``4 · Kimi Code (beta)``, ``5 · aws · Amazon Ergo (beta)``: ``AccountProvider.shown``;
+    ``4 · Kimi Code key (beta)`` beside native Kimi Code, whose logins are listed by name).
 
     With ``mark``, its agent's first, as the Accounts page's rows carry it
     (``views.accounts.agent_mark``: ``✻  2 · me@example.com``, ``>_ 5 · w@example.com``): for a

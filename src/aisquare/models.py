@@ -384,8 +384,8 @@ class AccountProvider(BaseModel):
     @property
     def shown(self) -> str:
         """``Amazon Ergo (beta)``, ``Kimi Code (beta)``: the kind as the add menu names it, how a
-        picker names a slot of it (``claude_provider.Provider.shown``); its name for one the
-        table has no row for."""
+        picker names a slot of it (``claude_provider.Provider.shown``: ``Kimi Code key (beta)``
+        beside native Kimi Code); its name for one the table has no row for."""
         from aisquare.core.agent_adapters import claude_provider
 
         found = claude_provider.provider_row(self.name)

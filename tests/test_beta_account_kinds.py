@@ -29,6 +29,7 @@ from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY
 from aisquare.cli.ui.attach import account_text, bind_text
 from aisquare.cli.ui.spawn import account_choice, default_account_label
 from aisquare.core import claude_accounts as core
+from aisquare.core import experimental
 from aisquare.core.agent_adapters import claude_provider, registered
 from aisquare.core.agent_adapters.types import stage_mark
 from aisquare.core.config import RoleLaunchProfile
@@ -94,6 +95,14 @@ MACHINE = AccountsOverview(
     installs=INSTALLS,
 )
 """A Claude Code account, a Kimi Code one, an Amazon Ergo one and a disabled Ergo one."""
+
+
+@pytest.fixture
+def native_kimi_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Native Kimi Code off, as 0.10.5 ships: a picker names a Kimi-key slot ``Kimi Code
+    (beta)``. Beside native Kimi Code (on), ``Kimi Code key (beta)``
+    (:func:`test_beside_native_kimi_code_every_picker_names_a_kimi_key_slot_by_its_key`)."""
+    monkeypatch.setenv(experimental.KIMI_ENV, "0")
 
 
 @pytest.fixture(autouse=True)
@@ -184,7 +193,7 @@ def test_a_kimi_and_an_ergo_row_say_beta_under_the_name_and_what_it_means_on_hov
     assert "beta" not in tips[1], tips[1]
 
 
-def test_spawns_account_list_names_a_beta_kind_as_the_add_menu_does() -> None:
+def test_spawns_account_list_names_a_beta_kind_as_the_add_menu_does(native_kimi_off: None) -> None:
     """Spawn's account list names a provider slot by its kind in the add menu's words, with
     its mark (``Amazon Ergo (beta)``: Ergo is the beta part, not the Bedrock key it signs in
     with); a Claude Code account's as it was."""
@@ -195,7 +204,7 @@ def test_spawns_account_list_names_a_beta_kind_as_the_add_menu_does() -> None:
     assert account_choice(unsigned) == "7 · not signed in"
 
 
-def test_spawns_default_line_names_a_beta_kind_as_its_list_does() -> None:
+def test_spawns_default_line_names_a_beta_kind_as_its_list_does(native_kimi_off: None) -> None:
     """The Account field's no-account option, ``(default: headroom · …)``, names a provider
     slot as Spawn's list does; its alias when it has one, as before."""
 
@@ -211,7 +220,7 @@ def test_spawns_default_line_names_a_beta_kind_as_its_list_does() -> None:
     assert default(_status(2, "two@example.com")) == "(default: headroom · two@example.com)"
 
 
-def test_the_target_picker_names_a_beta_kind_as_the_add_menu_does() -> None:
+def test_the_target_picker_names_a_beta_kind_as_the_add_menu_does(native_kimi_off: None) -> None:
     """Spawn's *Pick…* (and a bind's account list) names a provider slot by its kind with its
     mark, once: Ergo's plan, ``Amazon Ergo · pay per token``, does not say the kind again."""
     assert account_text(_ergo(5)) == "5 · Amazon Ergo (beta) · pay per token"
@@ -222,7 +231,7 @@ def test_the_target_picker_names_a_beta_kind_as_the_add_menu_does() -> None:
     assert account_text(_status(2, "two@example.com")).startswith("2 · two@example.com · ")
 
 
-def test_a_bind_row_names_a_beta_kind_as_the_add_menu_does() -> None:
+def test_a_bind_row_names_a_beta_kind_as_the_add_menu_does(native_kimi_off: None) -> None:
     """A bind's row in *Pick…* (``bind_text``) names the account it launches on as the
     picker does: a provider slot by its kind with its mark, never ``Amazon Bedrock key``."""
     statuses = [_status(2, "two@example.com"), _kimi(4), _ergo(5), _ergo(6, alias="aws")]
@@ -234,6 +243,29 @@ def test_a_bind_row_names_a_beta_kind_as_the_add_menu_does() -> None:
     assert row("4") == "coder · claude · Kimi Code (beta)"
     assert row("aws") == "coder · claude · aws · Amazon Ergo (beta)"
     assert row("2") == "coder · claude · two@example.com"
+
+
+def test_beside_native_kimi_code_every_picker_names_a_kimi_key_slot_by_its_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With native Kimi Code on, ``Kimi Code`` is the agent's name, whose logins Spawn's list
+    and the target picker list too: a Claude Code slot on a Kimi key reads ``Kimi Code key
+    (beta)`` there (its login's word, as rc/kimi-cli named it, with RP3c's mark), as the add
+    menu tells the two apart. Ergo's and a Claude Code account's as off (the tester's
+    merge-in point, KM1)."""
+    monkeypatch.setenv(experimental.KIMI_ENV, "1")
+    assert account_choice(_kimi(4)) == "4 · Kimi Code key (beta)"
+    assert account_choice(_ergo(5, alias="aws")) == "5 · aws · Amazon Ergo (beta)"
+    choice = accounts_service.AccountChoice(_kimi(4).account, "headroom")
+    default = default_account_label(
+        accounts_service.LaunchDefault(choice), "coder", None, [_kimi(4)]
+    )
+    assert default == "(default: headroom · Kimi Code key (beta))"
+    assert account_text(_kimi(4)) == "4 · Kimi Code key (beta) · Kimi Ultra"
+    assert account_text(_kimi(4, tier=claude_provider.LABEL)) == "4 · Kimi Code key (beta)"
+    row = bind_text("coder", RoleLaunchProfile(account="4"), [_kimi(4)])
+    assert row == "coder · claude · Kimi Code key (beta)"
+    assert claude_provider.ERGO_ROW.shown == "Amazon Ergo (beta)"
 
 
 def test_accounts_add_help_opens_kimi_and_ergo_with_their_beta_mark(

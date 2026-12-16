@@ -385,8 +385,17 @@ class Provider:
     def shown(self) -> str:
         """``Amazon Ergo (beta)``: the kind as the add menu names it, with its mark; how a
         picker names a slot of it (Spawn's account list and default, the target picker,
-        App settings' preset account), where an email would be."""
-        return self.label + self.stage_mark
+        App settings' preset account), where an email would be.
+
+        Kimi's by its key, ``Kimi Code key (beta)`` (:data:`IDENTITY`, rc/kimi-cli's word for
+        the slot), while native Kimi Code is on (``experimental.kimi``): ``Kimi Code`` is the
+        agent's name then, whose own logins the same pickers list, and the add menu tells the
+        two apart too (:data:`MENU_NAME`, too wide for a picker's 36 cells). Off, as 0.10.5
+        names it (KM1)."""
+        from aisquare.core import experimental
+
+        native = self.name == KIMI and experimental.kimi_enabled()
+        return (self.identity if native else self.label) + self.stage_mark
 
     def base_url(self, region: str) -> str | None:
         """Where this provider's requests for ``region`` go (Kimi: the region's own base URL;
