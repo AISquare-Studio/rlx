@@ -531,13 +531,18 @@ def slot_name(slot: int) -> str:
 
     ``plain claude`` for 1, an agent's plain name for its reserved number
     (``plain codex`` for 0), ``account N`` otherwise — for the surfaces that hold
-    a number and no account (``fleet ls``, the board's account chip).
+    a number and no account (``fleet ls``, the board's account chip). Every agent this build
+    has names its own, one whose experimental switch is off too (``agent_adapters.registered``):
+    a slot is what it is, and a Kimi Code agent still running while ``experimental.kimi`` is
+    off read "account -3" (NIT-3 of the test of #993).
     """
     if slot == DEFAULT_SLOT:
         return default_label(slot)
-    for agent in account_agents():
-        accounts = kind(agent)
-        if slot == accounts.plain_slot:
+    from aisquare.core.agent_adapters import registered
+
+    for adapter in registered():
+        accounts = adapter.accounts
+        if accounts is not None and slot == accounts.plain_slot:
             return accounts.plain_label
     return default_label(slot)
 

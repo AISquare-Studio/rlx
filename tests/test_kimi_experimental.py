@@ -375,6 +375,23 @@ def test_off_a_hook_of_a_session_still_running_is_handled_as_kimi_codes(
     assert handled == [("kimi", "Stop")]
 
 
+@pytest.mark.parametrize("switch", ["0", "1"], ids=["off", "on"])
+def test_a_kimi_agent_still_running_names_its_plain_slot_whatever_the_switch(
+    switch: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NIT-3 of the test of #993: with the switch off, ``fleet ls`` (and ``fleet top``, the
+    board's chip, the usage table: ``slot_name``) named a Kimi Code agent still running on its
+    plain slot "account -3", where on it reads "plain kimi". A slot is what it is."""
+    from aisquare.cli import fleet as fleet_cli
+
+    monkeypatch.setenv(ENV, switch)
+    assert claude_accounts.slot_name(kimi_accounts.PLAIN_SLOT) == "plain kimi"
+    assert fleet_cli.slot_label(kimi_accounts.PLAIN_SLOT, None) == "plain kimi"
+    assert fleet_cli.slot_label(kimi_accounts.PLAIN_SLOT, {-3: "my kimi"}) == "my kimi"
+    named = [claude_accounts.slot_name(slot) for slot in (1, 0, 7)]
+    assert named == ["plain claude", "plain codex", "account 7"]
+
+
 def test_off_a_role_bound_to_kimi_code_is_a_row_that_says_so(
     off: None,
     project: ProjectInfo,  # noqa: F811
