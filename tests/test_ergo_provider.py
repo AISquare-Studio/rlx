@@ -1128,3 +1128,25 @@ def test_removing_an_ergo_slot_forgets_its_bridge_and_its_key(
     service.remove(account)
     assert bridge.forgotten == [account.config_dir]
     assert not key.exists()
+
+
+def test_an_ergo_only_machine_leaves_an_ergo_key_bedrock_refused_out_of_automatic_choice(
+    fake_home: Path, bridge: Bridge
+) -> None:
+    """``auto_pickable`` skips its store read on a machine with no provider-backed slot, and
+    asks ``is_provided``, Ergo's too: asked ``is_kimi`` (a mutant that survived the test of
+    #993, NIT-2), a machine whose only provider-backed slot is Ergo's returned before the read,
+    and a key Bedrock refused stayed in every automatic pick."""
+    from aisquare.core.store import store_session
+    from aisquare.models import ClaudeUsage, UsageCause
+
+    claude = core.create_account(core.AGENT)
+    ergo = _slot()
+    claude_kimi.set_auto(ergo, True)  # opted in: only its refused key keeps it out
+    assert not provider.is_kimi(ergo) and provider.is_provided(ergo)
+    assert service.auto_pickable([claude, ergo]) == [claude, ergo]  # the control
+    with store_session() as store:
+        refused = ClaudeUsage(available=False, cause=UsageCause.key_refused)
+        service._remember_refusals(store, [ergo], {ergo.slot: refused})
+    assert service.auto_pickable([claude, ergo]) == [claude]
+    assert service.auto_pickable([ergo]) == []

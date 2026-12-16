@@ -43,11 +43,13 @@ from aisquare.core.config import (
     load_config,
     save_config,
 )
+from aisquare.core.store import store_session
 from aisquare.models import ClaudeAccount, ProjectInfo
-from aisquare.services import agent_launch, model_memory
+from aisquare.services import agent_launch, delivery, model_memory
 from aisquare.services import fleet as fleet_service
 from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     FakeTmux,
+    _board_session,
     _command,
     _flag,
     _window_env,
@@ -61,6 +63,13 @@ from tests.test_kimi_asks import _home, _payload, _refused
 from tests.test_kimi_cli_accounts import _sign_in, kimi_on_path  # noqa: F401 - fixture
 
 KIMI = get_adapter("kimi")
+#: Kimi Code's screens as 2.9.0 draws them (``tests/fixtures/agent_screens/kimi.json``).
+KIMI_SCREENS = {
+    shown["what"]: shown
+    for shown in json.loads(
+        (Path(__file__).parent / "fixtures" / "agent_screens" / "kimi.json").read_text("utf-8")
+    )["not_dialogs"]
+}
 K31 = "kimi-code/k3.1-pro"
 K28 = "kimi-code/kimi-for-coding"
 READ_ONLY = "AISQUARE_KIMI_READ_ONLY"
@@ -701,3 +710,72 @@ def test_with_the_switch_off_a_reviewer_still_running_is_still_refused_its_write
     said = _refused(kimi_asks.decide(_write(tool), home, environ={READ_ONLY: "1"}))
 
     assert said.startswith(f"Not run. rlx started this agent read-only, so its {tool} tool")
+
+
+# --- a tell ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("line", ["/exit", "/clear the board", "!touch x", "\ufeff/auto"])
+def test_a_tell_that_opens_with_a_kimi_code_command_is_refused_and_types_nothing(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    kimi_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    line: str,
+) -> None:
+    """``fleet tell`` into a waiting Kimi Code agent: a line Kimi Code would take as its own
+    command (``delivery.TypedCommand``) is refused as a tell is (``FleetError``, "not told to
+    …"), and nothing reaches its pane. Unpinned before (a mutant that survived the test of
+    #993, NIT-2): without the catch the refusal left ``tell`` as a ``TypedCommand``, which its
+    callers do not read."""
+    on = _account(K31, K28)
+    spawned = fleet_service.spawn(
+        project, "coder", agent="kimi", worktree=False, account=str(on.slot)
+    ).agent
+    # Kimi Code names its session at its first hook; the board's row as that hook leaves it.
+    agent = spawned.model_copy(update={"session_id": "ses_kimi_told"})
+    with store_session() as store:
+        store.upsert_fleet_agent(agent)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "kimi")
+    tmux.typed.clear()
+    told = rf"^not told to {agent.label}: Kimi Code takes a line that opens with [/!]"
+    with pytest.raises(fleet_service.FleetError, match=told):
+        fleet_service.tell(project, agent.label, line)
+    assert tmux.typed == []
+
+
+def test_a_line_the_typing_step_itself_refuses_is_a_tell_refused_too(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    kimi_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``tell`` refuses such a line before it reads the pane (``delivery.typed_command``), and
+    the one typing step refuses it again (``PlacedPane.deliver_typed``, ``delivery.paste``):
+    where the step alone refuses, ``tell`` says so as it says its own refusal, a
+    ``FleetError``, and types nothing. The step is made to refuse a plain line here, so this
+    holds with the first check passing; the test above holds both."""
+    on = _account(K31, K28)
+    spawned = fleet_service.spawn(
+        project, "coder", agent="kimi", worktree=False, account=str(on.slot)
+    ).agent
+    agent = spawned.model_copy(update={"session_id": "ses_kimi_told"})
+    with store_session() as store:
+        store.upsert_fleet_agent(agent)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "kimi")
+    # Kimi Code's empty prompt as 2.9.0 draws it: what tell reads before it types (TL1).
+    tmux.screens[agent.pane_id] = list(KIMI_SCREENS["its empty prompt after a turn"]["rows"])
+    tmux.typed.clear()
+    refusal = "Kimi Code takes a line that opens with / as its own command"
+
+    def refuses(*args: Any, **kwargs: Any) -> None:
+        raise delivery.TypedCommand(refusal)
+
+    monkeypatch.setattr(fleet_service.PlacedPane, "deliver_typed", refuses)
+    with pytest.raises(fleet_service.FleetError) as refused:
+        fleet_service.tell(project, agent.label, "carry on")
+    assert str(refused.value) == f"not told to {agent.label}: {refusal}"
+    assert tmux.typed == []
