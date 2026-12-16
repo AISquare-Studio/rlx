@@ -94,7 +94,8 @@ def _capacity(
 ) -> tuple[CheckStatus, list[str]]:
     """Make ``state`` and say what its row must say: its status and phrases."""
     name = project_service.display_name(project)
-    auto = "admission auto, at most 2 new agents per 5 min in a project running 3 or more: "
+    # the shipped busy_hold_minutes, 0.25: a window under a minute reads in seconds (RP3c)
+    auto = "admission auto, at most 2 new agents per 15 s in a project running 3 or more: "
     busy = "the machine is busy (cpu load 3.86 per CPU (load5 54.0 / 14), busy at >= 1 per CPU)"
     if state == "calm":
         return CheckStatus.ok, ["0 agents live — a spawn would be admitted; ", auto]
@@ -119,7 +120,7 @@ def _capacity(
             _coder(project)
         return CheckStatus.ok, [
             f"5 agents live — a spawn would be admitted, held in {name}: 2 agents started in the "
-            "last 5 min with 3 or more running, the most a project may start in that time; "
+            "last 15 s with 3 or more running, the most a project may start in that time; "
             f"{auto}"
         ]
     if state == "numeric":

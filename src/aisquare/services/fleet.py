@@ -49,7 +49,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType, ModuleType
-from typing import Any, Literal, NoReturn
+from typing import Any, Literal, NoReturn, TypeVar
 
 from aisquare.core import agents as agent_core
 from aisquare.core import (
@@ -508,14 +508,17 @@ def type_then_enter(
     done: str = "typed into its pane at its prompt",
     what: str = "the text",
     origin: str | None = None,
+    dialog: delivery.DialogRead,
 ) -> TellResult | PaneWrite:
     """:func:`delivery.type_then_enter`, how a message is typed into an agent outside the one
     door's acknowledged way (the remote's paste, ``remote_actions.action_paste``, which keeps
     what the human typed, ``\r`` included): its Enter :data:`_KEY_GAP` after the paste, a key
     of its own, as Codex takes keys that arrive in one burst for a paste and keeps the Enter
     in it as text (:meth:`PlacedPane.type_line`). The fleet's own text goes through
-    :meth:`PlacedPane.type_then_enter`, without its control characters. ``origin`` leaves the
-    marker its turn is recorded by (``core.prompt_origin``)."""
+    :meth:`PlacedPane.deliver_typed`, without its control characters. ``origin`` leaves the
+    marker its turn is recorded by (``core.prompt_origin``). ``dialog`` reads the screen right
+    before the Enter (``services.captain.screen.typing_refused``, TL1): a dialog that came up as
+    the text went in, and no Enter is pressed (``TellResult.dialog``)."""
     return delivery.type_then_enter(
         server,
         pane_id,
@@ -527,6 +530,7 @@ def type_then_enter(
         gap=_KEY_GAP,
         sleep=_sleep,
         origin=origin,
+        dialog=dialog,
     )
 
 
@@ -1015,22 +1019,6 @@ class PlacedPane:
             self.address, session_id, name, self.created_at, self.config, self.server_started_at
         )
 
-    def type_then_enter(
-        self,
-        text: str,
-        label: str,
-        *,
-        press: str,
-        done: str = "typed into its pane at its prompt",
-        what: str = "the text",
-    ) -> TellResult | PaneWrite:
-        """:func:`type_then_enter` into this pane, how every message the fleet types is typed:
-        ``text`` without its control characters (:func:`_typeable`), its Enter
-        :data:`_KEY_GAP` after the paste (:meth:`type_line`), each saying how it ended."""
-        return type_then_enter(
-            self.server(), self.pane_id, _typeable(text), label, press=press, done=done, what=what
-        )
-
     def deliver_typed(
         self,
         text: str,
@@ -1047,13 +1035,20 @@ class PlacedPane:
         origin: str | None = None,
         gap: float = _KEY_GAP,
         ours: tuple[str, ...] = (),
+        dialog: delivery.DialogRead | None,
     ) -> delivery.Delivered:
         """``delivery.deliver_typed`` into this pane, the one door's acknowledged way: ``text``
         without its control characters (:func:`_typeable`), its Enter ``gap`` after the text is
         in, a key of its own: :data:`_KEY_GAP` unless the caller knows the agent takes a
         quicker one (:func:`_enter_gap`). ``origin`` leaves the marker the turn it starts is
         recorded by (``core.prompt_origin``), whichever agent runs here. ``ours``, the other
-        words the same delivery was typed as, sent and not typed again when left in the box."""
+        words the same delivery was typed as, sent and not typed again when left in the box.
+
+        ``dialog``, which every caller names (:func:`_dialog_reader`: the pane's own agent's
+        ``typing_refused``), is asked right before the paste: a dialog on the screen and
+        nothing is typed, its Enter never answering it for the person (TL1); and with the text
+        before each Enter. ``None`` only
+        where the caller has read the screen itself as closely and says so."""
         return delivery.deliver_typed(
             self.server(),
             self.pane_id,
@@ -1072,6 +1067,7 @@ class PlacedPane:
             gap=gap,
             origin=origin,
             ours=tuple(_typeable(one) for one in ours),
+            dialog=dialog,
         )
 
     def type_line(self, text: str, *, command: bool = False) -> None:
@@ -4123,6 +4119,8 @@ class _PaneView:
     pid: int | None = None
     """The pid tmux started in the pane (``WindowInfo.pid``), where the window listing said
     it; ``None`` from a pane's own facts, which do not ask (:func:`_with_suspended`)."""
+    size: tuple[int, int] | None = None
+    """The pane's columns and rows, which lay its screen out (:func:`_look_once`)."""
 
 
 class _Held:
@@ -4439,6 +4437,7 @@ def _observe(
                     window.current_command,
                     output_at.get(pane_id),
                     window.pid,
+                    window.size,
                 )
                 continue
             if placement.row.ended_at is not None and placement.row.id not in also:
@@ -4454,6 +4453,7 @@ def _observe(
                     facts.dead_status,
                     facts.current_command,
                     output_at.get(pane_id),
+                    size=(facts.width, facts.height),
                 )
                 if facts.server_started is not None:
                     said.append(facts.server_started)
@@ -4574,7 +4574,8 @@ def _derive(
     printed within ``quiet`` (``[fleet] busy_quiet_seconds``). Past that, ``idle_box``
     (``services.pane_idle.box_idle_now``, one capture) is asked whether Claude Code sits
     idle at its prompt — a turn ended with Esc fires no Stop — and an idle box reads
-    ``waiting``, "idle (the board said working)". Only rows in that state are captured;
+    ``waiting``, "idle (the board said working)". Only rows in that state are captured,
+    once per change of the pane (:func:`_idle_at_its_box`);
     without ``idle_box`` the row is trusted as before.
 
     And one more (RA9): ``dialog_box`` (:func:`_held_at_dialog`, one capture per change of the
@@ -4728,12 +4729,47 @@ def unread_dialog_detail(asking: str) -> str:
     return f"{UNREAD_DIALOG}: {asking}"
 
 
-_DIALOG_READS: dict[tuple[str, str, str], tuple[datetime, str | None]] = {}
-""":func:`_held_at_dialog`'s last read of each agent's pane, by (its server's address, its pane
-id, the agent's id): the pane's ``last_output`` then, and what it read. A pane that has printed
-nothing since shows what it showed, so it is not captured again."""
-_DIALOG_READS_KEPT = 512
-"""How many panes :data:`_DIALOG_READS` remembers before it starts again."""
+_Said = TypeVar("_Said")
+_Looks = dict[tuple[str, str, str], tuple[tuple[datetime, tuple[int, int] | None], _Said]]
+"""What was last read off each agent's screen, by (its server's address, its pane id, the
+agent's id): the pane's ``last_output`` and its size then, and what it said
+(:func:`_look_once`)."""
+
+_DIALOG_READS: _Looks[str | None] = {}
+""":func:`_held_at_dialog`'s last look at each agent's pane."""
+_IDLE_READS: _Looks[bool] = {}
+""":func:`_idle_at_its_box`'s last look at each agent's pane."""
+_LOOKS_KEPT = 512
+"""How many panes each of these remembers before it starts again."""
+
+
+def _look_once(
+    looks: _Looks[_Said],
+    placement: Placed,
+    last_output: datetime,
+    size: tuple[int, int] | None,
+    rows: Callable[[], list[str] | None],
+    read: Callable[[list[str]], _Said],
+) -> _Said | None:
+    """What ``read`` says of ``placement``'s screen, from one capture (``rows``) per change of
+    it: a pane that has printed nothing since ``last_output``, at the same ``size``, shows what
+    it showed, so what was said then is said again and nothing is captured. Both, as a resize
+    lays a screen out anew with no output of the program's, and one laid out too narrow to read
+    would be said of it at any width. ``None`` when no capture could be made, which is not
+    remembered: the next read tries again."""
+    key = (str(placement.pane.address), placement.pane.pane_id, placement.agent.id)
+    shown = (last_output, size)
+    seen = looks.get(key)
+    if seen is not None and seen[0] == shown:
+        return seen[1]
+    lines = rows()
+    if lines is None:
+        return None
+    said = read(lines)
+    if len(looks) >= _LOOKS_KEPT:
+        looks.clear()
+    looks[key] = (shown, said)
+    return said
 
 
 def _one_capture(placement: Placed) -> Callable[[], list[str] | None]:
@@ -4782,18 +4818,37 @@ def _held_at_dialog(
     holds nothing without one (review of #752 at b5cc800f)."""
     if pane.last_output is None:
         return None
-    key = (str(placement.pane.address), placement.pane.pane_id, placement.agent.id)
-    seen = _DIALOG_READS.get(key)
-    if seen is not None and seen[0] == pane.last_output:
-        return seen[1]
-    lines = rows()
-    if lines is None:
-        return None
-    held = pane_screen.unhooked_dialog(placement.agent, lines)
-    if len(_DIALOG_READS) >= _DIALOG_READS_KEPT:
-        _DIALOG_READS.clear()
-    _DIALOG_READS[key] = (pane.last_output, held)
-    return held
+    return _look_once(
+        _DIALOG_READS,
+        placement,
+        pane.last_output,
+        pane.size,
+        rows,
+        lambda lines: pane_screen.unhooked_dialog(placement.agent, lines),
+    )
+
+
+def _idle_at_its_box(
+    placement: Placed, pane: _PaneView | None, rows: Callable[[], list[str] | None]
+) -> bool:
+    """Whether ``placement``'s agent sits idle at its prompt (``_derive``'s ``idle_box``, #123;
+    ``pane_idle.box_idle_in``). One capture, and none again while the pane has printed nothing
+    since (#104): a turn ended with Esc fires no Stop, so its row says ``working`` for the
+    whole of its fresh window, and was captured on every read of it, by every reader.
+
+    A pane whose output time this tick did not read is captured as ever, and not remembered:
+    what it showed last may be long gone. A screen that could not be captured is not idle."""
+    if pane is None or pane.last_output is None:
+        return pane_idle.box_idle_in(placement.agent, rows())
+    idle = _look_once(
+        _IDLE_READS,
+        placement,
+        pane.last_output,
+        pane.size,
+        rows,
+        lambda lines: pane_idle.box_idle_in(placement.agent, lines),
+    )
+    return idle is True
 
 
 def _prompt_held(session: TeamSession, pane: _PaneView | None) -> bool:
@@ -5038,12 +5093,15 @@ def _with_first_prompts(
     (:func:`unsent_detail`). Which of the two is read off its screen, one capture of a row
     already stuck for the human, so a human's Enter past the notes turns it to the second.
     Only a row whose session the board knows is asked: an agent with no hooks never
-    acknowledges anything, and its message would read not taken however its turn went. A
+    acknowledges anything, and its message would read not taken however its turn went. Nor,
+    past the Security notes, is a launch no hook of its own started (:func:`_no_hook_heard`):
+    a session the board knew, moved to an account without rlx's hooks, is known by its old
+    hooks alone, and read at rest it said "first prompt not taken" mid-task (TL1). A
     row the listing already reads ``attention`` (the trust question) or not live keeps what
     it says. The screen read is the pane each row's launch record places (``placements``,
     :func:`resolve_place`); a row no record places is not asked.
     """
-    panes = {placement.row.id: placement.pane for placement in _placed_only(placements)}
+    placed = {placement.row.id: placement for placement in _placed_only(placements)}
     now = _now()
     shown: list[FleetAgentStatus] = []
     for status in statuses:
@@ -5052,7 +5110,9 @@ def _with_first_prompts(
             agent.ended_at is None and not status.held and status.state in ("waiting", "working")
         )
         live = running and status.session is not None
-        pane = panes.get(agent.id)
+        placement = placed.get(agent.id)
+        pane = placement.pane if placement is not None else None
+        unheard = placement is not None and _no_hook_heard(agent, placement.record)
         at_notes = False
         blind = False
         if running and status.session is None and pane is not None:
@@ -5061,10 +5121,10 @@ def _with_first_prompts(
             agent, blind = _first_prompt_off_its_transcript(agent, pane, config, now)
             live = agent.first_prompt == "unsent"
         elif live and pane is not None and delivery.overdue(agent, now, config.prompt_ack_seconds):
-            agent, at_notes = _unsent_if_idle(agent, status.session, config, pane)
+            agent, at_notes = _unsent_if_idle(agent, status.session, config, pane, unheard=unheard)
         elif live and pane is not None and agent.first_prompt == "unsent":
             at_notes = claude_sharing.shows_security_notes(_first_prompt_screen(pane))
-        if live and agent.first_prompt == "unsent":
+        if live and agent.first_prompt == "unsent" and (at_notes or not unheard):
             status = status.model_copy(
                 update={
                     "agent": agent,
@@ -5219,11 +5279,27 @@ def _first_prompt_screen(pane: PlacedPane) -> list[str]:
         return []
 
 
+def _no_hook_heard(agent: FleetAgent, record: launch_seal.LaunchRecord) -> bool:
+    """Whether ``agent``'s launch is one whose prompts no hook will report: an agent whose own
+    ``SessionStart`` fires at rest at its prompt (``starts_at_its_prompt``: Claude Code's) that
+    has not said this launch started (:func:`_started_by_its_hook`). An account without rlx's
+    hooks is one, for as long as it runs, so its at-rest screen is no word on its first message
+    (TL1)."""
+    adapter = recorded_adapter(agent.agent)
+    return (
+        adapter is not None
+        and adapter.capabilities.starts_at_its_prompt
+        and not _started_by_its_hook(record)
+    )
+
+
 def _unsent_if_idle(
     agent: FleetAgent,
     session: TeamSession | None,
     config: FleetSettings,
     pane: PlacedPane,
+    *,
+    unheard: bool = False,
 ) -> tuple[FleetAgent, bool]:
     """``agent`` as it stands once its overdue first message was looked at, and whether its
     pane shows Claude Code's first-run Security notes: moved to ``unsent`` when the pane
@@ -5235,7 +5311,9 @@ def _unsent_if_idle(
     its ``UserPromptSubmit`` stamped the session and could not move the row (a store locked
     for that write), and it is taken here instead of read as not taken (review of #330,
     round 1). A ``Stop`` takes it too (``team.hook_stop``); a turn whose hooks both failed
-    leaves nothing to tell it by."""
+    leaves nothing to tell it by. ``unheard``: no hook reported this launch's start
+    (:func:`_no_hook_heard`), so none will report its prompt either, and an idle prompt says
+    nothing of the message; only the notes, a screen's own fact, still move it."""
     prompted = session.prompted_at if session is not None else None
     given = agent.first_prompt_at
     if session is not None and prompted is not None and given is not None and prompted >= given:
@@ -5247,7 +5325,7 @@ def _unsent_if_idle(
     at_notes = claude_sharing.shows_security_notes(lines)
     if at_notes:
         why = "held at Claude Code's Security notes"
-    elif pane_screen.ready(agent, lines):
+    elif not unheard and pane_screen.ready(agent, lines):
         why = f"no turn started on it within {config.prompt_ack_seconds:.0f} s"
     else:
         return agent, False
@@ -5335,7 +5413,7 @@ def _status(
         now=now,
         screen=(lambda: _screen_of(placement.pane)) if pane is not None else None,
         held=held,
-        idle_box=lambda: pane_idle.box_idle_in(placement.agent, rows()),
+        idle_box=lambda: _idle_at_its_box(placement, pane, rows),
         quiet=timedelta(seconds=placement.pane.config.busy_quiet_seconds),
         dialog_box=_dialog_box(placement, pane, rows),
     )
@@ -6578,15 +6656,16 @@ def spawn(
             + f", and {selected.adapter.label} has no account slots"
         )
     if choice.account is not None:
-        # A model the account's provider cannot run (an Anthropic id on a Kimi-backed slot) is
-        # refused now, before a window that would only say so in its first line.
-        from aisquare.core.agent_adapters import claude_kimi
+        # A model the account's provider cannot run (an Anthropic id on a Kimi-backed or an
+        # Amazon Ergo slot) is refused now, before a window that would only say so in its
+        # first line.
+        from aisquare.core.agent_adapters import claude_provided, claude_provider
 
         # The model it runs (`models.runs`, read off these same arguments) and each fallback
         # it names: the launch's own rewrite asks the same of the final argv.
         given = [*native, *arguments.argv]
-        asked = [models.runs.model, *claude_kimi.fallback_models(given)]
-        refused = claude_kimi.refusal(choice.account, asked)
+        asked = [models.runs.model, *claude_provider.fallback_models(given)]
+        refused = claude_provided.refusal(choice.account, asked)
         if refused is not None:
             raise FleetError(refused)
     # The lists again, under the home the window runs in now that its account is chosen: what
@@ -9361,7 +9440,7 @@ def _verify_burst(store: ContextStore, stored: FleetAgent, seats: _Seats) -> Non
     raise CapacityRefused(
         "capacity_busy",
         f"that would be {seats.burst + 1} agents started above busy_floor = {seats.floor} "
-        f"in the last {seats.hold_minutes:g} min (busy_burst = {seats.burst}) — another "
+        f"in the last {span_said(seats.hold_minutes)} (busy_burst = {seats.burst}) — another "
         f"spawn took the burst's last seat while this one was starting; {_retry(hold, now)}",
         retry_at=hold.until,
     )
@@ -9418,7 +9497,7 @@ def _busy_burst(config: FleetSettings) -> int:
 def _burst_signal(burst: int, minutes: float) -> str:
     """A burst hold's signal, as ``fleet capacity`` and the watcher say it."""
     return (
-        f"burst: {burst} agents started above busy_floor in the last {minutes:g} min, "
+        f"burst: {burst} agents started above busy_floor in the last {span_said(minutes)}, "
         f"busy_burst = {burst}"
     )
 
@@ -9493,13 +9572,38 @@ def _after_stopping_finished(project: ProjectInfo, live: int, notes: list[str]) 
 def _held(project: ProjectInfo, live: int, floor: int, hold: Hold, now: datetime) -> str:
     """A hold's refusal: the signal, its value and threshold, and the earliest retry."""
     ago = int((now - hold.held_at).total_seconds())
-    read = f", read {ago // 60}m {ago % 60:02d}s ago" if ago > 0 else ""
+    read = f", read {left_said(ago)} ago" if ago > 0 else ""
     return (
         f"{_name(project)} is held, nothing started: it runs {live} live agents "
         f"(busy_floor = {floor}) and the machine is busy — {hold.signal}{read}; "
         f"{_retry(hold, now)}; a number for max_agents_per_project in [fleet] turns auto "
         "admission off"
     )
+
+
+def span_said(minutes: float) -> str:
+    """A hold or a burst's window (``busy_hold_minutes``) as a person reads it: ``15 s`` under
+    a minute, as the default's 0.25 is (0.10.5), and ``5 min`` from a minute up, as it read
+    before: never ``0.25 min``."""
+    return f"{minutes * 60:g} s" if minutes < 1 else f"{minutes:g} min"
+
+
+def left_said(seconds: int) -> str:
+    """How long until a hold lifts, or since it was read, in whole seconds: ``11 s`` under a
+    minute, never ``0m 11s``, and ``4m 59s`` from a minute up, as it read before."""
+    return f"{seconds} s" if seconds < 60 else f"{seconds // 60}m {seconds % 60:02d}s"
+
+
+def retry_said(until: datetime, now: datetime | None = None) -> str:
+    """When a hold lifts, as ``fleet capacity`` says it: ``in 15 s`` under a minute, where
+    ``core.format_reset`` (an account reset's words) would round it up to ``in 1m``; from a
+    minute up, its words (``in 4m``, ``in 3h 10m (18:00)``). ``now``: the fleet's clock when
+    ``None``."""
+    moment = now if now is not None else _now()
+    left = int((until - moment).total_seconds())
+    if 0 < left < 60:
+        return f"in {left} s"
+    return claude_accounts_core.format_reset(until, now=moment)
 
 
 def _retry(hold: Hold, now: datetime) -> str:
@@ -9509,7 +9613,7 @@ def _retry(hold: Hold, now: datetime) -> str:
     the one it refused."""
     left = max(int((hold.until - now).total_seconds()), 0)
     at = hold.until.astimezone().isoformat(timespec="seconds")
-    return f"retry at {at} or later (in {left // 60}m {left % 60:02d}s)" + prog.shell_advice(
+    return f"retry at {at} or later (in {left_said(left)})" + prog.shell_advice(
         f"; while `{prog.word()} watch` runs, it wakes this project's manager when a seat frees up"
     )
 
@@ -9572,7 +9676,7 @@ def freed_holds(now: datetime | None = None) -> list[Freed]:
                 continue
             why = (
                 f"fewer than busy_burst = {_busy_burst(config)} agents started above "
-                f"busy_floor in the last {_hold_minutes(config):g} min"
+                f"busy_floor in the last {span_said(_hold_minutes(config))}"
                 if _busy_burst(config)
                 else "busy_burst = 0: the burst guard holds nothing now"
             )
@@ -9901,7 +10005,7 @@ def capacity() -> CapacityReport:
         else:
             reason = (  # words, not settings: the Doctor's row says it in the app (R13)
                 f"a spawn would be admitted, held in {', '.join(held)}: {burst} agents "
-                f"started in the last {minutes:g} min with {busy_floor} or more running, the "
+                f"started in the last {span_said(minutes)} with {busy_floor} or more running, the "
                 "most a project may start in that time"
             )
     elif report.auto and report.busy is not None:
@@ -10607,6 +10711,7 @@ def _type_prompt(
         agent_id=agent_id,
         guard=guard,
         gap=_enter_gap(adapter),
+        dialog=_dialog_reader(agent),
     )
 
 
@@ -10632,12 +10737,15 @@ def _typed_prompt(
     agent_id: str | None = None,
     guard: float | None = None,
     gap: float = _KEY_GAP,
+    dialog: delivery.DialogRead,
 ) -> tuple[Typed, bool | None]:
     """Type ``prompt`` into ``pane`` through the one door (:meth:`PlacedPane.deliver_typed`),
     and how it ended, and whether a turn started on it, a note saying so when it is not
     ``yes``: the last step of :func:`_type_prompt` and :func:`_type_at_its_start`.
     ``reads_box``: an agent whose input box is read (:func:`_input_box_of`), whose text is
-    checked in the box and whose Enter is pressed again while the box provably holds it."""
+    checked in the box and whose Enter is pressed again while the box provably holds it.
+    ``dialog``: the agent's dialog guard (:func:`_dialog_reader`), asked right before the
+    paste: a dialog up then, and the prompt is not typed, the note saying what is open (TL1)."""
     # One store connection for the whole acknowledgement wait (`delivery.acked_reader`).
     with store_session() as store:
         delivered = pane.deliver_typed(
@@ -10650,7 +10758,21 @@ def _typed_prompt(
             guard=guard,
             origin=prompt_origin.SPAWN,
             gap=gap,
+            dialog=dialog,
         )
+    if delivered.dialog is not None and delivered.in_box:
+        notes.append(
+            f"the prompt was NOT sent: its pane shows {delivered.dialog}, which came up as it "
+            "went in, where an Enter would answer it for you; it may sit unsent in its input box. "
+            f"Answer it there, then read the box before you send it: {_send_it_later(*to)}"
+        )
+        return "no", None
+    if delivered.dialog is not None:
+        notes.append(
+            f"the prompt was NOT typed: its pane shows {delivered.dialog}, where an Enter would "
+            f"answer it for you. Answer it there, then send it: {_send_it_later(*to)}"
+        )
+        return "no", None
     if delivered.refused is not None and delivered.in_box:
         notes.append(
             f"the prompt was NOT sent: {delivered.refused}. Read its input box before you send it "
@@ -11019,6 +11141,7 @@ def _type_at_its_start(
         agent_id=agent_id,
         guard=guard,
         gap=_enter_gap(adapter),
+        dialog=_dialog_reader(agent),
     )
 
 
@@ -11091,33 +11214,51 @@ def _at_a_start_dialog(pane: PlacedPane, adapter: AgentAdapter | None) -> bool:
     return asked is not None and asked.shape == "trust"
 
 
-def _ready_on_its_screen(pane: PlacedPane, adapter: AgentAdapter) -> bool:
-    """Whether the screen of ``pane`` POSITIVELY reads as the agent's prompt, ready for a
-    typed line, by its own reader (``AgentScreen.ready``), with no dialog of its own named on
-    it (``AgentScreen.modal``): Claude Code's idle input box, never its folder-trust dialog.
-    ``False`` for a screen tmux will not give; never raises."""
+def _started_on_its_screen(pane: PlacedPane, adapter: AgentAdapter) -> bool:
+    """Whether the screen of ``pane`` shows the agent's own prompt drawn, at rest or with a turn
+    running at it (``AgentScreen.drawn``: Claude Code's input box and the status line under it),
+    so its session has started, whatever its hooks said. Claude Code draws its box only past
+    its folder-trust dialog, and every dialog it puts up replaces the box, so a box drawn is a
+    session past them all. ``tell``'s word for a start no hook reported: an account slot without
+    rlx's hooks fires no ``SessionStart``, and its session read "has not started" all its life,
+    at work or at rest (TL1). Whether a line may go in is not this: the dialog guard
+    (:func:`_dialog_on_its_screen`) and its state still decide. ``False`` for a screen tmux will
+    not give; never raises."""
     try:
         rows = pane_screen.strip_escapes(pane.captured())
     except TmuxError:
         return False
-    screen = screen_of(adapter)
-    return screen.ready(rows) and screen.modal(rows) is None
+    return screen_of(adapter).drawn(rows)
 
 
-def _dialog_on_its_screen(pane: PlacedPane, adapter: AgentAdapter | None) -> str | None:
-    """What a dialog of the agent's own on the screen of ``pane`` is, in the owner's words,
-    where the agent's own reader names one (``AgentScreen.modal``): Claude Code's ``/resume``,
-    ``/model`` or ``/config`` opened at its idle prompt, its chooser. ``None`` for a screen it
-    names nothing on (its prompt, a draft, a shape it does not know) and for one tmux will
-    not give; never raises."""
-    if adapter is None:
-        return None
+def _dialog_on_its_screen(pane: PlacedPane, agent: FleetAgent) -> str | None:
+    """What the screen of ``pane`` shows that a typed line and its Enter must not go into, in the
+    owner's words, as ``agent``'s own agent reads it (``captain.screen.typing_refused``): a
+    dialog of its own its reader names (Claude Code's ``/resume``, ``/model`` or ``/config``
+    opened at its idle prompt, its chooser, its account prompt), and, with its own prompt not
+    drawn, any menu of choices it cannot name (TL1). ``None`` for a screen with none (its
+    prompt, a draft, a blank screen) and for one tmux will not give; never raises."""
     try:
         lines = pane.captured()
     except TmuxError:
         return None
     # The agent's screen reads rows as `capture-pane -p` gives them, escapes stripped.
-    return screen_of(adapter).modal(pane_screen.strip_escapes(lines))
+    return pane_screen.typing_refused(agent, lines)
+
+
+def _dialog_reader(agent: FleetAgent) -> delivery.DialogRead:
+    """``agent``'s dialog guard for ``delivery.deliver_typed`` (:meth:`PlacedPane.deliver_typed`'s
+    ``dialog``): what its own agent's reader, and the menu reader beside it, name on the rows
+    captured right before the paste, and with the text just pasted before each Enter
+    (``captain.screen.typing_refused``, TL1)."""
+    return lambda lines, typed: pane_screen.typing_refused(agent, lines, typed)
+
+
+def _answered_in_its_pane(said: str) -> bool:
+    """Whether the dialog ``said`` names is one to answer in its pane, never to close with its
+    dismiss key on rlx's word: Claude Code's account prompt, whose Esc may take Exit Claude Code
+    as its Enter does, and a menu no reader names, whose keys nobody here knows (TL1)."""
+    return said in (claude_screen.ACCOUNT_PROMPT_SAID, pane_screen.MENU_SAID)
 
 
 #: A key as the human presses it, where tmux's name for it is not that (``dismiss_key``).
@@ -12277,6 +12418,14 @@ def tell(
     Enter the agent dropped is pressed again only while the text provably still waits
     there, the agent's ``UserPromptSubmit`` its acknowledgement. A busy agent gets the note
     at the end of its turn (``team.hook_stop``, ``[fleet] deliver_notes_at_turn_end``).
+
+    And never into a dialog (TL1): the agent's own reader and the menu reader beside it
+    (``captain.screen.typing_refused``) are asked before the paste and again by the one door
+    right before it. Claude Code's account prompt, whose highlighted answer is Exit Claude
+    Code, read as no dialog, and a tell's Enter took it; so does any menu no reader names. A
+    session no hook reports (an account slot without rlx's hooks) is started by its screen's
+    word, its prompt drawn (:func:`_started_on_its_screen`), and its box letting go of the text
+    is the word that it was sent.
     """
     _refuse_an_agents_setting_command(project, label, text, sender)
     woken = _tell_a_parked_agent(project, label, text, sender=sender, agent_id=agent_id, note=note)
@@ -12302,20 +12451,23 @@ def tell(
     status = status_of(agent, record=placement.record)
     adapter = recorded_adapter(agent.agent)
     started = _started_by_its_hook(placement.record)
-    if (
+    # No hook of this launch said it started, where the board would see one: the board on,
+    # the row naming its session.
+    unreported = (
         adapter is not None
         and adapter.capabilities.starts_at_its_prompt
         and orchestrator.team_enabled()
         and agent.session_id is not None
         and not started
-        and not _ready_on_its_screen(pane, adapter)
-    ):
+    )
+    if unreported and adapter is not None and not _started_on_its_screen(pane, adapter):
         # Quiet, and not at its prompt: Claude Code fires no hook at its folder-trust
-        # dialog, whose default an Enter picks — `No, exit` (2.1.300). Only where the
-        # board sees its start: the board on, the row naming its session. Its screen
-        # reading ready at its prompt is that prompt whatever its hooks said (none fired:
-        # broken or missing, a session from before this launch's record), and it is typed
-        # into as 0.9.2 did (#87's N5, ruled 11142).
+        # dialog, whose default an Enter picks — `No, exit` (2.1.300). Its screen showing
+        # its prompt drawn, at rest or at work, is a started session whatever its hooks said
+        # (none fired: an account slot without rlx's hooks, hooks broken, a session from
+        # before this launch's record), and is told as any started one: typed into at rest,
+        # past the dialog guard, as 0.9.2 did (#87's N5, ruled 11142), and noted at work
+        # (TL1). It read "has not started" at work, all its life on a hookless slot.
         return TellResult(
             "no",
             noted(
@@ -12407,28 +12559,25 @@ def tell(
             except FleetError as exc:
                 raise FleetError(f"not typed: {why}; {exc}") from exc
             return TellResult("no", f"{why} — {how}")
-        shown = _dialog_on_its_screen(pane, adapter)
-        if shown is not None and adapter is not None:
-            # Its hooks say waiting, and its screen names a dialog of its own the human
-            # opened since (Claude Code's /resume, /model or /config), where the Enter after
-            # the text would answer it (R6 F5): a resume, a model switch. A screen its reader
-            # names nothing on, known or not, is typed into as before.
-            why = (
-                f"its pane shows {shown}, where an Enter would answer it for you: close it "
-                f"with {_KEY_SAID.get(adapter.dismiss_key, adapter.dismiss_key)} in its pane"
-                + prog.shell_advice(f" (`{project_service.fleet_command('attach', project)}`)")
-                + " and tell it again"
-            )
-            return TellResult("no", noted(why, agent))
+        shown = _dialog_on_its_screen(pane, agent)
+        if shown is not None:
+            # Its hooks say waiting, and its screen shows a dialog, where the Enter after the
+            # text would answer it (R6 F5): one of its own the human opened since (Claude
+            # Code's /resume, /model or /config: a resume, a model switch), its account
+            # prompt (Exit Claude Code, TL1), or a menu no reader names. A screen with none
+            # on it, its prompt or a blank one, is typed into as before.
+            return TellResult("no", noted(_at_a_dialog(shown, adapter, project), agent))
         # One store connection for the acknowledgement wait (`delivery.prompted_since`).
         with store_session() as store:
             done = pane.deliver_typed(
                 text,
                 label,
                 press="press Enter in its pane",
+                # A session no hook reported will send no `UserPromptSubmit` either: its box
+                # letting go of the text is the screen's word that it was sent (TL1).
                 acked=(
                     delivery.prompted_since(store, agent.session_id, _now())
-                    if agent.session_id is not None
+                    if agent.session_id is not None and not unreported
                     else None
                 ),
                 reads_box=_input_box_of(adapter) is not None,
@@ -12436,7 +12585,13 @@ def tell(
                 guard=settings().draft_quiet_seconds,
                 origin=prompt_origin.TELL,
                 gap=_enter_gap(adapter),
+                dialog=_dialog_reader(agent),
             )
+        if done.dialog is not None:
+            # A dialog came up between the look above and the paste, and nothing was typed; or
+            # as the text went in (`in_box`), and no Enter followed it (TL1).
+            said = _at_a_dialog(done.dialog, adapter, project, pasted=done.in_box)
+            return TellResult("no", noted(said, agent))
         if done.refused is not None and done.in_box:
             return TellResult("no", noted(done.refused, agent))
         if done.refused is not None:
@@ -12461,7 +12616,49 @@ def tell(
             late = told.late(label, then=" at its prompt as well, unsent", again="type into it")
             return TellResult("maybe", f"{how}, and {late}")
         return TellResult("no", noted(f"tmux could not type it ({told.error})", agent))
+    if unreported and note:
+        # Started by its screen's word alone (an account slot without rlx's hooks): the board
+        # reaches an agent through those hooks, so the note may wait unread (TL1).
+        return TellResult(
+            "no",
+            f"{noted(f'it is {status.state}', agent)}; no hook on its account has reported its "
+            "session, so it may not be shown the note: tell it again once it is at its prompt",
+        )
     return TellResult("no", noted(f"it is {status.state}", agent))
+
+
+def _at_a_dialog(
+    shown: str, adapter: AgentAdapter | None, project: ProjectInfo, *, pasted: bool = False
+) -> str:
+    """Why ``tell`` typed nothing into a pane that shows ``shown`` (:func:`_dialog_on_its_screen`,
+    or the one door's looks, ``Delivered.dialog``): an Enter there answers it for the person.
+    A dialog of the agent's own its reader names closes with the agent's dismiss key (Esc: a
+    picker's close, a chooser's No); Claude Code's account prompt, and a menu no reader names,
+    are answered in the pane (:func:`_answered_in_its_pane`, TL1). ``pasted``: it came up as the
+    text went in, and no Enter followed, so the text may sit unsent in the input box behind it.
+    Where rlx reads the agent's box (:func:`_input_box_of`, Claude Code's), told again, the same
+    words in the box are sent, not pasted twice (the door's ``ours``). Where it does not
+    (Codex), told again it finds the agent off its empty prompt and files another note, so the
+    words say to press Enter in the pane instead, once what is open is answered (review of
+    #940, round 3)."""
+    attach = prog.shell_advice(f" (`{project_service.fleet_command('attach', project)}`)")
+    came = (
+        f"its pane shows {shown}, which came up as the text went in, where an Enter would "
+        "answer it for you: nothing was pressed, and the text may sit unsent in its input box. "
+        if pasted
+        else f"its pane shows {shown}, where an Enter would answer it for you: "
+    )
+    again = (
+        "press Enter there to send the text"
+        if pasted and _input_box_of(adapter) is None
+        else "tell it again"
+    )
+    if adapter is not None and not _answered_in_its_pane(shown):
+        key = _KEY_SAID.get(adapter.dismiss_key, adapter.dismiss_key)
+        close = "Close" if pasted else "close"
+        return f"{came}{close} it with {key} in its pane{attach} and {again}"
+    answer = "Answer" if pasted else "answer"
+    return f"{came}{answer} it in its pane{attach}, then {again}"
 
 
 _QUEUE_TIMEOUT = 30.0
@@ -12677,13 +12874,14 @@ def _let_its_turn_end(
     working = screen_of(adapter).working_on_screen if adapter is not None else None
     if working is None:
         return True
+    # The quiet is owed from the Stop's stamp, not from this read: no tell long after a turn
+    # waits at all, as long as the turn shows on no screen read. The wall clock is read before
+    # the monotonic one: read after it, a stall between the two counted on both clocks, and
+    # the quiet was served that much early.
+    ago = 0.0 if stopped is None else max(0.0, (_now() - stopped).total_seconds())
     since = _monotonic()
     deadline = since + TURN_END_WAIT
-    if stopped is not None:
-        # The quiet is owed from the Stop's stamp, not from this read: no tell long after a
-        # turn waits at all, as long as the turn shows on no screen read.
-        ago = max(0.0, (_now() - stopped).total_seconds())
-        since -= ago
+    since -= ago
     while True:
         try:
             rows = pane.screen()
@@ -21743,10 +21941,11 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
             if not _at_its_prompt(pane, manager, session, state, now):
                 return False
             deferred = f"{NUDGE_DEFERRED}{session.id}"
-            if _dialog_on_its_screen(pane, recorded_adapter(manager.agent)) is not None:
-                # A dialog of its own on its screen, as `tell` asks: a picker the human left
-                # open (Claude Code's /config, /resume, R25), where the Enter after the line
-                # would answer it. Held back as a draft holds it back, and retried the same way.
+            if _dialog_on_its_screen(pane, manager) is not None:
+                # A dialog on its screen, as `tell` asks: a picker the human left open (Claude
+                # Code's /config, /resume, R25), its account prompt or a menu no reader names
+                # (TL1), where the Enter after the line would answer it. Held back as a draft
+                # holds it back, and retried the same way.
                 if not store.get_meta(deferred):
                     store.set_meta(deferred, now.isoformat())
                 return False
@@ -21767,6 +21966,7 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
                 # An older rlx's nudge whose Enter was dropped before the upgrade is ours too:
                 # sent with an Enter, as today's is, never read as a person's draft (WK1).
                 ours=prompt_origin.WAKE_TEXTS,
+                dialog=_dialog_reader(manager),
             )
             if done.refused is not None:
                 if not store.get_meta(deferred):
@@ -21886,8 +22086,9 @@ def quiet_prompt_refusal(agent: FleetAgent) -> str | None:
         lines = pane.captured()
     except (TmuxError, OSError) as exc:
         return f"tmux would not show its pane ({exc})"
-    # Read by its own agent (Claude Code's alone are compacted: `hooks.turn_stopped`).
-    dialog = pane_screen.modal_showing(placement.agent, lines)
+    # Read by its own agent (Claude Code's alone are compacted: `hooks.turn_stopped`), and a
+    # menu no reader names (TL1).
+    dialog = pane_screen.typing_refused(placement.agent, lines)
     if dialog is not None:
         return f"{dialog} is showing"
     if not pane_screen.ready(placement.agent, lines):
@@ -21923,6 +22124,7 @@ def type_line(agent: FleetAgent, text: str, *, acked: Callable[[], bool]) -> del
         guard=settings().draft_quiet_seconds,
         origin=prompt_origin.UPKEEP,
         gap=_enter_gap(recorded_adapter(placement.agent.agent)),
+        dialog=_dialog_reader(placement.agent),
     )
 
 

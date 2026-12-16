@@ -24,6 +24,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -694,29 +695,58 @@ def test_a_tool_that_will_not_die_is_left_behind_after_a_bounded_wait(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """``subprocess.run`` waited without a bound after its kill, so a tool stuck in
-    uninterruptible sleep held up every later copy for good (review of #266, round 1)."""
+    uninterruptible sleep held up every later copy for good (review of #266, round 1).
+
+    The write waits twice, each bounded: its own timeout, then :data:`~clipboard.KILL_WAIT`
+    for the killed tool, and nothing more. Each wait runs out on a clock of the test's, as it
+    would on the machine's. The tool also stopped reading its stdin, so the feeding thread
+    is still blocked when the write returns, and is never joined. The wall clock is not
+    graded: ``< 1 s`` of instant fakes took 1.33 s on a loaded windows-py3.12 runner (FL2b,
+    shard 9/10), where what it was there to catch, a wait the write made beyond these
+    two, is asked of the waits and joins themselves."""
     waits: list[float | None] = []
+    waited = [0.0]
+    joined: list[float | None] = []
+    returned, fed = threading.Event(), threading.Event()
+
+    class Stdin:
+        def write(self, payload: bytes) -> None:
+            returned.wait(timeout=60)  # a tool that stopped reading, until the write returns
+
+        def close(self) -> None:
+            fed.set()
 
     class Unkillable:
-        stdin = None
         returncode = None
 
         def __init__(self, *args: object, **kwargs: object) -> None:
-            pass
+            self.stdin = Stdin()
 
         def kill(self) -> None:
             pass
 
         def wait(self, timeout: float | None = None) -> int:
             waits.append(timeout)
-            raise subprocess.TimeoutExpired("pbcopy", timeout or 0)
+            assert timeout is not None, "a wait with no bound"
+            waited[0] += timeout
+            raise subprocess.TimeoutExpired("pbcopy", timeout)
+
+    class Feeding(threading.Thread):
+        def join(self, timeout: float | None = None) -> None:
+            joined.append(timeout)
+            super().join(timeout)
 
     monkeypatch.setattr(subprocess, "Popen", Unkillable)
-    started = time.monotonic()
-    assert clipboard.write(Writer(("/fake/bin/pbcopy",)), TEXT, timeout=0.1) is False
-    assert time.monotonic() - started < 1
+    monkeypatch.setattr(clipboard, "threading", SimpleNamespace(Thread=Feeding))
+    try:
+        assert clipboard.write(Writer(("/fake/bin/pbcopy",)), TEXT, timeout=0.1) is False
+    finally:
+        returned.set()
     assert waits == [0.1, clipboard.KILL_WAIT], "the write's own wait, then the kill's"
+    assert waited == [0.1 + clipboard.KILL_WAIT]
+    assert joined == [], "the write waited on the feed its tool stopped reading"
     assert "left behind" in caplog.text
+    assert fed.wait(10), "the feed ends once the write let the tool go"
 
 
 @NEEDS_POSIX

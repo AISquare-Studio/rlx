@@ -811,16 +811,15 @@ def test_in_a_90_column_terminal_the_agent_view_gives_way_in_its_label_first(
     ), wide
 
 
-def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_shows_its_hint_whole(
+def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_wraps_its_prose(
     tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The owner's ruling on #267, in the real app in a 90-column terminal (a 57-cell header):
     the Manager tab's info line is cut on its one row with ``…``, as the Agent view's is — a
-    long detail (the folder-trust prompt's) used to wrap it over two to four rows — while the
-    dim hint under it shows whole. Under one nowrap rule for both, the hint was cut before
-    "F12 returns to the sidebar" (review of #267). With the manager gone, the prose that says
-    so wraps and nothing is cut. Acceptance (a), mounted: the Manager tab's line is the
-    manager's Agent view line, text and styles."""
+    long detail (the folder-trust prompt's) used to wrap it over two to four rows. With the
+    manager gone, the prose that says so wraps and nothing is cut: one nowrap rule for both
+    would cut it. Acceptance (a), mounted: the Manager tab's line is the manager's Agent view
+    line, text and styles."""
     seed(tmp_path, ("prj_a", "alpha", "amber-otter"))
     row = on_slot(status("prj_a", "manager", "manager", "attention"), 2)
     session = TeamSession(
@@ -842,7 +841,7 @@ def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_shows_its_hint_who
         lines = widget.render_lines(Region(0, 0, width, height))
         return [strip.text.strip() for strip in lines]
 
-    async def go(pilot: Pilot[None]) -> tuple[int, list[str], list[str], bool, list[str], bool]:
+    async def go(pilot: Pilot[None]) -> tuple[int, list[str], bool, list[str]]:
         app = fleet_app(pilot)
         await settle(app)
         await pilot.click(row_for(app, "agt_a_manager"))
@@ -853,26 +852,21 @@ def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_shows_its_hint_who
         app.refresh_data()
         await settle(app)
         header = app.query_one("#project-prj_a #manager-header", Static)
-        hint = app.query_one("#project-prj_a #manager-hint", Static)
         same = header.content == agent_header.content  # plain and spans alike
-        seen = header.content_size.width, rows(header), rows(hint), same
+        seen = header.content_size.width, rows(header), same
         script["prj_a"] = []
         app.refresh_data()
         await settle(app)
-        return *seen, rows(header), hint.display
+        return *seen, rows(header)
 
-    width, line, hint, same, gone, hint_after = drive(
-        go, headroom=session_use((2, 42.0)), size=(90, 30)
-    )
+    width, line, same, gone = drive(go, headroom=session_use((2, 42.0)), size=(90, 30))
     assert width == 57, width  # a 90-column terminal, the default sidebar
     assert len(line) == 1, line  # the info line on one row…
     assert line[0].startswith(f"{MANAGER_ICON} manager  ● attention  work · 42%  claude"), line
     assert line[0].endswith("…"), line  # …cut at its end, and the cut is said
     assert same, "the Manager tab's line is the Agent view's, text and styles"
-    assert "F12 returns to the sidebar" in " ".join(hint), hint  # the hint, whole
-    assert " ".join(hint).startswith("type to the manager as you would to any Claude session")
     assert len(gone) > 2 and not any(r.endswith("…") for r in gone), gone  # prose wraps
-    assert "has no manager yet" in " ".join(gone) and hint_after is False
+    assert "has no manager yet" in " ".join(gone), gone
 
 
 def _accounts_frame(*agents: str) -> AccountsOverview:
@@ -6614,7 +6608,7 @@ def test_the_sidebar_shows_groups_pins_and_manual_order_and_the_keys_move_them(
 
     initial, moved, pinned, undone, rollup, folded, unfolded = drive(go)
     # The group first, then the loose project; shift+↑ stepped docs above cli;
-    # p moved it into the Pinned section; u put it back where it was.
+    # p moved it up among the pinned rows; u put it back where it was.
     assert initial == ["group:tools", "prj_b", "prj_c", "prj_a"]
     assert moved == ["group:tools", "prj_c", "prj_b", "prj_a"]
     assert pinned == ["prj_c", "group:tools", "prj_b", "prj_a"]
@@ -6631,7 +6625,7 @@ def test_the_sidebar_shows_groups_pins_and_manual_order_and_the_keys_move_them(
 
 
 def test_a_group_header_rolls_up_its_members_agents(tmp_path: Path, script: Script) -> None:
-    """Every member counts, the pinned one too: it is listed under Pinned, not under the
+    """Every member counts, the pinned one too: it is listed with the pinned rows, not under the
     header, and it is still the group's — left out, the header hid its bell (review of #171)."""
     seed(tmp_path, ("prj_a", "api", None), ("prj_b", "cli", None))
     script["prj_a"] = [status("prj_a", "manager", "manager", "working")]
@@ -7146,9 +7140,9 @@ def test_a_pinned_row_is_not_dragged_as_it_is_not_stepped(
 ) -> None:
     """A pinned row's place is the pin order, which is ``p``'s: shift+↓ on it is "nothing
     to move", and a drag from it snaps back. Dragged, a pinned member dropped on the empty
-    space or on a loose card left its group while its card stayed under Pinned — nothing on
-    screen changed, and ``u`` had a step to undo (review of #171, round 1). A selection
-    drags only its unpinned cards; a click on a pinned title still opens it."""
+    space or on a loose card left its group while its card stayed with the pinned rows —
+    nothing on screen changed, and ``u`` had a step to undo (review of #171, round 1). A
+    selection drags only its unpinned cards; a click on a pinned title still opens it."""
     seed(
         tmp_path,
         ("prj_a", "api", None),

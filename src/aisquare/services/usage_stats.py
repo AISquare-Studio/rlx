@@ -43,6 +43,15 @@ reports for the same sessions. Days are LOCAL days; a turn belongs to the day it
 read. A repository is its normalised git remote, else its root, so the clones of one remote are
 one (:func:`_identity`).
 
+**The account a turn ran on.** A session's row names one account, the one whose folder holds its
+transcript (:func:`account_slot`). An agent moved to another (``fleet switch``, the usage-limit
+hand-over, a restart onto another account) resumes its session, which goes on in that same file,
+so each turn is counted under the account the session ran on when the turn ended
+(``core.session_runs``, from the fleet's own rows: ``store.usage_turn_rows``). Both writers cut
+what they read where the session moved, so no turn row holds the work of two accounts. A session
+the fleet never ran, or never moved, is counted under its own account, as before; so is one
+resumed by hand on another account, which nothing records.
+
 **Known limitation.** Requests are deduplicated per session, by message id: the same messages in
 two session files (a transcript copied or forked) would be counted twice, as the Stop hook always
 did. None of the transcripts this was developed on share a message id; a machine-wide index of
@@ -62,12 +71,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from datetime import time as day_time
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import feature_use, locking, paths, pricing, repo_profile
 from aisquare.core import usage as usage_core
 from aisquare.core.ids import new_usage_id
+from aisquare.core.session_runs import SessionRuns
 from aisquare.core.store import USAGE_PURGED_PREFIX, ContextStore, store_session
 from aisquare.core.workspace import current_project
 from aisquare.models import (
@@ -602,6 +613,7 @@ def _sweep(
     report.transcripts = len(found)
     known = store.usage_transcripts()
     purged = purged_repos(store)
+    runs = store.session_runs() if found else {}
     repos: dict[Path, tuple[str, Path] | None] = {}
     seen_repos: dict[str, Path] = {}
     # Nothing to attribute: no account's login is read. An empty home's sweep (the rlx
@@ -612,7 +624,7 @@ def _sweep(
             progress(index, len(found))
         try:
             outcome = _sweep_one(
-                store, transcript, known, repos, types, tz, now, purged, places=places
+                store, transcript, known, repos, types, tz, now, purged, places=places, runs=runs
             )
         except Exception as exc:  # one unreadable transcript costs that one
             metrics_service.log_failure(f"usage sweep failed for {transcript.path}", exc)
@@ -689,11 +701,14 @@ def _sweep_one(
     purged: frozenset[str] = frozenset(),
     *,
     places: _Places,
+    runs: Mapping[str, SessionRuns] = MappingProxyType({}),
 ) -> _Outcome:
     """Record what one transcript added since the session's row was last written, read by its
     agent's own reader (``AgentTranscript.turns``, from the state the session's Stop hook and
-    the last sweep left). A session of a repository whose usage was purged (``purged``) is not
-    read at all, nor is one of an agent whose transcript holds no token record.
+    the last sweep left), cut where the local day changes and where the session moved to another
+    account (``runs``: the sessions the fleet ran, ``store.session_runs``). A session of a
+    repository whose usage was purged (``purged``) is not read at all, nor is one of an agent
+    whose transcript holds no token record.
 
     A subagent's file (``Transcript.subagent``) is read into its session's row, on from the
     state it keeps, its turns that session's: the row keeps its own transcript, and until it
@@ -727,9 +742,14 @@ def _sweep_one(
     if repo is not None and repo[0] in purged:
         outcome.unchanged = 1  # forgotten on purpose: its usage does not come back from here
         return outcome
-    scanned = reader.turns(
-        transcript, existing.state if existing else None, lambda stamp: _day_key(stamp, tz)
-    )
+    ran = runs.get(session_id)
+    own = existing.account_slot if existing else found.slot
+
+    def stretch(stamp: str) -> str:
+        day = _day_key(stamp, tz)
+        return f"{day}@{slot_key(ran, stamp, own)}" if ran is not None else day
+
+    scanned = reader.turns(transcript, existing.state if existing else None, stretch)
     if scanned is None or not scanned.turns:
         # Nothing that is a turn: no row to write, and none whose state is worth saving. (A
         # transcript of only a session-start hook's attachment has a non-empty delta, no turn,
@@ -848,6 +868,14 @@ def _day_key(stamp: str, tz: tzinfo | None) -> str:
     """The local day of a transcript timestamp, ``YYYY-MM-DD`` (the cut ``scan_turns`` makes)."""
     moment = _transcript_stamp(stamp)
     return _local(moment, tz).strftime("%Y-%m-%d") if moment is not None else ""
+
+
+def slot_key(runs: SessionRuns, stamp: str, own: int | None) -> str:
+    """The account slot a session ran on at a transcript timestamp, as the key a reader cuts
+    its turns by (``AgentTranscript.turns``): no turn spans a move, whether or not a prompt of
+    the human's came between (a resumed session may go on from a background task's notice)."""
+    moment = _transcript_stamp(stamp)
+    return str(runs.slot_at(moment, own)) if moment is not None else ""
 
 
 def _attribute(

@@ -152,6 +152,7 @@ from aisquare.cli.ui.settings_kit import (
     SettingRow,
     SettingsSearch,
     duration_text,
+    whole_number,
 )
 from aisquare.cli.ui.sidebar import short_path
 from aisquare.cli.ui.theme import rich_ink, role_ink
@@ -159,7 +160,7 @@ from aisquare.cli.ui.views.settings_captain import ExperimentalSection
 from aisquare.cli.ui.views.start_at_login import StartAtLogin
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import experimental, paths, personas
-from aisquare.core.agent_adapters import adapters, get_adapter
+from aisquare.core.agent_adapters import adapters, claude_provider, get_adapter
 from aisquare.core.agent_adapters.codex import APPROVAL_POLICIES
 from aisquare.core.agent_adapters.types import (
     AgentAdapter,
@@ -179,6 +180,7 @@ from aisquare.core.config import (
     FleetRoleSettings,
     FleetSettings,
     Key,
+    PowerSaverSettings,
     RoleLaunchProfile,
     TidySettings,
     UiSettings,
@@ -490,6 +492,43 @@ over it, so a duration field (``settings_kit.DurationInput``)."""
 AUTO_STOP_RANGE = (1.0, 24 * 60.0)
 """The idle time's range in App settings, in minutes: a minute to a day."""
 
+MAX_AGENTS_RANGE = (1, 100)
+"""*max agents per project*'s numbers in App settings (SF1): a hundred agents in one project is
+past what any machine runs, each a coding agent's process of hundreds of MB. ``auto`` is the
+field's other value. The file's model takes any number of at least 1 (``config set``'s)."""
+MAX_AGENTS_REFUSED = (
+    "max agents per project is auto or a whole number, at least "
+    f"{MAX_AGENTS_RANGE[0]} and at most {MAX_AGENTS_RANGE[1]}"
+)
+SWITCH_AT_RANGE = (1, 100)
+"""*new agents pick under (% used)*: a percentage of a usage window, as ``[accounts]
+switch_at`` holds it."""
+SWITCH_AT_REFUSED = (
+    "the line new agents pick under must be between 1 and 100 (a percentage of a usage window)"
+)
+WAIT_MINUTES_RANGE = (0, 31 * 24 * 60)
+"""*wait if reset within (min)* (SF1): none to 31 days, the longest usage window rlx reads (a
+Kimi Code plan's monthly limit, ``models.MONTH_WINDOW``). Every reset is within it."""
+WAIT_MINUTES_REFUSED = (
+    "wait if reset within is a whole number of minutes, from "
+    f"{WAIT_MINUTES_RANGE[0]} to {WAIT_MINUTES_RANGE[1]} (31 days)"
+)
+NUMBER_SETTINGS: dict[str, tuple[str, str]] = {
+    "max-agents": ("fleet", "max_agents_per_project"),
+    AUTO_STOP_IDLE: ("fleet", "auto_stop_idle_minutes"),
+    "accounts-switch-at": ("accounts", "switch_at"),
+    "accounts-wait-minutes": ("accounts", "wait_if_reset_within_minutes"),
+}
+"""Each ranged number field's setting, by the field's id: what its Undo puts back as the file
+held it (:meth:`AppSettingsView._put_number_back`), never through the field's range. A value
+set elsewhere past it (150 agents, which 0.10.4's field took) is the person's (SF1)."""
+LIMIT_GB_HIGH = 100_000
+"""The largest size typed for rlx's folders, in GB (SF1): 100 TB, past any disk rlx runs on.
+A pasted number of 300 digits read as a size of 1e299 GB, which the pick then offered."""
+LIMIT_GB_REFUSED = (
+    f"the size is a number of GB, at most {LIMIT_GB_HIGH} (0 for no limit), or pick one in the list"
+)
+
 
 def display_label(wid: str) -> str:
     """A *Display* switch's words: *Agent marks* with the marks each adapter declares
@@ -669,20 +708,12 @@ class UnsetKeyScreen(ModalScreen[str | None]):
 
 def parse_max_agents(raw: str) -> int | Literal["auto"]:
     """The max-agents field as ``[fleet] max_agents_per_project`` takes it: ``auto``, the
-    default (an empty field too), or a whole number of at least 1. ``ValueError`` says why
-    anything else is not."""
+    default (an empty field too), or a whole number in :data:`MAX_AGENTS_RANGE`.
+    ``ValueError`` says why anything else is not, never echoing it (a 400-digit paste, SF1)."""
     text = raw.strip().lower()
     if text in ("", "auto"):
         return "auto"
-    try:
-        number = int(text)
-    except ValueError:
-        raise ValueError(
-            f"max agents per project must be auto or a whole number, not {raw.strip()!r}"
-        ) from None
-    if number < 1:
-        raise ValueError("max agents per project must be auto or at least 1")
-    return number
+    return whole_number(text, *MAX_AGENTS_RANGE, MAX_AGENTS_REFUSED)
 
 
 _ABSENT = object()
@@ -887,6 +918,10 @@ def account_options(
     for account in accounts:
         identity = accounts_core.identity(account)
         who = f" · {identity.email}" if identity else " · not signed in"
+        # A provider's slot by its kind, as the add menu names it: `4 · Amazon Ergo (beta)`.
+        provider = claude_provider.provider_of(account) if identity else None
+        if provider is not None:
+            who = f" · {provider.spec.shown}"
         # Another agent's slot says whose it is: a launch refuses one for the wrong agent.
         if account.agent != agent:
             who += f" · {accounts_core.agent_label(account.agent)}"
@@ -1968,6 +2003,15 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         self.call_later(self.reload_bindings)
         self.post_message(UiSettingsChanged(self.ui, self.updates))
 
+    def follow_power_saver(self, settings: PowerSaverSettings) -> None:
+        """Power saver as the bottom bar's toggle just saved it (QT1): *User preferences*'
+        switch shows it at once (SF1), not at its section's next read of the file
+        (``settings_power_saver.FILE_EVERY``)."""
+        from aisquare.cli.ui.views.settings_power_saver import PowerSaverSection
+
+        for section in self.query(PowerSaverSection):
+            section.follow_power_saver(settings)
+
     def follow_ui(self, ui: UiSettings) -> None:
         """``[ui]`` as a save made elsewhere left it — the Stop dialog's *Don't ask again*:
         each switch the file changed under the form shows the file now, as if just read.
@@ -2195,22 +2239,25 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         self, current: AccountsSettings, changed: set[str]
     ) -> AccountsSettings | str:
         """``current`` with the ``[accounts]`` fields ``changed`` applied — or why they are not
-        valid."""
+        valid. Each number field is read inside its range (:data:`SWITCH_AT_RANGE`,
+        :data:`WAIT_MINUTES_RANGE`), and only when it changed: a file's value set elsewhere
+        holds no other field's save back (SF1)."""
         switch_at, wait_minutes = current.switch_at, current.wait_if_reset_within_minutes
         try:
             if "accounts-switch-at" in changed:
-                switch_at = int(self.query_one("#accounts-switch-at", Input).value.strip())
+                switch_at = whole_number(
+                    self.query_one("#accounts-switch-at", Input).value,
+                    *SWITCH_AT_RANGE,
+                    SWITCH_AT_REFUSED,
+                )
             if "accounts-wait-minutes" in changed:
-                wait_minutes = int(self.query_one("#accounts-wait-minutes", Input).value.strip())
-        except ValueError:
-            return "the line new agents pick under and wait-if-reset-within must be whole numbers"
-        if not 1 <= switch_at <= 100:
-            return (
-                "the line new agents pick under must be between 1 and 100 "
-                "(a percentage of a usage window)"
-            )
-        if wait_minutes < 0:
-            return "wait if reset within cannot be negative"
+                wait_minutes = whole_number(
+                    self.query_one("#accounts-wait-minutes", Input).value,
+                    *WAIT_MINUTES_RANGE,
+                    WAIT_MINUTES_REFUSED,
+                )
+        except ValueError as exc:
+            return str(exc)
         update: dict[str, object] = {
             "switch_at": switch_at,
             "wait_if_reset_within_minutes": wait_minutes,
@@ -2240,9 +2287,13 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         if TIDY_LIMIT_GB in changed:
             limit = self.query_one(f"#{TIDY_LIMIT_GB}", Input).value.strip()
         try:
-            return TidySettings.model_validate({**current.model_dump(), "limit_gb": limit})
+            tidy = TidySettings.model_validate({**current.model_dump(), "limit_gb": limit})
         except ValueError:
-            return "the size is a number of GB (0 for no limit), or pick one in the list"
+            return LIMIT_GB_REFUSED
+        typed = tidy.limit_gb
+        if TIDY_LIMIT_GB in changed and typed != "auto" and float(typed) > LIMIT_GB_HIGH:
+            return LIMIT_GB_REFUSED  # a size no disk holds: a paste of hundreds of digits (SF1)
+        return tidy
 
     def _show_limit(self) -> None:
         """The size pick showing what the file holds, offering what Automatic comes to now."""
@@ -2402,10 +2453,45 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
                 added = settings_service.added_since(held)
                 self.kept(self._said(wid, now), lambda: self._put_limit_back(limit, added))
             return
+        if wid in NUMBER_SETTINGS:
+            # Undo puts the setting back as the file held it, not the field's text through its
+            # range, which a value set elsewhere is past (reviewer of SF1).
+            section, key = NUMBER_SETTINGS[wid]
+            held_value = getattr(getattr(self, section), key)
+            if self._save_fields({wid}):
+                added = settings_service.added_since(held)
+                self.kept(
+                    self._said(wid, now), lambda: self._put_number_back(wid, held_value, added)
+                )
+            return
         if not self._save_fields({wid}):
             return
         added = settings_service.added_since(held)
         self.kept(self._said(wid, now), lambda: self._put_back(wid, before, added))
+
+    def _put_number_back(
+        self, wid: str, value: object, unset: frozenset[Key] = frozenset()
+    ) -> bool:
+        """Undo of a number field (:data:`NUMBER_SETTINGS`): its setting as the file held it,
+        written as it was, and shown; not set again, when the change was its first (``unset``).
+        As the size's Undo (:meth:`_put_limit_back`), not through the form: the field's range
+        refused a value set elsewhere past it (150 agents, a wait of 60 days), and the field
+        and the file then disagreed (reviewer of SF1)."""
+        section, key = NUMBER_SETTINGS[wid]
+        try:
+            config = load_config()
+            setattr(config, section, getattr(config, section).model_copy(update={key: value}))
+            save_config(config, unset=unset)
+        except Exception as exc:  # an unreadable or unwritable file: said, nothing changed
+            self.notify(
+                f"could not put {self._said(wid, value)} back: {exc}",
+                severity="error",
+                timeout=8,
+                markup=False,
+            )
+            return False
+        self.reload_form(saved={wid})
+        return True
 
     def _put_limit_back(self, limit: float | str, unset: frozenset[Key] = frozenset()) -> bool:
         """Undo of the size: ``[tidy] limit_gb`` as it was on disk again, and on screen; not

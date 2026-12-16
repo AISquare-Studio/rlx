@@ -464,6 +464,52 @@ def test_a_one_call_yes_is_yes_or_a_yes_that_names_what_it_allows(text: str, pla
     assert bool(claude_screen.ONE_CALL_YES.fullmatch(text)) is plain
 
 
+@pytest.mark.parametrize(
+    ("options", "yes"),
+    [
+        ([f" {MARK} 1. Yes, allow reading from /tmp/always-on", "   2. No"], "1"),
+        ([f" {MARK} 1. Yes, allow reading from /tmp/always-on/", "   2. No"], "1"),
+        ([f" {MARK} 1. Yes, allow reading from ~/auto-mode-notes/", "   2. No"], "1"),
+        ([f" {MARK} 1. Yes, allow reading from ./this-session/", "   2. No"], "1"),
+        ([f" {MARK} 1. Yes, allow reading from ../remember/", "   2. No"], "1"),
+        ([f" {MARK} 1. Yes, allow writing to /srv/default/edits/", "   2. No"], "1"),
+        ([f" {MARK} 1. Yes, allow reading from C:\\Users\\me\\session-logs\\", "   2. No"], "1"),
+        ([f" {MARK} 1. Yes, allow reading from /var/tmp/everything", "   2. No"], "1"),
+        (
+            [f" {MARK} 1. Yes, allow reading from /tmp/always-on", "      during this session",
+             "   2. Yes", "   3. No"],
+            "2",
+        ),
+        ([f" {MARK} 1. Yes, allow reading from /tmp/my always folder/", "   2. No"], None),
+        ([f" {MARK} 1. Yes, allow reading from /tmp/x/", "      always-on/", "   2. No"], None),
+        ([f" {MARK} 1. Yes, allow reading from everything", "   2. No"], None),
+        ([f" {MARK} 1. Yes, allow everything in /tmp/notes/", "   2. No"], None),
+        ([f" {MARK} 1. Yes, allow reading from /tmp/always-o…", "   2. No"], None),
+    ],
+    ids=[
+        "always", "always-with-its-slash", "auto-mode-under-home", "session-relative",
+        "remember-a-level-up", "default-and-edits", "a-windows-folder", "everything",
+        "the-folder-then-during-this-session", "a-space-in-the-folder-then-always",
+        "a-folder-broken-onto-the-next-row", "a-word-that-is-no-path",
+        "everything-before-the-folder", "the-folder-cut-off",
+    ],
+)  # fmt: skip
+def test_a_folder_named_with_a_word_that_says_more_is_still_a_plain_one_time_yes(
+    options: list[str], yes: str | None
+) -> None:
+    """CC2, from the review of CC1: :data:`claude_screen.BEYOND_THIS_CALL` was read in the
+    option's whole text, the folder it names too, so ``Yes, allow reading from /tmp/always-on``
+    was no yes and ``press yes`` refused a one-time read. The folder is the person's name for
+    it, not the option's words: it is set aside (:data:`claude_screen.ONE_CALL_TARGET`), on
+    every platform's path. The option's own words are still read: what a narrow pane wraps
+    after the folder (``during this session``), a word that is no path, the words before the
+    folder, and a folder's name past a space in it or broken onto the next row (the safe way
+    round: the person answers it). A folder cut off by an ellipsis is unread, so no yes."""
+    got = screen.prompt_showing(CLAUDE, _chooser(*options))
+    assert got is not None and got.shape == "chooser"
+    assert (got.yes_key, got.no_key) == (yes, "Escape")
+
+
 CAPTURED_CHOOSERS = {
     "(made up) a chooser with a Yes under a panel's edge": (shots.A_YES_CHOOSER_UNDER_AN_EDGE, "1"),
     "(reconstructed) the API key question": (shots.API_KEY_QUESTION, None),
@@ -518,8 +564,8 @@ def test_the_api_key_question_has_no_yes_for_the_captain_and_still_asks() -> Non
     ("what", "prompt"),
     [
         ("folder trust", ("trust", None, None)),
-        ("an approval view", ("chooser", "1", "Escape")),
-        ("an approval view in a 60x8 pane", ("chooser", "1", "Escape")),
+        ("an approval view", ("chooser", "y", "Escape")),
+        ("an approval view in a 60x8 pane", ("chooser", "y", "Escape")),
         ("the hook review", ("dialog", None, None)),
         ("Switch to gpt-6-luna", ("dialog", None, None)),
         ("Implement this plan?", ("dialog", None, None)),
@@ -529,10 +575,10 @@ def test_the_api_key_question_has_no_yes_for_the_captain_and_still_asks() -> Non
 def test_a_codex_rows_dialogs_are_read_by_codex_with_their_own_keys(
     what: str, prompt: tuple[str, str | None, str | None]
 ) -> None:
-    """Its folder trust is the owner's (no keys), its approval view a chooser on ``1`` and Esc,
-    every other dialog of its own the owner's. Claude Code's reader saw none of them: the
-    highlight is U+203A and the footers are Codex's, so a paste's Enter at its trust dialog
-    picked "1. Trust and continue"."""
+    """Its folder trust is the owner's (no keys), its approval view a chooser on Codex's
+    approve key ``y`` (CC2) and Esc, every other dialog of its own the owner's. Claude Code's
+    reader saw none of them: the highlight is U+203A and the footers are Codex's, so a paste's
+    Enter at its trust dialog picked "1. Trust and continue"."""
     rows = _codex(what)
     got = screen.prompt_showing(CODEX, rows)
     assert got is not None and (got.shape, got.yes_key, got.no_key) == prompt

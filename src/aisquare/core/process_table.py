@@ -80,6 +80,7 @@ a Codex that has run none holds none. So a record is a row's when the pane's pro
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -439,6 +440,30 @@ def open_files(pids: Iterable[int], *, proc: Path = PROC) -> frozenset[str] | No
     if not wanted:
         return frozenset()
     return _from_proc(wanted, proc) if proc.is_dir() else _from_lsof(wanted)
+
+
+def working_dirs(pids: Iterable[int], *, proc: Path = PROC) -> dict[int, str]:
+    """pid → the folder each of ``pids`` works in, as the system names it (a real path); one
+    that cannot be told is left out. Readable of this user's processes without root, macOS's own
+    programs too, whose environment it shows no one."""
+    wanted = sorted(set(pids))
+    found: dict[int, str] = {}
+    if not wanted:
+        return found
+    if proc.is_dir():
+        for pid in wanted:
+            with contextlib.suppress(OSError):
+                found[pid] = os.readlink(proc / str(pid) / "cwd")
+        return found
+    listed = ",".join(map(str, wanted))
+    done = _run(["lsof", "-a", "-n", "-P", "-w", "-d", "cwd", "-F", "pn", "-p", listed])
+    at: int | None = None
+    for line in done.stdout.splitlines() if done is not None else ():
+        if line.startswith("p") and line[1:].isdecimal():
+            at = int(line[1:])
+        elif line.startswith("n/") and at is not None:
+            found[at] = _unescaped(line[1:])
+    return found
 
 
 def _from_proc(pids: list[int], proc: Path) -> frozenset[str] | None:

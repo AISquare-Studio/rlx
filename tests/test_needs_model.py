@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from rich.cells import cell_len
 
+from aisquare.core.agent_adapters import claude_provider
 from aisquare.models import FleetAgent, FleetAgentStatus, LaunchSpec, ProjectInfo, TeamSession
 from aisquare.services import needs
 
@@ -245,6 +246,24 @@ def test_a_kimi_agents_refused_key_says_so_and_never_to_sign_in(now: datetime) -
     assert needs.failed_turn_said(LABEL_10, OVERLOADED, provider="kimi") == (
         f"{LABEL_10}'s turn failed: open it to retry"
     )
+
+
+def test_an_ergo_agents_refused_key_says_its_bedrock_key_was_refused(now: datetime) -> None:
+    """The tester's U7 on #146: an agent on an Amazon Ergo slot, whose launch spec records its
+    route (``ergo@us-west-2/global``), says its key was refused and where a new one goes, never
+    to sign in, within the lane's 48 cells: "Ergo key", as Kimi's says "Kimi key" ("Bedrock
+    key" ran the row to 51). Every provider's words fit."""
+    refused = "authentication_failed: Invalid Authentication"
+    ergo = _row(now, LABEL_10, "waiting", stored="waiting", turn_failed=refused)
+    ergo.agent.launch_spec = LaunchSpec(binary="claude", provider="ergo@us-west-2/global")
+
+    said = needs.agent_said(ergo, needs.FAILED, now=now)
+
+    assert said == f"{LABEL_10}'s Ergo key was refused: open Accounts"
+    for name in claude_provider.PROVIDERS:
+        words = needs.failed_turn_said(LABEL_10, refused, provider=name)
+        assert words.endswith("key was refused: open Accounts"), words
+        assert cell_len(words) <= 48, (words, cell_len(words))
 
 
 def test_the_rows_words_are_plain_name_no_command_and_fit_the_lane() -> None:

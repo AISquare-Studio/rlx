@@ -11,10 +11,16 @@ Console key too: measured 2026-12-03 with the owner's dev key (global region), H
 ``reset_time``), no ``limit_7d`` on that plan, beside a ``limits`` list this reader leaves alone.
 So a valid key is read: a 401, or a 403 whose body is Kimi's own authentication error, is a key
 Kimi refuses (:data:`KEY_REFUSED`, cause ``key_refused``): revoked or wrong, re-added to fix, and
-never room. A 403 from the edge in front of Kimi (Cloudflare answers one to a request with no
-``User-Agent``, measured 2026-12-03: every request here sends one), a 5xx, a timeout or no network
-is a reading not taken now; an opted-in slot with no limit mark in force then counts as having
-room (``services.claude_accounts.headroom_decision``), as it does for a 404 or an answer with no
+never room. A 403 in which Kimi says the subscription "does not have access to Kimi Code" says
+the key is good and the account's plan has no Kimi Code (:data:`PLAN_REFUSED`, cause
+``plan_refused``: measured 2026-12-13 on a Kimi Business account's ``POST /v1/messages``), which
+no new key mends. Kimi's other 403s took the key and answered nothing (:data:`TURNED_AWAY`,
+cause ``turned_away``): readings not taken, held against nothing. Kimi's own words go
+with each (:func:`kimi_words`: capped, cleaned, the key never in them). A 403 from the edge in
+front of Kimi (Cloudflare answers one to a request with no ``User-Agent``, measured 2026-12-03:
+every request here sends one), a 5xx, a timeout or no network is a reading not taken now; an
+opted-in slot with no limit mark in force then counts as having room
+(``services.claude_accounts.headroom_decision``), as it does for a 404 or an answer with no
 window this reader knows, the plain note :data:`NOT_REPORTED` that leaves the slot's limits to
 the errors its sessions hit. Never Anthropic's numbers, never a 0 % nobody read. Every request
 to Kimi, the add command's key check among them, is :func:`ask`'s: one header set, one timeout,
@@ -54,12 +60,13 @@ import json
 import re
 import stat
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
 
 from aisquare.core import paths
+from aisquare.core.agent_adapters import claude_provider as provider_core
 from aisquare.core.agent_adapters.claude_provider import (
     CONTEXT_WINDOWS,
     KEY_FLAW_WORDS,
@@ -72,7 +79,7 @@ from aisquare.core.agent_adapters.claude_provider import (
     provider_of,
     read_key,
 )
-from aisquare.core.agent_adapters.types import UsageFetch, option_occurrences
+from aisquare.core.agent_adapters.types import UsageFetch
 from aisquare.models import (
     MONTH_WINDOW,
     SESSION_MINUTES,
@@ -103,6 +110,23 @@ KEY_REFUSED: Final = "Kimi refused the slot's key"
 """Why a slot whose key Kimi refuses (a 401, a 403 that is Kimi's authentication error) has no
 figures: revoked or wrong, so every request on it would fail the same way."""
 
+PLAN_REFUSED: Final = "Kimi says the account's plan has no Kimi Code access"
+"""Why a slot whose account Kimi will not serve Kimi Code to (:func:`plan_refused`) has no
+figures: the key is good, the plan is not, so every request on it fails the same way until the
+plan changes. Never "refused the key": a new key on the same plan fails alike."""
+
+TURNED_AWAY: Final = "Kimi took the key and would not answer"
+"""Why a slot has no figures, or the doctor no model list, when Kimi answers a 403 of its own
+that neither refuses the key nor says the plan has no Kimi Code (:func:`turned_away`):
+membership it could not verify just then, a model or context length the plan lacks. Kimi's
+words say which; nothing is held against the key or the slot."""
+
+PLAN_FIX: Final = (
+    "move the Kimi account to a plan that includes Kimi Code (from Plus up; a Kimi Business "
+    "member needs a seat that includes it, which the workspace's admin assigns)"
+)
+"""What mends :data:`PLAN_REFUSED`: a plan or seat with Kimi Code, never a new key."""
+
 MONTH_MINUTES: Final = 30 * 24 * 60
 """Kimi's monthly quota as a window: a billing cycle, about thirty days."""
 
@@ -122,34 +146,141 @@ _AUTH_ERRORS: frozenset[str] = frozenset(
     {
         "invalid_authentication_error",  # a wrong key's 401 (measured 2026-12-03)
         "authentication_error",
-        "permission_error",
-        "permission_denied_error",
         "invalid_api_key",
     }
 )
-"""The ``error.type`` words of Kimi's (and the Anthropic-compatible) authentication refusals."""
+"""The ``error.type`` words of Kimi's (and the Anthropic-compatible) authentication refusals.
+Never a permission error's (``permission_error`` on Kimi's Anthropic path,
+``permission_denied_error`` on its OpenAI path, board seq 16548): a 403 so typed comes after
+Kimi took the key, and is the plan's (:func:`plan_refused`) or a reading not taken."""
+
+_NO_KIMI_CODE = re.compile(r"\bdoes\s+not\s+have\s+access\s+to\s+kimi\s+code\b", re.IGNORECASE)
+"""The words of the 403 Kimi answers a good key whose plan has no Kimi Code (measured
+2026-12-13, ``POST /v1/messages`` on a Kimi Business account): "Your current subscription
+does not have access to Kimi Code right now. …", typed ``permission_error`` there and
+``permission_denied_error`` on the OpenAI path. Only these words: Kimi's other 403s
+(https://www.kimi.com/code/docs/en/kimi-code/error-reference.html, read 2026-12-13) say a
+model or a context length is not on the plan, which has Kimi Code, or that Kimi is "unable to
+verify your membership benefits at this time", which it asks to retry."""
+
+
+def kimi_error(body: Any) -> tuple[str | None, str | None] | None:
+    """Kimi's own error in ``body``: its ``error.type`` (lowered) and ``error.message`` as sent,
+    either ``None`` when absent; ``None`` for a body that is no Kimi error at all, an HTML page or
+    the edge's ``cloudflare_error`` JSON."""
+    try:
+        payload = json.loads(body)
+    except (TypeError, ValueError):
+        return None  # an HTML block page: the edge's, not Kimi's
+    if not isinstance(payload, dict) or payload.get("cloudflare_error"):
+        return None
+    error = payload.get("error")
+    source = error if isinstance(error, dict) else payload
+    kind, message = source.get("type"), source.get("message")
+    if not isinstance(message, str) and isinstance(error, str):
+        message = error  # {"error": "…"}: the words alone
+    return (
+        kind.strip().lower() if isinstance(kind, str) else None,
+        message if isinstance(message, str) else None,
+    )
+
+
+def plan_refused(status: int, body: Any) -> bool:
+    """Whether a Kimi answer ``status``/``body`` says the account's plan has no Kimi Code: a 403
+    that is Kimi's own (not the edge's) in the words Kimi says it with (:data:`_NO_KIMI_CODE`),
+    whichever path typed it. The key was taken; a new one on the same plan fails alike."""
+    if status != 403:
+        return False
+    found = kimi_error(body)
+    return found is not None and bool(found[1] and _NO_KIMI_CODE.search(found[1]))
 
 
 def key_refused(status: int, body: Any) -> bool:
     """Whether a Kimi answer ``status``/``body`` refuses the key itself: any 401, and a 403 whose
-    body is Kimi's own authentication error. A 403 from the edge in front of it (Cloudflare's
-    ``cloudflare_error``, an HTML page) says nothing of the key."""
+    body is Kimi's own authentication error (:data:`_AUTH_ERRORS`) and no plan's
+    (:func:`plan_refused`). A permission 403 comes after the key was taken, and a 403 from the
+    edge in front of Kimi (Cloudflare's ``cloudflare_error``, an HTML page) says nothing of the
+    key: neither is a refusal."""
     if status == 401:
         return True
-    if status != 403:
+    if status != 403 or plan_refused(status, body):
         return False
-    try:
-        payload = json.loads(body)
-    except (TypeError, ValueError):
-        return False  # an HTML block page: the edge's, not Kimi's
-    if not isinstance(payload, dict) or payload.get("cloudflare_error"):
-        return False
-    error = payload.get("error")
-    kind = error.get("type") if isinstance(error, dict) else payload.get("type")
-    return isinstance(kind, str) and kind.strip().lower() in _AUTH_ERRORS
+    found = kimi_error(body)
+    return found is not None and found[0] in _AUTH_ERRORS
 
 
-Reading = Literal["answered", "refused", "not_there", "rate_limited", "unreadable"]
+def turned_away(status: int, body: Any) -> bool:
+    """Whether a Kimi answer ``status``/``body`` is Kimi's own 403 that is neither a refused key
+    (:func:`key_refused`) nor a plan without Kimi Code (:func:`plan_refused`): Kimi's other
+    permission errors, which come after it took the key. Never the edge's 403 (Cloudflare's
+    JSON, an HTML page), which says nothing of the key."""
+    if status != 403 or kimi_error(body) is None:
+        return False
+    return not plan_refused(status, body) and not key_refused(status, body)
+
+
+WORDS_CAP: Final = 200
+"""The most of Kimi's own words rlx relays (:func:`kimi_words`)."""
+
+REDACTED: Final = "[the key]"
+"""What stands in Kimi's words where they echoed the key."""
+
+_KEYLIKE = re.compile(r"sk-[A-Za-z0-9._-]{12,}")
+"""A token spelled like a Kimi key (``sk-kimi-…``), redacted wherever Kimi's words carry one,
+whether or not it is the key sent."""
+
+KEY_PIECE: Final = 12
+"""The shortest run of the key's characters that Kimi's words may not carry in any form
+(:func:`_carries_key`)."""
+
+
+def _carries_key(text: str, key: str) -> bool:
+    """Whether ``text`` still holds :data:`KEY_PIECE` characters of ``key`` in a row once its
+    whitespace is gone and case is folded: an echo split by a line break, or upper-cased, that
+    neither redaction matched whole."""
+    flat, folded = "".join(text.split()).casefold(), key.casefold()
+    size = min(KEY_PIECE, len(folded))
+    return any(folded[at : at + size] in flat for at in range(len(folded) - size + 1))
+
+
+def kimi_words(body: Any, key: str | None = None) -> str | None:
+    """Kimi's own message in ``body`` (:func:`kimi_error`) as rlx may say it: control and format
+    characters dropped, ``key`` (and any token spelled like a key) redacted to :data:`REDACTED`,
+    whitespace folded, capped at :data:`WORDS_CAP` characters. ``None`` when Kimi said nothing
+    readable (an edge's page is never relayed), and when a piece of ``key`` survives both
+    redactions, split by whitespace or in another case (:func:`_carries_key`): then nothing of
+    Kimi's is said. The characters go first, so no format character hidden inside an echoed key
+    keeps it from being matched, and the cap last, so no cut leaves a piece of the key a
+    redaction would have caught whole."""
+    import unicodedata
+
+    found = kimi_error(body)
+    raw = found[1] if found is not None else None
+    if not raw:
+        return None
+    # A line break or a tab is a space; every other control or format character (an escape
+    # sequence's ESC, a bidi override) goes, so none can rewrite the terminal it is shown on.
+    text = "".join(
+        " " if ch.isspace() else ch
+        for ch in raw
+        if ch.isspace() or not unicodedata.category(ch).startswith("C")
+    )
+    if key:
+        text = text.replace(key, REDACTED)
+    text = " ".join(_KEYLIKE.sub(REDACTED, text).split())
+    if not text or (key and _carries_key(text, key)):
+        return None
+    return text if len(text) <= WORDS_CAP else text[: WORDS_CAP - 1].rstrip() + "…"
+
+
+def quoted(words: str | None) -> str:
+    """``: Kimi said "…"`` after a reading's own words, or nothing when Kimi said none."""
+    return f': Kimi said "{words}"' if words else ""
+
+
+Reading = Literal[
+    "answered", "refused", "plan_refused", "turned_away", "not_there", "rate_limited", "unreadable"
+]
 """What one answer from Kimi says (:attr:`KimiAnswer.reading`)."""
 
 
@@ -197,16 +328,24 @@ class KimiAnswer:
         """THE reading of a Kimi answer (R1's B2, decided on board seq 31309), the same for a
         usage read, the doctor and the add command's key check: ``answered`` (2xx);
         ``refused``, the key itself (:func:`key_refused`: a 401, or a 403 that is Kimi's own
-        authentication error); ``not_there`` (404: nothing kept at that path for this key);
-        ``rate_limited`` (429); and ``unreadable`` for everything else, nothing said of the
-        key: no answer (no network, a timeout, TLS), an edge's 403, a 5xx."""
+        authentication error); ``plan_refused``, the key taken and the account's plan without
+        Kimi Code (:func:`plan_refused`: a 403 in Kimi's words for that); ``turned_away``, the
+        key taken and the request not answered (:func:`turned_away`: Kimi's other 403s, a model
+        not on the plan, membership it could not verify just then); ``not_there`` (404: nothing
+        kept at that path for this key); ``rate_limited`` (429); and ``unreadable`` for
+        everything else, nothing said of the key: no answer (no network, a timeout, TLS), an
+        edge's 403, a 5xx."""
         status = self.status
         if status is None:
             return "unreadable"
         if 200 <= status < 300:
             return "answered"
+        if plan_refused(status, self.body):
+            return "plan_refused"
         if key_refused(status, self.body):
             return "refused"
+        if turned_away(status, self.body):
+            return "turned_away"
         if status == _NOT_THERE:
             return "not_there"
         if status == 429:
@@ -343,9 +482,13 @@ def usage(
     The key goes to Kimi's endpoint alone, by :func:`ask` (through ``fetch``, the service's
     GET: core opens no socket), and into no reason. A Console key is answered (HTTP 200,
     measured 2026-12-03), so a refusal of the key (:attr:`KimiAnswer.reading`) is
-    :data:`KEY_REFUSED` (cause ``key_refused``); a 404, or an answer with no window, is
+    :data:`KEY_REFUSED` (cause ``key_refused``) and a plan without Kimi Code is
+    :data:`PLAN_REFUSED` (cause ``plan_refused``), each with Kimi's words (:func:`kimi_words`);
+    a 404, or an answer with no window, is
     :data:`NOT_REPORTED` (cause ``not_reported``). A 429 is a wait, as on Anthropic's endpoint;
-    an edge's 403, a 5xx or no answer is a reading not taken now, said as what it is."""
+    Kimi's other 403s (:data:`TURNED_AWAY`, cause ``turned_away``), an edge's 403, a 5xx or no
+    answer is a reading not taken now, said as what it is (with Kimi's words when it gave
+    some)."""
     key = read_key(provider)
     if key is None:
         said = key_file_reason(provider)
@@ -362,8 +505,13 @@ def usage(
             f"could not reach Kimi's usage endpoint ({type(answer.error).__name__})",
             now,
         )
+    words = quoted(kimi_words(answer.body, key))
     if reading == "refused":
-        return _unread(UsageCause.key_refused, f"{KEY_REFUSED} (HTTP {status})", now)
+        return _unread(UsageCause.key_refused, f"{KEY_REFUSED} (HTTP {status}){words}", now)
+    if reading == "plan_refused":
+        return _unread(UsageCause.plan_refused, f"{PLAN_REFUSED} (HTTP {status}){words}", now)
+    if reading == "turned_away":
+        return _unread(UsageCause.turned_away, f"{TURNED_AWAY} (HTTP {status}){words}", now)
     if reading == "not_there":
         return _unread(UsageCause.not_reported, NOT_REPORTED, now)
     if reading == "rate_limited":
@@ -376,8 +524,10 @@ def usage(
         )
     if status != 200:
         # An edge's 403 (no word of Kimi's on the key), a 5xx: no reading now, the next read
-        # asks again.
-        return _unread(UsageCause.http_error, f"HTTP {status} from Kimi's usage endpoint", now)
+        # asks again. Kimi's words, when it gave some, say why.
+        return _unread(
+            UsageCause.http_error, f"HTTP {status} from Kimi's usage endpoint{words}", now
+        )
     try:
         payload = json.loads(answer.body)
     except ValueError:
@@ -390,6 +540,13 @@ def usage(
     return ClaudeUsage(available=True, windows=found, fetched_at=now)
 
 
+def _kimi(account: ClaudeAccount) -> SlotProvider | None:
+    """``account``'s provider when it is Kimi's, else ``None``: what is read here (``/usages``,
+    ``/me``, Kimi's models and its doctor checks) is Kimi's alone, never another provider's."""
+    provider = provider_of(account)
+    return provider if provider is not None and provider.name == provider_core.KIMI else None
+
+
 def account_usage(
     account: ClaudeAccount, *, now: datetime | None, fetch: UsageFetch
 ) -> ClaudeUsage | None:
@@ -397,7 +554,7 @@ def account_usage(
     own (``ClaudeCodeAccounts.usage``). A reading Kimi answered also refreshes the slot's plan
     tier when it is a day old (:func:`refresh_plan`): the one other request a usage read makes,
     at most once a day per key."""
-    provider = provider_of(account)
+    provider = _kimi(account)
     if provider is None:
         return None
     reading = usage(provider, now=now, fetch=fetch, slot=account.slot)
@@ -598,7 +755,8 @@ the owner's choice outlives a new key."""
 
 def auto_selectable(account: ClaudeAccount) -> bool:
     """Whether an automatic pick (headroom, rank order, a hand-over) may take ``account``:
-    every Anthropic-backed slot, and a Kimi-backed one the owner opted in."""
+    every Anthropic-backed slot, and another provider's (a Kimi-backed one, an Amazon Ergo one)
+    the owner opted in: its plan or its bill is no Anthropic plan's."""
     if provider_of(account) is None:
         return True
     from aisquare.core.agent_adapters.claude_provider import _marker
@@ -618,7 +776,7 @@ def _opted(path: Any, text: str) -> bool:
 
 
 def set_auto(account: ClaudeAccount, on: bool) -> bool:
-    """Record the owner's opt-in (``on``) or opt-out on a Kimi-backed slot's marker, through
+    """Record the owner's opt-in (``on``) or opt-out on a provider-backed slot's marker, through
     the one locked, atomic marker update (``claude_provider.update_marker``), every other field
     kept, a re-key's among them; ``False`` (nothing written) for any other slot, or a marker
     that is no JSON object when read under the lock."""
@@ -645,13 +803,16 @@ asq's Enable (H1 tester's R1 S10, #31421): the enable is the owner's opt-in."""
 
 
 def opt_in_hint(account: ClaudeAccount, *, program: str = "rlx", ref: str | None = None) -> str:
-    """What the add command ends with: how to let automatic selection take the new slot.
+    """What the add command ends with: how to let automatic selection take the new slot (a Kimi
+    slot's, or another provider's: an Ergo slot's, by its row's short name).
     ``ref`` is how a command names it (``services.claude_accounts.ref_for``:
     ``claude-code:5`` where a Codex account holds 5 too, and the bare number is refused);
     its number when not given."""
     name = ref if ref is not None else str(account.slot)
+    provider = provider_of(account)
+    short = provider.spec.short if provider is not None else "Kimi"
     return (
-        f"Kimi slot {account.slot} is out of automatic selection until you opt in: "
+        f"{short} slot {account.slot} is out of automatic selection until you opt in: "
         f"{program} accounts enable {name}. --account {name}, a role binding "
         "or a default use it now."
     )
@@ -720,8 +881,8 @@ page): each to the nearest level at or above it, so no choice weakens thinking p
 asked, and none turns it off."""
 
 
-class ModelRefused(ValueError):
-    """A model a Kimi-backed slot cannot run, said plainly with what it can."""
+ModelRefused = provider_core.ModelRefused
+"""A model a Kimi-backed slot cannot run (the seam's, every provider's alike)."""
 
 
 def _refusal(requested: str, provider: SlotProvider, slot: int | None) -> ModelRefused:
@@ -773,6 +934,13 @@ def thinking_kept(env: dict[str, str], model: str) -> list[str]:
     variables dropped, for a note."""
     if model not in THINKING_ONLY:
         return []
+    return drop_thinking_off(env)
+
+
+def drop_thinking_off(env: dict[str, str]) -> list[str]:
+    """Drop from ``env`` every variable that turns Claude Code's thinking off
+    (:data:`THINKING_OFF_VARS` at ``0`` or empty), for a model that answers only with it on;
+    the variables dropped."""
     dropped = []
     for name in THINKING_OFF_VARS:
         value = env.get(name)
@@ -782,77 +950,34 @@ def thinking_kept(env: dict[str, str], model: str) -> list[str]:
     return dropped
 
 
-@dataclass(frozen=True)
-class LaunchModel:
-    """A Kimi launch's model choice, mapped: the flags' new values and what was changed."""
+LaunchModel = provider_core.LaunchModel
 
-    model: str
-    effort: str | None
-    notes: tuple[str, ...]
+MODEL_FLAG: Final = provider_core.MODEL_FLAG
+FALLBACK_FLAG: Final = provider_core.FALLBACK_FLAG
+EFFORT_FLAG: Final = provider_core.EFFORT_FLAG
+fallback_models = provider_core.fallback_models
 
-
-MODEL_FLAG: Final = "--model"
-FALLBACK_FLAG: Final = "--fallback-model"
-"""Claude Code's models to fall back to when the first is overloaded, comma-separated; it takes
-them in any session (2.1.335). rlx never adds one, so only a typed one is here."""
-EFFORT_FLAG: Final = "--effort"
-
-
-def fallback_models(args: list[str]) -> list[str]:
-    """Each model ``args`` names with :data:`FALLBACK_FLAG`, read as Claude Code reads its
-    options (``types.option_occurrences``), every comma-separated one apart."""
-    return [
-        part.strip()
-        for item in option_occurrences(args, FALLBACK_FLAG)
-        for part in item.value.split(",")
-        if part.strip()
-    ]
-
-
-def _replaced(args: list[str], flag: str, value: str) -> list[str]:
-    """``args`` with every ``flag``'s value ``value``, read as Claude Code reads them up to its
-    own ``--`` (``types.option_occurrences``): ``--model X`` and ``--model=X`` alike."""
-    out = list(args)
-    for item in option_occurrences(args, flag):
-        out[item.value_index] = item.prefix + value
-    return out
+RULES: Final = provider_core.ModelRules(
+    label=LABEL,
+    model_for=lambda requested, provider, slot: model_for(requested, provider, slot=slot),
+    effort_for=lambda requested: effort_for(requested),
+    scale="low, high or max",
+)
+"""Kimi's model and effort rules, as the one launch mapping (``claude_provider.map_launch_args``)
+applies them."""
 
 
 def map_launch_args(
     args: list[str], provider: SlotProvider, *, slot: int | None = None
 ) -> tuple[list[str], LaunchModel]:
     """``args`` (a Claude Code launch's whole argv after the binary) as a Kimi-backed slot runs
-    them: every ``--model`` the slot's Kimi id (:func:`model_for`; :class:`ModelRefused` for one
-    it cannot run, before anything starts), each model of every ``--fallback-model`` likewise
-    (an Anthropic one would fall back off Kimi, hard reviewer's N1 on #744), every ``--effort``
-    on K3.1 Pro's scale (:func:`effort_for`). ``--model`` is added when none is given, so the
-    session asks for the slot's model whatever a settings file under it says."""
-    notes: list[str] = []
-    models = [item.value for item in option_occurrences(args, MODEL_FLAG)]
-    chosen = provider.model
-    out = list(args)
-    for value in models:
-        chosen = model_for(value, provider, slot=slot)
-        if chosen != value:
-            notes.append(f"model {value!r} → {chosen!r} ({LABEL})")
-    out = _replaced(out, MODEL_FLAG, chosen) if models else [MODEL_FLAG, chosen, *out]
-    for item in option_occurrences(out, FALLBACK_FLAG):
-        parts = fallback_models([FALLBACK_FLAG, item.value])
-        value = ",".join(dict.fromkeys(model_for(part, provider, slot=slot) for part in parts))
-        if parts and value != item.value:
-            notes.append(f"fallback model {item.value!r} → {value!r} ({LABEL})")
-            out[item.value_index] = item.prefix + value
-    effort: str | None = None
-    for item in option_occurrences(out, EFFORT_FLAG):
-        mapped = effort_for(item.value)
-        if mapped is None:
-            continue
-        effort = mapped
-        if mapped != item.value.strip().lower():
-            notes.append(f"effort {item.value!r} → {mapped!r} ({LABEL}: low, high or max)")
-    if effort is not None:
-        out = _replaced(out, EFFORT_FLAG, effort)
-    return out, LaunchModel(chosen, effort, tuple(dict.fromkeys(notes)))
+    them (``claude_provider.map_launch_args`` with :data:`RULES`): every ``--model`` the slot's
+    Kimi id (:func:`model_for`; :class:`ModelRefused` for one it cannot run, before anything
+    starts), each model of every ``--fallback-model`` likewise (an Anthropic one would fall back
+    off Kimi, hard reviewer's N1 on #744), every ``--effort`` on K3.1 Pro's scale
+    (:func:`effort_for`). ``--model`` is added when none is given, so the session asks for the
+    slot's model whatever a settings file under it says."""
+    return provider_core.map_launch_args(args, provider, RULES, slot=slot)
 
 
 def launch_argv(
@@ -877,7 +1002,7 @@ def refusal(account: ClaudeAccount, models: list[str | None]) -> str | None:
     """Why a Kimi-backed ``account`` cannot run one of ``models`` (:func:`model_for`'s
     words), asked before a spawn opens its window; ``None`` when each maps to a Kimi id, or
     for any other account."""
-    provider = provider_of(account)
+    provider = _kimi(account)
     if provider is None:
         return None
     for model in models:
@@ -930,60 +1055,19 @@ def checks(
 ) -> list[Check]:
     """The doctor's checks of one Kimi slot, in order, stopping where the next cannot be asked:
     the key file there and owner-only (0600; on Windows its DACL, ``core.paths.owner_only``);
-    the endpoint answering; the key accepted (:func:`key_refused`); the pinned model in
-    ``{api_base}/models``. ``fetch`` ``None`` (a doctor that stays on this machine) stops after
-    the key file. Every fix that needs a new key names the one command (:func:`rekey_fix`) for
-    ``slot``. Never says the key."""
-    found: list[Check] = []
+    the endpoint answering; the key accepted (:func:`key_refused`) and the plan serving Kimi
+    Code (:func:`plan_refused`), or what Kimi said when it took the key and answered nothing
+    (:func:`turned_away`); the pinned model in ``{api_base}/models``. ``fetch`` ``None``
+    (a doctor that stays on this machine) stops after the key file. Every fix that needs a new
+    key names the one command (:func:`rekey_fix`) for ``slot``; a plan's names the plan
+    (:data:`PLAN_FIX`). Never says the key."""
     rekey = rekey_fix(slot)
-    path = provider.key_path
-    try:
-        restricted = paths.owner_only(path)
-    except OSError:
-        found.append(Check("key file", False, f"{path} is missing", rekey))
-        return found
-    windows = sys.platform == "win32"
-    if restricted is False and windows:
-        # Its mode bits say nothing there: the DACL read back grants another account.
-        found.append(
-            Check(
-                "key file",
-                False,
-                f"{path} is readable by other accounts on this machine",
-                f"{rekey}, which writes it owner-only",
-            )
-        )
-        return found
-    if restricted is False:
-        mode = stat.S_IMODE(path.stat().st_mode)
-        # asq names no command to type (R13; K1R of #824, MINOR 7): in words, and its own way.
-        in_app = f"make {path.name} readable by you alone, or {REKEY_IN_APP}, which writes it so"
-        found.append(  # by name: the asq sweep reads each ui_fix where it is set
-            Check(
-                "key file", False, f"{path} is mode {mode:04o}", f"chmod 600 {path}", ui_fix=in_app
-            )
-        )
-        return found
-    key = read_key(provider)
+    found, ok = key_file_checks(
+        provider, rekey=rekey, rekey_in_app=REKEY_IN_APP, reason=key_file_reason
+    )
+    key = read_key(provider) if ok else None
     if key is None:
-        # A file there, owner-only, that holds no one key is no key file to tick: one row, in
-        # the words the slot's usage and its rows say (:func:`key_file_reason`), not a ✓ for
-        # the file beside a ✗ for what is in it (the tester's verdict on #785).
-        found.append(Check("key file", False, key_file_reason(provider), rekey))
         return found
-    if restricted is None:
-        # Windows would not give the DACL back: the add set it owner-only, but nothing here
-        # read that it still is, so the row does not say it is (hard reviewer's N7 on #744).
-        # Not a failure: no fix would make Windows answer.
-        found.append(
-            Check(
-                "key file",
-                True,
-                f"{path.name} present; owner-only not verified (Windows did not say)",
-            )
-        )
-    else:
-        found.append(Check("key file", True, f"{path.name} present, owner-only"))
     if fetch is None:
         return found
     answer = ask(provider.base_url, MODELS_PATH, key, fetch=fetch)
@@ -999,19 +1083,32 @@ def checks(
         )
         return found
     found.append(Check("endpoint", True, f"{provider.api_base} answered HTTP {status}"))
+    words = quoted(kimi_words(body, key))
     if answer.reading == "refused":
         found.append(
             Check(
                 "key",
                 False,
-                f"Kimi refused the key (HTTP {status})",
+                f"Kimi refused the key (HTTP {status}){words}",
                 f"make a key in the Kimi Code Console, then {rekey}",
             )
         )
         return found
+    if answer.reading == "plan_refused":
+        # The key was taken: Kimi's 403 is about the plan, which no new key mends.
+        found.append(Check("key", True, "accepted"))
+        found.append(Check("plan", False, f"{PLAN_REFUSED} (HTTP {status}){words}", PLAN_FIX))
+        return found
+    if answer.reading == "turned_away":
+        # The key was taken too: what Kimi said, never a bad key. The next --live asks again.
+        found.append(Check("key", True, "accepted"))
+        found.append(Check("account", False, f"{TURNED_AWAY} (HTTP {status}){words}"))
+        return found
     if status != 200:
-        # An edge's 403 or a 5xx: nothing said of the key, which the next --live asks again.
-        found.append(Check("key", False, f"HTTP {status} from {url}, nothing said of the key"))
+        # An edge's 403, a 5xx: nothing said of the key, which the next --live asks again.
+        found.append(
+            Check("key", False, f"HTTP {status} from {url}, nothing said of the key{words}")
+        )
         return found
     found.append(Check("key", True, "accepted"))
     listed = listed_models(body)
@@ -1022,6 +1119,70 @@ def checks(
         shown = ", ".join(sorted(listed)[:8]) or "none"
         found.append(Check("model", False, f"{provider.model} not listed (listed: {shown})"))
     return found
+
+
+def key_file_checks(
+    provider: SlotProvider,
+    *,
+    rekey: str,
+    rekey_in_app: str,
+    reason: Callable[[SlotProvider], str],
+) -> tuple[list[Check], bool]:
+    """The doctor's key-file check of a provider-backed slot (a Kimi slot's, an Ergo slot's):
+    there and owner-only (0600; on Windows its DACL, ``core.paths.owner_only``), holding one
+    key. With whether the next checks can be asked. ``rekey`` is the fix that writes a new key
+    (``rekey_in_app`` asq's words for it), ``reason`` the slot's words for a file that holds no
+    key (:func:`key_file_reason`). Never says the key."""
+    found: list[Check] = []
+    path = provider.key_path
+    try:
+        restricted = paths.owner_only(path)
+    except OSError:
+        found.append(Check("key file", False, f"{path} is missing", rekey))
+        return found, False
+    windows = sys.platform == "win32"
+    if restricted is False and windows:
+        # Its mode bits say nothing there: the DACL read back grants another account.
+        found.append(
+            Check(
+                "key file",
+                False,
+                f"{path} is readable by other accounts on this machine",
+                f"{rekey}, which writes it owner-only",
+            )
+        )
+        return found, False
+    if restricted is False:
+        mode = stat.S_IMODE(path.stat().st_mode)
+        # asq names no command to type (R13; K1R of #824, MINOR 7): in words, and its own way.
+        in_app = f"make {path.name} readable by you alone, or {rekey_in_app}, which writes it so"
+        found.append(  # by name: the asq sweep reads each ui_fix where it is set
+            Check(
+                "key file", False, f"{path} is mode {mode:04o}", f"chmod 600 {path}", ui_fix=in_app
+            )
+        )
+        return found, False
+    key = read_key(provider)
+    if key is None:
+        # A file there, owner-only, that holds no one key is no key file to tick: one row, in
+        # the words the slot's usage and its rows say (:func:`key_file_reason`), not a ✓ for
+        # the file beside a ✗ for what is in it (the tester's verdict on #785).
+        found.append(Check("key file", False, reason(provider), rekey))
+        return found, False
+    if restricted is None:
+        # Windows would not give the DACL back: the add set it owner-only, but nothing here
+        # read that it still is, so the row does not say it is (hard reviewer's N7 on #744).
+        # Not a failure: no fix would make Windows answer.
+        found.append(
+            Check(
+                "key file",
+                True,
+                f"{path.name} present; owner-only not verified (Windows did not say)",
+            )
+        )
+    else:
+        found.append(Check("key file", True, f"{path.name} present, owner-only"))
+    return found, True
 
 
 @dataclass(frozen=True)
@@ -1040,7 +1201,7 @@ class DoctorRow:
 def doctor_row(account: ClaudeAccount, *, fetch: UsageFetch | None) -> DoctorRow | None:
     """The doctor's row of a Kimi-backed ``account`` (:func:`checks`), ``None`` for any other.
     Offline (``fetch`` ``None``) it says the network checks are ``--live``'s."""
-    provider = provider_of(account)
+    provider = _kimi(account)
     if provider is None:
         return None
     found = checks(provider, fetch=fetch, slot=account.slot)

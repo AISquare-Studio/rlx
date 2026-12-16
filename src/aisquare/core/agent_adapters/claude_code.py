@@ -14,6 +14,7 @@ from aisquare.core.agent_adapters.claude_screen import (
     background_tasks,
     box_drawn,
     box_idle,
+    input_text,
     modal_showing,
     picker_opened,
     prompt_showing,
@@ -246,6 +247,7 @@ class ClaudeCodeAdapter:
         screen_prompt=prompt_showing,
         ready_on_screen=box_idle,
         prompt_on_screen=box_drawn,
+        input_on_screen=input_text,
         modal_on_screen=modal_showing,
         unhooked_dialog=raised_dialog,
         picker_on_screen=picker_opened,
@@ -365,13 +367,15 @@ class ClaudeCodeAdapter:
     #: Anthropic's list prices, the table ``core.pricing`` keeps (``PRICES_SOURCE``), by
     #: reference until the shared code prices through this slot alone.
     #: A Kimi-backed slot's models are none of them: included in the Kimi plan, never priced
-    #: (``claude_kimi.INCLUDED``, its source and date there).
+    #: (``claude_kimi.INCLUDED``, its source and date there). An Amazon Ergo slot's profiles
+    #: are in the table at Bedrock's list, and cite it (``pricing.ergo_list``), never Anthropic's.
     price_table: PriceTable | None = PriceTable(
         pricing.PRICES_AS_OF,
         pricing.PRICES_SOURCE,
         MappingProxyType(pricing.PRICES),
         pricing.canonical_model,
         included=claude_kimi.included_note,
+        own_list=pricing.ergo_list,
     )
 
     @property

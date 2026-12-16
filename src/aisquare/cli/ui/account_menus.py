@@ -1,11 +1,13 @@
 """The Accounts page's two menus (#106, the owner's pick of 2026-12-04).
 
-- **+ Add account ▾** (:class:`AddAccountMenu`): the ▾ beside *+ Add account* lists every kind
-  of account rlx makes — Claude Code, each other agent with account slots (Codex), and Kimi
-  (Claude Code on a Kimi Code Console key) — and answers the one chosen. An agent that is not
-  installed stays listed, dim, with its install page (never a command: asq names none, R13):
-  the page says so when it is chosen, and makes nothing (the owner asked where Codex was while
-  its button hid until it was installed).
+- **+ Add … account ▾** (:class:`AddAccountMenu`): the ▾ beside the page's add button lists every
+  kind of account rlx makes — Claude Code, each other agent with account slots (Codex), Kimi
+  (Claude Code on a Kimi Code Console key) and Amazon Ergo (Claude Code on an Amazon Bedrock API
+  key) — and answers the one chosen. The kind the button
+  itself adds carries a ✓ and has the cursor. An agent that is not installed stays listed, dim,
+  with its install page (never a command: asq names none, R13): the page says so when it is
+  chosen, and makes nothing (the owner asked where Codex was while its button hid until it was
+  installed).
 - **⋯** (:class:`AccountRowMenu`): a narrow table's row folds its action and its arranging
   buttons into one menu, so the names keep their whole column.
 
@@ -31,26 +33,50 @@ KIMI = "kimi"
 """The add menu's entry for a Claude Code account on a Kimi Code key: not an agent of its own,
 so not an agent's id."""
 
+ERGO = "ergo"
+"""The add menu's entry for a Claude Code account on Amazon Ergo, from an Amazon Bedrock API
+key: not an agent of its own either."""
+
+KEY_KINDS: frozenset[str] = frozenset({KIMI, ERGO})
+"""The entries that add a Claude Code account on another provider's key (a box, no sign-in
+window): each a ``claude_provider.PROVIDERS`` name."""
+
 
 class AccountKind(NamedTuple):
-    """One entry of the add menu: what it adds (an agent's id, or :data:`KIMI`), its mark and
-    name, what it says beside them, and whether what it needs is installed."""
+    """One entry of the add menu: what it adds (an agent's id, or one of :data:`KEY_KINDS`), its
+    mark and
+    name, what it says beside them, whether what it needs is installed, whether it is the
+    default: the kind the page's add button names and adds, and its release stage's mark
+    (``types.stage_mark``: ``" (beta)"``, ``""`` for a stable kind), which follows the name
+    here and nowhere in the button's own words."""
 
     kind: str
     mark: Text
     name: str
     detail: str
     installed: bool
+    default: bool = False
+    stage: str = ""
+
+    @property
+    def shown(self) -> str:
+        """``Amazon Ergo (beta)``: the name as the menu says it, with its stage's mark."""
+        return self.name + self.stage
 
 
 def kind_line(entry: AccountKind, *, name_width: int) -> Text:
-    """``✻  Claude Code  2.1.335 · /usr/bin/claude · the default``: one entry's words (its mark
-    two cells wide, ``agent_marks``); dim as a whole where what it needs is not installed."""
+    """``✓ ✻  Claude Code  2.1.335 · /usr/bin/claude · the default``: one entry's words (its mark
+    two cells wide, ``agent_marks``), the ✓ on the default alone and first, where a narrow
+    terminal never cuts it; dim as a whole where what it needs is not installed. A beta kind's
+    mark follows its name, dim (``✻  Amazon Ergo (beta)``)."""
     line = Text(no_wrap=True, overflow="ellipsis")
+    line.append("✓ " if entry.default else "  ", style="" if entry.installed else "dim")
     # Not installed: its mark too, in no agent's colour (AC5 of #6762: a fact, not an alarm).
     line.append_text(entry.mark if entry.installed else Text(entry.mark.plain, style="dim"))
     line.append(" ")
-    line.append(entry.name.ljust(name_width), style="" if entry.installed else "dim")
+    line.append(entry.name, style="" if entry.installed else "dim")
+    line.append(entry.stage, style="dim")
+    line.append(" " * (name_width - len(entry.shown)))
     line.append("  ")
     line.append(entry.detail, style="dim")
     return line
@@ -75,12 +101,16 @@ class _AnchoredMenu(ModalScreen[str | None]):
     OPTIONS_ID: ClassVar[str] = ""
     RIGHT: ClassVar[bool] = False
     """Whether the box ends under its button's right edge (a row's ⋯, at the line's end) or
-    starts under its left (*+ Add account*)."""
+    starts under its left (the add button's ▾)."""
 
-    def __init__(self, anchor: Region, options: Sequence[tuple[str, Text | str]]) -> None:
+    def __init__(
+        self, anchor: Region, options: Sequence[tuple[str, Text | str]], *, first: int = 0
+    ) -> None:
         super().__init__()
         self.near = anchor
         self.options = list(options)
+        self.first = first
+        """The option the cursor is on as the box opens."""
 
     def compose(self) -> ComposeResult:
         box = Vertical(classes="account-menu", id=self.BOX_ID)
@@ -99,15 +129,30 @@ class _AnchoredMenu(ModalScreen[str | None]):
             for _, words in self.options
         )
         width = min(screen_width, max(widest, len(self.TITLE) + 2) + 4)
-        height = options.option_count + 2
+        height = self._lines(width - 2) + 2  # inside its round border, and the border
         x = self.near.right - width if self.RIGHT else self.near.x
         box.styles.width = width
         box.styles.offset = (
             max(0, min(x, screen_width - width)),
             max(0, min(self.near.y + 1, rows - height)),
         )
-        options.highlighted = 0
+        options.highlighted = self.first
         options.focus()
+
+    def _lines(self, width: int) -> int:
+        """How many lines the options take ``width`` cells wide: one each, and more for one
+        that wraps (an install link at 80 columns), so the box is placed to fit whole and
+        never runs off the bottom of the screen (EG2 review, finding 9)."""
+        console = self.app.console
+        return sum(
+            # The OptionList wraps a prompt whatever its own no_wrap says: count it so too.
+            len(
+                (Text(words) if isinstance(words, str) else words).wrap(
+                    console, max(1, width), no_wrap=False, overflow="fold"
+                )
+            )
+            for _, words in self.options
+        )
 
     @on(OptionList.OptionSelected)
     def _chosen(self, event: OptionList.OptionSelected) -> None:
@@ -124,17 +169,19 @@ class _AnchoredMenu(ModalScreen[str | None]):
 
 
 class AddAccountMenu(_AnchoredMenu):
-    """The ▾ beside *+ Add account*: one entry per :class:`AccountKind`, Claude Code first.
-    Answers the chosen entry's ``kind``."""
+    """The ▾ beside the page's add button: one entry per :class:`AccountKind`, Claude Code first,
+    the cursor on the default. Answers the chosen entry's ``kind``."""
 
     TITLE = "Add an account"
     BOX_ID = "accounts-add-menu"
     OPTIONS_ID = "accounts-add-options"
 
     def __init__(self, anchor: Region, kinds: Sequence[AccountKind]) -> None:
-        name_width = max((len(entry.name) for entry in kinds), default=0)
+        name_width = max((len(entry.shown) for entry in kinds), default=0)
         super().__init__(
-            anchor, [(entry.kind, kind_line(entry, name_width=name_width)) for entry in kinds]
+            anchor,
+            [(entry.kind, kind_line(entry, name_width=name_width)) for entry in kinds],
+            first=next((index for index, entry in enumerate(kinds) if entry.default), 0),
         )
 
 

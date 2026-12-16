@@ -156,6 +156,10 @@ ALLOWED: dict[tuple[str, str], str] = {
         "data: USAGE_FIXES' key_refused, the shell's re-add; usage_fix says _APP_FIXES' "
         "(Replace key, #106) in the app (tested below)"
     ),
+    ("services/claude_accounts.py::<module>", "--ergo"): (
+        "data: KEY_REFUSED_FIXES' Ergo re-add, the shell's; usage_fix says _APP_FIXES' "
+        "(Replace key) in the app (tested below)"
+    ),
     ("services/claude_accounts.py::<module>", "--slot"): (
         "data: USAGE_FIXES' key_refused, the shell's re-add; usage_fix says _APP_FIXES' "
         "(Replace key, #106) in the app (tested below)"
@@ -1577,16 +1581,18 @@ def test_the_database_row_s_fix_is_rlx_s_own_words_in_the_app_and_the_copy_at_a_
 
     assert shell.fix is not None and shell.fix.endswith(
         "The history in it is intact, so do not move it aside: keep a copy "
-        f"({keep}) and report this line, with the output of `{prog.word()} --version`, at "
-        f"{issues}"
+        f"({keep}), with {database.name}-wal and {database.name}-shm beside it when they are "
+        "there, as the newest writes are in them, and report this line, with the output of "
+        f"`{prog.word()} --version`, at {issues}"
     ), shell.fix
     assert doctor_view.names_a_command(shell.fix), "never shown as it is"
     assert app.fix == shell.fix, "the manager is handed the shell's fix whole"
     way = ui_way(app, {})
     assert way == app.ui_fix
     assert way is not None and way.endswith(
-        f"keep a copy of {database}, and report this row, with the version of rlx you run, at "
-        f"{issues}"
+        f"keep a copy of {database}, with {database.name}-wal and {database.name}-shm beside it "
+        "when they are there, as the newest writes are in them, and report this row, with the "
+        f"version of rlx you run, at {issues}"
     ), way
     assert not doctor_view.names_a_command(way) and not FLAG.search(way), way
 

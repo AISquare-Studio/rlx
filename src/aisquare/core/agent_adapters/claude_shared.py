@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from aisquare.core import claude_sharing
+from aisquare.core import claude_sharing, paths
 from aisquare.core.agent_adapters.types import SharePart
 from aisquare.models import ClaudeAccount
 
@@ -69,10 +70,19 @@ class ClaudeSharedMemory:
         """Since Claude Code 2.1.280 every auto-memory write under a symlinked ``projects/``
         asks for approval that no allow rule, hook or auto mode can give
         (anthropics/claude-code#98044), and a shared ``projects/`` is swept by the shortest
-        ``cleanupPeriodDays``."""
-        if os.path.islink(account.config_dir / "projects"):
-            return [
-                f"slot {account.slot}'s projects/ is a symlink: every auto-memory write asks "
-                "for approval (Claude Code 2.1.280+)"
-            ]
-        return []
+        ``cleanupPeriodDays``. On Windows, where a symlink needs a privilege, the share links a
+        folder by a junction (``claude_sharing``); ``islink`` says a junction is none, so a
+        ``projects/`` shared that way went unsaid (JF2). Told by its own ``lstat``
+        (:func:`paths.is_link_or_junction`)."""
+        projects = account.config_dir / "projects"
+        try:
+            info = os.lstat(projects)
+        except (OSError, ValueError):
+            return []
+        if not paths.is_link_or_junction(info):
+            return []
+        kind = "symlink" if stat.S_ISLNK(info.st_mode) else "junction"
+        return [
+            f"slot {account.slot}'s projects/ is a {kind}: every auto-memory write asks "
+            "for approval (Claude Code 2.1.280+)"
+        ]

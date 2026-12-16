@@ -42,6 +42,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -1135,15 +1136,51 @@ def link_part(
 
 
 def _seed(own: Path, shared: Path) -> None:
-    """Copy each entry of ``own`` that ``shared`` has no entry of that name for."""
+    """Copy each entry of ``own`` that ``shared`` has no entry of that name for, a link as a
+    link. A Windows junction is one too: ``is_symlink`` says it is none and ``copytree`` goes
+    into one on purpose, so the plain home was given a copy of what it leads to (JF2). Each is
+    linked again to where it leads, as the share links (:func:`_make_link`)."""
     for item in sorted(own.iterdir()):
         target = shared / item.name
         if target.exists() or target.is_symlink():
             continue
-        if item.is_dir() and not item.is_symlink():
-            shutil.copytree(item, target, symlinks=True)
+        if _is_junction(item):
+            _link_again(item, target)
+        elif item.is_dir() and not item.is_symlink():
+            _copy_tree_keeping_links(item, target)
         else:
             shutil.copy2(item, target, follow_symlinks=False)
+
+
+def _is_junction(path: Path) -> bool:
+    """A Windows junction: a link by its own ``lstat`` (:func:`paths.is_link_or_junction`)
+    that is no symbolic link."""
+    try:
+        info = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return paths.is_link_or_junction(info) and not stat.S_ISLNK(info.st_mode)
+
+
+def _link_again(junction: Path, entry: Path) -> None:
+    """A link at ``entry`` to where ``junction`` leads, as the share makes one."""
+    _make_link(Path(_written_target(junction)), entry, is_dir=True)
+
+
+def _copy_tree_keeping_links(source: Path, target: Path) -> None:
+    """``copytree`` keeping each link as a link (``symlinks``), each Windows junction too:
+    left out of the copy, and linked again where it was (:func:`_link_again`)."""
+    junctions: list[Path] = []
+
+    def leave_junctions(folder: str, names: list[str]) -> list[str]:
+        here = Path(folder)
+        left = [name for name in names if _is_junction(here / name)]
+        junctions.extend(here / name for name in left)
+        return left
+
+    shutil.copytree(source, target, symlinks=True, ignore=leave_junctions)
+    for junction in junctions:
+        _link_again(junction, target / junction.relative_to(source))
 
 
 def unlink_part(config_dir: Path, part: SharePart | str, source_dir: Path) -> Path | None:

@@ -24,7 +24,7 @@ from textual.widgets import Button, OptionList, Static
 from aisquare.cli.ui import icons
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.project_menu import ProjectMenu
-from aisquare.cli.ui.views.fleet_bulk import TITLE, ConfirmBulk
+from aisquare.cli.ui.views.fleet_bulk import TITLE, ConfirmBulk, applicable
 from aisquare.cli.ui.views.project import ManagerTab, ProjectView
 from aisquare.cli.ui.views.settings_hub import SettingsHubView
 from aisquare.models import FleetAgentStatus, ProjectInfo
@@ -380,6 +380,51 @@ def test_the_settings_tab_has_pause_and_resume_that_ask_for_that_project(
     assert greyed == {"pause": False, "resume": True}, "nothing of alpha's is paused"
     assert title == "Pause the running agents of alpha?"
     assert acting_on_running.calls == [], "nothing is paused until it is confirmed"
+
+
+def _done(project_id: str, label: str, role: str, *, minute: int = 0) -> FleetAgentStatus:
+    """A scripted agent auto-stop parked once it had finished (AS1): paused, and done."""
+    paused = _paused(project_id, label, role, minute=minute)
+    return paused.model_copy(update={"done": True, "detail": fleet_service.DONE_DETAIL})
+
+
+@pytest.fixture
+def done_only(tmp_path: Path, script: Script) -> Script:
+    """alpha: its manager at work, and a coder auto-stop parked once it finished: the only
+    paused row is a done one."""
+    seed(tmp_path, ("prj_a", "alpha", "amber-otter"))
+    script["prj_a"] = [
+        status("prj_a", "manager", "manager", "waiting"),
+        _done("prj_a", "coder-1", "coder", minute=1),
+    ]
+    return script
+
+
+def test_resume_is_greyed_while_only_done_agents_are_paused(done_only: Script) -> None:
+    """AS2: a done agent is no resume's (``bulk`` leaves it, ``DONE_LEFT``: it wakes when
+    told), and *Resume agents…* stayed offered on the card and on the Settings tab while it
+    was the only paused row, for a dialog with nothing to resume."""
+
+    async def go(pilot: Pilot[None]) -> tuple[list[tuple[str | None, bool]], dict[str, bool]]:
+        app = _app(pilot)
+        app.sidebar.open_menu("prj_a")
+        await settle(app)
+        options = [o for o in _options(pilot) if o[0] in ("pause", "resume")]
+        await _menu(pilot, "settings")
+        view = app.current_view()
+        assert isinstance(view, ProjectView) and view.active == "tab-settings"
+        greyed = {
+            action: view.query_one(f"#{action}-agents", Button).disabled
+            for action in ("pause", "resume")
+        }
+        return options, greyed
+
+    options, greyed = drive(go)
+    assert options == [("pause", False)], "the card offers only the pause that acts"
+    assert greyed == {"pause": False, "resume": True}, "Resume greyed: nothing it would resume"
+    assert applicable(done_only["prj_a"]) == {"pause": True, "resume": False}
+    owner_paused = [*done_only["prj_a"], _paused("prj_a", "tester-1", "tester", minute=2)]
+    assert applicable(owner_paused)["resume"], "the control: one the owner paused is resumed"
 
 
 def test_a_signal_with_no_agent_paused_is_cleared_from_the_card(

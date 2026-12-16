@@ -105,8 +105,8 @@ class ScreenPrompt:
     question: str
     yes_key: str | None
     """The tmux key that answers yes; ``None`` where none may (``trust``, ``dialog``) or the
-    options hold no Yes (Claude Code's: none that answers only this one call,
-    ``claude_screen.ONE_CALL_YES``)."""
+    options hold no Yes (Claude Code's and Codex's: none that answers only this one call,
+    ``claude_screen.ONE_CALL_YES``, ``codex._ONE_CALL_YES``)."""
     no_key: str | None
     whole: str
     """Everything the prompt shows (what its question is about, the question, the options,
@@ -117,8 +117,8 @@ class ScreenPrompt:
     """Its first option that says Yes, in the words the screen draws it (Claude Code's
     trust dialog: ``Yes, I trust this folder``): what the owner is told to choose where the
     answer is theirs (``trust``), as 0.9.2's captain told it (R1 of #113's release). On Claude
-    Code's ``chooser``, its first Yes whether or not :attr:`yes_key` may press it (CC1): a
-    question asked of the person all the same."""
+    Code's ``chooser`` (CC1) and Codex's (CC2), its first Yes whether or not :attr:`yes_key`
+    may press it: a question asked of the person all the same."""
 
 
 #: The ``aisquare hook`` subcommand any adapter can install: ``event --agent <id> --event
@@ -151,19 +151,28 @@ class InstallRoute:
 
 
 ReleaseStage = Literal["stable", "beta"]
-"""How far aisquare's support for an agent has come (:attr:`AgentAdapter.release_stage`):
-``stable``, or ``beta`` while a release asks its users to report what breaks. Leaving beta
-is that one line of the agent's adapter."""
+"""How far aisquare's support for an agent has come (:attr:`AgentAdapter.release_stage`), or
+for a kind of account on another provider's key (``claude_provider.Provider.release_stage``:
+Kimi Code, Amazon Ergo): ``stable``, or ``beta`` while it works, is new, and may change.
+Leaving beta is that one line of the agent's adapter, or of the provider's row."""
 
 
-def stage_mark(adapter: AgentAdapter) -> str:
-    """What every shared surface writes after an agent's name where a person chooses or sees
-    that agent (Spawn's agent picker, the Accounts page and ``aisquare accounts``, doctor's
-    agent rows, Welcome, ``aisquare agents``, an ``--agent`` option's help, persona Export's
-    destinations): ``" (beta)"`` for a ``beta`` agent, and ``""`` for a ``stable`` one, whose
+class Staged(Protocol):
+    """What has a release stage: an agent's adapter, or a provider's row."""
+
+    @property
+    def release_stage(self) -> ReleaseStage: ...
+
+
+def stage_mark(staged: Staged) -> str:
+    """What every shared surface writes after an agent's name, or an account kind's, where a
+    person chooses or sees it (Spawn's agent picker and account list, the Accounts page's add
+    menu and ``aisquare accounts``, doctor's agent rows, Welcome, ``aisquare agents``, an
+    ``--agent`` option's help, ``accounts add``'s ``--kimi`` and ``--ergo``, persona Export's
+    destinations): ``" (beta)"`` for a ``beta`` one, and ``""`` for a ``stable`` one, whose
     name reads exactly as it did before the slot (``tests/test_release_stage.py`` holds Claude
     Code's to that)."""
-    stage = adapter.release_stage
+    stage = staged.release_stage
     return "" if stage == "stable" else f" ({stage})"
 
 
@@ -669,6 +678,18 @@ class AgentScreen:
     :attr:`modal_on_screen` names as a need, one it does not know included
     (``services.fleet._start_dialog``, RA9b). ``None``: no screen is read as one, so each such
     dialog is a need."""
+    input_on_screen: Callable[[Sequence[str]], str | None] | None = None
+    """What the agent's own input holds, as typed, however tall it has grown (``""`` empty), or
+    ``None`` where none is read, off the rows as captured (escapes kept: an agent may draw its
+    own placeholder dim). Claude Code's box at any height (``claude_screen.input_text``), Codex's
+    composer holding text (``codex.input_text``). What the dialog guard asks right before the
+    Enter of a line it pasted (``services.captain.screen.typing_refused``, TL1): the input
+    holding THAT text (``services.delivery.holds``) is no dialog, where :meth:`drawn` reads a box
+    no taller than a few rows or an EMPTY composer, and the input's rows had the shape of a
+    highlighted menu (review of #940, round 2). Its shape alone counts for nothing: a dialog's
+    chosen option can have it (round 3). Never asked before a paste, and never :meth:`drawn`
+    itself: the captain's ``say`` and the hand-over's look read that, and a draft there is a
+    person's. ``None``: no input is read so."""
     suspended_on_screen: Callable[[Sequence[str]], bool] | None = None
     """Whether the agent's screen (its visible rows) says it suspended itself and waits to be
     continued (Claude Code's ``claude_screen.suspended_showing``, CZ1). A pane's first process
@@ -1553,6 +1574,16 @@ class PriceTable:
     """For a model whose tokens a plan includes rather than prices (a Kimi Code model on a
     Kimi-backed Claude Code slot), what its cost reads (``included in the Kimi plan``);
     ``None`` for every other. Such a model is never priced, by this table or any other."""
+    own_list: Callable[[str], tuple[str, str, str] | None] | None = None
+    """For a model the table prices off another list than :attr:`source` (an Amazon Ergo
+    profile on a Claude Code slot, at Bedrock's list), that list's ``(name, as_of, source)``,
+    so a summary cites the list that priced it; ``None`` for a model of the table's own."""
+
+    def list_of(self, model: str, label: str) -> tuple[str, str, str]:
+        """The price list ``model`` is priced off, as ``(name, as_of, source)``: its own
+        (:attr:`own_list`) or this table's, named for its agent (``label``)."""
+        own = self.own_list(model) if self.own_list is not None else None
+        return own if own is not None else (label, self.as_of, self.source)
 
     def included_note(self, model: str) -> str | None:
         """What ``model``'s cost reads when a plan includes it (:attr:`included`), else

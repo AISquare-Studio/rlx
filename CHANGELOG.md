@@ -6,6 +6,185 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.5] - 2026-12-15
+
+**After upgrading:** Claude Code can run on Amazon Ergo, in beta, billed per token to your
+AWS account: add one from the Accounts page's ▾ or with `rlx accounts add --ergo`. On a Mac,
+the Doctor offers *Free it* once macOS's file-event service holds 1 GB. Usage counts under
+the account each turn ran on, past moves too; with usage sharing on, changed days are sent
+again.
+
+### Added
+
+- **A new kind of account, Amazon Ergo, runs Claude Code on Amazon's open-weight model
+  through Amazon Bedrock, in beta,** billed per token to your AWS account. Beta means it
+  works, it is new, and it may change. Choose *Amazon Ergo* from the ▾ beside the Accounts
+  page's add button, or run `rlx accounts add --ergo`. You need an AWS account with Bedrock
+  access to Ergo in an AWS Region, and an Amazon Bedrock API key made in that Region, a
+  long-term one from the Bedrock console, whose IAM user may call `bedrock:InvokeModel`,
+  `bedrock:InvokeModelWithResponseStream` and `bedrock:CallWithBearerToken`. The app asks for
+  the key, its Region and the inference profile; the command asks for the key and takes the
+  other two as `--region` and `--model`. The Region is `us-west-2` unless you name another,
+  and the profile *global*, or *us* to keep requests in US Regions at 10% more. rlx checks
+  the key with Bedrock before it adds anything: a key Bedrock refuses adds no account, and
+  rlx shows AWS's own words and what to do about them. Until you press *Enable* on its row or
+  run `rlx accounts enable`, rlx picks the new account only where a spawn, a preset or a
+  default names it. Claude Code reaches Bedrock through a small bridge rlx runs for the
+  account on your own machine, with no third-party proxy, and is never given the key itself.
+  Bedrock bills each token to your AWS account: the Accounts page and `rlx accounts usage`
+  show what the account spent today and this month, an estimate from its own transcripts at
+  Bedrock's list price, not your AWS bill. With an Ergo account already, the command replaces
+  its key in place (`--slot` names which, once there are two) and `--new` adds another; the
+  app asks which you want. As on a Kimi Code account, Remote Control, tracing and auto mode
+  stand aside, and a conversation never moves to another provider. Claude Code's web search
+  is off on Ergo. [Amazon Ergo](docs/amazon-ergo.md) has the rest.
+- **The Doctor frees the memory macOS's file-event service holds.** After days of file
+  activity, macOS's `fseventsd` can keep memory it no longer needs, tens of GB of it, until
+  it restarts. rlx now reads its true size, compressed memory included, as Activity Monitor
+  shows it, and speaks up from 1 GB (it was 2 GB of a figure that left compressed memory
+  out). From 1 GB up, *Free it* on the Doctor's *file events* row restarts the service:
+  macOS asks for an administrator in its own dialog, and rlx never sees the password. Only
+  your click runs it: no command does, and it refuses in an agent's session. The board's
+  line about it, at most once a day, says to press it, and power saver names the service
+  when it is heavy and no longer pauses agents for memory pressure it causes. rlx cannot
+  stop it growing again: that is macOS's to fix.
+- **rlx says which background processes an ended agent left running.** From ten minutes
+  after an agent ends, one quiet line on its project's board, at most once a day for each
+  agent, names the programs it left and how long the oldest has run, never their arguments.
+  The Doctor's *left behind by agents* row says how many still run and names the first five,
+  each with its number and age: a notice, not a problem. rlx ends none of them, as one may
+  be in use by now. Not on native Windows, where rlx runs no agents.
+- **Codex's new default model, gpt-6.3-astra, is priced** at OpenAI's list rates, so its
+  tokens count in the cost figures. A model rlx has no price for still counts every token,
+  and its cost reads *unpriced*.
+
+### Changed
+
+- **The Accounts page's add button says which kind of account it adds**
+  (*+ Add Claude Code account*). Choosing Codex, Kimi Code or Amazon Ergo from the ▾ beside
+  it starts that add, as before, and makes that kind the button's own, kept the next time
+  you open rlx. The ▾ marks it as the default. A kind that cannot be added now, such as an
+  agent no longer installed, leaves the button on Claude Code until it can.
+- **Kimi Code and Amazon Ergo accounts are marked beta:** they work, they are new, and they
+  may change. The Accounts page's ▾ names each with *(beta)*, and so does every list you pick
+  an account from: Spawn's, its default, *Pick…*, and the preset accounts in App settings. An
+  account's row says *beta* under its name and, on hover, what beta means; `rlx accounts`
+  marks the kind, and `rlx accounts add --help` marks `--kimi` and `--ergo`. Only the words
+  are new: each is added, picked and run as before.
+- **A busy machine holds a new agent for 15 seconds, not 5 minutes.** While the machine reads
+  busy, a spawn into a project already running three or more agents is held, and may be tried
+  again 15 seconds later, when rlx reads the machine again. What protects the machine still
+  runs: each try after the hold reads the load afresh, and on a calm machine a project of
+  three or more starts at most two new agents in any 15 seconds. A `busy_hold_minutes` you
+  set in `[fleet]` still wins: `rlx config set fleet.busy_hold_minutes 5` keeps the old hold.
+- **The Manager tab shows one header line over the manager's screen instead of three,** so
+  the screen gets the two rows back. The line of agents counted by role and state is gone,
+  as the sidebar lists the same agents with the same marks, and so is the hint under it: F12
+  still returns to the sidebar, and the `?` help still says so.
+- **The captain's yes answers a Codex approval only with a plain one-time Yes,** as it does
+  Claude Code's: on an approval to run a command, send input or make an edit, it presses
+  Codex's own approve key. Any other Codex approval is left to you, as a need. Where no
+  plain one-time Yes is offered, the refusal the captain reads now says what the Yes options
+  there may do, for Claude Code and Codex alike, and a one-time Yes to read a folder is no
+  longer refused for the folder's name.
+- **App settings' number fields take only numbers in their range,** and say the range when
+  they refuse one: *max agents per project* is `auto` or 1 to 100, *wait if reset within
+  (min)* 0 to 44640 (31 days), and a size typed for rlx's folders at most 100000 GB. A value
+  already in your settings past the range still loads and works, holds no other field's save
+  back, and ctrl+z puts it back.
+- **A Kimi Code (beta) session stays on the Kimi Code service it started on,** global
+  (kimi.ai) or China (kimi.com), as it stays with its provider: each is its own service.
+  `rlx fleet switch` to an account on the other is refused, naming both, the usage-limit
+  hand-over picks only an account on the same one, and a restart onto the other starts a
+  fresh conversation.
+- **An idle fleet costs less CPU.** When an agent marked working has printed nothing for 30
+  seconds, rlx reads its screen once to see whether it sits at its prompt, and again only
+  when it prints or its window changes size, instead of on every refresh.
+- **The watcher keeps rlx's database open,** so each look at `rlx.db` no longer makes and
+  deletes its `rlx.db-wal` and `rlx.db-shm` files, which macOS's file-event service had to
+  follow. While rlx runs, the newest writes may be in `rlx.db-wal` alone, so copy the three
+  files together. Not on native Windows.
+
+### Fixed
+
+- **rlx looks for an open dialog or menu before it types a message to an agent,** where its
+  Enter would answer it for you. It used to hold back only at the dialogs it knew, and at
+  Claude Code's "This session belongs to another account" prompt that Enter exited Claude
+  Code. It looks right before it types and again right before the Enter, for
+  `rlx fleet tell`, the line that wakes a manager, an agent's typed first message, its own
+  compaction and what you send from your phone. While one is open, a tell, from the command
+  line or your phone's *Tell…*, is left on the board as a note, and its answer says why; a
+  manager's line waits until it is answered; and *Interrupt & tell…* on your phone is
+  refused, saying why. When the dialog came up as the text went in, rlx says the text may
+  sit unsent in the input box. Keys you press yourself still go through.
+- **`rlx fleet tell` reaches an agent on an account without rlx's hooks.** It used to say
+  the session had not started, all its life. rlx now goes by the agent's input box on its
+  screen, and no longer says such an agent did not take its first message. While such an
+  agent is working, the tell becomes a board note it may not be shown, and its answer says
+  to tell it again once it is at its prompt.
+- **After an agent moves to another account, its usage counts under the account each turn
+  ran on:** `rlx fleet switch`, the usage-limit hand-over, and a restart onto another
+  account. Every turn after the move used to count under the account it had left. Settings ▸
+  Usage & stats, `rlx metrics stats` and the daily figures follow, for moves made before the
+  upgrade too. A session you resumed by hand on another account, outside the fleet, is not
+  split. The usage percentages on the Accounts page were right already.
+- **A note wakes only the finished agents of its own project.** `rlx note --to` and
+  `rlx task reopen` used to wake any finished agent, in any project, that had something
+  waiting. Notes and reopens an agent sends through rlx's MCP server, and notes from your
+  phone, now wake the agent at once instead of at the watcher's next look. A finished agent
+  is no longer stopped with a note to it unread, however many lines the board has taken
+  since, and *Resume agents…* is greyed while only finished agents are paused.
+- **App settings' *Limit rlx's CPU and memory* switch, under *Power saver*, follows the
+  sidebar's ↯ at once,** not up to two seconds later. In an rlx opened from an agent's
+  session, the refusal to turn power saver on or off says where in rlx to do it instead of
+  naming a command, and `rlx power-saver status` no longer counts ended processes as kept
+  low.
+- **The install script, run in the minutes after a release, waits for PyPI** instead of
+  failing with "please report it". It tries again for up to about a minute. If PyPI's index
+  is still behind, it says so, leaves you on the newest version it could get, and asks you
+  to run it again in a minute.
+- **Windows: rlx treats a junction as a link wherever it makes, copies or removes folders.**
+  It no longer makes an agent's temp folder through one, copies what one leads to into a
+  persona or a shared folder, or follows one when it cleans up, and the Doctor warns of an
+  account's `projects/` folder shared by a junction, as it does of a symlink.
+- **When Kimi turns down a Kimi Code (beta) account, rlx says what Kimi said, and the fix
+  that fits.** A key Kimi calls "invalid or may have expired" now gets the fix for that: make
+  a new key in the Kimi Code Console, and if a brand-new key is refused too, ask Kimi
+  support. rlx no longer calls it an Open Platform key; that hint is now kept for Kimi's
+  "Invalid Authentication", and for a refusal in which Kimi says nothing. When Kimi answers
+  one of rlx's checks with "does not have access to Kimi Code", rlx now says the plan has no
+  Kimi Code, at the add, in `rlx accounts usage` and in `rlx doctor --live`. It used to call
+  that a refused key and send you to re-add it. Kimi may only send that answer to prompts, so
+  a session can show it first. Kimi's other 403s, such as membership it couldn't verify just
+  then, no longer count as a refused key either. rlx says Kimi took the key and wouldn't
+  answer, in Kimi's words: the Accounts page reads "Kimi: could not be read", and
+  `rlx doctor --live` shows the key ✓. Automatic choice still takes the account. Kimi's words
+  are shortened to 200 characters and can't change your terminal. They never include your
+  key: if 12 characters of it in a row are still there after redaction, rlx shows none of
+  Kimi's words.
+
+### For contributors
+
+- **The Bedrock bridge is tested against a fake Bedrock on loopback**
+  (`tests/bedrock_fake.py`) and, on CI's native legs, with the real Claude Code; no test
+  calls AWS. Each bridge test fails at once past 200 threads, and the connection flood test
+  counts clients, not seconds, so a slow runner passes it too.
+- **Timing flakes in CI are fixed at their cause:** UI tests wait on what they read, not on
+  the runner's speed, with the confirm button's window held open for the suite and tested on
+  its own, and six Windows and thread flakes no longer race the clock. On Windows, the
+  bulk-write storm may lose up to 50 of its 200 writes to a busy lock, each refused loudly;
+  elsewhere, none. Remote's three timers now have names (`asq-remote-flush`,
+  `asq-remote-auto-off`, `asq-remote-rescan`), and Codex's turn-end wait reads its two
+  clocks in an order that no longer counts a stall twice.
+- **Every Codex setting rlx passes with `-c` is checked against the keys Codex 0.177.4
+  still takes,** since Codex now refuses any other, and a real Codex is asked the same on
+  each native leg. Another check fails if Codex starts compressing or moving its session
+  files by default.
+- **The installer's cells accept a release published while they run.**
+- **CI and `uv.lock` take Dependabot's bumps (#927, #885, through #928):**
+  `astral-sh/setup-uv` 10.4.1 → 10.4.2 in `ci.yml`, still pinned to a commit, and filelock
+  4.2.4 → 4.3.0 in `uv.lock`. `tests/test_changelog.py` pins 0.10.4's section by its digest.
+
 ## [0.10.4] - 2026-12-11
 
 **After upgrading:** a coder whose pull request is in review now stops itself after 5 idle
@@ -8042,7 +8221,8 @@ First release — a portable memory layer for coding agents.
 - **Diagnostics & config** — `status`, `doctor` (dependency + setup health with
   fixes), the `config` group, and `log` (captured prompt history).
 
-[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.4...HEAD
+[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.5...HEAD
+[0.10.5]: https://github.com/AISquare-Studio/rlx/compare/v0.10.4...v0.10.5
 [0.10.4]: https://github.com/AISquare-Studio/rlx/compare/v0.10.3...v0.10.4
 [0.10.3]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2.1...v0.10.3
 [0.10.2.1]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2...v0.10.2.1

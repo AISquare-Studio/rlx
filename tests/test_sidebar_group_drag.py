@@ -7,7 +7,7 @@ group's header (or below the list); over a card, or an empty group's line, it sn
 Groups are listed before the loose projects (``project_groups.arrange``), so every row is a
 place: a group's header, its members' cards and its empty line put the dragged group before
 that group; a loose card, or the space below the list, after the last group. The drop mark is
-a project's, on the row it lands before. The Pinned section is no place: a pinned group's and a
+a project's, on the row it lands before. The pinned rows are no place: a pinned group's and a
 pinned card's place is the pin order, ``p``'s, and a pinned group is not dragged.
 
 Every drag here is a real one, as the terminal sends it (``_drag_onto``: a press on the header,
@@ -215,7 +215,7 @@ def test_a_group_snaps_back_where_it_would_land_where_it_is_or_in_the_pinned_sec
     group: str, where: str, seeded: None
 ) -> None:
     """No mark while it is held there, nothing moved once released, nothing for ``u``: where it
-    would land where it is, and in the Pinned section, whose order is the pins' (``p``), never
+    would land where it is, and among the pinned rows, whose order is the pins' (``p``), never
     a drag's. A pinned group is not dragged at all."""
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:

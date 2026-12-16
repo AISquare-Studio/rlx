@@ -2,9 +2,11 @@
 
 ``python -m tests.run_codex_native --version <v>`` checks that the ``codex`` on PATH is
 ``<v>``, one of :data:`CODEX_VERSIONS` (the CI matrix runs each), then runs
-``tests/test_codex_native.py`` with ``AISQUARE_TEST_CODEX=1``, and fails unless a test ran
-that was not skipped, and none failed. ``--any-version`` is the nightly leg's: whatever
-``latest`` installed, said in the log, so Codex's drift shows before a user meets it.
+``tests/test_codex_native.py`` and the captain's press at a real approval
+(:data:`CAPTAIN_TEST`) with ``AISQUARE_TEST_CODEX=1``, and fails unless a test ran that was
+not skipped, the captain's test was reported, and none failed. ``--any-version`` is the
+nightly leg's: whatever ``latest`` installed, said in the log, so Codex's drift shows before
+a user meets it.
 ``--no-skips`` is the macOS leg's: there Codex's sandbox starts a command, so its sandbox and
 automatic-reviewer tests run, and one skipped fails the leg. pytest dumps a native test's
 threads at :data:`HANG_DUMP_SECONDS`, past the slowest one's healthy run.
@@ -26,6 +28,13 @@ from pathlib import Path
 #: it, #112). CI runs the suite on each.
 CODEX_VERSIONS = ("0.164.0", "0.166.0", "0.174.0")
 NATIVE_MODULE = Path(__file__).with_name("test_codex_native.py")
+#: The captain's ``press yes`` and ``press no`` at a real Codex approval view in a fleet
+#: window: the one live test of the key the captain's yes sends, Codex's approve key ``y``
+#: (CC2), which the recorded screens cannot prove a release still binds and draws. Every leg
+#: runs it beside :data:`NATIVE_MODULE`: one where it is not reported, or failed, fails, and
+#: under ``--no-skips`` one where it skipped.
+CAPTAIN_MODULE = Path(__file__).with_name("test_codex_native_fleet_captain.py")
+CAPTAIN_TEST = "test_the_captain_presses_yes_and_no_at_a_real_codex_approval"
 
 #: When pytest dumps a native test's threads (``faulthandler_timeout``), for this suite alone:
 #: 1.5 times the slowest native test's longest passing run, rounded up to ten seconds:
@@ -83,24 +92,35 @@ def run(argv: Sequence[str] | None = None) -> int:
                 "-o",
                 f"faulthandler_timeout={HANG_DUMP_SECONDS}",
                 str(NATIVE_MODULE),
+                f"{CAPTAIN_MODULE}::{CAPTAIN_TEST}",
                 f"--junitxml={report}",
             ],
             env={**os.environ, "AISQUARE_TEST_CODEX": "1"},
         )
         if result.returncode:
             return result.returncode
+        reported = ET.parse(report).findall(".//testcase")
         cases = [
+            case for case in reported if case.get("classname") == f"tests.{NATIVE_MODULE.stem}"
+        ]
+        captain = [
             case
-            for case in ET.parse(report).findall(".//testcase")
-            if case.get("classname") == f"tests.{NATIVE_MODULE.stem}"
+            for case in reported
+            if case.get("classname") == f"tests.{CAPTAIN_MODULE.stem}"
+            and case.get("name") == CAPTAIN_TEST
         ]
         if not cases:
             raise RuntimeError(f"No test cases reported for {NATIVE_MODULE.name}")
-        if any(case.find(tag) is not None for case in cases for tag in ("failure", "error")):
-            raise RuntimeError(f"Native Codex tests failed in {NATIVE_MODULE.name}")
+        if not captain:
+            raise RuntimeError(f"No test case reported for {CAPTAIN_MODULE.name}::{CAPTAIN_TEST}")
+        for module, ran in ((NATIVE_MODULE, cases), (CAPTAIN_MODULE, captain)):
+            if any(case.find(tag) is not None for case in ran for tag in ("failure", "error")):
+                raise RuntimeError(f"Native Codex tests failed in {module.name}")
         if not any(case.find("skipped") is None for case in cases):
             raise RuntimeError(f"Native Codex tests all skipped in {NATIVE_MODULE.name}")
-        skipped = [case.get("name") for case in cases if case.find("skipped") is not None]
+        skipped = [
+            case.get("name") for case in (*cases, *captain) if case.find("skipped") is not None
+        ]
         if asked.no_skips and skipped:
             names = ", ".join(map(str, skipped))
             raise RuntimeError(f"Native Codex tests skipped where this leg runs them all: {names}")

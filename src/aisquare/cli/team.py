@@ -1741,21 +1741,18 @@ def note(
             f"✓ shared ({event.kind}): {event.text}{receipt_suffix(delivery)}", markup=False
         )
     if to is not None:
-        wake_the_addressed(event.session_id)
+        wake_the_addressed(event.seq)
 
 
-def wake_the_addressed(session_id: str | None) -> None:
-    """Wake each finished agent auto-stop parked that a line on the board now addresses (AS1,
-    ``autostop.wake_waiting``): a note to its label or role, its task reopened. Said on stderr,
+def wake_the_addressed(seq: int | None) -> None:
+    """Wake each finished agent auto-stop parked that the line ``seq`` this command wrote
+    addresses (AS1, AS2: ``autostop.wake_for``): a note to its label or role, its task
+    reopened, on that line's own board alone, the line's writer its spawner. Said on stderr,
     a line each, so ``--json``'s answer is what it was; a wake that fails costs the command
     nothing, and the watcher's next tick tries again."""
-    try:
-        from aisquare.services import autostop
+    from aisquare.services import autostop
 
-        woken = autostop.wake_waiting(spawned_by=session_id or "user")
-    except Exception:
-        return
-    for each in woken:
+    for each in autostop.wake_for(seq):
         stderr_console().print(autostop.woken_said(each), markup=False)
 
 

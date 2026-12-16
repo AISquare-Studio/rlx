@@ -60,6 +60,11 @@ SHLEX_KEPT: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "a Kimi slot's apiKeyHelper: a line Claude Code itself runs in its shell, never pasted",
     ),
+    ("services/bedrock_bridge/lifecycle.py", "key_helper"): (
+        2,
+        "an Ergo slot's apiKeyHelper (rlx's own token command): a line Claude Code itself runs "
+        "in its shell, Git Bash on Windows too, never pasted",
+    ),
 }
 
 

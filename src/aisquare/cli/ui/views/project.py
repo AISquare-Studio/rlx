@@ -29,54 +29,28 @@ from collections.abc import Mapping, Sequence
 from typing import ClassVar, Self
 
 from rich.text import Text
-from textual import events, on
+from textual import on
 from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.geometry import Region
-from textual.message import Message
-from textual.widgets import Button, Static, TabbedContent, TabPane
+from textual.widgets import Button, TabbedContent, TabPane
 from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui import icons
 from aisquare.cli.ui.board import BoardPanel
-from aisquare.cli.ui.sidebar import STATE_CHIP, agent_name, says_suspended
+from aisquare.cli.ui.sidebar import agent_name
 from aisquare.cli.ui.suspended_bar import SuspendedBar
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
-from aisquare.cli.ui.theme import (
-    ACTION_BUTTON,
-    ACTION_BUTTON_CSS,
-    needs_you_style,
-    rich_ink,
-    role_ink,
-    silenced,
-)
+from aisquare.cli.ui.theme import ACTION_BUTTON, ACTION_BUTTON_CSS
 from aisquare.cli.ui.views.agent import InfoLine, SlotLabels, shown_pane, tell_pane
 from aisquare.cli.ui.views.fleet_bulk import BulkAsked
 from aisquare.cli.ui.views.settings import SettingsView
-from aisquare.core import claude_accounts as accounts_core
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
-from aisquare.services import needs as needs_model
 from aisquare.services.claude_accounts import AccountKey
 
 SPAWN_WORKER = "spawn-manager"
 """Name of the worker that starts the manager; how its result is told apart."""
-
-MANAGER_HINT = (
-    "type to the manager as you would to any {agent} session · F12 returns to the sidebar"
-)
-"""The dim line under the manager's info line: how to use the tab, ``{agent}`` the manager's own
-agent as prose calls it (:func:`manager_hint`). The tmux attach command is not here: it is the
-project's, and the Settings tab shows it."""
-
-
-def manager_hint(agent: str | None) -> str:
-    """:data:`MANAGER_HINT` for a manager running ``agent``, named as prose names it
-    (``core.claude_accounts.agent_noun``): ``Claude``, so a Claude Code manager's line reads as
-    it always did, or ``Codex`` (live F1 of R16-D, seq 11884: a Codex manager was told to type
-    "as you would to any Claude session")."""
-    return MANAGER_HINT.format(agent=accounts_core.agent_noun(agent))
 
 
 def no_manager_text(
@@ -118,84 +92,6 @@ def no_manager_text(
     return text
 
 
-TEAM_STRIP_TAIL = "  · board for detail"
-"""What ends the team strip: where the detail is, a click away."""
-
-SUSPENDED = "suspended"
-"""The team strip's count of suspended members: a key of its own beside the states."""
-
-
-def team_strip_text(
-    agents: Sequence[FleetAgentStatus],
-    styles: Mapping[str, str] | None = None,
-    inks: Mapping[str, str] | None = None,
-) -> Text | None:
-    """``□ 2▶  △ 1‖  ◎ 1●  · board for detail`` — the team under the manager (#287, 2b).
-
-    Each live agent but the manager, counted per role and, within a role, per state: the
-    role's icon, then each state's count and chip in the sidebar's colours, roles in the
-    sidebar's order and a role it has no icon for by its name, after them. Rows that ended
-    (#138 keeps one while its window stands) are not the team. ``None`` when nobody but the
-    manager runs: the strip is hidden then. Pure: it reads the frame it is handed. A suspended
-    member (``sidebar.says_suspended``, CZ1) is counted as suspended, after every state, its
-    mark the sidebar row's in ``paused``'s ink, so the strip and the row never disagree.
-    ``styles``, by state, overrides a chip's colour: the needs-you mark's theme ink (OA3).
-    ``inks``, by role, the colour of a role's icon (and of its name, for a role with no icon of
-    its own): the role's ink under the theme (``theme.role_ink``, BF13); none, the text's.
-    """
-    counts: dict[str, dict[str, int]] = {}
-    for status in agents:
-        agent = status.agent
-        if agent.ended_at is not None or agent.label == fleet_service.MANAGER_LABEL:
-            continue
-        by_state = counts.setdefault(agent.role, {})
-        state = SUSPENDED if says_suspended(status) else status.state
-        by_state[state] = by_state.get(state, 0) + 1
-    if not counts:
-        return None
-    role_order = {role: place for place, role in enumerate(icons.ROLE_ICON)}
-    state_order = {state: place for place, state in enumerate(STATE_CHIP)}
-    state_order[SUSPENDED] = len(state_order)
-    roles = sorted(counts, key=lambda role: (role_order.get(role, len(role_order)), role))
-    text = Text(no_wrap=True, overflow="ellipsis")
-    for index, role in enumerate(roles):
-        if index:
-            text.append("  ")
-        icon = icons.ROLE_ICON.get(role)
-        ink = (inks or {}).get(role) or ""
-        text.append(icon if icon is not None else f"{icons.CUSTOM_ROLE_ICON} {role}", style=ink)
-        text.append(" ")
-        by_state = counts[role]
-        shown = sorted(by_state, key=lambda state: state_order.get(state, len(state_order)))
-        for place, state in enumerate(shown):
-            ink = "paused" if state == SUSPENDED else state
-            chip, style = STATE_CHIP.get(ink, STATE_CHIP["unknown"])
-            if state == SUSPENDED:
-                chip = icons.SUSPENDED_ICON
-            text.append(" " if place else "")
-            text.append(f"{by_state[state]}{chip}", style=(styles or {}).get(ink, style))
-    text.append(TEAM_STRIP_TAIL, style="dim")
-    return text
-
-
-class TeamStrip(Static):
-    """The team strip (:func:`team_strip_text`): a click on it opens the Board tab.
-
-    One row, cut at its end with ``…`` where it does not fit: word-wrapped, its one row
-    hid the rest a whole word at a time and unmarked (review of #359)."""
-
-    DEFAULT_CSS = """
-    TeamStrip { text-wrap: nowrap; text-overflow: ellipsis; }
-    """
-
-    class Opened(Message):
-        """The strip was clicked: show the board, where each agent's detail is."""
-
-    def on_click(self, event: events.Click) -> None:
-        event.stop()
-        self.post_message(self.Opened())
-
-
 def manager_status(agents: Sequence[FleetAgentStatus]) -> FleetAgentStatus | None:
     """The live manager among ``agents``, if any."""
     for status in agents:
@@ -221,16 +117,13 @@ class ManagerTab(Vertical):
     # (:class:`~aisquare.cli.ui.views.agent.InfoLine`, the Agent view's) and is fitted as the
     # Agent view's header is — one row, its label giving way first, then cut at its end with
     # ``…``, so a long detail gives way rather than wrapping the line onto two or three rows.
-    # The hint is a widget of its own and wraps: under the one rule, a 57-cell header (a
-    # 90-column terminal) cut it before "F12 returns to the sidebar" (review of #267). The
-    # prose that says there is no manager wraps, as it always did.
+    # It is the tab's one line over the pane (MH1): the team is the sidebar's to show and the
+    # Board's to detail. The prose that says there is no manager wraps, as it always did.
     DEFAULT_CSS = (
         """
     ManagerTab { height: 1fr; }
     ManagerTab #manager-header { height: auto; padding: 0 1; }
     ManagerTab #manager-header.-info { text-wrap: nowrap; text-overflow: ellipsis; }
-    ManagerTab #manager-hint { height: auto; padding: 0 1; }
-    ManagerTab #team-strip { height: 1; padding: 0 1; }
     ManagerTab #manager-pane { height: 1fr; }
     """
         + ACTION_BUTTON_CSS
@@ -257,17 +150,9 @@ class ManagerTab(Vertical):
         self.named = named
         """Whether the header names the agent (``views.agent.info_line``'s ``named``), as the
         shell's accounts read last handed it."""
-        self._team: Sequence[FleetAgentStatus] = ()
-        """The frame's agents the team strip last showed: a theme change draws it again."""
 
     def compose(self) -> ComposeResult:
         yield InfoLine(id="manager-header")
-        strip = TeamStrip(id="team-strip")
-        strip.display = False
-        yield strip
-        hint = Static(Text(manager_hint(None), style="dim"), id="manager-hint")
-        hint.display = False
-        yield hint
         yield Button("Start manager", id="start-manager", variant="primary", classes=ACTION_BUTTON)
         resume = Button(
             "▶ Resume agents…", id="resume-manager", variant="primary", classes=ACTION_BUTTON
@@ -284,8 +169,6 @@ class ManagerTab(Vertical):
 
     def on_mount(self) -> None:
         self.refresh_from_service()
-        # The strip's needs-you mark is in its theme's ink (OA3): a theme change draws it again.
-        self.app.theme_changed_signal.subscribe(self, lambda _theme: self.show_team(self._team))
 
     def show_usage(self, usage: Mapping[AccountKey, float]) -> None:
         """The accounts' session use from the shell's headroom read — never the 2 s tick."""
@@ -311,22 +194,8 @@ class ManagerTab(Vertical):
             header.show_line(self.status, self.labels.labels, self.usage, named=self.named)
 
     def show_silence(self) -> None:
-        """Silence mode (OA2) turned on or off: the header's and the strip's mark again."""
-        self.show_team(self._team)
+        """Silence mode (OA2) turned on or off: the header's mark again."""
         self.query_one("#manager-header", InfoLine).show_silence()
-
-    def show_team(self, agents: Sequence[FleetAgentStatus]) -> None:
-        """The team strip for the shell's frame: hidden while nobody but the manager runs. In
-        silence mode (OA2) an agent waiting on the person counts as waiting, with no mark."""
-        self._team = agents
-        strip = self.query_one("#team-strip", TeamStrip)
-        drawn = needs_model.drawn(agents, silenced=silenced(self))
-        theme = self.app.current_theme
-        inks = {s.agent.role: rich_ink(role_ink(theme, s.agent.role)) for s in drawn}
-        text = team_strip_text(drawn, {"attention": needs_you_style(self.app)}, inks)
-        strip.display = text is not None
-        if text is not None:
-            strip.update(text)
 
     def refresh_from_service(self) -> None:
         """Ask the fleet service who the manager is (the standalone path)."""
@@ -376,10 +245,6 @@ class ManagerTab(Vertical):
         button = self.query_one("#start-manager", Button)
         pane = self.query_one("#manager-pane", TerminalPane)
         header.set_class(status is not None, "-info")
-        hint = self.query_one("#manager-hint", Static)
-        hint.display = status is not None
-        if status is not None:
-            hint.update(Text(manager_hint(status.agent.agent), style="dim"))
         resume = self.query_one("#resume-manager", Button)
         paused = status is None and exited is not None and exited.state == "paused"
         resume.display = paused
@@ -449,11 +314,11 @@ class ManagerTab(Vertical):
         Read off the tab, not the pane: the button that asks only shows while
         the pane is hidden (:meth:`show`), and a hidden widget has no size. The
         pane takes the tab's full width — the number #149 is about — and the
-        rows under the header; that height is an estimate, which the pane's
+        rows under the header's one; that height is an estimate, which the pane's
         first attach corrects (``TerminalPane._sync_size``).
         """
         width, height = self.content_size
-        return (width, height - 3) if width > 0 and height > 3 else None
+        return (width, height - 1) if width > 0 and height > 1 else None
 
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
         if event.worker.name != SPAWN_WORKER:
@@ -550,7 +415,7 @@ class ProjectView(TabbedContent):
 
     def show_silence(self) -> None:
         """Silence mode (OA2) turned on or off: every needs-you mark the view draws again, from
-        what it holds (the Manager tab's header and team strip, the Board). No read, no bell."""
+        what it holds (the Manager tab's header, the Board). No read, no bell."""
         for tab in self.query(ManagerTab):
             tab.show_silence()
         for board in self.query(BoardPanel):
@@ -572,9 +437,7 @@ class ProjectView(TabbedContent):
         if not tabs:
             self._pending = list(agents)
             return
-        tab = tabs.first()
-        tab.show(manager_status(agents), exited=exited_manager(agents))
-        tab.show_team(agents)
+        tabs.first().show(manager_status(agents), exited=exited_manager(agents))
         for settings in self.query(SettingsView):
             settings.show_agents(agents, fleet_paused=fleet_paused)
         for board in self.query(BoardPanel):
@@ -594,11 +457,6 @@ class ProjectView(TabbedContent):
         if self._pending is not None:
             pending, self._pending = self._pending, None
             self.refresh_status(pending, fleet_paused=self._fleet_paused)
-
-    @on(TeamStrip.Opened)
-    def _open_board(self) -> None:
-        """The team strip was clicked: the board has each agent's detail."""
-        self.active = "tab-board"
 
     def refresh(
         self,

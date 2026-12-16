@@ -541,6 +541,62 @@ def test_removal_never_goes_through_a_junction_an_agent_left(
                 folder.chmod(0o700)
 
 
+MADE_WHERE = ("in place of the root, <home>/tmp", "in place of the agent's folder")
+
+
+@pytest.mark.parametrize("where", MADE_WHERE)
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param("a junction", marks=ON_WINDOWS),
+        pytest.param(
+            "a symbolic link told as Windows tells a junction",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="a real junction is made there instead"
+            ),
+        ),
+    ],
+)
+def test_a_junction_in_place_of_the_temp_folder_is_refused(
+    roomy: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, where: str
+) -> None:
+    """JF2: ``_make`` asked ``S_ISDIR`` of each folder's ``lstat`` alone, which a Windows
+    junction's is, so a junction at ``<home>/tmp`` or ``<home>/tmp/<key>`` passed: the agent's
+    temp folder was where it leads, made there and made ``0700`` there. It is refused now, as a
+    symbolic link is (``test_a_link_in_place_of_the_dir_is_refused``), with nothing made or
+    changed where it leads and the inherited temp folder kept. A real junction on Windows;
+    elsewhere a symbolic link told as Windows tells a junction."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o755)
+    mode = stat.S_IMODE(os.stat(outside).st_mode)
+    root = paths.agent_tmp_root()
+    if where == MADE_WHERE[0]:
+        root.parent.mkdir(parents=True, exist_ok=True)
+        link = root
+    else:
+        root.mkdir(parents=True)
+        link = paths.agent_tmp_dir("abc234")
+    if kind == "a junction":
+        _junction(link, outside)
+        assert getattr(os.lstat(link), "st_reparse_tag", None) == JUNCTION_TAG, "a junction"
+        told: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+    else:
+        link.symlink_to(outside, target_is_directory=True)
+        told = _told_as_windows_tells_a_junction(monkeypatch, link)
+    env = {TMP_KEY_ENV: "abc234"}
+    environ: dict[str, str] = {}
+
+    with told:
+        assert stat.S_ISDIR(os.lstat(link).st_mode), "the premise: its lstat is a folder's"
+        said = agent_tmp.prepare(env, environ=environ)
+
+    assert said is not None and "could not be made" in said and "junction" in said
+    assert not any(var in env for var in agent_tmp.VARS) and environ == {}
+    assert list(outside.iterdir()) == [], "nothing is made where the junction leads"
+    assert stat.S_IMODE(os.stat(outside).st_mode) == mode, "nor is it made 0700"
+
+
 # --- a sandboxed Codex may write its own TMPDIR, inside the home it holds read-only -----
 
 

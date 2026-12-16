@@ -1,0 +1,15 @@
+{
+  "about": "ConverseStream, Amazon Ergo: reasoning (text deltas, then its signature), then text in two deltas, end_turn, then the usage in metadata after messageStop. Bedrock's documented event shapes.",
+  "stream": [
+    {"event": "messageStart", "payload": {"role": "assistant", "p": "abcdefghijklmnop"}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": "The user wants a greeting. "}}, "p": "abcd"}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": "Keep it short."}}, "p": "abcd"}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"signature": "RXJnb1NpZ25hdHVyZS1maXh0dXJlLTAwMQ=="}}, "p": "ab"}},
+    {"event": "contentBlockStop", "payload": {"contentBlockIndex": 0, "p": "abcdef"}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 1, "delta": {"text": "Hello"}, "p": "abcdefgh"}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 1, "delta": {"text": ", world."}, "p": "abcdefgh"}},
+    {"event": "contentBlockStop", "payload": {"contentBlockIndex": 1, "p": "abcdef"}},
+    {"event": "messageStop", "payload": {"stopReason": "end_turn", "p": "abcd"}},
+    {"event": "metadata", "payload": {"usage": {"inputTokens": 2100, "outputTokens": 57, "totalTokens": 6253, "cacheReadInputTokens": 4096, "cacheWriteInputTokens": 0}, "metrics": {"latencyMs": 18850}, "p": "abc"}}
+  ]
+}

@@ -221,6 +221,7 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # warns from 2 GB. Absent on other platforms, and where it cannot be read.
             *_optional(_check_file_events()),
             _check_watcher(),
+            *_optional(_check_left_behind()),
             # Beside the watcher, whose periodic tidy frees what it counts (#60). Late: it warns
             # at 1 GB to free, which never pushes an urgent row out of the sidebar's first three.
             _check_disk(),
@@ -249,8 +250,9 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             *_other_accounts_headroom_checks(live),
             # Leaves the machine (one usage request per account), so --live only (#146).
             *_live_only(live, _claude_account_headroom_check),
-            # One row per slot whose model provider is not Anthropic (a Kimi-backed slot): its
-            # key file offline, its endpoint, key and model --live (one GET of /models).
+            # One row per slot whose model provider is not Anthropic: a Kimi-backed slot's key
+            # file offline, its endpoint, key and model --live (one GET of /models); an Ergo
+            # slot's key file, Region and profile, offline (its bridge has a row of its own).
             *_provider_slot_checks(live),
             # One balance request per destination workspace (#143), so --live only.
             *_live_only(live, _workspace_credits_check),
@@ -425,10 +427,14 @@ def _sandbox_path_check(cwd: Path | None = None) -> DoctorCheck | None:
 
 
 def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
-    """A Kimi-backed slot's row (``agent_adapters.claude_kimi.doctor_row``): key file present
-    and 0600, and with ``live`` the endpoint reachable, the key accepted and the pinned model
-    listed by its ``/models``. Nothing for a machine with none; never the key."""
-    from aisquare.core.agent_adapters import claude_kimi
+    """A provider-backed slot's row. A Kimi-backed slot's (``agent_adapters.claude_kimi.
+    doctor_row``): key file present and 0600, and with ``live`` the endpoint reachable, the key
+    accepted and the pinned model listed by its ``/models``. An Amazon Ergo slot's
+    (``agent_adapters.claude_ergo.doctor_row``): key file present and 0600, its Region and
+    profile; its Bedrock bridge only where the bridge's own row (``ergo-bridge-slot-<n>``) is
+    silent: never started, or its status not to be read (``services.provider_bridge.state``, no
+    request). Nothing for a machine with none; never the key."""
+    from aisquare.core.agent_adapters import claude_ergo, claude_kimi, claude_provider
 
     try:
         accounts = claude_accounts_core.all_managed_accounts()
@@ -437,7 +443,12 @@ def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
     fetch = claude_accounts_service.http_get if live else None
     rows: list[DoctorCheck] = []
     for account in accounts:
-        row = claude_kimi.doctor_row(account, fetch=fetch)
+        if claude_provider.is_ergo(account):
+            from aisquare.services import provider_bridge
+
+            row = claude_ergo.doctor_row(account, bridge=provider_bridge.state(account))
+        else:
+            row = claude_kimi.doctor_row(account, fetch=fetch)
         if row is None:
             continue
         if row.ok:
@@ -446,6 +457,29 @@ def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
             # The words are claude_kimi's, read where they are set (tests/test_asq_names_no_command)
             ui_fix = _capitalized(row.ui_fix) if row.ui_fix else None
             rows.append(_fail(row.name, row.detail, row.fix or "see the detail", ui_fix=ui_fix))
+    rows.extend(_bedrock_bridge_checks(accounts))
+    return rows
+
+
+def _bedrock_bridge_checks(accounts: Sequence[ClaudeAccount]) -> list[DoctorCheck]:
+    """An Amazon Ergo slot's bridge (``services.bedrock_bridge.doctor``): running or not, its
+    port, and Bedrock's last error. Only for a slot that has had a bridge; never the key."""
+    from aisquare.services.bedrock_bridge import doctor as bridge_doctor
+
+    rows: list[DoctorCheck] = []
+    for account in accounts:
+        try:
+            row = bridge_doctor.row(account.config_dir, account.slot)
+        except OSError:
+            continue
+        if row is None:
+            continue
+        if row.ok:
+            rows.append(_ok(row.name, row.detail))
+        else:
+            # Plain words, no command: asq's Doctor shows the same fix (R13).
+            fix = row.fix or "see the detail"
+            rows.append(_fail(row.name, row.detail, fix, ui_fix=_capitalized(fix)))
     return rows
 
 
@@ -464,6 +498,12 @@ def _ok(name: str, detail: str, *, offer: str | None = None) -> DoctorCheck:
     """A passing row; ``offer`` is an optional improvement asq's Doctor makes a quiet button
     of (``DoctorCheck.offer``, #15), never a problem."""
     return DoctorCheck(name=name, status=CheckStatus.ok, detail=detail, offer=offer)
+
+
+def _notice(name: str, detail: str, says: str) -> DoctorCheck:
+    """A row worth seeing though nothing failed (``DoctorCheck.notice``): ``says``, in plain
+    words, what the person can do about it, if anything."""
+    return DoctorCheck(name=name, status=CheckStatus.ok, detail=detail, fix=says, notice=True)
 
 
 def _warn(name: str, detail: str, fix: str, *, ui_fix: str | None = None) -> DoctorCheck:
@@ -1015,12 +1055,14 @@ def _check_database() -> DoctorCheck:
         return _fail(
             "database",
             "; ".join([lacks, *costs]),
-            f"{why}keep a copy ({keep}) and report this line, with the output of "
-            f"`{prog.word()} --version`, at {_ISSUES_URL}",
+            f"{why}keep a copy ({keep}), with {database.name}-wal and {database.name}-shm beside "
+            "it when they are there, as the newest writes are in them, and report this line, "
+            f"with the output of `{prog.word()} --version`, at {_ISSUES_URL}",
             # The app's Doctor shows a fix naming no command as it is: this one's copy and
             # version are the shell's (#79, reviewer #5120).
-            ui_fix=f"{why}keep a copy of {database}, and report this row, with the version of "
-            f"rlx you run, at {_ISSUES_URL}",
+            ui_fix=f"{why}keep a copy of {database}, with {database.name}-wal and "
+            f"{database.name}-shm beside it when they are there, as the newest writes are in "
+            f"them, and report this row, with the version of rlx you run, at {_ISSUES_URL}",
         )
     marker = paths.truncation_marker_path()
     if marker.exists():
@@ -3311,8 +3353,9 @@ def _check_fleet_capacity() -> DoctorCheck:
         f"{head.available_mb} MB available" if head.available_mb is not None else "memory unread"
     )
     budget = f" of {report.max_agents_total}" if report.max_agents_total else ""
+    window = fleet_service.span_said(report.busy_hold_minutes)  # 15 s, never 0.25 min
     burst = (  # in words, never the setting's name (R13): the app's Doctor shows this row
-        f"at most {report.busy_burst} new agents per {report.busy_hold_minutes:g} min in a "
+        f"at most {report.busy_burst} new agents per {window} in a "
         f"project running {report.busy_floor} or more"
         if report.busy_burst
         else "no limit on new agents in a project while the machine is calm"
@@ -3338,18 +3381,19 @@ def _check_fleet_capacity() -> DoctorCheck:
 
 
 def _check_file_events() -> DoctorCheck | None:
-    """``file events`` (#92): the memory macOS's file-event service, fseventsd, holds. It
-    keeps what it grows to until it restarts: 11 GB on the owner's Mac after ten days up, with
-    swap full and every busy hold saying only "memory pressure warn". Warns from
-    ``file_events.WARN_BYTES`` (2 GB). The fix restarts it, which only the Mac's owner can do
-    (sudo; macOS starts it again at once), so the shell's fix says who runs it and asq says it
-    in rlx's words (R13). ``None`` (no row) off macOS, or when ``ps`` cannot read it."""
+    """``file events`` (#92, FS1): the memory macOS's file-event service, fseventsd, holds,
+    compressed memory counted. It keeps what it grows to until it restarts: 63 GB on one Mac
+    after eight days up, with swap full. Warns from ``file_events.WARN_BYTES`` (1 GB). The fix
+    restarts it, which takes the Mac's administrator (macOS starts it again at once): at a
+    shell the Mac's owner runs it, and asq's Doctor has a button for it, *Free it*, which macOS
+    asks about in its own dialog (``services.file_events.free``; its button,
+    ``onboarding.fix_commands``). ``None`` (no row) off macOS, or when it cannot be read."""
     from aisquare.core import file_events
 
-    found = file_events.resident_bytes()
+    found = file_events.footprint_bytes()
     if found is None:
         return None
-    name = "file events"
+    name = file_events.CHECK
     held = file_events.size_said(found)
     if not file_events.heavy(found):
         return _ok(
@@ -3359,15 +3403,46 @@ def _check_file_events() -> DoctorCheck | None:
         )
     return _warn(
         name,
-        f"macOS's file-event service ({file_events.SERVICE}) is using {held} of memory, and "
-        "keeps it until it restarts",
+        f"macOS's file-event service ({file_events.SERVICE}) is using {held} of memory. It is a "
+        "known macOS problem: after days of activity the service keeps memory it no longer needs "
+        "until it restarts",
         "sudo killall fseventsd, which the Mac's owner runs in a terminal of their own (no agent "
         "runs sudo): macOS starts it again at once, and Spotlight or Time Machine may look over "
         "the disk again",
         ui_fix=(
-            "It gives the memory back when it restarts, which needs this Mac's administrator, so "
-            "rlx never does it itself; restarting the Mac does it too"
+            "Press Free it, below: it restarts the service, which gives the memory back. macOS "
+            "asks for this Mac's administrator first, in its own dialog, and rlx never sees the "
+            "password. Spotlight or Time Machine may look over the disk again"
         ),
+    )
+
+
+def _check_left_behind() -> DoctorCheck | None:
+    """``left behind by agents`` (FS1): the background processes ended agents started that still
+    run (``services.leftovers``), each by its program, its number and how long it has run. rlx
+    ends none of them, so the row has no button and names no command: whether one is in use by
+    now is the person's to know. A notice, never a warning: nothing failed, and one may be left
+    on purpose. ``None`` (no row) where no watcher has noted anything, or the processes cannot
+    be read."""
+    from aisquare.services import leftovers
+
+    name = "left behind by agents"
+    try:
+        left = leftovers.found_now(datetime.now(UTC))
+        if left is None:
+            return None
+        if not left:
+            return _ok(name, "0 processes: nothing an ended agent started still runs")
+        with store_session() as store:
+            rows = {each.project: store.get_project(each.project) for each in left}
+    except Exception:  # a look that fails says nothing: the store's own rows say what is wrong
+        return None
+    names = {project: row.root.name for project, row in rows.items() if row is not None}
+    return _notice(
+        name,
+        leftovers.row_said(left, names),
+        "rlx lists them and ends none, as one may be in use by now. One you know is not needed "
+        "can be ended in Activity Monitor, or your system's own list of processes, by its number",
     )
 
 
@@ -3781,7 +3856,7 @@ def _check_anthropic_routing(server: explainability_ops.FleetServer | None = Non
                 "no gateway address or extra headers for Anthropic set anywhere an agent here "
                 "reads, so they reach Anthropic directly",
             )
-        kimi = {id(s): said for s in foreign if (said := _kimi_endpoint(s)) is not None}
+        kimi = {id(s): said for s in foreign if (said := _provider_endpoint(s)) is not None}
         parts: list[str] = []
         gateways = [s for s in foreign if id(s) not in kimi]
         if gateways:
@@ -3825,6 +3900,24 @@ def _place(source: explainability_ops.RoutingSource) -> str:
     if source.kind == "tmux":
         return "the fleet tmux server's environment"
     return source.where
+
+
+def _provider_endpoint(source: explainability_ops.RoutingSource) -> str | None:
+    """How the routing row names a URL that is a provider-backed slot's own, never an
+    operator's gateway: Kimi Code's endpoint (:func:`_kimi_endpoint`), or an Amazon Ergo slot's
+    Bedrock bridge on loopback in that slot's own settings (``Amazon Ergo · us-west-2 · global
+    profile (Bedrock) for account 9: http://127.0.0.1:53211 in <its settings.json> (the slot's
+    own Bedrock bridge)``). ``None`` for any other URL."""
+    found = _kimi_endpoint(source)
+    if found is not None or source.kind != "settings" or source.path is None:
+        return found
+    from aisquare.services import account_provider
+
+    routed = account_provider.of_home(claude_accounts_core.AGENT, source.path.parent)
+    if routed is None or not routed.provider.spec.bridged or not source.base_url:
+        return None
+    at = f"{source.base_url} in {_place(source)}"
+    return f"{routed.provider.place_label} for {routed.name}: {at} (the slot's own Bedrock bridge)"
 
 
 def _kimi_endpoint(source: explainability_ops.RoutingSource) -> str | None:

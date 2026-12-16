@@ -146,7 +146,8 @@ class ProjectInfo(BaseModel):
     """Manual order inside its scope (its group, or the top level); ``None`` = never
     arranged, which sorts after every arranged project, by name."""
     pinned_at: datetime | None = None
-    """Set when the project is pinned: it renders in the Pinned section, in pin order."""
+    """Set when the project is pinned: it is listed at the top, with the other pinned rows, in
+    pin order, a ★ after its name (PN1)."""
     nickname: str | None = None
     """What a person calls the project, free text like a browser tab's name; ``None``
     shows the directory's name. Unlike the codename it names nothing else, so it can
@@ -244,6 +245,10 @@ class DoctorCheck(BaseModel):
     """An ok row's optional improvement, as the shell would run it (``rlx accounts statusline
     --install``, ``gh auth login``): asq's Doctor makes it a quiet button in the folded passing
     section, which opens it in a pane. Never a problem, never counted (0.10.2, #15)."""
+    notice: bool = False
+    """An ok row worth seeing though nothing failed: both Doctors show it with its ``fix``,
+    plain words here, and asq's keeps it above the fold of the passing ones. Never counted: the
+    mark beside Doctor is for what failed and needs a person (FS1)."""
 
 
 class PromptRecord(BaseModel):
@@ -321,20 +326,60 @@ class ClaudeAccountRecord(BaseModel):
 
 class AccountProvider(BaseModel):
     """The model provider behind a Claude Code slot that is not Anthropic's: a Kimi Code-backed
-    slot's (``core.agent_adapters.claude_provider``). Never the key, nor where it is kept."""
+    slot's, or an Amazon Ergo slot's (``core.agent_adapters.claude_provider``). Never the key,
+    nor where it is kept."""
 
     name: str
-    """``kimi``."""
+    """``kimi`` or ``ergo``."""
     region: str
-    """``global`` (kimi.ai) or ``china`` (kimi.com)."""
+    """Kimi's ``global`` (kimi.ai) or ``china`` (kimi.com); Ergo's AWS Region (``us-west-2``)."""
     base_url: str
-    """The Anthropic-compatible base URL its sessions use (``ANTHROPIC_BASE_URL``)."""
+    """Where its requests go: Kimi's Anthropic-compatible base URL (``ANTHROPIC_BASE_URL``), or
+    Bedrock's runtime in the slot's Region, which rlx's local bridge calls for an Ergo slot."""
     model: str
-    """The model every request asks for (``k3.1-pro``, ``k3.1-pro[1m]``)."""
+    """The model every request asks for (``k3.1-pro``, ``k3.1-pro[1m]``; Ergo's inference
+    profile, ``global.amazon.ergo-1.0`` or ``us.amazon.ergo-1.0``)."""
     automatic: bool = False
     """Whether an automatic pick (headroom, the order past rank 1, a hand-over) may take the
     slot: false until the owner opts it in (``accounts enable``; ``core.auto_selectable``). A
     flag, a role binding and a default take it either way (R1 S10)."""
+
+    @property
+    def short(self) -> str:
+        """``Kimi``, ``Ergo``: the provider in a word, as a row's words name it
+        (``claude_provider.Provider.short``); its name for one the table has no row for."""
+        from aisquare.core.agent_adapters import claude_provider
+
+        found = claude_provider.provider_row(self.name)
+        return found.short if found is not None else self.name
+
+    @property
+    def stage_mark(self) -> str:
+        """``" (beta)"`` after the kind's name where a person sees it (Spawn's account list),
+        ``""`` for a stable one and for one the table has no row for
+        (``claude_provider.Provider.stage_mark``)."""
+        from aisquare.core.agent_adapters import claude_provider
+
+        return claude_provider.provider_stage_mark(self.name)
+
+    @property
+    def label(self) -> str:
+        """``Kimi Code``, ``Amazon Ergo``: the kind's name (``claude_provider.Provider.label``);
+        its name for one the table has no row for."""
+        from aisquare.core.agent_adapters import claude_provider
+
+        found = claude_provider.provider_row(self.name)
+        return found.label if found is not None else self.name
+
+    @property
+    def shown(self) -> str:
+        """``Amazon Ergo (beta)``, ``Kimi Code (beta)``: the kind as the add menu names it, how a
+        picker names a slot of it (``claude_provider.Provider.shown``); its name for one the
+        table has no row for."""
+        from aisquare.core.agent_adapters import claude_provider
+
+        found = claude_provider.provider_row(self.name)
+        return found.shown if found is not None else self.name
 
 
 class ClaudeIdentity(BaseModel):
@@ -451,6 +496,51 @@ class UsageCause(StrEnum):
     # Kimi's authentication error: ``agent_adapters.claude_kimi.key_refused``): out of every
     # automatic choice until the key is re-added
     key_refused = "key_refused"
+    # the provider took the key and refused the account's plan (a Kimi-backed slot's 403 in
+    # which Kimi says it "does not have access to Kimi Code":
+    # ``agent_adapters.claude_kimi.plan_refused``, a plan or seat without Kimi Code): out of
+    # every automatic choice until Kimi answers it again
+    plan_refused = "plan_refused"
+    # the provider took the key and would not answer (a Kimi-backed slot's other 403: membership
+    # it could not verify just then, a model the plan lacks:
+    # ``agent_adapters.claude_kimi.turned_away``): a reading not taken, held against nothing
+    turned_away = "turned_away"
+
+
+class UsageSpend(BaseModel):
+    """What a pay-per-token account (an Amazon Ergo slot on Bedrock) spent, priced from its own
+    transcripts at the provider's list price: an ESTIMATE, never the provider's bill. Local
+    days and the local calendar month."""
+
+    today_usd: float
+    month_usd: float
+    basis: str
+    """How it was priced, for a tooltip: the price and where the tokens were read."""
+    unpriced: int = 0
+    """Requests this month whose model the price table has no row for: counted out of the
+    figures, said beside them."""
+
+    @property
+    def said(self) -> str:
+        """``$0.42 today · $3.10 this month``."""
+        return f"{self.today_said} · {self.month_said} this month"
+
+    @property
+    def today_said(self) -> str:
+        """``$0.42 today``: the session cell's line."""
+        return f"{usd(self.today_usd)} today"
+
+    @property
+    def month_said(self) -> str:
+        """``$3.10``: the month cell's figure."""
+        return usd(self.month_usd)
+
+
+def usd(amount: float) -> str:
+    """``$3.10``; a spend under a cent but not nothing is ``<$0.01``, never ``$0.00``."""
+    if 0 < amount < 0.005:
+        return "<$0.01"
+    return f"${amount:,.2f}"
 
 
 class ClaudeUsage(BaseModel):
@@ -484,6 +574,10 @@ class ClaudeUsage(BaseModel):
     account refreshes it. False for every other reason nothing could be read."""
     windows: tuple[UsageWindow, ...] = ()
     """The account's windows, shortest first: those its plan has, each read or not."""
+    spend: UsageSpend | None = Field(default=None, exclude_if=lambda value: value is None)
+    """A pay-per-token account's spend (an Amazon Ergo slot's), in place of windows it has
+    none of; ``None`` for every other reading, which a dump leaves out, so no other account's
+    JSON changes."""
     family_week_percent: dict[str, float] = Field(default_factory=dict)
     """The per-family weeks (``seven_day_opus`` → ``opus``…): percent USED (0-100). Such a
     limit applies only to requests to that model family (#277), so a pick counts it for an
@@ -845,9 +939,10 @@ class ClaudeAccountStatus(BaseModel):
     detail: str = ""
     usage: ClaudeUsage | None = None
     provider: AccountProvider | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The provider behind a Claude Code slot that is not Anthropic's (a Kimi-backed slot);
-    ``None`` for every other slot, which a dump leaves out: an account's JSON on a machine with
-    no Kimi slot is 0.10.3's, byte for byte (``tests/test_shown_usage_is_each_accounts_own.py``)."""
+    """The provider behind a Claude Code slot that is not Anthropic's (a Kimi-backed or an Amazon
+    Ergo slot); ``None`` for every other slot, which a dump leaves out: an account's JSON on a
+    machine with no provider slot is 0.10.3's, byte for byte
+    (``tests/test_shown_usage_is_each_accounts_own.py``)."""
 
 
 class ClaudeInstall(BaseModel):
@@ -1101,8 +1196,10 @@ class SessionUsage(BaseModel):
     updated_at: datetime
     ended_at: datetime | None = None
     account_slot: int | None = None
-    """The Claude Code account the session ran under (``claude_account`` slot; 1 is the
-    machine's plain ``claude``); ``None`` for a directory no slot names, or before it was read."""
+    """The account whose folder holds the session's transcript (``claude_account`` slot; 1 is the
+    machine's plain ``claude``): the one it began on. One moved to another since keeps it, and
+    its turns are counted under the account each ran on (``store.session_runs``). ``None`` for a
+    directory no slot names, or before it was read."""
     account_type: str | None = None
     """That account's subscription type (``pro``, ``max``, ``team``, ``api`` …) when the
     session was recorded or first attributed; ``None`` until it could be read."""
@@ -1193,8 +1290,8 @@ USAGE_RANGES: tuple[UsageRange, ...] = ("today", "7d", "30d", "lifetime")
 
 
 class UsageTurnRow(BaseModel):
-    """A recorded turn with the account and repository its session ran under: what the
-    dashboard sums (``store.usage_turn_rows``)."""
+    """A recorded turn with the account it ran on and the repository its session ran in: what
+    the dashboard sums (``store.usage_turn_rows``)."""
 
     session_id: str
     repo_id: str
@@ -2183,10 +2280,13 @@ class LaunchSpec(BaseModel):
     switch included; ``False`` on a spec recorded before it."""
     provider: str | None = None
     """The model provider its session runs on, as the spawn found it
-    (``services.account_provider.recorded``): ``kimi`` on a Kimi Code-backed slot,
-    ``anthropic`` on a Claude Code account of Anthropic's. A move between providers is judged
-    from it (``account_provider.crosses``), so a session whose slot was removed since still
-    reads as what wrote it. ``None`` for an agent no provider backs, and on a spec recorded
+    (``services.account_provider.recorded``): ``kimi`` on a Kimi Code-backed slot; the provider
+    with its route on an Amazon Ergo slot, ``ergo@<region>/<profile>`` (``ergo@us-west-2/global``:
+    a re-key that moves the slot leaves its sessions on the route that wrote them);
+    ``anthropic`` on a Claude Code account of Anthropic's. A move between providers, or between
+    two routes of one, is judged from it (``account_provider.crosses``), so a session whose slot
+    was removed or moved since still reads as what wrote it (``claude_provider.provider_named``
+    reads the name back). ``None`` for an agent no provider backs, and on a spec recorded
     before it, whose slot answers."""
     worktree: bool = False
     command: list[str] = Field(default_factory=list)
@@ -2262,8 +2362,9 @@ class FleetAgent(BaseModel):
         self, spec: LaunchSpec | None, handler: SerializerFunctionWrapHandler
     ) -> Any:
         """The spec in an agent's JSON (``fleet ls --json``, which Remote gets as it is, and
-        every receipt): its ``provider`` only when it is another provider's (``kimi``), so a
-        machine with no Kimi slot prints 0.10.3's JSON byte for byte. The store writes the
+        every receipt): its ``provider`` only when it is another provider's, as recorded
+        (``kimi``; an Amazon Ergo session's with its route, ``ergo@us-west-2/global``), so a
+        machine with no provider slot prints 0.10.3's JSON byte for byte. The store writes the
         spec on its own (``core.store``), with its provider: a hand-over still reads what the
         session ran on (``account_provider.ran_on``)."""
         shown = handler(spec)

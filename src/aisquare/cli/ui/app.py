@@ -2161,6 +2161,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         else:
             self._power_saver_saves += 1
             self.sidebar.show_power_saver(settings)
+            for view in self.query(AppSettingsView):  # its switch now, not at its file read
+                view.follow_power_saver(settings)
             self.notify(power_saver_said(settings), timeout=4, markup=False)
 
     def _power_saver_refused(self, why: str) -> None:
@@ -5502,9 +5504,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
     def icons_switched(self) -> None:
         """The person chose another set of marks (``[ui] icons``, IC1): everything drawn repaints
         as for a theme change, by its own signal, which every surface that draws a mark follows
-        (the sidebar's rows, cards, groups and footer, the agent header, the team line, the
-        Board's team block and Stream, the Settings hub and the Remote chip). Each reads the
-        mark from ``icons`` as it paints, and its paint is keyed by the set drawn."""
+        (the sidebar's rows, cards, groups and footer, the agent header, the Board's team
+        block and Stream, the Settings hub and the Remote chip). Each reads the mark from
+        ``icons`` as it paints, and its paint is keyed by the set drawn."""
         self.theme_changed_signal.publish(self.current_theme)
 
     @property
@@ -6035,6 +6037,7 @@ def _writing_workers() -> dict[str, str]:
     from aisquare.cli.ui import (
         kimi_dialog,
         persona_dialogs,
+        provider_dialog,
         remote_workers,
         spawn,
         stop,
@@ -6095,6 +6098,7 @@ def _writing_workers() -> dict[str, str]:
         accounts.RENAME_WORKER: "an account's rename",
         accounts.ADOPT_WORKER: "a conversation's adoption",
         kimi_dialog.ADD_WORKER: "a Kimi account's add",
+        provider_dialog.ERGO_ADD_WORKER: "an Amazon Ergo account's add",
         usage_sharing.SHARE_WORKER: "the usage-sharing switch",
         usage_sharing.PING_WORKER: "the daily active ping's switch",
         CONSENT_WORKER: "the answer to the usage-sharing question",

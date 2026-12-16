@@ -47,7 +47,7 @@ from aisquare.cli.ui.terminal import (
 from aisquare.cli.ui.theme import ACTION_BUTTON
 from aisquare.cli.ui.views import project as project_view
 from aisquare.cli.ui.views.agent import AgentView, info_line
-from aisquare.cli.ui.views.project import ManagerTab, team_strip_text
+from aisquare.cli.ui.views.project import ManagerTab
 from aisquare.core import keys, process_table
 from aisquare.core.agent_adapters import adapters, get_adapter
 from aisquare.core.agent_adapters.claude_screen import PROMPT_MARK, suspended_showing
@@ -487,34 +487,12 @@ def test_a_stopped_program_keeps_the_agents_own_state_needs_you_first(
 ) -> None:
     """Tester's MAJOR on #914: a stopped program under a running agent (a grandchild in
     state T, as the listing test reads it) is not the agent suspended. The row keeps its own
-    mark (the needs-you mark for attention), its word and its header, and the team strip
-    counts it under its state."""
+    mark (the needs-you mark for attention), its word and its header."""
     plain, held = _status(state=state), _status(state=state, program=True)
     assert row_mark(held) == row_mark(plain) == (STATE_CHIP[state][0], state)
     assert agent_row_text(held).plain == agent_row_text(plain).plain
     assert info_line(held).plain == info_line(plain).plain
     assert "suspended" not in agent_row_text(held).plain + info_line(held).plain
-    strip = team_strip_text([held])
-    assert strip is not None and f"1{STATE_CHIP[state][0]}" in strip.plain
-    assert icons.SUSPENDED_ICON not in strip.plain
-
-
-def test_the_manager_tabs_team_strip_counts_a_suspended_member_as_the_sidebar_row_does() -> None:
-    """Tester's NIT on #914: the row said suspended while the Manager tab's team line counted
-    the same coder as waiting."""
-    frame = [
-        _status(label=fleet_service.MANAGER_LABEL),
-        _status(stopped=True, label="coder-1"),
-        _status(state="working", label="coder-2"),
-    ]
-    strip = team_strip_text(frame)
-    assert strip is not None
-    text = strip.plain
-    assert f"1{icons.SUSPENDED_ICON}" in text and f"1{STATE_CHIP['working'][0]}" in text
-    assert STATE_CHIP["waiting"][0] not in text  # the suspended one is not counted twice
-    at = text.index(icons.SUSPENDED_ICON)
-    ink = {str(span.style) for span in strip.spans if span.start <= at < span.end}
-    assert ink == {STATE_CHIP["paused"][1]}  # the row's ink (``row_mark``)
 
 
 class ViewHost(App[None]):

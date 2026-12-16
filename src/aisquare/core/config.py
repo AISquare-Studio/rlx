@@ -847,8 +847,11 @@ def _versioned(dumped: dict[str, Any]) -> dict[str, Any]:
     return {_VERSION_KEY: kept if newer else CONFIG_VERSION, **dumped}
 
 
-BUSY_HOLD_DEFAULT_MINUTES = 5.0
-"""How long auto admission holds a project, by default (``busy_hold_minutes``)."""
+BUSY_HOLD_DEFAULT_MINUTES = 0.25
+"""How long auto admission holds a project, by default (``busy_hold_minutes``): 15 seconds,
+the owner's own setting made the default for 0.10.5 (it was 5 minutes). A held spawn may be
+tried again 15 s later, when the machine is read again, and the burst guard's window is the
+same 15 s. A ``busy_hold_minutes`` in a person's config still wins."""
 BUSY_HOLD_MAX_MINUTES = 365 * 24 * 60
 """The longest hold ``busy_hold_minutes`` takes: a year of minutes."""
 BUSY_FLOOR_MAX = 1000
@@ -1032,10 +1035,13 @@ class WatchSettings(BaseModel):
 
     ``interval_seconds`` is one tick. ``github`` (off by default: it leaves the machine)
     asks GitHub for each project's open pull requests every ``github_every_seconds``,
-    with ETags, so an unchanged answer costs no rate limit. ``auto_stop`` runs P2-W1b's
-    ``reap --finished`` each tick, then wakes each agent it parked that something is now
-    addressed to (AS1); off, the tick does neither, and a parked agent wakes only when told
-    (``fleet tell``) or at a ``note`` or ``task reopen`` run from the command line.
+    with ETags, so an unchanged answer costs no rate limit. ``auto_stop`` runs auto-stop's
+    pass each tick (``autostop.reap_finished``, P2-W1b), then wakes each agent it parked that
+    something is now addressed to (AS1); off, the tick does neither, and a parked agent wakes
+    only when told (``fleet tell``) or at a ``note`` or ``task reopen`` run from the command
+    line. On, the tick's pass still stops nothing while ``[fleet] auto_stop_finished`` is off
+    (AS1b), where a person's own ``fleet reap --finished`` stops what has finished all the
+    same: they asked for it.
     ``sources`` are the operator's own commands.
     """
 

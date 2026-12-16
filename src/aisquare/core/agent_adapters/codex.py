@@ -387,15 +387,16 @@ def _filesystem_table(value: object) -> dict[str, str]:
 #: recorded as this one).
 REVIEWERS = {"ask": "user", "auto": "auto_review"}
 #: The hook events AISquare installs (``capabilities.hooks``) and decodes.
-#: OpenAI's Standard-tier list prices for the models Codex runs, read 2026-12-01 off
+#: OpenAI's Standard-tier list prices for the models Codex runs, read 2026-12-12 off
 #: https://developers.openai.com/api/docs/pricing (:func:`_openai`): every row again, the day
-#: after gpt-5.6-sol's promotional price ended (2026-11-30). gpt-5.6-sol went from $4.00 in,
-#: $20.00 out ($8.00, $30.00 long) to $5.00, $30.00 ($10.00, $45.00 long); every other row
-#: was as read on 2026-11-17.
-PRICES_AS_OF = "2026-12-01"
+#: after gpt-6.3-astra came out (2026-12-11), which Codex 0.177.3 made its default model. It
+#: is the one new row, at gpt-6.2-astra's prices; every other row was as read on 2026-12-01,
+#: when gpt-5.6-sol's promotional price had ended (2026-11-30: from $4.00 in, $20.00 out,
+#: $8.00 and $30.00 long, to $5.00, $30.00, $10.00 and $45.00).
+PRICES_AS_OF = "2026-12-12"
 PRICES_SOURCE = (
     "OpenAI API list prices, Standard tier: https://developers.openai.com/api/docs/pricing "
-    "(read 2026-12-01)"
+    "(read 2026-12-12)"
 )
 #: The page's short context: ≤272K input tokens.
 _SHORT_CONTEXT = 272_000
@@ -428,6 +429,7 @@ def _openai(
 
 PRICES: Mapping[str, Price] = MappingProxyType(
     {
+        "gpt-6.3-astra": _openai(8.00, 40.00, 0.40, (16.00, 60.00)),
         "gpt-6.2-sol": _openai(2.00, 10.00, 0.10, (4.00, 15.00)),
         "gpt-6.2-astra": _openai(8.00, 40.00, 0.40, (16.00, 60.00)),
         "gpt-6.1-sol": _openai(2.00, 10.00, 0.10, (4.00, 15.00)),
@@ -585,6 +587,82 @@ def idle_on_screen(rows: Sequence[str]) -> bool:
     return len(footer) == 1 and footer[0].startswith("  ")
 
 
+_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+#: Every escape a captured row can carry (CSI, OSC, the two-byte ones): Codex draws its
+#: composer and footer styled, and :func:`input_text` is handed the rows as captured.
+#: What starts a row Codex draws at the far end of its footer's, under it: its warnings
+#: (``⚠ 2 warnings · f2 to view``, 0.162.1).
+_WARNINGS = "\u26a0 "
+
+
+def input_text(lines: Sequence[str]) -> str | None:
+    """What Codex's composer holds, as typed, however many rows it has grown to (``""`` for its
+    placeholder), or ``None`` when no composer is drawn last on the screen
+    (``AgentScreen.input_on_screen``, TL1): read for the text rlx just pasted, before its Enter,
+    which :func:`idle_on_screen` alone (an EMPTY composer) cannot see. Read as a menu, the
+    composer's mark row and the rows under it, indented alike, were "a menu of choices rlx
+    can't name", and rlx's own message was never sent (review of #940, round 2).
+
+    Only the text it holds tells it from a dialog: a dialog's chosen option is a chevron row
+    too, with indented rows under it, and its key hint, wrapped in a narrow pane, or never
+    drawn ("Chat stopped as a precaution", 0.174.0), names no key on the last row (round 3).
+    So the dialog guard asks whether this holds the text just pasted, never whether it is
+    drawn (``services.captain.screen.typing_refused``).
+
+    Measured on 0.162.1 and 0.167.0 (``a draft``, ``a draft that starts 1.``): the last chevron
+    row (U+203A) holds the draft's first line, the rows it wraps or breaks onto sit under it
+    indented two, then 0.174.0's rule under the composer (:data:`_RULE`), then the footer's row
+    (``<model> <effort> · <directory>``), and at the end its warnings, or at an empty prompt its
+    ``? for shortcuts`` row. Nothing under the chevron row starts at the margin but a rule. A
+    turn's status line sits above the composer, never under it. Its status row
+    (:data:`_STATUS_ROW`) ends the composer: what follows it is never read. A composer holding
+    more rows than it shows draws ``↑`` and ``↓`` at its rows' right edge (:data:`_SCROLLED`),
+    read off. Rows past a footer of another shape, in some modes, are the caller's to drop
+    (``services.captain.screen.INPUT_HINT_ROWS``)."""
+    shown = [row for row in (_ESCAPES.sub("", line).rstrip() for line in lines) if row.strip()]
+    composer = next(
+        (index for index in range(len(shown) - 1, -1, -1) if shown[index].startswith(_CHEVRON)),
+        None,
+    )
+    if composer is None:
+        return None
+    under = shown[composer + 1 :]
+    status = next(
+        (index for index in range(len(under) - 1, -1, -1) if _STATUS_ROW.match(under[index])), None
+    )
+    if status is not None:
+        under = under[:status]  # what Codex draws past its status row is not the composer's
+    if any(not row.startswith("  ") and not _RULE.fullmatch(row.strip()) for row in under):
+        return None
+    if status is None:
+        while under and under[-1].strip().startswith((_WARNINGS, *_IDLE_ENDS)):
+            under.pop()
+    if under and _RULE.fullmatch(under[-1].strip()):
+        under.pop()
+    if any(_RULE.fullmatch(row.strip()) for row in under):
+        return None
+    first = _SCROLLED.sub("", shown[composer][len(_CHEVRON) :]).strip()
+    if not under and first in _PLACEHOLDERS:
+        return ""
+    return " ".join([first, *(_SCROLLED.sub("", row).strip() for row in under)]).strip()
+
+
+#: Codex's marks at the right edge of its composer's rows once it holds more rows than it
+#: shows (U+2191 on the first one shown, U+2193 on the last, its "hidden rows" in
+#: ``chat_composer.rs``): at two thirds of the pane, 500 characters at 50x22, 1000 at 80x24.
+#: Not the text's: :func:`input_text` reads them off every row.
+_SCROLLED = re.compile(r"\s*[\u2191\u2193]$")
+#: Codex's status row, the composer's own footer: ``<model>[ <effort>] · <where>``, and
+#: whatever it adds after a dot (``local-fixture default · /work/repo``, 0.162.1;
+#: ``gpt-5.4 high · feature-branch``, ``MODEL · ~/project · Context 20% used``, 0.166.0's
+#: snapshots; ``· ← for agents`` under ``--no-alt-screen``, 0.167.0). The last row of that shape
+#: under the composer ends it: what Codex draws past it (its hints, its mode, its warnings) is
+#: never the composer's. Codex draws none in some layouts (0.166.0's ``draft_composer``: a
+#: right-aligned ``100% context left`` alone), and a dialog's key hint can have its shape
+#: (``enter continue · esc use session ·``): the dialog guard asks for our text either way.
+_STATUS_ROW = re.compile(r"^  [^\s\u00b7]+(?: [^\s\u00b7]+)? \u00b7 \S")
+
+
 def working_on_screen(rows: Sequence[str]) -> bool:
     """Whether ``rows``, Codex's visible screen, show its status line where Codex draws it
     while a turn runs unblocked (``AgentCapabilities.working_on_screen``).
@@ -663,6 +741,108 @@ _TRUST_QUESTION = "Trust this folder?"
 _APPROVAL_KEYS = re.compile(r"\bPress enter to confirm or esc to cancel\b")
 #: A dialog's option: its digit and its label, the chosen one behind U+203A.
 _OPTION = re.compile(r"\s*(?:\u203a )?(\d{1,2})\. (.*)")
+#: The key an approval option's label ends with, the one that picks it: ``(y)``, ``(p)``,
+#: ``(esc)``.
+_SHORTCUT = re.compile(r"\s*\((?:[a-z]|esc)\)$", re.IGNORECASE)
+#: An approval option that is a plain one-time Yes, its whole label with its key dropped
+#: (:data:`_SHORTCUT`): ``Yes, proceed``, or ``Yes``. The only option the captain's yes
+#: presses, as Claude Code's (``claude_screen.ONE_CALL_YES``; CC2, from the review of CC1).
+#: Any other Yes is the person's, one Codex has not drawn yet too: its ``Yes, and don't ask
+#: again for commands that start with `<prefix>` (p)`` approves this call and every later
+#: one that starts the same (measured on 0.162.1 and 0.167.0, codex.json's approval views).
+_ONE_CALL_YES = re.compile(r"yes(?:, proceed)?", re.IGNORECASE)
+#: Codex's approve key: the default binding of ``approval.approve`` (codex-rs
+#: tui/src/keymap.rs:2004 at rust-v0.167.0), which its plain ``Yes, proceed`` draws as
+#: ``(y)``. Codex binds it to that option's decision (approval_overlay.rs:875), so it
+#: approves this one call whatever rows the view draws, where a digit picks whatever option
+#: the view has at that number. The captain's yes sends it (CC2, the manager's ruling).
+_APPROVE_KEY = "y"
+#: The first words of the title of each approval view whose one-time Yes is ``Yes, proceed``
+#: (a command, input to a terminal, an edit: approval_overlay.rs:266-303 at rust-v0.167.0),
+#: at a row's start. A title a narrow pane wraps keeps them; one cut off the top has none,
+#: and then there is no yes.
+_APPROVAL_TITLE = re.compile(r"\s*Would you like to (?:run|send|make)\b")
+#: Every option Codex draws on those views, its key dropped (:data:`_SHORTCUT`): a command's
+#: and a terminal's (exec_options, approval_overlay.rs:859-941 at rust-v0.167.0, with no
+#: network host) and an edit's (patch_options, :1042-1060). A view showing any other option (a
+#: permissions, network or form view, whose approve key answers other than a one-time Yes, or
+#: a label a narrow pane cuts off) has no yes (CC2's review).
+_RUN_SEND_EDIT_OPTION = re.compile(
+    r"Yes, proceed"
+    r"|Yes, and don't ask again for commands that start with `.+`"
+    r"|Yes, and don't ask again for this command in this session"
+    r"|Yes, and allow these permissions for this session"
+    r"|Yes, and don't ask again for these files"
+    r"|No, continue without running it"
+    r"|No, and tell Codex what to do differently"
+)
+
+
+def _approval_options(region: Sequence[str]) -> tuple[list[tuple[str, str]], bool]:
+    """The options of an approval view's ``region`` (its rows, stripped, from :func:`_dialog`),
+    and whether they are a whole chooser.
+
+    Options are read only from option 1 down: the ``1.`` row nearest above the chosen one
+    (:data:`_FIRST_OPTION`, where :func:`_dialog` finds it), never the dialog's words above it.
+    Each is its digit and its whole label, the rows a narrow pane wraps it onto joined (a 60x8
+    pane: ``2. Yes, and don't ask again for commands that start with`` over the command and
+    its ``(p)``), up to the next option or the key hint on the last row. They are whole when
+    their digits run 1..n with exactly one chosen, as Claude Code's chooser must
+    (``claude_screen.prompt_showing``); anything else has no yes (CC2's review)."""
+    rows = region[:-1]
+    chosen = [at for at, row in enumerate(rows) if _CHOSEN.match(row)]
+    if not chosen:
+        return [], False
+    first = next((at for at in range(chosen[-1], -1, -1) if _FIRST_OPTION.match(rows[at])), None)
+    if first is None:
+        return [], False
+    options: list[tuple[str, list[str]]] = []
+    for row in rows[first:]:
+        match = _OPTION.match(row)
+        if match is not None:
+            options.append((match.group(1), [match.group(2).strip()]))
+        else:
+            options[-1][1].append(row.strip())
+    digits = [digit for digit, _ in options]
+    whole = digits == [str(n) for n in range(1, len(digits) + 1)] and (
+        sum(1 for row in rows[first:] if _CHOSEN.match(row)) == 1
+    )
+    return [(digit, " ".join(label)) for digit, label in options], whole
+
+
+def _one_call_yes(label: str) -> bool:
+    """Whether an approval option's whole ``label`` is a plain one-time Yes
+    (:data:`_ONE_CALL_YES`)."""
+    return _ONE_CALL_YES.fullmatch(_SHORTCUT.sub("", label.strip())) is not None
+
+
+def _approval_yes(rows: Sequence[str], region: Sequence[str]) -> str | None:
+    """The key the captain's yes sends at the approval view on ``rows`` (``region``, its rows
+    from :func:`_dialog`): Codex's approve key (:data:`_APPROVE_KEY`), or ``None``.
+
+    Only on a view read whole from its title down: the topmost row that opens an approval
+    view's title (:data:`_APPROVAL_TITLE`), and under it exactly one chosen row and exactly
+    one ``1.`` row; its options a whole 1..n run (:func:`_approval_options`), each one Codex
+    draws on such a view (:data:`_RUN_SEND_EDIT_OPTION`); its first plain one-time Yes
+    (:func:`_one_call_yes`) drawn with the approve key's hint, ``(y)``, and no other option
+    with it. Anything else is no yes, and the person answers it."""
+    title = next((at for at, row in enumerate(rows) if _APPROVAL_TITLE.match(row)), None)
+    if title is None:
+        return None
+    below = rows[title:]
+    if sum(1 for row in below if _CHOSEN.match(row)) != 1:
+        return None
+    if sum(1 for row in below if _FIRST_OPTION.match(row)) != 1:
+        return None
+    labels, whole_run = _approval_options(region)
+    drawn = (_SHORTCUT.sub("", label.strip()) for _, label in labels)
+    if not all(_RUN_SEND_EDIT_OPTION.fullmatch(label) for label in drawn):
+        return None
+    plain = [label for _, label in labels if _one_call_yes(label)]
+    hinted = [label for _, label in labels if label.endswith(f"({_APPROVE_KEY})")]
+    if not whole_run or not plain or hinted != plain[:1]:
+        return None
+    return _APPROVE_KEY
 
 
 def screen_prompt(rows: Sequence[str]) -> ScreenPrompt | None:
@@ -672,11 +852,13 @@ def screen_prompt(rows: Sequence[str]) -> ScreenPrompt | None:
     Measured on 0.162.1 under tmux: its folder-trust question (``Trust this folder?``) is
     ``trust``, the owner's to answer. Its approval view (``Would you like to run the following
     command?`` and the rest that end on ``Press enter to confirm or esc to cancel``) is a
-    ``chooser``: ``1. Yes, proceed (y)`` takes its digit (the first option that says Yes)
-    and Esc answers No (``3. No, and tell Codex what to do differently (esc)``), as Remote's
-    quick answers send them. Every other (the hook review, ``Switch to gpt-6-luna for lower
-    credit usage?``, ``Implement this plan?``, a question's view) is a ``dialog`` whose keys
-    are the owner's. ``whole`` is the dialog from its words down, the highlight dropped."""
+    ``chooser``: its yes is Codex's approve key ``y``, the one its ``1. Yes, proceed (y)``
+    draws, and only on a view read whole from its title down (:func:`_approval_yes`; never
+    ``Yes, and don't ask again …``: with no plain one-time Yes there is no yes), and Esc
+    answers No (``3. No, and tell Codex what to do differently (esc)``). Every other (the
+    hook review, ``Switch to gpt-6-luna for lower credit usage?``, ``Implement this plan?``, a
+    question's view) is a ``dialog`` whose keys are the owner's. ``whole`` is the dialog from
+    its words down, the highlight dropped."""
     found = _dialog(rows)
     if found is None:
         return None
@@ -687,9 +869,11 @@ def screen_prompt(rows: Sequence[str]) -> ScreenPrompt | None:
         yes = next((m.group(2).strip() for m in options if m.group(2).startswith("Yes")), None)
         return ScreenPrompt("trust", words, None, None, whole, yes)
     if _APPROVAL_KEYS.search(region[-1]):
-        options = [match for match in map(_OPTION.match, region) if match is not None]
-        yes = next((m.group(1) for m in options if m.group(2).startswith("Yes")), None)
-        return ScreenPrompt("chooser", words, yes, "Escape", whole)
+        labels, _ = _approval_options(region)
+        # Its first option that says Yes, as drawn, a plain one or not: a question asked of
+        # the person all the same (fleet's ``_asked_of_the_person``), as Claude Code's is.
+        said = next((label for _, label in labels if label.startswith("Yes")), None)
+        return ScreenPrompt("chooser", words, _approval_yes(rows, region), "Escape", whole, said)
     return ScreenPrompt("dialog", words, None, None, whole)
 
 
@@ -868,6 +1052,7 @@ class CodexAdapter:
         working_on_screen=working_on_screen,
         dialog_on_screen=dialog_on_screen,
         screen_prompt=screen_prompt,
+        input_on_screen=input_text,
     )
     capabilities = AgentCapabilities(
         approves_for_me=True,

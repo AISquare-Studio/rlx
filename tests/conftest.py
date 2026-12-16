@@ -1033,6 +1033,40 @@ def _pilot_aims_at_what_is_laid_out() -> Iterator[None]:
         yield
 
 
+ARMED_HELD_FOR = 600.0
+"""Seconds an inline confirm stays armed in a test: longer than any test runs."""
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _confirms_wait_for_their_second_press() -> Iterator[float]:
+    """An armed confirm (``cli.ui.confirm_button``: Reset all, a binding's Clear, Remove from
+    fleet, Take over, attaching a persona) waits :data:`ARMED_HELD_FOR` seconds for its second
+    press, not ``ARMED_FOR``'s 3. Yields the product's own ``ARMED_FOR``, read before the hold
+    (:func:`product_armed_for`).
+
+    Tests arm one, settle, then read the question or press again. On a loaded runner a settle
+    can outlast 3 s of wall time, the timer disarms the button first, and the second press
+    only arms it again: a binding's Clear wrote nothing (release PR #926, Linux py3.12, a 35 s
+    call). What these tests check is the question and its answer, not the clock, so the clock
+    waits for them. The window itself is ``tests/test_confirm_button.py``'s: the product's
+    value is one a person can press twice in, and the disarm timer is set to ``ARMED_FOR``
+    as it stands; its disarm test sets its own short time."""
+    from aisquare.cli.ui import confirm_button
+
+    armed_for = confirm_button.ARMED_FOR
+    confirm_button.ARMED_FOR = ARMED_HELD_FOR
+    try:
+        yield armed_for
+    finally:
+        confirm_button.ARMED_FOR = armed_for
+
+
+@pytest.fixture
+def product_armed_for(_confirms_wait_for_their_second_press: float) -> float:
+    """``confirm_button.ARMED_FOR`` as the product sets it, not the suite's hold."""
+    return _confirms_wait_for_their_second_press
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _sweep_private_fleets() -> Iterator[None]:
     """End every private tmux server and remove every private folder the tests left.
@@ -1823,20 +1857,29 @@ def calm_machine(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def unread_file_events(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No test lists this machine's processes to read macOS's file-event service (#92).
+    """No test reads macOS's file-event service here (#92), asks macOS to restart it, or lists
+    this machine's processes to say what an agent left running (FS1).
 
     The Doctor's ``file events`` row, a busy hold's reason and the watcher's line read
-    fseventsd's size with ``ps``; here it reads as nothing, so no row, no naming, no line,
-    whatever the runner's fseventsd holds. Their own tests set a stand-in listing. A child the
-    run starts reads nothing either: the guard's ``sitecustomize`` puts the same stand-in in
-    the child's ``_ps`` (``tests/keychain_guard/rlx_machine_readings.py``, TP2), and a test
-    gives a child a listing with ``RLX_TESTS_FILE_EVENTS``.
+    fseventsd's size with ``top``; here it reads as nothing, so no row, no naming, no line,
+    whatever the runner's fseventsd holds. Their own tests set a stand-in sample. A child the
+    run starts reads nothing either: the guard's ``sitecustomize`` puts the same stand-ins in
+    the child (``tests/keychain_guard/rlx_machine_readings.py``, TP2), and a test gives a
+    child a sample with ``RLX_TESTS_FILE_EVENTS``. *Free it* would put a password dialog on
+    the person's screen, so a test that reaches it without its own stand-in fails.
     """
     from aisquare.core import file_events
     from aisquare.services import file_events as file_events_service
+    from aisquare.services import leftovers, power_saver
 
-    monkeypatch.setattr(file_events, "_ps", lambda: None)
+    def never_asked() -> tuple[int, str]:
+        pytest.fail("this test would have asked macOS to restart its file-event service")
+
+    monkeypatch.setattr(file_events, "_sample", lambda: None)
     monkeypatch.setattr(file_events_service, "_last_said", None)
+    monkeypatch.setattr(power_saver, "_file_events_read", None)
+    monkeypatch.setattr(file_events_service, "_ask_macos", never_asked)
+    monkeypatch.setattr(leftovers, "_listing", lambda: None)
 
 
 @pytest.fixture(autouse=True)
