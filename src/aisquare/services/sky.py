@@ -1,6 +1,10 @@
 """Start the local AISquare Sky app."""
 
+import contextlib
+import os
+import signal
 import subprocess
+import sys
 from pathlib import Path
 
 from aisquare.core.config import load_config
@@ -29,3 +33,13 @@ def launch_sky(task: Path | None = None, *, captain: bool = False) -> subprocess
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+
+
+def close_sky(process: subprocess.Popen[bytes]) -> None:
+    """Stop Sky and every program it started, such as Electron and Whisper."""
+    if sys.platform == "win32":
+        process.terminate()
+        return
+    # Sky starts in its own session, so its process id is also its group id.
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
