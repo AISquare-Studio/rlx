@@ -16,7 +16,7 @@ from textual.app import App
 from textual.widgets import Static, Switch
 
 from aisquare.cli.ui.app import FleetApp, HarvisPanel
-from aisquare.core import process_table, procs, state_file
+from aisquare.core import atomic, process_table, procs, state_file
 from aisquare.core.config import load_config, save_config
 from aisquare.core.locking import lock_exclusive, open_lock_file
 from aisquare.core.state_file import update_state
@@ -325,7 +325,7 @@ def test_retry_limit_saves_failure_and_off_together(monkeypatch: pytest.MonkeyPa
     from unittest.mock import Mock
 
     update_state("sky_keep_open", True)
-    write = Mock(wraps=state_file.write_replacing)
+    write = Mock(wraps=atomic.write_replacing)
     monkeypatch.setattr(state_file, "write_replacing", write)
     monkeypatch.setattr(sky, "_stay_while_open", lambda: "Start failed.")
     monkeypatch.setattr(sky, "_happens", lambda condition, seconds: False)
