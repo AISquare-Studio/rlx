@@ -1059,8 +1059,8 @@ def _sky_line(state: sky_service.SkyState) -> str:
     if state.is_open:
         return "Sky is open. To keep it open, turn the switch off and on."
     if state.is_kept_open:
-        return "Sky is not open yet. rlx tries until it opens."
-    return "Sky is off."
+        return "Sky is not open yet. rlx will try again."
+    return f"Sky is off. {state.failure}" if state.failure else "Sky is off."
 
 
 class HelpScreen(ModalScreen[None]):

@@ -28,7 +28,8 @@ _HANDOVER_SECONDS = 10.0
 _CLOSE_SECONDS = 8.0
 _KILL_SECONDS = 3.0
 _STEADY_SECONDS = 60.0
-_MAX_RESTART_DELAY_SECONDS = 60.0
+_MAX_QUICK_ENDS = 3
+_FAILURE_KEY = "sky_failure"
 
 
 class SkyError(Exception):
@@ -40,6 +41,7 @@ class SkyState(NamedTuple):
 
     is_open: bool
     is_kept_open: bool
+    failure: str | None = None
 
     @property
     def on(self) -> bool:
@@ -91,12 +93,18 @@ def close_sky(process: subprocess.Popen[bytes]) -> None:
 
 def sky_state() -> SkyState:
     """Read from the running processes whether Sky is open and whether rlx keeps it open."""
-    return SkyState(is_open=bool(_sky_pids()), is_kept_open=_keeper_runs())
+    failure = read_state().get(_FAILURE_KEY)
+    return SkyState(
+        is_open=bool(_sky_pids()),
+        is_kept_open=_keeper_runs(),
+        failure=failure if isinstance(failure, str) else None,
+    )
 
 
 def turn_on() -> None:
     """Open Sky and keep it open. Save the choice."""
     sky_folder()
+    update_state(_FAILURE_KEY, None)
     update_state(_KEEP_OPEN_KEY, True)
     _start_keeper()
     if not _happens(_keeper_runs, _KEEPER_START_SECONDS):
@@ -106,6 +114,7 @@ def turn_on() -> None:
 def turn_off() -> None:
     """Stop Sky, whoever opened it, and stop keeping it open. Save the choice."""
     update_state(_KEEP_OPEN_KEY, None)
+    update_state(_FAILURE_KEY, None)
     _signal_sky(signal.SIGTERM)
     if _happens(_is_off, _CLOSE_SECONDS):
         return
@@ -137,6 +146,8 @@ def keep_open() -> None:
         os.close(lock)
         return
     try:
+        os.ftruncate(lock, 0)
+        os.write(lock, str(os.getpid()).encode())
         _restart_until_off()
     finally:
         os.close(lock)
@@ -148,32 +159,45 @@ def _restart_until_off() -> None:
     quick_ends = 0
     while wants_sky():
         started = time.monotonic()
-        _stay_while_open()
+        failure = _stay_while_open()
         if gate.current_window() is not None:
             actions.lock()
         steady = time.monotonic() - started >= _STEADY_SECONDS
         quick_ends = 0 if steady else quick_ends + 1
-        delay = min(2.0**quick_ends, _MAX_RESTART_DELAY_SECONDS)
-        _happens(lambda: not wants_sky(), delay)
+        if quick_ends >= _MAX_QUICK_ENDS:
+            if wants_sky():
+                update_state(_FAILURE_KEY, failure or "Sky stopped three times in a row.")
+                update_state(_KEEP_OPEN_KEY, None)
+            return
+        _happens(lambda: not wants_sky(), 2.0**quick_ends)
 
 
-def _stay_while_open() -> None:
+def _stay_while_open() -> str | None:
     """Return when Sky ends or the switch is off."""
     # Sky allows one instance, so a second launch only ends at once.
     if pids := _sky_pids():
         while wants_sky() and any(procs.alive(pid) for pid in pids):
             time.sleep(_POLL_SECONDS)
-        return
+        return None
     try:
         process = launch_sky()
-    except OSError:
-        return
+    except OSError as error:
+        return str(error)
     while process.poll() is None:
         if not wants_sky():
             close_sky(process)
-            process.wait()
-            return
+            try:
+                process.wait(timeout=_KILL_SECONDS)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError, subprocess.TimeoutExpired):
+                    if sys.platform == "win32":
+                        process.kill()
+                    else:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=_KILL_SECONDS)
+            return None
         time.sleep(_POLL_SECONDS)
+    return None
 
 
 def _sky_pids() -> list[int]:
@@ -204,7 +228,7 @@ def _signal_sky(number: int) -> None:
         return
     for pid in _sky_pids():
         with contextlib.suppress(ProcessLookupError):
-            os.killpg(os.getpgid(pid), number)
+            os.kill(pid, number)
 
 
 def _is_off() -> bool:
@@ -234,7 +258,11 @@ def _keeper_runs() -> bool:
     try:
         acquire(lock, wait_s=0)
     except TimeoutError:
-        return True
+        owner = os.read(lock, 32)
+        if not owner.isdigit() or not 0 < int(owner) < 2**31:
+            return False
+        started = procs.invocation(int(owner))
+        return started is not None and tuple(started.argv[-2:]) == ("-m", KEEPER_MODULE)
     finally:
         os.close(lock)
     return False

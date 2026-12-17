@@ -299,3 +299,66 @@ async def test_the_fleet_panel_keeps_the_choice_when_it_starts_again(
             await settle_until(app, lambda: bool(resumed))
         await pilot.pause()
     assert resumed == (["resumed"] if choice else [])
+
+
+def test_missing_npm_stops_retries_and_explains_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    from aisquare.cli.ui.app import _sky_line
+
+    attempts: list[int] = []
+
+    def missing() -> None:
+        attempts.append(1)
+        assert len(attempts) <= 3
+        raise FileNotFoundError("Cannot find npm.")
+
+    update_state("sky_keep_open", True)
+    monkeypatch.setattr(sky, "launch_sky", missing)
+    monkeypatch.setattr(sky, "_happens", lambda condition, seconds: False)
+    sky.keep_open()
+    assert len(attempts) == 3
+    assert not sky.wants_sky()
+    assert _sky_line(sky.sky_state()) == "Sky is off. Cannot find npm."
+
+
+def test_resume_ignores_another_status_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[bool] = []
+    monkeypatch.setattr(sky, "_start_keeper", lambda: started.append(True))
+    update_state("sky_keep_open", True)
+    sky._keeper_lock_path().parent.mkdir(parents=True)
+    reader = open_lock_file(sky._keeper_lock_path())
+    try:
+        lock_exclusive(reader)
+        os.write(reader, str(os.getpid()).encode())
+        sky.resume()
+        assert started == [True]
+    finally:
+        os.close(reader)
+
+
+@posix_only
+def test_off_bounds_wait_for_hung_npm(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    from unittest.mock import Mock
+
+    npm = Mock(pid=42)
+    npm.poll.return_value = None
+    npm.wait.side_effect = [subprocess.TimeoutExpired("npm", 1), -9]
+    signals = Mock()
+    choices = iter([True, False])
+    monkeypatch.setattr(sky, "wants_sky", lambda: next(choices))
+    monkeypatch.setattr(sky, "launch_sky", lambda: npm)
+    monkeypatch.setattr(os, "killpg", signals)
+    sky._stay_while_open()
+    signals.assert_called_with(42, signal.SIGKILL)
+    assert all(call.kwargs["timeout"] > 0 for call in npm.wait.call_args_list)
+
+
+@posix_only
+def test_off_spares_other_members_of_a_shared_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[tuple[int, int]] = []
+    monkeypatch.setattr(sky, "_sky_pids", lambda: [42])
+    monkeypatch.setattr(os, "getpgid", lambda pid: 99)
+    monkeypatch.setattr(os, "killpg", lambda group, number: pytest.fail("shared group"))
+    monkeypatch.setattr(os, "kill", lambda pid, number: sent.append((pid, number)))
+    sky._signal_sky(signal.SIGTERM)
+    assert sent == [(42, signal.SIGTERM)]
