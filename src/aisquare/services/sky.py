@@ -18,7 +18,7 @@ from aisquare.core import paths, process_table, procs, selfcli
 from aisquare.core.config import load_config
 from aisquare.core.locking import acquire, open_lock_file
 from aisquare.core.spawn import untraced_env
-from aisquare.core.state_file import read_state, update_state
+from aisquare.core.state_file import modify_state, read_state, update_state
 
 KEEPER_MODULE = "aisquare.services.sky_keeper"
 _KEEP_OPEN_KEY = "sky_keep_open"
@@ -29,7 +29,6 @@ _CLOSE_SECONDS = 8.0
 _KILL_SECONDS = 3.0
 _STEADY_SECONDS = 60.0
 _MAX_QUICK_ENDS = 3
-_FAILURE_KEY = "sky_failure"
 
 
 class SkyError(Exception):
@@ -93,7 +92,7 @@ def close_sky(process: subprocess.Popen[bytes]) -> None:
 
 def sky_state() -> SkyState:
     """Read from the running processes whether Sky is open and whether rlx keeps it open."""
-    failure = read_state().get(_FAILURE_KEY)
+    failure = read_state().get(_KEEP_OPEN_KEY)
     return SkyState(
         is_open=bool(_sky_pids()),
         is_kept_open=_keeper_runs(),
@@ -104,7 +103,6 @@ def sky_state() -> SkyState:
 def turn_on() -> None:
     """Open Sky and keep it open. Save the choice."""
     sky_folder()
-    update_state(_FAILURE_KEY, None)
     update_state(_KEEP_OPEN_KEY, True)
     _start_keeper()
     if not _happens(_keeper_runs, _KEEPER_START_SECONDS):
@@ -114,7 +112,6 @@ def turn_on() -> None:
 def turn_off() -> None:
     """Stop Sky, whoever opened it, and stop keeping it open. Save the choice."""
     update_state(_KEEP_OPEN_KEY, None)
-    update_state(_FAILURE_KEY, None)
     _signal_sky(signal.SIGTERM)
     if _happens(_is_off, _CLOSE_SECONDS):
         return
@@ -146,8 +143,6 @@ def keep_open() -> None:
         os.close(lock)
         return
     try:
-        os.ftruncate(lock, 0)
-        os.write(lock, str(os.getpid()).encode())
         _restart_until_off()
     finally:
         os.close(lock)
@@ -165,11 +160,13 @@ def _restart_until_off() -> None:
         steady = time.monotonic() - started >= _STEADY_SECONDS
         quick_ends = 0 if steady else quick_ends + 1
         if quick_ends >= _MAX_QUICK_ENDS:
-            if wants_sky():
-                update_state(_FAILURE_KEY, failure or "Sky stopped three times in a row.")
-                update_state(_KEEP_OPEN_KEY, None)
-            return
+            break
         _happens(lambda: not wants_sky(), 2.0**quick_ends)
+    else:
+        return
+
+    reason = failure or "Sky stopped three times in a row."
+    modify_state(_KEEP_OPEN_KEY, lambda choice: reason if choice is True else choice)
 
 
 def _stay_while_open() -> str | None:
@@ -181,22 +178,33 @@ def _stay_while_open() -> str | None:
         return None
     try:
         process = launch_sky()
+    except FileNotFoundError as error:
+        return "Cannot find npm. Install Node.js." if error.filename == "npm" else str(error)
     except OSError as error:
         return str(error)
-    while process.poll() is None:
+    while True:
+        ended = process.poll() is not None
         if not wants_sky():
-            close_sky(process)
-            try:
-                process.wait(timeout=_KILL_SECONDS)
-            except subprocess.TimeoutExpired:
-                with contextlib.suppress(ProcessLookupError, subprocess.TimeoutExpired):
-                    if sys.platform == "win32":
-                        process.kill()
-                    else:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    process.wait(timeout=_KILL_SECONDS)
+            break
+        if ended:
             return None
         time.sleep(_POLL_SECONDS)
+
+    # npm can exit before the children in its private group.
+    close_sky(process)
+    deadline = time.monotonic() + _KILL_SECONDS
+    try:
+        process.wait(timeout=_KILL_SECONDS)
+        if sys.platform == "win32" or procs.group_gone(process.pid, deadline):
+            return None
+    except subprocess.TimeoutExpired:
+        pass
+    with contextlib.suppress(ProcessLookupError, subprocess.TimeoutExpired):
+        if sys.platform == "win32":
+            process.kill()
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=_KILL_SECONDS)
     return None
 
 
@@ -256,13 +264,14 @@ def _keeper_runs() -> bool:
     except FileNotFoundError:
         return False
     try:
-        acquire(lock, wait_s=0)
-    except TimeoutError:
-        owner = os.read(lock, 32)
-        if not owner.isdigit() or not 0 < int(owner) < 2**31:
-            return False
-        started = procs.invocation(int(owner))
-        return started is not None and tuple(started.argv[-2:]) == ("-m", KEEPER_MODULE)
+        if sys.platform == "win32":
+            acquire(lock, wait_s=0)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except (BlockingIOError, TimeoutError):
+        return True
     finally:
         os.close(lock)
     return False

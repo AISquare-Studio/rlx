@@ -72,7 +72,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
-from aisquare.core import paths
+from aisquare.core import paths, procs
 from aisquare.core.atomic import write_replacing
 from aisquare.core.config import decode_by_bom
 from aisquare.core.injection import sanitise_text
@@ -515,23 +515,6 @@ def _signal_group(group: int, *, kill: bool = False) -> None:
         os.killpg(group, signal.SIGKILL if kill else signal.SIGTERM)
 
 
-def _group_gone(group: int, deadline: float) -> bool:
-    """Whether every process of ``group`` has ended, by ``deadline`` (``time.monotonic``).
-
-    A member that may not be signalled (another user's) counts as gone: nothing here
-    could end it anyway. Windows has no groups (:func:`_signal_group`)."""
-    if sys.platform == "win32":
-        return True
-    while True:
-        try:
-            os.killpg(group, 0)
-        except (ProcessLookupError, PermissionError):
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.02)
-
-
 def _ended(process: subprocess.Popen[str], group: int | None) -> bool:
     """Wait :data:`STOP_SECONDS` for ngrok, and its group, to end; whether they did. ngrok is
     reaped first: a child not yet waited for still counts as a member of its group."""
@@ -540,7 +523,7 @@ def _ended(process: subprocess.Popen[str], group: int | None) -> bool:
         process.wait(timeout=STOP_SECONDS)
     except subprocess.TimeoutExpired:
         return False
-    return group is None or _group_gone(group, deadline)
+    return group is None or procs.group_gone(group, deadline)
 
 
 def _end_process(process: subprocess.Popen[str], group: int | None) -> None:
@@ -870,7 +853,7 @@ class NgrokTunnel:
             return
         with self._lock:
             group = self._group if self._process is process else None
-            if group is None or not _group_gone(group, deadline=0.0):
+            if group is None or not procs.group_gone(group, deadline=0.0):
                 return
             self._group = None
         _untrack(self)

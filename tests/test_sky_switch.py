@@ -3,6 +3,7 @@
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -15,7 +16,7 @@ from textual.app import App
 from textual.widgets import Static, Switch
 
 from aisquare.cli.ui.app import FleetApp, HarvisPanel
-from aisquare.core import process_table, procs
+from aisquare.core import process_table, procs, state_file
 from aisquare.core.config import load_config, save_config
 from aisquare.core.locking import lock_exclusive, open_lock_file
 from aisquare.core.state_file import update_state
@@ -309,7 +310,7 @@ def test_missing_npm_stops_retries_and_explains_off(monkeypatch: pytest.MonkeyPa
     def missing() -> None:
         attempts.append(1)
         assert len(attempts) <= 3
-        raise FileNotFoundError("Cannot find npm.")
+        subprocess.run(["npm"], env={"PATH": ""}, check=True)
 
     update_state("sky_keep_open", True)
     monkeypatch.setattr(sky, "launch_sky", missing)
@@ -317,18 +318,34 @@ def test_missing_npm_stops_retries_and_explains_off(monkeypatch: pytest.MonkeyPa
     sky.keep_open()
     assert len(attempts) == 3
     assert not sky.wants_sky()
-    assert _sky_line(sky.sky_state()) == "Sky is off. Cannot find npm."
+    assert _sky_line(sky.sky_state()) == "Sky is off. Cannot find npm. Install Node.js."
 
 
+def test_retry_limit_saves_failure_and_off_together(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    update_state("sky_keep_open", True)
+    write = Mock(wraps=state_file.write_replacing)
+    monkeypatch.setattr(state_file, "write_replacing", write)
+    monkeypatch.setattr(sky, "_stay_while_open", lambda: "Start failed.")
+    monkeypatch.setattr(sky, "_happens", lambda condition, seconds: False)
+    sky.keep_open()
+    write.assert_called_once()
+    assert not sky.wants_sky()
+    assert sky.sky_state().failure == "Start failed."
+
+
+@posix_only
 def test_resume_ignores_another_status_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    import fcntl
+
     started: list[bool] = []
     monkeypatch.setattr(sky, "_start_keeper", lambda: started.append(True))
     update_state("sky_keep_open", True)
     sky._keeper_lock_path().parent.mkdir(parents=True)
     reader = open_lock_file(sky._keeper_lock_path())
     try:
-        lock_exclusive(reader)
-        os.write(reader, str(os.getpid()).encode())
+        fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
         sky.resume()
         assert started == [True]
     finally:
@@ -337,7 +354,6 @@ def test_resume_ignores_another_status_reader(monkeypatch: pytest.MonkeyPatch) -
 
 @posix_only
 def test_off_bounds_wait_for_hung_npm(monkeypatch: pytest.MonkeyPatch) -> None:
-    import subprocess
     from unittest.mock import Mock
 
     npm = Mock(pid=42)
@@ -362,3 +378,37 @@ def test_off_spares_other_members_of_a_shared_group(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(os, "kill", lambda pid, number: sent.append((pid, number)))
     sky._signal_sky(signal.SIGTERM)
     assert sent == [(42, signal.SIGTERM)]
+
+
+@posix_only
+def test_keeper_needs_no_pid_or_writable_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    path = sky._keeper_lock_path()
+    path.parent.mkdir(parents=True)
+    path.touch()
+    observed: list[bool] = []
+    monkeypatch.setattr(sky, "open_lock_file", lambda path, **kw: os.open(path, os.O_RDONLY))
+    monkeypatch.setattr(procs, "invocation", lambda pid: None)
+    monkeypatch.setattr(sky, "_restart_until_off", lambda: observed.append(sky._keeper_runs()))
+    sky.keep_open()
+    assert observed == [True]
+
+
+@posix_only
+def test_off_stops_child_after_npm_exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    npm = tmp_path / "npm"
+    npm.write_text("#!/bin/sh\ntrap '' TERM\nsleep 30 &\necho $! > child.pid\n")
+    npm.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(sky, "sky_folder", lambda: tmp_path)
+    process = sky.launch_sky()
+    process.wait(timeout=5)
+    child = int((tmp_path / "child.pid").read_text())
+    try:
+        assert os.getpgid(child) == process.pid
+        monkeypatch.setattr(sky, "launch_sky", lambda: process)
+        monkeypatch.setattr(sky, "_KILL_SECONDS", 0.3)
+        sky._stay_while_open()
+        _until(lambda: not procs.alive(child), seconds=2)
+    finally:
+        if procs.alive(child):
+            os.kill(child, signal.SIGKILL)

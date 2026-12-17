@@ -30,6 +30,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
@@ -145,6 +146,20 @@ def _procargs(pid: int) -> bytes | None:
 
 _STILL_ACTIVE = 259
 """``GetExitCodeProcess``'s answer for a process that has not exited."""
+
+
+def group_gone(group: int, deadline: float) -> bool:
+    """Wait until the group has no processes we can signal or the monotonic deadline passes."""
+    if sys.platform == "win32":
+        return True
+    while True:
+        try:
+            os.killpg(group, 0)
+        except (ProcessLookupError, PermissionError):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
 
 
 def alive(pid: int) -> bool:
