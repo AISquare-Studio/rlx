@@ -6,7 +6,7 @@ from pathlib import Path
 from aisquare.core.config import load_config
 
 
-def launch_sky(task: Path | None = None, *, captain: bool = False) -> None:
+def launch_sky(task: Path | None = None, *, captain: bool = False) -> subprocess.Popen[bytes]:
     """Open Sky with an optional local task."""
     location = load_config().sky.path
     if not location or not Path(location).expanduser().is_absolute():
@@ -21,7 +21,7 @@ def launch_sky(task: Path | None = None, *, captain: bool = False) -> None:
         args.extend(["--", "--task", str(task.resolve())])
         if captain:
             args.append("--captain-task")
-    subprocess.Popen(
+    return subprocess.Popen(
         args,
         cwd=folder,
         start_new_session=True,

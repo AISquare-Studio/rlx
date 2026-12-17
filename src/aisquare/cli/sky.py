@@ -13,7 +13,13 @@ def sky(
 ) -> None:
     """Open AISquare Sky."""
     try:
-        launch_sky(task)
+        process = launch_sky(task)
+        try:
+            process.wait()
+        finally:
+            from aisquare.services.captain import actions
+
+            actions.lock()
     except OSError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error

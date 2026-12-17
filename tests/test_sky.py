@@ -19,10 +19,12 @@ def test_sky_command(tmp_path: Path) -> None:
     task.touch()
     runner = CliRunner()
     assert runner.invoke(app, ["config", "set", "sky.path", str(folder)]).exit_code == 0
-    with patch("aisquare.services.sky.subprocess.Popen") as start:
+    with patch("aisquare.services.sky.subprocess") as sky_process:
+        start = sky_process.Popen
         result = runner.invoke(app, ["sky", "--task", str(task)])
         assert result.exit_code == 0, result.output
         assert start.call_args.args[0] == ["npm", "start", "--", "--task", str(task.resolve())]
+        start.return_value.wait.assert_called_once_with()
         assert start.call_args.kwargs["cwd"] == folder
 
 
@@ -37,7 +39,8 @@ async def test_harvis_panel() -> None:
 
 
 def test_missing_sky_path_does_not_start_npm() -> None:
-    with patch("aisquare.services.sky.subprocess.Popen") as start:
+    with patch("aisquare.services.sky.subprocess") as sky_process:
+        start = sky_process.Popen
         result = CliRunner().invoke(app, ["sky"])
         assert result.exit_code == 1
         assert "sky.path" in result.output

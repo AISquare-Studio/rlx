@@ -296,3 +296,23 @@ def test_invalid_window(value: str) -> None:
     with pytest.raises(Refused, match=r"gate_window_minutes.*1 to 720"):
         gate.unlock(_code(T0), now=T0)
     assert gate.current_window(now=T0) is None
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_sky_exit_locks_gate(monkeypatch: pytest.MonkeyPatch, interrupt: bool) -> None:
+    gate.enroll()
+    now = datetime.now(UTC)
+    window = gate.unlock(_code(now), now=now)
+
+    class Sky:
+        def wait(self) -> int:
+            assert gate.admit("press") == window.id
+            if interrupt:
+                raise KeyboardInterrupt
+            return 0
+
+    monkeypatch.setattr("aisquare.cli.sky.launch_sky", lambda task: Sky())
+    result = CliRunner().invoke(app, ["sky"])
+    assert result.exit_code == (130 if interrupt else 0), result.output
+    assert gate.current_window() is None
+    assert any(event["tool"] == "lock" and event["ok"] for event in _audit())
