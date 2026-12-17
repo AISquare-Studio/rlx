@@ -53,7 +53,7 @@ from aisquare.services.captain import state as captain_state
 from aisquare.services.captain.errors import Refused
 
 PRIVILEGED: frozenset[str] = frozenset(
-    {"press", "paste", "stop", "spawn", "restart", "wololo", "attach_persona", "act"}
+    {"sky", "press", "paste", "stop", "spawn", "restart", "wololo", "attach_persona", "act"}
 )
 """The tools that act as the owner, and so need an open window."""
 WINDOW = timedelta(minutes=15)

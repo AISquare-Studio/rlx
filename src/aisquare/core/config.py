@@ -1574,9 +1574,16 @@ def _a_number(value: object) -> float | None:
     return number if math.isfinite(number) else None
 
 
+class SkySettings(BaseModel):
+    """Local AISquare Sky installation."""
+
+    path: str = ""
+
+
 class AppConfig(BaseModel):
     """Root configuration object persisted at ``~/.rlx/config.toml``."""
 
+    sky: SkySettings = Field(default_factory=SkySettings)
     profile: str = "default"
     agents: AgentSettings = Field(default_factory=AgentSettings)
     api_url: str = "https://api.aisquare.studio"

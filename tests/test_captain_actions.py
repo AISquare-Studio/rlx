@@ -56,7 +56,7 @@ from aisquare.models import (
 )
 from aisquare.services import fleet, mcp_server
 from aisquare.services import team as team_service
-from aisquare.services.captain import actions
+from aisquare.services.captain import actions, gate
 from aisquare.services.captain import queue as captain_queue
 from aisquare.services.captain import state as captain_state
 from aisquare.services.captain.errors import Failed, Refused
@@ -85,6 +85,7 @@ CONTRACT_TOOLS = frozenset(
         "paste",
         "ui",
         "act",
+        "sky",
         "speak",
         "thinking",
         "bt",
@@ -924,6 +925,7 @@ EVERY_CALL: list[tuple[str, dict[str, Any]]] = [
     ("ui", {"action": "open_spawn"}),
     ("act", {"name": "approve_prompt", "args": {"project": "alpha", "label": "coder-1"}}),
     ("act", {"name": "no_such_action"}),
+    ("sky", {"goal": "Check", "screens": ["Home"], "design": "https://example.org"}),
     ("speak", {"text": "on it"}),
     ("thinking", {"state": "on"}),
     ("bt", {}),
@@ -3644,3 +3646,59 @@ def test_wololo_refuses_an_agent_that_never_joined_the_board(
     assert refused(lambda: actions.wololo("alpha", "coder-3", new.id)).startswith(
         "refused: coder-3 has not joined the board"
     )
+
+
+def test_sky_returns_only_the_report_summary(
+    projects: dict[str, ProjectInfo], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def launch(task: Path, *, captain: bool) -> None:
+        assert captain
+        request = json.loads(task.read_text())
+        assert request == {
+            "goal": "Check",
+            "screens": ["Home"],
+            "design": "https://example.org",
+            "report": "report.json",
+        }
+        (task.parent / request["report"]).write_text(
+            '{"status":"complete","findings":[{"wrong":"screen detail"}]}'
+        )
+
+    monkeypatch.setattr("aisquare.services.sky.launch_sky", launch)
+    monkeypatch.setattr(gate, "admit", lambda tool: "window" if tool == "sky" else None)
+    result = ok(actions.sky("Check", ["Home"], "https://example.org"))
+    assert result["status"] == "complete"
+    assert result["findings"] == 1
+    assert "screen detail" not in str(result)
+    assert Path(result["report"]).is_file()
+    assert audit(captain_state.home_project().id)[-1]["tool"] == "sky"
+
+
+@pytest.mark.captain_gate
+def test_sky_refuses_a_locked_gate(projects: dict[str, ProjectInfo]) -> None:
+    assert "locked" in refused(lambda: actions.sky("Check", ["Home"], "https://example.org"))
+    assert audit(captain_state.home_project().id)[-1]["ok"] is False
+
+
+@pytest.mark.parametrize("status", ["stopped", "incomplete", None])
+def test_sky_never_reports_a_clean_check_without_evidence(
+    status: str | None,
+    projects: dict[str, ProjectInfo],
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+) -> None:
+    def launch(task: Path, *, captain: bool) -> None:
+        if status:
+            (task.parent / "report.json").write_text(json.dumps({"status": status, "findings": []}))
+
+    monkeypatch.setattr("aisquare.services.sky.launch_sky", launch)
+    monkeypatch.setattr(gate, "admit", lambda tool: "window")
+    if status is None:
+        assert "No report yet" in refused(
+            lambda: actions.sky("Check", ["Home"], "https://example.org")
+        )
+        assert sum(clock.slept) == 120
+        return
+    result = ok(actions.sky("Check", ["Home"], "https://example.org"))
+    assert result["status"] == status
+    assert "findings" not in result

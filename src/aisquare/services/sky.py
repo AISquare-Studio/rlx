@@ -1,0 +1,31 @@
+"""Start the local AISquare Sky app."""
+
+import subprocess
+from pathlib import Path
+
+from aisquare.core.config import load_config
+
+
+def launch_sky(task: Path | None = None, *, captain: bool = False) -> None:
+    """Open Sky with an optional local task."""
+    location = load_config().sky.path
+    if not location or not Path(location).expanduser().is_absolute():
+        raise FileNotFoundError("Set sky.path to the absolute path of the Sky folder.")
+    folder = Path(location).expanduser()
+    if not (folder / "app/main.js").is_file():
+        raise FileNotFoundError(f"Cannot find AISquare Sky in {folder}")
+    args = ["npm", "start"]
+    if task is not None:
+        if not task.is_file():
+            raise FileNotFoundError(f"Cannot find task file {task}")
+        args.extend(["--", "--task", str(task.resolve())])
+        if captain:
+            args.append("--captain-task")
+    subprocess.Popen(
+        args,
+        cwd=folder,
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )

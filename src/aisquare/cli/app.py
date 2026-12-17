@@ -38,6 +38,7 @@ from aisquare.cli import (
     root,
     serve,
     service,
+    sky,
     task,
     team,
     watcher,
@@ -357,6 +358,7 @@ root.register(app)
 # Roadmap groups (connectors, capture, policy, enforce) are hidden: every
 # leaf still reports the not-implemented contract when invoked, but listing them
 # in --help alongside working commands made a third of the surface look real.
+app.command("sky")(sky.sky)
 app.add_typer(auth.app, name="auth")
 app.add_typer(agents.app, name="agents")
 app.add_typer(accounts.app, name="accounts")
