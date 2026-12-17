@@ -2186,7 +2186,7 @@ def wololo(project: str, label: str, task: str, utterance: str = "") -> str:
 
 def unlock(code: str, utterance: str = "") -> str:
     """Open the owner gate with the code the owner just said or typed from their
-    authenticator: for 15 minutes the tools that act as the owner may run. The code is
+    authenticator: the owner tools can run for the configured time. The code is
     never kept: the audit masks it, in the words too."""
     return _run(
         "unlock",

@@ -19,6 +19,7 @@ aisquare captain gate enroll
 ```
 
 Only the owner can enroll the gate. Keep the enrollment details private.
+Under `[captain]` in `config.toml`, set `gate_window_minutes` to an integer from 1 to 720 (default 15).
 Start the captain with `aisquare captain`.
 Open Sky with `aisquare sky` in another terminal.
 You can also press **H** in the fleet panel and select **Open AISquare Sky**.
