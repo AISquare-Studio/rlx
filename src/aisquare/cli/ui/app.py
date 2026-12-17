@@ -973,6 +973,38 @@ class ShellFooter(Footer):
             self.move_child(helps[0], before=0)
 
 
+class HarvisPanel(ModalScreen[None]):
+    """Open a local tool from the fleet sidebar."""
+
+    CSS = """
+    HarvisPanel { align: center middle; }
+    HarvisPanel > Vertical {
+        width: 42; height: auto; padding: 1 2;
+        background: $surface; border: heavy $accent;
+    }
+    HarvisPanel Static { height: auto; margin-bottom: 1; }
+    """
+    BINDINGS: ClassVar = [("escape", "dismiss", "close")]
+
+    def compose(self) -> ComposeResult:
+        from textual.containers import Vertical
+
+        with Vertical():
+            yield Static("Harvis")
+            yield Button("Open AISquare Sky", id="sky", variant="primary")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        from aisquare.services.sky import launch_sky
+
+        event.stop()
+        try:
+            launch_sky()
+        except OSError as error:
+            self.notify(str(error), severity="error")
+            return
+        self.dismiss()
+
+
 class HelpScreen(ModalScreen[None]):
     """The keys, in one place. Esc, q or ? closes; opened from the board, it shows the
     Board section first — the icon legend sat ~45 lines down, below the fold."""
@@ -1750,6 +1782,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         Binding("t", "pick_theme", "theme"),
         # In the footer, where the owner looks for it (#33). The ? screen and the palette
         # list it too.
+        Binding("H", "harvis", "Harvis"),
         Binding("R", "remote_panel", "remote"),
         Binding("r", "refresh_now", "refresh"),
         Binding("a", "toggle_captured", "captured", show=False),
@@ -1758,6 +1791,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         {
             "quit",
             "pick_theme",
+            "harvis",
             "remote_panel",
             "refresh_now",
             "command_palette",
@@ -2486,6 +2520,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.action_pick_theme()
 
     # --- remote (R) ------------------------------------------------------------------
+
+    def action_harvis(self) -> None:
+        """Open the Harvis panel."""
+        self.push_screen(HarvisPanel())
 
     def action_remote_panel(self) -> None:
         """The one Remote page (Q17), as the hub's *Remote control* and App settings open it."""

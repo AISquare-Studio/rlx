@@ -23,8 +23,8 @@ from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
 
 app = typer.Typer(
-    help="The owner gate: a code from your authenticator lets the captain act as you for "
-    "15 minutes.",
+    help="The owner gate: a code from your authenticator lets the captain act as you for the "
+    "configured time.",
     no_args_is_help=True,
 )
 
@@ -71,7 +71,7 @@ def enroll(
 def unlock(
     code: Annotated[str, typer.Argument(help="The six-digit code your authenticator shows.")],
 ) -> None:
-    """Let the captain act as you for 15 minutes."""
+    """Let the captain act as you for the configured time."""
     result = _perform("unlock", {"code": code})
     if get_state().json_output:
         _emit_json(result)

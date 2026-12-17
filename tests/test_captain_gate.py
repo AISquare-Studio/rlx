@@ -277,3 +277,42 @@ def test_redact_masks_a_code_but_not_a_date_or_a_longer_number(
     words: str, kept: str | None
 ) -> None:
     assert gate.redact(words) == (words if kept is None else kept)
+
+
+@pytest.mark.parametrize("minutes", [1, 90, 720])
+def test_configured_window(minutes: int) -> None:
+    _config(f"[captain]\ngate_window_minutes = {minutes}\n")
+    gate.enroll()
+    window = gate.unlock(_code(T0), now=T0)
+    assert gate.admit("press", now=T0 + timedelta(minutes=minutes - 1)) == window.id
+    with pytest.raises(Refused, match="gate is locked"):
+        gate.admit("press", now=T0 + timedelta(minutes=minutes + 1))
+
+
+@pytest.mark.parametrize("value", ["0", "721", "true", "2.5", '"60"'])
+def test_invalid_window(value: str) -> None:
+    _config(f"[captain]\ngate_window_minutes = {value}\n")
+    gate.enroll()
+    with pytest.raises(Refused, match=r"gate_window_minutes.*1 to 720"):
+        gate.unlock(_code(T0), now=T0)
+    assert gate.current_window(now=T0) is None
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_sky_exit_locks_gate(monkeypatch: pytest.MonkeyPatch, interrupt: bool) -> None:
+    gate.enroll()
+    now = datetime.now(UTC)
+    window = gate.unlock(_code(now), now=now)
+
+    class Sky:
+        def wait(self) -> int:
+            assert gate.admit("press") == window.id
+            if interrupt:
+                raise KeyboardInterrupt
+            return 0
+
+    monkeypatch.setattr("aisquare.cli.sky.launch_sky", lambda task: Sky())
+    result = CliRunner().invoke(app, ["sky"])
+    assert result.exit_code == (130 if interrupt else 0), result.output
+    assert gate.current_window() is None
+    assert any(event["tool"] == "lock" and event["ok"] for event in _audit())

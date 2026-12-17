@@ -4,7 +4,7 @@ The captain presses keys into panes, pastes, stops, spawns: it acts as the owner
 no gate, anyone at the terminal, or a misheard request, could too. While the captain is on
 and ``[captain] gate`` is not ``false`` (the default is on), the privileged tools
 (:data:`PRIVILEGED`) refuse outside an *act-as-owner window*. A TOTP code opens one for
-:data:`WINDOW`: spoken to the captain (its ``unlock`` tool) or typed (``aisquare captain
+the configured duration: spoken to the captain (its ``unlock`` tool) or typed (``aisquare captain
 gate unlock``). Reads never need one, and nor do ``tell`` and ``ask_manager`` (an owner
 call: they spend quota, but each only types into one agent or asks the manager).
 
@@ -53,11 +53,11 @@ from aisquare.services.captain import state as captain_state
 from aisquare.services.captain.errors import Refused
 
 PRIVILEGED: frozenset[str] = frozenset(
-    {"press", "paste", "stop", "spawn", "restart", "wololo", "attach_persona", "act"}
+    {"sky", "press", "paste", "stop", "spawn", "restart", "wololo", "attach_persona", "act"}
 )
 """The tools that act as the owner, and so need an open window."""
 WINDOW = timedelta(minutes=15)
-"""How long one accepted code lets the captain act as the owner."""
+"""Default duration of an owner window."""
 STEP_SECONDS = 30
 """RFC 6238's recommended time step."""
 DRIFT_STEPS = 1
@@ -159,6 +159,16 @@ def configured() -> bool:
     return speaker.captain_table().get("gate", True) is not False
 
 
+def _window_duration() -> timedelta:
+    table = speaker.captain_table()
+    if "gate_window_minutes" not in table:
+        return WINDOW
+    minutes = table["gate_window_minutes"]
+    if type(minutes) is not int or not 1 <= minutes <= 720:
+        raise Refused("[captain] gate_window_minutes must be an integer from 1 to 720.")
+    return timedelta(minutes=minutes)
+
+
 def active() -> bool:
     """Whether the gate applies now: the captain is on and the gate not switched off."""
     return experimental.captain_enabled() and configured()
@@ -192,6 +202,7 @@ def unlock(code: str, *, now: datetime | None = None) -> Window:
     the gate is off, it cannot verify yet, entry is locked, or the code is wrong or used."""
     if not active():
         raise Refused("the owner gate is off ([captain] gate = false): nothing to unlock")
+    duration = _window_duration()
     why = VERIFIER.available()
     if why is not None:
         raise Refused(why)
@@ -229,7 +240,7 @@ def unlock(code: str, *, now: datetime | None = None) -> Window:
             else:
                 verdict.append(f"{reason} ({failures} in a row; {THROTTLE} lock code entry)")
             return record
-        window = Window(f"w-{_window_id()}", moment + WINDOW)
+        window = Window(f"w-{_window_id()}", moment + duration)
         verdict.append(window)
         return {"window": window.id, "until": window.until.isoformat(), "last_step": step}
 

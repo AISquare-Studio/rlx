@@ -43,11 +43,13 @@ import logging
 import re
 import socket
 import sqlite3
+import tempfile
 import time
 import tomllib
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from aisquare.core import paths
@@ -1175,7 +1177,52 @@ def _act(name: str, args: Mapping[str, str], target: ProjectInfo | None) -> Outc
     )
 
 
-# --- speak, thinking, bt, wololo ---------------------------------------------------------------
+# --- sky, speak, thinking, bt, wololo ----------------------------------------------------------
+
+
+_SKY_WAIT_SECONDS = 120
+
+
+def _sky(goal: str, screens: list[str], design: str) -> Outcome:
+    from urllib.parse import urlsplit
+
+    from aisquare.services.sky import launch_sky
+
+    if not _WINDOW.get():
+        raise Refused("Sky needs an open owner gate.")
+    if not goal.strip() or not screens or not all(name.strip() for name in screens):
+        raise Refused("Give Sky a goal and at least one screen name.")
+    url = urlsplit(design)
+    if url.scheme not in {"http", "https", "file"} or not (
+        url.netloc or (url.scheme == "file" and url.path)
+    ):
+        raise Refused("Give Sky a design URL.")
+    root = paths.aisquare_home() / "sky"
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(dir=root))
+    task = folder / "task.json"
+    report = folder / "report.json"
+    request = {"goal": goal, "screens": screens, "design": design, "report": report.name}
+    task.write_text(json.dumps(request), encoding="utf-8")
+    launch_sky(task, captain=True)
+    deadline = _clock() + _SKY_WAIT_SECONDS
+    while not report.is_file():
+        if _clock() >= deadline:
+            raise Failed(f"No report yet. Check Sky before retrying. Report path: {report}")
+        _sleep(0.5)
+    result = json.loads(report.read_text(encoding="utf-8"))
+    if not isinstance(result, dict) or not isinstance(result.get("findings"), list):
+        raise Failed("Sky sent an invalid report.")
+    status = result.get("status")
+    if status not in ("complete", "incomplete", "stopped"):
+        raise Failed("Sky sent an invalid status.")
+    summary: dict[str, Any] = {"status": status, "report": str(report)}
+    said = f"Sky check {status}."
+    if status == "complete":
+        count = len(result["findings"])
+        summary["findings"] = count
+        said += f" Findings: {count}."
+    return Outcome(summary, said=said)
 
 
 def _speak(text: str) -> Outcome:
@@ -2101,6 +2148,16 @@ def act(name: str, args: dict[str, Any] | None = None, utterance: str = "") -> s
     )
 
 
+def sky(goal: str, screens: list[str], design: str, utterance: str = "") -> str:
+    """Check named Mac screens against a design URL. The owner must allow each action in Sky."""
+    return _run(
+        "sky",
+        {"goal": goal, "screens": screens, "design": design},
+        utterance,
+        lambda _: _sky(goal, screens, design),
+    )
+
+
 def speak(text: str, utterance: str = "") -> str:
     """Queue a line for the owner's speaker."""
     return _run("speak", {"text": text}, utterance, lambda _: _speak(text))
@@ -2129,7 +2186,7 @@ def wololo(project: str, label: str, task: str, utterance: str = "") -> str:
 
 def unlock(code: str, utterance: str = "") -> str:
     """Open the owner gate with the code the owner just said or typed from their
-    authenticator: for 15 minutes the tools that act as the owner may run. The code is
+    authenticator: the owner tools can run for the configured time. The code is
     never kept: the audit masks it, in the words too."""
     return _run(
         "unlock",
@@ -2181,6 +2238,7 @@ TOOLS: tuple[tuple[str, Callable[..., str]], ...] = (
     ("paste", paste),
     ("ui", ui),
     ("act", act),
+    ("sky", sky),
     ("speak", speak),
     ("thinking", thinking),
     ("bt", bt),
@@ -2199,9 +2257,11 @@ INSTRUCTIONS = (
     "naming the agent, its role or its project; words that name nothing are refused: ask first "
     "the question the refusal gives, and their yes to your question confirms it. "
     "Set thinking on before a long run of tools, off after. "
-    "press, paste, stop, spawn, restart, wololo, attach_persona and act act as the owner: "
-    "while the owner gate is locked they refuse; when the owner says a six-digit code, pass "
-    "it to unlock as said and never repeat it; lock when the owner says so."
+    "Only the owner may select Allow in Sky. "
+    "The following tools act as the owner. "
+    "They are press, paste, stop, spawn, restart, wololo, attach_persona, sky and act. "
+    "They refuse requests while the owner gate is locked. When the owner gives a six-digit code, "
+    "pass it to unlock as given. Never repeat it. Lock when the owner asks."
 )
 
 
