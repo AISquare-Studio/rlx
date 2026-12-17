@@ -39,7 +39,7 @@ pub const RECONCILE: [&str; 2] = ["service", "reconcile"];
 
 /// `rlxd autostart on|off`: rlx adds or takes away this home's login item, and writes the
 /// choice; then `status.autostart`, from the running rlxd (`autostart.refresh`), or read
-/// here when none runs.
+/// here when none runs, with what rlx added in `said`, such as that rlxd runs on.
 pub fn autostart(on: bool) -> ExitCode {
     let home = match Home::from_env() {
         Ok(home) => home,
@@ -53,17 +53,42 @@ pub fn autostart(on: bool) -> ExitCode {
         );
     };
     let args: &[&str] = if on { &ON } else { &OFF };
-    if let Err(message) = run_rlx(&rlx, args, &home, Told::Inherited) {
-        return out::fail(service_codes::AUTOSTART_FAILED, &message, None);
-    }
+    let said = match run_rlx(&rlx, args, &home, Told::Inherited) {
+        Ok(stdout) => added(&stdout),
+        Err(message) => return out::fail(service_codes::AUTOSTART_FAILED, &message, None),
+    };
+    let with_said = |mut data: Data| {
+        if let Some(said) = said {
+            data.insert("said".to_owned(), Value::String(said));
+        }
+        out::succeed(data)
+    };
     match cli::ask(&home, methods::AUTOSTART_REFRESH) {
-        Ok(reply) => out::print_reply(&reply),
+        Ok(reply) => match reply.data() {
+            Some(data) => with_said(data.clone()),
+            None => out::print_reply(&reply),
+        },
         Err(AskError::NotRunning(_)) => match reconcile(&rlx, &home, Told::Inherited) {
-            Ok(autostart) => out::succeed(data_of(autostart)),
+            Ok(autostart) => with_said(data_of(autostart)),
             Err(message) => out::fail(service_codes::AUTOSTART_FAILED, &message, None),
         },
         Err(e) => cli::report(e),
     }
+}
+
+/// What rlx had to add to a change it made, for a person: that rlxd runs on, and what it
+/// holds (`said`, `service uninstall`'s), or an install's `notes`.
+fn added(stdout: &[u8]) -> Option<String> {
+    let said: Value = serde_json::from_slice(stdout).ok()?;
+    if let Some(text) = said["said"].as_str() {
+        return Some(text.to_owned());
+    }
+    let notes: Vec<&str> = said["notes"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    (!notes.is_empty()).then(|| notes.join("; "))
 }
 
 /// The `rlx` to run: the brain's (`install::rlx_to_run`).
@@ -125,6 +150,13 @@ fn run_rlx(rlx: &Path, args: &[&str], home: &Home, told: Told) -> Result<Vec<u8>
         Told::Exactly(env) => {
             command.env_clear().envs(env);
         }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: rlxd has no console, and rlx, a console program, would open one,
+        // its window with it, each time start at login is read.
+        command.creation_flags(0x0800_0000);
     }
     let done = run_within(&mut command, RLX_WAIT)
         .map_err(|e| format!("{} could not run: {e}", rlx.display()))?;
@@ -201,6 +233,21 @@ fn run_within(command: &mut Command, timeout: Duration) -> io::Result<Output> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_rlx_adds_to_a_change_is_passed_on() {
+        let off = br#"{"at_login": {}, "said": "rlxd holds 1 live PTY, so it runs on"}"#;
+        assert_eq!(added(off).unwrap(), "rlxd holds 1 live PTY, so it runs on");
+        let on = br#"{"at_login": {}, "notes": ["one", "two"], "service": null}"#;
+        assert_eq!(added(on).unwrap(), "one; two");
+        for nothing in [
+            &br#"{"notes": []}"#[..],
+            br#"{"at_login": {}}"#,
+            b"not json",
+        ] {
+            assert_eq!(added(nothing), None);
+        }
+    }
 
     #[test]
     fn start_at_login_is_read_from_what_reconcile_prints() {

@@ -95,6 +95,20 @@ fn with_rlxd_running_autostart_is_what_its_status_says_and_no_setting_is_written
     );
 }
 
+/// The app shows it: start at login is off, and rlxd runs on, as an agent may be in it.
+#[test]
+fn turning_it_off_says_what_keeps_rlxd_with_one_running_and_with_none() {
+    let home = TestHome::new().with_rlx(fake_service("autostart"));
+    std::fs::write(home.root().join("fake-autostart-busy"), "").unwrap();
+    let want = json!({
+        "choice": false, "registered": false,
+        "said": "rlxd holds 1 live PTY, so it runs on",
+    });
+    assert_eq!(home.rlxd(&["autostart", "off"]).data(), want);
+    home.start();
+    assert_eq!(home.rlxd(&["autostart", "off"]).data(), want);
+}
+
 #[test]
 fn a_failed_install_is_autostart_failed_in_rlxs_own_words() {
     let home = TestHome::new().with_rlx(fake_service("autostart"));
@@ -151,6 +165,24 @@ fn the_service_tells_rlxd_start_at_login_as_it_starts() {
     assert!(
         home.status()["service"].get("at_login").is_none(),
         "not started at login"
+    );
+}
+
+/// Native Windows' rlxd has no child to read it, so it reads it as it starts, by itself
+/// (#19, SP3): the OS's removal of the task is then written off with nobody asking.
+#[test]
+fn an_rlxd_with_no_service_child_reads_start_at_login_itself_as_it_starts() {
+    let home = TestHome::new()
+        .with_rlx(fake_service("autostart"))
+        .with_env("RLXD_TEST_READS_AUTOSTART", "1");
+    home.start();
+    eventually("status.autostart, read by rlxd", || {
+        !home.status()["autostart"].is_null()
+    });
+    assert_eq!(
+        calls(&home),
+        ["--json service reconcile"],
+        "read once, as it starts"
     );
 }
 

@@ -141,6 +141,13 @@ pub fn main() -> ExitCode {
     {
         // rlx's brain, for the checks of Claude Code's secrets (#52).
         ["brain", "--stdio"] => return brain::play(),
+        // rlx's other commands (`rlx --json service reconcile`, which native Windows' rlxd
+        // runs as it starts), where it stands in for rlx: not played, and never in the log,
+        // whose starts are Claude Code's alone. Claude Code is never given `--json` first.
+        ["--json", ..] => {
+            eprintln!("fake-claude/{name}: of rlx it plays `brain --stdio` alone");
+            return ExitCode::from(2);
+        }
         ["--version"] => return scenarios::probe::version(&name),
         ["auth", "status", "--json"] => return scenarios::probe::auth_status(&name),
         // `--` ends the options, as rlxd passes it.

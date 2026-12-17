@@ -43,6 +43,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fleet is not marked paused. `fleet restart <label>` resumes it. `--json` prints the receipt
   `fleet stop <label>` prints, `--force` skips the graceful exit, and an agent that isn't
   running is `no_such_agent`. Without a label, `fleet pause` pauses the fleet as before.
+- **rlx starts at sign-in on native Windows (#19, the third step).** Where rlxd is installed,
+  `rlx init` and `rlx service install` add a Task Scheduler task of your own, `rlx`, which starts
+  rlxd when you sign in: no password, no administrator's rights, on battery too, and again after
+  a failure. Turning it off or deleting it in Task Scheduler is respected and never undone.
+- **Turning start at login off never ends an agent, on any OS.** `rlx service uninstall`, App
+  settings' switch and `rlxd autostart off` take the login item away, and stop the rlxd it started
+  only when that holds nothing but the service. One that runs an agent, a run or a job goes on,
+  and the reply says what it holds (`said` under `--json`).
 - **The login item runs rlxd (#19, the second step).** Where rlxd is installed, this home's
   LaunchAgent or user unit runs `rlxd serve --at-login`: the same item 0.10.2 made, the same
   names, every other word of it unchanged, so an upgrade's refresh moves it to rlxd in place

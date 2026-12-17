@@ -33,7 +33,7 @@ from aisquare.core import paths
 from aisquare.core.config import load_config
 from aisquare.core.version import PRODUCT_NAME
 from aisquare.services import install_route, lifecycle, service_host, service_login
-from tests.conftest import LoginOs
+from tests.conftest import LoginOs, LoginRlxd
 from tests.fsperms import can_deny_reads
 from tests.test_ui_app_settings import AppHost, drive
 
@@ -769,6 +769,26 @@ def test_the_switch_turns_it_on_and_off_and_ctrl_z_takes_it_back(login_os: Login
     assert "rlx no longer starts at login, and the service it started stops · Undo: ctrl+z" in seen
     assert ("launchctl", "bootout", TARGET) in login_os.calls
     assert _choice() is True
+
+
+def test_the_switch_turned_off_says_what_keeps_rlxd_running(login_os: LoginOs) -> None:
+    """Never "the service it started stops" while the fleet's agents run on in rlxd (#19, SP3)."""
+    _rlx("service", "install")
+    login_os.rlxds[None] = LoginRlxd(holds="rlxd holds 2 live PTYs")
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> list[str]:
+        await _on_preferences(pilot, host)
+        _switch(host).value = False
+        await _until(pilot, lambda: not _plist().exists(), "the agent taken away")
+        await _until(pilot, lambda: bool(host.notices), "what was said of it")
+        return [message for message, _ in host.notices]
+
+    said = drive(scenario)
+
+    assert said == [
+        "rlxd holds 2 live PTYs, so it runs on; it does not start at your next login · Undo: ctrl+z"
+    ]
+    assert login_os.rlxds[None].running
 
 
 def test_the_switch_reads_a_removal_in_login_items_as_off(login_os: LoginOs) -> None:

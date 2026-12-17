@@ -124,9 +124,11 @@ pub mod methods {
     /// Stops rlxd: no params in, `{pid}` out. rlxd answers, then stops taking connections,
     /// cleans up and exits.
     pub const STOP: &str = "stop";
-    /// Stops rlxd only if it holds nothing (#88): `{ptys_only?}` in, `{pid}` out, then as
-    /// [`STOP`]. `ptys_only: true` asks only whether a PTY's process runs or a sign-in is about
-    /// to start one, and ends the rest with it: a person's quit, once each agent in rlxd was
+    /// Stops rlxd only if it holds nothing (#88): `{with_service?, ptys_only?}` in, `{pid}`
+    /// out, then as [`STOP`]. `with_service: true` ends the rlx service with it, where the
+    /// service keeps rlxd otherwise: for a login item being taken away (#19). `ptys_only:
+    /// true` asks only whether a PTY's process runs or a sign-in is about to start one, and
+    /// ends the rest with it, the service too: a person's quit, once each agent in rlxd was
     /// named to them and ended (#101). Refused with `not_idle`, its message naming what rlxd holds, while a PTY's
     /// process runs, a connector sign-in is going (its PTY there or not yet), a run is going
     /// or queued, a job is enabled, an app, TUI or Remote client is connected, or rlxd runs

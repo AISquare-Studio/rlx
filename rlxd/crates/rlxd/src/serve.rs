@@ -72,6 +72,9 @@ pub fn serve(background: bool, gate_dev_mode: bool, service: bool, at_login: boo
     if background {
         close_inherited();
     }
+    // A Windows logon task opens a console window for rlxd: let go of, it closes at once.
+    #[cfg(windows)]
+    let background = background || (at_login && crate::windows::leave_own_console());
     // macOS: a detached rlxd is its own responsible process, not the app's that started it
     // (task #87). It may start itself again for that, so it runs before any thread does. One
     // launchd starts at login (#19, SP2) is its own already: `take` leaves it as it is.

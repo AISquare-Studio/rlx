@@ -307,7 +307,12 @@ fn a_calls_claude_code_gets_the_secrets_the_app_set() {
     let home = common::runs::home_with_scenario_file_in(
         root.with_rlx(brain),
         "mcp-direct",
-        &[ON, ("RLXD_TEST_SECRET_STORE", file.as_str())],
+        &[
+            ON,
+            ("RLXD_TEST_SECRET_STORE", file.as_str()),
+            // rlx run beside it, as on native Windows: no start of Claude Code's.
+            ("RLXD_TEST_READS_AUTOSTART", "1"),
+        ],
     );
     common::eventually("the pairing call is gone", || home.app_clients() == 0);
     let set = home.rlxd(&[
@@ -355,7 +360,12 @@ fn a_call_whose_secret_cannot_be_had_never_starts() {
     let home = common::runs::home_with_scenario_file_in(
         root.with_rlx(brain),
         "mcp-direct",
-        &[ON, ("RLXD_TEST_SECRET_STORE", file_text.as_str())],
+        &[
+            ON,
+            ("RLXD_TEST_SECRET_STORE", file_text.as_str()),
+            // rlx run beside it, as on native Windows: no start of Claude Code's.
+            ("RLXD_TEST_READS_AUTOSTART", "1"),
+        ],
     );
     common::eventually("the pairing call is gone", || home.app_clients() == 0);
     let set = home.rlxd(&[
@@ -374,6 +384,9 @@ fn a_call_whose_secret_cannot_be_had_never_starts() {
         run.json()["error"]["detail"]["reason"],
         "secret_unavailable"
     );
+    common::eventually("rlx was run beside it", || {
+        home.log().contains("start at login was not read")
+    });
     assert!(
         !home.root().join("fake-claude.log.json").exists(),
         "Claude Code started without its secret"

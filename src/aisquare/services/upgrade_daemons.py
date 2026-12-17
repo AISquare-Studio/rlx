@@ -63,7 +63,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
 from aisquare.core import daemons as daemons_core
-from aisquare.core import locking, procs, registry
+from aisquare.core import locking, paths, procs, registry
 from aisquare.core import program as prog
 from aisquare.core.spawn import rlxd_env, untraced_env
 from aisquare.core.state import FLAGS, RuntimeState
@@ -263,19 +263,24 @@ class Rlxd:
 
     command: tuple[str, ...]
     timeout: float = RLXD_CALL_TIMEOUT_SECONDS
+    home: Path | None = None
+    """The home whose rlxd is asked; this rlx's own by default."""
 
     def _run(self, *args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
         """A registered spawn seam (``core.spawn.SEAMS``): rlxd's own command line, which
         talks to the running rlxd of this home, which it is told (:func:`rlxd_env`). Not a
         model process. ``stdin`` is all it reads there, then the end of file."""
         given: dict[str, Any] = {"input": stdin} if stdin else {"stdin": subprocess.DEVNULL}
+        base = untraced_env()
+        if self.home is not None:
+            base[paths.RLX_HOME_ENV] = str(self.home)
         return subprocess.run(
             [*self.command, *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            env=rlxd_env(untraced_env()),
+            env=rlxd_env(base),
             timeout=self.timeout,
             check=False,
             **given,
@@ -1684,7 +1689,15 @@ def rlxd_up_already(daemon: daemons_core.Daemon, rlxd: Rlxd | None, expected: st
 
 
 def spawn_daemon(daemon: daemons_core.Daemon) -> None:
-    """Starts ``daemon`` again from its recorded argv, in its recorded folder, detached."""
+    """Starts ``daemon`` again from its recorded argv, in its recorded folder, detached; or, on
+    native Windows, an rlxd through this home's logon task, when that is there and on (#19,
+    SP3), so it is the one Windows starts again if it fails. One in gate dev mode as recorded,
+    as the task says nothing of that."""
+    from aisquare.services import service_login
+
+    plain = daemon.kind == "rlxd" and tuple(daemon.argv[1:]) == ("serve", "--detach")
+    if plain and service_login.start_by_the_task():
+        return
     spawn_detached(daemon.argv, daemon.cwd, kind=daemon.kind)
 
 

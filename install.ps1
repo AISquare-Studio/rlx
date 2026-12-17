@@ -147,8 +147,9 @@ if (-not $target) {
 
 Write-Note "found WSL distribution(s): $($distros -join ', ')"
 # install.sh also sets the rlx service to start at each login inside WSL (S2): its
-# `aisquare service install --if-undecided`, a systemd user unit there. Nothing is set up on
-# Windows itself, where a WSL distribution does not start at sign-in (rlxd's, 0.10.3).
+# `aisquare service install --if-undecided`, a systemd user unit there. This script sets up nothing
+# on Windows itself, where a WSL distribution does not start at sign-in: it installs no native rlx.
+# One installed natively, with rlxd, adds its own logon task in `rlx init` (docs/service.md).
 # --no-service, like every option, passes through to it.
 Write-Step "Running the installer inside $target"
 Write-Host ''

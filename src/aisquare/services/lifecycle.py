@@ -1797,9 +1797,11 @@ def upgrade(
     # One that did not run is started after too when it starts at login, as the next login
     # would start it, so the tray shows now and not only from that login (SV1). Read before the
     # installer, as everything this process reads of the service is.
-    at_login = not service_ran and service_login.starts_at_login()
+    # On native Windows what starts at login is rlxd, which the daemons' own step starts again.
+    may_start = not service_ran and service_login.the_service_runs_here()
+    at_login = may_start and service_login.starts_at_login()
     # Or with no item yet, nothing chosen on the default home, where it is on by default (SV2).
-    by_default = not service_ran and not at_login and service_login.on_by_default()
+    by_default = may_start and not at_login and service_login.on_by_default()
     # Into a release with no service, its login item goes first: there it would run a command
     # that release does not have at every login, and nothing there could take it away (M1).
     item_said, taken = _no_login_item_for(service_login, plan.target or plan.latest_version)

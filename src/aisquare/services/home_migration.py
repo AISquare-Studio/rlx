@@ -2663,6 +2663,9 @@ def _start_the_service_after_the_move(*, ran: bool) -> str | None:
     from aisquare.services import service_host, service_login
 
     try:
+        if not service_login.the_service_runs_here():  # native Windows: rlxd, started already
+            service_login.refresh_the_item()
+            return None
         at_login = service_login.starts_at_login()
         # Or with no item yet, nothing chosen on the default home: on by default (SV2).
         if not at_login and not service_login.on_by_default():

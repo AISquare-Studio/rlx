@@ -441,6 +441,8 @@ fn the_probe_a_login_and_a_read_never_start_without_their_secret() {
         &[
             ("RLXD_TEST_ACCOUNTS", listed.as_str()),
             ("RLXD_TEST_CONNECTORS_NO_TURN", "1"),
+            // rlx run beside it, as on native Windows: no start of Claude Code's.
+            ("RLXD_TEST_READS_AUTOSTART", "1"),
         ],
     );
     assert_eq!(

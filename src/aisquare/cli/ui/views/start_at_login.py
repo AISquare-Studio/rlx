@@ -114,7 +114,8 @@ class StartAtLogin(Vertical):
                 if on:
                     done = service_login.register_at_login()
                     return Written(on, undo, done.state, done.notes)
-                return Written(on, undo, service_login.unregister_at_login()[0])
+                state, still = service_login.unregister_at_login()
+                return Written(on, undo, state, () if still is None else (still,))
             except service_login.LoginError as exc:
                 return Written(on, undo, str(exc))
             except OSError as exc:  # config.toml that cannot be written: said, as a field's is
@@ -176,7 +177,8 @@ class StartAtLogin(Vertical):
         page.kept(
             LABEL,
             lambda: self._start_at_login_take_back(not on),
-            said=TURNED_ON if on else TURNED_OFF,
+            # What runs on, where rlxd holds an agent: never "the service it started stops".
+            said=TURNED_ON if on else " · ".join(result.notes) or TURNED_OFF,
         )
 
     def _paint_failed(self, why: str) -> None:

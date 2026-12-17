@@ -23,13 +23,13 @@ rlx service stop       # stop it: Remote and ngrok are wound down cleanly; --for
 rlx service restart    # the service alone: every agent runs on
 rlx service run        # run it in this terminal instead (Ctrl-C stops it)
 rlx service install    # start it at each login (on by default), and now
-rlx service uninstall  # stop starting it at login, and stop the one the OS started
+rlx service uninstall  # stop starting it at login, and the one the OS started if nothing needs it
 ```
 
 `rlx service status --json` prints the same as one object: `running`, `pid`, `version`,
 `this_version`, `version_mismatch`, `host`, `started_at`, `uptime_s` and `parts`, one entry per
 part with its `state` (`ok`, `off`, `waiting` or `error`), a `detail` line and `last_run`, and
-`at_login`: `on`, `how` (`launchd` or `systemd`), `item` (the login item's file), `chosen` (`on`,
+`at_login`: `on`, `how` (`launchd`, `systemd` or `task`), `item` (the login item's file), `chosen` (`on`,
 `off`, or `null` when nothing was chosen yet) and `why_off`. It exits 3 when no service runs.
 
 There is one service per home (`~/.aisquare`). Its status is in `~/.aisquare/service/`, and
@@ -107,9 +107,17 @@ Claude Code logins answers only inside your login session, and the usage reads n
   WSL, which needs systemd turned on there (`systemd=true` under `[boot]` in `/etc/wsl.conf`,
   the default for new installs). **A WSL distribution does not start when you sign in to
   Windows**, so the service starts when WSL does (when you open your WSL terminal, say), not at
-  your Windows sign-in. A Windows logon task comes with rlxd in 0.10.3. On Windows itself,
-  outside WSL, there is nothing to set up: `rlx service install` says so, and nothing is
-  recorded.
+  your Windows sign-in.
+- **Windows itself, outside WSL** (0.11.0), where rlxd is installed beside rlx: a task of your own
+  in Task Scheduler, `rlx`, which starts rlxd when you sign in. It asks for no password and no
+  administrator's rights, is hidden in Task Scheduler's list (View ▸ Show Hidden Tasks shows it),
+  runs on battery too, and starts rlxd again after a failure, 3 times, a minute apart. rlxd is a
+  console program, so **a console window may flash for a moment as you sign in**; rlxd closes it
+  at once. The rlx service itself (Remote, the usage reads, the tray) does not run there yet:
+  `rlxd status` says `service_unsupported`, and rlxd, with the agents and jobs it runs, is what
+  starts. `rlx init` sets the task up, as elsewhere; `install.ps1` installs rlx inside WSL only,
+  so it sets up nothing here. Without rlxd there is nothing to start: `rlx service install` says
+  so, and nothing is recorded.
 
 The login item runs this install's `rlx` (the one uv put in `~/.local/bin`) as
 `rlx service run --at-login`, or, where rlxd is installed beside it, `rlxd serve --at-login`,
@@ -168,10 +176,13 @@ Any of these turns it off:
 - App settings ▸ User preferences ▸ *Start rlx at login*;
 - `rlx service uninstall`;
 - the OS's own startup settings: on macOS, System Settings ▸ General ▸ Login Items, under *Allow
-  in the Background*; on Linux, `systemctl --user disable rlx.service`.
+  in the Background*; on Linux, `systemctl --user disable rlx.service`; on Windows, Task
+  Scheduler, where the task `rlx` can be turned off or deleted.
 
-The switch and `rlx service uninstall` take the login item away and stop the service the OS
-started from it. rlx remembers the choice, in `config.toml` (`[service] start_at_login`), and
+**None of these ends an agent.** The switch and `rlx service uninstall` take the login item away,
+so nothing starts at your next login. The rlxd the OS started from it, and the service in it, stop
+only if rlxd holds nothing else. One that runs an agent, a run or a job, or that rlx.app is
+connected to, goes on until it is stopped, and rlx says what it holds. rlx remembers the choice, in `config.toml` (`[service] start_at_login`), and
 never turns it back on by itself: `rlx init` and the installers set it up only while nothing has
 been chosen (on macOS, not even then once it is turned off under Login Items, which they say),
 and otherwise only refresh a login item that is there (a new path to rlx, a new PATH), never make
@@ -408,5 +419,5 @@ place. Native Windows has none yet.
 
 ## Where it runs
 
-macOS and Linux. On Windows, the fleet runs in WSL, and so does the service. `rlx service`
-refuses on native Windows.
+macOS and Linux, and on Windows inside WSL. Native Windows has no rlx service yet, so `rlx service
+start` refuses there; `rlx service install` and `uninstall` start rlxd when you sign in, or not.

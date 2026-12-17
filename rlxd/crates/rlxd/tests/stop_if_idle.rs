@@ -258,6 +258,44 @@ fn call_reads_its_params_from_stdin() {
     assert_eq!(bad.code(), Some(2), "{bad:?}");
 }
 
+#[test]
+fn it_takes_its_two_params_and_nothing_else() {
+    let home = TestHome::new();
+    home.start();
+    for (params, why) in [
+        (json!({"with_service": "yes"}), "not a boolean"),
+        (json!({"ptys_only": "yes"}), "not a boolean"),
+        (json!({"force": true}), "not one of its params"),
+    ] {
+        let refused = call(&home, "stop_if_idle", &params);
+        assert_eq!(refused.error_code(), "invalid_params", "{why}: {refused:?}");
+    }
+    let stopped = call(&home, "stop_if_idle", &json!({"with_service": true}));
+    assert_eq!(stopped.code(), Some(0), "{stopped:?}");
+    home.wait_until_gone();
+}
+
+/// Taking the login item away (#19, SP3) lets go of the service and of nothing else: a client
+/// that is open keeps rlxd, as it does without the param.
+#[test]
+fn with_service_is_kept_by_all_that_is_not_the_service() {
+    let home = TestHome::new();
+    home.start();
+    let open = connect(&home, Role::Tui);
+    let with_service = json!({"with_service": true});
+    let held = call(&home, "stop_if_idle", &with_service);
+    assert_eq!(held.error_code(), "not_idle", "{held:?}");
+    assert_eq!(
+        held.json()["error"]["message"],
+        "rlxd has a connected tui client"
+    );
+    drop(open);
+    eventually("the client is gone, and rlxd stops", || {
+        call(&home, "stop_if_idle", &with_service).code() == Some(0)
+    });
+    home.wait_until_gone();
+}
+
 /// A person's quit (#101): a job or an open client does not keep rlxd then, and a PTY still
 /// does, as an agent may have started since they were told which run.
 #[test]

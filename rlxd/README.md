@@ -31,7 +31,7 @@ rlxd serve [--detach] [--gate-dev-mode] [--service | --at-login]
                         # run rlxd for this home; --detach returns once it takes connections (--gate-dev-mode: dev builds only); --service runs the rlx service too
 rlxd status [--json]    # what it is, who is connected, the gate's mode, and Claude Code's sign-in
 rlxd stop               # stop it, and wait until it has
-rlxd autostart on|off   # start rlx at login, or not: rlx adds or takes away the login item
+rlxd autostart on|off   # start rlx at login, or not: rlx adds or takes away the login item; never ends an agent
 rlxd call [--as-app] [--role R] [--client NAME]
           [--gate-credential C | --gate-credential-file F] [--token T | --token-file F]
           [--protocol-version N] [--env JSON] [--socket PATH] [--raw] <method> [<params-json> | -]
@@ -66,6 +66,8 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
   look and the stop are one step. A request that would start work (`pty.spawn`, a run, a job,
   the service, a connector's login or call) is served before the look, which then sees it, or
   is refused with `stopping` and nothing started, so asking again once rlxd is back is safe.
+  `{"with_service": true}` lets the rlx service end with rlxd rather than keep it: what taking
+  the login item away asks (#19).
   `rlx` ends the host its fleet doesn't use this way (#88), never by looking and then stopping.
   `{"ptys_only": true}` lets nothing but a live PTY keep it: a person's quit, once each agent in
   rlxd was named to them and ended (#101).

@@ -433,7 +433,9 @@ fn the_brains_queue_is_bounded_and_status_shows_its_depth() {
 
 #[test]
 fn stop_ends_what_the_brain_started_too() {
-    let home = TestHome::new().with_rlx(fake_brain("spawns-child"));
+    let home = TestHome::new()
+        .with_rlx(fake_brain("spawns-child"))
+        .with_env("RLXD_TEST_READS_AUTOSTART", "1"); // rlx run beside it, as on native Windows
     home.start();
     brain_pid(&home);
     let file = home.root().join("fake-brain-child.pid");
