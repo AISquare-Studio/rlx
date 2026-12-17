@@ -312,6 +312,7 @@ def test_sky_exit_locks_gate(monkeypatch: pytest.MonkeyPatch, interrupt: bool) -
             return 0
 
     monkeypatch.setattr("aisquare.cli.sky.launch_sky", lambda task: Sky())
+    monkeypatch.setattr("aisquare.cli.sky.close_sky", lambda process: None)
     result = CliRunner().invoke(app, ["sky"])
     assert result.exit_code == (130 if interrupt else 0), result.output
     assert gate.current_window() is None

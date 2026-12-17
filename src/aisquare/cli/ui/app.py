@@ -51,7 +51,7 @@ from rich.text import Text
 from textual import events, on
 from textual.app import ComposeResult, ScreenStackError, SystemCommand, UnknownModeError
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.dom import DOMNode
 from textual.geometry import Region
@@ -60,7 +60,7 @@ from textual.notifications import Notification, Notify, SeverityLevel
 from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
 from textual.widget import Widget
-from textual.widgets import Button, ContentSwitcher, Footer, Static, TextArea
+from textual.widgets import Button, ContentSwitcher, Footer, Label, Static, Switch, TextArea
 from textual.widgets._footer import FooterKey
 from textual.worker import Worker, WorkerState, WorkType, active_worker, get_current_worker
 from textual.worker_manager import WorkerManager
@@ -237,6 +237,7 @@ from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.config import SILENCE_ALL, PowerSaverSettings, Silence, UiSettings
 from aisquare.core.console import stderr_console
 from aisquare.core.feature_use import view_feature
+from aisquare.core.state_file import StateUnwritableError
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.terminal import mac_keyboard
 from aisquare.core.tmux import TmuxServer
@@ -271,6 +272,7 @@ from aisquare.services import fresh as fresh_service
 from aisquare.services import lifecycle as lifecycle_service
 from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
+from aisquare.services import sky as sky_service
 from aisquare.services import updates as updates_service
 from aisquare.services import usage_stats as usage_service
 
@@ -952,12 +954,10 @@ class ShellFooter(Footer):
     screen's bindings), so the help key is moved to the front after each.
     """
 
-    NARROW_BELOW = 101
-    """Columns under which the keys drop their padding and the palette's key, docked on the
-    right, is left out (``F1`` still opens it, and the help says so): at 80 it covered
-    ``R remote`` and ``r refresh``, and help before ``?`` came first. The padded row with the
-    palette's key is 101 cells, so at exactly 100 the key covered ``r refresh``'s padding (the
-    tester of #553, round 3): the footer is narrow up to and including 100 columns."""
+    NARROW_BELOW = 111
+    """Columns under which the keys drop their padding, and the keys of Harvis and the palette
+    are left out (``H`` and ``F1`` still work, and the help says so). At 80 they covered
+    ``R remote`` and ``r refresh``. The padded row with both keys is 111 cells."""
 
     def on_resize(self, event: events.Resize) -> None:
         narrow = event.size.width < self.NARROW_BELOW
@@ -968,41 +968,99 @@ class ShellFooter(Footer):
 
     async def recompose(self) -> None:
         await super().recompose()
-        helps = [key for key in self.query_children(FooterKey) if key.action == "help"]
+        keys = list(self.query_children(FooterKey))
+        for key in keys:
+            if key.action == "harvis":
+                key.display = not self.compact
+        helps = [key for key in keys if key.action == "help"]
         if helps and self.children and self.children[0] is not helps[0]:
             self.move_child(helps[0], before=0)
 
 
 class HarvisPanel(ModalScreen[None]):
-    """Open a local tool from the fleet sidebar."""
+    """The Harvis tools. The switch turns AISquare Sky on or off."""
 
     CSS = """
     HarvisPanel { align: center middle; }
     HarvisPanel > Vertical {
-        width: 42; height: auto; padding: 1 2;
+        width: 52; height: auto; padding: 1 2;
         background: $surface; border: heavy $accent;
     }
     HarvisPanel Static { height: auto; margin-bottom: 1; }
+    HarvisPanel Horizontal { height: 3; }
+    HarvisPanel Label { width: 1fr; height: 3; content-align: left middle; }
+    HarvisPanel #sky-state { margin-bottom: 0; }
     """
     BINDINGS: ClassVar = [("escape", "dismiss", "close")]
+    READ_SECONDS = 2.0
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._turning = False
 
     def compose(self) -> ComposeResult:
-        from textual.containers import Vertical
-
         with Vertical():
             yield Static("Harvis")
-            yield Button("Open AISquare Sky", id="sky", variant="primary")
+            with Horizontal():
+                yield Label("AISquare Sky")
+                yield Switch(id="sky", disabled=True)
+            yield Static("rlx reads the state of Sky.", id="sky-state")
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        from aisquare.services.sky import launch_sky
+    def on_mount(self) -> None:
+        self._read()
+        self.set_interval(self.READ_SECONDS, self._read)
 
-        event.stop()
-        try:
-            launch_sky()
-        except OSError as error:
-            self.notify(str(error), severity="error")
+    def _read(self) -> None:
+        self.run_worker(self._read_sky, thread=True, group="sky-read", exit_on_error=False)
+
+    def _read_sky(self) -> None:
+        self.app.call_from_thread(self._show, sky_service.sky_state())
+
+    def _show(self, state: sky_service.SkyState) -> None:
+        if self._turning or not self.is_attached:
             return
-        self.dismiss()
+        switch = self.query_one("#sky", Switch)
+        with self.prevent(Switch.Changed):
+            switch.value = state.on
+        self.query_one("#sky-state", Static).update(_sky_line(state))
+        if switch.disabled:
+            switch.disabled = False
+            switch.focus()
+
+    def on_switch_changed(self, event: Switch.Changed) -> None:
+        event.stop()
+        self._turning = True
+        event.switch.disabled = True
+        self.query_one("#sky-state", Static).update(
+            "rlx starts Sky." if event.value else "rlx stops Sky."
+        )
+        turn = sky_service.turn_on if event.value else sky_service.turn_off
+        self.run_worker(
+            functools.partial(self._turn, turn), thread=True, group="sky-turn", exit_on_error=False
+        )
+
+    def _turn(self, turn: Callable[[], None]) -> None:
+        try:
+            turn()
+        except (OSError, StateUnwritableError, sky_service.SkyError) as error:
+            self.app.call_from_thread(self.app.notify, str(error), severity="error")
+        self.app.call_from_thread(self._turned)
+
+    def _turned(self) -> None:
+        self._turning = False
+        if self.is_attached:
+            self._read()
+
+
+def _sky_line(state: sky_service.SkyState) -> str:
+    """Say in words what the Sky switch shows."""
+    if state.is_open and state.is_kept_open:
+        return "Sky is open. rlx opens it again if it stops."
+    if state.is_open:
+        return "Sky is open. To keep it open, turn the switch off and on."
+    if state.is_kept_open:
+        return "Sky is not open yet. rlx tries until it opens."
+    return "Sky is off."
 
 
 class HelpScreen(ModalScreen[None]):
@@ -1133,6 +1191,7 @@ class HelpScreen(ModalScreen[None]):
                 + ("(asks first)" if self.confirm_stop else "(at once: Settings says not to ask)"),
             ),
             ("t", "themes (applied live, autosaved)"),
+            ("H", "Harvis: turn AISquare Sky on or off"),
             *(
                 [("R", "remote control — the fleet on your phone: link, QR, password, devices")]
                 if self.remote_on
@@ -1780,9 +1839,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         Binding("home", "home", "home", show=False),
         Binding("plus", "add_project", "add project", key_display="+"),
         Binding("t", "pick_theme", "theme"),
+        Binding("H", "harvis", "Harvis"),
         # In the footer, where the owner looks for it (#33). The ? screen and the palette
         # list it too.
-        Binding("H", "harvis", "Harvis"),
         Binding("R", "remote_panel", "remote"),
         Binding("r", "refresh_now", "refresh"),
         Binding("a", "toggle_captured", "captured", show=False),
@@ -2118,6 +2177,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             # (review of #585, #1247).
             self.call_after_refresh(self.query_one(Panes).show_content)
         self._start_the_service()
+        self._keep_sky_open()
         self.run_doctor()
         # After the first frame, off the UI thread: the reopen's look at the agents the press
         # recorded, and the release check, which asks PyPI at most once a day whatever the
@@ -2568,7 +2628,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.notify(news.text, title="Remote", severity=severity, timeout=10, markup=False)
 
     def _housekeeping(self) -> None:
-        """Every :data:`HOUSEKEEPING_SECONDS`: Remote's auto-off, the release check's ask
+        """Every :data:`HOUSEKEEPING_SECONDS`: Remote's auto-off, Sky's keeper
+        (:meth:`_keep_sky_open`), the release check's ask
         once :data:`~aisquare.services.updates.ASK_EVERY_SECONDS` have passed since the last,
         the usage sweep (:meth:`_sweep_usage`) once :data:`USAGE_SWEEP_FIRST_SECONDS` after
         start and every ``SWEEP_EVERY`` after that, and the usage shipper's look
@@ -2582,6 +2643,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         timers failed on Windows CI, the same seven twice (runs 39991862850, 40013337378)."""
         self.service_client.take_back()  # the rlx service died: what it hosted is ours again
         self._remote_auto_off()
+        self._keep_sky_open()
         if (
             self._release_check is not None
             and time.monotonic() - self._release_asked_at >= updates_service.ASK_EVERY_SECONDS
@@ -5165,6 +5227,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             updates_service.forget_press()
         except Exception:
             return
+
+    def _keep_sky_open(self) -> None:
+        """Start Sky's keeper again when the Sky switch is on and no keeper runs."""
+        if sky_service.wants_sky():
+            self.run_worker(sky_service.resume, thread=True, exit_on_error=False)
 
     def _start_the_service(self) -> None:
         """asq's start (SV2): rlx's service started, off the UI thread, when it is meant to run

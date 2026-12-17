@@ -70,6 +70,7 @@ from aisquare.cli.ui.app import (
     HeadroomReader,
     HelpScreen,
     Panes,
+    ShellFooter,
 )
 from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.click_guard import GuardedButton
@@ -2746,13 +2747,13 @@ def composited_text(app: FleetApp, widget: Widget) -> str:
     return strip.crop(region.x, region.right).text
 
 
-@pytest.mark.parametrize("size", [(80, 24), (99, 24), (100, 24), (101, 24), SIZE])
+@pytest.mark.parametrize("size", [(80, 24), (109, 24), (110, 24), (111, 24), SIZE])
 def test_the_footer_starts_with_help_and_shows_welcome_and_add_project(
     tmp_path: Path, script: Script, size: tuple[int, int]
 ) -> None:
     """Q9 (the UX audit): ``?`` first, where a newcomer looks, then ``w`` welcome and ``+``
     add project, which were hidden. At 80x24 too: every key the footer lists is on screen, each
-    entry a cell apart from the next (:func:`_footer`), at the narrow footer's widest too (99)."""
+    entry a cell apart from the next (:func:`_footer`), at the narrow footer's widest too (110)."""
     seed(tmp_path, ("prj_a", "alpha", None))
 
     async def go(pilot: Pilot[None]) -> tuple[list[tuple[str, str]], str]:
@@ -2769,6 +2770,7 @@ def test_the_footer_starts_with_help_and_shows_welcome_and_add_project(
     # Nothing the footer listed before is pushed off it to make room.
     for shown_before in (("q", "quit"), ("t", "theme"), ("R", "remote"), ("r", "refresh")):
         assert shown_before in footer, (shown_before, footer)
+    assert (("H", "Harvis") in footer) is (size[0] >= ShellFooter.NARROW_BELOW), footer
 
 
 def test_the_footer_keeps_its_gaps_after_a_resize_back_to_80_columns(

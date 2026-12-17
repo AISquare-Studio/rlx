@@ -4,12 +4,9 @@ import signal
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
-from textual.app import App
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.cli.ui.app import HarvisPanel
 
 
 def test_sky_command(tmp_path: Path) -> None:
@@ -72,16 +69,6 @@ def test_terminal_close_closes_sky(tmp_path: Path) -> None:
     assert result.exit_code == 128 + signal.SIGTERM
     kill.assert_called_once_with(process.pid, signal.SIGTERM)
     assert signal.getsignal(signal.SIGTERM) is before
-
-
-@pytest.mark.anyio
-async def test_harvis_panel() -> None:
-    shell: App[None] = App()
-    async with shell.run_test() as pilot:
-        await shell.push_screen(HarvisPanel())
-        with patch("aisquare.services.sky.launch_sky") as launch:
-            await pilot.click("#sky")
-            launch.assert_called_once_with()
 
 
 def test_missing_sky_path_does_not_start_npm() -> None:

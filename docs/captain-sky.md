@@ -22,7 +22,16 @@ Only the owner can enroll the gate. Keep the enrollment details private.
 Under `[captain]` in `config.toml`, set `gate_window_minutes` to an integer from 1 to 720 (default 15).
 Start the captain with `aisquare captain`.
 Open Sky with `aisquare sky` in another terminal.
-You can also press **H** in the fleet panel and select **Open AISquare Sky**.
+
+## Keep Sky open
+
+1. Press **H** in the fleet panel.
+2. Turn the **AISquare Sky** switch on.
+
+rlx starts Sky and opens it again each time it ends. This includes **Quit AISquare Sky** in Sky settings.
+Sky stays open when you close the fleet panel. To stop Sky, turn the switch off.
+The switch shows if Sky runs now. rlx keeps your choice and uses it when the fleet panel starts again.
+Each time Sky ends, rlx locks the owner gate.
 
 ## Ask Harvis
 

@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A switch on the Harvis panel (H) turns AISquare Sky on or off.** On starts Sky and opens
+  it again each time it ends, also after the fleet panel closes. Off stops Sky. The switch
+  shows if Sky runs now, and rlx keeps your choice when it starts again.
+
 ## [0.10.5] - 2026-12-15
 
 **After upgrading:** Claude Code can run on Amazon Ergo, in beta, billed per token to your

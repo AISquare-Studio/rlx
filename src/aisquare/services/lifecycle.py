@@ -3529,6 +3529,18 @@ def _stop_the_service_for_good(*, every: bool = True) -> None:
         raise UninstallRefused(f"{exc}: nothing else was removed", "service_at_login") from exc
 
 
+def _stop_keeping_sky_open() -> None:
+    """Turn AISquare Sky's switch off, so that no keeper runs after its program is gone."""
+    from aisquare.services import sky
+
+    if not sky.wants_sky():
+        return
+    try:
+        sky.turn_off()
+    except sky.SkyError as exc:
+        raise UninstallRefused(f"{exc} Nothing was removed.", "sky_running") from exc
+
+
 def uninstall(plan: UninstallPlan) -> UninstallReport:
     """Carry out the plan up to — not including — removing the package.
 
@@ -3541,6 +3553,7 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
     refusal = plan.refusal
     if refusal is not None:
         raise refusal
+    _stop_keeping_sky_open()
     _stop_the_service_for_good(every=plan.machine_wide)
     removals: list[HookRemoval] = []
     trust_notes: list[tuple[Path, str]] = []

@@ -504,6 +504,17 @@ SEAMS: dict[str, Seam] = {
         "detached `rlx power-saver on` or `off` (PS1); aisquare's own command (#34)",
         strips_identity=True,
     ),
+    "aisquare/services/sky.py::launch_sky": Seam(
+        EXCLUDED,
+        "`npm start` for the AISquare Sky app: a desktop app for the person, not an agent session",
+        strips_identity=True,
+    ),
+    "aisquare/services/sky.py::_start_keeper": Seam(
+        EXCLUDED,
+        "the detached process that keeps AISquare Sky open: it outlives the fleet panel that "
+        "started it and is not an agent session",
+        strips_identity=True,
+    ),
     "aisquare/services/service_login.py::_service_manager": Seam(
         EXCLUDED,
         "`launchctl`, `systemctl --user`, `loginctl` and `busctl`: the rlx service's login item "
