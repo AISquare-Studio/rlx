@@ -303,20 +303,20 @@ async def test_the_fleet_panel_keeps_the_choice_when_it_starts_again(
 
 
 def test_missing_npm_stops_retries_and_explains_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
     from aisquare.cli.ui.app import _sky_line
 
-    attempts: list[int] = []
-
-    def missing() -> None:
-        attempts.append(1)
-        assert len(attempts) <= 3
-        subprocess.run(["npm"], env={"PATH": ""}, check=True)
-
     update_state("sky_keep_open", True)
-    monkeypatch.setattr(sky, "launch_sky", missing)
+    folder = Mock(return_value=Path.cwd())
+    monkeypatch.setattr(sky, "sky_folder", folder)
+    monkeypatch.setenv("PATH", "")
+    start = Mock(side_effect=FileNotFoundError("Missing executable"))
+    monkeypatch.setattr(subprocess, "Popen", start)
     monkeypatch.setattr(sky, "_happens", lambda condition, seconds: False)
     sky.keep_open()
-    assert len(attempts) == 3
+    assert folder.call_count == 3
+    start.assert_not_called()
     assert not sky.wants_sky()
     assert _sky_line(sky.sky_state()) == "Sky is off. Cannot find npm. Install Node.js."
 

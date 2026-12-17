@@ -6,6 +6,7 @@ fleet panel closes. One keeper runs for each rlx home: it holds a lock for as lo
 
 import contextlib
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -62,6 +63,8 @@ def sky_folder() -> Path:
 def launch_sky(task: Path | None = None, *, captain: bool = False) -> subprocess.Popen[bytes]:
     """Open Sky with an optional local task."""
     folder = sky_folder()
+    if shutil.which("npm") is None:
+        raise FileNotFoundError("Cannot find npm. Install Node.js.")
     args = ["npm", "start"]
     if task is not None:
         if not task.is_file():
@@ -178,8 +181,6 @@ def _stay_while_open() -> str | None:
         return None
     try:
         process = launch_sky()
-    except FileNotFoundError as error:
-        return "Cannot find npm. Install Node.js." if error.filename == "npm" else str(error)
     except OSError as error:
         return str(error)
     while True:
