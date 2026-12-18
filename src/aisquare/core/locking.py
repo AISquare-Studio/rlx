@@ -52,6 +52,11 @@ if sys.platform == "win32":
         os.lseek(fd, 0, os.SEEK_SET)
         msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
+    def lock_shared(fd: int) -> None:
+        """Take the lock beside others that share it, without blocking; raise ``OSError`` if it
+        is held exclusively. Windows' locks are exclusive, so there it is held alone."""
+        lock_exclusive(fd)
+
     def unlock(fd: int) -> None:
         """Release the lock taken by :func:`lock_exclusive`."""
         os.lseek(fd, 0, os.SEEK_SET)
@@ -63,6 +68,11 @@ else:
     def lock_exclusive(fd: int) -> None:
         """Take the lock without blocking; raise ``OSError`` if it is held."""
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def lock_shared(fd: int) -> None:
+        """Take the lock beside others that share it, without blocking; raise ``OSError`` if it
+        is held exclusively."""
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
 
     def unlock(fd: int) -> None:
         """Release the lock taken by :func:`lock_exclusive`."""
@@ -99,9 +109,10 @@ def open_lock_file(path: Path, *, mode: int = 0o644, create: bool = True) -> int
             raise denied from None
 
 
-def acquire(fd: int, *, wait_s: float) -> None:
+def acquire(fd: int, *, wait_s: float, shared: bool = False) -> None:
     """Lock the open lock file ``fd`` exclusively, polling for at most ``wait_s``; the caller
-    lets it go (:func:`unlock`, or closing ``fd``).
+    lets it go (:func:`unlock`, or closing ``fd``). ``shared``: beside others that share it, so
+    only an exclusive holder keeps it.
 
     THE poll loop: only "held" (:data:`_HELD`) is retried, so a holder stalled inside its
     critical section costs a bounded wait, not a hang. Raises :class:`TimeoutError` when
@@ -113,7 +124,7 @@ def acquire(fd: int, *, wait_s: float) -> None:
     deadline = time.monotonic() + wait_s
     while True:
         try:
-            lock_exclusive(fd)
+            (lock_shared if shared else lock_exclusive)(fd)
             return
         except OSError as exc:
             if exc.errno not in _HELD:

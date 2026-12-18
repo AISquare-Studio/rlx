@@ -77,6 +77,7 @@ import os
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from aisquare.core import locking, login_session, paths, spawn
@@ -103,6 +104,12 @@ ANOTHER_ENDS_WITHIN = 600.0
 """How long the start's return of the agents waits for a stop or restart another rlx runs: as
 long as a stop of any fleet takes (PK1's ``SHUTDOWN_HOLD``)."""
 _ASK_AGAIN = 0.5
+
+STARTS_WITHIN = 10.0
+"""How long a stop waits for an agent's start under way beside it to write its row: a start takes
+a second or two, and one refused in a process that runs on never writes it."""
+LATE_LOOKS = 3
+"""How often a stop looks again for agents started meanwhile, each look stopping those it finds."""
 
 _sleep = time.sleep
 _monotonic = time.monotonic
@@ -387,6 +394,8 @@ class Stopped:
     """``(agent, why)`` for each one that could not be stopped, or a step that failed."""
     left: list[tuple[str, str]] = field(default_factory=list)
     """``(agent, why)`` for each the shutdown left running (a server rlx cannot reach)."""
+    left_ids: frozenset[str] = frozenset()
+    """The row ids of :attr:`left`."""
     server: ServerEnd = field(default_factory=lambda: ServerEnd("none"))
     recorded: tuple[Kept, ...] = ()
     """Everyone on the list now: these, and any an earlier stop left."""
@@ -494,6 +503,7 @@ def _stop_all(on_step: Step | None) -> Stopped:
         result.recorded = waiting()
         return result
     _hold_the_revives()
+    began = datetime.now(tz=UTC)
     for kept in _waiting_or_none(result):
         if not kept.ended:  # a stop was killed on it, and is over: this turn is ours
             with contextlib.suppress(Exception):  # it is stopped with the rest all the same
@@ -523,6 +533,10 @@ def _stop_all(on_step: Step | None) -> Stopped:
         _say(on_step, result.count, len(rows))
     # The paused agents' rows are ended, so the shutdown leaves them; it stops what still runs.
     inside = _shutdown(result, not_paused)
+    for _ in range(LATE_LOOKS):
+        if inside or not _started_meanwhile(result, began):
+            break
+        inside = _shutdown(result, not_paused)
     _say(on_step, result.count, len(rows))
     result.failed += list(not_paused.values())
     if inside:
@@ -532,6 +546,24 @@ def _stop_all(on_step: Step | None) -> Stopped:
     result.recorded = _waiting_or_none(result)
     _hold_the_revives(ending=True)
     return result
+
+
+def _started_meanwhile(result: Stopped, began: datetime) -> bool:
+    """Whether an agent started beside this stop, ``began`` then, and is not down yet: from its
+    own page, a terminal, Remote. Its row may come after the shutdown's look, naming a window
+    that went with its session, so the starts under way are waited for first
+    (``fleet.starts_under_way``), those that began just before the stop among them."""
+    deadline = _monotonic() + STARTS_WITHIN
+    while fleet_service.starts_under_way(began - timedelta(seconds=STARTS_WITHIN)):
+        if _monotonic() >= deadline:
+            break
+        _sleep(_POLL)
+    with contextlib.suppress(Exception), store_session() as store:
+        return any(
+            row.id not in result.left_ids or row.created_at >= began
+            for row in store.live_fleet_agents()
+        )
+    return False
 
 
 def _waiting_or_none(result: Stopped) -> tuple[Kept, ...]:
@@ -588,9 +620,12 @@ def _as_paused(agent: FleetAgent) -> bool:
 def _shutdown(result: Stopped, not_paused: dict[str, tuple[str, str]]) -> bool:
     """``fleet.shutdown`` of every project: what the pause left running, and every ``asq-``
     session, taken down. One the pause could not stop and the shutdown did is taken off
-    ``not_paused``, and waits to come back as a paused one does; one it left running is on
-    ``result.left``, and off the list. Whether it took nothing down because this rlx runs in a
-    window of that very server: its agents are paused all the same, and the server runs on."""
+    ``not_paused``, and waits to come back as a paused one does. So is one that started during
+    the stop, whose window went with its session (``ShutdownReport.recorded``): ended as stopped
+    and on no list, a *Resume agents* pressed meanwhile lost it (board 13247). One it left
+    running is on ``result.left``, and off the list. Whether it took nothing down because this
+    rlx runs in a window of that very server: its agents are paused all the same, and the server
+    runs on."""
     try:
         report = fleet_service.shutdown(None, actor=ACTOR, keep_pauses=True)
     except fleet_service.InsideTheFleet:
@@ -602,19 +637,23 @@ def _shutdown(result: Stopped, not_paused: dict[str, tuple[str, str]]) -> bool:
         result.failed.append(("the shutdown", str(exc) or type(exc).__name__))
         return False
     paused = {agent.id for agent in result.paused}
-    for agent in report.stopped:
+    for agent in (*report.stopped, *(row.agent for row in report.recorded)):
         if agent.id in paused:
             continue
         result.stopped.append(agent)
         not_paused.pop(agent.id, None)
         _list(result, agent, "waiting", paused=_as_paused(agent))
+    result.left.clear()  # this look says who is left, an earlier one no more
+    result.left_ids = frozenset(row.agent.id for row in report.failed)
     for row in report.failed:
         why = not_paused.pop(row.agent.id, None)
         reason = row.reason if why is None else f"{why[1]}; {row.reason}"
         result.left.append((_who(row.agent), reason))
         _strike(row.agent.id)
     for session in report.sessions_failed:
-        result.failed.append((f"session {session}", "tmux would not take it down"))
+        line = f"session {session}", "tmux would not take it down"
+        if line not in result.failed:
+            result.failed.append(line)
     return False
 
 

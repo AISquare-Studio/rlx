@@ -14,6 +14,7 @@ Every server is the test's own: the fleet's ``asq`` under the private ``TMUX_TMP
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import subprocess
@@ -25,16 +26,21 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from textual.widgets import Button
 
-from aisquare.core import launch_seal
+from aisquare.cli.ui import quit_menu
+from aisquare.cli.ui.app import FleetApp
+from aisquare.cli.ui.views.fleet_bulk import BulkAsked, ConfirmBulk
+from aisquare.core import launch_seal, login_session
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import agent_marks, come_back, quit_choices
 from aisquare.services import fleet as fleet_service
-from tests import fakebin
+from tests import fakebin, toast_log
 from tests.test_fleet_pause_resume import _project
 from tests.test_fleet_service import _board_session, _with_transcript
+from tests.ui_workers import settle_page, settle_until
 
 pytestmark = [
     pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed"),
@@ -504,3 +510,150 @@ def test_a_menu_bar_started_from_a_pane_of_rlx_s_own_gets_a_new_server(
     else:
         assert out.strip() == "True rlx's tmux server ended", (out, err)
         _everyone_is_up_once_and_at_home(team)
+
+
+def _paused() -> list[FleetAgent]:
+    return [row for row in (_row(k.agent_id) for k in quit_choices.waiting()) if row.paused_at]
+
+
+RESTART_EVERY_AGENT = "quit_choices.restart_agents(on_step=say, carry_environment=True)"
+
+
+@pytest.mark.parametrize("restarted_by", ["the app", "the menu bar"])
+def test_resume_agents_pressed_during_a_restart_loses_nobody(
+    team: Team, monkeypatch: pytest.MonkeyPatch, restarted_by: str
+) -> None:
+    """tester-qr1's presses (board 13247), through the real app: *Restart agents*, Escape, then
+    the Manager tab's *Resume agents* for a project whose agents have just been paused, with
+    the button right there. It lost four to six agents of eight, in a restart of the app's own
+    and in one the menu bar ran. Refused now, in plain words, and everybody is back."""
+    monkeypatch.setattr(login_session, "remote_session", lambda: False)
+    menu_bar: list[subprocess.Popen[str]] = []
+
+    async def go() -> list[str]:
+        app = FleetApp(refresh_seconds=3600, doctor=lambda: [])
+        async with app.run_test(size=(120, 40), notifications=True) as pilot:
+            await settle_page(app)
+            told = toast_log.record(app)
+            if restarted_by == "the app":
+                quit_menu.start_restart(app, quit_choices.plan())
+                await pilot.pause()
+                await pilot.press("escape")  # its progress, hidden
+            else:
+                menu_bar.append(_child(RESTART_EVERY_AGENT))
+            await settle_until(app, _paused, group="nothing-runs-here", timeout=60)
+            (first, *_) = _paused()
+            app.post_message(BulkAsked("resume", first.project_id))
+            await settle_page(app, group="nothing-runs-here")
+            if isinstance(app.screen, ConfirmBulk):  # another process's: refused as it starts
+                await settle_until(
+                    app,
+                    lambda: not app.screen.query_one("#bulk-confirm", Button).disabled,
+                    group="nothing-runs-here",
+                )
+                app.screen.query_one("#bulk-confirm", Button).press()
+            await settle_until(app, lambda: told, group="nothing-runs-here")
+            refused = list(told)
+            await settle_until(
+                app,
+                lambda: not quit_choices.waiting() and quit_choices.plan().agents == 4,
+                timeout=90,
+            )
+            return refused
+
+    refused = asyncio.run(go())
+    for child in menu_bar:
+        out, err = child.communicate(timeout=120)
+        assert child.returncode == 0, (out, err)
+
+    assert refused[:1] == [
+        "the restart of every agent is still running — wait for that first"
+        if restarted_by == "the app"
+        else "could not resume the agents: rlx is already stopping or restarting the agents: "
+        "wait until it's done."
+    ]
+    _everyone_is_up_once_and_at_home(team)
+
+
+RESUME_EACH = """
+from aisquare.core.store import store_session
+while True:
+    line = sys.stdin.readline().strip()
+    if not line:
+        break
+    with store_session() as store:
+        row = store.get_fleet_agent(line)
+    try:
+        fleet.restart(
+            fleet.project_of(row), row.label, agent_id=row.id, spawned_by="user", verb="resume"
+        )
+        print("resumed", flush=True)
+    except fleet.FleetError as exc:
+        print("refused:", exc, flush=True)
+"""
+"""A person's *Resume* on one agent's page after another, each by the row id it is given."""
+
+IN_THE_SHUTDOWN = """
+close = fleet._kill_fleet_sessions
+def wait():
+    if not seen:
+        seen.append(True)
+        print("closing", flush=True)
+        sys.stdin.readline()
+def held(*args, **kwargs):
+    if WHEN == "before":
+        wait()
+    close(*args, **kwargs)
+    wait()
+fleet._kill_fleet_sessions = held
+"""
+"""Holds a stop once it has read who runs, just before it closes the fleet's sessions or just
+after."""
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize("what", ["stop", "restart"])
+def test_an_agent_started_as_the_sessions_are_closed_is_kept(
+    team: Team, what: str, when: str
+) -> None:
+    """Resumed from its own page, where no lock keeps it off, after the stop has read who runs.
+    Just before its session is closed, its window goes with it: ended as stopped and on no list,
+    the agent was lost for good. Just after, it runs on: the stop looks again, and stops it."""
+    run = "quit_choices.stop_agents()" if what == "stop" else "quit_choices.restart_agents()"
+    code = f"WHEN = {when!r}\n{IN_THE_SHUTDOWN}done = {run}\nprint('done', flush=True)\n"
+    stop = _child(code)
+    assert stop.stdout is not None and stop.stdin is not None
+    assert stop.stdout.readline().strip() == "closing", stop.communicate(timeout=60)
+    early = [agent.id for agent in team.agents[1:3]]
+
+    person = _child(RESUME_EACH)
+    said, err = person.communicate("\n".join([*early, ""]) + "\n", timeout=120)
+    assert said.split() == ["resumed"] * 2, (said, err)
+    out, err = stop.communicate("go on\n", timeout=120)
+    assert stop.returncode == 0 and out.strip() == "done", (out, err)
+
+    if what == "stop":
+        assert len(_paused()) == 4 and quit_choices.server_pid() is None
+        assert len(_the_next_start().resumed) == 4
+    _everyone_is_up_once_and_at_home(team)
+
+
+def test_a_row_written_after_the_stop_has_looked_is_kept(team: Team) -> None:
+    """A *Resume* whose window the stop closes before its row is written: the row then named a
+    window that was gone, after the stop's last look. The stop waits for it, and looks again."""
+    paused = team.agents[0]
+    fleet_service.pause_agent(team.projects[0], paused.label, agent_id=paused.id, actor="user")
+    person, pane = _a_resume_under_way(paused)
+    assert person.stdin is not None
+
+    stop = _child("quit_choices.stop_agents()")
+    _until(lambda: not _runs(pane), "the stop closing the window")
+    person.stdin.write("go on\n")
+    person.stdin.flush()
+    out, err = stop.communicate(timeout=120)
+    assert stop.returncode == 0, (out, err)
+    person.communicate(timeout=60)
+
+    assert len(_paused()) == 4 and quit_choices.server_pid() is None
+    assert len(_the_next_start().resumed) == 4
+    _everyone_is_up_once_and_at_home(team)

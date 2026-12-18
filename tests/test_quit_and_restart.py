@@ -23,6 +23,7 @@ of the CLI, the board's words and the source finds no path an agent could take t
 from __future__ import annotations
 
 import ast
+import errno
 import json
 import os
 import re
@@ -41,6 +42,7 @@ from typing import Any, Literal
 
 import pytest
 import typer
+from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.core import login_session, orchestrator, paths, spawn
@@ -517,6 +519,58 @@ def test_a_second_stop_or_restart_is_refused_while_one_runs(
 
     assert tmux.typed == typed and quit_choices.waiting() == ()
     assert quit_choices.plan().agents == 5
+
+
+@pytest.mark.parametrize("action", ["restart", "stop", "pause", "resume"])
+def test_no_action_on_many_runs_beside_the_stop_of_every_agent(
+    crew: Crew,
+    tmux: FakeTmux,  # noqa: F811
+    action: Any,
+) -> None:
+    """``fleet resume`` in a terminal, or the app's *Resume agents* while the menu bar restarts
+    them: refused, whichever process runs the stop, with nothing done. And the stop is refused
+    while one of them runs; two of them run beside each other, as they always did."""
+    with store_session() as store:
+        before = [row.model_dump() for row in store.live_fleet_agents()]
+    typed = list(tmux.typed)
+
+    with (
+        quit_choices._one_at_a_time(),
+        pytest.raises(fleet_service.BesideAQuit, match="already stopping or restarting"),
+    ):
+        fleet_service.bulk(action)
+
+    with store_session() as store:
+        assert [row.model_dump() for row in store.live_fleet_agents()] == before
+    assert tmux.typed == typed
+    with fleet_service._beside_no_quit():
+        with pytest.raises(quit_choices.AlreadyWorking):
+            quit_choices.stop_agents()
+        assert fleet_service.bulk(action).ok, "another of them goes on"
+
+
+def test_fleet_resume_in_a_terminal_says_why_it_waits(crew: Crew) -> None:
+    quit_choices.stop_agents()
+
+    with quit_choices._one_at_a_time():
+        result = CliRunner().invoke(app, ["fleet", "resume", "--all"])
+
+    assert result.exit_code == 1
+    assert quit_words.ALREADY_WORKING in " ".join(result.output.split())
+    assert len(quit_choices.waiting()) == 5, "nobody started"
+
+
+def test_a_home_that_takes_no_lock_refuses_no_action(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filesystem without locks, or an agent's sandbox: as it was before there was one."""
+
+    def none(*args: Any, **kwargs: Any) -> None:
+        raise OSError(errno.ENOTSUP, "no locks here")
+
+    monkeypatch.setattr(fleet_service, "acquire", none)
+
+    assert fleet_service.bulk("pause").ok and len(fleet_service.bulk_plan("resume").targets) == 5
 
 
 def test_an_rlx_opened_during_a_stop_brings_the_agents_back_once_it_has_ended(

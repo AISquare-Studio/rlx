@@ -265,8 +265,9 @@ in rlx's blue. Its menu:
 
   While either one runs, the menu says how far it is (*3 of 8 agents stopped*), and *Restart rlx*,
   *Quit rlx…* and these two are greyed until it's done. Only one runs at a time, whether the app or
-  the menu bar started it. While the app runs one, its *Restart all…*, *Stop all…*, *Pause…* and
-  *Resume…* don't start either.
+  the menu bar started it. *Restart all…*, *Stop all…*, *Pause agents…* and *Resume agents…*, and
+  their `rlx fleet` commands, don't start until it's done either. An agent you start by itself
+  meanwhile is stopped with the rest, and comes back with them.
 
   An agent stays on the list of who comes back until it is back. If one can't start (the Mac is low
   on memory, or the agent limit is reached) or rlx is closed partway, it stays paused with its work,

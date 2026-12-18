@@ -110,7 +110,7 @@ from aisquare.core.config import (
     replacing_the_former_reviewer_default_first,
 )
 from aisquare.core.ids import new_agent_id
-from aisquare.core.locking import holding
+from aisquare.core.locking import acquire, holding, open_lock_file
 from aisquare.core.places import APP_SETTINGS
 from aisquare.core.process_table import PaneProcesses
 from aisquare.core.spawn import TMP_KEY_ENV, git_env, untraced_env
@@ -175,6 +175,7 @@ from aisquare.services import (
     manager_seat,
     model_memory,
     pane_idle,
+    quit_words,
     suspended,
 )
 from aisquare.services import claude_accounts as claude_accounts_service
@@ -17838,6 +17839,21 @@ def end_cut_off_starts(agent: FleetAgent, since: datetime) -> int:
     return closed
 
 
+def starts_under_way(since: datetime) -> bool:
+    """Whether any start recorded ``since`` has yet to write its row, its process running: what
+    rlx's own quit (``services.quit_choices``) waits out, as a row written after its last look
+    would name a window it closed, and the agent be on no list. A start refused in a process
+    that runs on reads so too, so the caller bounds its wait."""
+    with suppress(sqlite3.Error, OSError):
+        running = [
+            one for one in launch_seal.written_since(since) if not launch_seal.starter_gone(one)
+        ]
+        if running:
+            with store_session() as store:
+                return any(store.get_fleet_agent(one.id) is None for one in running)
+    return False
+
+
 def _windows_of(
     cut_off: Sequence[launch_seal.LaunchRecord], live: Collection[str]
 ) -> list[PlacedPane]:
@@ -20317,6 +20333,39 @@ def _closed_tasks(statuses: Sequence[FleetAgentStatus]) -> dict[str, str]:
     return closed
 
 
+class BesideAQuit(FleetError):
+    """A restart, stop, pause or resume of many agents asked for while rlx stops, restarts or
+    brings back every agent (``services.quit_choices``). Nothing was done."""
+
+    def __init__(self) -> None:
+        super().__init__(quit_words.ALREADY_WORKING)
+
+
+@contextlib.contextmanager
+def _beside_no_quit() -> Iterator[None]:
+    """Keep rlx's own stop, restart and return of every agent (``services.quit_choices``) off for
+    the block, whichever process asks for one, and refuse the block (:class:`BesideAQuit`) while
+    one runs: a *Resume agents* pressed, or ``fleet resume`` typed, during a *Restart agents*
+    started again the agents it was stopping (board 13247). Their lock, shared, so two of these
+    run beside each other as they always did. A home that takes no lock refuses nobody."""
+    held: int | None = None
+    try:
+        try:
+            lock = paths.quit_choices_lock_path()
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            held = open_lock_file(lock, mode=0o600)
+            acquire(held, wait_s=0, shared=True)
+        except TimeoutError:
+            raise BesideAQuit from None
+        except OSError:
+            pass  # no lock to be had here: nobody is kept off, as before there was one
+        yield
+    finally:
+        if held is not None:
+            os.close(held)
+
+
+@_beside_no_quit()
 def bulk(
     action: BulkAction,
     *,
@@ -20337,6 +20386,9 @@ def bulk(
     resumes its session when its transcript is on disk. One agent's failure is its own
     receipt, never the end of the rest. ``on_receipt`` is called with each receipt as it is
     made, in this thread: the CLI prints it, asq toasts it.
+
+    Never beside rlx's own stop, restart or return of every agent: refused, nothing done
+    (:class:`BesideAQuit`), and those are refused while this runs.
 
     ``shown`` is the plan a person confirmed (asq's dialog). The plan is read again here
     all the same, and only the rows ``shown`` acts on are acted on: an agent started since
