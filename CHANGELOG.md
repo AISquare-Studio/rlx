@@ -19,6 +19,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The Doctor says what a full Amazon Ergo bridge cost.** Claude Code retries a connection the
   bridge turned away for only a few seconds, so a turn sent then may have stopped with a
   capacity error; sending it again goes on. The Doctor used to say the 503 was simply retried.
+- **`rlx fleet capacity` says how many of the agents it counts sit on a tmux server that is not
+  running,** and that `rlx fleet reap --server-down` records them. They still count, as they do
+  for a spawn; it used to list them as live without a word, while `rlx fleet stop --all` read
+  them as lost.
 - **An Amazon Ergo account's bridge keeps running when rlx's own check of it fails on your
   machine's side,** such as a firewall refusing a connection to it or the network saying it is
   down. Such a failure used to end a healthy bridge and cut the turn it was answering.

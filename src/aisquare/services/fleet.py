@@ -9795,6 +9795,34 @@ def live_ids(store: ContextStore) -> frozenset[str]:
     return frozenset(agent.id for agent in _counted_agents(store))
 
 
+def counted_on_stopped_servers() -> int:
+    """How many of the agents ``fleet capacity`` counts live (:func:`_counted_agents`, every
+    project's, the count admission makes too) sit on a tmux server tmux itself says is not
+    running (:meth:`~aisquare.core.tmux.TmuxServer.server_absent`, asked once a server, at the
+    socket each row's launch record names): a ``kill-server``, a crash, a swept ``/tmp``.
+
+    They still count. One count, the store's rows (review r36 of #113, finding 5), and a server
+    that does not answer is no evidence a listing ends a row by (#138): a server that lost its
+    socket file runs on, its agents with it. ``fleet capacity`` says how many and names the
+    operator's word, ``fleet reap --server-down``, which records the rows whose agent cannot be
+    running (:func:`~aisquare.core.tmux.server_may_run`) and says why it holds the rest. 0 where
+    tmux cannot be asked: a question that could not be put is no evidence of absence."""
+    config = settings()
+    with store_session() as store:
+        rows = _counted_agents(store)
+    absent: dict[_Address, bool] = {}
+    stopped = 0
+    for placed in _placed_only(_resolve_all(rows, config)):
+        address = placed.pane.address
+        if address not in absent:
+            try:
+                absent[address] = _server_at(address, config).server_absent()
+            except TmuxError:  # no evidence either way, as `reap` reads it
+                absent[address] = False
+        stopped += absent[address]
+    return stopped
+
+
 def live_after(counted: Collection[str], many: ManyAgents) -> int:
     """How many of ``counted`` (:func:`live_ids`, read before ``many`` was listed) are still
     live once the listing has ended the rows whose pane died: what ``fleet capacity`` says

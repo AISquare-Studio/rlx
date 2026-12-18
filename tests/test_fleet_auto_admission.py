@@ -23,6 +23,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.cli.ui.views.app_settings import parse_max_agents
 from aisquare.core import load, memory, paths
+from aisquare.core import program as prog
 from aisquare.core.config import AppConfig, FleetSettings, WatchSettings, load_config, save_config
 from aisquare.core.ids import new_agent_id
 from aisquare.core.orchestrator import team_project
@@ -1253,6 +1254,42 @@ def test_a_busy_machine_under_a_burst_hold_is_refused_for_the_signal_it_reads(
     log = paths.aisquare_home() / "fleet" / "admission.jsonl"
     lines = [json.loads(row) for row in log.read_text(encoding="utf-8").splitlines()]
     assert [line["kind"] for line in lines] == ["burst", "busy"]
+
+
+def test_fleet_capacity_says_how_many_it_counts_sit_on_a_server_that_is_not_running(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    runner: CliRunner,
+) -> None:
+    """A fleet's tmux server killed: its agents still count, as admission counts them (one
+    count, the store's, review r36 of #113), and ``fleet capacity`` now says how many sit on a
+    server tmux says is not running, and the word that records them. It read them live as if
+    nothing had happened, while ``fleet stop --all`` read them lost (RP3c tester, seq 12455).
+    Once ``reap --server-down`` records them, neither the count nor the line is left."""
+    _three(project)
+
+    def agents() -> list[str]:
+        lines = runner.invoke(app, ["fleet", "capacity"]).stdout.splitlines()
+        at = next(i for i, line in enumerate(lines) if line.startswith("agents:"))
+        return lines[at : at + 2]
+
+    calm = agents()
+    assert calm[0].startswith("agents:   3 live (") and "not running" not in calm[1], calm
+    tmux.running = False  # `kill-server`: tmux says no server is behind its socket
+    said = agents()
+    assert said == [
+        calm[0],
+        f"  3 of them on a tmux server that is not running, counted until "
+        f"{prog.words('fleet', 'reap', '--server-down')} records them",
+    ], said
+    assert list(fleet_service.capacity().live.values()) == [3], "counted as admission counts"
+    reaped = fleet_service.reap(project, server_down=True)
+    assert len(reaped.lost) == 3 and reaped.held == [], reaped
+    after = agents()
+    assert after[0].startswith("agents:   0 live (") and "not running" not in after[1], after
 
 
 def test_fleet_capacity_and_the_doctor_say_the_burst(
