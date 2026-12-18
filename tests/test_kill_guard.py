@@ -305,6 +305,14 @@ EVERYDAY = [
     '"${VENV:-/tmp/venv}/bin/python" -m pip list',
     'cmd=(python -m pytest); cmd+=(-q); "${cmd[@]}"',
     "step=build; run_$step; extra_$(date +%a)",
+    "$EDITOR notes.txt; $SUDO ls -la",
+    # a pid a file, a job or the program that owns it keeps
+    "kill $(cat server.pid) $(< other.pid) $(jobs -p)",
+    "kill $(cut -d' ' -f1 run.pid | head -1)",
+    "kill $(tmux list-panes -F '#{pane_pid}')",
+    "P=$(sh -c 'sleep 60 >/dev/null 2>&1 & echo $!'); kill $P",
+    "pid=$(echo \"$line\" | awk '{print $1}'); kill $pid",
+    "read P < run.pid; kill $P; for i in $(seq 1 2); do kill %$i; done",
     # what xargs reads is file names; what `-n` reads is never run
     "find . -name '*.sh' | xargs -n1 bash -n",
     "ls tests/install/*.sh | xargs -n1 bash",
@@ -340,6 +348,25 @@ NEWLY_READ = [
     "read p < <(pgrep x); kill $p",
     "P=$(cat run.pgid); kill -TERM -- -$P",
     "ps -u me -o pid= | xargs kill",
+    # a program word that may come to nothing leaves the next word to run
+    "$x pkill x",
+    '"$@" pkill x',
+    "x=; $x kill -9 -1",
+    "sudo $options pkill x",
+    "W=$(cat wrapper); $W pkill x",
+    # a target the line works out, or puts in a name some other way
+    "kill -9 $(printf %s -1)",
+    "kill -9 $(expr 0 - 1)",
+    "kill -9 $(echo 0-1 | bc)",
+    "kill -9 $(awk 'BEGIN{print -1}')",
+    "kill -9 $(bc <<< 0-1)",
+    "export X=-1; kill -9 $X",
+    "f() { local X=-1; kill -9 $X; }; f",
+    "read X <<< -1; kill -9 $X",
+    "echo -1 | while read X; do kill -9 $X; done",
+    # zsh's separators
+    "true&!pkill x",
+    "true&|pkill x",
 ]
 
 
@@ -367,11 +394,12 @@ GRAMMAR = [
     "files=(*); more+=(a b); @",
     "f() { @; }; f",
     "function f () {\n @\n}\nf",
+    "echo $( function f { case $x in pkill) echo;; *) @;; esac; }; f\n)",
     f"{COMMIT} && @",
-    "x=$(cat <<EOF\nit's\nEOF) ; @",
+    "said=$(cat <<EOF\nit's\nEOF) ; @",
     "cat > f <<'EOF'\nit's `one` $(thing\nEOF\n@",
     "echo hi # it's a ) comment\n@",
-    "x=$(echo hi # it's a )\n); @",
+    "said=$(echo hi # it's a )\n); @",
     "n=$(( $(date +%s) + 3*60 )); (( n++ )); @",
     "for ((i=0;i<3;i++)); do @; done",
     "while read -r a; do @; done < f",
@@ -379,7 +407,7 @@ GRAMMAR = [
     "( cd /tmp && @ )",
     "cat <<EOF\n$( @ )\nEOF",
     "a=( $( @ ) )",
-    "x=${y:-$( @ )}",
+    "said=${y:-$( @ )}",
     "[[ -n $( @ ) ]]",
     'echo "a $( @ ) b"',
 ]
