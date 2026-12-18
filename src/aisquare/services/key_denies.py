@@ -108,6 +108,7 @@ def keep_denied() -> Kept:
             continue
         shared = sharing.settings_state(account, sharing.settings_path(plain)) == "shared"
         try:
+            _bytes_of(sharing.settings_path(account))  # no file there is said in the same words
             read = agents.settings_for_write(sharing.settings_path(account))
             why = "it is a link, not a file of its own"
             if set(rules) <= set(_denied(read)):

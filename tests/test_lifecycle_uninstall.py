@@ -44,6 +44,7 @@ from tests.asq_elsewhere import asq_running
 from tests.fsperms import can_deny_reads, can_symlink
 from tests.installer_seams import no_real_installer  # noqa: F401 — autouse, applied by import
 from tests.remote_elsewhere import remote_lock, remote_on_elsewhere
+from tests.test_regular_files import KINDS, in_time, put_no_file
 from tests.unix_listener import Accepting
 
 _EVENTS = (
@@ -1550,6 +1551,28 @@ def test_a_purge_takes_the_rules_that_guard_a_deleted_key_out_of_the_plain_claud
     kept = [] if purge else rules
     assert _settings(claude)["permissions"]["deny"] == ["Bash(rm:*)", *kept]
     assert _settings(claude)["hooks"] == {"Stop": [FOREIGN]}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_dry_run_waits_on_no_settings_that_are_no_file(
+    tool: Tool,
+    world: World,
+    default_home: None,
+    runner: CliRunner,
+    user_home: Path,
+    isolated_agent_home: Path,
+    tmp_path: Path,
+    kind: str,
+) -> None:
+    _initialised(runner, tmp_path)
+    claude = isolated_agent_home / ".claude"
+    claude.mkdir(parents=True, exist_ok=True)
+    settings = claude / "settings.json"
+    put_no_file(settings, kind)
+    asked = ["uninstall", "--purge", "--dry-run"]
+    result = in_time(lambda: runner.invoke(app, asked), settings, limit_s=30.0)
+    assert "uninstall would:" in result.output, result.output
+    assert settings.exists() and not settings.is_file()
 
 
 def test_a_purge_the_guard_refuses_changes_nothing(

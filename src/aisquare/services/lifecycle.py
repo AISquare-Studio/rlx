@@ -31,7 +31,7 @@ from typing import IO, Any
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import credentials as credentials_store
-from aisquare.core import harness, paths, selfcli
+from aisquare.core import harness, paths, regular_files, selfcli
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import DEFAULT_AGENT, adapters, get_adapter
 from aisquare.core.agent_adapters.types import AgentAdapter, LastingInstall
@@ -1641,7 +1641,7 @@ def settings_unreadable(directory: Path, agent: str = HOOK_AGENT) -> str | None:
     # agent_core's one notion of it, a symlink loop included, so this reader and the
     # doctor agree that such a directory is gone (review of #257).
     try:
-        raw = settings.read_bytes()
+        raw = regular_files.read_regular(settings)
     except OSError as exc:
         if agent_core.nothing_there(exc):
             return None
@@ -2936,7 +2936,7 @@ def _siblings_hiding_hooks(adapter: AgentAdapter) -> list[Path]:
     found: list[Path] = []
     for directory in _siblings(adapter):
         try:
-            raw = (directory / adapter.settings_name).read_bytes()
+            raw = regular_files.read_regular(directory / adapter.settings_name)
         except OSError:
             continue
         if lenient_hook_commands(lenient_text(raw)):

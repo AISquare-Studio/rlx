@@ -320,7 +320,8 @@ def keep_bridge(routed: Routed) -> list[str]:
         changed = provider_bridge.ensure(routed.account, routed.provider)
     except OSError as exc:
         raise provider_bridge.BridgeDown(
-            f"{routed.name}'s settings.json does not name its Bedrock bridge ({exc}): its "
+            f"{routed.name}'s settings.json does not name its Bedrock bridge "
+            f"({exc.strerror or exc}): its "
             "sessions could not sign in to it"
         ) from None
     return (

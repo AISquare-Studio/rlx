@@ -12,8 +12,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from aisquare.cli.app import app
 from aisquare.core import agents, parsed_files, regular_files
+from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from tests.fsperms import can_symlink
 
@@ -133,3 +136,73 @@ def test_a_folder_the_system_will_not_open_is_still_said_in_words(
         regular_files.open_regular(tmp_path, asked=True)
     with pytest.raises(PermissionError, match="Permission denied"):
         regular_files.open_regular(tmp_path / "locked")
+
+
+@pytest.mark.parametrize("held", ["pipe or folder", "nested too deep"])
+def test_a_config_file_rlx_only_reads_is_empty_to_it_when_it_is_no_file(
+    tmp_path: Path, request: pytest.FixtureRequest, held: str
+) -> None:
+    """``agents.read_json`` answers ``{}`` for what it cannot read, and waits on nothing."""
+    path = tmp_path / "other.json"
+    if held == "nested too deep":
+        path.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+        assert agents.read_json(path) == {}
+        return
+    for kind in KINDS:
+        where = tmp_path / kind
+        put_no_file(where, kind)
+        assert in_time(lambda at=where: agents.read_json(at), where) == {}  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("body", ["{}\n", b"{}\n"], ids=["text", "bytes"])
+def test_the_settings_writer_waits_on_no_pipe_swapped_in_after_its_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str | bytes
+) -> None:
+    """What is there when it compares is no file any more: refused, and not written over."""
+    path = tmp_path / "settings.json"
+    path.write_text('{"model": "opus"}', encoding="utf-8")
+    real = agents._regular_settings
+    asked: list[Path] = []
+
+    def swapped(where: Path) -> os.stat_result | None:
+        info = real(where)
+        if not asked:
+            asked.append(where)
+            put_no_file(path, KINDS[-1])
+        return info
+
+    monkeypatch.setattr(agents, "_regular_settings", swapped)
+    with pytest.raises(agents.AgentSettingsError, match="not a regular file"):
+        in_time(lambda: agents.write_settings_text(path, body), path)
+    assert path.exists() and not path.is_file()
+
+
+def test_the_settings_writer_still_takes_either_line_end_for_the_same_text(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_bytes(b'{\r\n  "a": 1\r\n}\r\n')
+    before = path.stat().st_mtime_ns
+    agents.write_settings_text(path, '{\n  "a": 1\n}\n')
+    assert path.read_bytes() == b'{\r\n  "a": 1\r\n}\r\n' and path.stat().st_mtime_ns == before
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("whose", ["plain", "managed"])
+def test_the_accounts_commands_wait_on_no_settings_that_are_no_file(
+    fake_home: Path, kind: str, whose: str
+) -> None:
+    """``accounts list`` and ``settings`` answer, the second saying what the plain claude's is,
+    and the account that has it can be removed."""
+    plain, managed = core.default_account(), core.create_account(core.AGENT)
+    path = sharing.settings_path(plain if whose == "plain" else managed)
+    put_no_file(path, kind)
+
+    def run(*args: str) -> Any:
+        return in_time(lambda: CliRunner().invoke(app, ["accounts", *args]), path, limit_s=30.0)
+
+    listed = run("list")
+    assert listed.exit_code == 0, listed.output
+    said = " ".join(run("settings").output.split())
+    assert ("settings.json is not a regular file" in said) is (whose == "plain"), said
+    assert ("has no settings.json yet" in said) is (whose == "managed"), said
+    removed = run("remove", str(managed.slot))
+    assert removed.exit_code == 0, removed.output

@@ -8,6 +8,7 @@ refuses anything else at once, in words.
 from __future__ import annotations
 
 import errno
+import io
 import os
 import stat
 from pathlib import Path
@@ -47,6 +48,13 @@ def open_regular(path: Path, *, asked: bool = False) -> BinaryIO:
 def read_regular(path: Path) -> bytes:
     """The bytes of the regular file at ``path`` (:func:`open_regular`)."""
     with open_regular(path) as handle:
+        return handle.read()
+
+
+def read_regular_text(path: Path) -> str:
+    """The UTF-8 text of the regular file at ``path``, its line ends read as
+    ``path.read_text`` reads them."""
+    with io.TextIOWrapper(open_regular(path), encoding="utf-8") as handle:
         return handle.read()
 
 

@@ -474,10 +474,11 @@ def write_settings_text(path: Path, body: str | bytes) -> None:
     if _regular_settings(path) is not None:
         with suppress(OSError, UnicodeError):
             if isinstance(body, bytes):
-                if path.read_bytes() == body:
+                if regular_files.read_regular(path) == body:
                     return
-            elif path.read_text(encoding="utf-8") == body:
+            elif regular_files.read_regular_text(path) == body:
                 return
+        _regular_settings(path)  # still a file after that read: nothing else is written over
     target = Path(os.path.realpath(path))
     there = os.path.exists(target)
     if there and not os.access(target, os.W_OK):
@@ -1407,8 +1408,8 @@ def read_json(path: Path) -> dict[str, Any]:
     if once is not None and path in once:
         return once[path]
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(regular_files.read_regular_text(path))
+    except (OSError, ValueError, RecursionError):  # a pipe, never waited on, among them
         data = {}
     found: dict[str, Any] = data if isinstance(data, dict) else {}
     if once is not None:

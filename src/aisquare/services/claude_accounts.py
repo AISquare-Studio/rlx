@@ -7695,6 +7695,8 @@ def settings_refusal(source: Path | None = None) -> str | None:
     """Why the plain claude's ``settings.json`` cannot be the shared one, or ``None``."""
     source = settings_source() if source is None else source
     if not os.path.isfile(source):
+        if os.path.exists(source):  # a folder, a pipe
+            return f"the plain claude's settings.json is not a regular file ({source})"
         return f"the plain claude has no settings.json yet ({source})"
     try:
         login = sharing.login_keys(
