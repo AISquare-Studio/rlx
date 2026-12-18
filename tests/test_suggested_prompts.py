@@ -1484,6 +1484,58 @@ def test_a_draft_row_drawn_like_a_rule_is_a_row_of_the_box(row: str) -> None:
     assert claude_screen.box_unsafe(lines) is None
 
 
+#: A transcript over the box: a reply's last row ending in a space and a dash, right above a
+#: message already sent, drawn with the prompt's mark in the first column (round 6's review).
+DASHED_ABOVE = [
+    "\u23fa the last line of a reply that ends in a dash \u2500",
+    f"{MARK} a message already sent",
+    "\u23fa done",
+]
+
+
+@pytest.mark.parametrize(
+    ("key", "bare"),
+    [
+        ("marks-dark/bang-text", False),
+        ("marks-dark/bang-text", True),
+        ("rename120-dark/name-shell", False),
+        ("label30-dark/name-shell", False),
+        ("name49-dark/name-shell", False),
+        ("rename120-dark/name-typed", False),
+    ],
+)
+def test_a_row_ending_in_a_dash_over_a_sent_message_tops_no_box(key: str, bare: bool) -> None:
+    """A row that ends in a space and a dash tops the box only as the top of the lowest pair:
+    over a message already sent, high in the transcript, it read as a box of its own. Under a
+    shell draft the reader passed over the real box (no prompt mark) for that one, read the
+    sent message as the box's text, and the captain's Enter, which would run the shell
+    draft, was not refused (round 6's review). The real box is read, under its rule, a long
+    name or a short label; and under a bare rule, as a session with no name draws it (rlx
+    names its own: ``--name``), the capture's name taken off its top rule."""
+    box = list(CAPTURED.get(key) or CAPTURED[SAME_AS[key]])
+    if bare:
+        box[0] = "\x1b[38;5;244m" + "\u2500" * 16
+    lines = [*DASHED_ABOVE, *box]
+    typed = _measured(key)[0]
+    assert claude_screen.input_text(lines) == typed
+    shell = (typed or "").startswith("!")
+    assert claude_screen.box_mark(lines) == ("!" if shell else MARK)
+    assert claude_screen.box_unsafe(lines) == (SHELL_SAID if shell else None)
+    agent: Any = SimpleNamespace(agent=DEFAULT_AGENT, label="coder-1")
+    held = captain_screen.input_held(agent, lines, draft=False, unnamed_no_box=True)
+    assert held == (SHELL_SAID if shell else None)
+
+
+@pytest.mark.parametrize(
+    "key", sorted(key for key in (*CAPTURED, *SAME_AS) if key.startswith("bgshell-"))
+)
+def test_a_background_shell_counts_as_itself_and_no_agent(key: str) -> None:
+    """The mode row counts a background shell, then says there is work to manage
+    (``· 1 shell · ↓ to manage``): that work is the shell, and no agent is counted for it."""
+    lines = CAPTURED.get(key) or CAPTURED[SAME_AS[key]]
+    assert claude_screen.background_tasks(lines) == ["1 shell"]
+
+
 @pytest.mark.parametrize(
     "top",
     [

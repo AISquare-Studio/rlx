@@ -499,7 +499,12 @@ def _rule_pairs(rows: Sequence[str]) -> list[tuple[int, int]]:
     the lowest first: two rules in the screen's first column (:func:`_at_margin`) with none
     between them there. One indented between them is a row of the box (a typed draft wraps
     indented). A top rule whose name left it too few dashes to read as one (:data:`NAMED_TOP`)
-    is taken right above a row that starts with a mark in the first column: the box's first.
+    is taken right above a row that starts with a mark in the first column: the box's first;
+    one only, the lowest, and only under every rule in the first column but the last, as the
+    top of the lowest pair. A row of the transcript that ends in a space and a dash, over a
+    message already sent (``❯`` in the first column), read as another pair over the box: under
+    a shell draft, the box reader passed over the real box for it, and the captain's Enter,
+    which would run the draft, was not refused (round 6's review).
 
     Claude Code draws its box's rules there, and indents every row it draws under the box by
     two columns, a custom status line's included: a status line that printed a rule (``──…``,
@@ -528,12 +533,14 @@ def _rule_pairs(rows: Sequence[str]) -> list[tuple[int, int]]:
     if not any(_at_margin(rows[at]) for at in rules):
         last = rules[-2:] if len(rules) > 1 and rules[-2] > chosen else []
         return [(last[0], last[1])] if last else []
-    named = {
+    edges = [at for at in rules if _at_margin(rows[at])]
+    floor = edges[-2] if len(edges) > 1 else -1
+    named = [
         at
-        for at in range(end - 1)
+        for at in range(floor + 1, end - 1)
         if NAMED_TOP.search(rows[at]) and _at_margin(rows[at + 1]) and _ANY_MARK.match(rows[at + 1])
-    }
-    margin = sorted({at for at in rules if _at_margin(rows[at])} | named)
+    ]
+    margin = sorted({*edges, *named[-1:]})
     return [
         (above, below)
         for above, below in pairwise(margin)
