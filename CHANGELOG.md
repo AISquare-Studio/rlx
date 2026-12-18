@@ -16,8 +16,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `(Claude Code suggests: "…", not typed)` or `(Claude Code's hint: "…", not typed)`, and
   says so when it cannot tell. The captain's reads of a pane do the same, and every agent is
   told what the faint or grey text is. Suggestions stay on. rlx never types into your draft,
-  and a command typed in a truecolour pane (`CLAUDE_CODE_TMUX_TRUECOLOR=1`) now counts as
-  your draft too.
+  and a command typed in a truecolour pane (`CLAUDE_CODE_TMUX_TRUECOLOR=1`), or in a custom
+  theme that gives your commands Claude Code's hint colour, now counts as your draft too. It
+  never types into Claude Code's shell mode (`!`) either, where its words would run as a shell
+  command, nor sends a message that starts with `!`, and it types nothing where it cannot find
+  the input box: a tell says why and leaves the message on the board.
 
 ## [0.10.5] - 2026-12-15
 

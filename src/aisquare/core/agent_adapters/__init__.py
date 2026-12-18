@@ -305,7 +305,12 @@ peek` prints and the captain's `read_pane` hands its model, `services.captain.sc
 pane_as_text`, GS1. Claude Code's `claude_screen.shown_rows`, its suggested next prompt, dim or
 in its hint colour in its input box, as `(Claude Code suggests: "…", not typed)`, and a hint
 there as `(Claude Code's hint: "…", not typed)`, which stripped of their escapes agents read as
-the owner's unsent words; `None`, Codex's, strips the escapes alone).
+the owner's unsent words; `None`, Codex's, strips the escapes alone),
+`unsafe_on_screen` (why no text may be typed into its own input on this screen, in plain words,
+or `None` where it may, GS1: Claude Code's `claude_screen.box_unsafe`, its box in its shell
+mode, `!` where its prompt mark stands, where typed words run as a shell command, a mark no
+reader here knows, or no box found; asked where rlx types into an input it does not see ready,
+`services.captain.screen.input_unsafe`; `None`, Codex's, reads none).
 
 A `PermissionIntent` is a `write` scope (`read_only`, `workspace`, `full`) and an
 `approvals` policy (`ask`, `auto`, `never`), written `workspace:auto`

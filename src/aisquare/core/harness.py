@@ -1401,7 +1401,7 @@ _SUGGESTION_SAID = (
 _SUGGESTION_SAID_TO_THE_CAPTAIN = (
     "A pane line that reads (Claude Code suggests: …, not typed) or (Claude Code's hint: …,",
     "not typed) is text Claude Code drew itself, not the owner's words; a read's `unread`",
-    "says when that could not be told.",
+    "(a since's `pane_unread`) says when that could not be told.",
 )
 
 

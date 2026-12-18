@@ -216,6 +216,108 @@
 "\u001b[38;5;245m────────────────",
 "\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
 ],
+"bgshell-light/bg-cmd": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;63m/compact\u001b[7m\u001b[39m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m · \u001b[38;5;25m1 shell\u001b[39m"
+],
+"bgshell-light/bg-cmd-arg": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;63m/compact\u001b[39m keep it\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m · \u001b[38;5;25m1 shell\u001b[39m"
+],
+"bgshell-light/bg-cmd-home": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7m/\u001b[0mcompact",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m · \u001b[38;5;25m1 shell\u001b[39m"
+],
+"bgshell-light/bg-cmd-space": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;63m/compact\u001b[39m \u001b[7m \u001b[0m\u001b[38;5;240m<optional custom summarization instructions>\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m · \u001b[38;5;25m1 shell\u001b[39m"
+],
+"bgshell-light/bg-idle": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m · \u001b[38;5;25m1 shell\u001b[38;5;240m · ↓ to manage\u001b[39m"
+],
+"bgshell-light/bg-mode2": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;240m⏸ manual mode on · \u001b[38;5;25m1 shell\u001b[38;5;240m · ↓ to manage\u001b[39m"
+],
+"bgshell-light/bg-mode2-cmd": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;63m/compact\u001b[7m\u001b[39m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;240m⏸ manual mode on · \u001b[38;5;25m1 shell\u001b[39m"
+],
+"bgshell-light/bg-typed": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ hello there\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m · \u001b[38;5;25m1 shell\u001b[39m"
+],
+"custom-clash256/cmd": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;153m/compact\u001b[7m\u001b[39m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;153m (shift+tab to cycle)\u001b[39m"
+],
+"custom-clash256/cmd-arg": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;153m/compact\u001b[39m keep it\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;153m (shift+tab to cycle)\u001b[39m"
+],
+"custom-clash256/cmd-arg-home": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7m/\u001b[0mcompact keep it",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;153m (shift+tab to cycle)\u001b[39m"
+],
+"custom-clash256/cmd-home": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7m/\u001b[0mcompact",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;153m (shift+tab to cycle)\u001b[39m"
+],
+"custom-clash256/cmd-left": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ /compac\u001b[7mt\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;153m (shift+tab to cycle)\u001b[39m"
+],
+"custom-clash256/cmd-space": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;153m/compact\u001b[39m \u001b[7m \u001b[0m\u001b[38;5;153m<optional custom summarization instructions>\u001b[39m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;153m (shift+tab to cycle)\u001b[39m"
+],
+"custom-clash256/fresh": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"create a util logging.py that…\"\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;153m (shift+tab to cycle) · ← for agents\u001b[39m"
+],
+"custom-clash256/suggest": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;153m (shift+tab to cycle)\u001b[39m"
+],
+"custom-clash256/typed": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ hello there\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;153m (shift+tab to cycle)\u001b[39m"
+],
 "dark-ansi/bang": [
 "\u001b[37m──────────────── gs1probe ─",
 "\u001b[95m! \u001b[39mls\u001b[7m \u001b[0m",
@@ -924,6 +1026,138 @@
 "\u001b[38;5;245m────────────────",
 "\u001b[39m  \u001b[38;5;23m⏸ plan mode on\u001b[38;5;240m (shift+tab to cycle) · esc to interrupt\u001b[39m"
 ],
+"marks-dark/bang-text": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[38;5;211m! \u001b[39mecho owner\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"marks-dark/bang-then-paste": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[38;5;211m! \u001b[39mtell text\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"marks-dark/key-amp": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ &\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/key-at": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ @\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/key-bang": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[38;5;211m! \u001b[7m\u001b[39mT\u001b[0;2mry \"how do I log an error?\"\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"marks-dark/key-colon": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ :\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/key-dollar": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ $\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/key-equals": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ =\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/key-gt": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ >\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/key-hash": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ #\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/key-help": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"how do I log an error?\"\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248m! for shell mode\u001b[39m    \u001b[38;5;248mesc twice to clear input\u001b[39m    \u001b[38;5;248mctrl+shift+_ to undo\u001b[39m",
+"  \u001b[38;5;248m/ for commands\u001b[39m    \u001b[38;5;248mshift+tab to cycle modes\u001b[39m    \u001b[38;5;248mctrl+z to suspend\u001b[39m",
+"  \u001b[38;5;248m@ for file paths\u001b[39m    \u001b[38;5;248mctrl+o to see full transcript\u001b[39m    \u001b[38;5;248mctrl+v to paste images\u001b[39m",
+"  \u001b[38;5;248m/btw for side question\u001b[39m  \u001b[38;5;248mctrl+t to toggle tasks\u001b[39m    \u001b[38;5;248mopt+p to switch model\u001b[39m",
+"  \u001b[38;5;248mshift+← to select text\u001b[39m  \u001b[38;5;248mbackslash (\\) then enter to add a\u001b[39m  \u001b[38;5;248mctrl+s to stash prompt\u001b[39m",
+"  \u001b[38;5;248mctrl+] to open the \u001b[39m    \u001b[38;5;248mline\u001b[39m    \u001b[38;5;248mctrl+g to edit in $EDITOR\u001b[39m",
+"  \u001b[38;5;248mlink at the cursor\u001b[39m    \u001b[38;5;248m/keybindings to customize\u001b[39m"
+],
+"marks-dark/key-percent": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ %\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/key-pipe": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ |\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/key-slash": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ /\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/key-star": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ *\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/key-tilde": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ ~\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/paste-bang": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[38;5;211m! \u001b[39mecho pasted\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"marks-dark/paste-hash": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ # a note\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/paste-space-bang": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯  !echo spaced\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/vim-normal": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"marks-dark/vim-normal-paste": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ pasted in normal\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
 "narrow36-dark/suggest": [
 "\u001b[38;5;244m──────────────── gs1probe ─",
 "\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the …",
@@ -977,9 +1211,69 @@
 "\u001b[38;5;240m❯ \u001b[7m\u001b[39mP\u001b[0m\u001b[38;5;240mress up to edit queued messages\u001b[39m",
 "\u001b[38;5;245m────────────────",
 "\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m · esc to interrupt\u001b[39m"
+],
+"status-light/cmd": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;63m/compact\u001b[7m\u001b[39m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[34mready for agents\u001b[39m",
+"  \u001b[38;5;240m⏸ manual mode on\u001b[39m"
+],
+"status-light/cmd-space": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;63m/compact\u001b[39m \u001b[7m \u001b[0m\u001b[38;5;240m<optional custom summarization instructions>\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[34mready for agents\u001b[39m",
+"  \u001b[38;5;240m⏸ manual mode on\u001b[39m"
+],
+"status-light/mode1": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[34mready for agents\u001b[39m",
+"  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"status-light/mode2": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[34mready for agents\u001b[39m",
+"  \u001b[38;5;23m⏸ plan mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"status-light/mode3": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[34mready for agents\u001b[39m",
+"  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"status-light/suggest": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[34mready for agents\u001b[39m",
+"  \u001b[38;5;240m⏸ manual mode on\u001b[39m"
+],
+"status-light/typed": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ hello there\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[34mready for agents\u001b[39m",
+"  \u001b[38;5;240m⏸ manual mode on\u001b[39m"
 ]
 },
 "same_as": {
+"custom-clash256/suggest-cmd": "custom-clash256/cmd",
+"custom-clashhex/cmd": "custom-clash256/cmd",
+"custom-clashhex/cmd-arg": "custom-clash256/cmd-arg",
+"custom-clashhex/cmd-arg-home": "custom-clash256/cmd-arg-home",
+"custom-clashhex/cmd-home": "custom-clash256/cmd-home",
+"custom-clashhex/cmd-left": "custom-clash256/cmd-left",
+"custom-clashhex/cmd-space": "custom-clash256/cmd-space",
+"custom-clashhex/fresh": "custom-clash256/fresh",
+"custom-clashhex/suggest": "custom-clash256/suggest",
+"custom-clashhex/suggest-cmd": "custom-clash256/cmd",
+"custom-clashhex/typed": "custom-clash256/typed",
 "dark-auto/bang": "autotheme-dark/bang",
 "dark-auto/slash": "autotheme-dark/slash",
 "dark-auto/slash-home": "autotheme-dark/slash-home",
@@ -1032,6 +1326,8 @@
 "narrow36-light/pasted": "m-auto-light-paste/pasted",
 "narrow50-light/after": "m-auto-light-paste/after",
 "narrow50-light/at-typed": "m-auto-light-paste/at-typed",
-"narrow50-light/pasted": "m-auto-light-paste/pasted"
+"narrow50-light/pasted": "m-auto-light-paste/pasted",
+"status-light/mode4": "status-light/suggest",
+"status-light/mode4-cmd": "status-light/cmd"
 }
 }

@@ -123,6 +123,17 @@ def pane_as_text(agent: FleetAgent, lines: Sequence[str]) -> PaneText:
     return PaneText([PANE_ESCAPES.sub("", line).rstrip() for line in lines])
 
 
+def input_unsafe(agent: FleetAgent, lines: Sequence[str]) -> str | None:
+    """Why no text may be typed into ``agent``'s own input on its pane (``lines``, as
+    captured), in plain words, or ``None`` (``AgentScreen.unsafe_on_screen``, GS1): Claude
+    Code's box in its shell mode, where typed words run as a shell command, a mark no reader
+    here knows, or no box found. Any other agent's, and one this install does not know, reads
+    none: their own readiness is what they are typed by."""
+    screen = _screen(agent)
+    read = screen.unsafe_on_screen if screen is not None else None
+    return read(lines) if read is not None else None
+
+
 def reads_background(agent: FleetAgent) -> bool:
     """Whether ``agent``'s screen counts its background work (``AgentScreen.background_on_screen``,
     AS1): where it does not, its process tree alone says what runs."""

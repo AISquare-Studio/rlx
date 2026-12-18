@@ -1249,6 +1249,25 @@ def test_since_for_an_agent_is_its_own_events_plus_its_pane_tail(
     assert captain_state.watermark(alpha.id, None) is None, "per agent, never the board's"
 
 
+def test_since_keeps_its_panes_unread_as_read_pane_does(
+    alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet
+) -> None:
+    """GS1 round 2's review, minor 4: ``since`` hands over the pane's rows as ``read_pane``
+    does, and so its word when Claude Code's own text in the box could not be told from typed
+    text (``pane_unread``), as the captain's cycle promises. None said, none given."""
+    captain_state.set_watermark(alpha.id, "coder-1", 0)
+    pane = fleet_rec.panes["%1"]
+    rule = "─" * 40
+    suggested = "\x1b[39m\u276f\xa0\x1b[7mr\x1b[0;2mun the tests again\x1b[0m"
+    pane.screen = ["✻ done", rule, suggested, rule, "one", "two", "three", "four"]
+    unread = ok(actions.since("alpha", agent="coder-1"))
+    assert unread["pane_unread"] == screen_reader.NO_BOX_SAID
+    pane.screen = ["✻ done", rule, suggested, rule, "  ⏵⏵ auto mode on", ""]
+    read = ok(actions.since("alpha", agent="coder-1"))
+    assert "pane_unread" not in read
+    assert '\u276f (Claude Code suggests: "run the tests again", not typed)' in read["pane"]
+
+
 def test_since_still_answers_when_the_agents_pane_is_gone(
     alpha: ProjectInfo,
     agents: dict[str, FleetAgent],
@@ -2456,9 +2475,18 @@ def test_approve_prompt_answers_the_real_chooser_with_1(
     assert actions.BUNDLED_ACTIONS["unblock"] == ("press yes", "read_pane 20")
 
 
+def _at_its_box(fleet_rec: Fleet) -> Pane:
+    """coder-1 waiting at Claude Code's idle input box: the captain pastes into no Claude Code
+    pane whose box it cannot find (GS1)."""
+    pane = fleet_rec.panes["%1"]
+    pane.screen = list(shots.INPUT_BOX)
+    return pane
+
+
 def test_paste_is_one_bracketed_paste_and_never_an_enter(
     alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet
 ) -> None:
+    _at_its_box(fleet_rec)
     result = ok(actions.paste("alpha", "coder-1", "line one\nline two"))
     pane = fleet_rec.panes["%1"]
     assert pane.pastes == ["line one\nline two"]
@@ -2471,6 +2499,7 @@ def test_paste_submit_sends_exactly_one_enter_after_the_paste(
     alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet
 ) -> None:
     """One Enter for the whole paste — never one per newline (13013, acceptance line 2)."""
+    _at_its_box(fleet_rec)
     result = ok(actions.paste("alpha", "coder-1", "line one\nline two\n", submit=True))
     assert fleet_rec.panes["%1"].typed == [("paste", "line one\nline two\n"), ("keys", "Enter")]
     assert result["submitted"] is True
@@ -2489,10 +2518,39 @@ def test_an_enter_that_fails_after_the_paste_says_the_text_is_waiting_in_the_inp
         raise TmuxError("can't find pane: %1")
 
     monkeypatch.setattr(FakeServer, "send_keys", no_enter)
+    _at_its_box(fleet_rec)
     message = refused(lambda: actions.paste("alpha", "coder-1", "abc", submit=True))
     assert message.startswith("error: pasted 3 characters into coder-1 but the Enter failed")
     assert "do not paste it again" in message
     assert fleet_rec.panes["%1"].pastes == ["abc"], "the paste itself landed"
+
+
+@pytest.mark.parametrize(
+    ("screen", "said"),
+    [
+        (
+            [shots.TOP_RULE, "! ls -la", shots.RULE, "  ! for shell mode"],
+            screen_reader.SHELL_REFUSED,
+        ),
+        ([shots.TOP_RULE, "!\xa0", shots.RULE, "  ! for shell mode"], screen_reader.SHELL_REFUSED),
+        (["$ ", "ready"], screen_reader.NO_BOX_REFUSED),
+    ],
+    ids=["shell-draft", "bare-shell", "no-box"],
+)
+def test_paste_refuses_a_box_that_is_no_place_for_words(
+    alpha: ProjectInfo,
+    agents: dict[str, FleetAgent],
+    fleet_rec: Fleet,
+    screen: list[str],
+    said: str,
+) -> None:
+    """GS1 round 3: Claude Code's shell mode, where the pasted words would run as a shell
+    command, or a screen whose box the captain cannot find: nothing is pasted, and it says why."""
+    pane = fleet_rec.panes["%1"]
+    pane.screen = list(screen)
+    message = refused(lambda: actions.paste("alpha", "coder-1", "line one", submit=True))
+    assert message.startswith(f"refused: coder-1: {said} — nothing pasted"), message
+    assert pane.typed == []
 
 
 def test_paste_refuses_a_busy_pane(

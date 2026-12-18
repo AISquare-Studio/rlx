@@ -13,11 +13,13 @@ from aisquare.core.agent_adapters.claude_screen import FOOTER_LINES as FOOTER_LI
 from aisquare.core.agent_adapters.claude_screen import INPUT_LINE as INPUT_LINE
 from aisquare.core.agent_adapters.claude_screen import LIVE_SPINNER as LIVE_SPINNER
 from aisquare.core.agent_adapters.claude_screen import MODAL_FOOTER as MODAL_FOOTER
+from aisquare.core.agent_adapters.claude_screen import NO_BOX_REFUSED as NO_BOX_REFUSED
 from aisquare.core.agent_adapters.claude_screen import OPTION as OPTION
 from aisquare.core.agent_adapters.claude_screen import PANE_ESCAPES as PANE_ESCAPES
 from aisquare.core.agent_adapters.claude_screen import PROMPT_MARK as PROMPT_MARK
 from aisquare.core.agent_adapters.claude_screen import RATING as RATING
 from aisquare.core.agent_adapters.claude_screen import RULE as RULE
+from aisquare.core.agent_adapters.claude_screen import SHELL_MARK as SHELL_MARK
 from aisquare.core.agent_adapters.claude_screen import SPINNER_LINES as SPINNER_LINES
 from aisquare.core.agent_adapters.claude_screen import TAIL_LINES as TAIL_LINES
 from aisquare.core.agent_adapters.claude_screen import TRUST as TRUST
@@ -26,6 +28,8 @@ from aisquare.core.agent_adapters.claude_screen import YES_NO as YES_NO
 from aisquare.core.agent_adapters.claude_screen import background_tasks as background_tasks
 from aisquare.core.agent_adapters.claude_screen import box_drawn as box_drawn
 from aisquare.core.agent_adapters.claude_screen import box_idle as box_idle
+from aisquare.core.agent_adapters.claude_screen import box_mark as box_mark
+from aisquare.core.agent_adapters.claude_screen import box_unsafe as box_unsafe
 from aisquare.core.agent_adapters.claude_screen import composer_text as composer_text
 from aisquare.core.agent_adapters.claude_screen import dialog_region as dialog_region
 from aisquare.core.agent_adapters.claude_screen import input_box_at as input_box_at
@@ -34,6 +38,7 @@ from aisquare.core.agent_adapters.claude_screen import modal_showing as modal_sh
 from aisquare.core.agent_adapters.claude_screen import prompt_showing as prompt_showing
 from aisquare.core.agent_adapters.claude_screen import strip_escapes as strip_escapes
 from aisquare.core.agent_adapters.claude_screen import tail as tail
+from aisquare.core.agent_adapters.claude_screen import text_unsafe as text_unsafe
 from aisquare.core.agent_adapters.types import ScreenPrompt as Prompt
 
 __all__ = [
@@ -44,11 +49,13 @@ __all__ = [
     "INPUT_LINE",
     "LIVE_SPINNER",
     "MODAL_FOOTER",
+    "NO_BOX_REFUSED",
     "OPTION",
     "PANE_ESCAPES",
     "PROMPT_MARK",
     "RATING",
     "RULE",
+    "SHELL_MARK",
     "SPINNER_LINES",
     "TAIL_LINES",
     "TRUST",
@@ -58,6 +65,8 @@ __all__ = [
     "background_tasks",
     "box_drawn",
     "box_idle",
+    "box_mark",
+    "box_unsafe",
     "composer_text",
     "dialog_region",
     "input_box_at",
@@ -66,4 +75,5 @@ __all__ = [
     "prompt_showing",
     "strip_escapes",
     "tail",
+    "text_unsafe",
 ]

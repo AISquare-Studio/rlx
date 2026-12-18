@@ -963,16 +963,23 @@ def test_a_live_row_no_record_places_keeps_its_pane_from_stop_and_adopt(
     [
         (REAL_CHOOSER, "asking: a numbered choice"),  # Enter would pick "1. Yes"
         ([TOP_RULE, f"{MARK} half a thought", RULE, INPUT_BOX[3]], "a draft"),
-        ([], "busy, not at its empty prompt"),  # nothing drawn: no prompt to type at
+        # Nothing drawn: no input box to type into (GS1; it read as busy before).
+        ([], "cannot find Claude Code's input box on its screen"),
+        # Claude Code's shell mode, a draft in it or none: /exit would run as a command.
+        ([TOP_RULE, "! ls -la", RULE, "  ! for shell mode"], "shell mode"),
+        ([TOP_RULE, "!\xa0", RULE, "  ! for shell mode"], "shell mode"),
+        ([TOP_RULE, "% probe", RULE, INPUT_BOX[3]], 'starts with "%"'),
     ],
-    ids=["permission-chooser", "draft", "no-prompt"],
+    ids=["permission-chooser", "draft", "no-prompt", "shell-draft", "bare-shell", "unknown-mark"],
 )
 def test_adopt_types_nothing_into_a_dialog_a_draft_or_a_screen_with_no_prompt(
     world: World, tmux: PagedTmux, adopt_spy: AdoptSpy, screen: list[str], refusal: str
 ) -> None:
     """Review of #565, finding 2: Claude Code reads no empty prompt off its screen, so Adopt
     typed /exit and its Enter into whatever it showed. Its screen must read ready, with
-    nothing a line must not go into and no draft; anything else is the human's to finish."""
+    nothing a line must not go into and no draft; anything else is the human's to finish. A
+    box in Claude Code's shell mode, under a mark no reader knows, or not found at all is
+    said as what it is (GS1)."""
     claude = _by_pane(tmux_panes.read())[world.claude]
     plan = tmux_panes.plan_adopt(claude)
     tmux.screens[world.claude] = list(screen)

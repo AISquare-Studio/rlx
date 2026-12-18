@@ -742,6 +742,14 @@ def _refuse_unless_at_its_prompt(pane: Pane, plan: adopt_service.PanePlan, srv: 
             "then adopt"
         )
     if not reader.ready(screen):
+        # Its input box in Claude Code's shell mode, under a mark no reader knows, or not found
+        # at all, said as what it is (GS1): nothing is typed there.
+        unsafe = reader.unsafe_on_screen(lines) if reader.unsafe_on_screen is not None else None
+        if unsafe is not None:
+            raise PaneRefused(
+                f"{pane.where}: {unsafe}, so nothing is typed into it. Open it, clear its input "
+                "there, then adopt"
+            )
         raise PaneRefused(
             f"{pane.where} shows {adapter.label} busy, not at its empty prompt: open it, "
             "finish there, then adopt"

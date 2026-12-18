@@ -1745,6 +1745,9 @@ def _waiting_manager_on(
         assert manager.session_id is not None
         team_service.hook_session_start(manager.session_id, where.root, "startup")
         team_service.hook_stop(manager.session_id, where.root)
+        # Its pane shows Claude Code's idle input box: rlx types into no Claude Code pane
+        # whose box it cannot find (GS1).
+        server.draws_box = True
     server.set_command(manager.pane_id, "codex" if agent == "codex" else "claude")
     row = _row(manager.id)
     assert fleet_service.status_of(row).state == "waiting"

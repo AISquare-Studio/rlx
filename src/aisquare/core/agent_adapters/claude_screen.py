@@ -63,6 +63,42 @@ RULE = re.compile(r"^\s*[─━]{8,}(?: \S+ [─━]{1,8})?\s*$")
 name (T2b, 13383): the fleet launches every agent with --name, and Claude Code draws it
 there — a long rule, one space, the name, one space, a short closing run, nothing else."""
 INPUT_LINE = re.compile(r"^\s*" + PROMPT_MARK)
+SHELL_MARK = "!"
+"""The mark Claude Code draws at the start of its input box in its shell mode, where
+:data:`PROMPT_MARK` stands otherwise (measured on 2.1.352, GS1): a ``!`` typed into its empty
+box turns that mode on, and so does a paste that starts with one, and an Enter there runs what
+the box holds as a shell command. Backspace in its empty box turns it off. No other character
+changes the mark: ``#``, ``&``, ``%``, ``$``, ``>``, ``*``, ``~``, ``/``, ``@``, ``:``, ``|`` and
+``=`` typed alone stay text after the prompt, and vim mode keeps the prompt."""
+_ANY_MARK = re.compile(r"^\s*([^\w\s])(?=[ \xa0]|$)")
+"""What starts an input box's first row as a mark: one character that is no letter, digit or
+space, then a space (Claude Code's no-break one) or nothing."""
+NO_BOX_REFUSED = (
+    "rlx cannot find Claude Code's input box on its screen, so it cannot tell where typed "
+    "words would go"
+)
+"""Why nothing is typed into a Claude Code pane whose input box is not found
+(:func:`box_unsafe`): a layout no reader here knows, so its words may land anywhere."""
+SHELL_REFUSED = (
+    'its input box is in Claude Code\'s shell mode ("!"), where typed words would run as a '
+    "shell command"
+)
+"""Why nothing is typed into a Claude Code input box in its shell mode (:data:`SHELL_MARK`),
+whatever it holds: a draft after the mark is the owner's, and an empty one would run rlx's
+words as a command. fleet tell typed into an owner's ``!`` draft, and Claude Code ran the
+two joined as one command (GS1)."""
+MARK_REFUSED = (
+    'its input box starts with "{}", not Claude Code\'s \u276f prompt, so rlx cannot tell what '
+    "typed words would do there"
+)
+"""The same for a mark no reader here knows (:func:`box_unsafe`)."""
+SHELL_TEXT_REFUSED = (
+    'it starts with "!", which turns Claude Code\'s empty input box into its shell mode, where '
+    "it would run as a shell command"
+)
+"""Why a text that starts with :data:`SHELL_MARK` is never typed into Claude Code's input box
+(:func:`text_unsafe`): a paste that starts with one turns an empty box into its shell mode
+(measured on 2.1.352, GS1), and its Enter runs it."""
 OPTION = re.compile(r"^\s*(" + PROMPT_MARK + r"\s*)?(\d)[.)]\s+(\S.*)$")
 MODAL_FOOTER = re.compile(r"\b(?:esc to (?:cancel|clear|exit)|enter to confirm)\b", re.IGNORECASE)
 """A dialog's footer: ``Esc to cancel``, ``Enter to confirm`` and, on 2.1.318's ``/config``
@@ -335,8 +371,9 @@ def box_idle(lines: Sequence[str]) -> bool:
     return not any(LIVE_SPINNER.match(row) for row in above)
 
 
-def _box_bounds(rows: Sequence[str]) -> tuple[int, int] | None:
-    """The input box's two rules, top and bottom, or ``None`` (see :func:`input_box_at`)."""
+def _box_bounds(rows: Sequence[str], first: re.Pattern[str] = INPUT_LINE) -> tuple[int, int] | None:
+    """The input box's two rules, top and bottom, or ``None`` (see :func:`input_box_at`): a box
+    whose first input row ``first`` matches, the prompt mark's unless given."""
     end = len(rows)
     while end and not rows[end - 1].strip():
         end -= 1
@@ -352,7 +389,7 @@ def _box_bounds(rows: Sequence[str]) -> tuple[int, int] | None:
         if above < 0 or not RULE.match(rows[above]):
             continue
         body = rows[above + 1 : below]
-        if body and INPUT_LINE.match(body[0]):
+        if body and first.match(body[0]):
             return above, below
     return None
 
@@ -384,14 +421,20 @@ def composer_text(lines: Sequence[str]) -> str | None:
     a long draft wraps there, and a line break typed into it reads the same. ``""`` is an
     empty box (P0-W1a's delivery reads it; W2's draft guard will).
 
-    Measured in every theme 2.1.352 offers (GS1, :func:`_split_box_row`): what it draws there
+    Measured in every theme 2.1.352 offers (GS1, :func:`_read_box`): what it draws there
     itself, its suggested next prompt, a fresh session's placeholder, the queued-message hint
     during a turn and a command's argument hint, is dim in the dark themes and in its hint
-    colour in the light ones; typed text is in neither, and typing dismisses a suggestion.
+    colour in the light ones, and typing dismisses a suggestion. A dim run is its own anywhere;
+    a run in its hint colour only where its own text stands at rest, the cursor on the box's
+    first cell and nothing else after it: a custom theme may give a typed command that colour.
     Rows captured with their escapes stripped cannot tell the two apart, and Claude Code's own
     text read so is a draft: nothing types over it.
+
+    A box in Claude Code's shell mode (:data:`SHELL_MARK` where the prompt mark stands) holds a
+    draft, its mark and all, whatever follows it (``"!"`` alone included): the owner typed the
+    mark, and an Enter there runs the box as a shell command (GS1).
     """
-    box = _strict_box(lines)
+    box = _strict_box(lines) or _shell_box(lines)
     return _typed_in(lines, box) if box is not None else None
 
 
@@ -413,6 +456,67 @@ def _strict_box(lines: Sequence[str]) -> _Box | None:
         return None
     top, bottom = bounds
     return _Box(kept[top + 1 : bottom], kept[bottom + 1 :])
+
+
+def _marked_box(lines: Sequence[str]) -> tuple[_Box, str] | None:
+    """A box of the input box's shape among the last :data:`TAIL_LINES` rows that are not
+    blank, its first input row starting with any mark (:data:`_ANY_MARK`), and that mark; or
+    ``None``. Never read as Claude Code's own on its shape alone: Codex draws its composer
+    between two rules too, its mark U+203A."""
+    kept = [index for index, line in enumerate(lines) if PANE_ESCAPES.sub("", line).strip()]
+    kept = kept[-TAIL_LINES:]
+    rows = [PANE_ESCAPES.sub("", lines[index].rstrip()) for index in kept]
+    bounds = _box_bounds(rows, _ANY_MARK)
+    if bounds is None:
+        return None
+    top, bottom = bounds
+    found = _ANY_MARK.match(rows[top + 1])  # what _box_bounds matched it by
+    mark = found.group(1) if found is not None else ""
+    return _Box(kept[top + 1 : bottom], kept[bottom + 1 :]), mark
+
+
+def _shell_box(lines: Sequence[str]) -> _Box | None:
+    """Claude Code's input box in its shell mode (:data:`SHELL_MARK`), or ``None``."""
+    marked = _marked_box(lines)
+    return marked[0] if marked is not None and marked[1] == SHELL_MARK else None
+
+
+def box_mark(lines: Sequence[str]) -> str | None:
+    """The mark that starts Claude Code's input box on this screen (``lines`` as captured):
+    :data:`PROMPT_MARK` for its prompt, at whatever height a long text grew the box to,
+    :data:`SHELL_MARK` in its shell mode, or another a later Claude Code may draw; ``None``
+    where no box is found."""
+    if _strict_box(lines) is not None or _tall_box(lines) is not None:
+        return PROMPT_MARK
+    marked = _marked_box(lines)
+    return marked[1] if marked is not None else None
+
+
+def box_unsafe(lines: Sequence[str]) -> str | None:
+    """Why no text may be typed into Claude Code's input box on this screen (``lines`` as
+    captured), in plain words, or ``None`` for its prompt (``AgentScreen.unsafe_on_screen``,
+    GS1): its shell mode (:data:`SHELL_REFUSED`), a mark no reader here knows
+    (:data:`MARK_REFUSED`), or no box found (:data:`NO_BOX_REFUSED`). A box at its prompt with a
+    draft in it is not this reader's to refuse: the draft guard reads it.
+
+    fleet tell typed into an owner's ``!`` draft, and Claude Code ran the draft and the tell
+    joined as one shell command (GS1's tester, measured on 2.1.352): the box read as none, and
+    no box read as no draft. Asked of a pane known to run Claude Code alone: another agent's
+    screen has no box of Claude Code's, and would read as none."""
+    mark = box_mark(lines)
+    if mark == PROMPT_MARK:
+        return None
+    if mark is None:
+        return NO_BOX_REFUSED
+    return SHELL_REFUSED if mark == SHELL_MARK else MARK_REFUSED.format(mark)
+
+
+def text_unsafe(text: str) -> str | None:
+    """Why ``text`` may never be typed into Claude Code's input box, or ``None``: one that
+    starts with :data:`SHELL_MARK` turns an empty box into its shell mode as it is pasted
+    (:data:`SHELL_TEXT_REFUSED`), and its Enter runs it as a shell command (GS1). One space
+    before it keeps the prompt, measured."""
+    return SHELL_TEXT_REFUSED if text.startswith(SHELL_MARK) else None
 
 
 def _tall_box(lines: Sequence[str]) -> _Box | None:
@@ -440,11 +544,7 @@ def _tall_box(lines: Sequence[str]) -> _Box | None:
 def _typed_in(lines: Sequence[str], box: _Box) -> str:
     """What was typed into ``box``: its rows less Claude Code's own text, the mark dropped, the
     rows joined with a space and every run of blanks one."""
-    hints = _hint_colours([lines[index] for index in box.footer])
-    body = [
-        _split_box_row(lines[index].rstrip(), hints, marked=at == 0).typed
-        for at, index in enumerate(box.rows)
-    ]
+    body = [part.typed for part in _read_box(lines, box)[0]]
     if body:
         body[0] = INPUT_LINE.sub("", body[0], count=1)
     return " ".join(" ".join(row.replace("\xa0", " ").split()) for row in body).strip()
@@ -473,6 +573,13 @@ NO_HINT_SAID = (
 )
 """Said when the box holds coloured text and its footer shows none of the hints its colour is
 read from (:data:`FOOTER_HINT`): in a light theme that text may be Claude Code's own."""
+HINT_TYPED_SAID = (
+    "text in the input box is in Claude Code's hint colour where its own suggestion does not "
+    "stand, so rlx reads it as typed: it may be Claude Code's hint"
+)
+"""Said when text in the hint colour was read as typed (:func:`_read_box`): a command's
+argument hint after typed text, in a theme that draws it in a colour, or a typed command in a
+theme whose command colour is its hint colour."""
 
 
 def shown_rows(lines: Sequence[str]) -> PaneText:
@@ -483,7 +590,8 @@ def shown_rows(lines: Sequence[str]) -> PaneText:
     empty box at rest (:data:`SUGGESTED`: its mark drawn plain, as in every theme between
     turns, and :func:`box_idle`), :data:`HINTED` anywhere else. One row per row of
     ``lines``, each stripped of trailing blanks; with them, why its own text could not be told
-    from typed text, when it could not (:data:`NO_BOX_SAID`, :data:`NO_HINT_SAID`).
+    from typed text, when it could not (:data:`NO_BOX_SAID`, :data:`NO_HINT_SAID`,
+    :data:`HINT_TYPED_SAID`).
 
     Stripped of its escapes, the suggestion read as text in the box. Agents reading another
     agent's pane so took it for the owner's words, unsent: they held off typing, logged it as
@@ -491,14 +599,10 @@ def shown_rows(lines: Sequence[str]) -> PaneText:
     an Enter alone sends nothing (2.1.352, GS1). Text anywhere else on the screen (the
     transcript, the footer) stays as it is."""  # noqa: RUF002
     rows = [PANE_ESCAPES.sub("", line).rstrip() for line in lines]
-    box = _strict_box(lines) or _tall_box(lines)
+    box = _strict_box(lines) or _tall_box(lines) or _shell_box(lines)
     if box is None:
         return PaneText(rows, NO_BOX_SAID)
-    hints = _hint_colours([lines[index] for index in box.footer])
-    split = [
-        _split_box_row(lines[index].rstrip(), hints, marked=at == 0)
-        for at, index in enumerate(box.rows)
-    ]
+    split, hints = _read_box(lines, box)
     typed = INPUT_LINE.sub("", " ".join(part.typed for part in split), count=1).strip()
     at_rest = bool(split) and split[0].at_rest and box_idle(lines)
     said_as = SUGGESTED if not typed and at_rest else HINTED
@@ -507,8 +611,11 @@ def shown_rows(lines: Sequence[str]) -> PaneText:
         if said:
             quote = "'" if '"' in said and "'" not in said else '"'
             rows[index] = f"{part.typed.rstrip()} ({said_as.format(quote + said + quote)})"
-    unsure = hints is None and any(part.coloured for part in split)
-    return PaneText(rows, NO_HINT_SAID if unsure else None)
+    if hints is None and any(part.coloured for part in split):
+        return PaneText(rows, NO_HINT_SAID)
+    if any(part.hint_coloured for part in split):
+        return PaneText(rows, HINT_TYPED_SAID)
+    return PaneText(rows)
 
 
 def input_text(lines: Sequence[str]) -> str | None:
@@ -536,15 +643,29 @@ def input_text(lines: Sequence[str]) -> str | None:
 
 _SGR = re.compile(r"\x1b\[([0-9;:]*)m")
 
-FOOTER_HINT = re.compile(r"shift\+tab|\? for short|esc to inter|for agents")
-"""Claude Code's own hints in the footer under its input box, which it draws in the colour it
-draws its own text in the box (:func:`_hint_colours`): the mode line's ``(shift+tab to
-cycle)``, ``? for shortcuts`` in the default mode, ``esc to interrupt`` during a turn and
-``← for agents`` at rest, each read by its start: a narrow pane cuts them (36 columns:
-``? for shortc…``, ``esc to interr…``, and the mode line's dropped)."""
+FOOTER_HINT = re.compile(
+    r"shift\+tab|\? for short|esc to inter|for agents|to manage|manual mode on|^ \u00b7 $"
+)
+"""Claude Code's own hints on its mode row (:data:`MODE_ROW`), which it draws in the colour it
+draws its own text in the box (:func:`_hint_colours`): ``(shift+tab to cycle)``, ``? for
+shortcuts`` in the default mode, ``esc to interrupt`` during a turn, ``← for agents`` at rest,
+``↓ to manage`` past a background shell's count, ``⏸ manual mode on`` itself, and a `` · ``
+drawn alone between the row's parts, all of it in that colour (another mode's name and a
+background shell's count are in colours of their own), each read by its start: a narrow pane
+cuts them (36 columns: ``? for shortc…``, ``esc to interr…``, and the mode line's dropped). A
+light theme's footer with a background shell running (``⏵⏵ auto mode on · 1 shell``, text in
+the box), or a custom status line in manual mode, showed none of the first four (GS1's review,
+round 2; measured on 2.1.352). Asked only of the mode row: a custom status line's own text,
+on a row of its own, teaches nothing."""
+MODE_ROW = re.compile(r"^\s*(?:\u23f5\u23f5|\u23f8)")
+"""Claude Code's own row under its input box: its permission mode, ``⏵⏵`` or ``⏸`` first
+(``⏵⏵ auto mode on``, ``⏸ manual mode on``, ``⏸ plan mode on``), in every capture of 2.1.352.
+Hints are read off it alone: a custom status line's own words (``ready for agents``) are no
+hint of Claude Code's, whatever colour they are in."""
 
-_MARK = re.compile(r"\s*" + PROMPT_MARK + "[ \xa0]?")
-"""The mark that starts the box's first row, with its indent and the space after it."""
+_MARK = re.compile(r"\s*[" + PROMPT_MARK + SHELL_MARK + "][ \xa0]?")
+"""The mark that starts the box's first row, the prompt's or the shell mode's, with its indent
+and the space after it."""
 
 _COLOUR_ARGS = {"5": 2, "2": 4}
 """How many parameters after ``38``, ``48`` or ``58`` (a colour) belong to it, by the kind that
@@ -569,12 +690,14 @@ class _Run(NamedTuple):
 
 class _Split(NamedTuple):
     """One input row of the box: what was typed (the mark included, on the first), what Claude
-    Code drew there itself, whether the typed part holds coloured text, and whether the mark
-    is drawn plain, as at rest (grey or dim during a turn, in every theme)."""
+    Code drew there itself, whether the typed part holds coloured text and text in a hint
+    colour, and whether the mark is drawn plain, as at rest (grey or dim during a turn, in
+    every theme)."""
 
     typed: str
     drawn: str
     coloured: bool
+    hint_coloured: bool = False
     at_rest: bool = True
 
 
@@ -648,50 +771,82 @@ def _colour_spelled(args: Sequence[str]) -> str | None:
 
 
 def _hint_colours(footer: Sequence[str]) -> frozenset[str] | None:
-    """The colours Claude Code draws its own hints in on this screen, read off the footer rows
-    under its box (:data:`FOOTER_HINT`): the colour it draws its own text in the box in, in a
+    """The colours Claude Code draws its own hints in on this screen, read off its mode row
+    under its box (:data:`MODE_ROW`, :data:`FOOTER_HINT`): the colour it draws its own text in
+    the box in, in a
     light theme (GS1). Only a hint drawn without SGR 2 gives its colour: one drawn dim (dark-ansi
     draws it dim and white) is read as dim already, and its colour may be a typed one's. Empty
     when every hint is dim or in the default colour; ``None`` when the footer shows none."""
-    hints = [run for row in footer for run in _runs(row) if FOOTER_HINT.search(run.text)]
+    mode_rows = [row for row in footer if MODE_ROW.match(PANE_ESCAPES.sub("", row))]
+    hints = [run for row in mode_rows for run in _runs(row) if FOOTER_HINT.search(run.text)]
     if not hints:
         return None
     return frozenset(run.colour for run in hints if run.colour is not None and not run.dim)
 
 
-def _split_box_row(row: str, hints: frozenset[str] | None, *, marked: bool) -> _Split:
-    """An input row of the box as what was typed and what Claude Code drew there itself
-    (:class:`_Split`), ``hints`` its hint colours (:func:`_hint_colours`).
+def _read_box(lines: Sequence[str], box: _Box) -> tuple[list[_Split], frozenset[str] | None]:
+    """The box's input rows as what was typed and what Claude Code drew there itself
+    (:class:`_Split`, one per row), and its hint colours (:func:`_hint_colours`).
 
     Measured on 2.1.352 in each of its themes, dark, light, their daltonized and ansi ones and
     auto, at 256 colours and in truecolour (GS1): its own text (a suggested next prompt, a
     fresh session's placeholder, the queued-message hint, a command's argument hint) is dim
     (SGR 2) in the dark themes, and in the light ones in its hint colour, with no SGR 2
-    (``38;5;240``, ``38;2;95;95;95``, ``90``). Typed text is in the default colour, or in
-    the colour of a command (``/compact``), never one of those. So a run is Claude Code's when
-    it is dim or in a hint colour.
+    (``38;5;240``, ``38;2;95;95;95``, ``90``). Typed text is in the default colour, or in the
+    colour of a command (``/compact``) while the cursor is at its end.
 
-    ``marked``: the row starts with the mark, split off first, as the box's own: during a turn
-    the mark is drawn in the hint colour (dim in dark-ansi). The cursor is one reverse-video
-    cell, often with a colour change before its letter (``\x1b[7m\x1b[39mP\x1b[0;2mress
-    up…``), and its letter is on the side of the run right after it: the first letter of a
-    suggestion, or a typed one. Text whose style was stripped reads as typed."""
-    runs = _runs(row)
-    mark, at_rest = "", True
-    if marked:
-        mark, at_rest, runs = _mark_split(runs)
+    So a dim run is Claude Code's wherever it stands: a theme sets colours, never dim. A colour
+    never makes a run Claude Code's on its own: a custom theme may make its hint colour a
+    command's, and a typed ``/compact`` read as its suggestion, and rlx typed into it (GS1's
+    review, round 2). A run in a hint colour is Claude Code's only where its own text stands
+    at rest, as in every capture of it: the cursor on the box's first cell, one reverse-video
+    cell in the default colour, and every run after it in the box dim or in a hint colour.
+    Anywhere else a run in a hint colour is typed (``hint_coloured``, and
+    :data:`HINT_TYPED_SAID` says so), and so is anything uncertain: read as a draft, nothing
+    types over it.
+
+    The first row's mark is split off first (:func:`_mark_split`): during a turn it is drawn in
+    the hint colour (dim in dark-ansi). The cursor is one reverse-video cell, often with a
+    colour change before its letter (``\x1b[7m\x1b[39mP\x1b[0;2mress up…``). On the box's
+    first cell, nothing typed before it, its letter is on the side of the run right after it,
+    the first letter of a suggestion or a typed one; anywhere else it is a typed letter."""
+    hints = _hint_colours([lines[index] for index in box.footer])
     known = hints or frozenset()
-    own = [run.dim or (run.colour is not None and run.colour in known) for run in runs]
-    for at, run in enumerate(runs[:-1]):
-        if run.reverse and len(run.text) == 1:
-            own[at] = own[at + 1]
-    typed = [run for run, drawn in zip(runs, own, strict=True) if not drawn]
-    return _Split(
-        mark + "".join(run.text for run in typed),
-        "".join(run.text for run, drawn in zip(runs, own, strict=True) if drawn),
-        any(run.colour is not None for run in typed),
-        at_rest,
+    rows: list[tuple[str, bool, list[_Run]]] = []
+    for at, index in enumerate(box.rows):
+        runs = _runs(lines[index].rstrip())
+        mark, plain = "", True
+        if at == 0:
+            mark, plain, runs = _mark_split(runs)
+        rows.append((mark, plain, runs))
+    solid = [run for _, _, runs in rows for run in runs if run.text.strip()]
+    cursor = solid[0] if solid else None
+    at_rest = (
+        cursor is not None
+        and cursor.reverse
+        and len(cursor.text) == 1
+        and cursor.colour is None
+        and not cursor.dim
+        and len(solid) > 1
+        and all(not run.reverse and (run.dim or run.colour in known) for run in solid[1:])
     )
+    split: list[_Split] = []
+    for mark, plain, runs in rows:
+        own = [run.dim or (at_rest and run.colour in known) for run in runs]
+        for at, run in enumerate(runs[:-1]):
+            if run is cursor and run.reverse and len(run.text) == 1:
+                own[at] = own[at + 1]
+        typed = [run for run, drawn in zip(runs, own, strict=True) if not drawn]
+        split.append(
+            _Split(
+                mark + "".join(run.text for run in typed),
+                "".join(run.text for run, drawn in zip(runs, own, strict=True) if drawn),
+                any(run.colour is not None for run in typed if run.text.strip()),
+                any(run.colour in known for run in typed if run.text.strip()),
+                plain,
+            )
+        )
+    return split, hints
 
 
 def _mark_split(runs: Sequence[_Run]) -> tuple[str, bool, list[_Run]]:

@@ -14,6 +14,7 @@ from aisquare.core.agent_adapters.claude_screen import (
     background_tasks,
     box_drawn,
     box_idle,
+    box_unsafe,
     input_text,
     modal_showing,
     picker_opened,
@@ -255,6 +256,7 @@ class ClaudeCodeAdapter:
         suspended_on_screen=suspended_showing,
         background_on_screen=background_tasks,
         shown_on_screen=shown_rows,
+        unsafe_on_screen=box_unsafe,
     )
     #: ``--model`` alone: Claude Code has no ``-m`` ("unknown option '-m'").
     model_flags: tuple[str, ...] = (harness.MODEL_FLAG,)

@@ -258,6 +258,12 @@ class Delivered:
     one its Enter would have answered (``deliver_typed``'s ``dialog``, TL1). Nothing was typed,
     or, with ``in_box``, typed and never sent: it came up as the text went in. A caller says
     what is open, never "nothing types over"."""
+    unsafe: bool = False
+    """``refused`` is the input box's or the text's own, no draft's (GS1): Claude Code's shell
+    mode, a mark no reader knows, no box found on the screen, or a text that starts with ``!``.
+    Nothing was typed, or, with ``in_box``, the text went in as the box turned to its shell
+    mode and no Enter followed; either way a caller says ``refused`` as it stands, never
+    "nothing types over" or "once the box is clear"."""
 
 
 def holds(composer: str | None, text: str) -> bool:
@@ -344,7 +350,13 @@ def deliver_typed(
     The caller has waited for the pane to be ready (``fleet._type_prompt``: Claude Code's
     input box drawn, no dialog). ``reads_box``: the pane is Claude Code's, whose box this
     module reads (:func:`screen.input_text`: its box at whatever height a long text grew it to,
-    TL1). Then:
+    TL1). Then nothing is typed (``Delivered.refused``, GS1) for a text that starts with
+    ``!``, which turns an empty box into Claude Code's shell mode as it is pasted, nor at a box
+    drawn under a mark other than the prompt's (its shell mode, where the Enter runs the box as
+    a shell command, or a mark no reader here knows), asked before the draft guard, whose words
+    for it would be a draft's; nor, after the dialog reader, at a screen where no box is found:
+    a layout no reader here knows, where the text and its Enter could land anywhere. fleet tell
+    typed into an owner's ``!`` draft, and Claude Code ran the two joined as one command. Then:
 
     1. Paste (bracketed, as every paste is).
     2. Render check: read the box every :data:`RENDER_POLL`, up to :data:`RENDER_WAIT`,
@@ -375,6 +387,9 @@ def deliver_typed(
     proves that, so one Enter is all there is, as before.
     """
     owned = (text, *(one for one in ours if one != text))
+    unsafe = _unsafe_box(server, pane_id, text) if reads_box else None
+    if unsafe is not None:
+        return Delivered(TellResult("no", unsafe), None, 0, refused=unsafe, unsafe=True)
     if guard is not None:
         why = draft_guard(server, pane_id, ours=owned, quiet=guard)
         if why is not None:
@@ -385,8 +400,13 @@ def deliver_typed(
             why = f"its pane shows {showing}, where an Enter would answer it"
             return Delivered(TellResult("no", why), None, 0, refused=why, dialog=showing)
     # No box drawn is a screen this reader does not know (a layout it does not parse, a pane
-    # past its wait): nothing can prove the text still waits there, so one Enter, as before.
-    box = _composer(server, pane_id) if reads_box else None
+    # past its wait): its words could land anywhere, and nothing is typed there (GS1; one
+    # Enter went in before). A screen tmux will not show is the paste's to meet next.
+    seen = _box(server, pane_id) if reads_box else None
+    box = screen.input_text(seen) if seen is not None else None
+    if seen is not None and box is None:
+        why = screen.NO_BOX_REFUSED
+        return Delivered(TellResult("no", why), None, 0, refused=why, unsafe=True)
     reads_box = reads_box and box is not None
     left = (
         next((one for one in owned if holds(box, one)), None)
@@ -406,8 +426,18 @@ def deliver_typed(
         return Delivered(pasted, None, 0)
     if reads_box:
         deadline = monotonic() + RENDER_WAIT
-        while not holds(shown := screen.input_text(_box(server, pane_id) or []), text):
+        while not holds(shown := screen.input_text(drawn := _box(server, pane_id) or []), text):
             if monotonic() >= deadline:
+                if screen.box_mark(drawn) not in (None, screen.PROMPT_MARK):
+                    # Its box turned to Claude Code's shell mode as the text went in (the
+                    # owner's `!`): an Enter would run it as a shell command (GS1).
+                    why = (
+                        f"once {what} went in, {screen.box_unsafe(drawn)}: nothing was "
+                        f"pressed, and {what} may sit unsent in its input box"
+                    )
+                    return Delivered(
+                        TellResult("no", why), None, 0, refused=why, in_box=True, unsafe=True
+                    )
                 if shown:
                     # A human typed between the guard and the paste: their keys sit beside
                     # ours, and Enter would send both (review of #337). Nothing is pressed.
@@ -419,7 +449,7 @@ def deliver_typed(
                 break
             sleep(RENDER_POLL)
     sleep(gap)
-    if dialog is not None:
+    if dialog is not None or reads_box:
         # Right before the first Enter, the screen as it is now: a dialog that came up as the
         # text went in (a start's question, a permission prompt, Claude Code's account prompt)
         # takes the Enter for its highlighted choice, and a box no longer drawn was replaced by
@@ -453,6 +483,9 @@ def deliver_typed(
         came_up = dialog(lines, text) if dialog is not None else screen.modal_showing(lines)
         if came_up is not None:
             stopped = f"{came_up} came up"
+            break
+        if screen.box_mark(lines) not in (None, screen.PROMPT_MARK):
+            stopped = screen.box_unsafe(lines)  # its shell mode: an Enter would run it (GS1)
             break
         if not holds(screen.input_text(lines), text):
             if acked is None:  # no hook to ask: the box let go of it
@@ -490,7 +523,7 @@ def dialog_up(server: TmuxServer, pane_id: str, read: DialogRead) -> str | None:
 def held_at_the_enter(
     server: TmuxServer,
     pane_id: str,
-    read: DialogRead,
+    read: DialogRead | None,
     text: str,
     what: str,
     *,
@@ -501,18 +534,25 @@ def held_at_the_enter(
     with ``text`` (the agent's own input holding it is no dialog; an Enter at anything else it
     names answers that), or ``(None, why)`` where the pane's input box is one this module reads
     (``reads_box``, drawn before the paste) and none is drawn now: something no reader names
-    took its place. Either way the text went in and may sit unsent behind it, and ``why`` says
-    so. A box still drawn, empty, is a paste not drawn yet, and its Enter is pressed as before:
-    an Enter in an empty box sends nothing. A screen tmux will not show names nothing: the Enter
-    meets that tmux."""
+    took its place; or one drawn under a mark other than the prompt's (Claude Code's shell
+    mode, :func:`screen.box_unsafe`), where the Enter would run it as a shell command (GS1).
+    Either way the text went in and may sit unsent behind it, and ``why`` says so. A box still
+    drawn, empty, is a paste not drawn yet, and its Enter is pressed as before: an Enter in an
+    empty box sends nothing. A screen tmux will not show names nothing: the Enter meets that
+    tmux. ``read`` ``None``: no dialog is read, the box alone."""
     lines = _box(server, pane_id)
     if lines is None:
         return None
-    showing = read(lines, text)
+    showing = read(lines, text) if read is not None else None
     if showing is not None:
         return showing, (
             f"its pane shows {showing}, which came up as {what} went in, where an Enter would "
             f"answer it: nothing was pressed, and {what} may sit unsent in its input box"
+        )
+    if reads_box and screen.box_mark(lines) not in (None, screen.PROMPT_MARK):
+        return None, (
+            f"once {what} went in, {screen.box_unsafe(lines)}: nothing was pressed, and {what} "
+            "may sit unsent in its input box"
         )
     if reads_box and screen.input_text(lines) is None:
         return None, (
@@ -520,6 +560,24 @@ def held_at_the_enter(
             "sit unsent in it"
         )
     return None
+
+
+def _unsafe_box(server: TmuxServer, pane_id: str, text: str) -> str | None:
+    """Why ``text`` may not go into Claude Code's input box on ``pane_id`` whatever its draft
+    and its dialogs, in plain words, or ``None`` (GS1): a text that starts with its shell mark,
+    which turns an empty box into its shell mode as it is pasted (:func:`screen.text_unsafe`),
+    or a box drawn under a mark other than the prompt's (:func:`screen.box_unsafe`: its shell
+    mode, where an Enter runs the box as a shell command, or a mark no reader here knows). No
+    box found at all is :func:`deliver_typed`'s to refuse, after the dialog reader, which names
+    what stands there instead. A screen tmux will not show names nothing: the paste meets that
+    tmux next."""
+    unsafe = screen.text_unsafe(text)
+    if unsafe is not None:
+        return unsafe
+    lines = _box(server, pane_id)
+    if lines is None or screen.box_mark(lines) is None:
+        return None
+    return screen.box_unsafe(lines)
 
 
 def _composer(server: TmuxServer, pane_id: str) -> str | None:

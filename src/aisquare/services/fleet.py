@@ -10703,6 +10703,16 @@ def _type_prompt(
             pane, box, notes, done, folder=folder, to=to, wait=False
         ):
             return "no", None
+        # Not up: the line waits in the pty's buffer for Claude Code to read as it starts, no
+        # box drawn yet and none to read, and no one's draft in it. Never one that starts
+        # with `!`, which Claude Code would read as its shell mode (GS1).
+        unsafe = claude_screen.text_unsafe(prompt) if box is not None else None
+        if unsafe is not None:
+            notes.append(
+                f"the prompt was NOT typed: {unsafe}. Send it once the agent is up, without "
+                f"the `!`: {_send_it_later(*to)}"
+            )
+            return "no", None
         notes.append(
             f"the agent did not come up within {PROMPT_TIMEOUT:.0f} s — prompt typed anyway"
         )
@@ -10712,7 +10722,7 @@ def _type_prompt(
         notes,
         done,
         to=to,
-        reads_box=box is not None,
+        reads_box=box is not None and ready,
         agent_id=agent_id,
         guard=guard,
         gap=_enter_gap(adapter),
@@ -10782,6 +10792,14 @@ def _typed_prompt(
         notes.append(
             f"the prompt was NOT sent: {delivered.refused}. Read its input box before you send it "
             f"again: {_send_it_later(*to)}"
+        )
+        return "no", None
+    if delivered.refused is not None and delivered.unsafe:
+        # Its box in Claude Code's shell mode, under a mark no reader knows, or not found, or
+        # a prompt that would turn it into the shell mode (GS1): said as it is.
+        notes.append(
+            f"the prompt was NOT typed: {delivered.refused}. Send it once the agent is at its "
+            f"empty prompt: {_send_it_later(*to)}"
         )
         return "no", None
     if delivered.refused is not None:
@@ -10881,10 +10899,12 @@ def _at_input_box(
     for longer than that, the accepted trade-off: the second may reach the trust question).
     The folder-trust question, which can follow it, is :func:`_past_trust_prompt`'s. A
     screen still at the notes, or at another dialog (``screen``'s :meth:`AgentScreen.modal`),
-    is not typed into: its Enter would answer the dialog. Any other screen with no box ready
-    (:meth:`AgentScreen.ready`) by the deadline is typed into as before, and the note says
-    so. A screen tmux will not show is typed as before. Without ``wait``, one look. Read off
-    the pane its launch record places (:meth:`PlacedPane.captured`).
+    is not typed into: its Enter would answer the dialog. Nor is any other screen with no box
+    ready (:meth:`AgentScreen.ready`) by the deadline: rlx types into no Claude Code pane whose
+    box it cannot find, and the note says so (GS1; it was typed into before). A screen tmux will
+    not show is typed as before. Without ``wait``, one look, and only a dialog refuses (the
+    agent not up yet: its pty's buffer takes the line). Read off the pane its launch record
+    places (:meth:`PlacedPane.captured`).
     """
     deadline = _monotonic() + (PROMPT_TIMEOUT if wait else 0.0)
     pressed = 0
@@ -10937,8 +10957,11 @@ def _at_input_box(
             if wait:
                 notes.append(
                     f"Claude Code did not draw its input box within {PROMPT_TIMEOUT:.0f} s "
-                    "— prompt typed anyway"
+                    "— the prompt was NOT typed: rlx types into no Claude Code pane whose box "
+                    "it cannot find, where its words could land anywhere. Send it once its "
+                    f"box is up: {_send_it_later(*to)}"
                 )
+                return False
             return True
         _sleep(_POLL_INTERVAL)
 
@@ -12597,7 +12620,9 @@ def tell(
             # as the text went in (`in_box`), and no Enter followed it (TL1).
             said = _at_a_dialog(done.dialog, adapter, project, pasted=done.in_box)
             return TellResult("no", noted(said, agent))
-        if done.refused is not None and done.in_box:
+        if done.refused is not None and (done.in_box or done.unsafe):
+            # Typed and left unsent; or nothing typed for the box's or the text's own sake
+            # (GS1): either said as it stands.
             return TellResult("no", noted(done.refused, agent))
         if done.refused is not None:
             return TellResult("no", noted(f"{done.refused}, which nothing types over", agent))
@@ -22097,7 +22122,10 @@ def quiet_prompt_refusal(agent: FleetAgent) -> str | None:
     if dialog is not None:
         return f"{dialog} is showing"
     if not pane_screen.ready(placement.agent, lines):
-        return "it is not idle at its prompt"
+        # Its input box in Claude Code's shell mode, under a mark no reader knows, or not found
+        # at all, said as what it is (GS1); a box at its prompt with a turn running is busy.
+        unsafe = pane_screen.input_unsafe(placement.agent, lines)
+        return unsafe or "it is not idle at its prompt"
     if claude_screen.composer_text(lines):
         return "a draft is in its input box"
     try:

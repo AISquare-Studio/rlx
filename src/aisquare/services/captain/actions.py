@@ -598,9 +598,13 @@ def _since(target: ProjectInfo, agent: str | None, advance: bool) -> Outcome:
 
     pane: list[str] | None = None
     pane_error: str | None = None
+    pane_unread: str | None = None
     if row is not None and row.ended_at is None:
         try:
-            pane = _pane_tail(fleet.placed_row(row), READ_DEFAULT).rows
+            tail = _pane_tail(fleet.placed_row(row), READ_DEFAULT)
+            # Its rows as `read_pane` gives them, and its word when Claude Code's own text in
+            # the input box could not be told from the owner's, as the cycle promises (GS1).
+            pane, pane_unread = tail.rows, tail.unread
         except (TmuxError, fleet.FleetError) as exc:
             # Said, not swallowed: the board's events still answer the question
             # (they are read above, from the store), and the result says the tail
@@ -620,22 +624,21 @@ def _since(target: ProjectInfo, agent: str | None, advance: bool) -> Outcome:
         said = f"{agent} has not joined the board — its pane only"
     if pane_error is not None:
         said += " (its pane could not be read)"
-    return Outcome(
-        {
-            "project": target.id,
-            "agent": agent,
-            "from_seq": mark,
-            "to_seq": to_seq,
-            "events": [_event(event) for event in events],
-            "truncated": truncated,
-            "pane": pane,
-            "pane_error": pane_error,
-            "advanced": False,
-            "said": said,
-        },
-        said=said,
-        after=moved,
-    )
+    data: dict[str, Any] = {
+        "project": target.id,
+        "agent": agent,
+        "from_seq": mark,
+        "to_seq": to_seq,
+        "events": [_event(event) for event in events],
+        "truncated": truncated,
+        "pane": pane,
+        "pane_error": pane_error,
+        "advanced": False,
+        "said": said,
+    }
+    if pane_unread is not None:
+        data["pane_unread"] = pane_unread
+    return Outcome(data, said=said, after=moved)
 
 
 def _tell(target: ProjectInfo, label: str, text: str) -> Outcome:
@@ -987,7 +990,15 @@ def _press(target: ProjectInfo, label: str, key: str) -> Outcome:
 def _paste(target: ProjectInfo, label: str, text: str, submit: bool = False) -> Outcome:
     if not text:
         raise Refused("nothing to paste")
-    agent, _, srv, _ = _ready(target, label, verb="pasted")
+    agent, _, srv, lines = _ready(target, label, verb="pasted")
+    # Into its input box, where no prompt is showing for the paste to answer: never one in
+    # Claude Code's shell mode, where the text would run as a shell command, under a mark no
+    # reader knows, or one not found at all (GS1).
+    unsafe = (
+        screen.input_unsafe(agent, lines) if screen.prompt_showing(agent, lines) is None else None
+    )
+    if unsafe is not None:
+        raise Refused(f"{label}: {unsafe} — nothing pasted")
     srv.paste(agent.pane_id, text)  # one bracketed paste: its newlines submit nothing
     if submit:
         try:

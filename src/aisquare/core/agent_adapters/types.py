@@ -722,6 +722,16 @@ class AgentScreen:
     words. What ``fleet peek`` prints and the captain's ``read_pane`` hands its model
     (``services.captain.screen.pane_as_text``). ``None``: the rows with their escapes
     stripped, as they are."""
+    unsafe_on_screen: Callable[[Sequence[str]], str | None] | None = None
+    """Why no text may be typed into the agent's own input on this screen (the rows as
+    captured, escapes kept), in plain words, or ``None`` where it may (GS1). Claude Code's
+    ``claude_screen.box_unsafe``: its input box in its shell mode (``!`` where its prompt
+    mark stands), where typed words run as a shell command, a mark no reader here knows, or
+    no box found at all. fleet tell typed into an owner's ``!`` draft, and Claude Code ran
+    the two joined as one command. Asked where rlx types into an input it does not see ready
+    (``services.captain.screen.input_unsafe``): the fleet's ``/compact`` and its auto-stop,
+    Adopt, the captain's paste; ``services.delivery`` asks Claude Code's own before every
+    paste and every Enter. ``None``: the screen is not read for it."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else

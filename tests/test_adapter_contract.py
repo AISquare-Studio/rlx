@@ -2494,13 +2494,14 @@ def test_a_transcripts_records_are_its_lines_newest_first_each_at_its_offset(
     ]
 
 
-def test_the_screen_is_one_optional_reader_of_fifteen_parts() -> None:
+def test_the_screen_is_one_optional_reader_of_sixteen_parts() -> None:
     """``AgentAdapter.screen``: the screen-reading capabilities are one ``AgentScreen``, each
-    of its fifteen parts optional, and none of them on ``AgentCapabilities`` any more.
+    of its sixteen parts optional, and none of them on ``AgentCapabilities`` any more.
     ``suspended_on_screen`` is CZ1's; ``background_on_screen`` is AS1's: what runs in the
     background of the agent's own, as its screen counts it; ``input_on_screen`` is TL1's: its
     own input at any height, which the dialog guard reads as no dialog; ``shown_on_screen`` is
-    GS1's: the rows in plain text, Claude Code's suggested next prompt said as one."""
+    GS1's: the rows in plain text, Claude Code's suggested next prompt said as one; and
+    ``unsafe_on_screen`` GS1's too: why no text may be typed into its input now."""
     from dataclasses import fields
 
     from aisquare.core.agent_adapters.types import AgentCapabilities, AgentScreen
@@ -2521,6 +2522,7 @@ def test_the_screen_is_one_optional_reader_of_fifteen_parts() -> None:
         "background_on_screen",  # AS1
         "input_on_screen",  # TL1
         "shown_on_screen",  # GS1
+        "unsafe_on_screen",  # GS1
     }
     assert {f.name for f in fields(AgentScreen)} == parts
     assert all(f.default is None for f in fields(AgentScreen))
