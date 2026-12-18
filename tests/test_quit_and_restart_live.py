@@ -19,11 +19,13 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 from textual.widgets import Button
@@ -516,7 +518,18 @@ def _paused() -> list[FleetAgent]:
     return [row for row in (_row(k.agent_id) for k in quit_choices.waiting()) if row.paused_at]
 
 
-RESTART_EVERY_AGENT = "quit_choices.restart_agents(on_step=say, carry_environment=True)"
+RESTART_HELD_AFTER_ONE = """
+pause = fleet.pause_agent
+def held(*args, **kwargs):
+    receipt = pause(*args, **kwargs)
+    if not seen:
+        seen.append(receipt)
+        sys.stdin.readline()
+    return receipt
+fleet.pause_agent = held
+quit_choices.restart_agents(on_step=say, carry_environment=True)
+"""
+"""The menu bar's restart, held once it has paused its first agent until it is sent a line."""
 
 
 @pytest.mark.parametrize("restarted_by", ["the app", "the menu bar"])
@@ -526,9 +539,25 @@ def test_resume_agents_pressed_during_a_restart_loses_nobody(
     """tester-qr1's presses (board 13247), through the real app: *Restart agents*, Escape, then
     the Manager tab's *Resume agents* for a project whose agents have just been paused, with
     the button right there. It lost four to six agents of eight, in a restart of the app's own
-    and in one the menu bar ran. Refused now, in plain words, and everybody is back."""
+    and in one the menu bar ran. Refused now, in plain words, and everybody is back.
+
+    The restart is held while its first agent is down, so that the presses land in it however
+    slow the machine: on a slow runner it had brought everyone back before the dialog had read
+    who was paused, and there was nothing left to refuse."""
     monkeypatch.setattr(login_session, "remote_session", lambda: False)
     menu_bar: list[subprocess.Popen[str]] = []
+    pressed = threading.Event()
+    pause = fleet_service.pause_agent
+    held: list[Any] = []
+
+    def hold_after_one(*args: Any, **kwargs: Any) -> Any:
+        receipt = pause(*args, **kwargs)
+        if not held:
+            held.append(receipt)
+            pressed.wait(60)
+        return receipt
+
+    monkeypatch.setattr(fleet_service, "pause_agent", hold_after_one)
 
     async def go() -> list[str]:
         app = FleetApp(refresh_seconds=3600, doctor=lambda: [])
@@ -540,20 +569,29 @@ def test_resume_agents_pressed_during_a_restart_loses_nobody(
                 await pilot.pause()
                 await pilot.press("escape")  # its progress, hidden
             else:
-                menu_bar.append(_child(RESTART_EVERY_AGENT))
+                menu_bar.append(_child(RESTART_HELD_AFTER_ONE))
             await settle_until(app, _paused, group="nothing-runs-here", timeout=60)
             (first, *_) = _paused()
             app.post_message(BulkAsked("resume", first.project_id))
-            await settle_page(app, group="nothing-runs-here")
-            if isinstance(app.screen, ConfirmBulk):  # another process's: refused as it starts
-                await settle_until(
-                    app,
-                    lambda: not app.screen.query_one("#bulk-confirm", Button).disabled,
-                    group="nothing-runs-here",
-                )
-                app.screen.query_one("#bulk-confirm", Button).press()
-            await settle_until(app, lambda: told, group="nothing-runs-here")
+            if restarted_by == "the menu bar":  # another process's: refused as it starts
+
+                def confirm() -> Button | None:
+                    if not isinstance(app.screen, ConfirmBulk):
+                        return None
+                    button = app.screen.query_one("#bulk-confirm", Button)
+                    return None if button.disabled else button
+
+                await settle_until(app, confirm, group="nothing-runs-here", timeout=60)
+                button = confirm()
+                assert button is not None, "the dialog offers the paused agent"
+                button.press()
+            await settle_until(app, lambda: told, group="nothing-runs-here", timeout=60)
             refused = list(told)
+            pressed.set()
+            for child in menu_bar:
+                assert child.stdin is not None
+                child.stdin.write("go on\n")
+                child.stdin.flush()
             await settle_until(
                 app,
                 lambda: not quit_choices.waiting() and quit_choices.plan().agents == 4,
