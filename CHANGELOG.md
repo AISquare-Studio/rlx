@@ -33,9 +33,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A native Kimi Code agent asks you before a force push, a remote branch, tag or repository
   deleted, or a pull request merged, in the commands rlx can read (experimental).** In each
   Kimi Code mode that asks, Kimi Code shows its own approval with the command. In *Never
-  Ask*, where nobody would answer, rlx refuses the command and tells the agent why. A command
-  rlx cannot read well enough to be sure of is handled the same way: asking about a harmless
-  one costs you one answer. It is a check of the commands the agent runs, not a sandbox: a
+  Ask*, where nobody would answer, rlx refuses the command and tells the agent why, for the
+  rest of a session that has run in it. A command rlx cannot read well enough to be sure of,
+  or in time, is handled the same way: asking about a harmless one costs you one answer. It is a check of the commands the agent runs, not a sandbox: a
   push from inside a script the agent wrote gets past it, so keep branch protection on the
   branches that matter.
 - **Native Kimi Code accounts, each signed in with Kimi's own sign-in (experimental).**
@@ -79,7 +79,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A Kimi Code account no longer asks Kimi for K3, which Kimi retired on 2026-12-18.** rlx
+- **A Kimi Code (beta) account no longer asks Kimi for K3, which Kimi retired on 2026-12-18.** rlx
   stopped offering `k3` and `k3-256k`, and whatever still names one now runs `k3.1-pro`, the
   model [Kimi's notice](https://www.kimi.com/code/docs/en/kimi-code/models.html) names in their
   place. A `--model k3` you type says so when it launches. A role, a team profile or a Spawn

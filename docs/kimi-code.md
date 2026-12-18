@@ -658,22 +658,25 @@ about nothing at all.
 (`python -E -P -m aisquare hook kimi-asks`), and one `[[permission.rules]]` ask rule. Write
 and Edit go through it for a read-only agent alone (above); a home connected by an earlier
 rlx has the hook on Bash only, and its next launch adds the other two. The hook joins lines
-continued with a backslash, drops
-comments as a shell would, splits each command into shell words, and reads every command in
-it: after `&&`, `;`, pipes and new lines; inside `if`, `while`, `until`, `for`, `case`,
-functions, `{ }` and `( )`; in `sh -c` and `bash -c` (whatever options come before or after
-the `-c`), `eval`, `trap`, `$(…)` and backquotes, inside double quotes too; behind variable
-prefixes such as `GIT_SSH_COMMAND=…`, wrappers such as `env`, `sudo`, `setsid` or `flock`,
-the string `env -S` splits, `find -exec`, `script -c`, `su -c`, `npx -c`, and `git -C <dir>`;
-in the command `ssh` runs on another machine and what `tmux` types into a pane or runs; in
-PowerShell's `-Command` and cmd's `/c`; and behind a launcher it has no list for, such as
-`uv run git push -f` or `poetry run`, from the `git`, `gh` or `sh -c` among its words. It
-reads short options given together (`curl -sX DELETE`), `$'…'` quoting and brace lists
-(`{a,b}`) as the shell expands them. A program counts by its name in any case and at any
-path (`/usr/bin/GIT` runs git on macOS), and a URL's host in any case. A
-here-document's body is taken out of its command first, as a shell takes it, and read as a
-script of its own. It isn't a shell, so where it can't know, it asks (see below). When it
-finds one of the commands above:
+continued with a backslash, drops comments as a shell would, splits each command into shell
+words, and reads every command in it: after `&&`, `;`, pipes and new lines; inside `if`,
+`while`, `until`, `for`, `case`, functions, `{ }` and `( )`; in `sh -c` and `bash -c`
+(whatever options come before or after the `-c`) and other shells' `-c` (`zsh`, `ksh`,
+`mksh`, `fish`, `csh`, `tcsh`, `nu`, `xonsh`), `eval`, `trap`, `$(…)` and backquotes, inside
+double quotes too; behind variable prefixes such as `GIT_SSH_COMMAND=…`, wrappers such as
+`env`, `sudo`, `setsid` or `flock`, the string `env -S` splits, `find -exec`, `script -c`,
+`su -c`, `npx -c`, `watch`, `hyperfine`, `nix-shell --run`, and `git -C <dir>`; in what git
+runs for `git submodule foreach`, `git rebase -x`, `git bisect run` and `git filter-branch`;
+in the command `ssh` runs on another machine and the one its `ProxyCommand` runs here, and
+what `tmux` types into a pane or runs; in PowerShell's `-Command` and cmd's `/c`; and behind
+a launcher it has no list for, such as `uv run git push -f` or `poetry run`, from the `git`,
+`gh` or `sh -c` among its words, with what a pipe or a here-document feeds the launcher
+(`docker exec -i c sh`, `uv run python -`, and `ssh host python3 -`). It reads short options
+given together (`curl -sX DELETE`), `$'…'` quoting and brace lists (`{a,b}`) as the shell
+expands them. A program counts by its name in any case and at any path (`/usr/bin/GIT` runs
+git on macOS), and a URL's host in any case. A here-document's body is taken out of its
+command first, as a shell takes it, and read as a script of its own. It isn't a shell, so
+where it can't know, it asks (see below). When it finds one of the commands above:
 
 - In Always Ask or Ask When Needed, it puts a no-op line in front,
   `: rlx asks a person first, a force push &&`, and the ask rule makes Kimi Code show its
@@ -688,6 +691,9 @@ finds one of the commands above:
   can't open, a line cut short, or a mode it doesn't know), or the ask rule isn't in
   `config.toml` (a `[permission]` that writes `rules = [...]` inline can't take it), the
   hook refuses too, and the reason names what's missing.
+- Once a session has run in Never Ask, rlx reads it as Never Ask for the rest of that
+  session, even after a switch back to asking, which rlx can't be sure Kimi Code made.
+  Start a new session to be asked again.
 - The no-op line works in bash and sh, which is where Kimi Code runs Bash commands: bash or
   `/bin/sh`, and Git Bash on Windows. If `KIMI_SHELL_PATH` points Kimi Code at another
   program on Windows, the hook refuses these commands instead.
@@ -700,18 +706,26 @@ harmless command rather than let through one it can't read:
   `git push origin "$(git branch --show-current)"`. This is by design: under Never Ask such a
   push is refused, and the agent is told to write the branch, or `HEAD`, instead;
 - code only the shell has, where the text names `git push` or `gh pr merge`/`delete`/`api`:
-  `$CMD`, `eval $CMD`, `bash -c "$CMD"`, `eval "$(printf …)"`, `source <(…)`, a shell fed by
-  `xargs`. A program at a path under a variable, such as `"$VENV/bin/python"`, counts as
-  that program, as `./bin/python` would;
+  `$CMD`, `eval $CMD`, `bash -c "$CMD"`, `eval "$(printf …)"`, `source <(…)`, `bash <(…)`, a
+  shell fed by `xargs`. A program at a path under a variable, such as `"$VENV/bin/python"`,
+  counts as that program, as `./bin/python` would;
 - `git $CMD` or `gh pr $ACTION`, `xargs` or `parallel` feeding `git` or `gh`, a script fed
-  to a shell on stdin, a GraphQL query read from a file or a variable, and text it can't
-  split into words that names `git`, `gh` or an HTTP client;
+  to a shell on stdin, a GraphQL query read from a file, stdin or a variable (a JSON body is
+  read as GitHub decodes it, escapes and all), a `curl` config file (`-K`), and text it
+  can't split into words that names `git` or `gh`, or an HTTP client beside GitHub's API or
+  a write to a URL in a variable. An API path is read as GitHub routes it: percent-escapes
+  decoded, and `repositories/<id>` as the repository;
 - a brace list in the words of a `git push`, a git setting or a `gh` command (outside the
   text of a field, a query, a body or a title), such as `git push origin {main,dev}`: read
   as the shell expands it, and asked about too;
 - another language's code given on its command line or in a here-document, such as
-  `python3 -c`, `perl -e`, `node -e`, `ruby -e` or `osascript -e`, when its text names
-  `git` and `push`, `gh` and a merge or delete, or a write to GitHub's API;
+  `python3 -c`, `perl -e`, `node -e`, `tsx -e`, `ruby -e` or `osascript -e`, and a command
+  line given to a program that runs it in a language of its own (IPython, Julia, Expect,
+  Vim, Emacs, a debugger, sqlite3's `.shell`) or to a shell rlx reads only roughly (`csh`,
+  `nu`, `xonsh`), when its text names `git` and `push`, `gh` and a merge or delete, or a
+  write to GitHub's API (a method named `push`, as in JavaScript's `out.push(x)`, counts
+  only beside a force or a delete); the same for a git setting given with `git -c` that runs
+  a command;
 - an API request whose method is a variable, such as `gh api -X "$METHOD"`, on a path some
   method rewrites or deletes;
 - a `DELETE`, `PATCH`, `PUT` or `POST` (or a body) through `curl`, `wget` or `http` to a URL
@@ -719,7 +733,9 @@ harmless command rather than let through one it can't read:
   refusal says to write the URL out;
 - a script nested more than six deep (`eval` in `eval` in …), whatever it holds; a command
   of more than 32,768 characters, which rlx doesn't read at all; and one that would take rlx
-  more than a few seconds to read. Under Never Ask the refusal says the command is too long
+  more than a few seconds to read. The hook also refuses on its own 20 seconds after it
+  starts, whatever it is doing, well before Kimi Code's 60-second limit, past which Kimi Code
+  would run the command unasked. Under Never Ask the refusal says the command is too long
   and to run it as shorter commands;
 - a setting that makes a later plain push rewrite or delete: an alias that pushes, a
   remote's push refspecs, or mirroring. That covers one set with `git -c`, in
@@ -744,14 +760,18 @@ It is a check, not a sandbox. It reads the commands the agent runs, not the file
 so some things still get past it: a push from inside a script the agent wrote, another
 language's code that does not spell the command out, or that reaches the program through a
 pipe or a file, an alias or a function set up by one command and used by the next (git's,
-gh's or the shell's), a command another program runs from its own settings or input rather
-than from its words, or a request to GitHub's API through a client it doesn't know. So keep
-branch protection on the branches that matter.
+gh's or the shell's), a command another program runs from its own settings, its own files
+or its input rather than from its words, a program it has no list for that runs a command
+line it is given, a request to GitHub's API through a client it doesn't know, or an agent
+that edits its own session's records other than by adding to them. So keep branch
+protection on the branches that matter.
 
 The hook uses only the standard library and runs before rlx's command line loads, because
 Kimi Code lets a hook that times out through. `rlx agents disconnect kimi` takes out the hook
 and the rule together, and the settings rlx's launches wrote in `config.toml` and `tui.toml`
-where you had set none: each such line is marked as rlx's, and one you changed is kept.
+where you had set none: each such line is marked as rlx's, and one you changed is kept. Your
+own files keep their line endings, and a file rlx made (`config.toml` when connect made it,
+`tui.toml` and the migration marker when a launch did) is removed once nothing else is in it.
 
 ### What rlx does differently for it
 
