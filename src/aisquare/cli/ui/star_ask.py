@@ -153,7 +153,8 @@ class StarAsk:
         self.starred = False
         """``star.json`` said starred at the open, or since: nothing more is read or asked."""
         self.asked = False
-        """An ask showed in this run: no other will."""
+        """An ask was made in this run (counted, and shown unless a rule came as it was
+        written): no other will."""
         self.looking = False
         """A look at ``gh`` runs: a good moment meanwhile waits for none."""
         self.done_seq: int | None = None
@@ -240,24 +241,31 @@ class StarAsk:
         self.app.set_timer(NOTE_LOOK_SECONDS, self._after_note)
 
     def _update_busy(self, now: float) -> bool:
-        """Whether the update's ask must wait: a toast shows, the reopen's word on the agents
-        has yet to come, or UP1's note has yet to show (``notify`` posts it, and a timer can run
-        before the app has taken it in). Busy, the look comes again, while
-        :data:`QUIET_WAIT_AT_MOST` allows."""
+        """Whether the update's ask must wait (:meth:`_update_waits`). Busy, the look comes
+        again, while :data:`QUIET_WAIT_AT_MOST` allows."""
+        busy = self._update_waits(now)
+        if busy:
+            self._quiet_since = None
+            if now - self._note_since < QUIET_WAIT_AT_MOST:
+                self.app.set_timer(NOTE_LOOK_SECONDS, self._after_note)
+        return busy
+
+    def _update_waits(self, now: float) -> bool:
+        """Whether the update's ask must wait, and nothing else: a toast shows, the reopen's
+        word on the agents has yet to come, or UP1's note has yet to show (``notify`` posts it,
+        and a timer can run before the app has taken it in)."""
         shown = [n.message for n in self.app._notifications]
         if self._note is not None and self._note in shown:
             self._note_seen = True
-        waited = now - self._note_since
-        busy = (
+        return (
             bool(shown)
             or self._reattach == "pending"
-            or (self._note is not None and not self._note_seen and waited < NOTE_SHOWS_WITHIN)
+            or (
+                self._note is not None
+                and not self._note_seen
+                and now - self._note_since < NOTE_SHOWS_WITHIN
+            )
         )
-        if busy:
-            self._quiet_since = None
-            if waited < QUIET_WAIT_AT_MOST:
-                self.app.set_timer(NOTE_LOOK_SECONDS, self._after_note)
-        return busy
 
     # --- the frame ------------------------------------------------------------------------
 
@@ -378,14 +386,20 @@ class StarAsk:
 
     def _show_ask(self, trigger: star.Trigger) -> None:
         """The ask, counted: the card, else ST1's toast. Should a need, a dialog, silence or
-        the setting turned off have come while it was written, it does not show: counted and
-        rested, as one closed."""
+        the setting turned off have come while it was written, or for the update's ask a toast
+        or the reopen's trouble, it does not show: counted and rested, as one closed. Read with
+        :meth:`_update_waits`, not :meth:`_update_busy`: this ask is spent, and no look is to
+        come again for it."""
         moment = self.moment(trigger)
         if (
             moment.needs_you
             or moment.dialog_open
             or not self._setting_on()
             or getattr(self.app, "silenced", False)
+        ):
+            return
+        if trigger == star.UPDATED and (
+            self._reattach == "trouble" or self._update_waits(time.monotonic())
         ):
             return
         self.card = star_card.show_card(

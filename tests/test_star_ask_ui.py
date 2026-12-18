@@ -956,6 +956,32 @@ def test_a_rule_broken_while_the_ask_is_written_holds_it_back_counted(
     assert state.asks == 1 and state.snoozed_until is not None, "counted and rested"
 
 
+def test_a_toast_raised_while_the_update_s_ask_is_written_holds_it_back_counted(
+    seams: Seams, held_write: Held
+) -> None:
+    """MINOR 4 of review 13282: the update's ask is never shown beside another toast. One that
+    came while the ask was looked at held it back; one raised while its count was written did
+    not, and the ask showed beside it. Read again as the ask shows: not shown, counted and
+    rested, as for the app's other rules. Without a toast, the same ask shows (the control in
+    :func:`test_another_release_since_the_last_open_is_an_update_too`)."""
+    begun, let_go = held_write
+    _state(version="0.10.2")
+
+    async def go(app: Host, pilot: Pilot[None]) -> tuple[int, bool]:
+        asker = StarAsk(app)
+        asker.star_opened()
+        assert await until(pilot, begun.is_set), "the update's ask's write never began"
+        _toast_now(app, "another word")
+        let_go.set()
+        await settle_workers(app, group=star_ask.STAR_WORKER)
+        await pilot.pause()
+        return asks_on_any_screen(app), asker.asked
+
+    assert drive(go) == (0, True), "not shown beside the toast, and no other ask in this run"
+    state = star.load_state()
+    assert state.asks == 1 and state.snoozed_until is not None, "counted and rested"
+
+
 def test_an_ask_whose_count_cannot_be_written_does_not_show(
     seams: Seams, monkeypatch: pytest.MonkeyPatch
 ) -> None:

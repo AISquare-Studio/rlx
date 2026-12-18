@@ -125,7 +125,8 @@ class ExperimentalSection(Vertical):
         self._view_owed = True
 
     def keep_the_view(self) -> None:
-        """Another tab brought to the front: no scroll is owed any more."""
+        """Another tab brought to the front, or App settings opened for anything but this
+        section: no scroll is owed any more."""
         self._view_owed = False
 
     def on_show(self) -> None:

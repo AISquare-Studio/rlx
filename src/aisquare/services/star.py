@@ -216,9 +216,10 @@ class StarState:
     snoozed_until: datetime | None = None
     """No ask before this: an ask closed or left to time out (:data:`SNOOZE`)."""
     asks: int = 0
-    """How many asks have shown."""
+    """How many asks were made: each counted as it was about to show (:func:`record_ask`),
+    one a rule then held back included."""
     last_ask_at: datetime | None = None
-    """When the last one showed."""
+    """When the last one was made."""
     opened_page_at: datetime | None = None
     """When a click opened rlx's page, or gave its address (:data:`PAGE_REST`)."""
     open_days: list[str] = field(default_factory=list)

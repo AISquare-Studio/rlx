@@ -24,7 +24,7 @@ before), Display all 10, as before.
 from __future__ import annotations
 
 import pytest
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.geometry import Region
 from textual.pilot import Pilot
 from textual.widget import Widget
@@ -276,6 +276,137 @@ def test_a_tab_chosen_before_the_layout_takes_back_the_captain_links_scroll() ->
     scroll, most = drive(go, size=(80, 24))
     assert most > 0, "the tab is longer than its view"
     assert scroll == 0, "at its top"
+
+
+async def _far_down(app: FleetApp) -> None:
+    """App settings open on *Agent settings*, *Advanced* unfolded and the tab at its top (the
+    fold scrolls itself into view as it opens): the Captain box far below the fold at 80x24,
+    so a scroll to it, or one missed, shows."""
+    app.post_message(AppSettingsSelected())
+    await settle(app)
+    app.query_one(f"#{AGENT_ADVANCED}", Collapsible).collapsed = False
+    await settle(app)
+    app.query_one("#agent-settings", VerticalScroll).scroll_home(animate=False)
+    await settle(app)
+
+
+def _captain_in_view(app: FleetApp) -> list[bool]:
+    agent = app.query_one("#agent-settings")
+    return [
+        _whole(app.query_one(wid), agent.region) for wid in ("#captain-toggle", "#captain-agent")
+    ]
+
+
+def test_a_tab_picked_just_before_the_captain_link_keeps_the_links_scroll() -> None:
+    """MINOR 1 of review 13282: a tab picked, then the *Captain* link handled before that tab's
+    ``TabActivated`` reached the page. The late message let go of the scroll the link owed, as
+    it named a tab other than *Agent settings*, and the page landed at its top. What lets the
+    scroll go is the tab at the front as the message is handled: *Agent settings*, the link's."""
+
+    async def go(pilot: Pilot[None]) -> tuple[int, str, list[bool]]:
+        app = fleet_app(pilot)
+        await _far_down(app)
+        tabs = app.query_one("#app-settings-tabs", TabbedContent)
+        tabs.active = DISPLAY_TAB
+        await settle(app)
+        with app.batch_update():
+            tabs.active = REMOTE_TAB  # picked: its message still on its way to the page
+            await app.on_app_settings_selected(AppSettingsSelected(EXPERIMENTAL))  # handled first
+            for _ in range(LINK_ROUNDS):
+                await pilot.pause()
+            unlaid = app.query_one(ExperimentalSection).region.area
+        await settle_until(app, lambda: all(_captain_in_view(app)))
+        return unlaid, tabs.active, _captain_in_view(app)
+
+    unlaid, tab, captain = drive(go, size=(80, 24))
+    assert unlaid == 0, "the premise: the screen looked before the layout"
+    assert tab == AGENT_TAB
+    assert captain == [True, True], "the Captain box and its agent, whole in view"
+
+
+@pytest.mark.parametrize("opened", ["from-another-tab", "first-open"])
+def test_app_settings_opened_after_the_link_was_left_unlaid_does_not_jump(opened: str) -> None:
+    """MINOR 2 of review 13282: the *Captain* link, then another page before App settings was
+    laid out. The scroll the link owed stayed owed, and the next plain opening of App settings
+    jumped to the Captain box. An opening that names no section lets it go (a page never laid
+    out takes no Hide to drop it on): *Agent settings* opens at its top. From another tab of
+    App settings, and as its first opening."""
+
+    async def go(pilot: Pilot[None]) -> tuple[int, float, float]:
+        app = fleet_app(pilot)
+        if opened == "from-another-tab":
+            await _far_down(app)
+            app.query_one("#app-settings-tabs", TabbedContent).active = REMOTE_TAB
+        await settle(app)
+        with app.batch_update():
+            app.post_message(AppSettingsSelected(EXPERIMENTAL))
+            for _ in range(LINK_ROUNDS):
+                await pilot.pause()
+            app.query_one(f"#{AGENT_ADVANCED}", Collapsible).collapsed = False
+            unlaid = app.query_one(ExperimentalSection).region.area
+            await app.action_welcome()  # another page, before the layout
+            for _ in range(LINK_ROUNDS):
+                await pilot.pause()
+        await settle(app)
+        app.post_message(AppSettingsSelected())  # App settings again, no section named
+        agent = app.query_one("#agent-settings")
+        await settle_until(app, lambda: agent.region.area > 0)
+        await settle(app)
+        return unlaid, agent.scroll_y, agent.max_scroll_y
+
+    unlaid, scroll, most = drive(go, size=(80, 24))
+    assert unlaid == 0, "the premise: the link's scroll was owed when the page was left"
+    assert most > 100, "the tab is far longer than its view"
+    assert scroll == 0, "at its top, not at the Captain box"
+
+
+def test_the_captain_links_scroll_is_spent_once() -> None:
+    """Mutant (a) of review 13282: the link's scroll, once the layout gave it, is owed no more.
+    The person scrolls back up; the tab's body laid out afresh in place (hidden and shown: the
+    section is shown again) leaves the view where they put it."""
+
+    async def go(pilot: Pilot[None]) -> tuple[float, float]:
+        app = fleet_app(pilot)
+        await _far_down(app)
+        app.query_one("#app-settings-tabs", TabbedContent).active = REMOTE_TAB
+        await settle(app)
+        with app.batch_update():
+            app.post_message(AppSettingsSelected(EXPERIMENTAL))
+            for _ in range(LINK_ROUNDS):
+                await pilot.pause()
+        agent = app.query_one("#agent-settings")
+        await settle_until(app, lambda: all(_captain_in_view(app)))
+        landed = agent.scroll_y
+        agent.scroll_home(animate=False)
+        await settle(app)
+        agent.display = False
+        await settle(app)
+        agent.display = True
+        await settle(app)
+        return landed, agent.scroll_y
+
+    landed, scroll = drive(go, size=(80, 24))
+    assert landed > 100, "the link landed on the Captain box"
+    assert scroll == 0, "where the person scrolled it, after the section showed again"
+
+
+def test_the_captain_link_from_agent_settings_itself_scrolls_to_its_section() -> None:
+    """Mutant (b) of review 13282: the link with *Agent settings* already at the front and laid
+    out. No layout is to come that lays the section out, so its scroll is not owed to one: it
+    comes after the next refresh, from the tab's top down to the Captain box."""
+
+    async def go(pilot: Pilot[None]) -> tuple[float, list[bool], list[bool]]:
+        app = fleet_app(pilot)
+        await _far_down(app)
+        agent = app.query_one("#agent-settings")
+        top, before = agent.scroll_y, _captain_in_view(app)
+        app.post_message(AppSettingsSelected(EXPERIMENTAL))
+        await settle_until(app, lambda: all(_captain_in_view(app)))
+        return top, before, _captain_in_view(app)
+
+    top, before, after = drive(go, size=(80, 24))
+    assert top == 0 and before == [False, False], "the premise: at its top, the box out of view"
+    assert after == [True, True], "the Captain box and its agent, whole in view"
 
 
 def _shown(widget: Widget, body: Widget) -> bool:

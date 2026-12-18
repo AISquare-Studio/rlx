@@ -21,8 +21,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   time it opened instead of resting 8 days.
 - **The board's select mode (`v`) opens at the Stream's newest line every time.** Now and
   then it opened at the oldest, most often on a busy machine.
-- **Settings ▸ Experimental lands on App settings' Experimental section every time.** Now and
-  then it opened at the top of *Agent settings* instead, most often with *Advanced* open.
+- **Settings ▸ Experimental scrolls to App settings' Experimental section once the tab is laid
+  out.** Now and then it scrolled before, found nothing to scroll to, and opened at the top of
+  *Agent settings* instead, most often with *Advanced* open.
 
 ## [0.10.5] - 2026-12-15
 
