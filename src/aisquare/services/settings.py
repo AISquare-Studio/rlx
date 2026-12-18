@@ -506,11 +506,19 @@ def what_it_changes(key: str, stored: str) -> str | None:
             f"{redaction_off_said(RedactionLevel.off)} What is kept on this machine is unchanged."
         )
     if key == "fleet.busy_hold_minutes":
+        from aisquare.services.fleet import span_said
+
         minutes = float(stored)
-        span = f"{minutes * 60:g} s" if minutes < 1 else f"{minutes:g} min"
+        if minutes <= 0:
+            return (
+                "Agents held while the machine is busy may try again at once, and each try "
+                "reads the machine again; with 0, no burst of new agents is counted, so the "
+                "burst guard is off."
+            )
         return (
             "Agents held while the machine is busy still wait 15 s at most; this sets how long "
-            f"a burst of new agents counts ({span}), and can make a hold shorter, never longer."
+            f"a burst of new agents counts ({span_said(minutes)}), and can make a hold shorter, "
+            "never longer."
         )
     return None
 

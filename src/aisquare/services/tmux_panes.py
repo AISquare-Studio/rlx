@@ -678,6 +678,7 @@ def adopt(
     role: str = "coder",
     config: FleetSettings | None = None,
     listed: Callable[[], list[Process]] | None = None,
+    press: fleet_service.PersonsPress | None = None,
 ) -> AdoptReceipt:
     """Adopt ``pane``'s agent as ``plan`` (the one the confirm showed) says: quit it at its
     exit command, wait for it to let its conversation go, and resume that conversation in an
@@ -687,7 +688,12 @@ def adopt(
     conversation, with every refusal of adopt's still clear (``adopt.plan_pane``), and at its
     empty prompt, where the exit command and its Enter answer nothing else (a dialog's
     default, a draft the command would join). :class:`PaneRefused` or ``adopt.AdoptRefused``
-    otherwise, with nothing typed."""
+    otherwise, with nothing typed.
+
+    And the fleet's admission (``fleet.ask_admission``, with ``press``, the person's press of
+    *Adopt*, AD1): asked after it, the agent was quit first, and a hold left it stopped and
+    not adopted. Held, ``fleet.BusyHeld`` as it is (the page offers *Spawn anyway*); refused
+    otherwise, :class:`PaneRefused` saying so. Either way nothing is typed: it runs on."""
     config = config or fleet_service.settings()
     now, srv = _again(pane, config, listed)
     _require_adoptable(now)
@@ -698,6 +704,14 @@ def adopt(
             "nothing was quit"
         )
     _refuse_unless_at_its_prompt(now, fresh, srv)
+    try:
+        fleet_service.ask_admission(fresh.project, role, press=press)
+    except fleet_service.BusyHeld:
+        raise  # said in the person's words by the page, with Spawn anyway
+    except fleet_service.FleetError as exc:
+        raise PaneRefused(
+            f"{exc} — nothing was quit: {fresh.agent_label} runs on in {now.where}"
+        ) from exc
     srv.send_literal(now.pane_id, fresh.exit_command)
     _sleep(_KEY_GAP)
     srv.send_keys(now.pane_id, "Enter")
@@ -709,7 +723,7 @@ def adopt(
                 f"its {fresh.exit_command}: nothing was adopted, and it is left running"
             )
         _sleep(_POLL)
-    spawned = adopt_service.adopt(str(fresh.transcript), role=role)
+    spawned = adopt_service.adopt(str(fresh.transcript), role=role, press=press)
     return AdoptReceipt(spawned, fresh, _close_if_dead(now, srv), now.siblings)
 
 

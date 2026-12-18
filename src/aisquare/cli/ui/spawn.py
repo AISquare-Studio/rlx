@@ -121,8 +121,9 @@ hold an earlier spawn left. Held, the dialog says so in two plain lines (what is
 what another agent would do) with the numbers in a dim line under them, and offers *Spawn
 anyway* beside *Spawn* and *Cancel*. *Spawn* again checks again: still busy, the same words
 with the new numbers; calm, it spawns. *Spawn anyway* starts the agent over that hold and no
-other refusal, and the fleet logs it as the person's choice. It lives here alone: nothing an
-agent can reach (a command, a flag, a setting) asks for it.
+other refusal, and the fleet logs it as the person's choice. It lives in the app alone, here
+and beside a hold of the app's other spawn buttons (an agent's *Restart*, the two *Adopt*s:
+``busy_hold``): nothing an agent can reach (a command, a flag, a setting) asks for it.
 
 The spawn runs in a thread worker (tmux, git and the first-prompt wait take
 seconds) with ``exit_on_error=False``, the Manager tab's pattern: a
@@ -780,6 +781,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         """What the user had typed, kept while the manager role locks the field."""
         self._spawning = False
         self._answer: tuple[Worker[Any], WorkerState] | None = None
+        self._held: fleet_service.BusyHeld | None = None
+        """The hold the status line says (AD1), until a press, or a change of what the next
+        press would do, takes it and *Spawn anyway* away."""
         """A spawn's answer that found another screen on top of this one, kept until this
         dialog is the active screen again (review of #240, finding 5)."""
         self._sources, self._sources_unavailable = (
@@ -1271,8 +1275,14 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                 yield Static(id="spawn-status")
                 yield Static(id="spawn-busy-details")
                 with Horizontal(id="spawn-buttons"):
-                    # Shown on auto admission's hold of this dialog's press alone (AD1).
-                    yield Button("Spawn anyway", id="spawn-anyway")
+                    # Shown on auto admission's hold of this dialog's press alone (AD1), for
+                    # what the form said when it was held; asks first to take over, as Spawn.
+                    yield ConfirmButton(
+                        "Spawn anyway",
+                        armed_label="Take over? click again",
+                        asks=False,
+                        id="spawn-anyway",
+                    )
                     # Asks in place only to take over (:meth:`_apply_handoff`).
                     yield ConfirmButton(
                         "Spawn",
@@ -1482,6 +1492,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             self._validate()
             return
         old, self._role = self._role, role
+        self._show_busy(None)  # the hold said was the last role's press (AD1)
         old_defaults, new_defaults = self._defaults(old), self._defaults(role)
         self._relabel(old)
         switch = self.query_one("#spawn-worktree", Switch)
@@ -2148,6 +2159,13 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         submit = self.query_one("#spawn-submit", ConfirmButton)
         submit.disarm()  # armed for what the form said before
         submit.asks = take_over
+        # The hold said was another press's (another teammate, Fork or Take over): Spawn anyway
+        # beside a Take over it never held took the teammate over with no ask (AD1, tester's
+        # early note). And it asks first to take over, whatever was held.
+        self._show_busy(None)
+        anyway = self.query_one("#spawn-anyway", ConfirmButton)
+        anyway.disarm()
+        anyway.asks = take_over
         if label.disabled and not self._label_fixed():
             label.value = self._prefill  # a take-over's lock, never the user's typing
         if source is None:
@@ -2189,6 +2207,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             prompt.disabled = True
             submit.label = "Take over"
             submit.armed_label = Text.assemble("Stop ", agent.label, "? click again")
+            anyway.armed_label = submit.armed_label
             note = (
                 f"{agent.label} is stopped when Take over is pressed a second time (the first "
                 "asks), and the new agent takes over its claims, its task and its tree, "
@@ -2686,11 +2705,17 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
 
     def _show_busy(self, held: fleet_service.BusyHeld | None) -> None:
         """Say ``held`` in the status line, its numbers dim under it, and offer *Spawn anyway*;
-        ``None`` hides all three (a new press, another project, the dialog opening)."""
-        anyway = self.query_one("#spawn-anyway", Button)
+        ``None`` hides all three (a new press; another project, teammate, Fork or Take over, or
+        role; the dialog opening), the status line only if it says a hold."""
+        anyway = self.query_one("#spawn-anyway", ConfirmButton)
         anyway.display = held is not None
-        self._note("#spawn-busy-details", held.details if held else None, style="dim")
         if held is None:
+            anyway.disarm()
+        self._note("#spawn-busy-details", held.details if held else None, style="dim")
+        was, self._held = self._held, held
+        if held is None:
+            if was is not None:
+                self._note("#spawn-status", None)
             return
         status = self.query_one("#spawn-status", Static)
         status.update(Text.assemble((held.headline, "bold"), "\n", held.consequence))

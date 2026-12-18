@@ -1763,7 +1763,10 @@ def test_the_captain_counts_toward_its_home_busy_floor_and_the_wake_agrees(
 
 #: Each site that counts a project's agents, or every project's, and what it counts them for.
 COUNTS = {
-    "spawn": "the fixed cap and auto admission",
+    # AD1: spawn's admission is its own function, which ``ask_admission`` asks too (a tmux
+    # pane's Adopt, before the agent there is quit).
+    "_admission": "the fixed cap and auto admission (spawn's, and ask_admission's)",
+    "_counted_ids_of": "a person's burst hold: which of its new agents still run",
     "_verify_cap": "the fixed cap's settlement, and the busy floor's",
     "_after_stopping_finished": "auto admission's count after it stopped finished workers",
     "_verify_burst": "the burst's settlement",
@@ -1801,17 +1804,25 @@ def test_every_count_of_a_projects_agents_is_made_by_the_one_function() -> None:
     around = {
         name: sorted(queries & called(functions[name]))
         for name in [*COUNTS, "capacity", "_admit_by_load", "_admit_by_burst"]
-        if name != "spawn" and queries & called(functions[name])
+        if queries & called(functions[name])
     }
     assert not around, f"count the store's rows themselves: {around}"
     written = [
         name for name, fn in functions.items() if "live_fleet_agent_ids_written" in called(fn)
     ]
     assert written == ["_counted_agents"], written
-    lens = [
-        ast.unparse(call)
-        for call in ast.walk(functions["spawn"])
-        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "len"
-    ]
-    assert "len(_counted_agents(store, project.id))" in lens, lens
-    assert not {"len(standing)", "len(live)"} & set(lens), "spawn counts by its own rows"
+    assert "_admission" in called(functions["spawn"]), "spawn admits through the one admission"
+    assert "_admission" in called(functions["ask_admission"])
+
+    def lens(name: str) -> list[str]:
+        return [
+            ast.unparse(call)
+            for call in ast.walk(functions[name])
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "len"
+        ]
+
+    assert "len(_counted_agents(store, project.id))" in lens("_admission"), lens("_admission")
+    for name in ("spawn", "_admission"):
+        assert not {"len(standing)", "len(live)"} & set(lens(name)), f"{name} counts its rows"
