@@ -341,8 +341,8 @@ def test_accounts_add_help_opens_kimi_and_ergo_with_their_beta_mark(
     )
     result = CliRunner().invoke(app, ["accounts", "add", "--help"])
     assert result.exit_code == 0, result.output
-    rows = {
-        flag: next(line for line in result.output.splitlines() if f" {flag} " in line)
+    rows = {  # each flag's own row in the options box, not the intro that names it
+        flag: next(line for line in result.output.splitlines() if f"│ {flag} " in line)
         for flag in ("--kimi", "--ergo", "--agent")
     }
     opens = r"{flag}\s+(?:<bool>\s+)?{kind} \(beta\): a Claude Code account"
