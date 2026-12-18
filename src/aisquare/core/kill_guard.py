@@ -46,6 +46,7 @@ every agent, it imports the standard library alone (some 30 ms), never the CLI.
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import functools
 import json
@@ -53,6 +54,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
@@ -211,15 +213,30 @@ _PLAIN_QUOTED = re.compile(r'[^\\"`$]+')
 """Text with nothing in it for the shell to read, outside quotes and inside them."""
 _VALUES = 256
 """The most values a word with parameters is read as: past it, refused."""
+_LONGEST = 262_144
+"""The most characters a value joined from others may have: past it, it is a hole that nothing is
+known of (:data:`_GROWN`), and so is whatever it is joined to."""
+_JOINED = 16_000_000
+"""The most characters all joining together may make, some fifteen times the most a real command
+was seen to take: past it, refused. It bounds the memory reading takes, on every system."""
+WATCH_SECONDS = 5.0
+"""How long the hook's process may take, whatever it does: past it, it refuses (:func:`_watch`).
+Half of what Claude Code gives it, after which the command would run."""
+_MEMORY = 512 * 1024 * 1024
+"""The most memory reading may take, where the system says how much it took."""
 
 # What a word holds that the shell fills in when it runs: one private-use character of the
 # word's text stands for each (so a split, a strip or a path's last part keeps it whole), by its
 # index in `_Word.holes`.
 _FIRST_HOLE, _LAST_HOLE = "\ue000", "\uf8ff"
 _HOLES = re.compile(f"[{_FIRST_HOLE}-{_LAST_HOLE}]")
+_PIECES = re.compile(f"{_HOLES.pattern}|[^{_FIRST_HOLE}-{_LAST_HOLE}]+")
+"""A word's parts: each expansion, and the text between."""
 _NAMES_A_KILLER = re.compile(rf"\b({'|'.join(sorted(_PATTERN_KILLERS))}|kill|fuser)\b")
 _PARAM, _SUB, _UNREAD, _FILED = "parameter", "substitution", "unread", "filed"
 _PROCESS = "process substitution"
+_GROWN = "grown"
+"""A value past what is read (:data:`_LONGEST`): refused as a program, in a script, as a target."""
 _SCRIPT_OF_A_SHELL = "sh(-c)"
 """What a ``-c`` script is kept as where a function's name is: it has arguments of its own."""
 
@@ -263,7 +280,7 @@ class _Word:
 
     def add_hole(self, hole: _Hole, *, quoted: bool) -> None:
         if len(self.holes) > ord(_LAST_HOLE) - ord(_FIRST_HOLE):
-            raise _unreadable("a word of that many expansions")
+            raise _TooMany(_unreadable("a word of that many expansions").said)
         self.text += chr(ord(_FIRST_HOLE) + len(self.holes))
         self.bare.append(not quoted)
         self.quoted = self.quoted or quoted
@@ -271,27 +288,33 @@ class _Word:
 
     def joined(self, other: _Word) -> _Word:
         """This word and ``other`` after it, as one."""
-        both = _Word(self.text, self.quoted or other.quoted, [*self.bare], [*self.holes])
-        if not _HOLES.search(other.text):
-            both.text += other.text
-            both.bare += other.bare
-            return both
-        for at, char in enumerate(other.text):
-            hole = other.hole_of(char)
-            quoted = not (at < len(other.bare) and other.bare[at])
-            if hole is not None:
-                both.add_hole(hole, quoted=quoted)
-            else:
-                both.add_text(char, quoted=quoted)
-        both.quoted = self.quoted or other.quoted
+        _Clock.still_reading(len(self.text))
+        both = _Word(self.text, self.quoted, [*self.bare], [*self.holes])
+        both.add_word(other)
         return both
+
+    def add_word(self, other: _Word) -> None:
+        _Clock.still_reading(len(other.text))
+        either = self.quoted or other.quoted
+        if not _HOLES.search(other.text):
+            self.text += other.text
+            self.bare += other.bare
+        else:
+            for at, char in enumerate(other.text):
+                hole = other.hole_of(char)
+                quoted = not (at < len(other.bare) and other.bare[at])
+                if hole is not None:
+                    self.add_hole(hole, quoted=quoted)
+                else:
+                    self.add_text(char, quoted=quoted)
+        self.quoted = either
 
     def hole_of(self, char: str) -> _Hole | None:
         return self.holes[ord(char) - ord(_FIRST_HOLE)] if _HOLES.match(char) else None
 
     def expansions(self, text: str | None = None) -> list[_Hole]:
         """The expansions in ``text``, a part of this word's (all of it by default)."""
-        found = (self.hole_of(char) for char in (self.text if text is None else text))
+        found = map(self.hole_of, _HOLES.findall(self.text if text is None else text))
         return [hole for hole in found if hole is not None]
 
     def part(self, start: int, end: int | None = None) -> _Word:
@@ -455,7 +478,12 @@ class _Refused(Exception):
 
 
 class _TooMany(_Refused):
-    """Of a word whose parameters give it more values than are read (:data:`_VALUES`)."""
+    """Of a word of more values (:data:`_VALUES`) or expansions than are read."""
+
+
+class _Spent(_Refused):
+    """Of a command that took all the time or joining there is: the one refusal that ends the
+    reading wherever it is, also while it only gathers names."""
 
 
 def _stops(what: str) -> _Refused:
@@ -478,14 +506,17 @@ def _faulted(fault: Exception) -> str:
 
 
 class _Clock:
-    """The processor time left to read one command (:data:`_SECONDS`)."""
+    """The processor time left to read one command (:data:`_SECONDS`), and the characters that
+    may still be joined for it (:data:`_JOINED`)."""
 
     ends = float("inf")
+    joins = _JOINED
 
     @classmethod
-    def still_reading(cls) -> None:
-        if time.process_time() > cls.ends:
-            raise _unreadable("a command this long or this tangled")
+    def still_reading(cls, joining: int = 0) -> None:
+        cls.joins -= joining
+        if cls.joins < 0 or time.process_time() > cls.ends:
+            raise _Spent(_unreadable("a command this long or this tangled").said)
 
 
 def refusal(command: str, *, pid_env: str | None = None) -> str | None:
@@ -494,7 +525,7 @@ def refusal(command: str, *, pid_env: str | None = None) -> str | None:
     agent's own pid, the root of the process groups that are its own (:func:`_owns_group`)."""
     text = _HOLES.sub("\ufffd", command)
     line = _Line(pid_env, gathering=True)
-    _Clock.ends = time.process_time() + _SECONDS
+    _Clock.ends, _Clock.joins = time.process_time() + _SECONDS, _JOINED
     try:
         _verdict(text, line, depth=0)
         if line.functions:  # what each call gives a function, now that all it does is known
@@ -539,8 +570,8 @@ def _verdict(text: str, line: _Line, *, depth: int, within: str | None = None) -
                 line.within = command.within
                 try:
                     _judge(command, line, depth=depth, upstream=pipeline[:at])
-                except _Refused:
-                    if not line.gathering:
+                except _Refused as refused:
+                    if not line.gathering or isinstance(refused, _Spent):
                         raise
             if line.gathering:
                 _notes_writes(pipeline, line, picked=len(line.picks) > picked)
@@ -1296,7 +1327,8 @@ def _filled(word: _Word, line: _Line) -> list[_Word]:
     """``word`` with each parameter the line gives a value in that value: one word for each it
     can be. A parameter from the environment stays one."""
     ways = [_Word(quoted=word.quoted)]
-    for found in re.finditer(f"{_HOLES.pattern}|[^{_FIRST_HOLE}-{_LAST_HOLE}]+", word.text):
+    most = _LONGEST + len(word.text)
+    for found in _PIECES.finditer(word.text):
         hole = word.hole_of(found.group())
         each = [word.part(*found.span())]
         if hole is not None and hole.kind == _PARAM:
@@ -1307,8 +1339,33 @@ def _filled(word: _Word, line: _Line) -> list[_Word]:
         _Clock.still_reading()
         if len(ways) * len(each) > _VALUES:
             raise _TooMany(_unreadable("a word of that many values").said)
-        ways = [way.joined(one) for way in ways for one in each]
+        if len(each) > 1:
+            ways = [way.joined(_Word()) for way in ways for _ in each]
+        ways = [_grows(way, each[at % len(each)], most) for at, way in enumerate(ways)]
     return ways
+
+
+def _grows(word: _Word, other: _Word, most: int) -> _Word:
+    """``word`` with ``other`` put after it: past ``most`` characters, or past the expansions a
+    word is read with, one hole nothing is known of (:data:`_GROWN`), and so with one of those."""
+    grown = _is_grown(word) or _is_grown(other)
+    if not grown and len(word.text) + len(other.text) <= most:
+        try:
+            word.add_word(other)
+            return word
+        except _TooMany:
+            pass
+    return _grown()
+
+
+def _grown() -> _Word:
+    word = _Word()
+    word.add_hole(_Hole(_GROWN), quoted=False)
+    return word
+
+
+def _is_grown(word: _Word) -> bool:
+    return len(word.text) == 1 and any(hole.kind == _GROWN for hole in word.expansions())
 
 
 def _hole_values(hole: _Hole, line: _Line, *, quoted: bool = False) -> list[_Word]:
@@ -1364,6 +1421,7 @@ def _through(name: str, word: _Word) -> _Word:
 
 def _split(word: _Word) -> list[_Word]:
     """The words an unquoted expansion's value is split into."""
+    _Clock.still_reading()
     return [word.part(*found.span()) for found in re.finditer(r"\S+", word.text)]
 
 
@@ -1609,17 +1667,18 @@ def _parameter(name: str, *, many: bool = False) -> _Word:
 def _with_name(word: _Word, name: str, value: _Word) -> _Word:
     """``word`` with ``value`` for each ``$name`` in it."""
     made = _Word(quoted=word.quoted)
-    for at, char in enumerate(word.text):
-        hole = word.hole_of(char)
+    for found in _PIECES.finditer(word.text):
+        hole = word.hole_of(found.group())
         named = hole is not None and hole.name == name and hole.default is None
-        made = made.joined(value if named else word.part(at, at + 1))
+        piece = value if named else word.part(*found.span())
+        made = _grows(made, piece, _LONGEST + len(word.text))
     return made
 
 
 def _gives_name(line: _Line, name: str, values: Sequence[_Word]) -> None:
     if line.gathering:
         line.names.setdefault(name, []).extend(values)
-        line.building[name] = [*line.building.get(name, ()), *values][-_VALUES:]
+        line.building.setdefault(name, []).extend(values)
         line.resolved.clear()
 
 
@@ -1867,7 +1926,8 @@ def _script_word(word: _Word, line: _Line, *, depth: int, within: str | None = N
     except _TooMany:
         named = [hole for hole in word.expansions() if hole.kind == _PARAM]
         values = [value for hole in named for value in _hole_values(hole, line)]
-        ways = [word, *(value for value in values if re.search(r"\S\s+\S|[;&|]", value.text))]
+        more = re.compile(r"\S\s+\S|[;&|]")
+        ways = [word, *(way for way in values if _is_grown(way) or more.search(way.text))]
     for way in ways:
         _verdict(way.source(), line, depth=depth + 1, within=within)
 
@@ -2259,11 +2319,11 @@ def _notes_writes(pipeline: Sequence[_Command], line: _Line, *, picked: bool) ->
         unsure = unsure or not line.written.isdisjoint(read)
         try:
             words = [*words, *(feed.as_word() for feed in command.feeds)]
-        except _Refused:  # a heredoc of more expansions than a word is read with
+        except _TooMany:  # a heredoc of more expansions than a word is read with
             unsure = True
         for hole in _behind(words, line):
             picked = picked or hole.body in line.picking
-            unsure = unsure or hole.kind == _UNREAD
+            unsure = unsure or hole.kind in (_UNREAD, _GROWN)
     if picked:
         line.spilled = True
     elif unsure:
@@ -2444,7 +2504,7 @@ def _process_groups() -> list[tuple[int, int, int]] | None:
             ["ps", "-A", "-o", "pid=,ppid=,pgid="],
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=3,  # within the hook's own limit, and then said in its own words
             check=False,
             env={**os.environ, "LC_ALL": "C"},
         )
@@ -2465,15 +2525,17 @@ def _process_groups() -> list[tuple[int, int, int]] | None:
 
 def decision(payload: object, *, pid_env: str | None = None) -> dict[str, object] | None:
     """The ``PreToolUse`` reply that refuses the tool call ``payload`` describes, or ``None``
-    to let it run: any tool whose input carries a shell ``command`` (Bash, Monitor)."""
-    if not isinstance(payload, dict):
-        return None
-    tool_input = payload.get("tool_input")
-    command = tool_input.get("command") if isinstance(tool_input, dict) else None
-    if not isinstance(command, str):
-        return None
-    why = refusal(command, pid_env=pid_env)
+    to let it run."""
+    why = _why_not(payload, pid_env)
     return None if why is None else _denied(why)
+
+
+def _why_not(payload: object, pid_env: str | None) -> str | None:
+    """Why the tool call ``payload`` describes may not run, if so: any tool whose input carries a
+    shell ``command`` (Bash, Monitor)."""
+    tool_input = payload.get("tool_input") if isinstance(payload, dict) else None
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    return refusal(command, pid_env=pid_env) if isinstance(command, str) else None
 
 
 def _denied(why: str) -> dict[str, object]:
@@ -2495,26 +2557,79 @@ def _pid_env(argv: Sequence[str]) -> str | None:
     return None
 
 
-def main(argv: Sequence[str] | None = None, *, stdin: str | None = None) -> int:
+def _watch(seconds: float, memory: int) -> None:
+    """Refuse, and end the process, once it has taken ``seconds`` or ``memory``, whatever it is
+    doing: a hook that answers too late lets the command run. A thread of its own does, between
+    any two steps of Python's, on every system; no one step is long, as the reading's regular
+    expressions are linear. Its words go to stderr, which Claude Code shows with an exit of 2; if
+    the hook's own reply is under way by then, the exit refuses all the same."""
+    ends, before = time.monotonic() + seconds, _memory_taken()
+
+    def watch() -> None:
+        why = "that took its kill guard too long to read"
+        try:
+            while time.monotonic() < ends:
+                time.sleep(0.05)
+                if _memory_taken() - before > memory:
+                    why = "that took its kill guard too much memory to read"
+                    break
+            _says_why(f"rlx refused a command {why}. Say it in simpler pieces. {SAFE_WAY}")
+        finally:
+            os._exit(2)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def _memory_taken() -> int:
+    """The memory this process holds, in bytes: on macOS the most it has held. 0 where the system
+    does not say (Windows, where :data:`_JOINED` and the time are the bounds). Linux's own "most"
+    is no use: a process starts with that of the one that started it."""
+    if sys.platform == "linux":
+        try:
+            with open("/proc/self/statm", encoding="ascii") as held:
+                return int(held.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError, IndexError):
+            return 0
+    if sys.platform == "darwin":
+        import resource
+
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return 0
+
+
+def _says_why(why: str) -> None:
+    """Write ``why`` to stderr, past any buffer: what Claude Code shows of a hook that exits 2."""
+    with contextlib.suppress(OSError):
+        os.write(2, f"{why}\n".encode(errors="replace"))
+
+
+def main(
+    argv: Sequence[str] | None = None, *, stdin: str | None = None, watched: bool = False
+) -> int:
     """Read one hook payload and print the refusal if there is one; exit 0. A fault refuses too:
     a hook that fails in any other way lets the command run. Exit 2, which refuses as well, when
-    the refusal itself cannot be printed."""
+    the refusal itself cannot be printed. ``watched``: this is the hook's own process, which
+    :func:`_watch` ends in time."""
     try:
+        if watched:
+            _watch(WATCH_SECONDS, _MEMORY)
         raw = sys.stdin.read() if stdin is None else stdin
-        reply = decision(json.loads(raw) if raw.strip() else None, pid_env=_pid_env(argv or []))
+        why = _why_not(json.loads(raw) if raw.strip() else None, _pid_env(argv or []))
     except Exception as fault:
-        reply = _denied(_faulted(fault))
+        why = _faulted(fault)
+    if why is None:
+        return 0
     try:
-        if reply is not None:
-            sys.stdout.write(json.dumps(reply) + "\n")
-            sys.stdout.flush()
+        sys.stdout.write(json.dumps(_denied(why)) + "\n")
+        sys.stdout.flush()
     except Exception:
+        _says_why(why)
         return 2
     return 0
 
 
 if __name__ == "__main__":  # pragma: no cover - run as a process of its own by the tests
-    code = main(sys.argv[1:])
+    code = main(sys.argv[1:], watched=True)
     if code:  # at once: Python's own flush at its end fails on the same pipe, and exits 120
         os._exit(code)
     raise SystemExit(code)

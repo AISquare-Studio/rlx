@@ -749,6 +749,87 @@ def test_many_values_are_read_one_by_one_when_together_they_are_too_many() -> No
     assert refusal(f'{two}; D="{joined}"; $D x') is not None, "never read as nothing"
 
 
+@pytest.mark.parametrize(
+    "grown",
+    [
+        "C=a; " + 'C="$C $C $C $C"; ' * 16,
+        "C=a; " + 'C="$C $C $C"; ' * 16,
+        "C=a; " + 'C="$C $C"; ' * 40,
+        'C="$x"; ' + 'C="$C $C"; ' * 40,
+        "C=a; " + 'C="${C:-$C$C}$C"; ' * 40,
+        "v0=a; " + "".join(f'v{i + 1}="$v{i}$v{i}"; ' for i in range(40)) + 'C="$v40"; ',
+    ],
+    ids=["by four", "by three", "by two", "of an expansion", "a default", "a chain"],
+)
+def test_a_name_joined_to_itself_stays_short_to_read(grown: str) -> None:
+    """Each join doubles it: past a length it is one thing nothing is known of. That is no reason
+    to refuse a line that only prints it, and refused wherever it would run or be aimed at."""
+    started = time.process_time()
+    assert refusal(f'{grown}echo "$C"; git commit -m "$C"') is None
+    for use in ("$C x", 'bash -c "ls $C"', 'eval "$C"', 'bash <<< "$C"', "kill $C"):
+        assert refusal(f"{grown}{use}") is not None, use
+        joined = kill_guard._JOINED - kill_guard._Clock.joins
+        assert joined < 24 * kill_guard._LONGEST, "no value is joined much past its length"
+    assert refusal(f"if false; then {grown}echo $C; fi; bash -c 'pkill x'") is not None
+    assert time.process_time() - started < 7 * kill_guard._SECONDS / 2
+
+
+def test_a_join_that_is_not_made_is_not_forgotten() -> None:
+    """Of more expansions than a word is read with: what else it held is refused, not lost."""
+    many = 'C="$x"; ' + 'C="$C$C"; ' * 12
+    assert refusal(f'{many}C="$C$C"; echo "$C"') is None
+    assert refusal(f'{many}C="$C$C; pkill x"; bash -c "$C"') is not None
+    long = "C=a; " + 'C="$C $C"; ' * 40
+    assert refusal(f'{long}C="$C $(pgrep x)"; echo "$C" > p; kill $(cat p)') is not None
+    assert refusal(f'ps aux; {long}echo "$C" > p; kill $(cat run.pid)') is None
+
+
+def test_a_long_script_of_many_names_is_read_in_one_go() -> None:
+    """Each name filled in costs its own length, not that of all before it."""
+    script = "; ".join(f"cp $a/{i} $b/{i}" for i in range(2_000))
+    line = f'a=src; b=out; bash -c "{script}'
+    assert refusal(f'{line}"') is None
+    assert kill_guard._JOINED - kill_guard._Clock.joins < 10 * len(line)
+    assert refusal(f'{line}; pkill x"') is not None
+
+
+def test_a_name_of_too_many_values_hides_none_it_is_joined_to() -> None:
+    """More than a word is read with: each is read by itself, and one that is not read, refused."""
+    words = " ".join(f"w{i}" for i in range(300))
+    doubled = 'f="$f $f"; ' * 40
+    for line in (
+        f'for f in {words}; do bash -c "cat $f"; done',
+        f'for f in {words}; do f="$f.x -q"; bash -c "cat $f"; done',
+        f'for f in {words}; do f="$f; pkill x"; echo "$f"; done',
+    ):
+        assert refusal(line) is None, line[-40:]
+    for line in (
+        f'for f in {words}; do f="$f; pkill x"; bash -c "cat $f"; done',
+        f'for f in "; pkill" {words}; do f="$f x"; bash -c "cat $f"; done',
+        f'f=a; {doubled}f="$f; pkill x"; bash -c "cat $f"; for f in {words}; do :; done',
+    ):
+        assert refusal(line) is not None, line[-40:]
+
+
+def test_a_command_that_spends_all_there_is_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also while names are only gathered, where any other refusal waits for the judging."""
+    line = 'A=abcdefghij; B="$A$A$A"; if false; then C="$B$B"; $C; fi; ls'
+    assert refusal(line) is None
+    monkeypatch.setattr(kill_guard, "_JOINED", 50)
+    why = refusal(line)
+    assert why is not None and "this long or this tangled" in why
+    judged = []
+    judge = kill_guard._judge
+
+    def counted(command: Any, *given: Any, **more: Any) -> None:
+        judged.append(command)
+        judge(command, *given, **more)
+
+    monkeypatch.setattr(kill_guard, "_judge", counted)
+    assert refusal(line.replace("; ls", "; ls" * 500)) is not None
+    assert len(judged) < 20, "and at once, with none of the rest looked at"
+
+
 def test_a_long_heredoc_beside_a_picker_is_only_what_its_file_holds() -> None:
     """More expansions than one word is read with: what it writes may be picked, and no more."""
     written = "pgrep -fl x; cat > f <<EOF\n" + "$x " * 7_000 + "\nEOF\n"
@@ -1090,6 +1171,64 @@ def test_a_refusal_holds_when_nobody_reads_it(payload: str, code: int, tmp_path:
     finally:
         os.close(writes)
     assert done.returncode == code, done.stderr
+    assert (SAFE_WAY in done.stderr) == (code == 2), "in words, where an exit of 2 shows them"
+
+
+@pytest.mark.parametrize(
+    ("slow", "why"),
+    [
+        ("time.sleep(60)", "too long"),
+        ("exec('while True: pass')", "too long"),
+        pytest.param(
+            "(held.append(b'x' * 60_000_000), time.sleep(60))",
+            "too much memory",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows does not say"),
+        ),
+    ],
+    ids=["a wait", "a busy loop", "memory"],
+)
+def test_the_hook_refuses_whatever_holds_its_reading_up(slow: str, why: str) -> None:
+    """Claude Code runs a command whose hook takes too long, so the hook's own process watches
+    itself, in a thread: past its time, or its memory, it refuses in words and exits 2."""
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, time\n"
+            "from aisquare.core import kill_guard\n"
+            "held = []\n"
+            f"kill_guard.refusal = lambda *given, **more: {slow}\n"
+            f"kill_guard.WATCH_SECONDS = {30 if 'held' in slow else 0.5}\n"
+            "kill_guard._MEMORY = 20_000_000\n"
+            "sys.exit(kill_guard.main([], watched=True))\n",
+        ],
+        input=json.dumps(_payload("ls")),
+        capture_output=True,
+        text=True,
+        timeout=50,
+        env={**os.environ, "PYTHONPATH": str(Path(kill_guard.__file__).resolve().parents[2])},
+        check=False,
+    )
+    assert done.returncode == 2, done.stderr
+    assert why in done.stderr and SAFE_WAY in done.stderr
+    assert done.stdout == ""
+
+
+def test_the_hook_waits_for_no_command_that_never_comes() -> None:
+    """Its own process, as a launch starts it, with an input nobody ends: it refuses well before
+    Claude Code stops waiting for it."""
+    assert kill_guard.WATCH_SECONDS * 2 <= KILL_GUARD_TIMEOUT_SECONDS
+    with subprocess.Popen(
+        [sys.executable, "-P", "-m", "aisquare.core.kill_guard"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(Path(kill_guard.__file__).resolve().parents[2])},
+    ) as hook:
+        assert hook.wait(timeout=60) == 2
+        assert hook.stdout is not None and hook.stdout.read() == ""
+        assert hook.stderr is not None and "too long" in hook.stderr.read()
 
 
 def test_the_hook_runs_as_the_launch_writes_it(tmp_path: Path) -> None:
