@@ -22,7 +22,7 @@ import asyncio
 import subprocess
 import threading
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -500,7 +500,7 @@ def test_a_win_asks_once_three_tasks_are_done_and_another_reaches_done(
     seed(tmp_path, ("prj_a", "a", "able-ant"))
     _state()
 
-    async def go(app: Host, pilot: Pilot[None]) -> tuple[list[str], list[str]]:
+    async def go(app: Host, pilot: Pilot[None]) -> tuple[list[str], list[str], int]:
         asker = await ready(app, pilot, seams)
         asker.star_frame({}, board_seq=10)  # the first look: where to start
         _done(2)
@@ -510,13 +510,15 @@ def test_a_win_asks_once_three_tasks_are_done_and_another_reaches_done(
         _done(1)
         asker.star_frame({}, board_seq=13, tasks_done=1)
         await until(pilot, lambda: bool(asks(app)))
-        return before, headlines(app)
+        return before, headlines(app), star.load_state().asks
 
-    before, after = drive(go)
+    before, after, counted = drive(go)
     assert before == [], "two wins: no ask"
     assert after == [star_card.HEADLINES["win"]]
     assert len(seams.gh.calls) == 1, "one gh check, before it showed"
-    assert star.load_state().asks == 1
+    # Read as the card shows: the ask is counted before it shows (Windows CI, run 49629776046,
+    # read 0 here once the app had quit: the write was queued behind the card).
+    assert counted == star.load_state().asks == 1
 
 
 def test_a_calm_moment_asks_after_half_an_hour_of_work_when_every_agent_is_idle(
@@ -863,6 +865,115 @@ def test_a_rule_broken_while_gh_is_asked_holds_the_ask_back(
     assert drive(go) == 0
     assert len(seams.gh.calls) == 1
     assert star.load_state().asks == 0, "no ask shown, none counted"
+
+
+def asks_on_any_screen(app: App[Any]) -> int:
+    """The asks on every screen of the stack: a card shown before a dialog came stays on the
+    screen under it, where :func:`asks` (the screen on top) does not look."""
+    cards = [card for screen in app.screen_stack for card in screen.query(StarCard)]
+    return len([card for card in cards if not card.gone]) + sum(
+        len(screen.query(AskToast)) for screen in app.screen_stack
+    )
+
+
+Held = tuple[threading.Event, threading.Event]
+"""A held ``star.record_ask``: (its write begun, let go)."""
+
+
+@pytest.fixture
+def held_write(monkeypatch: pytest.MonkeyPatch) -> Iterator[Held]:
+    """``star.record_ask`` held until the test lets it go: (begun, let go). A safety timer lets
+    it go after 20 s, so a broken test fails its own waits and never hangs the run."""
+    begun, let_go = threading.Event(), threading.Event()
+    record = star.record_ask
+
+    def held() -> bool:
+        begun.set()
+        let_go.wait(30)
+        return record()
+
+    monkeypatch.setattr(star, "record_ask", held)
+    safety = threading.Timer(20, let_go.set)
+    safety.start()
+    yield begun, let_go
+    let_go.set()
+    safety.cancel()
+
+
+def test_an_ask_is_counted_in_star_json_before_it_shows(seams: Seams, held_write: Held) -> None:
+    """The ask is counted and rested in ``star.json`` before it shows. It showed first, with the
+    write queued on a worker behind it, so a quit right as it showed could end the app before
+    the write ran, and the next run asked again (Windows CI, run 49629776046: the card was up
+    and ``star.json`` still said 0 asks). With the write held: nothing shows. Let go: the card,
+    the count already in the file as it shows."""
+    begun, let_go = held_write
+    _state()
+
+    async def go(app: Host, pilot: Pilot[None]) -> tuple[tuple[int, int], tuple[int, int]]:
+        asker = await ready(app, pilot, seams)
+        asker.consider(star.CALM)
+        assert await until(pilot, begun.is_set), "the ask's write never began"
+        await pilot.pause()
+        held = (asks_on_any_screen(app), star.load_state().asks)
+        let_go.set()
+        assert await until(pilot, lambda: bool(asks(app)))
+        return held, (asks_on_any_screen(app), star.load_state().asks)
+
+    held, shown = drive(go)
+    assert held == (0, 0), "nothing shows while the ask's count is being written"
+    assert shown == (1, 1), "the card shows with its count in star.json"
+
+
+@pytest.mark.parametrize("meanwhile", ["needs-you", "dialog", "silenced", "setting-off"])
+def test_a_rule_broken_while_the_ask_is_written_holds_it_back_counted(
+    seams: Seams, held_write: Held, meanwhile: str
+) -> None:
+    """A need, a dialog, silence or the switch turned off, come while the ask was being written:
+    it does not show. It was counted and rested, as one closed: the app never asks at such a
+    moment, and asks less rather than again."""
+    begun, let_go = held_write
+    _state()
+
+    async def go(app: Host, pilot: Pilot[None]) -> tuple[int, bool]:
+        asker = await ready(app, pilot, seams)
+        asker.consider(star.CALM)
+        assert await until(pilot, begun.is_set), "the ask's write never began"
+        if meanwhile == "needs-you":
+            app.snapshot = SimpleNamespace(agents={"prj_a": [_row("attention")]})
+        elif meanwhile == "dialog":
+            await app.push_screen(Dialog())
+        elif meanwhile == "silenced":
+            app.silenced = True
+        else:
+            app.ui_shown = UiSettings(ask_for_star=False)
+        let_go.set()
+        await settle_workers(app, group=star_ask.STAR_WORKER)
+        await pilot.pause()
+        return asks_on_any_screen(app), asker.asked
+
+    assert drive(go) == (0, True), "not shown, and no other ask in this run"
+    state = star.load_state()
+    assert state.asks == 1 and state.snoozed_until is not None, "counted and rested"
+
+
+def test_an_ask_whose_count_cannot_be_written_does_not_show(
+    seams: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``star.json`` cannot be written (a home that refuses the write): no ask shows, since
+    the next run would not know of it and would ask again."""
+    _state()
+    monkeypatch.setattr(star, "save_state", lambda _state, path=None: False)
+
+    async def go(app: Host, pilot: Pilot[None]) -> tuple[int, bool]:
+        asker = await ready(app, pilot, seams)
+        asker.consider(star.CALM)
+        assert await until(pilot, lambda: bool(seams.gh.calls) and not asker.looking)
+        await settle_workers(app, group=star_ask.STAR_WORKER)
+        await pilot.pause()
+        return asks_on_any_screen(app), asker.asked
+
+    assert drive(go) == (0, True)
+    assert len(seams.gh.calls) == 1
 
 
 def test_one_ask_per_run_and_a_look_that_finds_it_starred_never_asks(seams: Seams) -> None:

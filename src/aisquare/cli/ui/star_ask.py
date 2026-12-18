@@ -366,7 +366,28 @@ class StarAsk:
         ):
             return  # a toast came meanwhile (the look waits again) or the reopen went wrong
         self.asked = True
-        self._off_ui(star.record_ask)
+        self._off_ui(lambda: self._record_ask(trigger))
+
+    def _record_ask(self, trigger: star.Trigger) -> None:
+        """Off the UI thread: the ask counted and rested in ``star.json`` (``star.record_ask``)
+        before it shows. Shown first, with the write queued behind it, a quit right after could
+        end the app before the write ran, and the next run asked again. Not written, it does
+        not show at all."""
+        if star.record_ask():
+            self._on_ui(self._show_ask, trigger)
+
+    def _show_ask(self, trigger: star.Trigger) -> None:
+        """The ask, counted: the card, else ST1's toast. Should a need, a dialog, silence or
+        the setting turned off have come while it was written, it does not show: counted and
+        rested, as one closed."""
+        moment = self.moment(trigger)
+        if (
+            moment.needs_you
+            or moment.dialog_open
+            or not self._setting_on()
+            or getattr(self.app, "silenced", False)
+        ):
+            return
         self.card = star_card.show_card(
             self.app,
             trigger,

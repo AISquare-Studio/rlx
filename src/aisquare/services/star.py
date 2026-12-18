@@ -520,18 +520,22 @@ def ready_to_ask(trigger: Trigger, wins: Callable[[datetime], int] | None = None
 # --- what the person does -------------------------------------------------------------------
 
 
-def record_ask() -> None:
-    """An ask showed: counted, and rested :data:`SNOOZE` already, so one that goes without an
-    answer, however it goes (the app closed under it), is rested as one closed. The one-off
-    ``no_start_wait`` is spent."""
-    with contextlib.suppress(Exception), _STATE_LOCK:
-        state = load_state()
-        moment = _now()
-        state.asks += 1
-        state.last_ask_at = moment
-        state.snoozed_until = moment + SNOOZE
-        state.no_start_wait = False
-        save_state(state)
+def record_ask() -> bool:
+    """An ask is about to show: counted, and rested :data:`SNOOZE` already, so one that goes
+    without an answer, however it goes (the app closed under it), is rested as one closed. The
+    one-off ``no_start_wait`` is spent. Whether it was written: the app shows the ask only
+    then, so no ask shows that the next run would not know of. Never raises."""
+    try:
+        with _STATE_LOCK:
+            state = load_state()
+            moment = _now()
+            state.asks += 1
+            state.last_ask_at = moment
+            state.snoozed_until = moment + SNOOZE
+            state.no_start_wait = False
+            return save_state(state)
+    except Exception:
+        return False
 
 
 def snooze_ask() -> None:
