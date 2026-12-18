@@ -295,7 +295,10 @@ Claude Code's web search, a server tool Anthropic's API runs, which no other pro
 and Claude Code's file tools on the slot's Bedrock key file and on its bridge's folder
 (``services.bedrock_bridge.slot_files.FOLDER``: its token, config and log). The key is long-term
 and the bridge alone reads it: no agent's tool has a reason to. A ``Read`` rule also keeps the
-Edit and Write tools off a path; ``Edit`` keeps NotebookEdit off the key too."""
+Edit and Write tools off a path, and is the kind Claude Code applies to Grep and Glob, and to
+commands in its sandbox (a path rule of Grep's own does nothing); ``Edit`` keeps NotebookEdit
+off the key too. Every other Claude Code account denies those that name a file as well
+(:func:`file_rules`)."""
 
 _REGION = re.compile(r"[a-z]{2}(?:-gov)?-[a-z]+-\d{1,2}")
 """An AWS Region's spelling (``us-west-2``, ``eu-central-1``, ``ap-southeast-2``), matched
