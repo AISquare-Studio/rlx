@@ -31,7 +31,11 @@ def open_regular(path: Path, *, asked: bool = False) -> BinaryIO:
     own; the open waits on nothing either way."""
     if not asked:
         refuse_unless_regular(os.stat(path), path)
-    descriptor = os.open(path, _FLAGS)
+    try:
+        descriptor = os.open(path, _FLAGS)
+    except PermissionError:  # how Windows refuses to open a folder
+        refuse_unless_regular(os.stat(path), path)
+        raise
     try:
         refuse_unless_regular(os.fstat(descriptor), path)
         return os.fdopen(descriptor, "rb")

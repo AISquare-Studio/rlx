@@ -113,3 +113,23 @@ def test_a_pipe_put_there_after_the_check_is_not_waited_on_either(
     monkeypatch.setattr(regular_files, "refuse_unless_regular", swapped)
     with pytest.raises(OSError, match="not a regular file"):
         in_time(lambda: regular_files.read_regular(path), path)
+
+
+def test_a_folder_the_system_will_not_open_is_still_said_in_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses to open a folder at all, with "Permission denied": the same words there,
+    and a file that may not be read keeps its own."""
+    real = os.open
+
+    def as_on_windows(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if os.path.isdir(path) or os.path.basename(path) == "locked":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, flags, *args, **kwargs)
+
+    (tmp_path / "locked").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(os, "open", as_on_windows)
+    with pytest.raises(OSError, match="not a regular file"):
+        regular_files.open_regular(tmp_path, asked=True)
+    with pytest.raises(PermissionError, match="Permission denied"):
+        regular_files.open_regular(tmp_path / "locked")
