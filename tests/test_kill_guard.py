@@ -1001,6 +1001,37 @@ def test_a_command_too_deep_for_the_reader_is_refused(deep: str) -> None:
     assert why is not None and why.endswith(SAFE_WAY)
 
 
+@pytest.mark.parametrize(
+    ("payload", "code"),
+    [
+        (json.dumps(_payload("pkill x")), 2),
+        ("not json", 2),
+        (json.dumps(_payload("ls")), 0),
+    ],
+    ids=["a refusal", "a fault", "nothing to say"],
+)
+def test_a_refusal_holds_when_nobody_reads_it(payload: str, code: int, tmp_path: Path) -> None:
+    """The hook's own process, its reader already gone: it still ends with 2. Python flushes once
+    more as it ends, fails again and would exit 120, and then the command runs."""
+    reads, writes = os.pipe()
+    os.close(reads)
+    try:
+        done = subprocess.run(
+            [sys.executable, "-P", "-m", "aisquare.core.kill_guard"],
+            input=payload,
+            stdout=writes,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=60,
+            cwd=tmp_path,
+            env={**os.environ, "PYTHONPATH": str(Path(kill_guard.__file__).resolve().parents[2])},
+            check=False,
+        )
+    finally:
+        os.close(writes)
+    assert done.returncode == code, done.stderr
+
+
 def test_the_hook_runs_as_the_launch_writes_it(tmp_path: Path) -> None:
     """The command in the launch's ``--settings``, run as Claude Code runs it: the payload on
     stdin, the deny on stdout, exit 0."""

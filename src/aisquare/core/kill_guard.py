@@ -2461,5 +2461,8 @@ def main(argv: Sequence[str] | None = None, *, stdin: str | None = None) -> int:
     return 0
 
 
-if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main(sys.argv[1:]))
+if __name__ == "__main__":  # pragma: no cover - run as a process of its own by the tests
+    code = main(sys.argv[1:])
+    if code:  # at once: Python's own flush at its end fails on the same pipe, and exits 120
+        os._exit(code)
+    raise SystemExit(code)
