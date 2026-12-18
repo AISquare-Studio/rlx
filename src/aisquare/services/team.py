@@ -4342,6 +4342,7 @@ def hook_stop(
             session.id, harness.clean_model_id(model), harness.clean_effort(effort)
         )
         _forget_network_failure(store, session.id)  # a turn ended well (NR1)
+        _found_by_a_turn(store, session.id)
         if session.state == HANDOVER_STATE:
             # `fleet switch`, or `fleet restart` of a running agent, marked it and typed
             # `/exit`, which an agent mid-turn runs once the turn is over. `waiting`
@@ -4766,15 +4767,18 @@ class NetWait:
     """What :data:`NET_WAIT` keeps for one session: the ``turn_failed`` line's ``seq``, how many
     failures it folds (``count``), the count the last continue was typed at (``told``, 0 for
     none), how many continues were typed or their Enter pressed again for the line (``tries``),
-    and whether the last continue may sit in the agent's box unsent (``boxed``: tmux did not
-    answer in time, or its Enter did not go through), which rlx then sends with an Enter,
-    never typing it again. A new failure folded into the line clears it: that continue went."""
+    and whether the last continue may sit in the agent's box unsent (``boxed``: taken before
+    its paste, kept while tmux did not answer in time or its Enter did not go through), which
+    rlx then sends with an Enter, never typing it again; ``held``, how many looks in a row found
+    that box not ready for its Enter (a dialog, a busy pane, someone typing). A new failure
+    folded into the line clears both: that continue went."""
 
     seq: int
     count: int = 1
     told: int = 0
     tries: int = 0
     boxed: bool = False
+    held: int = 0
 
     def dumps(self) -> str:
         return json.dumps(
@@ -4784,6 +4788,7 @@ class NetWait:
                 "told": self.told,
                 "tries": self.tries,
                 "boxed": self.boxed,
+                "held": self.held,
             },
             sort_keys=True,
         )
@@ -4801,6 +4806,7 @@ class NetWait:
                 int(data.get("told", 0)),
                 int(data.get("tries", 0)),
                 bool(data.get("boxed", False)),
+                int(data.get("held", 0)),
             )
         except (ValueError, TypeError, KeyError):
             return None
@@ -4838,6 +4844,14 @@ def _record_network_failure(store: ContextStore, session: TeamSession, line: str
         assert event.seq is not None  # the store's read-back stamps it
         wait = NetWait(event.seq)
     store.set_meta(key, wait.dumps())
+
+
+def _found_by_a_turn(store: ContextStore, session_id: str) -> None:
+    """A turn ended well: its agent's API answered, which an open outage counts as that host
+    found (``services.net_back.found_by_a_turn``). One read while no outage is open."""
+    from aisquare.services import net_back  # it imports this module
+
+    net_back.found_by_a_turn(store, session_id)
 
 
 def _forget_network_failure(store: ContextStore, session_id: str) -> None:

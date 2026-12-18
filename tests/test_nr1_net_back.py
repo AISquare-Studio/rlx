@@ -25,6 +25,7 @@ import socket
 import threading
 import time
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -195,10 +196,13 @@ def test_each_state_s_toast(platform: str) -> None:
     assert "remembers api.anthropic.com as 'not found' from the outage" in stale
     if platform == "darwin":
         assert "your Mac" in stale and "up to 75 minutes" in stale
-        assert "Flush DNS (asks for your password), or turn Wi-Fi off and on." in stale
-        assert stale.endswith("Press F1 and choose Flush DNS.")
+        assert stale.endswith(
+            "Press F1 and choose Flush DNS (it asks for your password), or turn Wi-Fi off and on."
+        )
+        assert stale.count("Flush DNS") == 1, "named once"
     elif platform == "win32":
-        assert stale.endswith("Flush DNS, or turn Wi-Fi off and on. Press F1 and choose Flush DNS.")
+        assert stale.endswith("Press F1 and choose Flush DNS, or turn Wi-Fi off and on.")
+        assert stale.count("Flush DNS") == 1, "named once"
     else:
         assert "Press F1" not in stale and "Flush DNS" not in stale, "no flush offered there"
     for words in (offline, stale, back):
@@ -571,6 +575,7 @@ def test_each_agent_s_api_host_is_its_own(board: str) -> None:
     ergo = LaunchSpec(binary="claude", provider="ergo@us-west-2/global")
     own = LaunchSpec(binary="claude", provider="anthropic")
     gone = LaunchSpec(binary="claude", provider="kimi")
+    gone_global = LaunchSpec(binary="claude", provider="kimi@global")
     hosts = {
         "anthropic": _agent(board, 1),
         "kimi slot": _agent(board, 2, slot=kimi),
@@ -578,6 +583,7 @@ def test_each_agent_s_api_host_is_its_own(board: str) -> None:
         "ergo record": _agent(board, 4, spec=ergo),
         "another agent": _agent(board, 5, agent="codex"),
         "kimi record, slot gone": _agent(board, 6, spec=gone),
+        "kimi@global record, slot gone": _agent(board, 7, spec=gone_global),
     }
     found = {name: net_back.api_host(_row(session)) for name, session in hosts.items()}
     assert found == {
@@ -587,6 +593,7 @@ def test_each_agent_s_api_host_is_its_own(board: str) -> None:
         "ergo record": BEDROCK,
         "another agent": None,
         "kimi record, slot gone": None,
+        "kimi@global record, slot gone": "api.kimi.ai",  # its record names its region
     }
 
 
@@ -686,12 +693,13 @@ def test_an_outage_is_checked_at_most_every_30_s_and_no_more_once_it_ends(
     clock[0] += timedelta(seconds=6)
     again = net_back.tick_net_back(check=check, pick_up=_no_typing)
     assert check.calls == 2 and again.record is not None and again.record.stale
-    # The agent's next turn ends well, and the API is found: the outage ends; nothing more.
+    # The agent's next turn ends well: its API answered, so it counts as found, and the outage
+    # ends with no check more.
     team_service.hook_stop(session, None)
     for _ in range(10):
         clock[0] += timedelta(seconds=31)
         over = net_back.tick_net_back(check=check, pick_up=_no_typing)
-    assert check.calls == 3
+    assert check.calls == 2
     assert over.record is not None and not over.record.open
     assert over.record.state == netcheck.OK
 
@@ -725,26 +733,62 @@ def test_after_a_retry_by_hand_the_check_goes_on_until_the_api_is_found(
     assert check.calls == 3
 
 
-def test_a_good_turn_while_stale_leaves_the_check_running_until_it_is_found(
+def test_a_good_turn_while_stale_counts_its_host_as_found(
     board: str, clock: list[datetime]
 ) -> None:
+    """The check still says stale, but the agent's retry by hand went through: its API answered
+    (a resolver or a proxy only the agent has, which rlx's check does not see). Its host counts
+    as found at that turn, the outage ends, and no check runs again."""
     session = _agent(board, 1)
     _fails(session)
-    check = Counting(netcheck.STALE, netcheck.STALE, netcheck.OK)
+    check = Counting(netcheck.STALE)
     net_back.tick_net_back(check=check, pick_up=_no_typing)
     team_service.hook_stop(session, None)  # its retry by hand went through: no mark
-    clock[0] += timedelta(seconds=31)
-    net_back.tick_net_back(check=check, pick_up=_no_typing)
-    still = _record()
-    assert still is not None and still.open and still.stale
-    clock[0] += timedelta(seconds=31)
-    net_back.tick_net_back(check=check, pick_up=_no_typing)
-    over = _record()
-    assert over is not None and not over.open and over.state == netcheck.OK
+    found = _record()
+    assert found is not None and found.hosts[netcheck.API_HOST].state == netcheck.OK
+    assert found.hosts[netcheck.API_HOST].checked_at == clock[0], "at the turn's end"
+    assert not found.stale, "no Flush DNS once it worked"
     for _ in range(5):
         clock[0] += timedelta(seconds=31)
         net_back.tick_net_back(check=check, pick_up=_no_typing)
-    assert check.calls == 3, "nothing once it is over"
+    over = _record()
+    assert over is not None and not over.open and over.state == netcheck.OK
+    assert check.calls == 1, "nothing once it is over"
+
+
+def test_a_good_turn_of_one_agent_picks_up_another_on_the_same_host(
+    board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two agents on the Anthropic API wait on the network, and the check keeps saying stale.
+    The person retries ``coder-2`` by hand and it works: the host counts as found, and
+    ``coder-1`` is picked up on the next tick, before the next check."""
+    panes = Panes(monkeypatch)
+    one, two = _agent(board, 1), _agent(board, 2)
+    _fails(one)
+    _fails(two)
+    clock[0] += timedelta(seconds=1)
+    check = Counting(netcheck.STALE)
+    net_back.tick_net_back(check=check)
+    assert panes.typed == []
+    clock[0] += timedelta(seconds=5)
+    team_service.hook_stop(two, None)
+    clock[0] += timedelta(seconds=5)
+    assert net_back.tick_net_back(check=check).told == ["coder-1"]
+    assert check.calls == 1 and panes.typed == [("coder-1", netcheck.CONTINUE_LINE)]
+
+
+def test_a_good_turn_counts_only_for_its_own_host(board: str, clock: list[datetime]) -> None:
+    """A Kimi agent's good turn says nothing of the Anthropic API's name: that host stays
+    stale, and its agent keeps waiting."""
+    one = _agent(board, 1)
+    _fails(one)
+    kimi = _agent(board, 2, slot=_kimi_slot())
+    check = Counting(netcheck.STALE)
+    net_back.tick_net_back(check=check, pick_up=_no_typing)
+    team_service.hook_stop(kimi, None)
+    still = _record()
+    assert still is not None and still.stale
+    assert still.hosts[netcheck.API_HOST].state == netcheck.STALE
 
 
 def test_two_tickers_at_once_check_once(
@@ -828,7 +872,7 @@ def test_behind_a_proxy_no_agent_is_continued_and_the_outage_settles(
     check = Counting(netcheck.PROXIED)
     ticked = net_back.tick_net_back(check=check, pick_up=_no_typing)
     assert ticked.record is not None and ticked.record.state == netcheck.PROXIED
-    assert ticked.said() == "1 agent wait on the network: behind a proxy, not checked"
+    assert ticked.said() == "1 agent waits on the network: behind a proxy, not checked"
     team_service.hook_stop(session, None)
     clock[0] += timedelta(seconds=5)
     net_back.tick_net_back(check=check, pick_up=_no_typing)
@@ -839,12 +883,19 @@ def test_behind_a_proxy_no_agent_is_continued_and_the_outage_settles(
 # --- the continue: once per failed turn, never into a dialog or over a draft, never after a hook --
 
 
+class ServiceStopped(BaseException):
+    """The service stopped mid-typing (its restart): nothing below it catches this."""
+
+
 class Panes:
     """Stand-ins for the fleet's two seams: what each pane would refuse, and the lines typed
     (``pasted``: whether the typing could paste, ``False`` for an Enter on the line already in
     the box). ``result`` says how a typing ends (``yes``, ``no``, ``unsent``, ``maybe``);
     ``in_box``: a ``no`` that left the line in the box; ``starts_turn``: a ``yes`` starts a turn
-    on it, as its prompt's hook does. Both seams are asked with rlx's own continue words.
+    on it, as its prompt's hook does; ``stops_at_the_enter``: the next typing stops the service
+    (:class:`ServiceStopped`) once the line is pasted. Both seams are asked with rlx's own
+    continue words, none of them ever a paste chip (``chips=False``). ``boxes``: what each
+    pane's box shows to a read that types nothing (``None``: it cannot be read).
     ``tests/test_nr1_continue_in_the_box.py`` drives the real ones over a fake tmux."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -854,11 +905,16 @@ class Panes:
         self.result = "yes"
         self.in_box = False
         self.starts_turn = True
+        self.stops_at_the_enter = False
+        self.boxes: dict[str, str | None] = {}
         monkeypatch.setattr(fleet_service, "quiet_prompt_refusal", self.refuses)
+        monkeypatch.setattr(fleet_service, "box_text_of", lambda a: self.boxes.get(a.label))
         monkeypatch.setattr(fleet_service, "type_line", self.type_line)
 
-    def refuses(self, agent: FleetAgent, *, ours: tuple[str, ...] = ()) -> str | None:
-        assert ours == netcheck.CONTINUE_TEXTS
+    def refuses(
+        self, agent: FleetAgent, *, ours: tuple[str, ...] = (), chips: bool = True
+    ) -> str | None:
+        assert ours == netcheck.CONTINUE_TEXTS and chips is False
         return self.refusal.get(agent.label)
 
     def type_line(
@@ -869,8 +925,12 @@ class Panes:
         acked: Any,
         ours: tuple[str, ...] = (),
         paste: bool = True,
+        chips: bool = True,
     ) -> delivery.Delivered:
-        assert ours == netcheck.CONTINUE_TEXTS
+        assert ours == netcheck.CONTINUE_TEXTS and chips is False, "a chip is never rlx's line"
+        if self.stops_at_the_enter:
+            self.stops_at_the_enter = False
+            raise ServiceStopped
         self.typed.append((agent.label, text))
         self.pasted.append(paste)
         if self.result != "yes":
@@ -1043,7 +1103,9 @@ def test_an_agent_that_moves_on_between_the_look_and_the_typing_gets_nothing(
     _fails(session)
     clock[0] += timedelta(seconds=1)
 
-    def moves_on(agent: FleetAgent, *, ours: tuple[str, ...] = ()) -> str | None:
+    def moves_on(
+        agent: FleetAgent, *, ours: tuple[str, ...] = (), chips: bool = True
+    ) -> str | None:
         _hook_since(board, session)
         return None
 
@@ -1057,7 +1119,8 @@ def test_a_continue_that_started_no_turn_is_not_typed_again(
     board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Once per failed turn: the pane took the line, and no turn has shown yet (the agent still
-    reads ``waiting``). The next checks find it waiting on the same failure: nothing again."""
+    reads ``waiting``). Nothing is typed again, and with nothing left to type, no check runs
+    for it on a healthy network: the outage is over."""
     panes = Panes(monkeypatch)
     panes.starts_turn = False
     _fails(_agent(board, 1))
@@ -1066,7 +1129,9 @@ def test_a_continue_that_started_no_turn_is_not_typed_again(
     for _ in range(4):
         net_back.tick_net_back(check=check)
         clock[0] += timedelta(seconds=31)
-    assert check.calls == 4 and len(panes.typed) == 1
+    assert check.calls == 1 and len(panes.typed) == 1
+    over = _record()
+    assert over is not None and not over.open
 
 
 def test_two_tickers_type_one_continue(
@@ -1102,6 +1167,428 @@ def test_a_line_that_keeps_failing_is_told_three_times_at_most(
     assert len(panes.typed) == net_back.TRIES_PER_LINE == 3
     [(_, text)] = _lines(board)
     assert text.endswith("(7 times)")
+    # Past its tries it is the person's: on a healthy network it keeps no check running.
+    checked = check.calls
+    for _ in range(120):  # an hour of the service's ticks
+        clock[0] += timedelta(seconds=30)
+        net_back.tick_net_back(check=check)
+    assert check.calls == checked
+    over = _record()
+    assert over is not None and not over.open
+
+
+CHIPS = ["[Pasted text #1 +42 lines]", "[Pasted text #3]"]
+"""What Claude Code shows in its box for a person's long paste, in place of its text."""
+
+
+@pytest.mark.parametrize("chip", CHIPS)
+def test_a_paste_chip_is_never_rlx_s_continue(chip: str) -> None:
+    """rlx's continue is one short line, which Claude Code never folds into a chip: a chip in
+    the box is a person's own paste. Every other caller keeps reading a chip as its own long
+    text, as before (``chips=True``)."""
+    line = netcheck.CONTINUE_LINE
+    assert len(line) < 80 and "\n" not in line
+    assert not delivery.holds(chip, line, chips=False)
+    assert not delivery.holds(f"{chip} ", line, chips=False)
+    assert not delivery.holds("[Pasted Content 49 chars]", line, chips=False), "Codex's either"
+    assert delivery.holds(chip, line), "the other callers' rule, unchanged"
+    assert delivery.holds(line, line, chips=False), "rlx's own line still is"
+
+
+def test_a_held_line_in_the_box_is_the_person_s_after_a_minute_and_theirs_at_once_beside_text(
+    board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """rlx's continue sits in ``coder-1``'s box (``maybe``). A dialog then holds its Enter: rlx
+    keeps waiting, its row saying it sends it, for :data:`net_back.HOLDS_PER_LINE` looks, then
+    it is the person's (board and row). ``coder-2``'s box gets a person's text beside rlx's line:
+    theirs at once."""
+    panes = Panes(monkeypatch)
+    panes.result, panes.starts_turn = "maybe", False
+    one, two = _agent(board, 1), _agent(board, 2)
+    _fails(one)
+    _fails(two)
+    clock[0] += timedelta(seconds=1)
+    check = Counting(netcheck.OK)
+    net_back.tick_net_back(check=check)
+    assert [label for label, _ in panes.typed] == ["coder-1", "coder-2"]
+    panes.refusal["coder-1"] = "a permission prompt is showing"
+    panes.refusal["coder-2"] = delivery.DRAFT_REFUSED
+    for _ in range(net_back.HOLDS_PER_LINE - 1):
+        clock[0] += timedelta(seconds=5)
+        net_back.tick_net_back(check=check)
+    maybe = net_back.MAYBE_SAID
+    beside = net_back.DRAFT_SAID.format(label="coder-2")
+    assert _notices(board) == [maybe.format(label="coder-1"), maybe.format(label="coder-2"), beside]
+    assert "open coder-2, and press Enter once the box says what you want sent" in beside
+    read = _read()
+    assert net_back.row_net(_row(one), read) == (netcheck.SENDING, netcheck.SENDING_DETAIL)
+    assert net_back.row_net(_row(two), read) == (netcheck.UNSENT, netcheck.UNSENT_DETAIL)
+    clock[0] += timedelta(seconds=5)
+    net_back.tick_net_back(check=check)
+    assert _notices(board)[-1] == net_back.STUCK_SAID.format(label="coder-1")
+    assert net_back.row_net(_row(one), _read()) == (netcheck.UNSENT, netcheck.UNSENT_DETAIL)
+    for _ in range(20):
+        clock[0] += timedelta(seconds=5)
+        net_back.tick_net_back(check=check)
+    assert len(_notices(board)) == 4, "each said once"
+    assert len(panes.typed) == 2, "nothing typed or pressed after"
+
+
+def _read() -> net_back.NetRead:
+    with store_session() as store:
+        return net_back.read_net(store)
+
+
+@pytest.mark.parametrize("pasted", [True, False], ids=["pasted", "not-pasted"])
+def test_a_service_stopped_between_the_paste_and_the_enter_is_picked_up_next_tick(
+    board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch, pasted: bool
+) -> None:
+    """The service stops (its restart) inside the typing. The mark was taken ``boxed`` before
+    the paste, so the next tick presses the Enter on rlx's line, pasting nothing; where the
+    paste never landed, the typing finds the box empty and says the line never arrived."""
+    panes = Panes(monkeypatch)
+    panes.stops_at_the_enter = True
+    session = _agent(board, 1)
+    _fails(session)
+    clock[0] += timedelta(seconds=1)
+    check = Counting(netcheck.OK)
+    with pytest.raises(ServiceStopped):
+        net_back.tick_net_back(check=check)
+    [(seq, _)] = _lines(board)
+    assert _mark(session) == team_service.NetWait(seq, 1, 1, 1, True), "taken boxed"
+    assert net_back.row_net(_row(session), _read())[0] == netcheck.SENDING
+    if not pasted:
+        panes.result = "no"
+        monkeypatch.setattr(fleet_service, "type_line", _empty_box(panes.type_line))
+    clock[0] += timedelta(seconds=5)
+    net_back.tick_net_back(check=check)
+    assert panes.pasted == [False], "an Enter on the line in the box, never a second paste"
+    said = net_back.TOLD_SAID if pasted else net_back.LOST_SAID
+    assert _notices(board) == [said.format(label="coder-1")]
+    assert _mark(session) == team_service.NetWait(seq, 1, 1, 2, False), "sent, or lost: not boxed"
+
+
+def _empty_box(typing: Any) -> Any:
+    """``typing`` where the box holds none of rlx's words: ``paste=False`` types nothing."""
+
+    def empty(agent: FleetAgent, text: str, **kw: Any) -> delivery.Delivered:
+        typing(agent, text, **kw)
+        why = delivery.NOT_IN_BOX
+        return delivery.Delivered(TellResult("no", why), None, 0, refused=why)
+
+    return empty
+
+
+def test_a_given_up_line_the_person_cleared_stops_asking_them_to_press_enter(
+    board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """rlx gave up on its line in ``coder-1``'s box (its tries spent): the row says to open it
+    and press Enter. The person clears the box instead: on the next tick the row says the turn
+    failed, as before rlx typed. A box still holding text, or one tmux will not show, is left."""
+    session = _agent(board, 1)
+    _fails(session)
+    [(seq, _)] = _lines(board)
+    with store_session() as store:
+        given_up = team_service.NetWait(seq, 1, 1, net_back.TRIES_PER_LINE, True)
+        store.set_meta(team_service.NET_WAIT + session, given_up.dumps())
+    shown: list[str | None] = [netcheck.CONTINUE_LINE]
+    monkeypatch.setattr(fleet_service, "box_text_of", lambda agent: shown[0])
+    for box in (netcheck.CONTINUE_LINE, "and then run the tests", None):
+        shown[0] = box
+        clock[0] += timedelta(seconds=5)
+        net_back.tick_net_back(check=Counting(netcheck.OK), pick_up=_no_typing)
+        assert _mark(session) == given_up, box
+        assert net_back.row_net(_row(session), _read())[0] == netcheck.UNSENT
+    shown[0] = ""
+    clock[0] += timedelta(seconds=5)
+    net_back.tick_net_back(check=Counting(netcheck.OK), pick_up=_no_typing)
+    assert _mark(session) == replace(given_up, boxed=False)
+    assert net_back.row_net(_row(session), _read())[0] != netcheck.UNSENT
+
+
+def test_a_host_no_live_agent_uses_is_dropped_and_the_outage_ends(
+    board: str, clock: list[datetime]
+) -> None:
+    """A Kimi agent fails on the network and its row ends while its API is still not found (its
+    slot removed, say). Nobody else uses that host: it is dropped at the next check, the outage
+    ends, and nothing is checked again, so a later outage is a new one."""
+    kimi = _agent(board, 1, slot=_kimi_slot())
+    _fails(kimi)
+    host = net_back.api_host(_row(kimi))
+    assert host is not None and host != netcheck.API_HOST
+    check = Counting(per_host={host: netcheck.STALE})
+    net_back.tick_net_back(check=check, pick_up=_no_typing)
+    first = _record()
+    assert first is not None and first.stale
+    with store_session() as store:
+        store.end_fleet_agent(_row(kimi).id, ended_by="stopped")
+    for _ in range(20):
+        clock[0] += timedelta(seconds=31)
+        net_back.tick_net_back(check=check, pick_up=_no_typing)
+    over = _record()
+    assert over is not None and not over.open and host not in over.hosts
+    assert check.calls == 1 and not over.stale
+
+
+def test_a_host_a_live_agent_uses_stays_while_it_is_not_found(
+    board: str, clock: list[datetime]
+) -> None:
+    """The control: the person retried that agent by hand, and it is still live on the host.
+    The host stays, and is checked every 30 s until found."""
+    kimi = _agent(board, 1, slot=_kimi_slot())
+    _fails(kimi)
+    host = net_back.api_host(_row(kimi))
+    assert host is not None
+    check = Counting(per_host={host: netcheck.STALE})
+    net_back.tick_net_back(check=check, pick_up=_no_typing)
+    with store_session() as store:
+        store.touch_session(kimi, state="working")
+    for _ in range(4):
+        clock[0] += timedelta(seconds=31)
+        net_back.tick_net_back(check=check, pick_up=_no_typing)
+    still = _record()
+    assert still is not None and still.open and still.stale and check.calls == 5
+
+
+def test_a_proxy_set_only_in_the_system_s_settings_is_not_the_agent_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Claude Code reads only the proxy variables. A proxy set only in macOS's (or Windows')
+    own network settings is rlx's own requests' (``tls.https_proxy``) but not the agent's: its
+    API's name is still judged. A variable is, and ``NO_PROXY`` takes a host out of it."""
+    import urllib.request
+
+    from aisquare.core import tls
+
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY",
+                 "all_proxy", "NO_PROXY", "no_proxy"):  # fmt: skip
+        monkeypatch.delenv(name, raising=False)
+    real = urllib.request.getproxies, urllib.request.proxy_bypass
+    system = {"https": PROXY}  # the system's own settings, as urllib reads them on a Mac
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: system)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: False)
+    assert tls.https_proxy(netcheck.API_HOST) == PROXY, "the premise: rlx's own would use it"
+    assert netcheck.agents_proxy(netcheck.API_HOST) is None
+    monkeypatch.setattr(urllib.request, "getproxies", real[0])
+    monkeypatch.setattr(urllib.request, "proxy_bypass", real[1])
+    monkeypatch.setenv("HTTPS_PROXY", PROXY)
+    assert netcheck.agents_proxy(netcheck.API_HOST) == PROXY
+    monkeypatch.setenv("NO_PROXY", "anthropic.com")
+    assert netcheck.agents_proxy(netcheck.API_HOST) is None
+    assert netcheck.agents_proxy("api.kimi.ai") == PROXY
+
+
+# --- the reviewer's test gaps (13475) -----------------------------------------------------------
+
+
+def test_a_new_failure_clears_a_line_left_in_the_box_and_gets_its_own_continue(
+    board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """rlx's continue is in the box (``maybe``), and the agent's turn fails on the network again
+    (the person sent it): the line went. The new failure, folded into the line, clears ``boxed``,
+    and the next continue is typed, not an Enter looked for on the old one."""
+    panes = Panes(monkeypatch)
+    panes.result, panes.starts_turn = "maybe", False
+    session = _agent(board, 1)
+    _fails(session)
+    clock[0] += timedelta(seconds=1)
+    check = Counting(netcheck.OK)
+    net_back.tick_net_back(check=check)
+    marked = _mark(session)
+    assert marked is not None and marked.boxed
+    _fails(session)
+    folded = _mark(session)
+    assert folded is not None and not folded.boxed and folded.held == 0
+    assert (folded.count, folded.told, folded.tries) == (2, 1, 1)
+    panes.result = "yes"
+    clock[0] += timedelta(seconds=31)
+    net_back.tick_net_back(check=check)
+    assert panes.pasted == [True, True], "typed again for the new failure"
+
+
+def test_a_failure_folded_during_the_typing_wins_over_the_typing_s_mark(
+    board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mark the typing leaves is kept by compare-and-set: a failure that lands while rlx
+    types (its turn failed again) wins, and its line gets a continue of its own."""
+    panes = Panes(monkeypatch)
+    panes.result, panes.in_box, panes.starts_turn = "no", True, False
+    session = _agent(board, 1)
+    _fails(session)
+    clock[0] += timedelta(seconds=1)
+    real = panes.type_line
+
+    def fails_meanwhile(agent: FleetAgent, text: str, **kw: Any) -> delivery.Delivered:
+        _fails(session)
+        return real(agent, text, **kw)
+
+    monkeypatch.setattr(fleet_service, "type_line", fails_meanwhile)
+    net_back.tick_net_back(check=Counting(netcheck.OK))
+    [(seq, _)] = _lines(board)
+    assert _mark(session) == team_service.NetWait(seq, 2, 1, 1), "the fold's, not the typing's"
+
+
+def test_one_agent_whose_host_cannot_be_read_does_not_hold_up_the_others(
+    board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    panes = Panes(monkeypatch)
+    one, two = _agent(board, 1), _agent(board, 2)
+    _fails(one)
+    _fails(two)
+    clock[0] += timedelta(seconds=1)
+    real = net_back.api_host
+
+    def unreadable(agent: FleetAgent) -> str | None:
+        if agent.label == "coder-2":
+            raise RuntimeError("its slot does not read")
+        return real(agent)
+
+    monkeypatch.setattr(net_back, "api_host", unreadable)
+    assert net_back.tick_net_back(check=Counting(netcheck.OK)).told == ["coder-1"]
+    assert panes.typed == [("coder-1", netcheck.CONTINUE_LINE)]
+
+
+def test_one_host_whose_check_fails_does_not_hold_up_the_others(
+    board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    panes = Panes(monkeypatch)
+    anthropic, kimi = _agent(board, 1), _agent(board, 2, slot=_kimi_slot())
+    _fails(anthropic)
+    _fails(kimi)
+    clock[0] += timedelta(seconds=1)
+    kimi_host = net_back.api_host(_row(kimi))
+
+    def check(host: str) -> str:
+        if host == kimi_host:
+            raise OSError("the resolver failed")
+        return netcheck.OK
+
+    assert net_back.tick_net_back(check=check).told == ["coder-1"]
+    record = _record()
+    assert record is not None and set(record.hosts) == {netcheck.API_HOST}
+    assert [label for label, _ in panes.typed] == ["coder-1"]
+
+
+def test_the_app_s_flush_checks_every_host_of_the_outage(board: str) -> None:
+    """The app's *Flush DNS* checks again each host the outage holds, not only the Anthropic
+    API's (the menu bar's is checked in its own test), and names the one still not found."""
+    now = datetime.now(UTC)
+    hosts = {
+        netcheck.API_HOST: net_back.HostCheck(netcheck.STALE, now),
+        "api.kimi.ai": net_back.HostCheck(netcheck.STALE, now),
+    }
+    record = net_back.NetRecord("ep1", netcheck.STALE, now, True, hosts)
+    with store_session() as store:
+        store.set_meta(net_back.STATE_KEY, record.dumps())
+    check = Counting(per_host={netcheck.API_HOST: netcheck.OK, "api.kimi.ai": netcheck.STALE})
+    found = net_back.check_after_flush(check)
+    assert sorted(check.asked) == [netcheck.API_HOST, "api.kimi.ai"]
+    assert found == net_back.FlushCheck(netcheck.STALE, "api.kimi.ai")
+
+
+def test_a_flush_whose_outage_ended_meanwhile_writes_nothing_into_the_next(board: str) -> None:
+    """While the flush's check ran, the outage it read ended and a new one began: its answers
+    are said, and the new outage is left as its own checks found it."""
+    now = datetime.now(UTC)
+    old = net_back.NetRecord(
+        "ep1",
+        netcheck.STALE,
+        now,
+        True,
+        {netcheck.API_HOST: net_back.HostCheck(netcheck.STALE, now)},
+    )
+    new = net_back.NetRecord(
+        "ep2",
+        netcheck.OFFLINE,
+        now,
+        True,
+        {netcheck.API_HOST: net_back.HostCheck(netcheck.OFFLINE, now)},
+    )
+    with store_session() as store:
+        store.set_meta(net_back.STATE_KEY, old.dumps())
+
+    def check(host: str) -> str:
+        with store_session() as store:  # the tick, meanwhile
+            store.set_meta(net_back.STATE_KEY, new.dumps())
+        return netcheck.OK
+
+    assert net_back.check_after_flush(check) == net_back.FlushCheck(netcheck.OK, netcheck.API_HOST)
+    assert _record() == new
+
+
+def test_an_ergo_session_is_judged_by_the_region_it_ran_in(
+    board: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session that ran on Ergo in us-west-2, whose slot now sends to eu-west-1: its requests
+    went to us-west-2's Bedrock, and that is the host it waits on."""
+    from types import SimpleNamespace
+
+    from aisquare.services import account_provider
+
+    moved = SimpleNamespace(
+        provider=SimpleNamespace(key="ergo@eu-west-1/global"),
+        host="bedrock-runtime.eu-west-1.amazonaws.com",
+    )
+    monkeypatch.setattr(account_provider, "of_slot", lambda harness, slot: moved)
+    ran = LaunchSpec(binary="claude", provider="ergo@us-west-2/global")
+    same = LaunchSpec(binary="claude", provider="ergo@eu-west-1/global")
+    assert net_back.api_host(_row(_agent(board, 1, slot=5, spec=ran))) == BEDROCK
+    assert net_back.api_host(_row(_agent(board, 2, slot=5, spec=same))) == moved.host
+
+
+def test_an_outage_s_one_state_offline_first_then_stale_ok_and_a_proxy() -> None:
+    now = datetime.now(UTC)
+
+    def one(*states: str) -> str | None:
+        hosts = {f"h{n}": net_back.HostCheck(state, now) for n, state in enumerate(states)}
+        return net_back.headline(hosts)
+
+    assert one(netcheck.STALE, netcheck.OFFLINE) == netcheck.OFFLINE
+    assert one(netcheck.OK, netcheck.STALE) == netcheck.STALE
+    assert one(netcheck.PROXIED, netcheck.OK) == netcheck.OK
+    assert one(netcheck.PROXIED) == netcheck.PROXIED
+    assert one() is None
+
+
+def test_a_row_s_own_detail_is_kept_over_the_network_s(board: str) -> None:
+    """A row that already says something (a pause, a hand-over) keeps it; one that says nothing
+    gets the network's words."""
+    session = _agent(board, 1)
+    now = datetime.now(UTC)
+    hosts = {netcheck.API_HOST: net_back.HostCheck(netcheck.OFFLINE, now)}
+    read = net_back.NetRead(net_back.NetRecord("ep1", netcheck.OFFLINE, now, True, hosts))
+    failure = ENOTFOUND[1]
+    plain = FleetAgentStatus(agent=_row(session), state="waiting")
+    said = FleetAgentStatus(agent=_row(session), state="waiting", detail="paused by you")
+    assert fleet_service._with_net(plain, failure, read).detail == netcheck.WAITS_DETAIL
+    assert fleet_service._with_net(said, failure, read).detail == "paused by you"
+
+
+def test_a_flush_behind_a_proxy_says_the_network_is_back() -> None:
+    """Behind a proxy rlx judges nothing: a flush then says it is back, as for ``ok``, not that
+    the name is still not found."""
+    for platform in ("darwin", "win32"):
+        said = netcheck.after_flush_said(netcheck.PROXIED, platform)
+        assert said == "DNS flushed. The network is back."
+
+
+def test_an_ok_taken_at_the_failure_s_own_instant_is_not_trusted(
+    board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check stamped at the very time of the failure says nothing of what came after it:
+    only a newer one picks the agent up."""
+    panes = Panes(monkeypatch)
+    session = _agent(board, 1)
+    _fails(session)
+    with store_session() as store:
+        [failed] = [e for e in store.events_since(board, 0) if e.kind == "turn_failed"]
+        hosts = {netcheck.API_HOST: net_back.HostCheck(netcheck.OK, failed.created_at)}
+        tie = net_back.NetRecord("ep1", netcheck.OK, clock[0], True, hosts)
+        store.set_meta(net_back.STATE_KEY, tie.dumps())
+    net_back.tick_net_back(check=Counting(netcheck.OK))  # not due: the record is this instant's
+    assert panes.typed == []
+    clock[0] += timedelta(seconds=31)
+    assert net_back.tick_net_back(check=Counting(netcheck.OK)).told == ["coder-1"]
 
 
 # --- the service and the menu bar ---------------------------------------------------------------

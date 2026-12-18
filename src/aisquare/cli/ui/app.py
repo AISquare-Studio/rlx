@@ -885,11 +885,8 @@ def net_toast(
     state: str, platform: str = sys.platform, host: str = netcheck.API_HOST
 ) -> str | None:
     """The app's toast for an outage's ``state`` (NR1, ``netcheck.said``), the stale one naming
-    ``host`` and saying where *Flush DNS* is where rlx has one; none behind a proxy."""
-    said = netcheck.said(state, platform, host)
-    if said is not None and state == netcheck.STALE and netcheck.can_flush(platform):
-        return f"{said} Press F1 and choose {netcheck.FLUSH_LABEL}."
-    return said
+    ``host`` and, where rlx has *Flush DNS*, where it is, once; none behind a proxy."""
+    return netcheck.said(state, platform, host, flush=f"Press F1 and choose {netcheck.FLUSH_LABEL}")
 
 
 def _why_unread(exc: BaseException) -> str:

@@ -1041,6 +1041,7 @@ class PlacedPane:
         ours: tuple[str, ...] = (),
         dialog: delivery.DialogRead | None,
         paste: bool = True,
+        chips: bool = True,
     ) -> delivery.Delivered:
         """``delivery.deliver_typed`` into this pane, the one door's acknowledged way: ``text``
         without its control characters (:func:`_typeable`), its Enter ``gap`` after the text is
@@ -1048,7 +1049,8 @@ class PlacedPane:
         quicker one (:func:`_enter_gap`). ``origin`` leaves the marker the turn it starts is
         recorded by (``core.prompt_origin``), whichever agent runs here. ``ours``, the other
         words the same delivery was typed as, sent and not typed again when left in the box;
-        ``paste=False``, only that: a box holding none of them is typed nothing.
+        ``paste=False``, only that: a box holding none of them is typed nothing. ``chips=False``:
+        none of them is ever a paste chip (``delivery.holds``).
 
         ``dialog``, which every caller names (:func:`_dialog_reader`: the pane's own agent's
         ``typing_refused``), is asked right before the paste: a dialog on the screen and
@@ -1075,6 +1077,7 @@ class PlacedPane:
             ours=tuple(_typeable(one) for one in ours),
             dialog=dialog,
             paste=paste,
+            chips=chips,
         )
 
     def type_line(self, text: str, *, command: bool = False) -> None:
@@ -22102,7 +22105,9 @@ def send_deferred_nudges(targets: Sequence[FleetAgent]) -> int:
     )
 
 
-def quiet_prompt_refusal(agent: FleetAgent, *, ours: tuple[str, ...] = ()) -> str | None:
+def quiet_prompt_refusal(
+    agent: FleetAgent, *, ours: tuple[str, ...] = (), chips: bool = True
+) -> str | None:
     """Why typing into ``agent``'s pane now could land somewhere but an empty, idle input
     box, or ``None`` (P1 WS-4's quiet compaction, #281).
 
@@ -22114,7 +22119,9 @@ def quiet_prompt_refusal(agent: FleetAgent, *, ours: tuple[str, ...] = ()) -> st
     into the pane in ``asq`` within ``[fleet] draft_quiet_seconds``. Never raises: a row no
     record places, or tmux that cannot answer, is a refusal too. ``ours``: the words rlx itself
     typed into this box before (NR1's continue, ``netcheck.CONTINUE_TEXTS``), which are no
-    draft when they are all it holds: its Enter sends them (:func:`type_line`).
+    draft when they are all it holds: its Enter sends them (:func:`type_line`). ``chips=False``:
+    none of ``ours`` is ever a paste chip, so a box showing one holds a person's paste, a draft
+    (``delivery.holds``).
     """
     placement = resolve_place(agent)
     if not isinstance(placement, Placed):
@@ -22134,14 +22141,36 @@ def quiet_prompt_refusal(agent: FleetAgent, *, ours: tuple[str, ...] = ()) -> st
     if not pane_screen.ready(placement.agent, lines):
         return "it is not idle at its prompt"
     held = claude_screen.composer_text(lines)
-    if held and not any(delivery.holds(held, one) for one in ours):
-        return "a draft is in its input box"
+    if held and not any(delivery.holds(held, one, chips=chips) for one in ours):
+        return delivery.DRAFT_REFUSED
     try:
         return delivery.draft_guard(
-            pane.server(), pane.pane_id, ours=ours or None, quiet=settings().draft_quiet_seconds
+            pane.server(),
+            pane.pane_id,
+            ours=ours or None,
+            quiet=settings().draft_quiet_seconds,
+            chips=chips,
         )
     except (TmuxError, OSError) as exc:
         return f"tmux would not show its pane ({exc})"
+
+
+def box_text_of(agent: FleetAgent) -> str | None:
+    """What ``agent``'s Claude Code input box holds, read only (``claude_screen.composer_text``:
+    ``""`` for an empty box), or ``None`` where it cannot be told: a row no record places, a
+    pane that does not run it, tmux that cannot answer, no box drawn. Nothing is typed or
+    pressed (NR1: a continue rlx gave up on, which the person may clear instead of sending)."""
+    placement = resolve_place(agent)
+    if not isinstance(placement, Placed):
+        return None
+    pane = placement.pane
+    try:
+        if not _its_agent(placement.agent, pane.facts()):
+            return None
+        lines = pane.captured()
+    except (TmuxError, OSError):
+        return None
+    return claude_screen.composer_text(lines)
 
 
 def type_line(
@@ -22151,6 +22180,7 @@ def type_line(
     acked: Callable[[], bool],
     ours: tuple[str, ...] = (),
     paste: bool = True,
+    chips: bool = True,
 ) -> delivery.Delivered:
     """Type one line into ``agent``'s pane, where its launch record places it, and press
     Enter, through the first message's own verified delivery
@@ -22159,7 +22189,8 @@ def type_line(
     first, and P0-W2's guard (``guard=``) asks again right before the paste, and refuses the
     Enter when a human's text appeared beside it. A row no record places is typed nothing.
     ``ours``: the other words this line was typed as, sent with an Enter when the box holds
-    them, never typed again beside them; ``paste=False``: only that, nothing pasted."""
+    them, never typed again beside them; ``paste=False``: only that, nothing pasted;
+    ``chips=False``: neither it nor ``ours`` is ever a paste chip (``delivery.holds``)."""
     placement = resolve_place(agent)
     if not isinstance(placement, Placed):
         why = f"its pane is not placed ({placement.why})"
@@ -22177,6 +22208,7 @@ def type_line(
         ours=ours,
         dialog=_dialog_reader(placement.agent),
         paste=paste,
+        chips=chips,
     )
 
 

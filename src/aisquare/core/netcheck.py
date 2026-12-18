@@ -10,9 +10,8 @@ This module is the pure half: what is a network failure (:func:`network_failure`
 (:func:`api_dns_state`: ``ok``, ``offline`` or ``stale`` for one API host, or ``proxied``
 where a proxy looks the name up and no local answer says anything), the words each state says,
 and the flush a person may run (:func:`flush_argv`, :func:`flush_dns`). Who runs the check and
-picks the agents back up is ``services.net_back``'s. Everything here is stdlib but the proxy's
-reading (``core.tls.https_proxy``, imported when a check runs), for the tray's process, which
-loads no config's models.
+picks the agents back up is ``services.net_back``'s. Everything here is stdlib, for the tray's
+process, which loads no config's models.
 
 The check asks the system resolver only, as Claude Code does: no packet to the LAN (no Local
 Network prompt) and no third-party DNS server. Its route test is a UDP ``connect()``, which
@@ -125,16 +124,27 @@ def _system_route(family: int, address: str) -> bool:
     return True
 
 
-def _proxy_for(host: str) -> str | None:
-    """The proxy a request to ``host`` goes through (``core.tls.https_proxy``: ``HTTPS_PROXY``,
-    ``NO_PROXY`` honoured), else ``None``; ``None`` too when it cannot be read. The suite
-    replaces this (``tests/conftest.py::no_real_dns``)."""
-    try:
-        from aisquare.core import tls
-    except ImportError:  # pragma: no cover - the package is whole wherever this runs
+def agents_proxy(host: str) -> str | None:
+    """The proxy an agent's requests to ``host`` go through, or ``None`` for direct: the proxy
+    variables alone (``HTTPS_PROXY``/``https_proxy``, ``NO_PROXY`` honoured), which is all
+    Claude Code reads. A proxy set only in the system's own network settings (macOS's, Windows')
+    is not its: ``urlopen``, and so ``core.tls.https_proxy`` for rlx's own requests, would use
+    it, while the agent goes direct and its API's name is this computer's to find (review of
+    NR1, round 2)."""
+    import urllib.request
+
+    proxy = urllib.request.getproxies_environment().get("https")
+    # With a proxy variable set, proxy_bypass reads NO_PROXY from the variables too, everywhere.
+    if not proxy or urllib.request.proxy_bypass(host):
         return None
+    return str(proxy)
+
+
+def _proxy_for(host: str) -> str | None:
+    """:func:`agents_proxy`, ``None`` when it cannot be read. The suite replaces this
+    (``tests/conftest.py::no_real_dns``)."""
     try:
-        return tls.https_proxy(host)
+        return agents_proxy(host)
     except Exception:  # a proxy setting that does not read is no proxy to judge by
         return None
 
@@ -234,31 +244,36 @@ def computer(platform: str = sys.platform) -> str:
     return "this computer"
 
 
-def stale_said(platform: str = sys.platform, host: str = API_HOST) -> str:
+def stale_said(
+    platform: str = sys.platform, host: str = API_HOST, *, flush: str = FLUSH_LABEL
+) -> str:
     """What the app's toast says while the API at ``host`` is remembered as not found: what
-    happened, and what clears it here."""
+    happened, and what clears it here. ``flush``: how to reach :data:`FLUSH_LABEL` where rlx
+    offers it, named once (the app's: ``Press F1 and choose Flush DNS``)."""
     what = (
         f"You're back online, but {computer(platform)} still remembers {host} as "
         "'not found' from the outage"
     )
     if platform == "darwin":
         return (
-            f"{what}, and keeps that for up to 75 minutes. {FLUSH_LABEL} (asks for your "
+            f"{what}, and keeps that for up to 75 minutes. {flush} (it asks for your "
             "password), or turn Wi-Fi off and on."
         )
     if platform == "win32":
-        return f"{what}. {FLUSH_LABEL}, or turn Wi-Fi off and on."
+        return f"{what}. {flush}, or turn Wi-Fi off and on."
     return f"{what}. Turn Wi-Fi off and on, or flush its DNS cache."
 
 
-def said(state: str, platform: str = sys.platform, host: str = API_HOST) -> str | None:
+def said(
+    state: str, platform: str = sys.platform, host: str = API_HOST, *, flush: str = FLUSH_LABEL
+) -> str | None:
     """The app's toast for ``state``: :data:`OFFLINE_SAID`, :func:`stale_said` (naming
-    ``host``) or :data:`BACK_SAID`; ``None`` for :data:`PROXIED`, which rlx does not judge, and
-    for a state it does not know."""
+    ``host``, and ``flush`` as the way to the flush) or :data:`BACK_SAID`; ``None`` for
+    :data:`PROXIED`, which rlx does not judge, and for a state it does not know."""
     if state == OFFLINE:
         return OFFLINE_SAID
     if state == STALE:
-        return stale_said(platform, host)
+        return stale_said(platform, host, flush=flush)
     if state == OK:
         return BACK_SAID
     return None

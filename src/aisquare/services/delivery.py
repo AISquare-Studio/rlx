@@ -260,11 +260,15 @@ class Delivered:
     what is open, never "nothing types over"."""
 
 
-def holds(composer: str | None, text: str) -> bool:
+def holds(composer: str | None, text: str, *, chips: bool = True) -> bool:
     """Whether the input box (``composer``, :func:`screen.input_text`) holds ``text`` as it
     was pasted and nothing else: all of it, a part of it a wrapped box shows, Claude Code's
     chip for a long paste, or Codex's (:data:`_FOLDED_PASTE`, its count this text's). A box a
     human cleared, or typed into, holds something else, and is never pressed again.
+
+    ``chips=False``: ``text`` is a line no agent folds into a chip (one short line: NR1's
+    continue), so a chip in the box is never it but a person's own paste, which a chip alone
+    hides whatever it holds (review of NR1, round 2).
 
     Compared with the whitespace out, as the box can show it neither way: its rows are read
     joined with a space, and Claude Code wraps a word that is wider than its box inside the
@@ -275,10 +279,10 @@ def holds(composer: str | None, text: str) -> bool:
     if not composer:
         return False
     if _PASTE_CHIP.match(composer):
-        return not _PASTE_CHIP.sub("", composer, count=1).strip()
+        return chips and not _PASTE_CHIP.sub("", composer, count=1).strip()
     folded = _FOLDED_PASTE.fullmatch(composer.strip())
     if folded is not None:
-        return int(folded[1]) == len(text)
+        return chips and int(folded[1]) == len(text)
     shown, ours = _squashed(composer), _squashed(text)
     return shown == ours or (len(shown) >= min(len(ours), 40) and shown in ours)
 
@@ -316,6 +320,7 @@ def deliver_typed(
     ours: tuple[str, ...] = (),
     dialog: DialogRead | None = None,
     paste: bool = True,
+    chips: bool = True,
 ) -> Delivered:
     """Paste ``text`` into a ready pane, check it is in the input box, press Enter, and see a
     turn start; press Enter again only while it provably did not.
@@ -341,9 +346,11 @@ def deliver_typed(
     holds is then the text pressed, read and marked. ``paste=False`` sends only that: a box
     that holds none of them is typed nothing (``Delivered.refused`` is :data:`NOT_IN_BOX`), for
     a caller whose earlier paste may never have arrived, where a second copy must not land
-    beside a late first (NR1's continue after a ``maybe``). ``re_press`` and
-    ``last_wait`` are the schedule; a caller that must not wait a minute (a nudge, inside
-    another agent's board write) passes a shorter one.
+    beside a late first (NR1's continue after a ``maybe``). ``chips=False``: neither ``text``
+    nor ``ours`` is ever folded into a paste chip (:func:`holds`), so a box showing one holds a
+    person's paste, in the guard, the box read before the paste and every read after it.
+    ``re_press`` and ``last_wait`` are the schedule; a caller that must not wait a minute (a
+    nudge, inside another agent's board write) passes a shorter one.
 
     The caller has waited for the pane to be ready (``fleet._type_prompt``: Claude Code's
     input box drawn, no dialog). ``reads_box``: the pane is Claude Code's, whose box this
@@ -380,7 +387,7 @@ def deliver_typed(
     """
     owned = (text, *(one for one in ours if one != text))
     if guard is not None:
-        why = draft_guard(server, pane_id, ours=owned, quiet=guard)
+        why = draft_guard(server, pane_id, ours=owned, quiet=guard, chips=chips)
         if why is not None:
             return Delivered(TellResult("no", why), None, 0, refused=why)
     if dialog is not None:
@@ -393,7 +400,7 @@ def deliver_typed(
     box = _composer(server, pane_id) if reads_box else None
     reads_box = reads_box and box is not None
     left = (
-        next((one for one in owned if holds(box, one)), None)
+        next((one for one in owned if holds(box, one, chips=chips)), None)
         if guard is not None and reads_box
         else None
     )
@@ -412,7 +419,7 @@ def deliver_typed(
         return Delivered(pasted, None, 0)
     if reads_box:
         deadline = monotonic() + RENDER_WAIT
-        while not holds(shown := screen.input_text(_box(server, pane_id) or []), text):
+        while not holds(shown := screen.input_text(_box(server, pane_id) or []), text, chips=chips):
             if monotonic() >= deadline:
                 if shown:
                     # A human typed between the guard and the paste: their keys sit beside
@@ -460,7 +467,7 @@ def deliver_typed(
         if came_up is not None:
             stopped = f"{came_up} came up"
             break
-        if not holds(screen.input_text(lines), text):
+        if not holds(screen.input_text(lines), text, chips=chips):
             if acked is None:  # no hook to ask: the box let go of it
                 return Delivered(TellResult("yes", done), None, presses)
             stopped = "its input box no longer holds it"
@@ -573,13 +580,22 @@ def human_typing(
     return (time.time() if now is None else now) - touched < quiet
 
 
+DRAFT_REFUSED: Final = "a draft is in its input box"
+""":func:`draft_guard`'s refusal for a box holding text that is not the caller's."""
+TYPING_REFUSED: Final = "someone is typing in its pane"
+""":func:`draft_guard`'s refusal while a person types into the pane in ``asq``."""
 NOT_IN_BOX: Final = "its input box does not hold it"
 """:func:`deliver_typed`'s refusal with ``paste=False`` where the box holds none of the text's
 words: nothing was typed, and nothing pressed."""
 
 
 def draft_guard(
-    server: TmuxServer, pane_id: str, *, ours: str | tuple[str, ...] | None = None, quiet: float
+    server: TmuxServer,
+    pane_id: str,
+    *,
+    ours: str | tuple[str, ...] | None = None,
+    quiet: float,
+    chips: bool = True,
 ) -> str | None:
     """Why typing into ``pane_id`` now would land in a human's draft, or ``None`` to go ahead.
 
@@ -589,14 +605,15 @@ def draft_guard(
     someone typed into the pane in ``asq`` within ``quiet`` seconds (:func:`human_typing`),
     which also covers a draft the box reader cannot see — a long one wrapped past the box,
     a binary that is not Claude Code. A human at ``tmux attach`` leaves no lease; the box
-    reader covers them. A screen tmux will not show is no draft.
+    reader covers them. A screen tmux will not show is no draft. ``chips``: as :func:`holds`
+    reads ``ours``.
     """
     if human_typing(server, pane_id, quiet=quiet):
-        return "someone is typing in its pane"
+        return TYPING_REFUSED
     composer = _composer(server, pane_id)
     owned = (ours,) if isinstance(ours, str) else (ours or ())
-    if composer and not any(holds(composer, one) for one in owned):
-        return "a draft is in its input box"
+    if composer and not any(holds(composer, one, chips=chips) for one in owned):
+        return DRAFT_REFUSED
     return None
 
 

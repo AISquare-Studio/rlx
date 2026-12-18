@@ -27,8 +27,8 @@ from aisquare.core import netcheck
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxTimedOut
 from aisquare.models import FleetAgent, ProjectInfo
+from aisquare.services import delivery, needs, net_back
 from aisquare.services import fleet as fleet_service
-from aisquare.services import needs, net_back
 from aisquare.services import team as team_service
 from tests import test_fleet_service as fleet_suite
 from tests.captain_screens import INPUT_BOX, MARK
@@ -186,7 +186,8 @@ def test_a_paste_that_never_arrived_is_not_typed_again_and_is_the_person_s_to_re
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """tmux timed out and the paste never ran: once the pane answers with an empty box, rlx
-    types nothing again, and says the continue never arrived."""
+    types nothing again, and says the continue never arrived. With nothing left for rlx to
+    type, the outage is over: the row is the turn's failure, the person's to retry."""
     agent = _waiting_coder(tmux, project, when, monkeypatch)
 
     def lost(pane_id: str, text: str) -> None:
@@ -200,7 +201,7 @@ def test_a_paste_that_never_arrived_is_not_typed_again_and_is_the_person_s_to_re
         net_back.LOST_SAID.format(label=agent.label),
     ]
     said = f"{agent.label}'s turn failed: open it to retry"
-    assert _row(project, agent) == (netcheck.OK, needs.FAILED, said)
+    assert _row(project, agent) == (None, needs.FAILED, said)
 
 
 @pytest.mark.parametrize("left", ["today", "older"])
@@ -236,3 +237,146 @@ def test_without_its_wording_a_line_in_the_box_is_a_draft_and_holds_the_continue
     tmux.screens[agent.pane_id] = _box(OLDER)
     _tick(when, 3)
     assert tmux.typed == [] and _notices(project) == []
+
+
+CHIP = "[Pasted text #1 +42 lines]"
+"""What Claude Code shows in its box for a person's long paste: never rlx's one short line."""
+
+
+class ServiceStopped(BaseException):
+    """The service stopped mid-typing (its restart): nothing below it catches this."""
+
+
+@pytest.mark.parametrize("box", [CHIP, f"{CHIP} ", f"{netcheck.CONTINUE_LINE} {CHIP}"])
+def test_a_person_s_paste_chip_in_the_box_is_held_never_sent(
+    box: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    when: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The person pasted a long prompt into the waiting agent and left it for later: Claude Code
+    shows a chip. rlx's line is one short line it never folds, so the chip is the person's:
+    nothing is typed or pressed, and nothing is said."""
+    agent = _waiting_coder(tmux, project, when, monkeypatch)
+    tmux.screens[agent.pane_id] = _box(box)
+    _tick(when, 3)
+    assert tmux.typed == [] and _notices(project) == []
+
+
+@pytest.mark.parametrize("paste", [True, False], ids=["paste", "enter-only"])
+def test_the_typing_s_own_guard_and_left_check_never_take_a_chip_for_rlx_s_line(
+    paste: bool,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    when: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second place: ``type_line`` itself, past ``quiet_prompt_refusal``, with a chip in
+    the box. Nothing is pasted beside it and no Enter sends it. The control: with the other
+    callers' rule (``chips=True``), the chip reads as the line and its Enter is pressed."""
+    agent = _waiting_coder(tmux, project, when, monkeypatch)
+    tmux.screens[agent.pane_id] = _box(CHIP)
+
+    def typed(chips: bool) -> object:
+        return fleet_service.type_line(
+            agent,
+            netcheck.CONTINUE_LINE,
+            acked=lambda: False,
+            ours=netcheck.CONTINUE_TEXTS,
+            paste=paste,
+            chips=chips,
+        )
+
+    done = typed(chips=False)
+    assert tmux.typed == [], "nothing pasted beside the chip, no Enter on it"
+    assert getattr(done, "refused", None) in (delivery.DRAFT_REFUSED, delivery.NOT_IN_BOX)
+    typed(chips=True)
+    assert (agent.pane_id, "key", "Enter") in tmux.typed, "the premise: the old rule sends it"
+
+
+@pytest.mark.parametrize("added", [" and then run the tests", f" {CHIP}"], ids=["text", "chip"])
+def test_a_person_s_text_beside_rlx_s_line_makes_it_theirs_at_once(
+    added: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    when: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """rlx's line went in late (``maybe``); then the person typed (or pasted) beside it. The
+    next tick hands it to them at once: the board and the row say to open the agent and press
+    Enter, and rlx presses nothing."""
+    agent = _waiting_coder(tmux, project, when, monkeypatch)
+    real_paste = tmux.paste
+
+    def late(pane_id: str, text: str) -> None:
+        real_paste(pane_id, text)
+        raise TmuxTimedOut("tmux did not answer within 2s: paste-buffer")
+
+    monkeypatch.setattr(tmux, "paste", late)
+    _tick(when)
+    tmux.screens[agent.pane_id] = _box(netcheck.CONTINUE_LINE + added)
+    _tick(when, 5)
+    assert [kind for _pane, kind, _text in tmux.typed] == ["paste"], "no Enter"
+    assert _notices(project) == [
+        net_back.MAYBE_SAID.format(label=agent.label),
+        net_back.DRAFT_SAID.format(label=agent.label),
+    ]
+    said = f"{agent.label}: open it and press Enter to continue"
+    assert _row(project, agent) == (netcheck.UNSENT, needs.FAILED, said)
+
+
+def test_a_service_stopped_between_the_paste_and_the_enter_presses_it_next_tick(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    when: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The service stops right after the paste, before its Enter (tester-nr1's case): the
+    next tick, from a new service, finds rlx's line in the box and presses its Enter."""
+    agent = _waiting_coder(tmux, project, when, monkeypatch)
+    real_keys = tmux.send_keys
+
+    def stops(pane_id: str, *keys: str) -> None:
+        monkeypatch.setattr(tmux, "send_keys", real_keys)
+        raise ServiceStopped
+
+    monkeypatch.setattr(tmux, "send_keys", stops)
+    with pytest.raises(ServiceStopped):
+        _tick(when)
+    assert tmux.screens[agent.pane_id] == _box(netcheck.CONTINUE_LINE)
+    assert _row(project, agent) == (netcheck.SENDING, None, None)
+    _tick(when, 3)
+    assert _pastes(tmux) == [netcheck.CONTINUE_LINE], "pasted once"
+    assert [kind for _pane, kind, _text in tmux.typed] == ["paste", "key"]
+    assert _notices(project) == [net_back.TOLD_SAID.format(label=agent.label)]
+
+
+def test_once_rlx_gave_up_a_box_the_person_cleared_clears_the_row(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    when: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every Enter refused, rlx gave up: the row says to open it and press Enter. The person
+    clears the box instead: the row says the turn failed, as before rlx typed, and nothing is
+    typed again."""
+    agent = _waiting_coder(tmux, project, when, monkeypatch)
+
+    def refused(pane_id: str, *keys: str) -> None:
+        raise TmuxError("send-keys failed (fake)")
+
+    monkeypatch.setattr(tmux, "send_keys", refused)
+    _tick(when, 4)
+    assert _row(project, agent)[0] == netcheck.UNSENT
+    tmux.screens[agent.pane_id] = list(INPUT_BOX)  # the person cleared it
+    _tick(when, 3)
+    net, need, said = _row(project, agent)
+    assert net != netcheck.UNSENT and need == needs.FAILED
+    assert said == f"{agent.label}'s turn failed: open it to retry"
+    assert _pastes(tmux) == [netcheck.CONTINUE_LINE], "nothing typed again"
