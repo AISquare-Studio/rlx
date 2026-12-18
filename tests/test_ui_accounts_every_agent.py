@@ -216,11 +216,12 @@ def _reset(after: timedelta) -> str:
 
 
 MENU = """\
-✓ ✻  Claude Code  2.1.266 · /opt/bin/claude · the default
-  >_ Codex        0.162.1 · /opt/bin/codex
-  ✻  Kimi Code    Claude Code on a Kimi Code Console key
-  ✻  Amazon Ergo  Claude Code on an Amazon Bedrock API key"""
-"""The add button's ▾ on every machine here: each kind, whatever the accounts are."""
+✓ ✻  Claude Code         2.1.266 · /opt/bin/claude · the default
+  >_ Codex               0.162.1 · /opt/bin/codex
+  ✻  Kimi Code (beta)    Claude Code on a Kimi Code Console key
+  ✻  Amazon Ergo (beta)  Claude Code on an Amazon Bedrock API key"""
+"""The add button's ▾ on every machine here: each kind, whatever the accounts are, Kimi Code
+and Amazon Ergo with their beta mark (0.10.5)."""
 
 
 def test_a_claude_only_machine_reads_as_before_with_two_line_rows_and_no_month() -> None:
@@ -259,7 +260,7 @@ Log in again Disable Remove
                                 ↻ 48m            ↻ 2d 4h
 ↑ ↓ 4  Kimi Code key            ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Ultra \
 Replace key  Disable Remove
-                                ↻ 2h 05m                    ↻ 18d 16h"""
+       beta                     ↻ 2h 05m                    ↻ 18d 16h"""
     )
     # Claude Code and Kimi together are no longer one agent's: "accounts", with no agent.
     assert fleet == (
@@ -283,7 +284,7 @@ Log in again Disable Remove
                                 ↻ 1h 50m         ↻ 5d 1h
 ↑ ↓ 4  ✻  Kimi Code key         ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Ultra \
 Replace key  Disable Remove
-                                ↻ 2h 05m                    ↻ 18d 16h"""
+          beta                  ↻ 2h 05m                    ↻ 18d 16h"""
 
 EVERY_AGENT_NARROW = """\
 ↑ ↓ agent account            session used     week used  month used plan
@@ -294,7 +295,7 @@ EVERY_AGENT_NARROW = """\
 ↑ ↓ >_ codex@example.com     ▮▮▯▯▯ 42% · 3h   ▯▯▯▯▯ 7%   —          plus       ⋯
                              ↻ 1h 50m         ↻ 5d 1h
 ↑ ↓ ✻  Kimi Code key         ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Ultra ⋯
-                             ↻ 2h 05m                    ↻ 18d 16h"""
+       beta                  ↻ 2h 05m                    ↻ 18d 16h"""
 """At 120 columns: the names keep their whole column, and each row's buttons fold into its ⋯
 (the owner's pick); the number is in the name's tooltip."""
 
@@ -323,7 +324,7 @@ def test_a_kimi_only_machine() -> None:
 ↑ ↓ #  account                  session used     week used  month used plan
 ↑ ↓ 4  Kimi Code key            ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Code  \
 Replace key  Disable Remove
-                                ↻ 2h 05m                    ↻ 18d 16h"""
+       beta                     ↻ 2h 05m                    ↻ 18d 16h"""
     )
     assert fleet == "1 Kimi account: 65% left now · month: 0.7 of 1 account left"
     assert menu == MENU
@@ -333,7 +334,7 @@ Replace key  Disable Remove
         == """\
 ↑ ↓ account                  session used     week used  month used plan
 ↑ ↓ Kimi Code key            ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Code  ⋯
-                             ↻ 2h 05m                    ↻ 18d 16h"""
+    beta                     ↻ 2h 05m                    ↻ 18d 16h"""
     )
 
 
@@ -391,7 +392,7 @@ def test_a_tier_past_ultra_reads_whole_on_the_rows_second_line() -> None:
 ↑ ↓ #  account                  session used     week used  month used plan
 ↑ ↓ 4  Kimi Code key            ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi       \
 Replace key  Disable Remove
-                                ↻ 2h 05m                    ↻ 18d 16h  Allegretto"""
+       beta                     ↻ 2h 05m                    ↻ 18d 16h  Allegretto"""
     )
 
 
@@ -448,7 +449,8 @@ Log in       Disable Remove
 Log in again Disable Remove
                                 ↻ 1h 50m         ↻ 5d 1h
 ↑ ↓ 4  ✻  Kimi Code key         ! Kimi refused the key                 Kimi Ultra \
-Replace key  Disable Remove"""
+Replace key  Disable Remove
+          beta"""
     )
     assert fleet == (
         "All 4 accounts, 2 read: 59% left now · week: 1.5 of 2 accounts left · "
@@ -465,7 +467,8 @@ Replace key  Disable Remove"""
 
 ↑ ↓ >_ codex@example.com     ▮▮▯▯▯ 42% · 3h   ▯▯▯▯▯ 7%   —          plus       ⋯
                              ↻ 1h 50m         ↻ 5d 1h
-↑ ↓ ✻  Kimi Code key         ! Kimi refused the key   Replace key   Kimi Ultra ⋯"""
+↑ ↓ ✻  Kimi Code key         ! Kimi refused the key   Replace key   Kimi Ultra ⋯
+       beta"""
     )
 
 

@@ -35,6 +35,7 @@ from textual.widgets import Button, Input, Select, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.core import claude_accounts as core
+from aisquare.core.agent_adapters import claude_ergo
 from aisquare.core.agent_adapters import claude_provider as provider_core
 from aisquare.models import ClaudeAccountStatus
 from aisquare.services import claude_accounts as accounts_service
@@ -43,12 +44,6 @@ from aisquare.services import ergo_slots, provider_slots
 ADD_ANOTHER = "new"
 """The *What this key is for* pick that adds an account beside the ones there are."""
 
-LONG_TERM_ADVICE = (
-    "AWS advises long-term keys for exploration only; give the key's IAM user access to Ergo "
-    "and nothing else."
-)
-"""AWS's advice on long-term Bedrock API keys, as the box says it: a limit, not an endorsement
-(the docs page says the same)."""
 
 REGION_TITLE = "AWS Region"
 """The Region field's title, on its border: the Region the Bedrock key was made in."""
@@ -301,15 +296,21 @@ class ProviderAddScreen(ModalScreen[Any]):
     def _say(self, text: str, *, refused: bool = False) -> None:
         """``text`` on the box's status line: a refusal in the theme's own error ink (its CSS's
         ``$text-error``), anything else dim. Never a colour of its own, which no theme follows:
-        it was ``bold red`` on every one (K1R of #824, MINOR 7). The box scrolls to its end once
-        the words are laid out, so they and *Add* stay in view on a short terminal: a 403's
-        words ran four lines and pushed the buttons below an 80x24 box (#146, N3)."""
+        it was ``bold red`` on every one (K1R of #824, MINOR 7). The box keeps to its end as the
+        words are laid out, so they and *Add* stay in view on a short terminal: a 403's words
+        ran four lines and pushed the buttons below an 80x24 box (#146, N3).
+
+        Anchored, not scrolled once: the layout that grows the box puts it at its end. One
+        ``scroll_end`` after the next refresh read the box's old height whenever the screen ran
+        it before the words' relayout reached it (a batch update open, or a slow runner's
+        order), and left the words below the box at 0 of 6 rows. Any scroll of the user's, or a
+        focus moving up the box, lets go of the anchor; the next words take it again. A resize
+        does not: the words and *Add* stay in view, and a focused key field may scroll out."""
         status = self.query_one(f"#{self._part_id('status')}", Static)
         status.set_class(refused, "-refused")
         status.update(Text(text, style="" if refused else "dim"))
         status.display = True
-        box = self.query_one(Vertical)
-        self.call_after_refresh(box.scroll_end, animate=False, immediate=True)
+        self.query_one(Vertical).anchor()
 
 
 class ErgoAddScreen(ProviderAddScreen):
@@ -342,10 +343,7 @@ class ErgoAddScreen(ProviderAddScreen):
             "account's folder alone.",
             style="dim",
         )
-        intro.append(
-            f"\n{LONG_TERM_ADVICE}",
-            style="dim",
-        )
+        intro.append(f"\n{claude_ergo.KEY_ADVICE}", style="dim")
         return intro
 
     def pins(self, replacing: KeySlot | None) -> ComposeResult:

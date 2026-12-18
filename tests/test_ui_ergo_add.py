@@ -9,11 +9,14 @@ it is what these tests read. An Ergo row reads its estimated dollars where a pla
 from __future__ import annotations
 
 import asyncio
+import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+from textual import events
 from textual.app import App
 from textual.containers import Vertical
 from textual.pilot import Pilot
@@ -21,10 +24,11 @@ from textual.widgets import Button, Input, OptionList, Select, Static
 
 from aisquare.cli.ui import provider_dialog
 from aisquare.cli.ui.account_menus import ERGO
+from aisquare.cli.ui.kimi_dialog import KimiAddScreen
 from aisquare.cli.ui.provider_dialog import ADD_ANOTHER, ErgoAddScreen, KeySlot, added_words
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.core import claude_accounts as core
-from aisquare.core.agent_adapters import claude_ergo
+from aisquare.core.agent_adapters import claude_ergo, claude_kimi
 from aisquare.models import (
     AccountProvider,
     AccountsOverview,
@@ -35,7 +39,7 @@ from aisquare.models import (
     ClaudeUsage,
     UsageSpend,
 )
-from aisquare.services import ergo_slots, provider_slots
+from aisquare.services import ergo_slots, kimi_slots, provider_slots
 from tests.test_ui_accounts import (  # noqa: F401 - the two fixtures guard every test here
     add_account_of,
     drive,
@@ -47,7 +51,7 @@ from tests.test_ui_accounts import (  # noqa: F401 - the two fixtures guard ever
     row,
     settle,
 )
-from tests.ui_workers import settle_until
+from tests.ui_workers import settle_page, settle_until, watch_until
 
 FAKE_KEY = "ABSKZmFrZS11aS1lcmdvLWtleQ=="
 GLOBAL_ID = "global.amazon.ergo-1.0"
@@ -134,7 +138,7 @@ def test_a_key_bedrock_takes_closes_the_box_with_the_slot(monkeypatch: pytest.Mo
             key = screen.query_one("#ergo-key", Input)
             focused = app.focused is key
             intro = str(screen.query_one(".picker-header", Static).render())
-            focused = focused and provider_dialog.LONG_TERM_ADVICE in " ".join(intro.split())
+            focused = focused and claude_ergo.KEY_ADVICE in " ".join(intro.split())
             region_field = screen.query_one("#ergo-region", Input)
             region = region_field.value
             focused = (
@@ -218,8 +222,8 @@ def test_a_long_refusal_at_80x24_keeps_add_and_its_whole_words_in_view(
                     ),
                 )
 
-            # The box scrolls in a callback after the refresh that lays the words out, which no
-            # settle waits for: CI read the regions in between (round 2, MAJOR 1). So wait,
+            # The box comes to its end in the layout that grows it (anchored), which a settle
+            # may read before: CI read the regions in between (round 2, MAJOR 1). So wait,
             # bounded, for the fact itself: the words shown and the box at its end, in view.
             await settle_until(
                 app,
@@ -247,6 +251,254 @@ def test_a_long_refusal_at_80x24_keeps_add_and_its_whole_words_in_view(
     assert label_rows == 1
 
 
+def _a_long_403() -> str:
+    return claude_ergo.key_check_words(
+        403,
+        "AccessDeniedException",
+        "User is not authorized to perform: bedrock:CallWithBearerToken",
+        region="us-west-2",
+        profile="global",
+    )
+
+
+def _in_view(screen: Any, box: Vertical, *ids: str) -> bool:
+    inside = box.region.shrink(box.styles.gutter)
+    return all(inside.contains_region(screen.query_one(f"#{name}").region) for name in ids)
+
+
+TWO = [
+    KeySlot(8, "account 8", "us-west-2", GLOBAL_ID),
+    KeySlot(9, "bedrock-us", "us-east-1", US_ID),
+]
+
+
+def _a_long_kimi_refusal() -> str:
+    """Kimi's 401 for an expired key from both its hosts, in the words ``kimi_slots`` says it in."""
+    expired = (
+        "The API Key appears to be invalid or may have expired. Please verify your credentials "
+        "and try again."
+    )
+    return (
+        f"Kimi refused the key (api.kimi.ai and api.kimi.com){claude_kimi.quoted(expired)} — "
+        f"{kimi_slots.refusal_fix(expired)}"
+    )
+
+
+def _ergo_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    _recording(monkeypatch, ergo_slots.KeyRejected(_a_long_403()))
+
+
+def _kimi_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    def add(key: str, **kwargs: Any) -> kimi_slots.KimiAdded:
+        raise kimi_slots.KeyRejected(_a_long_kimi_refusal())
+
+    monkeypatch.setattr(kimi_slots, "add", add)
+
+
+class KimiHost(App[None]):
+    """The Kimi box, which says its words through the same ``ProviderAddScreen._say``."""
+
+    def on_mount(self) -> None:
+        self.push_screen(KimiAddScreen([]))
+
+
+@pytest.mark.parametrize(
+    ("make", "prefix", "refuse"),
+    [
+        pytest.param(Host, "ergo", _ergo_refuses, id="ergo"),
+        pytest.param(lambda: Host(TWO, replacing=9), "ergo", _ergo_refuses, id="ergo-re-key"),
+        pytest.param(KimiHost, "kimi", _kimi_refuses, id="kimi"),
+    ],
+)
+def test_words_laid_out_after_the_screen_looked_still_end_the_box_at_its_end(
+    monkeypatch: pytest.MonkeyPatch,
+    make: Callable[[], App[None]],
+    prefix: str,
+    refuse: Callable[[pytest.MonkeyPatch], None],
+) -> None:
+    """The box went to its end by one ``scroll_end`` after the next refresh, which read the box's
+    height when it ran. A screen that ran it before the words' relayout reached it (here a batch
+    update held open across the refusal, as any page's can be; on CI's py3.11 proxy-down leg, the
+    order of a slow runner) left the box at 0 of its 6 rows, the words and *Add* below it, for
+    good. The box comes to its end once its real height is known, whatever order that comes in:
+    Ergo's box adding an account or replacing a key, and Kimi's, which says its words the same
+    way."""
+    refuse(monkeypatch)
+    ends = (f"{prefix}-status", f"{prefix}-add", f"{prefix}-cancel")
+
+    async def run() -> tuple[str, float, tuple[float, float], tuple[float, float], bool]:
+        app = make()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle_until(app, lambda: app.screen.query_one(f"#{prefix}-key", Input))
+            screen = app.screen
+            screen.query_one(f"#{prefix}-key", Input).value = FAKE_KEY
+            box = screen.query_one(Vertical)
+            status = screen.query_one(f"#{prefix}-status", Static)
+            await settle_page(app)
+            before = box.max_scroll_y
+            # With a batch open the screen lays nothing out, but still runs what was queued
+            # for after a refresh, in the order it was queued. No waiting on luck: the box's
+            # height is the old one until the batch closes, and the marker queued after the
+            # refusal's words runs only once everything the refusal queued has run.
+            with app.batch_update():
+                await pilot.click(f"#{prefix}-add")
+                await watch_until(lambda: _shown(status).startswith("✗ "))
+                after_the_words = asyncio.Event()
+                screen.call_after_refresh(after_the_words.set)
+                await asyncio.wait_for(after_the_words.wait(), timeout=10.0)
+                unlaid = (box.scroll_y, box.max_scroll_y)
+            await settle_until(
+                app,
+                lambda: (
+                    box.max_scroll_y > before
+                    and box.scroll_y == box.max_scroll_y
+                    and _in_view(screen, box, *ends)
+                ),
+            )
+            return (
+                _shown(status),
+                before,
+                unlaid,
+                (box.scroll_y, box.max_scroll_y),
+                _in_view(screen, box, *ends),
+            )
+
+    shown, before, unlaid, scrolled, seen = asyncio.run(run())
+    assert shown.startswith("✗ ") and "refused the key" in shown, shown
+    # The premise: what the refusal queued ran while the box still had its old height.
+    assert unlaid[1] == before, (before, unlaid)
+    assert scrolled[1] > before and scrolled[0] == scrolled[1], (before, scrolled)
+    assert seen
+
+
+def test_a_box_the_user_scrolls_up_stays_up_and_the_next_words_end_it_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The box keeps to its end until the user moves it. Their wheel takes it up to the key's
+    field, and it stays there through a relayout (a smaller terminal); Enter there tries again.
+    The next words end the box again: *Checking…* while the key is checked, not only the refusal
+    after it."""
+    calls: list[dict[str, Any]] = []
+    checked = threading.Event()
+
+    def refuse(key: str, **kwargs: Any) -> provider_slots.Added:
+        calls.append({"key": key, **kwargs})
+        if len(calls) == 2:  # the retry is held at *Checking…* until the test has read the box
+            checked.wait(timeout=20.0)
+        raise ergo_slots.KeyRejected(_a_long_403())
+
+    monkeypatch.setattr(ergo_slots, "add", refuse)
+    ends = ("ergo-status", "ergo-add", "ergo-cancel")
+
+    async def run() -> tuple[
+        tuple[float, float],
+        tuple[float, float],
+        tuple[str, tuple[float, float], bool],
+        tuple[float, float],
+        bool,
+    ]:
+        app = Host()
+        async with app.run_test(size=(80, 24)) as pilot:
+            screen = app.screen
+            screen.query_one("#ergo-key", Input).value = FAKE_KEY
+            box = screen.query_one(Vertical)
+            status = screen.query_one("#ergo-status", Static)
+            add = screen.query_one("#ergo-add", Button)
+            await pilot.click("#ergo-add")
+            await settle_until(
+                app,
+                lambda: (
+                    _shown(status).startswith("✗ ")
+                    and box.max_scroll_y > 0
+                    and box.scroll_y == box.max_scroll_y
+                ),
+            )
+            ended = (box.scroll_y, box.max_scroll_y)
+            # The user's wheel, over the box's words, as the terminal sends it.
+            await pilot._post_mouse_events([events.MouseScrollUp], "#ergo-status", times=10)
+            await settle_until(app, lambda: box.scroll_y == 0)
+            await pilot.resize_terminal(80, 23)
+            await settle_until(app, lambda: box.max_scroll_y > ended[1])
+            up = (box.scroll_y, box.max_scroll_y)
+            # Up there, Add is out of view: the key's field takes Enter.
+            screen.query_one("#ergo-key", Input).focus()
+            await pilot.press("enter")
+            try:
+                await settle_until(
+                    app,
+                    lambda: (
+                        len(calls) == 2
+                        and _shown(status) == ErgoAddScreen.CHECKING
+                        and box.scroll_y == box.max_scroll_y
+                        and _in_view(screen, box, *ends)
+                    ),
+                    group="not-the-held-check",  # the page settles; the check holds
+                )
+                checking = (
+                    _shown(status),
+                    (box.scroll_y, box.max_scroll_y),
+                    _in_view(screen, box, *ends),
+                )
+            finally:
+                checked.set()
+            await settle_until(
+                app,
+                lambda: (
+                    not add.disabled
+                    and _shown(status).startswith("✗ ")
+                    and box.scroll_y == box.max_scroll_y
+                    and _in_view(screen, box, *ends)
+                ),
+            )
+            return (
+                ended,
+                up,
+                checking,
+                (box.scroll_y, box.max_scroll_y),
+                _in_view(screen, box, *ends),
+            )
+
+    ended, up, checking, again, words_seen = asyncio.run(run())
+    assert ended[1] > 0 and ended[0] == ended[1], ended
+    # Relaid out one row shorter, and still where the user put it, not pulled back to the end.
+    assert up[1] > ended[1] and up[0] == 0, up
+    # Its one line of words took the box from where the user left it to its end, Add in view.
+    said, at, seen = checking
+    assert said == ErgoAddScreen.CHECKING and at[0] == at[1] and seen, checking
+    assert again[1] > 0 and again[0] == again[1], again
+    assert words_seen
+
+
+def test_a_box_that_fits_is_not_scrolled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keeping to the end of a box that fits is no scroll at all: on a tall terminal the long
+    refusal grows the box (which stays centred), and its first line is still at its top."""
+    _recording(monkeypatch, ergo_slots.KeyRejected(_a_long_403()))
+
+    async def run() -> tuple[tuple[float, float], int, int, bool]:
+        app = Host()
+        async with app.run_test(size=(100, 50)) as pilot:
+            screen = app.screen
+            screen.query_one("#ergo-key", Input).value = FAKE_KEY
+            box = screen.query_one(Vertical)
+            status = screen.query_one("#ergo-status", Static)
+            await settle_page(app)
+            first = box.children[0].region.y - box.region.y
+            await pilot.click("#ergo-add")
+            await settle_until(app, lambda: _shown(status).startswith("✗ "))
+            await settle_page(app)
+            return (
+                (box.scroll_y, box.max_scroll_y),
+                first,
+                box.children[0].region.y - box.region.y,
+                _in_view(screen, box, "ergo-status", "ergo-add", "ergo-cancel"),
+            )
+
+    scrolled, first_before, first_after, seen = asyncio.run(run())
+    assert scrolled == (0, 0), scrolled
+    assert first_after == first_before
+    assert seen
+
+
 def test_a_us_profile_outside_the_us_is_refused_in_the_box_with_no_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -267,12 +519,6 @@ def test_a_us_profile_outside_the_us_is_refused_in_the_box_with_no_request(
     said = asyncio.run(run())
     assert said.startswith("✗ ") and "eu-west-1" in said
     assert calls == []
-
-
-TWO = [
-    KeySlot(8, "account 8", "us-west-2", GLOBAL_ID),
-    KeySlot(9, "bedrock-us", "us-east-1", US_ID),
-]
 
 
 def test_with_ergo_accounts_the_box_asks_what_the_key_is_for_and_replace_key_sends_its_slot(
