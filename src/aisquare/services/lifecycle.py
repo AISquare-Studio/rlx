@@ -1227,6 +1227,12 @@ def lacks_refresh_hooks(release: str) -> bool:
     return install_route.is_newer(FIRST_REFRESH_HOOKS, release) is True
 
 
+def lacks_watch_restart(release: str) -> bool:
+    """Whether ``release`` predates ``watch --restart`` (:data:`FIRST_WATCH_RESTART`), where it
+    is no such option: a watcher is restarted there with ``--stop``, then ``--detach``."""
+    return install_route.is_newer(FIRST_WATCH_RESTART, release) is True
+
+
 def lacks_the_service(release: str) -> bool:
     """Whether ``release`` predates ``rlx service`` (:data:`FIRST_SERVICE`): its login item
     would run ``service run --at-login`` there, exit 2 on "No such command", and be started
@@ -1846,10 +1852,12 @@ def _watcher_left(watch: ModuleType, version: str | None) -> str | None:
         return None
     if old is None:
         return None
-    # Two commands and not `watch --restart`: a move back may be to a release without it.
+    # The release now installed runs the command, and a move back may be to one without it.
+    way = f"`{prog.words('watch', '--restart')}`"
+    if lacks_watch_restart(version):
+        way = f"`{prog.words('watch', '--stop')}`, then `{prog.words('watch', '--detach')}`"
     return f"the fleet watcher (pid {found.pid}) still runs {old}" + prog.shell_advice(
-        f"; restart it on {release_name(version)}: `{prog.words('watch', '--stop')}`, then "
-        f"`{prog.words('watch', '--detach')}`"
+        f"; restart it on {release_name(version)}: {way}"
     )
 
 
@@ -2329,6 +2337,8 @@ FIRST_ACCOUNT_RANK = "0.10.0"
 #: The first release with ``rlx service`` (S1) and its login item (S2): a release before it
 #: has no command for the item to run, and none to take it away.
 FIRST_SERVICE = "0.10.2.dev0"
+#: The first release with ``rlx watch --restart`` (FU1).
+FIRST_WATCH_RESTART = "0.10.6.dev0"
 #: The first release with rlx's app entry (AE1): a move back to one before it takes it away.
 FIRST_APP_ENTRY = "0.10.3.dev0"
 

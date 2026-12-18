@@ -376,11 +376,12 @@ def test_an_index_still_behind_after_the_wait_is_said_calmly(
     assert ran == ["uv", *["index"] * lifecycle.PYPI_LAG_TRIES], "replaced for nothing"
     assert 30 <= sum(machine.slept) <= 60, machine.slept
     assert "the rlx service runs again (pid 8)" in _flat(result.output), result.output
+    assert "✗" not in result.output, "a note, as install.sh says it: nothing went wrong"
     if how == "json":
         assert _one_object(result.stdout)["error"] == "pypi_behind"
         assert WAITING.format("0.9.0") in _flat(result.stderr), result.stderr
         return
-    assert "rlx 0.9.0 is still installed and works as before" in said, said
+    assert f"· {calm}. rlx 0.9.0 is still installed and works as before" in said, said
     if how == "upgrade":
         assert said.endswith("Run the same upgrade again in a minute: rlx upgrade"), said
     else:
@@ -630,6 +631,29 @@ def test_the_upgrades_last_line_names_the_watcher_it_left_behind_and_how_to_rest
     line = f"the fleet watcher (pid 4242) still runs {runs}; restart it on rlx 0.9.1: {RESTART}"
     assert _flat(result.stdout).endswith(line), result.stdout
     assert notes[-1] == line
+
+
+@pytest.mark.parametrize(
+    ("to", "way"),
+    [("0.10.6", "`rlx watch --restart`"), ("0.11.0", "`rlx watch --restart`"), ("0.10.5", RESTART)],
+)
+def test_the_upgrades_last_line_names_the_one_command_where_the_release_has_it(
+    runner: CliRunner,
+    tool: Tool,  # noqa: F811
+    machine: Machine,  # noqa: F811
+    watcher: Callable[[str | None], None],
+    to: str,
+    way: str,
+) -> None:
+    """The release now installed runs it: ``watch --restart`` came with 0.10.6, and one before
+    it, which a move back goes to, says "No such option"."""
+    watcher("0.9.0")
+    machine.new_version = to
+
+    result = runner.invoke(app, ["upgrade", to, "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert _flat(result.stdout).endswith(f"; restart it on rlx {to}: {way}"), result.stdout
 
 
 def test_the_upgrade_says_nothing_of_a_watcher_that_runs_the_new_release_or_of_none(

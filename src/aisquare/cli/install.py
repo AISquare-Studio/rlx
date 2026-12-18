@@ -1054,7 +1054,8 @@ def _upgrade(
         for note in report.notes:
             _note(note)
     if report.behind:
-        # Nothing failed: rlx works, at the release before, as install.sh says it.
+        # Nothing failed: rlx works, at the release before. Said as install.sh says it, as a
+        # note and not as a failure, though a script is told by the exit code.
         again = (
             "Try the update again in a minute."
             if one_click
@@ -1066,6 +1067,7 @@ def _upgrade(
             error="pypi_behind",
             hint=plan.command,
             detail=report.problem,
+            mark="·",
         )
     if not report.installed:
         # A run uv could not resolve (a cutoff in its settings that excludes even the release
