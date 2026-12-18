@@ -4,9 +4,9 @@ bar.
 The owner: there was no way to quit rlx AND its tmux server so both came back at the next
 start, short of a reboot. ``services.quit_choices``
 is that way: *Quit rlx and stop agents* pauses every running agent (its ``/exit`` as ``fleet
-stop`` types it, its claims, worktree and session kept), shuts the fleet down for what is left,
-sees rlx's tmux server end and writes every agent down; the next start brings each back,
-resumed. *Restart agents* does both at once, on a NEW tmux server.
+stop`` types it, its claims, worktree and session kept), shuts the fleet down for what is left
+and sees rlx's tmux server end, each agent on the list of who comes back until it is back; the
+next start brings each back, resumed. *Restart agents* does both at once, on a NEW tmux server.
 
 Over the fleet's fake tmux (``tests/test_fleet_pause_resume.py``'s two projects, with a reviewer
 added): each choice's end state, the confirm's counts, and the reviewer a ``fleet stop`` would
@@ -26,7 +26,9 @@ import ast
 import os
 import re
 import shutil
+import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import suppress
@@ -34,17 +36,25 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 import typer
 
 from aisquare.cli.app import app
-from aisquare.core import orchestrator, spawn
+from aisquare.core import login_session, orchestrator, spawn
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import FleetAgent, ProjectInfo, TeamTask
-from aisquare.services import board_words, quit_choices, quit_words, service_tray, tray
+from aisquare.services import (
+    agent_marks,
+    board_words,
+    come_back,
+    quit_choices,
+    quit_words,
+    service_tray,
+    tray,
+)
 from aisquare.services import fleet as fleet_service
 from aisquare.services.tray import (
     QUIT,
@@ -68,6 +78,7 @@ from tests.test_fleet_service import (
     FakeTmux,
     _add_task,
     _board_session,
+    _settings,
     _with_transcript,
     claude_on_path,  # noqa: F401 — a fixture pytest finds by name
     project,  # noqa: F401
@@ -159,7 +170,7 @@ def test_the_next_start_brings_every_agent_back_resumed_its_reviewer_included(
     fleet_service.reap(crew.fleet.alpha)  # what tidy's pass would do while rlx is closed
     assert reviewer_tree.is_dir(), "a paused reviewer's tree is never reap's"
 
-    brought = quit_choices.take_and_bring_back()
+    brought = quit_choices.bring_back_waiting()
 
     assert brought is not None and brought.failed == [] and brought.fresh == []
     assert len(brought.resumed) == 5
@@ -174,16 +185,19 @@ def test_the_next_start_brings_every_agent_back_resumed_its_reviewer_included(
     order = [str(spawned["name"]) for spawned in tmux.spawned[-5:]]
     assert order.index("manager") > order.index(crew.reviewer.label)
     assert order[-1] == "manager"
-    assert quit_choices.take() == (), "one start takes the record"
-    assert quit_choices.take_and_bring_back() is None
+    assert quit_choices.waiting() == (), "each is off the list once it is back"
+    assert quit_choices.bring_back_waiting() is None
 
 
-def test_a_record_older_than_a_restart_all_reaches_brings_nothing_back(crew: Crew) -> None:
-    long_ago = datetime.now(UTC) - quit_choices.BRING_BACK_KEEPS - quit_choices.BRING_BACK_KEEPS
-    quit_choices.stop_agents(now=long_ago)
+def test_a_quit_older_than_a_restart_all_reaches_brings_nothing_back_unasked(crew: Crew) -> None:
+    """The next start leaves them; a person's *Resume agents* still brings each one back."""
+    assert come_back.KEEPS == fleet_service.DEAD_RESTART_WITHIN, "a Restart all's own reach"
+    quit_choices.stop_agents(now=datetime.now(UTC) - come_back.KEEPS * 2)
 
     assert quit_choices.waiting() == ()
-    assert quit_choices.take_and_bring_back() is None
+    assert quit_choices.bring_back_waiting() is None
+    report = fleet_service.bulk("resume")
+    assert [receipt.outcome for receipt in report.receipts] == ["done"] * 5
 
 
 def test_an_agent_whose_pause_was_ended_since_is_left(crew: Crew) -> None:
@@ -194,11 +208,329 @@ def test_an_agent_whose_pause_was_ended_since_is_left(crew: Crew) -> None:
     with store_session() as store:
         store.mark_fleet_agent_stopped(coder.id)  # `fleet stop` of the paused row
 
-    brought = quit_choices.take_and_bring_back()
+    brought = quit_choices.bring_back_waiting()
 
     assert brought is not None
     assert [who for who, _ in brought.left] == [f"{coder.label} (beta)"]
     assert len(brought.resumed) == 4
+
+
+def test_a_waiting_agent_the_person_stops_for_good_never_comes_back(crew: Crew) -> None:
+    quit_choices.stop_agents()
+
+    fleet_service.stop(crew.fleet.alpha, crew.reviewer.label, actor="user")
+
+    assert crew.reviewer.id not in {kept.agent_id for kept in quit_choices.waiting()}
+    brought = quit_choices.bring_back_waiting()
+    assert brought is not None and len(brought.resumed) == 4 and brought.left == []
+    assert _newest(crew.fleet.alpha, crew.reviewer.label).id == crew.reviewer.id
+
+
+# --- each agent is on the list until it is back ---------------------------------------------------
+
+
+def _close(task: TeamTask, status: Literal["done", "dropped"]) -> None:
+    with store_session() as store:
+        store.set_task_status(task.id, status)
+
+
+@pytest.mark.parametrize("way", ["the next start", "Restart agents", "Resume agents"])
+def test_an_agent_whose_task_closed_is_counted_and_comes_back_for_none(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """A reviewer waiting after its task was done, and a coder whose task was dropped: each ran
+    until the quit, so the question counts it and it comes back, its session resumed, with no
+    task. A restart of a closed task was refused, and a resume ended its pause, after which a
+    reap may take its tree."""
+    monkeypatch.setattr(quit_choices, "server_pid", lambda srv=None: None)
+    _close(crew.review, "done")
+    _close(crew.fleet.tasks["beta"], "dropped")
+    assert quit_choices.plan().restart_question() == "Restart 5 agents in 2 projects?"
+
+    if way == "Restart agents":
+        restarted = quit_choices.restart_agents()
+        assert restarted.brought.failed == [] and len(restarted.brought.resumed) == 5
+    else:
+        stopped = quit_choices.stop_agents()
+        assert stopped.count == 5
+    if way == "the next start":
+        brought = quit_choices.bring_back_waiting()
+        assert brought is not None and brought.failed == [] and len(brought.resumed) == 5
+    elif way == "Resume agents":
+        rows = fleet_service.bulk_plan("resume").targets
+        assert len(rows) == 5 and [row.closes for row in rows] == [None] * 5
+        report = fleet_service.bulk("resume")
+        assert [receipt.outcome for receipt in report.receipts] == ["done"] * 5
+
+    back = _newest(crew.fleet.alpha, crew.reviewer.label)
+    assert back.id != crew.reviewer.id and back.ended_at is None
+    assert back.session_id == crew.reviewer.session_id and back.cwd == crew.reviewer.cwd
+    assert back.task_id is None, "its task is done: it waits for what is addressed to it"
+    coder = next(a for k, a in crew.agents.items() if k.startswith("beta/") and "manager" not in k)
+    assert _newest(crew.fleet.beta, coder.label).task_id is None
+    kept = next(a for k, a in crew.agents.items() if k.startswith("alpha/coder"))
+    assert _newest(crew.fleet.alpha, kept.label).task_id == kept.task_id, "an open task is kept"
+    assert quit_choices.waiting() == ()
+
+
+def test_an_agent_the_agent_limit_refuses_stays_on_the_list_and_resume_agents_brings_it_back(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real refusal of ``max_agents_total``: three of the five start. The two others are
+    named, stay paused and on the list, and come back with a *Resume agents*, one of them a
+    reviewer whose task is done."""
+    _close(crew.review, "done")
+    quit_choices.stop_agents()
+    with monkeypatch.context() as full:
+        _settings(full, max_agents_total=3)
+        brought = quit_choices.bring_back_waiting()
+    assert brought is not None and brought.back == 3 and len(brought.failed) == 2
+    names = {crew.fleet.alpha.id: "alpha", crew.fleet.beta.id: "beta"}
+    assert brought.listed == 2 and {who for who, _ in brought.failed} == {
+        f"{kept.label} ({names[kept.project_id]})" for kept in quit_choices.waiting()
+    }
+    assert all(_row(kept.agent_id).paused_at is not None for kept in quit_choices.waiting())
+    said = brought.lines()
+    assert len([line for line in said if line.startswith("not brought back: ")]) == 1, said
+    assert all(who in " ".join(said) for who, _ in brought.failed)
+    assert said[-1] == (
+        "They are kept: Resume agents starts them again, and so does rlx's next start."
+    )
+    assert quit_choices.plan().to_restart == (5, 2), "the question counts them with the rest"
+
+    report = fleet_service.bulk("resume")
+
+    assert [r.outcome for r in report.receipts if r.outcome != "skipped"] == ["done", "done"]
+    assert quit_choices.waiting() == () and quit_choices.plan().agents == 5
+
+
+class _CutOff(BaseException):
+    """rlx killed, or its window closed, at this point: nothing after it runs."""
+
+
+def test_a_stop_cut_off_halfway_leaves_each_agent_it_stopped_on_the_list(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pause = fleet_service.pause_agent
+    stopped: list[str] = []
+
+    def cut_off_at_the_third(*args: Any, **kwargs: Any) -> Any:
+        if len(stopped) == 2:
+            raise _CutOff
+        receipt = pause(*args, **kwargs)
+        stopped.append(receipt.agent.id)
+        return receipt
+
+    with monkeypatch.context() as cut:
+        cut.setattr(fleet_service, "pause_agent", cut_off_at_the_third)
+        with pytest.raises(_CutOff):
+            quit_choices.stop_agents()
+    assert set(stopped) <= {kept.agent_id for kept in quit_choices.waiting()}
+
+    brought = quit_choices.bring_back_waiting()
+
+    assert brought is not None and len(brought.resumed) == 2 and brought.failed == []
+    assert len(brought.running) == 1, "the one it was about to stop runs on"
+    assert quit_choices.waiting() == () and quit_choices.plan().agents == 5
+
+
+@pytest.mark.parametrize("way", ["the next start", "Resume agents"])
+def test_a_restart_cut_off_halfway_leaves_the_agents_not_yet_back_on_the_list(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    monkeypatch.setattr(quit_choices, "server_pid", lambda srv=None: None)
+    restart = fleet_service.restart
+    back: list[str] = []
+
+    def cut_off_at_the_third(*args: Any, **kwargs: Any) -> Any:
+        if len(back) == 2:
+            raise _CutOff
+        receipt = restart(*args, **kwargs)
+        back.append(kwargs["agent_id"])
+        return receipt
+
+    with monkeypatch.context() as cut:
+        cut.setattr(fleet_service, "restart", cut_off_at_the_third)
+        with pytest.raises(_CutOff):
+            quit_choices.restart_agents()
+    ids = {agent.id for agent in crew.agents.values()}
+    assert {kept.agent_id for kept in quit_choices.waiting()} == ids - set(back)
+
+    if way == "the next start":
+        brought = quit_choices.bring_back_waiting()
+        assert brought is not None and len(brought.resumed) == 3
+    else:
+        fleet_service.bulk("resume")
+    assert quit_choices.waiting() == () and quit_choices.plan().agents == 5
+
+
+def test_one_the_pause_fails_on_is_stopped_by_the_shutdown_and_resume_agents_finds_it(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent the shutdown stopped, not the pause, read stopped on purpose: no *Resume
+    agents* or *Restart all* took it. It waits as a paused one does."""
+    pause = fleet_service.pause_agent
+
+    def refuses_the_reviewer(project: ProjectInfo, label: str, **kwargs: Any) -> Any:  # noqa: F811
+        if label == crew.reviewer.label:
+            raise fleet_service.FleetError("tmux did not answer")
+        return pause(project, label, **kwargs)
+
+    monkeypatch.setattr(fleet_service, "pause_agent", refuses_the_reviewer)
+
+    stopped = quit_choices.stop_agents()
+
+    assert [agent.id for agent in stopped.stopped] == [crew.reviewer.id]
+    assert stopped.count == 5 and stopped.failed == [] and len(stopped.recorded) == 5
+    assert _row(crew.reviewer.id).paused_at is not None
+    fleet_service.reap(crew.fleet.alpha)
+    assert Path(crew.reviewer.cwd).is_dir(), "kept, as a paused one's tree is"
+    report = fleet_service.bulk("resume")
+    assert [receipt.outcome for receipt in report.receipts] == ["done"] * 5
+    back = _newest(crew.fleet.alpha, crew.reviewer.label)
+    assert back.session_id == crew.reviewer.session_id and quit_choices.waiting() == ()
+
+
+def test_the_captain_waits_and_comes_back_as_the_rest_do(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``fleet pause`` leaves the captain, so the shutdown stopped it: paused as the others
+    are, its refused return is a *Resume agents*' to mend. (The reviewer's row stands in for
+    the captain's, which only the experimental captain makes.)"""
+    captain = crew.reviewer
+    monkeypatch.setattr(fleet_service, "is_the_captains_row", lambda agent: agent.id == captain.id)
+    assert captain.id not in {r.agent.id for r in fleet_service.bulk_plan("pause").targets}
+
+    stopped = quit_choices.stop_agents()
+
+    assert captain.id in {agent.id for agent in stopped.paused} and stopped.stopped == []
+    assert captain.id in {kept.agent_id for kept in quit_choices.waiting()}
+    report = fleet_service.bulk("resume")
+    assert [receipt.outcome for receipt in report.receipts] == ["done"] * 5
+
+
+def test_an_agent_rlx_could_not_stop_runs_on_and_is_named_and_off_the_list(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuses(*args: Any, **kwargs: Any) -> Any:
+        raise fleet_service.FleetError("tmux did not answer")
+
+    monkeypatch.setattr(fleet_service, "pause_agent", refuses)
+    monkeypatch.setattr(fleet_service, "_stop_row", refuses)
+
+    stopped = quit_choices.stop_agents()
+
+    assert stopped.count == 0 and len(stopped.left) == 5
+    named = {who for who, _ in stopped.left}
+    assert {f"{crew.reviewer.label} (alpha)", "manager (alpha)", "manager (beta)"} <= named
+    assert quit_choices.waiting() == () and quit_choices.plan().agents == 5
+
+
+# --- one at a time, whichever process asked ------------------------------------------------------
+
+
+@pytest.mark.parametrize("choice", ["stop", "restart"])
+def test_a_second_stop_or_restart_is_refused_while_one_runs(
+    crew: Crew,
+    tmux: FakeTmux,  # noqa: F811
+    choice: str,
+) -> None:
+    """The turn is a lock in the home, so the app and the menu bar, two processes, share it."""
+    typed = list(tmux.typed)
+    run = quit_choices.stop_agents if choice == "stop" else quit_choices.restart_agents
+
+    with (
+        quit_choices._one_at_a_time(),
+        pytest.raises(quit_choices.AlreadyWorking, match="already stopping or restarting"),
+    ):
+        run()
+
+    assert tmux.typed == typed and quit_choices.waiting() == ()
+    assert quit_choices.plan().agents == 5
+
+
+def test_an_rlx_opened_during_a_stop_brings_the_agents_back_once_it_has_ended(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each agent is on the list as it stops, so an rlx opened halfway through the menu bar's
+    stop would start them again under it: it waits its turn."""
+    quit_choices.stop_agents()
+    another = quit_choices._one_at_a_time()
+    another.__enter__()
+    waited: list[int] = []
+
+    def sleep(_seconds: float) -> None:
+        waited.append(quit_choices.plan().agents)
+        another.__exit__(None, None, None)
+
+    monkeypatch.setattr(quit_choices, "_sleep", sleep)
+
+    brought = quit_choices.bring_back_waiting()
+
+    assert waited == [0], "nobody started while the other still ran"
+    assert brought is not None and len(brought.resumed) == 5
+
+
+# --- over SSH on a Mac ---------------------------------------------------------------------------
+
+
+def test_over_ssh_restart_agents_is_refused_before_anything_stops(
+    crew: Crew,
+    tmux: FakeTmux,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The old server would end and none may start from there (#20): every agent stopped and no
+    Claude Code one back."""
+    monkeypatch.setattr(login_session, "remote_session", lambda: True)
+    typed = list(tmux.typed)
+
+    with pytest.raises(quit_choices.NotOverSsh) as refused:
+        quit_choices.restart_agents()
+
+    assert str(refused.value) == quit_choices.plan().no_restart == quit_words.RESTART_OVER_SSH
+    assert tmux.typed == typed and tmux.running and quit_choices.waiting() == ()
+    assert all(_row(agent.id).ended_at is None for agent in crew.agents.values())
+
+
+def test_what_a_quit_over_ssh_stopped_waits_for_an_rlx_at_the_mac(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The quit itself works there. The next start over SSH starts nobody, says so once and
+    keeps them all; the one at the Mac brings them back."""
+    with monkeypatch.context() as ssh:
+        ssh.setattr(login_session, "remote_session", lambda: True)
+        assert quit_choices.stop_agents().count == 5
+        brought = quit_choices.bring_back_waiting()
+        assert brought is not None and brought.back == 0 and brought.listed == 5
+        assert len([line for line in brought.lines() if "SSH login" in line]) == 1
+        assert len(quit_choices.waiting()) == 5
+
+    brought = quit_choices.bring_back_waiting()
+
+    assert brought is not None and len(brought.resumed) == 5
+
+
+# --- how far it is -------------------------------------------------------------------------------
+
+
+def test_a_stop_and_a_return_say_how_far_they_are(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(quit_choices, "server_pid", lambda srv=None: None)
+    heard: list[str] = []
+
+    quit_choices.restart_agents(on_step=lambda step: heard.append(step.line()))
+
+    stops = [line for line in heard if line.endswith("stopped")]
+    assert list(dict.fromkeys(stops)) == [f"{n} of 5 agents stopped" for n in range(6)]
+    assert heard[len(stops) :] == [f"{n} of 5 agents back" for n in range(6)]
+
+
+def test_a_view_that_fails_never_stops_the_stop(crew: Crew) -> None:
+    def broken(step: quit_choices.Progress) -> None:
+        raise RuntimeError("the screen is gone")
+
+    assert quit_choices.stop_agents(on_step=broken).count == 5
 
 
 # --- no revive meanwhile -------------------------------------------------------------------------
@@ -436,10 +768,14 @@ def _until(condition: Any, what: str, seconds: float = 60.0) -> None:
 # --- the menu bar --------------------------------------------------------------------------------
 
 
-def _status(agents: list[str], projects: int | None = None) -> dict[str, Any]:
+def _status(
+    agents: list[str], projects: int | None = None, to_restart: tuple[int, int] | None = None
+) -> dict[str, Any]:
     part: dict[str, Any] = {"agents": agents, "agents_running": len(agents)}
     if projects is not None:
         part["projects_running"] = projects
+    if to_restart is not None:
+        part["agents_to_restart"], part["projects_to_restart"] = to_restart
     return {"parts": {"tray": part}}
 
 
@@ -466,6 +802,10 @@ def test_the_menu_bar_asks_the_app_s_question_with_its_counts() -> None:
     assert stop.button == "Stop agents and quit rlx"
     assert restart.title == "Restart 3 agents in 2 projects?" and restart.button == "Restart agents"
     assert tray.question_for(QUIT, summary).title == "Quit rlx?"
+    # The service stays off after it, as after Quit rlx, which says so too.
+    assert stop.detail.endswith(quit_words.SERVICE_STAYS_OFF)
+    assert "service stays off until you start it" in stop.detail
+    assert "service" not in restart.detail, "a restart leaves it running"
 
 
 def test_on_linux_each_asks_in_a_submenu_with_its_count() -> None:
@@ -474,6 +814,7 @@ def test_on_linux_each_asks_in_a_submenu_with_its_count() -> None:
     stop, restart = rows[3], rows[4]
     assert stop.action is None and [(c.label, c.action) for c in stop.children] == [
         ("Stop 1 agent in 1 project and quit rlx?", None),
+        (quit_words.SERVICE_STAYS_OFF, None),
         ("Stop agents and quit rlx now", QUIT_AND_STOP_NOW),
     ]
     assert [(c.label, c.action) for c in restart.children] == [
@@ -541,10 +882,141 @@ def test_the_menu_bar_runs_the_app_s_own_functions_in_its_own_process(
     assert shown.error is None
 
 
+class _Held:
+    """The tray's work in a thread of its own, held halfway until the test lets it go."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, handed: list[list[str]]) -> None:
+        self.halfway, self.go_on, self.done = (threading.Event() for _ in range(3))
+        self.runs: list[str] = []
+        self.handed = handed
+        monkeypatch.setattr(quit_choices, "stop_agents", self._stop)
+        monkeypatch.setattr(quit_choices, "restart_agents", self._restart)
+
+    def _work(self, what: str, on_step: Any) -> None:
+        self.runs.append(what)
+        on_step(quit_choices.Progress(3, 8))
+        self.halfway.set()
+        assert self.go_on.wait(10)
+
+    def _stop(self, *, on_step: Any) -> quit_choices.Stopped:
+        self._work("stop", on_step)
+        return quit_choices.Stopped()
+
+    def _restart(self, *, on_step: Any) -> quit_choices.Restarted:
+        self._work("restart", on_step)
+        return quit_choices.Restarted(quit_choices.Stopped(), quit_choices.BroughtBack())
+
+    def tray(self, platform: str) -> tray.Tray:
+        def in_a_thread(work: Any) -> None:
+            def then_done() -> None:
+                work()
+                self.done.set()
+
+            threading.Thread(target=then_done, daemon=True).start()
+
+        return tray.Tray(
+            platform=platform,
+            read_status=lambda: _status(["coder-1 (a)"], 1),
+            quit_worker=in_a_thread,
+        )
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+@pytest.mark.parametrize("first", [QUIT_AND_STOP_NOW, RESTART_AGENTS_NOW], ids=["stop", "restart"])
+def test_the_menu_bar_runs_one_at_a_time_shows_how_far_and_is_not_cut_short(
+    handed: list[list[str]], monkeypatch: pytest.MonkeyPatch, first: str, platform: str
+) -> None:
+    """While a stop or restart runs, the menu says how far it is and greys what would start a
+    second or end this process under it (*Restart rlx*, *Quit rlx*: the service takes the tray
+    with it). A click the menu had not greyed yet is refused, saying so."""
+    held = _Held(monkeypatch, handed)
+    shown = held.tray(platform)
+    before = shown.items()
+
+    shown.act(first)
+    assert held.halfway.wait(10)
+    rows = shown.items()
+
+    assert [row.label for row in rows[:5]] == [row.label for row in before[:5]]
+    assert [(row.action, row.children) for row in rows[1:5]] == [(None, ())] * 4
+    assert rows[0].action == tray.OPEN, "Open rlx is always there"
+    assert rows[5].label == "3 of 8 agents stopped", "under the rows it greys"
+    for second in (RESTART_AGENTS_NOW, QUIT_AND_STOP_NOW, QUIT_NOW, tray.RESTART):
+        shown.act(second)
+        assert shown.error == (
+            "rlx is already stopping or restarting the agents: wait until it's done "
+            "(3 of 8 agents stopped)."
+        ), second
+    assert len(held.runs) == 1 and handed == [], "nothing else began, the service runs on"
+
+    held.go_on.set()
+    assert held.done.wait(10)
+    assert shown.working is None
+    assert handed == ([["service", "stop"]] if first == QUIT_AND_STOP_NOW else [])
+    after = shown.items()
+    assert [(row.action, row.children) for row in after[:5]] == [
+        (row.action, row.children) for row in before[:5]
+    ]
+
+
+def test_the_menu_bar_takes_a_second_job_once_a_failed_one_has_ended(
+    handed: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(**kwargs: Any) -> Any:
+        raise RuntimeError("the store is locked")
+
+    monkeypatch.setattr(quit_choices, "restart_agents", broken)
+    shown = _tray(["coder-1 (a)"], 1)
+
+    shown.act(RESTART_AGENTS_NOW)
+    assert shown.error == "Could not restart the agents: the store is locked"
+    assert shown.working is None
+    shown.quit_worker = lambda work: (_ for _ in ()).throw(RuntimeError("no thread"))
+    with pytest.raises(RuntimeError, match="no thread"):
+        shown.act(RESTART_AGENTS_NOW)
+    assert shown.working is None
+
+
+def test_the_menu_bar_names_an_agent_it_could_not_stop_and_rlx_does_not_quit(
+    handed: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Quitting would leave that agent running with nobody told, and no menu to say so."""
+
+    def stop(**kwargs: Any) -> quit_choices.Stopped:
+        return quit_choices.Stopped(
+            failed=[("coder-1 (a)", "tmux did not answer")],
+            left=[("reviewer", "its pane is still alive")],
+        )
+
+    monkeypatch.setattr(quit_choices, "stop_agents", stop)
+    shown = _tray(["coder-1 (a)"], 1)
+
+    shown.act(QUIT_AND_STOP_NOW)
+
+    assert handed == [], "the service runs on"
+    assert shown.error == (
+        "Not stopped, so rlx did not quit: coder-1 (a): tmux did not answer; "
+        "reviewer: its pane is still alive"
+    )
+    assert shown.items()[-1].label == shown.error
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_over_ssh_the_menu_bar_greys_restart_agents_with_the_reason(
+    monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    monkeypatch.setattr(login_session, "remote_session", lambda: True)
+    shown = tray.Tray(platform=platform, read_status=lambda: _status(["coder-1 (a)"], 1))
+
+    rows = shown.items()
+
+    assert (rows[4].label, rows[4].action, rows[4].children) == ("Restart agents…", None, ())
+    assert rows[5].label == quit_words.RESTART_OVER_SSH, "under the row it greys"
+    assert rows[3].action or rows[3].children, "the quit works there"
+
+
 def test_the_menu_bar_runs_them_off_its_menu_s_thread() -> None:
     """Each agent takes seconds to stop and come back: the menu never waits on them."""
-    import threading
-
     ran = threading.Event()
     where: list[str] = []
 
@@ -560,7 +1032,7 @@ def test_the_menu_bar_runs_them_off_its_menu_s_thread() -> None:
 def test_the_menu_bar_s_quit_and_stop_stops_every_agent_then_the_service(
     crew: Crew, handed: list[list[str]]
 ) -> None:
-    """The real stop, run by the tray: every agent paused and written down for the next start,
+    """The real stop, run by the tray: every agent paused and on the list for the next start,
     rlx's tmux server ended, then the service stopped."""
     shown = _tray(["coder-1 (a)"], 2)
 
@@ -577,7 +1049,9 @@ def test_the_menu_bar_says_an_agent_the_restart_could_not_bring_back(
     handed: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def restart(**kwargs: Any) -> quit_choices.Restarted:
-        brought = quit_choices.BroughtBack(resumed=["manager (a)"], failed=[("coder-1", "gone")])
+        brought = quit_choices.BroughtBack(
+            resumed=["manager (a)"], failed=[("coder-1", "the Mac is low on memory")], listed=1
+        )
         return quit_choices.Restarted(quit_choices.Stopped(), brought)
 
     monkeypatch.setattr(quit_choices, "restart_agents", restart)
@@ -585,26 +1059,47 @@ def test_the_menu_bar_says_an_agent_the_restart_could_not_bring_back(
 
     shown.act(RESTART_AGENTS_NOW)
 
-    assert shown.error == "Restart agents: coder-1: gone" and handed == []
+    assert handed == [] and shown.error == (
+        "Restart agents: coder-1: the Mac is low on memory. "
+        "It is kept: Resume agents starts it again, and so does rlx's next start."
+    )
 
 
 def test_the_service_counts_the_projects_for_the_menu_bar() -> None:
     from tests.test_tray import Spawner, _part
 
-    health = _part(Spawner(), agents=lambda: (["coder-1 (a)", "manager (b)"], 2)).tick_part()
+    counted = service_tray.Counted(["coder-1 (a)", "manager (b)"], 2, (5, 3))
+    health = _part(Spawner(), agents=lambda: counted).tick_part()
 
     assert health.extra is not None and health.extra["projects_running"] == 2
-    assert summary_of({"parts": {"tray": health.extra}}).projects == 2
+    summary = summary_of({"parts": {"tray": health.extra}})
+    assert summary.projects == 2 and summary.to_restart == (5, 3)
+    assert tray.question_for(QUIT_AND_STOP, summary).title.startswith("Stop 2 agents in 2 projects")
+    assert tray.question_for(RESTART_AGENTS, summary).title == "Restart 5 agents in 3 projects?", (
+        "those a quit stopped come back with the running ones"
+    )
 
 
-def test_the_service_lister_counts_projects_off_the_running_fleet(
-    monkeypatch: pytest.MonkeyPatch,
+def test_after_the_app_s_quit_the_menu_bar_s_restart_counts_who_waits(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """It said "No agent is running: nothing to restart.", and its yes then brought back all
+    five. The service's own lister, over the real store: one agent started since, and the four
+    others still waiting, one in the same project."""
     from aisquare.services import lifecycle
 
-    monkeypatch.setattr(lifecycle, "running_fleet_tally", lambda: (("a (x)", "b (y)"), 2))
+    monkeypatch.setattr(lifecycle, "_may_run", lambda row, reads=None: "answers")
+    assert service_tray._running_agents()[1:] == (2, (5, 2))
+    quit_choices.stop_agents()
 
-    assert service_tray._running_agents() == (["a (x)", "b (y)"], 2)
+    counted = service_tray._running_agents()
+
+    assert tuple(counted) == ([], 0, (5, 2))
+    summary = summary_of(_status(counted.agents, counted.projects, counted.to_restart))
+    title = tray.question_for(RESTART_AGENTS, summary).title
+    assert title == "Restart 5 agents in 2 projects?" == quit_choices.plan().restart_question()
+    fleet_service.restart(crew.fleet.alpha, crew.reviewer.label, agent_id=crew.reviewer.id)
+    assert service_tray._running_agents()[1:] == (1, (5, 2))
 
 
 # --- for people only -----------------------------------------------------------------------------
@@ -621,7 +1116,7 @@ def test_the_guard_reads_every_mark_rlx_puts_on_an_agent(
     assert len(windows) == len(crew.agents), "the premise: a window per agent"
     for env in windows:
         assert isinstance(env, dict)
-        assert orchestrator.FLEET_AGENT_ENV_VAR in quit_choices.agent_marks_in(env), env
+        assert orchestrator.FLEET_AGENT_ENV_VAR in agent_marks.agent_marks_in(env), env
     launch = {
         "AISQUARE_LAUNCH_ID",
         spawn.LAUNCH_AGENT_ENV,
@@ -631,10 +1126,10 @@ def test_the_guard_reads_every_mark_rlx_puts_on_an_agent(
         spawn.OUTER_TMPDIR_ENV,
         spawn.TMP_KEY_ENV,
     }
-    assert launch | set(spawn.agent_identity_env_vars()) <= set(quit_choices.AGENT_MARKS)
-    assert {"CLAUDECODE", "CODEX_THREAD_ID"} <= set(quit_choices.AGENT_MARKS)
-    assert quit_choices.agent_marks_in({orchestrator.FLEET_AGENT_ENV_VAR: " "}) == ()
-    assert quit_choices.agent_marks_in({}) == () and quit_choices.people_only_line({}) is None
+    assert launch | set(spawn.agent_identity_env_vars()) <= set(agent_marks.every_mark())
+    assert {"CLAUDECODE", "CODEX_THREAD_ID"} <= set(agent_marks.every_mark())
+    assert agent_marks.agent_marks_in({orchestrator.FLEET_AGENT_ENV_VAR: " "}) == ()
+    assert agent_marks.agent_marks_in({}) == () and quit_choices.people_only_line({}) is None
 
 
 @pytest.mark.parametrize("choice", ["stop", "restart"])
@@ -649,7 +1144,7 @@ def test_an_agent_is_refused_both_with_nothing_stopped(
     run = quit_choices.stop_agents if choice == "stop" else quit_choices.restart_agents
     monkeypatch.setattr(quit_choices, "server_pid", lambda srv=None: None)
     typed = list(tmux.typed)
-    for mark in quit_choices.AGENT_MARKS:
+    for mark in agent_marks.every_mark():
         monkeypatch.setenv(mark, "set-by-an-agent")
         with pytest.raises(quit_choices.PeopleOnly) as refused:
             run()
@@ -694,19 +1189,67 @@ def test_the_menu_bar_refuses_an_agent_with_nothing_stopped(
     assert all(_row(agent.id).ended_at is None for agent in crew.agents.values())
 
 
-def test_the_menu_bar_is_a_person_s_its_service_carries_no_agent_mark() -> None:
+def _agent_s_shell() -> dict[str, str]:
+    shell = {mark: "set-by-an-agent" for mark in agent_marks.every_mark()}
+    return {
+        **shell,
+        "PATH": "/usr/bin:/bin",
+        "AISQUARE_HOME": "/a/home",
+        "TMPDIR": "/the/agent/s/own",
+        spawn.OUTER_TMPDIR_ENV: "/the/person/s",
+    }
+
+
+def test_the_login_item_s_service_carries_no_agent_mark() -> None:
     """The tray is the service's child, and the service runs with what its login item gives it
     (``service_login.service_env``): installed from an agent's own shell, that is none of the
     agent's marks, so the menu bar is never refused."""
     from aisquare.services import service_login
 
-    agent_shell = {mark: "set-by-an-agent" for mark in quit_choices.AGENT_MARKS}
-    agent_shell["PATH"] = "/usr/bin:/bin"
-
-    env = service_login.service_env(agent_shell)
+    env = service_login.service_env(_agent_s_shell())
 
     assert env.get("PATH") == "/usr/bin:/bin", "the premise: it carries what it should"
-    assert quit_choices.agent_marks_in(env) == ()
+    assert agent_marks.agent_marks_in(env) == ()
+
+
+@pytest.mark.usefixtures("real_service")
+def test_a_service_an_agent_s_shell_starts_is_a_person_s(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``rlx service start`` from an agent's pane, with no login item: the service kept the
+    agent's marks, and so did its menu bar, where a person's click was refused as an agent's.
+    Nothing is started here: the process it would start is recorded."""
+    from aisquare.services import service_host
+
+    started: list[dict[str, str]] = []
+
+    def recorded(argv: Any, **kwargs: Any) -> Any:
+        started.append(kwargs["env"])
+        return SimpleNamespace(poll=lambda: 0)
+
+    monkeypatch.setattr(subprocess, "Popen", recorded)
+    for name, value in _agent_s_shell().items():
+        monkeypatch.setenv(name, value)
+    assert agent_marks.agent_marks_in() == agent_marks.every_mark(), "the premise"
+
+    with open(os.devnull, "ab") as out:
+        service_host._spawn_service(["rlx", "service", "run"], out)
+
+    (env,) = started
+    assert agent_marks.agent_marks_in(env) == ()
+    assert (env["PATH"], env["AISQUARE_HOME"]) == ("/usr/bin:/bin", "/a/home")
+    assert env["TMPDIR"] == "/the/person/s", "the agent's own goes when the agent ends"
+
+
+def test_the_menu_bar_s_process_is_a_person_s_whoever_ran_the_service() -> None:
+    """``rlx service run`` by hand in an agent's shell: the marks stop at its tray."""
+    from tests.test_tray import Spawner, _part
+
+    spawner = Spawner()
+    _part(spawner, session=_agent_s_shell).tick_part()
+
+    (env,) = spawner.env
+    assert agent_marks.agent_marks_in(env) == () and env["AISQUARE_HOME"] == "/a/home"
+    persons = {"PATH": "/usr/bin", "AISQUARE_ROLE": "coder", "ANYTHING": "theirs"}
+    assert agent_marks.persons_env(persons) == persons, "a person's shell is handed on as it is"
 
 
 def _every_command(command: Any, path: tuple[str, ...] = ()) -> Iterator[tuple[Any, Any]]:
@@ -778,5 +1321,6 @@ def test_no_agent_path_reaches_the_stop_or_restart_of_every_agent() -> None:
     assert callers == {"cli/ui/quit_menu.py", "services/tray.py"}, callers
     # And there they are the menu's two workers and the tray's two yeses.
     menu = (SRC / "cli" / "ui" / "quit_menu.py").read_text(encoding="utf-8")
-    assert "quit_choices.stop_agents,\n        name=STOP_WORKER" in menu
-    assert "quit_choices.restart_agents,\n        name=RESTART_WORKER" in menu
+    assert "quit_choices.stop_agents, on_step=shown.heard),\n        name=STOP_WORKER" in menu
+    restarts = "quit_choices.restart_agents, on_step=shown.heard),\n        name=RESTART_WORKER"
+    assert restarts in menu

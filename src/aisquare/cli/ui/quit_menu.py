@@ -16,13 +16,16 @@ The two that stop agents ask first, in one line that counts the agents and their
 (``services.quit_words``, the menu bar's line too), read off the UI thread as the menu opens
 (:data:`PLAN_WORKER`). Their work runs in a thread, one at a time and never beside Settings ▸
 Fleet's restart, stop, pause or resume of many agents; ``q`` waits for it, as it waits for
-those. Where there is no tmux (Windows, none installed) rlx runs no agents, and the two are
-greyed with why. They are greyed too in an app an agent runs, as they are for people
-(``quit_choices.people_only_line``), and the functions behind them refuse there all the same.
+those, and :class:`QuitProgress` shows how far it is. Where there is no tmux (Windows, none
+installed) rlx runs no agents, and the two are greyed with why. They are greyed too in an app an
+agent runs, as they are for people (``quit_choices.people_only_line``), and *Restart agents*
+alone in one opened over SSH on a Mac (``quit_choices.no_restart_line``). The functions behind
+them refuse there all the same.
 """
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -30,6 +33,7 @@ from rich.text import Text
 from textual import on
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
+from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, OptionList, Static
 from textual.widgets.option_list import Option
@@ -99,6 +103,11 @@ def state_line(plan: quit_choices.Plan | None) -> str:
     return said
 
 
+def _option(words: str, about: str) -> Text:
+    """One choice of the menu: its words, and under them what it does (or why it may not)."""
+    return Text.assemble((words, "bold"), "\n", (about, "dim"))
+
+
 class QuitMenu(ModalScreen[QuitChoice | None]):
     """The three ways out, and the one-line question the two that stop agents ask.
 
@@ -135,10 +144,7 @@ class QuitMenu(ModalScreen[QuitChoice | None]):
             yield Static(Text(f"Quit {PRODUCT_NAME}"), id="quit-title")
             yield Static(Text(state_line(None)), id="quit-state")
             yield OptionList(
-                *(
-                    Option(Text.assemble((words, "bold"), "\n", (about, "dim")), id=choice)
-                    for choice, words, about in CHOICES
-                ),
+                *(Option(_option(words, about), id=choice) for choice, words, about in CHOICES),
                 id="quit-options",
             )
             with Vertical(id="quit-ask"):
@@ -178,9 +184,14 @@ class QuitMenu(ModalScreen[QuitChoice | None]):
         else:
             return
         self.query_one("#quit-state", Static).update(Text(state_line(self.plan)))
+        options = self.query_one(OptionList)
         if self.plan.no_tmux is not None or self.plan.refused is not None:
-            options = self.query_one(OptionList)
             options.disable_option(QUIT_AND_STOP)
+            options.disable_option(RESTART_AGENTS)
+        elif self.plan.no_restart is not None:
+            options.replace_option_prompt(
+                RESTART_AGENTS, _option(quit_words.RESTART_AGENTS, self.plan.no_restart)
+            )
             options.disable_option(RESTART_AGENTS)
         if self.asking is not None:
             self._ask(self.asking)
@@ -212,16 +223,19 @@ class QuitMenu(ModalScreen[QuitChoice | None]):
             question = plan.refused
         elif plan.no_tmux is not None:
             question = NO_TMUX
+        elif plan.no_restart is not None and not stop:
+            question = plan.no_restart
         else:
             question = plan.stop_question() if stop else plan.restart_question()
         self.query_one("#quit-question", Static).update(Text(question))
-        detail = quit_words.STOP_DETAIL if stop else quit_words.RESTART_DETAIL
+        over_ssh = plan is not None and plan.no_restart is not None
+        detail = quit_words.stop_detail(over_ssh=over_ssh) if stop else quit_words.RESTART_DETAIL
         self.query_one("#quit-detail", Static).update(Text(detail))
         yes.disabled = (
             plan is None
             or plan.refused is not None
             or plan.no_tmux is not None
-            or (not stop and plan.to_restart[0] == 0)
+            or (not stop and (plan.no_restart is not None or plan.to_restart[0] == 0))
         )
         (self.query_one("#quit-back", Button) if yes.disabled else yes).focus()
         # A relabelled Button keeps its old width until a layout pass is asked for.
@@ -249,6 +263,70 @@ class QuitMenu(ModalScreen[QuitChoice | None]):
             self._back()
         else:
             self.dismiss(None)
+
+
+class QuitProgress(ModalScreen[None]):
+    """How far a stop or a restart of every agent is, while it runs: each agent takes a few
+    seconds, so a big fleet takes a minute and more. Escape hides it and the work goes on; it
+    goes by itself when that ends."""
+
+    CSS = """
+    QuitProgress { align: center middle; }
+    QuitProgress #progress-box {
+        width: 60; max-width: 94%; height: auto; border: heavy $warning;
+        background: $surface; padding: 1 2;
+    }
+    QuitProgress #progress-title { height: auto; text-style: bold; }
+    QuitProgress #progress-line { height: auto; margin-top: 1; }
+    QuitProgress #progress-hint { height: auto; color: $text-muted; margin-top: 1; }
+    """
+    BINDINGS: ClassVar = [("escape", "hide", "hide")]
+
+    class Step(Message):
+        """A step the worker's thread took: posted to the screen, which shows it."""
+
+        def __init__(self, line: str) -> None:
+            super().__init__()
+            self.line = line
+
+    def __init__(self, title: str, hint: str) -> None:
+        super().__init__()
+        self._said = title, hint
+        self.over = False
+        """The work has ended while another screen was on this one: gone once this one shows."""
+
+    def compose(self) -> ComposeResult:
+        title, hint = self._said
+        with Vertical(id="progress-box"):
+            yield Static(Text(title), id="progress-title")
+            yield Static(Text("reading the agents…"), id="progress-line")
+            yield Static(Text(hint), id="progress-hint")
+
+    def heard(self, step: quit_choices.Progress) -> None:
+        """``on_step`` of the stop and the restart, called in their thread."""
+        self.post_message(self.Step(step.line()))
+
+    @on(Step)
+    def _show_step(self, event: Step) -> None:
+        event.stop()
+        self.query_one("#progress-line", Static).update(Text(event.line))
+
+    def on_screen_resume(self) -> None:
+        if self.over:
+            self.dismiss()
+
+    def action_hide(self) -> None:
+        self.dismiss()
+
+
+def _progress_over(app: App[Any]) -> None:
+    """The work ended: its :class:`QuitProgress` goes, now or once it is on top again."""
+    for screen in app.screen_stack:
+        if isinstance(screen, QuitProgress):
+            screen.over = True
+            if app.screen is screen:
+                screen.dismiss()
+                return
 
 
 # --- what the shell does with the answer ---------------------------------------------------------
@@ -280,12 +358,11 @@ def open_menu(app: App[Any], quit_now: Callable[[], Any]) -> None:
     app.push_screen(QuitMenu(), chosen)
 
 
-def _may_not_run(app: App[Any]) -> bool:
-    """Whether the stop or restart asked for may not run now: in an agent's environment
-    (for people only), or beside another that writes the fleet. Said in a toast."""
-    people_only = quit_choices.people_only_line()
-    if people_only is not None:
-        app.notify(people_only, severity="warning", timeout=8, markup=False)
+def _may_not_run(app: App[Any], why: str | None) -> bool:
+    """Whether the stop or restart asked for may not run now: where it refuses (``why``), or
+    beside another that writes the fleet. Said in a toast."""
+    if why is not None:
+        app.notify(why, severity="warning", timeout=8, markup=False)
         return True
     running = busy(app)
     if running is None:
@@ -297,13 +374,17 @@ def _may_not_run(app: App[Any]) -> bool:
 def start_stop(app: App[Any], plan: quit_choices.Plan | None) -> None:
     """*Quit rlx and stop agents*, confirmed: the stop, in a thread; rlx quits once it is
     done (:func:`worker_done`)."""
-    if _may_not_run(app):
+    if _may_not_run(app, quit_choices.people_only_line()):
         return
-    if plan is not None and plan.agents:
-        said = quit_words.agents_in_projects(plan.agents, plan.projects)
-        app.notify(f"Stopping {said}; {PRODUCT_NAME} quits once they have stopped", timeout=8)
+    counted = (
+        quit_words.agents_in_projects(plan.agents, plan.projects)
+        if plan is not None and plan.agents
+        else "the agents"
+    )
+    shown = QuitProgress(f"Stopping {counted}", f"{PRODUCT_NAME} quits once they have stopped.")
+    app.push_screen(shown)
     app.run_worker(
-        quit_choices.stop_agents,
+        functools.partial(quit_choices.stop_agents, on_step=shown.heard),
         name=STOP_WORKER,
         group=STOP_WORKER,
         thread=True,
@@ -313,13 +394,15 @@ def start_stop(app: App[Any], plan: quit_choices.Plan | None) -> None:
 
 def start_restart(app: App[Any], plan: quit_choices.Plan | None) -> None:
     """*Restart agents*, confirmed: the stop and the bring-back, in a thread."""
-    if _may_not_run(app):
+    if _may_not_run(app, quit_choices.people_only_line() or quit_choices.no_restart_line()):
         return
-    if plan is not None:
-        agents, projects = plan.to_restart
-        app.notify(f"Restarting {quit_words.agents_in_projects(agents, projects)}", timeout=8)
+    counted = "the agents" if plan is None else quit_words.agents_in_projects(*plan.to_restart)
+    shown = QuitProgress(
+        f"Restarting {counted}", f"Escape hides this. {PRODUCT_NAME} says when they are back."
+    )
+    app.push_screen(shown)
     app.run_worker(
-        quit_choices.restart_agents,
+        functools.partial(quit_choices.restart_agents, on_step=shown.heard),
         name=RESTART_WORKER,
         group=RESTART_WORKER,
         thread=True,
@@ -327,11 +410,21 @@ def start_restart(app: App[Any], plan: quit_choices.Plan | None) -> None:
     )
 
 
-def start_bring_back(app: App[Any], bring_back: Callable[[], Any]) -> None:
+def start_bring_back(app: App[Any], bring_back: Callable[..., Any]) -> None:
     """At the start (``FleetApp``'s ``bring_back``): the agents a *Quit rlx and stop agents*
-    stopped, brought back, in a thread."""
+    stopped, brought back, in a thread. A toast says how many as it begins, and another what
+    came of it (:func:`worker_done`): the sidebar shows each one as it starts."""
+
+    told: list[int] = []
+
+    def heard(step: quit_choices.Progress) -> None:
+        if not told:
+            told.append(step.total)
+            said = quit_words.count_words(step.total, "agent")
+            app.notify(f"Bringing back {said}", timeout=6, markup=False)
+
     app.run_worker(
-        bring_back,
+        functools.partial(bring_back, on_step=heard),
         name=BRING_BACK_WORKER,
         group=BRING_BACK_WORKER,
         thread=True,
@@ -343,9 +436,10 @@ def quit_line(stopped: quit_choices.Stopped) -> str:
     """What the terminal is told once rlx has quit after *Quit rlx and stop agents*."""
     said = f"{PRODUCT_NAME} quit: " + "; ".join(stopped.lines())
     if stopped.recorded:
+        count = len(stopped.recorded)
         said += (
-            f"\n{quit_words.count_words(len(stopped.recorded), 'agent')} come back, resumed, "
-            f"the next time {PRODUCT_NAME} opens"
+            f"\n{quit_words.count_words(count, 'agent')} come{'s' if count == 1 else ''} back, "
+            "resumed, " + quit_words.next_open(over_ssh=quit_choices.no_restart_line() is not None)
         )
     return said
 
@@ -358,7 +452,8 @@ def worker_done(app: App[Any], event: Worker.StateChanged) -> bool:
         return False
     if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
         return True
-    if event.state is WorkerState.ERROR and isinstance(event.worker.error, quit_choices.PeopleOnly):
+    _progress_over(app)
+    if event.state is WorkerState.ERROR and isinstance(event.worker.error, quit_choices.Refused):
         app.notify(str(event.worker.error), severity="warning", timeout=8, markup=False)
         return True
     if event.state is WorkerState.ERROR:

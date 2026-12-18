@@ -1806,7 +1806,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         scope: Collection[str] | None = None,
         sharing: usage_sharing.Sharing | None = None,
         star: bool = False,
-        bring_back: Callable[[], object] | None = None,
+        bring_back: Callable[..., object] | None = None,
     ) -> None:
         super().__init__()
         register_themes(self)  # rlx, offered and restored like every built-in theme
@@ -1870,7 +1870,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """Opened by ``upgrade --one-click``: reattach the agents the press recorded."""
         self._bring_back = bring_back
         """Asked once, at the start, off the UI thread: bring back the agents a *Quit rlx and
-        stop agents* stopped (``quit_choices.take_and_bring_back``, QR1). ``None`` in an app
+        stop agents* stopped (``quit_choices.bring_back_waiting``, QR1). ``None`` in an app
         a test builds without one."""
         self._release_asked_at = 0.0
         """When the release check was last asked (``time.monotonic``): the housekeeping tick
@@ -6403,7 +6403,7 @@ def _run_registered(
             "star": True,
             "service_start": service_host.start_when_meant,
             # The agents a "Quit rlx and stop agents" stopped come back (QR1).
-            "bring_back": quit_choices.take_and_bring_back,
+            "bring_back": quit_choices.bring_back_waiting,
             **options,
         }
     )

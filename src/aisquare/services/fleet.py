@@ -167,6 +167,7 @@ from aisquare.services import (
     agent_tmp,
     auto_mode,
     autostop,
+    come_back,
     delivery,
     explainability_ops,
     handoff,
@@ -11387,7 +11388,9 @@ def _woken_for(store: ContextStore, agent: FleetAgent, *, parked: bool) -> str |
     (AS1) whose own task has closed since comes back with none. It is woken for what is
     addressed to it, or for a task it still holds (its session keeps those claims), or brought
     back by the owner's own Resume; a closed task given as its assignment refused every such
-    wake (``spawn for a task that still needs work``)."""
+    wake (``spawn for a task that still needs work``). So with one rlx's own quit or restart of
+    every agent stopped (QR1, ``services.come_back``): a reviewer that waited after its task was
+    done ran until then, so it comes back."""
     if not parked or agent.task_id is None:
         return agent.task_id
     try:
@@ -14487,6 +14490,7 @@ def _stop_a_paused_agent(
         if auto_parked(store, row) is None and not _the_owners(actor, store):
             raise _paused_by_the_owner(project, row.label)
         _forget_park(store, row.id)
+        come_back.strike(store, [row.id])  # nor does rlx's next start bring it back (QR1)
         stopped = store.mark_fleet_agent_stopped(row.id)
         released, failed = _release_or_say(store, stopped, why="agent stopped")
         wakes = _emit_exit(
@@ -18024,6 +18028,8 @@ def restart(
         if agent_id is not None and agent.id != agent_id:
             raise _replaced(project, label, agent, agent_id)
         parked = auto_parked(store, agent) is not None
+        # Stopped by rlx's own quit or restart of every agent, and not back yet (QR1).
+        by_the_quit = come_back.on_the_list(store, agent.id)
         owners = _the_owners(spawned_by, store)
         if _paused_row(agent) and not parked and not owners:
             # An agent may not resume a paused teammate: the pause is the owner's. Auto-stop's
@@ -18055,7 +18061,8 @@ def restart(
             # `spawn`'s refusal for the task (done, dropped, gone from the board), on the
             # board the replacement will read, as `switch` asks it.
             board_and_hub = _board_and_hub(store, current, agent, session)
-            task = _task_for(store, board_and_hub[0], _woken_for(store, agent, parked=parked))
+            wanted = _woken_for(store, agent, parked=parked or by_the_quit)
+            task = _task_for(store, board_and_hub[0], wanted)
         except FleetError as exc:
             raise FleetError(f"cannot {verb} {label!r}: {exc}") from exc
         recent = _handoff_events(store, agent)
@@ -18286,13 +18293,10 @@ def restart(
         if runs_as == "manager" and not experimental.captain_role(agent.role)
         else None
     )
-    # A parked agent whose own task closed comes back for none (`_woken_for`): spawn refuses
-    # a closed task as an assignment.
-    returning = (
-        agent.model_copy(update={"task_id": None})
-        if parked and task is None and agent.task_id is not None
-        else agent
-    )
+    # A parked agent whose own task closed comes back for none (`_woken_for`), and so does one
+    # rlx's quit stopped: spawn refuses a closed task as an assignment.
+    for_none = (parked or by_the_quit) and task is None and agent.task_id is not None
+    returning = agent.model_copy(update={"task_id": None}) if for_none else agent
     try:
         receipt, resumed, more = _respawn(
             project,
@@ -18312,7 +18316,7 @@ def restart(
             ),
             spawned_by=spawned_by,
             size=size,
-            resume_prompt=first_line or _restart_prompt(agent, woken=parked),
+            resume_prompt=first_line or _restart_prompt(agent, woken=parked or for_none),
             told=first_line,
             takes_over=handed_over is not None or paused,
             # Paused, it has no process whose seat and memory its replacement takes over;
@@ -18361,6 +18365,9 @@ def restart(
         with contextlib.suppress(Exception), store_session() as store:
             store.mark_fleet_agent_stopped(agent.id)
             _forget_park(store, agent.id)
+    if by_the_quit:
+        with contextlib.suppress(Exception), store_session() as store:
+            come_back.strike(store, [agent.id])  # it is back
     started = (
         "woken (it had finished and was stopped)"
         if parked
@@ -19869,7 +19876,8 @@ def bulk_plan(
     agents alone (``paused``, the listing's own state for them): every other row is left
     (:data:`NOT_PAUSED`). One whose
     task is done or dropped is acted on all the same, to end its pause (``BulkRow.closes``);
-    a paused manager's is left, as a restart leaves it. A pause takes each project's manager
+    a paused manager's is left, as a restart leaves it. One rlx's own quit stopped is resumed
+    whatever its task (``services.come_back``). A pause takes each project's manager
     first, as a stop does; a resume brings it back last, as a restart does.
 
     ``projects`` keeps the plan to those projects (``fleet pause -P``, a card's menu), each
@@ -19913,6 +19921,8 @@ def bulk_plan(
         # Only the owner ends a pause (`_the_owners`): an agent's resume is refused row by row,
         # before anything is written (review of the #457 fold, m1 and m2).
         owners = action != "resume" or _the_owners(acting_session or "user", store)
+        # What rlx's own quit stopped comes back, its task closed or not (QR1).
+        by_the_quit = come_back.listed_ids(store) if action == "resume" else frozenset()
     # Each project's label heads, from the one read above (`_label_heads` for one project):
     # read again per project, a plan asked the store 1 + N times (last delta review, n6).
     heads_of: dict[str, dict[str, FleetAgent]] = {}
@@ -19940,7 +19950,9 @@ def bulk_plan(
             if managers_only:  # before the board is asked about any coder's task
                 statuses = [status for status in statuses if status.agent.role == "manager"]
             if action == "resume":
-                closed = _closed_tasks([s for s in statuses if s.state == "paused"])
+                closed = _closed_tasks(
+                    [s for s in statuses if s.state == "paused" and s.agent.id not in by_the_quit]
+                )
             else:
                 closed = _closed_tasks(statuses) if action == "restart" else {}
         except Exception as exc:  # one project's listing is its line, never the others'

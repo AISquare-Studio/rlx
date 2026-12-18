@@ -9,6 +9,7 @@ bar calls, and nothing reaches a fleet. The plan the menu counts is scripted.
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,7 +21,8 @@ from textual.widgets import Button, OptionList, Static
 
 from aisquare.cli.ui import quit_menu
 from aisquare.cli.ui.app import FleetApp
-from aisquare.cli.ui.quit_menu import QuitMenu
+from aisquare.cli.ui.quit_menu import QuitMenu, QuitProgress
+from aisquare.core import login_session
 from aisquare.models import FleetAgent
 from aisquare.services import quit_choices, quit_words
 from tests import toast_log
@@ -56,6 +58,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Calls:
 
     def stop(**kwargs: Any) -> quit_choices.Stopped:
         seen.stops += 1
+        kwargs["on_step"](quit_choices.Progress(1, 3))  # the stop says how far it is
         return quit_choices.Stopped(
             paused=list(_agents()),
             server=quit_choices.ServerEnd("ended"),
@@ -103,6 +106,13 @@ async def _choose(pilot: Pilot[None], menu: QuitMenu, choice: str) -> None:
     options.highlighted = options.get_option_index(choice)
     await pilot.press("enter")
     await settle(pilot.app)  # type: ignore[arg-type]
+
+
+async def _choose_held(pilot: Pilot[None], menu: QuitMenu, choice: str) -> None:
+    """``choice`` and its yes, for a test that holds the work: no settling, which waits for it."""
+    await _choose(pilot, menu, choice)
+    await pilot.press("enter")
+    await pilot.pause()
 
 
 def _words(menu: QuitMenu) -> list[str]:
@@ -193,14 +203,70 @@ def test_restart_agents_runs_the_restart_and_rlx_stays_open(calls: Calls) -> Non
         menu = await _open(pilot)
         await _choose(pilot, menu, quit_menu.RESTART_AGENTS)
         await pilot.press("enter")
-        await settle_until(pilot.app, lambda: len(told) >= 2)
+        await settle_until(pilot.app, lambda: told)
+        await settle(pilot.app)  # type: ignore[arg-type]
+        assert len(pilot.app.screen_stack) == 1, "the progress goes as the restart ends"
         return told, pilot.app.is_running
 
     (told, running), _app = drive(go)
     assert calls.restarts == 1 and calls.stops == 0
-    assert running
-    assert told[0] == "Restarting 3 agents in 2 projects"
-    assert "brought back 1 agent" in told[1] and "is new (pid 2)" in told[1]
+    assert running and len(told) == 1
+    assert "brought back 1 agent" in told[0] and "is new (pid 2)" in told[0]
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["shown", "hidden with escape"])
+def test_a_restart_shows_how_far_it_is_and_escape_hides_it(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """Each agent takes seconds: a big fleet looked stuck behind a toast that had gone. The
+    steps come from the worker's thread."""
+    step, go_on = threading.Event(), threading.Event()
+
+    def slow(*, on_step: Callable[[quit_choices.Progress], None]) -> quit_choices.Restarted:
+        on_step(quit_choices.Progress(2, 8))
+        step.wait(10)
+        on_step(quit_choices.Progress(5, 8, back=True))
+        go_on.wait(10)
+        return quit_choices.Restarted(quit_choices.Stopped(), quit_choices.BroughtBack())
+
+    monkeypatch.setattr(quit_choices, "restart_agents", slow)
+
+    async def go(pilot: Pilot[None]) -> tuple[list[str], list[str], bool]:
+        app = pilot.app
+        told = toast_log.record(app)
+        menu = await _open(pilot)
+        await _choose_held(pilot, menu, quit_menu.RESTART_AGENTS)
+        progress = app.screen
+        assert isinstance(progress, QuitProgress)
+        lines = [shown(progress.query_one("#progress-title", Static))]
+
+        async def line(said: str) -> None:
+            for _ in range(200):
+                await pilot.pause(0.01)
+                if shown(progress.query_one("#progress-line", Static)) == said:
+                    lines.append(said)
+                    return
+
+        await line("2 of 8 agents stopped")
+        step.set()
+        await line("5 of 8 agents back")
+        if hidden:
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not isinstance(app.screen, QuitProgress), "hidden, and the work goes on"
+            assert quit_menu.busy(app) is not None
+        go_on.set()
+        await settle_until(app, lambda: told)
+        await settle(app)  # type: ignore[arg-type]
+        return lines, told, len(app.screen_stack) == 1
+
+    (lines, told, gone), _app = drive(go)
+    assert lines == [
+        "Restarting 3 agents in 2 projects",
+        "2 of 8 agents stopped",
+        "5 of 8 agents back",
+    ]
+    assert len(told) == 1 and gone
 
 
 def test_quit_rlx_from_the_menu_quits_as_q_does(calls: Calls) -> None:
@@ -224,6 +290,36 @@ def test_with_no_tmux_the_two_that_stop_agents_are_greyed_and_say_why(calls: Cal
     (state, disabled), _app = drive(go)
     assert state == quit_menu.NO_TMUX
     assert disabled == [False, True, True]
+
+
+def test_over_ssh_restart_agents_alone_is_greyed_with_the_reason_and_refused(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An rlx opened over SSH on a Mac: a restart there would stop every agent and bring no
+    Claude Code one back (#20). The quit works, and says when the agents come back."""
+    monkeypatch.setattr(login_session, "remote_session", lambda: True)
+    calls.plan = quit_choices.Plan(running=_agents(), no_restart=quit_choices.no_restart_line())
+
+    async def go(pilot: Pilot[None]) -> tuple[list[bool], str, str, list[str]]:
+        told = toast_log.record(pilot.app)
+        menu = await _open(pilot)
+        options = menu.query_one(OptionList)
+        disabled = [options.get_option_at_index(i).disabled for i in range(3)]
+        about = str(options.get_option(quit_menu.RESTART_AGENTS).prompt)
+        await _choose(pilot, menu, quit_menu.QUIT_AND_STOP)
+        detail = shown(menu.query_one("#quit-detail", Static))
+        await pilot.press("escape")
+        await pilot.press("escape")
+        await settle(pilot.app)  # type: ignore[arg-type]
+        quit_menu.start_restart(pilot.app, calls.plan)
+        await settle(pilot.app)  # type: ignore[arg-type]
+        return disabled, about, detail, told
+
+    (disabled, about, detail, told), _app = drive(go)
+    assert disabled == [False, False, True]
+    assert about == f"Restart agents\n{quit_words.RESTART_OVER_SSH}"
+    assert "the next time rlx opens on the Mac itself, not over SSH" in detail
+    assert told == [quit_words.RESTART_OVER_SSH] and calls.restarts == 0
 
 
 def test_in_an_agent_s_environment_the_two_that_stop_agents_are_greyed_and_refused(
@@ -297,16 +393,18 @@ def test_the_start_brings_back_the_agents_the_last_quit_stopped(
     asked: list[int] = []
     told = toast_log.record_from_start(monkeypatch, FleetApp)
 
-    def bring_back() -> quit_choices.BroughtBack:
+    def bring_back(*, on_step: Callable[[quit_choices.Progress], None]) -> Any:
         asked.append(1)
+        for done in range(3):
+            on_step(quit_choices.Progress(done, 2, back=True))
         return quit_choices.BroughtBack(resumed=["manager (alpha)", "reviewer-1 (alpha)"])
 
     async def go(pilot: Pilot[None]) -> None:
-        await settle_until(pilot.app, lambda: told)
+        await settle_until(pilot.app, lambda: len(told) == 2)
 
     drive(go, bring_back=bring_back)
     assert asked == [1], "once, at the start"
-    assert told == ["brought back 2 agents"]
+    assert told == ["Bringing back 2 agents", "brought back 2 agents"]
 
 
 def test_an_app_a_test_builds_brings_nothing_back(calls: Calls) -> None:
@@ -320,8 +418,6 @@ def test_an_app_a_test_builds_brings_nothing_back(calls: Calls) -> None:
 
 
 def test_q_waits_for_a_stop_of_every_agent(calls: Calls, monkeypatch: pytest.MonkeyPatch) -> None:
-    import threading
-
     gate = threading.Event()
 
     def slow_restart(**kwargs: Any) -> quit_choices.Restarted:
@@ -333,8 +429,8 @@ def test_q_waits_for_a_stop_of_every_agent(calls: Calls, monkeypatch: pytest.Mon
     async def go(pilot: Pilot[None]) -> tuple[bool, list[str]]:
         told = toast_log.record(pilot.app)
         menu = await _open(pilot)
-        await _choose(pilot, menu, quit_menu.RESTART_AGENTS)
-        await pilot.press("enter")
+        await _choose_held(pilot, menu, quit_menu.RESTART_AGENTS)
+        await pilot.press("escape")  # its progress, hidden: the app is the person's meanwhile
         await pilot.pause()
         await pilot.press("q")
         await pilot.pause()

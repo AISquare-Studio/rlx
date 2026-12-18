@@ -32,7 +32,12 @@ server). Their yes runs ``services.quit_choices``, the functions the app's own *
 runs, in this process, the person's, in a thread of its own (:meth:`Tray.stop_agents_and_quit`,
 :meth:`Tray.restart_agents`): no command of rlx's CLI reaches them, so no agent does. Those
 functions refuse in an agent's environment all the same, and this process, the service's
-child, carries none of an agent's marks.
+child, carries none of an agent's marks (``services.agent_marks.persons_env``).
+
+One of the two runs at a time. While it does, the menu says how far it is, and the rows that
+would end this process or start a second one are greyed and refused: *Restart rlx*, *Quit rlx*
+and the two themselves. The service stops this process with it, which would cut the work short.
+An agent it could not stop is named, and the service then runs on, so there is a menu to say so.
 """
 
 from __future__ import annotations
@@ -50,7 +55,7 @@ import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from aisquare.core import glyph, selfcli, terminal_app
 from aisquare.core.version import PRODUCT_NAME
@@ -61,6 +66,9 @@ from aisquare.services.service_tray import (
     NO_TRAY_EXITS,
     SHOWN_FILE,
 )
+
+if TYPE_CHECKING:
+    from aisquare.services import quit_choices
 
 _log = logging.getLogger(__name__)
 
@@ -120,6 +128,9 @@ class Summary:
     projects: int | None = None
     """How many projects they run in (``projects_running``, QR1); ``None`` from a service
     that does not say."""
+    restarts: tuple[int, int] | None = None
+    """``(agents, projects)`` a *Restart agents* brings back, those an earlier quit stopped
+    among them (``agents_to_restart``, ``projects_to_restart``)."""
     room: int | None = None
     accounts: int | None = None
     running_count: int | None = None
@@ -128,6 +139,11 @@ class Summary:
     @property
     def count(self) -> int:
         return max(self.running_count or 0, len(self.agents))
+
+    @property
+    def to_restart(self) -> tuple[int, int]:
+        """:attr:`restarts`; from a service that does not say it, the running agents."""
+        return self.restarts or (self.count, self.projects or 0)
 
 
 def summary_of(record: Mapping[str, Any] | None) -> Summary:
@@ -149,10 +165,17 @@ def summary_of(record: Mapping[str, Any] | None) -> Summary:
         running=True,
         agents=names,
         projects=_whole(projects),
+        restarts=_restarts(tray if isinstance(tray, Mapping) else {}),
         room=_whole(room),
         accounts=_whole(accounts),
         running_count=_whole(total),
     )
+
+
+def _restarts(tray: Mapping[str, Any]) -> tuple[int, int] | None:
+    """:attr:`Summary.restarts`, from the service's tray part; ``None`` when it does not say."""
+    agents = _whole(tray.get("agents_to_restart"))
+    return None if agents is None else (agents, _whole(tray.get("projects_to_restart")) or 0)
 
 
 def _whole(value: object) -> int | None:
@@ -217,12 +240,12 @@ def question_for(action: str, summary: Summary) -> Question:
     if action == QUIT_AND_STOP:
         return Question(
             quit_words.stop_question(agents, projects),
-            quit_words.STOP_DETAIL,
+            f"{quit_words.stop_detail()} {quit_words.SERVICE_STAYS_OFF}",
             quit_words.STOP_AND_QUIT_BUTTON,
         )
     if action == RESTART_AGENTS:
         return Question(
-            quit_words.restart_question(agents, projects),
+            quit_words.restart_question(*summary.to_restart),
             quit_words.RESTART_DETAIL,
             quit_words.RESTART_BUTTON,
         )
@@ -315,6 +338,8 @@ POWER_SAVER_LABEL = "Power saver"
 def menu_items(
     summary: Summary,
     *,
+    working: str | None = None,
+    no_restart: str | None = None,
     error: str | None = None,
     ask_in_menu: bool,
     power_saver: bool | None = None,
@@ -326,11 +351,20 @@ def menu_items(
     that asks (Linux), not an item whose alert asks (macOS)."""
     rows = [
         MenuItem(f"Open {PRODUCT_NAME}", OPEN, default=True),
-        MenuItem(f"Restart {PRODUCT_NAME}", RESTART),
-        _asking(f"Quit {PRODUCT_NAME}…", QUIT, summary, ask_in_menu),
-        _asking(f"{quit_words.QUIT_AND_STOP}…", QUIT_AND_STOP, summary, ask_in_menu),
-        _asking(f"{quit_words.RESTART_AGENTS}…", RESTART_AGENTS, summary, ask_in_menu),
+        MenuItem(f"Restart {PRODUCT_NAME}", None if working else RESTART),
     ]
+    # ``working``: how far a stop or a restart of every agent is. Every row that may not run
+    # beside it is greyed, with that line under them. ``no_restart``: why *Restart agents…*
+    # alone is greyed (an SSH login), said there too.
+    for label, action in (
+        (f"Quit {PRODUCT_NAME}…", QUIT),
+        (f"{quit_words.QUIT_AND_STOP}…", QUIT_AND_STOP),
+        (f"{quit_words.RESTART_AGENTS}…", RESTART_AGENTS),
+    ):
+        greyed = working or (action == RESTART_AGENTS and no_restart)
+        rows.append(MenuItem(label) if greyed else _asking(label, action, summary, ask_in_menu))
+    if why := working or no_restart:
+        rows.append(MenuItem(why))
     rows.append(SEPARATOR)
     if power_saver is not None:
         rows += [MenuItem(POWER_SAVER_LABEL, POWER_SAVER, checked=power_saver), SEPARATOR]
@@ -343,13 +377,16 @@ def menu_items(
 def _asking(label: str, action: str, summary: Summary, ask_in_menu: bool) -> MenuItem:
     """A row that asks first (:data:`ASKS`): *Quit rlx…*, and QR1's *Quit rlx and stop
     agents…* and *Restart agents…* after it. On Linux a submenu holding its question and its
-    yes (*Quit rlx* says what quitting costs, the others their one line), on macOS the row
-    whose alert asks."""
+    yes (*Quit rlx* says what quitting costs, the others their one line, and the one that stops
+    the service that it stays off), on macOS the row whose alert asks."""
     if not ask_in_menu:
         return MenuItem(label, action)
     asked = question_for(action, summary)
-    line = asked.detail if action == QUIT else asked.title
-    return MenuItem(label, children=(MenuItem(line), MenuItem(f"{asked.button} now", ASKS[action])))
+    lines = [asked.detail if action == QUIT else asked.title]
+    if action == QUIT_AND_STOP:
+        lines.append(quit_words.SERVICE_STAYS_OFF)
+    yes = MenuItem(f"{asked.button} now", ASKS[action])
+    return MenuItem(label, children=(*(MenuItem(line) for line in lines), yes))
 
 
 # --- Open rlx -----------------------------------------------------------------------------------
@@ -475,6 +512,19 @@ def _spawn_rlx(args: Sequence[str]) -> None:
 # --- the tray -----------------------------------------------------------------------------------
 
 
+class TrayBusy(TrayError):
+    """A row clicked that may not run beside the stop or restart of every agent going on:
+    what that is doing, and that it is to be waited for."""
+
+    def __init__(self, working: str) -> None:
+        super().__init__(f"{quit_words.ALREADY_WORKING.removesuffix('.')} ({working}).")
+
+
+def _said(trouble: Sequence[tuple[str, str]]) -> str:
+    """Each agent that was not stopped or not brought back, with why."""
+    return "; ".join(f"{who}: {why}" for who, why in trouble)
+
+
 @dataclass
 class Tray:
     """What a backend draws and calls: the menu as it opens, and each row's action. The
@@ -501,6 +551,9 @@ class Tray:
     )
     """How QR1's stop or restart of every agent runs off the menu's thread: each agent takes a
     few seconds to stop and to come back. A test runs it in place."""
+    working: str | None = None
+    """How far that work is, while it runs: the menu's line under the rows it greys. Set on the
+    menu's one thread before the work starts, so :meth:`act` refuses a second click."""
     look: Look = field(default_factory=Look)
     """How the icon is drawn now: as the service passed it, then as :meth:`follow_config` reads
     it."""
@@ -570,9 +623,18 @@ class Tray:
         return menu_items(
             self.summary(),
             error=self.error,
+            working=self.working,
+            no_restart=self.no_restart(),
             ask_in_menu=self.platform != "darwin",
             power_saver=self.power_saver(),
         )
+
+    def no_restart(self) -> str | None:
+        """Why *Restart agents* does not work from this process: one in an SSH login's session
+        on a Mac (``quit_choices.no_restart_line``, which loads the fleet)."""
+        from aisquare.core import login_session
+
+        return quit_words.RESTART_OVER_SSH if login_session.remote_session() is True else None
 
     def power_saver(self) -> bool | None:
         """Power saver's switch as the config now says (:func:`power_saver_on`); ``None`` with
@@ -594,21 +656,46 @@ class Tray:
         """What macOS's alert asks before ``action``'s yes (:data:`ASKS`), counted now."""
         return question_for(action, self.summary())
 
+    def _work_on(self, saying: str, work: Callable[[], None]) -> None:
+        """Run ``work``, a stop or a restart of every agent, off the menu's thread. ``saying``
+        is the menu's line until its first step."""
+        self.working = saying
+
+        def until_done() -> None:
+            try:
+                work()
+            finally:
+                self.working = None
+
+        try:
+            self.quit_worker(until_done)
+        except Exception:  # no thread to be had: nothing ran to clear it
+            self.working = None
+            raise
+
+    def _heard(self, step: quit_choices.Progress) -> None:
+        self.working = step.line()
+
     def stop_agents_and_quit(self) -> None:
         """*Quit rlx and stop agents*, said yes to: ``quit_choices.stop_agents``, the app's own
         stop, in this process, then the service stopped as *Quit rlx* stops it, this tray with
-        it. Refused in an agent's environment (``quit_choices.PeopleOnly``), with nothing
-        stopped and the service left running; what went wrong is the menu's next line."""
+        it. The service runs on, and the menu's next line says why, when it was refused
+        (``quit_choices.Refused``, nothing stopped) or an agent could not be stopped: quitting
+        then would leave that agent running with nobody told."""
         from aisquare.services import quit_choices  # the fleet: loaded once a person asks
 
         try:
-            quit_choices.stop_agents()
-        except quit_choices.PeopleOnly as exc:
+            stopped = quit_choices.stop_agents(on_step=self._heard)
+        except quit_choices.Refused as exc:
             self.error = str(exc)
             return
         except Exception as exc:  # in a thread: no one else would hear it
             _log.exception("the tray's stop of every agent failed")
             self.error = f"Could not stop the agents: {exc}"
+            return
+        trouble = [*stopped.failed, *stopped.left]
+        if trouble:
+            self.error = f"Not stopped, so {PRODUCT_NAME} did not quit: {_said(trouble)}"
             return
         try:
             _spawn_rlx(list(COMMANDS[QUIT_NOW]))
@@ -617,13 +704,14 @@ class Tray:
 
     def restart_agents(self) -> None:
         """*Restart agents*, said yes to: ``quit_choices.restart_agents``, the app's own, in
-        this process. Refused in an agent's environment (``quit_choices.PeopleOnly``), with
-        nothing stopped. An agent not stopped or not brought back is the menu's next line."""
+        this process. The menu's next line says why it was refused (``quit_choices.Refused``,
+        nothing stopped), or which agents were not stopped or not brought back, and that those
+        are kept."""
         from aisquare.services import quit_choices  # the fleet: loaded once a person asks
 
         try:
-            restarted = quit_choices.restart_agents()
-        except quit_choices.PeopleOnly as exc:
+            restarted = quit_choices.restart_agents(on_step=self._heard)
+        except quit_choices.Refused as exc:
             self.error = str(exc)
             return
         except Exception as exc:  # in a thread: no one else would hear it
@@ -632,24 +720,23 @@ class Tray:
             return
         stopped, brought = restarted.stopped, restarted.brought
         trouble = [*stopped.failed, *stopped.left, *brought.failed]
-        self.error = (
-            f"{quit_words.RESTART_AGENTS}: " + "; ".join(f"{who}: {why}" for who, why in trouble)
-            if trouble
-            else None
-        )
+        kept = f". {quit_words.try_again(brought.listed)}" if brought.listed else ""
+        self.error = f"{quit_words.RESTART_AGENTS}: {_said(trouble)}{kept}" if trouble else None
 
     def act(self, action: str) -> None:
         """Do what a row's ``action`` names; what went wrong is the menu's next line."""
         self.error = None
         try:
+            if self.working and action in (*COMMANDS, *ASKS.values()):
+                raise TrayBusy(self.working)  # a click the menu had not greyed yet
             if action == OPEN:
                 self.open_rlx()
             elif action in COMMANDS:
                 _spawn_rlx(list(COMMANDS[action]))
             elif action == QUIT_AND_STOP_NOW:
-                self.quit_worker(self.stop_agents_and_quit)
+                self._work_on("Stopping the agents…", self.stop_agents_and_quit)
             elif action == RESTART_AGENTS_NOW:
-                self.quit_worker(self.restart_agents)
+                self._work_on("Restarting the agents…", self.restart_agents)
             elif action in ASKS:
                 return  # the backend asks first, then acts on its yes (COMMANDS)
             elif action == POWER_SAVER:
@@ -659,6 +746,8 @@ class Tray:
                 _spawn_rlx(["power-saver", "off" if on else "on"])
             elif action != QUIT:  # QUIT is the backend's to ask
                 raise TrayError(f"nothing to do for {action!r}")
+        except TrayBusy as exc:
+            self.error = str(exc)
         except (OSError, TrayError, ValueError) as exc:  # ValueError: a quote left open
             _log.warning("the tray's %s failed: %s", action, exc)
             self.error = f"Could not {action.replace('-', ' ')}: {exc}"

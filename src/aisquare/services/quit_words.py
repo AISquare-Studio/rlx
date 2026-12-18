@@ -33,7 +33,32 @@ PEOPLE_ONLY = (
     f"{PRODUCT_NAME} doesn't let an agent stop every agent."
 )
 """Why the two that stop agents refuse here: this process is an agent's, or one an agent
-started (``services.quit_choices.agent_marks_in``). Nothing is stopped."""
+started (``services.agent_marks.agent_marks_in``). Nothing is stopped."""
+
+RESTART_OVER_SSH = (
+    f"{RESTART_AGENTS} doesn't work over SSH: agents started from an SSH login can't read the "
+    f"Keychain. Use it in {PRODUCT_NAME} on the Mac."
+)
+"""Why *Restart agents* refuses from an SSH login on macOS (#20). Nothing is stopped."""
+
+ALREADY_WORKING = (
+    f"{PRODUCT_NAME} is already stopping or restarting the agents: wait until it's done."
+)
+"""Why a second stop or restart refuses while one runs, in this process or another."""
+
+
+def try_again(agents: int) -> str:
+    """After who did not come back: what brings ``agents`` of them back."""
+    kept, them = ("It is", "it") if agents == 1 else ("They are", "them")
+    return (
+        f"{kept} kept: Resume agents starts {them} again, and so does {PRODUCT_NAME}'s next start."
+    )
+
+
+def progress(done: int, total: int, *, back: bool) -> str:
+    """How far a stop or a return of many agents is: ``3 of 8 agents stopped``, ``2 of 8
+    agents back``."""
+    return f"{done} of {count_words(total, 'agent')} {'back' if back else 'stopped'}"
 
 
 def count_words(count: int, singular: str) -> str:
@@ -63,10 +88,27 @@ def restart_question(agents: int, projects: int) -> str:
     return f"Restart {agents_in_projects(agents, projects)}?"
 
 
-STOP_DETAIL = (
-    f"Each one comes back with its session resumed the next time {PRODUCT_NAME} opens. "
-    "An agent in the middle of a turn loses only that turn."
+def next_open(*, over_ssh: bool = False) -> str:
+    """When the agents a quit stopped come back: an rlx opened over SSH on a Mac cannot start
+    them (:data:`RESTART_OVER_SSH`)."""
+    where = " on the Mac itself, not over SSH" if over_ssh else ""
+    return f"the next time {PRODUCT_NAME} opens{where}"
+
+
+def stop_detail(*, over_ssh: bool = False) -> str:
+    """What *Quit rlx and stop agents*'s confirm says under its question."""
+    return (
+        f"Each one comes back with its session resumed {next_open(over_ssh=over_ssh)}. "
+        "An agent in the middle of a turn loses only that turn."
+    )
+
+
+SERVICE_STAYS_OFF = (
+    f"The {PRODUCT_NAME} service stays off until you start it again: no handovers at their "
+    "limits, and no Remote."
 )
+"""What the menu bar's own *Quit rlx and stop agents* costs besides: it stops the service as
+*Quit rlx* does, the person's own stop, which opening rlx does not undo."""
 RESTART_DETAIL = (
     "Each one stops and comes back with its session resumed, on a new tmux server with a "
     "fresh environment. An agent in the middle of a turn loses only that turn."

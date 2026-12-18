@@ -250,19 +250,42 @@ in rlx's blue. Its menu:
 - **Quit rlx and stop agents…** stops every agent rlx runs, ends rlx's tmux server, then stops
   the service, after asking how many agents in how many projects will stop. The next time rlx
   opens, each agent comes back with its session resumed, as after a reboot. An agent in the
-  middle of a turn loses only that turn.
+  middle of a turn loses only that turn. The service stays off until you start it again, as after
+  *Quit rlx…*, and the question says so. If an agent can't be stopped, the menu names it and rlx
+  doesn't quit.
 - **Restart agents…** stops every agent rlx runs and brings each one back at once, its session
   resumed, on a new tmux server whose environment is taken now. The service keeps running. It
-  asks first, with the same count.
+  asks first, counting the agents that run and those an earlier quit stopped, which come back too.
+
+  Restarted from the menu bar, the agents get the rlx service's environment, not your shell's: its
+  `PATH`, its home and the few variables that say where your accounts and tmux live. Anything else
+  your shell exports, such as a token an MCP server reads, is missing for every agent until that
+  tmux server ends. To give the agents your shell's environment, restart them from rlx opened in
+  that shell.
+
+  While either one runs, the menu says how far it is (*3 of 8 agents stopped*), and *Restart rlx*,
+  *Quit rlx…* and these two are greyed until it's done. Only one runs at a time, whether the app or
+  the menu bar started it.
+
+  An agent stays on the list of who comes back until it is back. If one can't start (the Mac is low
+  on memory, or the agent limit is reached) or rlx is closed partway, it stays paused with its work,
+  and rlx names the ones it couldn't start. **Resume agents** brings them back, and so does the next
+  time rlx opens, for up to seven days. An agent whose task was done or dropped comes back with no
+  task, waiting as it was.
 
   The app has the same three choices: press `Q` from the sidebar (or *Quit…* in the command
   palette). `q` still quits at once, leaving the agents working. Either way, only rlx's own
   agents and its own tmux server are stopped. A tmux server that still holds a session rlx did
   not start keeps running, and rlx says so.
 
+  Over SSH on a Mac, *Restart agents* is greyed: agents started from an SSH login can't read the
+  Keychain, so none would come back. *Quit rlx and stop agents* works there, and the agents come
+  back the next time rlx opens on the Mac itself.
+
   Both are for people. No rlx command runs them, so an agent cannot ask for them from its
   shell, and inside an agent (any process carrying the marks rlx or the agent puts on it) they
-  are refused with nothing stopped.
+  are refused with nothing stopped. The service itself is always yours: started from an agent's
+  shell, it drops that agent's marks, so the menu bar works for you.
 - Two lines say how many agents are running and how many accounts have room.
 
 **Opening rlx with a double-click.** On Linux, activating the icon opens rlx (a double-click, or
@@ -378,6 +401,7 @@ whose fleet is live.
    still there.
 5. With two agents running, **Restart agents…**: the question counts them. Restart: each comes
    back with its session resumed, and `tmux -L asq display -p '#{pid}'` names a new server.
+   While it runs, the menu counts the agents and greys *Restart rlx*, *Quit rlx…* and the two.
    **Quit rlx and stop agents…**: the agents stop, the icon goes, and no `asq` server runs. Open
    rlx: each agent comes back resumed.
 6. In App settings ▸ User preferences ▸ Tray, pick the `r\x` mark, then each colour: the icon

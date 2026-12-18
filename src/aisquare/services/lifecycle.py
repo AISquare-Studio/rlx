@@ -3084,8 +3084,8 @@ def running_fleet() -> tuple[tuple[str, ...], int, str | None]:
     return tuple(label for label, _ in live), unlistened, fleet_error
 
 
-def running_fleet_tally() -> tuple[tuple[str, ...], int]:
-    """:func:`running_fleet`'s agents, and how many projects they belong to: what the menu
+def running_fleet_tally() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """:func:`running_fleet`'s agents, and the project root of each beside it: what the menu
     bar's *Quit rlx and stop agents* and *Restart agents* count in their question (QR1). The
     same read and the same rule: a fleet that cannot be read counts none."""
     rows, roots, _error = _live_fleet_rows()
@@ -3095,7 +3095,7 @@ def running_fleet_tally() -> tuple[tuple[str, ...], int]:
         for row, root in zip(rows, roots, strict=True)
         if _may_run(row, reads) is not None
     ]
-    return tuple(label for label, _ in live), len({root for _, root in live})
+    return tuple(label for label, _ in live), tuple(root or "" for _, root in live)
 
 
 def running_remote() -> str | None:

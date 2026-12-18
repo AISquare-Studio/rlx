@@ -1104,6 +1104,12 @@ def test_the_macos_menu_is_built_from_the_rows_with_the_quit_alert_asked_first(
         "Accounts with room: 2 of 3",
     ]
     assert not menu.itemAtIndex_(6).isEnabled() and menu.itemAtIndex_(0).isEnabled()
+    shown.working = "3 of 8 agents stopped"  # a stop or a restart of every agent runs (QR1)
+    delegate.menuNeedsUpdate_(menu)
+    assert [bool(menu.itemAtIndex_(i).isEnabled()) for i in range(5)] == [True] + [False] * 4
+    assert str(menu.itemAtIndex_(5).title()) == "3 of 8 agents stopped"
+    shown.working = None
+    delegate.menuNeedsUpdate_(menu)
     answers = iter([False, True, True, True])
     asked: list[str] = []
 
