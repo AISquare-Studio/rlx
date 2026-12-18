@@ -62,6 +62,7 @@ from tests.ui_workers import laid_out, settle_page
 
 T = TypeVar("T")
 REAL_DRAW = card.draw_card
+OFF_STAYS_FOR = page.OFF_STAYS_FOR
 FOUND = state.Milestone("record", "record:2026-W50", "Your agents' biggest week yet: 96 hours.")
 
 
@@ -1003,6 +1004,7 @@ def making(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(maker, "_start", lambda _message, _size: None)
     monkeypatch.setattr(page, "_agent_there", lambda: THEIRS)
     monkeypatch.setattr(maker, "TURNS_ON_FOR", 60.0)  # a slow machine is no old press
+    monkeypatch.setattr(page, "OFF_STAYS_FOR", 0.0)  # nor is a test's next press a late one
     maker.start(week(), CardChoices(hours=True, names=True))
     from tests import test_share_maker as agent
 
@@ -1882,17 +1884,18 @@ def test_a_quit_with_nothing_owed_says_nothing(
 
 
 @pytest.mark.parametrize("on", [False, True], ids=["names off", "names on"])
-@pytest.mark.parametrize("lands", [False, True], ids=["refused", "lands"])
-def test_a_quit_during_a_write_is_said_only_when_it_fails(
+@pytest.mark.parametrize("end", ["refused", "lands", "lands too late"])
+def test_a_quit_during_a_write_is_said_only_when_a_choice_is_lost(
     out: Out,
     making: None,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    lands: bool,
+    end: str,
     on: bool,
 ) -> None:
     """The write is under way, waiting for another window, as rlx closes: its end is known only
-    after the page has gone."""
+    after the page has gone. Written, but too late to turn its tick on, it is lost as well."""
+    lands = end == "lands" or (end == "lands too late" and not on)
     real, writing, closed = maker.page_now, threading.Event(), threading.Event()
     waited: list[bool] = []
     unmount = YourWeekView.on_unmount
@@ -1906,8 +1909,10 @@ def test_a_quit_during_a_write_is_said_only_when_it_fails(
     def held(*args: Any, **kwargs: Any) -> CardChoices | None:
         writing.set()
         waited.append(closed.wait(timeout=30))
-        if not lands:
+        if end == "refused":
             raise TimeoutError("making.lock is held by another window")
+        if end == "lands too late":
+            monkeypatch.setattr(maker, "TURNS_ON_FOR", -1.0)  # no press is as young as that
         return real(*args, **kwargs)
 
     async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
@@ -1923,6 +1928,76 @@ def test_a_quit_during_a_write_is_said_only_when_it_fails(
     said = [one.getMessage() for one in caplog.records if one.name == page.__name__]
     assert said == ([] if lands else [page.NOT_KEPT_AT_QUIT])
     assert _ticks_kept()["names"] is (on if lands else not on)
+
+
+def test_a_tick_turned_on_and_lost_at_quit_is_said_though_a_later_press_lands(
+    out: Out, keeps: Keeps, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Names on is refused as rlx closes, and the mark, pressed meanwhile, lands in the same
+    breath: the names are lost all the same."""
+    unmount = YourWeekView.on_unmount
+
+    def unmounted(view: YourWeekView) -> None:
+        unmount(view)
+        keeps.left = 1
+        keeps.go_on.set()
+
+    monkeypatch.setattr(YourWeekView, "on_unmount", unmounted)
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        keeps.log.clear()
+        keeps.hold_at = 0
+        _tick(view, "names", True)
+        assert await until(pilot, keeps.held.is_set, seconds=10)
+        _tick(view, "mark", False)
+        assert await until(pilot, lambda: not view.choices.mark, seconds=10)
+
+    with caplog.at_level("WARNING", logger=page.__name__):
+        _page(go)
+    assert keeps.log == ["refused", "kept"]
+    assert _ticks_kept() == {"hours": True, "names": False, "mark": False}
+    said = [one.getMessage() for one in caplog.records if one.name == page.__name__]
+    assert said == [page.NOT_KEPT_AT_QUIT]
+
+
+@pytest.mark.parametrize("young", [True, False], ids=["just now", "longer ago"])
+@pytest.mark.parametrize("quits", [False, True], ids=["given up", "rlx closes"])
+def test_a_tick_taken_off_and_lost_is_said_while_an_older_press_may_still_land(
+    out: Out,
+    keeps: Keeps,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    young: bool,
+    quits: bool,
+) -> None:
+    """On, then off, both refused, and the agent reads it off as the page shows it. But no file
+    says it was taken off, so another window's older press, its write still waiting, turns it on:
+    the person is told, for as long as such a press lasts."""
+    if not young:
+        monkeypatch.setattr(maker, "TURNS_ON_FOR", -maker.KEEP_WAIT)
+    if quits:
+        monkeypatch.setattr(page, "KEEP_AGAIN", 60.0)
+    else:
+        keeps.error = ValueError("a bug")  # which no wait would mend
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        _hear(app, keeps, monkeypatch)
+        keeps.log.clear()
+        keeps.refusing, keeps.hold_at = True, 0
+        _tick(view, "names", True)
+        assert await until(pilot, keeps.held.is_set, seconds=10)
+        _tick(view, "names", False)
+        assert await until(pilot, lambda: not view.choices.names, seconds=10)
+        keeps.go_on.set()
+        assert await until(pilot, lambda: not view._keeping, seconds=10)
+        assert (view._keep_timer is not None) is quits
+
+    with caplog.at_level("WARNING", logger=page.__name__):
+        _page(go)
+    logged = [one.getMessage() for one in caplog.records if one.name == page.__name__]
+    assert _ticks_kept()["names"] is False
+    assert logged == ([page.NOT_KEPT_AT_QUIT] if quits and young else [])
+    assert keeps.said() == ([page.NOT_KEPT] if young and not quits else [])
 
 
 def test_a_press_made_during_a_write_lands_though_rlx_closes_before_it_ends(
@@ -2223,8 +2298,9 @@ def test_a_tick_another_window_turns_off_goes_off_here_and_is_said_once(
 def test_ticks_taken_when_a_page_first_meets_the_agent_are_not_said(
     out: Out, making: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A page opens as they left it, in whichever window: that is no news. Nor is it while the
-    page has been told of the agent and has yet to read its ticks."""
+    """A page opens as they left it, in whichever window: that is no news. The page reads its
+    period again when it is told of the agent; should that fail, or be slow, it takes the ticks
+    at the next frame, and follows the agent from then on."""
     said: list[str] = []
     at_work, theirs = maker.at_work, maker.at_work()
     assert theirs is not None
@@ -2239,17 +2315,114 @@ def test_ticks_taken_when_a_page_first_meets_the_agent_are_not_said(
         monkeypatch.setattr(maker, "at_work", at_work)
         monkeypatch.setattr(page, "_agent_there", lambda: theirs)
         asked, read = ShareAsk(app), view.load_the_period
-        monkeypatch.setattr(view, "load_the_period", lambda: None)  # still to come
-        for _ in range(2):
-            asked.share_frame(_listed(theirs))
-            await settle_page(app)
+        monkeypatch.setattr(view, "load_the_period", lambda: None)  # its read never comes
+        asked.share_frame(_listed(theirs))
+        await settle_page(app)
         assert view.agent == theirs and hours.value, "its ticks are not read yet"
+        asked.share_frame(_listed(theirs))
+        await settle_page(app)
+        assert not hours.value and not view.query_one(CardPreview).choices.hours
+        assert said == []
         read()
         await settle_page(app)
-        assert not hours.value
+        assert said == []
+        maker.page_now(week(), CardChoices(hours=False, mark=False), pressed="mark")
+        asked.share_frame(_listed(theirs))
+        await settle_page(app)
 
     _page(go)
-    assert said == []
+    assert said == [page.off_for_the_agent(["mark"])]
+
+
+def test_a_page_that_could_not_tell_who_is_there_is_told_by_the_next_frame(
+    out: Out, keeps: Keeps, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store is locked as the page reads its period again: it knows of no agent then, though
+    the app's frames list the same one as before."""
+    theirs = maker.at_work()
+    assert theirs is not None
+    there: list[FleetAgent | None] = [theirs]
+    monkeypatch.setattr(page, "_agent_there", lambda: there[0])
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        _hear(app, keeps, monkeypatch)
+        asked = ShareAsk(app)
+        asked.share_frame(_listed(theirs))
+        _tick(view, "names", True)
+        await settle_page(app)
+        there[0] = None
+        view.load_the_period()
+        await settle_page(app)
+        assert view.agent is None and view.query_one("#week-names", Checkbox).value
+        keeps.real(week(), CardChoices(names=False), pressed="names")  # in another window
+        asked.share_frame(_listed(theirs))
+        await settle_page(app)
+        assert view.agent == theirs and view.query_one("#week-agent").display
+        assert not view.query_one("#week-names", Checkbox).value
+        assert not view.query_one(CardPreview).choices.names
+
+    _page(go)
+    assert _ticks_kept()["names"] is False
+
+
+def test_the_window_that_started_the_agent_follows_it_too(
+    out: Out, keeps: Keeps, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It has read nothing since: *Start* is how it met the agent."""
+    theirs = maker.at_work()
+    assert theirs is not None
+    monkeypatch.setattr(page, "_agent_there", lambda: None)
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        _hear(app, keeps, monkeypatch)
+        _tick(view, "names", True)
+        await settle_page(app)
+        view._maker_started(theirs)
+        await settle_page(app)
+        keeps.real(week(), CardChoices(names=False), pressed="names")  # in another window
+        view.look_again(theirs)
+        await settle_page(app)
+        assert not view.query_one("#week-names", Checkbox).value
+
+    _page(go)
+    assert keeps.said() == [NAMES_OFF]
+
+
+@pytest.mark.parametrize(
+    ("after", "on"), [(0.1, False), (0.4, False), (1.1, True)], ids=["0.1 s", "0.4 s", "1.1 s"]
+)
+def test_a_press_made_as_the_page_turned_its_tick_off_leaves_it_off(
+    out: Out, keeps: Keeps, monkeypatch: pytest.MonkeyPatch, after: float, on: bool
+) -> None:
+    """Names off in another window; the person comes here to turn them off too, and they go off
+    just before the click, which would have turned them on for the agent."""
+    theirs = maker.at_work()
+    assert theirs is not None
+    monkeypatch.setattr(page, "_agent_there", lambda: theirs)
+    monkeypatch.setattr(page, "OFF_STAYS_FOR", OFF_STAYS_FOR)
+    now = {"at": 100.0}
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        _hear(app, keeps, monkeypatch)
+        names = view.query_one("#week-names", Checkbox)
+        _tick(view, "names", True)
+        await settle_page(app)
+        clock = SimpleNamespace(time=time.time, monotonic=lambda: now["at"])
+        monkeypatch.setattr(page, "time", clock)
+        keeps.real(week(), CardChoices(names=False), pressed="names")  # in the other window
+        view.look_again(theirs)
+        await settle_page(app)
+        assert not names.value
+        keeps.pressed.clear()
+        now["at"] += after
+        names.toggle()
+        await settle_page(app)
+        assert names.value is on and view.query_one(CardPreview).choices.names is on
+
+    _page(go)
+    assert _ticks_kept()["names"] is on
+    assert keeps.pressed == (["names"] if on else [])
+    assert keeps.said() == [NAMES_OFF]
 
 
 def test_a_look_older_than_a_press_turns_nothing_off(
@@ -2260,12 +2433,13 @@ def test_a_look_older_than_a_press_turns_nothing_off(
 
     async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
         _hear(app, keeps, monkeypatch)
-        before, reads = view.choices, maker.ticks_kept()
-        assert reads is not None and not reads.names
-        _tick(view, "names", True)
-        await settle_page(app)
-        view._looked(before, reads)
-        assert view.query_one("#week-names", Checkbox).value
+        for presses in ((True,), (False, True)):  # or off and on again: as it was, but since
+            before = view.choices
+            for on in presses:
+                _tick(view, "names", on)
+                await settle_page(app)
+            view._looked(THEIRS.id, before, CardChoices(names=False))
+            assert view.query_one("#week-names", Checkbox).value
 
     _page(go)
     assert keeps.said() == [] and _ticks_kept()["names"] is True
@@ -2320,6 +2494,39 @@ def test_a_press_given_up_is_carried_by_no_later_change(
         assert _ticks_kept() == {"hours": True, "names": False, "mark": False}
 
     _page(go, app=TwoWindows())
+    _go_ahead_names_nothing(out)
+
+
+def test_a_tick_given_up_is_passed_on_though_the_page_followed_the_agent_since(
+    out: Out, keeps: Keeps, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Names on everywhere; taken off in one window, refused past the last try. Writes land again,
+    the other window takes the mark off, and the first follows that: names off there is still to
+    reach the agent, and does, whatever is pressed on that page next."""
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        a, b = _two_pages(app)
+        _hear(app, keeps, monkeypatch)
+        for one in (a, b):
+            _tick(one, "names", True)
+            await settle_page(app)
+        assert _ticks_kept()["names"] is True
+        keeps.refusing = True
+        _tick(a, "names", False)
+        assert await until(pilot, lambda: page.NOT_KEPT in keeps.log and _idle(a), seconds=10)
+        keeps.refusing = False
+        _tick(b, "mark", False)
+        assert await _kept_off(app, pilot, "mark")
+        a.look_again(THEIRS)
+        await settle_page(app)
+        assert not a.query_one("#week-mark", Checkbox).value
+        a.query_one("#week-shape-square", Button).press()
+        await settle_page(app)
+        assert not a.query_one("#week-names", Checkbox).value
+        assert _ticks_kept() == {"hours": True, "names": False, "mark": False}
+
+    _page(go, app=TwoWindows())
+    assert keeps.said() == [page.NOT_KEPT, page.off_for_the_agent(["mark"])]
     _go_ahead_names_nothing(out)
 
 

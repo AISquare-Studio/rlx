@@ -359,6 +359,8 @@ def page_now(
     ``at``: when it was pressed (``time.time()``; now, when not said). A press can come late, after
     a wait for another window's write: it turns nothing on that was pressed since, in any window,
     nor anything once it is older than :data:`TURNS_ON_FOR`. However late, it turns its tick off.
+    With a press on record from further ahead than that, the clock has been set back, and nobody
+    can tell which came first: the next press on turns nothing on either, and the one after does.
 
     Names, turned on, name the agent's period's projects: the page's own when it shows that period,
     else those the agent was told of at *Start* (none, unless names were on then).
@@ -423,12 +425,15 @@ def _as_the_page(
     was = _choices_in(body)
     times = body.get("pressed")
     presses = dict(times) if isinstance(times, dict) else {}
-    last, now = presses.get(pressed), time.time()
-    # A time on record that is further ahead than a press lasts is of a clock since set back: it
-    # says nothing of a press made now. Nearer, it may be a later press than this one.
-    late = isinstance(last, (int, float)) and at < last <= now + TURNS_ON_FOR
+    recorded, now = presses.get(pressed), time.time()
+    last = recorded if isinstance(recorded, (int, float)) else at
+    late = at < last
     if pressed is not None and not late:
         presses[pressed] = at
+    elif pressed is not None and last > now + TURNS_ON_FOR and getattr(choices, pressed):
+        # Of a clock since set back. This press may be older than it, its write having waited, so
+        # it turns nothing on; but the record starts over, or none would until that hour comes.
+        presses[pressed] = now
     # Nor does a press from before the clock was set back, whose age nobody can tell, turn one on.
     turns_on = not late and 0 <= now - at <= TURNS_ON_FOR
     ticks: dict[str, Any] = {

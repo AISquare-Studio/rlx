@@ -459,7 +459,7 @@ class ShareAsk:
         if theirs == self._theirs:
             if found is not None:
                 for page in self.app.query(YourWeekView):
-                    page.look_again()
+                    page.look_again(found)
             return
         self._theirs = theirs
         if found is not None and self._made_timer is None:

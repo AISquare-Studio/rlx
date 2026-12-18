@@ -1186,26 +1186,38 @@ def test_a_press_from_before_start_turns_nothing_on(
 def test_a_clock_set_back_does_not_hold_their_presses_off(
     monkeypatch: pytest.MonkeyPatch, clock: dict[str, float]
 ) -> None:
-    """A press on record for an hour that is still to come says nothing about one made now."""
+    """A press on record for an hour that is still to come may be older than one made now, or
+    later: one press on is refused, which the page says, and the next turns its tick on. Taken
+    off, it is off at once."""
     _start(monkeypatch, CardChoices(names=True))
     _there()
     assert _names_pressed(False) is False
     clock["now"] -= 600.0
+    assert _names_pressed(True) is False, "nobody can tell which came first"
+    clock["now"] += 0.5
     assert _names_pressed(True) is True
+    clock["now"] -= 600.0
+    assert _names_pressed(False) is False
+    clock["now"] += 0.5
+    assert _names_pressed(True) is False, "and one taken off starts no record over"
 
 
-@pytest.mark.parametrize("back", [0.5, 1.5, 3_600.0])
+@pytest.mark.parametrize(
+    ("back", "pressed"),
+    [(0.5, 1_001.0), (1.5, 1_001.0), (3.5, 997.5), (4.5, 997.5), (3_600.0, 1_001.0)],
+)
 def test_a_clock_set_back_lets_no_older_press_turn_a_tick_on(
-    monkeypatch: pytest.MonkeyPatch, clock: dict[str, float], back: float
+    monkeypatch: pytest.MonkeyPatch, clock: dict[str, float], back: float, pressed: float
 ) -> None:
-    """On, its write waiting; off, in another window, which lands; the clock is set back, by a
-    little or a lot, and only then does the first one land."""
+    """On, its write waiting, up to the whole of the wait for the lock; off, in another window,
+    which lands; the clock is set back, by a little or a lot, and only then does the first one
+    land, as young by that clock as a press that counts."""
     _start(monkeypatch, CardChoices(names=False))
     _there()
-    clock["now"] = 1_002.0
+    clock["now"] = 1_002.1
     assert _names_pressed(False, at=1_001.9) is False
     clock["now"] -= back
-    assert _names_pressed(True, at=1_001.0) is False
+    assert _names_pressed(True, at=pressed) is False
 
 
 def test_what_the_agent_reads_is_the_answer_to_a_page(monkeypatch: pytest.MonkeyPatch) -> None:
