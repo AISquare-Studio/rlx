@@ -693,7 +693,9 @@ def adopt(
     And the fleet's admission (``fleet.ask_admission``, with ``press``, the person's press of
     *Adopt*, AD1): asked after it, the agent was quit first, and a hold left it stopped and
     not adopted. Held, ``fleet.BusyHeld`` as it is (the page offers *Spawn anyway*); refused
-    otherwise, :class:`PaneRefused` saying so. Either way nothing is typed: it runs on."""
+    otherwise, :class:`PaneRefused` saying so. Either way nothing is typed: it runs on. Held
+    after all once it has quit (the machine busy since the ask: the spawn reads it again),
+    :class:`PaneRefused` says it quit, and where its conversation can be adopted from."""
     config = config or fleet_service.settings()
     now, srv = _again(pane, config, listed)
     _require_adoptable(now)
@@ -723,7 +725,16 @@ def adopt(
                 f"its {fresh.exit_command}: nothing was adopted, and it is left running"
             )
         _sleep(_POLL)
-    spawned = adopt_service.adopt(str(fresh.transcript), role=role, press=press)
+    try:
+        spawned = adopt_service.adopt(str(fresh.transcript), role=role, press=press)
+    except fleet_service.BusyHeld as held:
+        # Busy since the ask, seconds ago (the spawn reads the machine again): the agent has
+        # quit, so the page's "nothing was quit" would be untrue. Its conversation is whole.
+        raise PaneRefused(
+            f"{held.headline} {fresh.agent_label} in {now.where} had already quit, so its "
+            "conversation was not adopted: adopt it from Accounts, Adopt a conversation "
+            f"({fresh.conversation.session_id[:8]})"
+        ) from held
     return AdoptReceipt(spawned, fresh, _close_if_dead(now, srv), now.siblings)
 
 

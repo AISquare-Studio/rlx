@@ -861,6 +861,31 @@ def test_adopt_asks_first_naming_the_window_and_its_project_then_quits_and_resum
     assert adopt_spy.adopted == [(str(_plan(world, world.claude).transcript), "coder")]
 
 
+def test_an_adopt_held_after_the_agent_quit_says_it_quit_and_where_to_adopt_it(
+    world: World, tmux: PagedTmux, adopt_spy: AdoptSpy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AD1: admitted when asked, then held by the spawn's own fresh reading once the agent had
+    quit (the machine busy in between). The page's box would say "nothing was quit", which is
+    untrue by then: it says the agent quit, and where its conversation can be adopted."""
+    claude = _by_pane(tmux_panes.read())[world.claude]
+    plan = tmux_panes.plan_adopt(claude)
+
+    def held_adopt(ref: str, **_: object) -> Any:
+        adopt_spy.adopted.append((ref, "coder"))
+        raise HELD
+
+    monkeypatch.setattr(adopt_service, "adopt", held_adopt)
+    with pytest.raises(PaneRefused) as no:
+        tmux_panes.adopt(claude, plan, press=fleet_service.PersonsPress(via=TMUX_ADOPT_VIA))
+    said = str(no.value)
+    assert not isinstance(no.value, fleet_service.BusyHeld)
+    assert said.startswith(HELD.headline), said
+    assert "had already quit, so its conversation was not adopted" in said, said
+    assert "adopt it from Accounts, Adopt a conversation (" in said, said
+    assert "nothing was quit" not in said.lower(), said
+    assert (world.claude, "literal", "/exit") in tmux.typed
+
+
 def test_a_held_adopt_is_said_in_plain_words_with_spawn_anyway_and_the_agent_runs_on(
     world: World, tmux: PagedTmux, adopt_spy: AdoptSpy
 ) -> None:
