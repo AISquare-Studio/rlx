@@ -61,6 +61,7 @@ from aisquare.core import (
     harness,
     launch_seal,
     login_session,
+    netcheck,
     orchestrator,
     paths,
     personas,
@@ -11519,6 +11520,9 @@ class _Listing:
     """The paused rows auto-stop parked (AS1, :func:`auto_parked`), by row id, each with what
     the listing says of it: :data:`DONE_DETAIL`, or :data:`DONE_CLOSED_DETAIL` once its task
     closed (:func:`_parked_rows`)."""
+    net: str | None = None
+    """What the network check found while an outage lasts (NR1, ``net_back.NetRecord``), read
+    only when a turn failed: ``FleetAgentStatus.net`` of a row whose failure was the network's."""
 
 
 NOT_RESTARTED_WINDOW = timedelta(hours=1)
@@ -11630,16 +11634,27 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
     ]
     # What else needs the person on a row (RA3, RA6): a turn that failed on an API error, and a
     # hand-over that stopped its agent and could not start the replacement.
+    failed_turns = _failed_turns(store, agents, {**by_id, **sessions})
     return _Listing(
         current,
         agents,
         sessions,
         by_id,
         _team().handover_failures(store, live),
-        _failed_turns(store, agents, {**by_id, **sessions}),
+        failed_turns,
         _not_restarted(store, agents, _now()),
         _parked_rows(store, agents),
+        net=_net_now(store) if failed_turns else None,
     )
+
+
+def _net_now(store: ContextStore) -> str | None:
+    """What the network check found while an outage lasts (NR1), for the rows whose turn failed
+    on the network; ``None`` with no outage open, or no check yet."""
+    from aisquare.services import net_back  # lazy: read only when a turn failed
+
+    record = net_back.read_net_record(store)
+    return record.state if record is not None and record.open else None
 
 
 def _parked_rows(store: ContextStore, agents: Sequence[FleetAgent]) -> dict[str, str]:
@@ -11894,7 +11909,9 @@ def _with_session_failures(
             and session.state == "waiting"
             and session.id in listing.failed_turns
         ):
-            status = status.model_copy(update={"turn_failed": listing.failed_turns[session.id]})
+            failure = listing.failed_turns[session.id]
+            net = listing.net if netcheck.network_failure(failure) else None
+            status = status.model_copy(update={"turn_failed": failure, "net": net})
         flagged.append(status)
     return flagged
 
