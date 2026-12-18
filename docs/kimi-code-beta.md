@@ -4,7 +4,7 @@ This page is for a developer whose team gave them a seat in a Kimi Business work
 who wants rlx's agents to run on it. It takes about fifteen minutes, start to finish.
 
 The route is rlx's native Kimi Code agent: rlx runs Kimi's own `kimi` binary, which signs in
-with Kimi's own `kimi login`. That agent is experimental in rlx 0.10.5: it works, it is new,
+with Kimi's own `kimi login`. That agent is experimental in rlx 0.10.6: it works, it is new,
 and it may change. It is off until you turn it on.
 
 **A Business seat works both ways.** A Kimi API key made in your Business workspace's
@@ -19,7 +19,7 @@ seat that includes Kimi Code.
 
 ## 1. Turn Kimi Code on
 
-With rlx 0.10.5 or newer installed, turn the native Kimi Code agent on:
+With rlx 0.10.6 or newer installed, turn the native Kimi Code agent on:
 
 ```sh
 rlx config set experimental.kimi true
@@ -34,7 +34,7 @@ rlx doctor                                # experimental: … kimi on
   `rlx config set experimental.kimi false` turns it off again. Claude Code on a Kimi key
   (`rlx accounts add --kimi`) isn't behind the switch.
 
-- **Coming from the `rc/kimi-cli` branch,** installed from git: rlx 0.10.5 answers the hooks
+- **Coming from the `rc/kimi-cli` branch,** installed from git: rlx 0.10.6 answers the hooks
   that branch wrote into Kimi Code's `config.toml`, switch on or off, and
   `rlx agents disconnect kimi` takes them out. Turn the switch on to keep your Kimi Code
   accounts and agents in view.

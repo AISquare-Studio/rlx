@@ -73,15 +73,34 @@ def _asq_for_the_app(entry: str) -> list[str]:
     return re.findall(r"(?<![`\w-])asq(?![`\w-])", entry)
 
 
+def _kimi_without_its_stage(entry: str) -> list[str]:
+    """Two Kimis, two stages: Claude Code on a Kimi key is beta (0.10.5), and Kimi Code CLI,
+    rlx's native Kimi Code agent, is experimental, behind ``[experimental] kimi`` (KM1). A bold
+    lead that names Kimi says one of the two, and an experimental one says it is the native
+    agent, so no reader takes the one for the other (the review of KM1's CHANGELOG)."""
+    leads = re.findall(r"^- \*\*(.+?)\*\*", re.sub(r"\n  ", " ", entry), re.MULTILINE)
+    return [
+        lead
+        for lead in leads
+        if "Kimi" in lead
+        and (
+            ("beta" in lead) == ("experiment" in lead)
+            or ("experiment" in lead and not re.search(r"(?i)native|Kimi Code CLI", lead))
+        )
+    ]
+
+
 RULES: dict[str, Callable[[str], list[str]]] = {
     "one-blank-line": _blank_lines_too_many,
     "rlx-never-asq": _asq_for_the_app,
+    "kimi-says-its-stage": _kimi_without_its_stage,
 }
 
 #: Each rule's violation, as an entry would carry it.
 PLANTED = {
     "one-blank-line": "\n- **A line after two blank lines.**\n\n\n",
     "rlx-never-asq": "- **asq starts its agents on their own.**\n\n",
+    "kimi-says-its-stage": "- **Kimi Code agents run in rlx.**\n\n",
 }
 
 
@@ -165,9 +184,7 @@ def test_0105s_heading_is_its_release_day() -> None:
 def test_0105_says_amazon_ergo_and_kimi_code_are_beta_and_what_that_means() -> None:
     """The owner, 2026-12-15: "ergo and kimi both you can ship as beta". Every [0.10.5] entry
     whose bold lead names Amazon Ergo or Kimi Code says beta there, the day-one lead says it
-    of Ergo, and Ergo's entry says what beta is for a person. Native Kimi Code, behind
-    ``[experimental] kimi`` (KM1), is experimental rather than beta: an entry of its says that
-    instead, and names it native or turned on, so no reader takes it for the beta kind."""
+    of Ergo, and Ergo's entry says what beta is for a person."""
     section = _section(CHANGELOG.read_text(encoding="utf-8"), "0.10.5")
     entries = _entries(section)
     named = {lead: rest for lead, rest in entries.items() if re.search(r"Amazon Ergo|Kimi", lead)}
@@ -175,9 +192,6 @@ def test_0105_says_amazon_ergo_and_kimi_code_are_beta_and_what_that_means() -> N
     assert ergo.endswith("through Amazon Bedrock, in beta,"), ergo
     assert BETA_MEANS in named[ergo], named[ergo]
     assert len(named) >= 3, list(named)  # Ergo's, the marks', Kimi's (and #958's while kept)
-    native = [lead for lead in named if "experimental" in lead]
-    assert [lead for lead in named if "beta" not in lead and lead not in native] == []
-    assert [lead for lead in native if not re.search(r"(?i)native|Kimi Code CLI", lead)] == []
-    assert [lead for lead in native if "beta" in lead] == []
+    assert [lead for lead in named if "beta" not in lead] == []
     lead = " ".join(section.split("### ")[0].split())
     assert "Claude Code can run on Amazon Ergo, in beta," in lead, lead

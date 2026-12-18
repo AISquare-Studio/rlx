@@ -57,7 +57,7 @@ from aisquare.models import (
 
 MARK = " (beta)"
 EXPERIMENTAL = " (experimental)"
-"""Native Kimi Code's mark: experimental in 0.10.5, behind its switch (KM1)."""
+"""Native Kimi Code's mark: experimental in 0.10.6, behind its switch (KM1)."""
 
 HEAD_SPAWN = [
     ("(role's: Claude Code)", ""),

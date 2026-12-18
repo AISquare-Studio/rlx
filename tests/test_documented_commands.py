@@ -816,7 +816,7 @@ CENSUS = {
     # Re-measured 2026-12-14 at 23: the Ergo block kept one command (`accounts add --ergo`), its
     # `accounts enable` left to the docs page when the README was trimmed (EG2 round 2).
     # rc/kimi-cli had re-measured it 2026-12-05 at 24 when it gained Kimi Code (native)'s
-    # block (#112: `agents connect kimi`, `fleet spawn --agent kimi`). Merged into 0.10.5
+    # block (#112: `agents connect kimi`, `fleet spawn --agent kimi`). Merged for 0.10.6
     # (KM1), native Kimi Code is experimental, which the front page does not name
     # (test_readme_presents_rlx): its block stays on docs/kimi-code.md, and this is 0.10.5's.
     "README.md": (23, 2),
@@ -843,7 +843,7 @@ CENSUS = {
     # it was written: six fenced commands (`doctor` after the install; `agents connect kimi`,
     # `agents status kimi`, `doctor`; `fleet spawn --agent kimi`, `fleet ls`) and two classified
     # mentions (the `uv tool install` line's `aisquare-cli` and its git URL). Re-measured
-    # 2026-12-15 at (7, 0) when it shipped in 0.10.5 (KM1): its install from the branch gave way
+    # 2026-12-15 at (7, 0) when KM1 merged it for release: its install from the branch gave way
     # to the experimental switch, so no mention is left to classify, and `config set
     # experimental.kimi`, there since the switch, is the seventh command.
     "docs/kimi-code-beta.md": (7, 0),
