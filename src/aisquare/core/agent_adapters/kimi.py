@@ -177,7 +177,8 @@ LAUNCH_ENV: Mapping[str, str] = MappingProxyType(
 )
 #: What a launch sets in its home's files where the operator set nothing: the feedback
 #: survey (``config.toml``) and the cache-expired dialog (``tui.toml``) are no work's, and
-#: no variable keeps them out.
+#: no variable keeps them out. Each line is marked rlx's, and a disconnect takes it back out
+#: (``kimi_config.KimiHooksFile.take_back``).
 CONFIG_DEFAULTS: Mapping[str, Any] = MappingProxyType({"disable_feedback_survey": True})
 TUI_DEFAULTS: Mapping[str, Any] = MappingProxyType({"cache_expiry_hint": False})
 #: The legacy ``kimi-cli`` migration's marker: no migration prompt in a home rlx launches.
@@ -426,7 +427,9 @@ class KimiAdapter:
     plugin: AgentPlugin | None = None
     hook_trust: AgentHookTrust | None = None  # it runs every hook its config holds
     mcp_registration: AgentMcpRegistration | None = None  # no command of its own adds one
-    hooks_file: AgentHooksFile | None = kimi_config.KimiHooksFile()
+    hooks_file: AgentHooksFile | None = kimi_config.KimiHooksFile(
+        {CONFIG: CONFIG_DEFAULTS, TUI: TUI_DEFAULTS}
+    )
     home_mode: AgentHomeMode | None = KimiHomeMode()
     telemetry_reader: TelemetryReader | None = None
     price_table: PriceTable | None = PRICE_TABLE
@@ -823,7 +826,7 @@ class KimiAdapter:
             path = home / name
             try:
                 text = path.read_text(encoding="utf-8") if path.exists() else ""
-                body, kept = kimi_config.with_defaults(text, wanted)
+                body, kept = kimi_config.with_defaults(text, wanted, mark=True)
                 if body != text:
                     agents.write_settings_text(path, body.encode("utf-8"))
             except (OSError, UnicodeError, ValueError) as exc:

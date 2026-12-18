@@ -139,6 +139,70 @@ def test_connect_and_disconnect_keep_the_operators_file(tmp_path: Path) -> None:
     assert (home / "config.toml").read_text(encoding="utf-8") == THEIRS
 
 
+def _launch(home: Path, tmp_path: Path) -> None:
+    """A fleet launch's settings written into ``home``, as a spawn writes them."""
+    part = KIMI.fleet_settings(home, [])
+    KIMI.settings_layer(part.settings, tmp_path / "unused", home=home, env={}, cwd=tmp_path)
+
+
+def test_disconnect_takes_back_the_launch_settings_and_leaves_the_operators_files(
+    tmp_path: Path,
+) -> None:
+    """A launch's settings are marked rlx's where it writes them, and a disconnect takes them
+    back out: the operator's files read as they did before connect, byte for byte."""
+    home = tmp_path / "k"
+    home.mkdir()
+    (home / "config.toml").write_text(THEIRS, encoding="utf-8")
+    (home / "tui.toml").write_text('# mine\ntheme = "dark"\n', encoding="utf-8")
+    assert agents.install_hooks("kimi", home)
+    _launch(home, tmp_path)
+    for name in ("config.toml", "tui.toml"):
+        assert kimi_config.LAUNCH_MARK in (home / name).read_text(encoding="utf-8")
+    assert agents.remove_hooks("kimi", home)
+    assert (home / "config.toml").read_text(encoding="utf-8") == THEIRS
+    assert (home / "tui.toml").read_text(encoding="utf-8") == '# mine\ntheme = "dark"\n'
+
+
+def test_disconnect_removes_the_config_connect_made_with_the_launch_settings_in_it(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "k"
+    home.mkdir()
+    assert agents.install_hooks("kimi", home)
+    _launch(home, tmp_path)
+    assert agents.remove_hooks("kimi", home)
+    assert not (home / "config.toml").exists()
+    assert tomllib.loads((home / "tui.toml").read_text(encoding="utf-8")) == {}
+
+
+def test_disconnect_keeps_a_launch_setting_the_operator_set_or_changed(tmp_path: Path) -> None:
+    home = tmp_path / "k"
+    home.mkdir()
+    (home / "config.toml").write_text("disable_feedback_survey = true\n", encoding="utf-8")
+    changed = f"cache_expiry_hint = true  # {kimi_config.LAUNCH_MARK}\n"
+    (home / "tui.toml").write_text(changed, encoding="utf-8")
+    assert agents.install_hooks("kimi", home)
+    _launch(home, tmp_path)
+    assert agents.remove_hooks("kimi", home)
+    assert (home / "config.toml").read_text(encoding="utf-8") == "disable_feedback_survey = true\n"
+    assert (home / "tui.toml").read_text(encoding="utf-8") == changed
+
+
+def test_without_defaults_takes_only_rlxs_marked_lines_before_the_first_table() -> None:
+    marked, _ = kimi_config.with_defaults(THEIRS, {"disable_feedback_survey": True}, mark=True)
+    assert kimi_config.without_defaults(marked, {"disable_feedback_survey": True}) == THEIRS
+    crlf = marked.replace("\n", "\r\n")
+    assert kimi_config.without_defaults(crlf, {"disable_feedback_survey": True}) == (
+        THEIRS.replace("\n", "\r\n")
+    )
+    in_a_table = f"[x]\ndisable_feedback_survey = true  # {kimi_config.LAUNCH_MARK}\n"
+    assert kimi_config.without_defaults(in_a_table, {"disable_feedback_survey": True}) == (
+        in_a_table
+    )
+    with pytest.raises(ValueError):
+        kimi_config.without_defaults("x = [", {"disable_feedback_survey": True})
+
+
 def test_defaults_go_where_the_operator_set_none_and_their_own_are_kept() -> None:
     body, kept = kimi_config.with_defaults(
         THEIRS, {"theme": "light", "disable_feedback_survey": True}

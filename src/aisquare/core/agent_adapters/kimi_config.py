@@ -5,7 +5,9 @@ Its ``config.toml`` holds its hooks as ``[[hooks]]`` tables (``event``, ``matche
 setting it has; :class:`KimiHooksFile` reads and writes them as the document
 ``core.agents`` edits, and keeps the rest of the file's text as it was. Its ``tui.toml``
 and ``config.toml`` take the switches a launch sets where the operator set none
-(:func:`with_defaults`), and its ``mcp.json`` the servers it starts (:func:`with_servers`).
+(:func:`with_defaults`), each marked as rlx's (:data:`LAUNCH_MARK`), which a disconnect takes
+back out (:meth:`KimiHooksFile.take_back`), and its ``mcp.json`` the servers it starts
+(:func:`with_servers`).
 A slot rlx made has its ``default_permission_mode`` set to ask (:func:`with_value`) before
 a launch that asks. Beside rlx's ``kimi-asks`` hook, its ``[[permission.rules]]`` hold the ask
 rule that hook's mark needs (:func:`with_ask_rule`, ``core.agent_adapters.kimi_asks``), and
@@ -18,6 +20,7 @@ import json
 import re
 import tomllib
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import Any
 
 import tomli_w
@@ -32,6 +35,10 @@ _RULES_HEADER = re.compile(r"^\s*\[\[\s*permission\s*\.\s*rules\s*\]\]\s*(#.*)?$
 _ASKS_COMMAND = re.compile(rf"(^|\s)hook\s+{re.escape(kimi_asks.HOOK)}(\s|$)")
 #: A ``[[hooks]]`` table's ``matcher`` line.
 _MATCHER_LINE = re.compile(r"^\s*matcher\s*=")
+#: The comment after each setting a launch writes where the operator set none
+#: (:func:`with_defaults`): what says it is rlx's, for the operator and for a disconnect, which
+#: takes out a line that still reads so (:func:`without_defaults`), and no other.
+LAUNCH_MARK = "set by rlx for its launches; disconnecting rlx takes it out"
 #: The keys of a ``[[hooks]]`` table, in the order its documentation writes them.
 _ORDER = ("event", "matcher", "command", "timeout")
 
@@ -67,7 +74,29 @@ class KimiHooksFile:
     reorder one event's hooks, every table is taken out and the document's appended in its
     order. A file whose hooks are not ``[[hooks]]`` tables is refused, never rewritten.
     Where the document holds rlx's ``kimi-asks`` hook, the file holds its ask rule too
-    (:func:`with_ask_rule`); where it no longer does, the rule goes."""
+    (:func:`with_ask_rule`); where it no longer does, the rule goes. ``launch_defaults`` are
+    the settings a launch writes in each of its home's files (by name) where the operator set
+    none, which :meth:`take_back` takes out again."""
+
+    def __init__(self, launch_defaults: Mapping[str, Mapping[str, Any]] | None = None) -> None:
+        self._launch_defaults = dict(launch_defaults or {})
+
+    def take_back(self, path: Path) -> None:
+        """Each of :attr:`_launch_defaults`' settings taken back out of the home ``path`` (its
+        ``config.toml``) is in, where a launch wrote it and it still reads as it did, marked
+        (:func:`without_defaults`); a value the operator set, or changed, is theirs and kept.
+        A file it cannot read or write is left as it is."""
+        from aisquare.core import agents
+
+        for name, defaults in self._launch_defaults.items():
+            file = path.parent / name
+            try:
+                text = file.read_text(encoding="utf-8")
+                body = without_defaults(text, defaults)
+                if body != text:
+                    agents.write_settings_text(file, body.encode("utf-8"))
+            except (OSError, UnicodeError, ValueError):
+                continue
 
     def read(self, text: str) -> dict[str, Any]:
         data = _loads(text)
@@ -322,10 +351,13 @@ def _without_hook_tables(lines: list[str]) -> Iterable[str]:
             yield line
 
 
-def with_defaults(text: str, defaults: Mapping[str, Any]) -> tuple[str, tuple[str, ...]]:
+def with_defaults(
+    text: str, defaults: Mapping[str, Any], *, mark: bool = False
+) -> tuple[str, tuple[str, ...]]:
     """``text`` (a TOML file of Kimi Code's) with each top-level key of ``defaults`` it does
     not set, each put before its first table so it stays top-level, and the keys it already
-    set (the operator's choice, left as it is). ``ValueError`` for a file that is no TOML."""
+    set (the operator's choice, left as it is). Each line put in is marked rlx's
+    (:data:`LAUNCH_MARK`) where ``mark``. ``ValueError`` for a file that is no TOML."""
     data = _loads(text)
     missing = {key: value for key, value in defaults.items() if key not in data}
     kept = tuple(key for key in defaults if key in data)
@@ -337,7 +369,9 @@ def with_defaults(text: str, defaults: Mapping[str, Any]) -> tuple[str, tuple[st
     head = "".join(lines[:at])
     if head and not head.endswith("\n"):
         head += "\n"
-    added = _dumps(missing)
+    added = "".join(
+        _marked(key, value) if mark else _dumps({key: value}) for key, value in missing.items()
+    )
     tail = "".join(lines[at:])
     body = head + added + ("\n" + tail if tail else "")
     if crlf:
@@ -345,6 +379,32 @@ def with_defaults(text: str, defaults: Mapping[str, Any]) -> tuple[str, tuple[st
     if _loads(body) != {**data, **missing}:
         raise ValueError("its top-level settings cannot be added to")
     return body, kept
+
+
+def _marked(key: str, value: Any) -> str:
+    """``key = value`` on a line of its own, marked rlx's (:data:`LAUNCH_MARK`)."""
+    return f"{spelled(key, value)}  # {LAUNCH_MARK}\n"
+
+
+def without_defaults(text: str, defaults: Mapping[str, Any]) -> str:
+    """``text`` (a TOML file of Kimi Code's) without each of ``defaults``' lines that a launch
+    wrote (:func:`with_defaults`) and that still reads as it wrote it, marked and before the
+    first table: a line the operator wrote, or changed, is theirs and stays. ``ValueError``
+    for a file that is no TOML, or one whose settings that would change otherwise."""
+    data = _loads(text)
+    crlf = "\r\n" in text
+    lines = text.replace("\r\n", "\n").splitlines(keepends=True)
+    end = next((n for n, line in enumerate(lines) if _ANY_HEADER.match(line)), len(lines))
+    ours = {_marked(key, value).strip(): key for key, value in defaults.items()}
+    taken = {ours[line.strip()] for line in lines[:end] if line.strip() in ours}
+    if not taken:
+        return text
+    body = "".join(line for n, line in enumerate(lines) if n >= end or line.strip() not in ours)
+    if crlf:
+        body = body.replace("\n", "\r\n")
+    if _loads(body) != {key: value for key, value in data.items() if key not in taken}:
+        raise ValueError("its launch settings cannot be taken out alone")
+    return body
 
 
 def settings(text: str) -> dict[str, Any]:

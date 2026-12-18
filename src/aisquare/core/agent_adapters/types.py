@@ -1290,6 +1290,13 @@ class AgentHooksFile(Protocol):
         held beside the hooks, comments and order included, as it was."""
         ...
 
+    def take_back(self, path: Path) -> None:
+        """What the agent's home keeps of rlx's beside its hooks, taken back out as they go
+        (``agents disconnect``, uninstall), its hooks file at ``path``: Kimi Code's launch
+        settings, where a launch wrote them and they read as it did. A file it cannot read or
+        write is left as it is."""
+        ...
+
 
 @dataclass(frozen=True)
 class LooserMode:

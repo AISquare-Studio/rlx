@@ -860,13 +860,20 @@ def remove_hooks(name: str, config_dir: Path | None = None) -> bool:
 
     A file :func:`install_hooks` made, where there was none, and that holds nothing once
     they are out is removed, not left as ``{}`` (SMOKE13, N2), whatever the agent: its hook
-    file is read by its ``settings_name``. One the user had, or one they wrote in since,
+    file is read by its ``settings_name``. An agent's hooks file of its own format takes back
+    what else of rlx's its home keeps first (``AgentHooksFile.take_back``: Kimi Code's
+    launch settings). One the user had, or one they wrote in since,
     keeps all of theirs; either way the record that aisquare made it goes, since what is left
     in it is theirs.
     """
     spec = _spec(name, config_dir)
     if spec is None or spec.settings_path is None:
         return False
+    adapter = _adapter(name)
+    if adapter is not None and adapter.hooks_file is not None:
+        # Its launch settings first, so a hooks file connect made that holds nothing else of
+        # theirs then is removed as one that held only the hooks is.
+        adapter.hooks_file.take_back(spec.settings_path)
     try:
         settings = settings_for_write(spec.settings_path, strict=hooks_shape_strict(name))
     except (SettingsNotAnObjectError, UnicodeDecodeError) as exc:

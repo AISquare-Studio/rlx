@@ -737,7 +737,8 @@ branch protection on the branches that matter.
 
 The hook uses only the standard library and runs before rlx's command line loads, because
 Kimi Code lets a hook that times out through. `rlx agents disconnect kimi` takes out the hook
-and the rule together.
+and the rule together, and the settings rlx's launches wrote in `config.toml` and `tui.toml`
+where you had set none: each such line is marked as rlx's, and one you changed is kept.
 
 ### What rlx does differently for it
 
