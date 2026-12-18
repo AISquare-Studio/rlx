@@ -1160,8 +1160,9 @@ def test_accounts_list_shows_the_provider(
     result = CliRunner().invoke(app, ["accounts", "list"], env={"COLUMNS": "200"})
     assert result.exit_code == 0, result.output
     (row,) = [line for line in result.output.splitlines() if line.startswith(str(account.slot))]
-    # its kind with the beta mark, as every place a person sees it (RP3c, 0.10.5)
-    assert "Kimi (beta) · global" in row and "k3.1-pro" in row and "✓" in row
+    # its kind with the beta mark, as every place a person sees it (RP3c, 0.10.5), by the name
+    # the add menu gives it: Kimi Code (beta), never Kimi (beta) (RP3c tester, seq 12455)
+    assert "Kimi Code (beta) · global" in row and "k3.1-pro" in row and "✓" in row
     assert "not signed in" not in row and "@" not in row
 
     result = CliRunner().invoke(app, ["--json", "accounts", "list"])
@@ -1199,7 +1200,10 @@ def test_accounts_list_says_a_kimi_slot_is_out_of_automatic_selection_and_how_to
 
     output, row, shown = listed()
     assert "(auto off)" in row and output.count("(auto off)") == 1
-    assert f"is out of automatic selection until you opt it in: {enable};" in output
+    assert (
+        f"account {account.slot} on Kimi Code (beta) is out of automatic selection until you "
+        f"opt it in: {enable};"
+    ) in output, output
     assert shown["automatic"] is False and shown["enable"] == enable
 
     result = CliRunner().invoke(app, ["accounts", "enable", str(account.slot)])
