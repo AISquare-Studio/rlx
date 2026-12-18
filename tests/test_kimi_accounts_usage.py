@@ -1360,7 +1360,7 @@ def test_the_one_provider_rewrite_is_keyed_on_the_slot_the_environment_runs_on(
 def test_kimi_models_are_included_in_the_plan_with_their_source_never_priced() -> None:
     table = ClaudeCodeAdapter.price_table
     assert table is not None
-    for model in (*claude_kimi.KIMI_IDS, "kimi-k3.1-pro", "kimi-code/k3"):
+    for model in (*claude_kimi.KIMI_IDS, *claude_kimi.RETIRED, "kimi-k3.1-pro", "kimi-code/k3"):
         assert table.price_for(model) is None, model  # never a Claude price
         assert table.included_note(model) == "included in the Kimi plan"
         assert pricing.included_in_plan(model) == "included in the Kimi plan"

@@ -1668,6 +1668,10 @@ def _add_kimi(
             "--slot replaces a Kimi account's key; --new adds another: one or the other",
             error="usage",
         )
+    try:
+        kimi_slots.check_choices(region=region, model=model)
+    except kimi_slots.KimiError as exc:
+        fail(str(exc), error="kimi_failed")
     key = _read_key(key_file)
     console = stderr_console()
     if not get_state().json_output:

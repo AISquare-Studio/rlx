@@ -60,11 +60,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **On a Kimi Code (beta) account, rlx refuses Kimi's retired K3 models by name.** Kimi
-  retires K3 (`k3`, `k3-256k`) on 2026-12-18. Claude Code on a Kimi account asked for one is
-  refused with the date and the models to use instead, where it used to be sent on to fail at
-  Kimi, and rlx no longer offers it. A session that ran on K3 reads and is counted as before.
-  The default, K3.1 Pro, is not affected.
 - **A Kimi model runs on a Kimi Code (beta) account, never on an Anthropic or a Codex one,**
   whether a flag, a role binding or a default names it. A spawn or launch that names a Kimi
   model and no agent (`rlx fleet spawn coder --model k3.1-pro`) runs Claude Code on an
@@ -81,6 +76,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no figure blends two agents' quotas. Where the figures don't fit, it shows the counts, and
   its hover says the figures in words. While it is off, each agent keeps its own line, as
   before.
+
+### Fixed
+
+- **A Kimi Code account no longer asks Kimi for K3, which Kimi retired on 2026-12-18.** rlx
+  stopped offering `k3` and `k3-256k`, and whatever still names one now runs `k3.1-pro`, the
+  model [Kimi's notice](https://www.kimi.com/code/docs/en/kimi-code/models.html) names in their
+  place. A `--model k3` you type says so when it launches. A role, a team profile or a Spawn
+  pick saved with one is read as `k3.1-pro` when rlx loads it: the Doctor names it until its
+  next save writes `k3.1-pro`. When Kimi refuses one of them in a session started before the
+  change, the board's line says to pick `k3.1-pro`.
 
 ### For contributors
 

@@ -56,7 +56,7 @@ import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PureWindowsPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -114,6 +114,20 @@ CONTEXT_WINDOWS: Mapping[str, int] = MappingProxyType(
 
 KIMI_MODELS: tuple[str, ...] = tuple(CONTEXT_WINDOWS)
 
+RETIRED_SOURCE: Final = "https://www.kimi.com/code/docs/en/kimi-code/models.html"
+"""Kimi's notice of the ids it retired (:data:`RETIRED_MODELS`), read 2026-12-17."""
+
+RETIRED_ON: Final = "2026-12-18"
+"""When Kimi retired :data:`RETIRED_MODELS` from the Kimi Code plan (20:00 UTC+8)."""
+
+RETIRED_MODELS: Mapping[str, str] = MappingProxyType(
+    {"k3": DEFAULT_MODEL, "k3-256k": DEFAULT_MODEL}
+)
+"""Kimi Code ids Kimi has retired, each to the id that runs in its place: K3 and K3 256K left
+the Kimi Code plan on :data:`RETIRED_ON`, and Kimi's notice (:data:`RETIRED_SOURCE`) says to
+move to K3.1 Pro. Never offered (no picker lists them, no refusal names them), and never sent:
+a slot, a setting or a launch that still names one runs its replacement, and says so."""
+
 MODEL_VARS: tuple[str, ...] = (
     "ANTHROPIC_MODEL",
     "ANTHROPIC_DEFAULT_FABLE_MODEL",
@@ -130,6 +144,8 @@ EFFORT_VAR: Final = "CLAUDE_CODE_EFFORT_LEVEL"
 EFFORT: Final = "high"
 WINDOW_VARS: tuple[str, ...] = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_CONTEXT_TOKENS")
 KEY_HELPER: Final = "apiKeyHelper"
+SETTINGS_NAME: Final = "settings.json"
+"""A slot's own settings file, in its home (``core.claude_sharing.SETTINGS_FILE``)."""
 
 BOARD_COMMANDS: tuple[str, ...] = (
     "task add",
@@ -377,6 +393,10 @@ class Provider:
     where the file names none, so one a person set there holds through every later launch and
     re-key; ``None`` writes none (Kimi's, whose effort is pinned). It pins nothing: ``/effort``
     and a launch's ``--effort`` still change it (Ergo's: :data:`ERGO_EFFORT`)."""
+    retired: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    """Ids the provider has retired, each to the one that runs in its place (Kimi's
+    :data:`RETIRED_MODELS`): a marker naming one reads as its replacement (:func:`provider_of`),
+    and the marker's next write records the replacement (:func:`update_marker`)."""
     release_stage: ReleaseStage = "stable"
     """How far rlx's support for this kind of account has come, as an agent's
     (``types.ReleaseStage``): ``beta`` while it works, is new, and may change. A label only:
@@ -448,6 +468,7 @@ KIMI_ROW: Final = Provider(
     key_source="the Kimi Code Console",
     short="Kimi",
     key_noun="Kimi key",
+    retired=RETIRED_MODELS,
     release_stage="beta",
 )
 
@@ -695,7 +716,7 @@ def provider_of(account: ClaudeAccount) -> SlotProvider | None:
     if recorded is None or spec is None:
         return None
     region = recorded.get("region")
-    model = recorded.get("model")
+    model = current_model(spec, recorded.get("model"))
     key_file = recorded.get("key_file") or spec.key_file
     base_url = spec.base_url(region) if isinstance(region, str) else None
     if not isinstance(region, str) or base_url is None:
@@ -715,6 +736,97 @@ def provider_of(account: ClaudeAccount) -> SlotProvider | None:
         model=model,
         key_path=account.config_dir / Path(key_file).name,
     )
+
+
+def current_model(spec: Provider, model: object) -> object:
+    """``model`` as a slot of ``spec``'s records it, with an id the provider retired read as the
+    one that runs in its place (:attr:`Provider.retired`), a context suffix kept (``k3[1m]``
+    is ``k3.1-pro[1m]``); anything else as it is."""
+    if not isinstance(model, str):
+        return model
+    base, bracket, size = model.strip().lower().partition("[")
+    found = spec.retired.get(base)
+    return model if found is None else found + bracket + size
+
+
+def retired_pin(account: ClaudeAccount) -> str | None:
+    """The retired id ``account``'s marker still records as its model (one of its provider's
+    :attr:`Provider.retired`), which it runs as the replacement until the marker's next write;
+    ``None`` for any other marker, or a slot that is no provider's."""
+    if not getattr(account, "managed", False) or not _claude_code(account.agent):
+        return None
+    recorded = _recorded(_marker(account))
+    name = recorded.get("name") if recorded is not None else None
+    spec = provider_row(name) if isinstance(name, str) else None
+    model = recorded.get("model") if recorded is not None else None
+    if spec is None or not isinstance(model, str) or current_model(spec, model) == model:
+        return None
+    return model.strip()
+
+
+def retired_pins(settings: Mapping[str, Any], provider: SlotProvider) -> dict[str, str]:
+    """The model variables (:data:`MODEL_VARS`) a slot's parsed ``settings.json`` sets in its
+    ``env`` to an id ``provider``'s retired, each with the id that runs in its place
+    (:func:`current_model`): what a launch writes there (``services.account_provider``), so a
+    subagent or a tier the session asks for runs it too. ``{}`` for none."""
+    env = settings.get("env")
+    if not isinstance(env, Mapping):
+        return {}
+    found: dict[str, str] = {}
+    for name in MODEL_VARS:
+        value = env.get(name)
+        current = current_model(provider.spec, value)
+        if isinstance(value, str) and isinstance(current, str) and current != value:
+            found[name] = current
+    return found
+
+
+@dataclass(frozen=True)
+class RetiredSettings:
+    """What a slot's ``settings.json`` still names that its provider retired
+    (:func:`retired_settings`)."""
+
+    path: Path
+    """The slot's own ``settings.json``."""
+    linked: Path | None
+    """Where it points when it is a link: a file that is not the slot's to write, so rlx says
+    where it is and leaves it (``core.claude_sharing``'s rule); ``None`` for a file of its
+    own."""
+    pins: Mapping[str, str]
+    """Each model variable naming a retired id (:func:`retired_pins`), with its replacement."""
+    named: tuple[str, ...]
+    """The retired ids those variables name, each once, as written."""
+
+    @property
+    def held_in(self) -> Path:
+        """The file that holds them: the link's target, else the slot's own."""
+        return self.path if self.linked is None else self.linked
+
+
+def retired_settings(account: ClaudeAccount, provider: SlotProvider) -> RetiredSettings | None:
+    """The model variables ``account``'s ``settings.json`` sets to an id ``provider``'s retired
+    (:func:`retired_pins`), read through a link as Claude Code reads it, and whether it is one
+    (what a launch rewrites, and what it and the Doctor name until then); ``None`` when it
+    names none, is missing, or does not read as a JSON object."""
+    path = account.config_dir / SETTINGS_NAME
+    settings = parsed_files.parsed_or(path, parsed_files.json_object, None)
+    pins = retired_pins(settings, provider) if settings is not None else {}
+    if settings is None or not pins:
+        return None
+    env = settings["env"]
+    named = tuple(dict.fromkeys(str(env[name]).strip() for name in pins))
+    linked = Path(os.path.realpath(path)) if path.is_symlink() else None
+    return RetiredSettings(path, linked, MappingProxyType(pins), named)
+
+
+def _record_current(data: dict[str, Any]) -> None:
+    """A marker's ``data`` with its provider record's model current (:func:`current_model`), in
+    place: what every marker write records."""
+    record = data.get(MARKER_FIELD)
+    name = record.get("name") if isinstance(record, dict) else None
+    spec = provider_row(name) if isinstance(name, str) else None
+    if isinstance(record, dict) and spec is not None and "model" in record:
+        record["model"] = current_model(spec, record["model"])
 
 
 def kimi_region(url: str) -> str | None:
@@ -1093,13 +1205,16 @@ def update_marker(
     can run at once, and each read the marker before the other wrote it, so a re-key racing an
     enable lost one of the two (R1 hard review, nits). Now the second waits for the first and
     reads what it wrote. What :func:`_recorded` kept of the marker is forgotten with the
-    write. ``TimeoutError`` (an ``OSError``) past
-    :data:`MARKER_LOCK_WAIT_SECONDS`; ``load``'s errors as it raises them."""
+    write. Every write records the provider's model current: a model its provider retired
+    is written as the one that runs in its place (:func:`current_model`). ``TimeoutError``
+    (an ``OSError``) past :data:`MARKER_LOCK_WAIT_SECONDS`; ``load``'s errors as it raises
+    them."""
     marker = _marker(account)
     with locking.holding(account.config_dir / MARKER_LOCK, wait_s=MARKER_LOCK_WAIT_SECONDS):
         data = load(marker)
         if not change(data):
             return False
+        _record_current(data)
         atomic.write_replacing(marker, dump(data))
         forget(marker)  # this process's kept answer is the old bytes' (a number reused, too)
     return True

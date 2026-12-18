@@ -4815,7 +4815,8 @@ def hook_stop_failure(
     ``billing_error``…) ends the turn like a Stop would — the row says
     ``waiting``, unless ``fleet switch`` has marked it :data:`HANDOVER_STATE` —
     with a ``turn_failed`` feed line naming it, so the board does not show a
-    session as mid-turn for thirty minutes because its turn died.
+    session as mid-turn for thirty minutes because its turn died. Kimi refusing a
+    model it retired (``claude_kimi.retired_fix``: ``k3``) adds the model to pick.
 
     ``handing_over`` is the hook's decision (``services.hooks.turn_failed``) that the
     automatic hand-over will move this agent: the ``limited`` line then says so
@@ -4839,9 +4840,12 @@ def hook_stop_failure(
             # (review of #205, fourth round). The feed line still goes out.
             if session.state != HANDOVER_STATE:
                 store.touch_session(session.id, state="waiting")
-            _emit(
-                store, session.project_id, "turn_failed", f"{kind}: {text}", session_id=session.id
-            )
+            # Kimi refusing a model it retired (K3's): the line names the one to pick.
+            from aisquare.core.agent_adapters import claude_kimi
+
+            fix = claude_kimi.retired_fix(text)
+            said = f"{kind}: {text}" + (f" — {fix}" if fix else "")
+            _emit(store, session.project_id, "turn_failed", said, session_id=session.id)
             refreshed = store.get_session(session.id) or session
             return TurnFailure(refreshed, kind, None)
         if notice is None:
