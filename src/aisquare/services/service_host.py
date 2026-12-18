@@ -120,6 +120,15 @@ class ServiceError(Exception):
     to say."""
 
 
+class StillStopping(ServiceError):
+    """The service took a quit request and had not ended when the wait for it did: it may end
+    any moment, so whoever asked and then gave up has it to start again (``service``)."""
+
+    def __init__(self, text: str, service: instances.Instance) -> None:
+        super().__init__(text)
+        self.service = service
+
+
 @dataclass
 class PartHealth:
     """How one hosted part is: ``ok``, ``off`` (not wanted), ``waiting`` (wanted, held by
@@ -1156,7 +1165,7 @@ def _spawn_service(command: Sequence[str], out: IO[bytes]) -> subprocess.Popen[b
 
 def stop_service(*, timeout: float = STOP_WAIT_SECONDS) -> bool:
     """Stop the running service as a quit request does: its parts wound down cleanly, its
-    Remote's switch kept. Whether one ran. :class:`ServiceError` when it is still there after
+    Remote's switch kept. Whether one ran. :class:`StillStopping` when it is still there after
     ``timeout`` seconds; it is never killed."""
     service = running_service()
     if service is None:
@@ -1167,9 +1176,10 @@ def stop_service(*, timeout: float = STOP_WAIT_SECONDS) -> bool:
     except OSError as exc:
         raise ServiceError(f"the {SERVICE} could not be asked to stop: {exc}") from exc
     if not instances.wait_gone(service, timeout):
-        raise ServiceError(
+        raise StillStopping(
             f"the {SERVICE} (pid {service.pid}) did not stop within {timeout:.0f} s; it may "
-            "still be finishing Remote's writes"
+            "still be finishing Remote's writes",
+            service,
         )
     return True
 

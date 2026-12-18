@@ -36,6 +36,7 @@ There is one service per home (`~/.aisquare`). Its status is in `~/.aisquare/ser
 its log in `~/.aisquare/log/service.log`, which rolls over at 1 MB with one old file kept.
 
 `rlx upgrade` stops the service before it replaces rlx and starts it again on the new release.
+An upgrade that fails starts it again on the release you have, and says so, or says why not.
 `rlx uninstall` stops it and takes its login item away. Neither refuses to run beside it, as they
 do beside an rlx window.
 

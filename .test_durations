@@ -5904,7 +5904,7 @@
     "tests/test_damaged_store_recovery.py::test_the_reinit_refusal_is_untouched": 0.087,
     "tests/test_damaged_store_recovery.py::test_the_whole_chain_walks_from_corrupt_to_green": 0.449,
     "tests/test_damaged_store_recovery.py::test_what_the_sandbox_answers_is_out_of_reach_and_corruption_stays_damage": 0.005,
-    "tests/test_delivery_bulk.py::test_bulk_concurrent_writes_never_lose_a_confirmed_write": 133.491,
+    "tests/test_delivery_bulk.py::test_bulk_concurrent_writes_never_lose_a_confirmed_write": 57.4,
     "tests/test_delivery_bulk.py::test_the_probe_ignores_a_shell_that_merely_mentions_the_daemon": 0.025,
     "tests/test_delivery_bulk.py::test_the_probe_still_catches_a_daemon_that_is_really_ours": 0.043,
     "tests/test_delivery_guards.py::test_a_deferred_nudge_goes_out_once_the_composer_is_empty": 0.122,
