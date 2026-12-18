@@ -257,8 +257,8 @@ def test_the_403_under_another_host_name_names_nothing(
     ("method", "path", "headers", "status"),
     [
         pytest.param("PUT", "/v1/messages", {}, 501, id="no-such-method"),
-        pytest.param("GET", "/" + "a" * 70_000, {}, 414, id="a-long-line"),
-        pytest.param("GET", "/", {"x-long": "a" * 70_000}, 431, id="a-long-header"),
+        pytest.param("GET", "/" + "a" * 65_600, {}, 414, id="a-long-line"),
+        pytest.param("GET", "/", {"x-long": "a" * 65_600}, 431, id="a-long-header"),
         pytest.param("GET", "/", {f"x-{n}": "a" for n in range(120)}, 431, id="many-headers"),
     ],
 )

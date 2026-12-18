@@ -15,7 +15,10 @@ TRUST = {"truststore", "certifi"}
 for an interpreter that cannot import truststore."""
 
 SERVE = """
-import json, sys
+import sys
+
+began = set(sys.modules)  # what this Python loads for itself (a .pth of setuptools', say)
+import json
 from importlib.metadata import packages_distributions
 from pathlib import Path
 
@@ -26,7 +29,7 @@ from aisquare.services.bedrock_bridge import (
 
 tls.ssl_context()
 key = slot_files.read_key(Path(sys.argv[1]))
-tops = {name.partition(".")[0] for name in sys.modules}
+tops = {name.partition(".")[0] for name in set(sys.modules) - began}
 packages = packages_distributions()
 other = [t for t in tops if t in packages and t not in sys.stdlib_module_names and t != "aisquare"]
 print(json.dumps({"key": key, "other": sorted(other)}))
