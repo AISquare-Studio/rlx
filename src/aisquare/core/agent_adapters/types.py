@@ -1661,7 +1661,8 @@ class AgentAdapter(Protocol):
     :meth:`store_access`, :meth:`sandbox_writes`, :meth:`broker_access`, :meth:`fleet_args`,
     :meth:`label_args`, :meth:`resume_args`, :meth:`fork_args`,
     ``exit_command``, ``dismiss_key``, :meth:`queue_args`,
-    :meth:`mcp_args`, :meth:`tools_only_args`, :meth:`instruction_files`,
+    :meth:`mcp_args`, :meth:`tools_only_args`, :meth:`confined_args` with
+    :meth:`confined_reply`, :meth:`instruction_files`,
     :meth:`disable_native_teams`, :meth:`fleet_settings`, :meth:`settings_layer`,
     :meth:`unattended_env`, :meth:`account_move_env`, ``mcp_registration``,
     :meth:`telemetry_args` with ``telemetry_reader``. Personas: :meth:`system_prompt_args`,
@@ -2056,6 +2057,29 @@ class AgentAdapter(Protocol):
         agent that cannot be confined so, which then cannot be the captain. ``ValueError``
         for a server (``server``, or one of the operator's to keep out) its arguments cannot
         name."""
+        ...
+
+    def confined_args(
+        self, commands: Sequence[str], *, files: Sequence[Path], ask: str
+    ) -> list[str] | None:
+        """Launch arguments that leave the session its shell for ``commands`` alone (each a
+        command's first words, with plain words after them) and the reading and writing of
+        ``files`` alone, with no MCP server of the operator's, for a session started so that what
+        is not allowed is refused (``dontAsk``): *Your week*'s agent (``services.share.maker``).
+        Nor does the agent tell it of the repository its folder is in.
+
+        Whatever the operator's own settings allow every session: the agent runs ``ask``, a command
+        line of rlx's (``core.agents.held_command``), before each tool call, and that answers with
+        :meth:`confined_reply`. ``None`` for an agent that cannot be held so, which is then not
+        started for it."""
+        ...
+
+    def confined_reply(
+        self, payload: Mapping[str, Any], commands: Sequence[str], *, files: Sequence[Path]
+    ) -> str:
+        """What ``ask`` prints for the tool call in ``payload``: ``""`` lets it go on to the
+        session's own rules, and anything else is this agent's way to refuse it. Whatever cannot
+        be read as one of ``commands`` or ``files`` is refused (``agent_adapters.confined``)."""
         ...
 
     def queue_args(self, native_session_id: str, message: str) -> list[str] | None:
