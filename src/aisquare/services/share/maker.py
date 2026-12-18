@@ -490,8 +490,11 @@ def last_chosen() -> Network | None:
 
 
 def _read(source: Path) -> dict[str, Any]:
+    """``source``'s JSON; ``{}`` when there is none. Tried again while Windows says it is busy, as
+    it does for a moment while another window replaces it: that is not a file with nothing in it."""
     try:
-        found = json.loads(source.read_text(encoding="utf-8"))
+        said = paths.despite_windows_contention(lambda: source.read_text(encoding="utf-8"))
+        found = json.loads(said)
     except (OSError, ValueError):
         return {}
     return found if isinstance(found, dict) else {}
@@ -735,7 +738,10 @@ def _now() -> datetime:
 
 
 def _making() -> tuple[Highlight, CardChoices]:
-    body = _read(_kept_path())
+    return _card_in(_read(_kept_path()))
+
+
+def _card_in(body: Mapping[str, Any]) -> tuple[Highlight, CardChoices]:
     week = week_from(body.get("week") or {})
     if week is None:
         raise MakerError("there is no card being made: it starts from Your week")
@@ -938,7 +944,8 @@ def open_for_person(
     env = os.environ if environ is None else environ
     with store_session() as store:
         key = go_ahead(store, network, version, env, _now())
-    week, choices = _making()
+    body = _read(_kept_path())  # once: what may be named and what is shown go together
+    week, choices = _card_in(body)
     made = made_for(week.key)
     if made is None:
         raise MakerError(
@@ -946,7 +953,6 @@ def open_for_person(
         )
     if not 1 <= version <= len(made.versions):
         raise MakerError(f"--version is 1 to {len(made.versions)}")
-    body = _read(_kept_path())
     shape = "story" if network == "instagram" else made.shape
     # The look is the agent's until the page has shown it; from then on it is the page's.
     seen = made.at and body.get("seen") == made.at

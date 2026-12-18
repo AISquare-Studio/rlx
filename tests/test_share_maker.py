@@ -877,6 +877,33 @@ def test_words_that_name_a_project_stay_here_once_the_tick_is_off(
     assert len(out) == 1, "that yes was not spent on it"
 
 
+def test_what_opens_is_held_to_one_reading_of_the_choices(
+    monkeypatch: pytest.MonkeyPatch, out: list[str]
+) -> None:
+    """The choices and the projects the agent was told of were read one after the other. The
+    second could fail, and then no word was known for a project's name."""
+    _start(monkeypatch, CardChoices(names=True))
+    _there()
+    rows = [dict(row) for row in DRAFT["versions"]]
+    rows[0]["x"] = "14 pull requests merged in atlas-api."
+    maker.hand_in(_write_draft(versions=rows))
+    maker.page_now(week(), CardChoices(names=False), pressed="names")
+    _turn("post it on x")
+    real, reads = maker._read, 0
+
+    def once(source: Path) -> dict[str, Any]:
+        nonlocal reads
+        if source != maker._kept_path():
+            return real(source)
+        reads += 1
+        return real(source) if reads == 1 else {}
+
+    monkeypatch.setattr(maker, "_read", once)
+    with pytest.raises(maker.MakerError, match="version 1 names atlas-api"):
+        maker.open_for_person("x", 1, environ=ENV)
+    assert out == []
+
+
 MONTH = week(period="month", since=week().since.replace(day=1))
 """Another period than the one its card is of, on the page: the month around it."""
 
