@@ -265,11 +265,21 @@ comment monitor``, each with its plural), and a shell's was seen on a live foote
 Read under the input box alone (:func:`background_tasks`): the transcript above it says ``Ran 1
 shell command`` of work that ended."""
 
+AGENT_LIST = re.compile(r"^\s*\u23fa main\s*$")
+"""The head of the list of background agents Claude Code 2.1.352 draws under its input box,
+past its mode row: ``⏺ main`` (the session itself), then one row per agent, ``◯ general-purpose
+<its description> <how long>``, with no count said anywhere (measured with two and three, GS1's
+review, round 3). Each row after it is one background agent (:func:`background_tasks`)."""
+
 TAIL_LINES = 14
 """How many non-blank lines at the bottom are read: the box takes about five, a dialog about
 the same, and the transcript above them is never searched."""
 FOOTER_LINES = 3
-"""How many footer lines may sit under the input box (the mode line, a hint)."""
+"""How many footer lines sat under the input box in the captures the box's bounds were first
+measured on (the mode line, a hint). No longer a bound (GS1's review, round 3): Claude Code
+2.1.352 lists background agents one a row under its mode row (``⏺ main``, then each agent: two
+make four rows), and a custom status line can take any number of rows. The box's bottom rule is
+the last rule on the screen instead (:func:`_box_bounds`)."""
 BOX_BODY_LINES = 8
 """How tall the input box may be: a long draft wraps onto more input lines."""
 SPINNER_LINES = 2
@@ -331,16 +341,25 @@ def strip_escapes(lines: Sequence[str]) -> list[str]:
 
 
 def tail(lines: Sequence[str]) -> list[str]:
-    """The last :data:`TAIL_LINES` non-blank rows, escapes stripped."""
-    return [row for row in strip_escapes(lines) if row.strip()][-TAIL_LINES:]
+    """The last :data:`TAIL_LINES` non-blank rows, escapes stripped; from a little above the
+    input box where it sits higher, under more rows than they leave room for (:func:`_box_bounds`:
+    a long list of background agents under it, a tall status line), so its readers find it with
+    the rows they read just above it, a spinner's, the rating prompt's (GS1's review, round 3).
+    Cut at :data:`TAIL_LINES`, a box under ten rows read as none."""
+    rows = [row for row in strip_escapes(lines) if row.strip()]
+    if len(rows) <= TAIL_LINES:
+        return rows
+    bounds = _box_bounds(rows)
+    if bounds is None or bounds[0] >= len(rows) - TAIL_LINES:
+        return rows[-TAIL_LINES:]
+    return rows[max(0, bounds[0] - SPINNER_LINES - 2) :]
 
 
 def input_box_at(rows: Sequence[str]) -> int | None:
     """Where Claude Code's input box starts in ``rows``, or ``None`` when none is drawn.
 
     A rule, one to :data:`BOX_BODY_LINES` input lines the first of which carries the
-    mark, a rule, then up to :data:`FOOTER_LINES` footer lines. Leans towards "a box":
-    a box read as a dialog only refuses, while a dialog read as a box would type into it.
+    mark, a rule, then any number of footer rows, none of them a rule (:func:`_box_bounds`).
     """
     bounds = _box_bounds(rows)
     return bounds[0] if bounds is not None else None
@@ -373,38 +392,50 @@ def box_idle(lines: Sequence[str]) -> bool:
 
 def _box_bounds(rows: Sequence[str], first: re.Pattern[str] = INPUT_LINE) -> tuple[int, int] | None:
     """The input box's two rules, top and bottom, or ``None`` (see :func:`input_box_at`): a box
-    whose first input row ``first`` matches, the prompt mark's unless given."""
+    whose first input row ``first`` matches, the prompt mark's unless given.
+
+    Its bottom rule is the last rule on the screen, whatever sits under it: the mode row, a
+    custom status line of any height above that, the background agents Claude Code lists one a
+    row (``⏺ main``, then each agent), the shortcuts panel ``?`` opens, none of them a rule.
+    Its top rule is the first one above, at most :data:`BOX_BODY_LINES` rows up, with the mark
+    under it. A bound of three rows under the box read two background agents' list, or a status
+    line of three rows, as no box, where rlx then typed nothing (GS1's review, round 3). A
+    screen whose last rule is not a box's (a dialog framed under it) has no box: nothing is
+    typed into what is read as none."""
     end = len(rows)
     while end and not rows[end - 1].strip():
         end -= 1
-    for footer in range(FOOTER_LINES + 1):
-        below = end - 1 - footer
-        if below < 2:
-            break
-        if not RULE.match(rows[below]):
-            continue
-        above = below - 1
-        while above >= 0 and not RULE.match(rows[above]) and below - above <= BOX_BODY_LINES:
-            above -= 1
-        if above < 0 or not RULE.match(rows[above]):
-            continue
-        body = rows[above + 1 : below]
-        if body and first.match(body[0]):
-            return above, below
-    return None
+    below = next((at for at in range(end - 1, -1, -1) if RULE.match(rows[at])), None)
+    if below is None or below < 2:
+        return None
+    above = below - 1
+    while above >= 0 and not RULE.match(rows[above]) and below - above <= BOX_BODY_LINES:
+        above -= 1
+    if above < 0 or not RULE.match(rows[above]):
+        return None
+    body = rows[above + 1 : below]
+    return (above, below) if body and first.match(body[0]) else None
 
 
 def background_tasks(lines: Sequence[str]) -> list[str] | None:
     """What Claude Code's footer counts of its background work (:data:`BACKGROUND_WORK`), as it
     says it (``["1 shell"]``); ``[]`` for none; ``None`` when no input box is drawn, under
     which the footer would be: then it cannot be told, and a caller that stops the agent on
-    "none" keeps it (AS1's fail-closed rule)."""
+    "none" keeps it (AS1's fail-closed rule). The background agents 2.1.352 lists one a row
+    under :data:`AGENT_LIST`, which it counts nowhere, are counted here, ``2 background agents``:
+    every row after the list's head, whatever it says."""
     rows = tail(lines)
     bounds = _box_bounds(rows)
     if bounds is None:
         return None
     _top, bottom = bounds
-    return [found.group(0) for row in rows[bottom + 1 :] for found in BACKGROUND_WORK.finditer(row)]
+    footer = rows[bottom + 1 :]
+    found = [hit.group(0) for row in footer for hit in BACKGROUND_WORK.finditer(row)]
+    head = next((at for at, row in enumerate(footer) if AGENT_LIST.match(row)), None)
+    listed = len(footer) - head - 1 if head is not None else 0
+    if listed:
+        found.append(f"{listed} background agent{'s' if listed > 1 else ''}")
+    return found
 
 
 def composer_text(lines: Sequence[str]) -> str | None:
@@ -447,10 +478,10 @@ class _Box(NamedTuple):
 
 
 def _strict_box(lines: Sequence[str]) -> _Box | None:
-    """The box :func:`composer_text` reads (:func:`_box_bounds`, among the last
-    :data:`TAIL_LINES` rows that are not blank), or ``None``."""
+    """The box :func:`composer_text` reads (:func:`_box_bounds`, among the rows that are not
+    blank: its search starts at the last rule and goes no further up than the box's height, so
+    the transcript above it is never read, however many rows sit under it), or ``None``."""
     kept = [index for index, line in enumerate(lines) if PANE_ESCAPES.sub("", line).strip()]
-    kept = kept[-TAIL_LINES:]
     bounds = _box_bounds([PANE_ESCAPES.sub("", lines[index].rstrip()) for index in kept])
     if bounds is None:
         return None
@@ -459,12 +490,11 @@ def _strict_box(lines: Sequence[str]) -> _Box | None:
 
 
 def _marked_box(lines: Sequence[str]) -> tuple[_Box, str] | None:
-    """A box of the input box's shape among the last :data:`TAIL_LINES` rows that are not
-    blank, its first input row starting with any mark (:data:`_ANY_MARK`), and that mark; or
-    ``None``. Never read as Claude Code's own on its shape alone: Codex draws its composer
-    between two rules too, its mark U+203A."""
+    """A box of the input box's shape among the rows that are not blank (:func:`_box_bounds`),
+    its first input row starting with any mark (:data:`_ANY_MARK`), and that mark; or ``None``.
+    Never read as Claude Code's own on its shape alone: Codex draws its composer between two
+    rules too, its mark U+203A."""
     kept = [index for index, line in enumerate(lines) if PANE_ESCAPES.sub("", line).strip()]
-    kept = kept[-TAIL_LINES:]
     rows = [PANE_ESCAPES.sub("", lines[index].rstrip()) for index in kept]
     bounds = _box_bounds(rows, _ANY_MARK)
     if bounds is None:
@@ -524,21 +554,18 @@ def _tall_box(lines: Sequence[str]) -> _Box | None:
     ``None``."""
     shown = [index for index, line in enumerate(lines) if PANE_ESCAPES.sub("", line).strip()]
     rows = [PANE_ESCAPES.sub("", lines[index].rstrip()) for index in shown]
-    for footer in range(FOOTER_LINES + 1):
-        below = len(rows) - 1 - footer
-        if below < 2:
-            break
-        if not RULE.match(rows[below]):
-            continue
-        above = below - 1
-        while above >= 0 and not RULE.match(rows[above]):
-            above -= 1
-        if above < 0 or not rows[above + 1].startswith(PROMPT_MARK):
-            continue
-        if not all(row[:1].isspace() for row in rows[above + 2 : below]):
-            continue
-        return _Box(shown[above + 1 : below], shown[below + 1 :])
-    return None
+    # Its bottom rule the last on the screen, as :func:`_box_bounds` reads it.
+    below = next((at for at in range(len(rows) - 1, -1, -1) if RULE.match(rows[at])), None)
+    if below is None or below < 2:
+        return None
+    above = below - 1
+    while above >= 0 and not RULE.match(rows[above]):
+        above -= 1
+    if above < 0 or not rows[above + 1].startswith(PROMPT_MARK):
+        return None
+    if not all(row[:1].isspace() for row in rows[above + 2 : below]):
+        return None
+    return _Box(shown[above + 1 : below], shown[below + 1 :])
 
 
 def _typed_in(lines: Sequence[str], box: _Box) -> str:
@@ -629,10 +656,10 @@ def input_text(lines: Sequence[str]) -> str | None:
     read as "a menu of choices rlx can't name", and its Enter was held back (review of #940,
     round 2).
 
-    Read strictly past those bounds: the bottom rule within :data:`FOOTER_LINES` rows of the end,
-    the top rule the first one above it, the mark at the margin starting the row under that, as
-    in every capture of the box, and every row between them under it indented, as Claude Code
-    draws a wrapped input line. A dialog's chosen option has its mark indented (a space before it,
+    Read strictly past those bounds: the bottom rule the last on the screen, the top rule the
+    first one above it, the mark at the margin starting the row under that, as in every capture
+    of the box, and every row between them under it indented, as Claude Code draws a wrapped
+    input line. A dialog's chosen option has its mark indented (a space before it,
     in every capture of one), and what :func:`modal_showing`, asked first, names."""
     found = composer_text(lines)
     if found is not None:
@@ -784,6 +811,13 @@ def _hint_colours(footer: Sequence[str]) -> frozenset[str] | None:
     return frozenset(run.colour for run in hints if run.colour is not None and not run.dim)
 
 
+KEYWORDS = frozenset({"ultrathink", "ultracode"})
+"""Words Claude Code draws in a colour of their own as they are typed, wherever the cursor is
+(measured on 2.1.352: ``ultrathink`` a letter a colour, ``ultracode`` one colour, which a custom
+theme may make its hint colour). Never read as Claude Code's own text (:func:`_read_box`): typed
+at Home in such a theme, ``ultracode`` read as its suggestion (GS1's review, round 3)."""
+
+
 def _read_box(lines: Sequence[str], box: _Box) -> tuple[list[_Split], frozenset[str] | None]:
     """The box's input rows as what was typed and what Claude Code drew there itself
     (:class:`_Split`, one per row), and its hint colours (:func:`_hint_colours`).
@@ -800,16 +834,23 @@ def _read_box(lines: Sequence[str], box: _Box) -> tuple[list[_Split], frozenset[
     command's, and a typed ``/compact`` read as its suggestion, and rlx typed into it (GS1's
     review, round 2). A run in a hint colour is Claude Code's only where its own text stands
     at rest, as in every capture of it: the cursor on the box's first cell, one reverse-video
-    cell in the default colour, and every run after it in the box dim or in a hint colour.
+    cell in the default colour, and every run after it in the box dim or in a hint colour; and,
+    where any of them is in a hint colour and not dim, more than one word, none of them a
+    keyword Claude Code colours as it is typed (:data:`KEYWORDS`): a single word in a colour at
+    Home may be typed, ``ultracode`` in a theme whose hint colour is its colour (round 3).
     Anywhere else a run in a hint colour is typed (``hint_coloured``, and
     :data:`HINT_TYPED_SAID` says so), and so is anything uncertain: read as a draft, nothing
     types over it.
 
     The first row's mark is split off first (:func:`_mark_split`): during a turn it is drawn in
     the hint colour (dim in dark-ansi). The cursor is one reverse-video cell, often with a
-    colour change before its letter (``\x1b[7m\x1b[39mP\x1b[0;2mress up…``). On the box's
-    first cell, nothing typed before it, its letter is on the side of the run right after it,
-    the first letter of a suggestion or a typed one; anywhere else it is a typed letter."""
+    colour change before its letter (``\x1b[7m\x1b[39mP\x1b[0;2mress up…``). Its letter is on
+    the side of the run right after it: on the box's first cell, the first letter of a
+    suggestion or a typed one; after typed text, before a dim run, the first letter of a
+    command's completion (``/com``, the cursor on ``p``, ``act`` dim) or of the rest of a word
+    from its shell mode's history, Claude Code's (round 3's review: read as typed, ``/comp`` was a
+    draft that was not); before typed text, a typed letter. A run after it in a hint colour is
+    Claude Code's only at rest, where the cursor is the first cell."""
     hints = _hint_colours([lines[index] for index in box.footer])
     known = hints or frozenset()
     rows: list[tuple[str, bool, list[_Run]]] = []
@@ -830,11 +871,14 @@ def _read_box(lines: Sequence[str], box: _Box) -> tuple[list[_Split], frozenset[
         and len(solid) > 1
         and all(not run.reverse and (run.dim or run.colour in known) for run in solid[1:])
     )
+    if at_rest and not all(run.dim for run in solid[1:]):
+        words = "".join(run.text for run in solid).split()
+        at_rest = len(words) > 1 and not any(word.lower() in KEYWORDS for word in words)
     split: list[_Split] = []
     for mark, plain, runs in rows:
         own = [run.dim or (at_rest and run.colour in known) for run in runs]
         for at, run in enumerate(runs[:-1]):
-            if run is cursor and run.reverse and len(run.text) == 1:
+            if run.reverse and len(run.text) == 1:
                 own[at] = own[at + 1]
         typed = [run for run, drawn in zip(runs, own, strict=True) if not drawn]
         split.append(

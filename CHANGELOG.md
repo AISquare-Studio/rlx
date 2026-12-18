@@ -19,8 +19,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and a command typed in a truecolour pane (`CLAUDE_CODE_TMUX_TRUECOLOR=1`), or in a custom
   theme that gives your commands Claude Code's hint colour, now counts as your draft too. It
   never types into Claude Code's shell mode (`!`) either, where its words would run as a shell
-  command, nor sends a message that starts with `!`, and it types nothing where it cannot find
-  the input box: a tell says why and leaves the message on the board.
+  command, and it types nothing where it cannot find the input box: a tell says why and leaves
+  the message on the board. rlx and its agents never type a message that starts with `!`;
+  what you type yourself in Remote is sent as written. A stop no longer types `/exit` into
+  your draft or shell mode: it leaves the agent running and asks you to send or clear the
+  text, then stop again.
 
 ## [0.10.5] - 2026-12-15
 

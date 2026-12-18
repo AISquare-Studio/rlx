@@ -1126,7 +1126,7 @@ def test_read_pane_says_claude_codes_suggestion_is_one_never_typed_words(
     typed = ok(actions.read_pane("alpha", "coder-1", lines=5))["lines"][2]
     assert typed == "\u276f\xa0my own words"
 
-    pane.screen = ["✻ done", rule, suggested, rule, "one", "two", "three", "four"]
+    pane.screen = ["✻ done", rule, suggested, rule, "  ⏵⏵ auto mode on", rule, "  Proceed?"]
     unread = ok(actions.read_pane("alpha", "coder-1", lines=8))
     assert unread["lines"][2] == "\u276f\xa0run the tests again"
     assert unread["unread"] == screen_reader.NO_BOX_SAID
@@ -1259,7 +1259,7 @@ def test_since_keeps_its_panes_unread_as_read_pane_does(
     pane = fleet_rec.panes["%1"]
     rule = "─" * 40
     suggested = "\x1b[39m\u276f\xa0\x1b[7mr\x1b[0;2mun the tests again\x1b[0m"
-    pane.screen = ["✻ done", rule, suggested, rule, "one", "two", "three", "four"]
+    pane.screen = ["✻ done", rule, suggested, rule, "  ⏵⏵ auto mode on", rule, "  Proceed?"]
     unread = ok(actions.since("alpha", agent="coder-1"))
     assert unread["pane_unread"] == screen_reader.NO_BOX_SAID
     pane.screen = ["✻ done", rule, suggested, rule, "  ⏵⏵ auto mode on", ""]
@@ -2551,6 +2551,52 @@ def test_paste_refuses_a_box_that_is_no_place_for_words(
     message = refused(lambda: actions.paste("alpha", "coder-1", "line one", submit=True))
     assert message.startswith(f"refused: coder-1: {said} — nothing pasted"), message
     assert pane.typed == []
+
+
+def test_paste_with_submit_refuses_a_text_that_starts_with_a_bang(
+    alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet
+) -> None:
+    """GS1's review, round 3: pasted into Claude Code's empty box, a text that starts with ``!``
+    turns it into its shell mode, and the Enter runs it as a shell command. Refused, nothing
+    pasted, saying why; with a space before it, or with no Enter, it is pasted."""
+    pane = _at_its_box(fleet_rec)
+    message = refused(lambda: actions.paste("alpha", "coder-1", "!make clean", submit=True))
+    assert message.startswith(
+        f"refused: coder-1: nothing pasted: {screen_reader.SHELL_TEXT_REFUSED}; send it without "
+        'the leading "!"'
+    ), message
+    assert pane.typed == [] and pane.keys == []
+    ok(actions.paste("alpha", "coder-1", " !make clean", submit=True))
+    assert pane.keys == [("Enter",)]
+
+
+@pytest.mark.parametrize(
+    "screen",
+    [
+        [shots.TOP_RULE, "\x1b[38;5;211m!\xa0\x1b[39mecho owner", shots.RULE, "  ! for shell mode"],
+        [shots.TOP_RULE, "!\xa0", shots.RULE, "  ! for shell mode"],
+    ],
+    ids=["shell-draft", "bare-shell"],
+)
+def test_press_enter_refuses_claude_codes_shell_mode(
+    alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet, screen: list[str]
+) -> None:
+    """GS1's review, round 3: the captain's Enter ran the owner's ``!`` draft as a shell command.
+    Refused there, nothing pressed: the owner's to press. Other keys, and Enter at its prompt,
+    go as before."""
+    pane = fleet_rec.panes["%1"]
+    pane.screen = list(screen)
+    message = refused(lambda: actions.press("alpha", "coder-1", "enter"))
+    assert message.startswith(
+        f"refused: coder-1: {screen_reader.SHELL_REFUSED}, and Enter would run it — nothing "
+        "pressed; only the owner presses Enter there, in its pane"
+    ), message
+    assert pane.keys == []
+    ok(actions.press("alpha", "coder-1", "esc"))
+    assert pane.keys == [("Escape",)]
+    pane.screen = list(shots.INPUT_BOX)
+    ok(actions.press("alpha", "coder-1", "enter"))
+    assert pane.keys == [("Escape",), ("Enter",)]
 
 
 def test_paste_refuses_a_busy_pane(

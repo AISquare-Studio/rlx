@@ -216,6 +216,59 @@
 "\u001b[38;5;245m────────────────",
 "\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
 ],
+"bgagents-light/three-cmd": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;63m/compact\u001b[7m\u001b[39m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m",
+"",
+"  \u001b[1m⏺ main\u001b[0m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 0\u001b[39m    \u001b[38;5;240m29s\u001b[39m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m29s\u001b[39m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 0\u001b[39m    \u001b[38;5;240m12s\u001b[39m"
+],
+"bgagents-light/three-idle": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle) · ↓ to manage\u001b[39m",
+"",
+"  \u001b[1m⏺ main\u001b[0m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 0\u001b[39m    \u001b[38;5;240m24s\u001b[39m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m24s\u001b[39m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 0\u001b[39m    \u001b[38;5;240m7s\u001b[39m"
+],
+"bgagents-light/three-typed": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m",
+"",
+"  \u001b[1m⏺ main\u001b[0m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 0\u001b[39m    \u001b[38;5;240m25s\u001b[39m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m25s\u001b[39m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 0\u001b[39m    \u001b[38;5;240m8s\u001b[39m"
+],
+"bgagents-light/two-idle": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle) · ↓ to manage\u001b[39m",
+"",
+"  \u001b[1m⏺ main\u001b[0m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 0\u001b[39m    \u001b[38;5;240m8s\u001b[39m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m8s\u001b[39m"
+],
+"bgagents-light/two-typed": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m",
+"",
+"  \u001b[1m⏺ main\u001b[0m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 0\u001b[39m    \u001b[38;5;240m13s\u001b[39m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m13s\u001b[39m"
+],
 "bgshell-light/bg-cmd": [
 "\u001b[38;5;245m──────────────── gs1probe ─",
 "\u001b[39m❯ \u001b[38;5;63m/compact\u001b[7m\u001b[39m \u001b[0m",
@@ -593,6 +646,60 @@
 "\u001b[39m❯ \u001b[7mr\u001b[0mu",
 "\u001b[38;2;136;136;136m────────────────",
 "\u001b[39m  \u001b[38;2;255;193;7m⏵⏵ auto mode on\u001b[38;2;168;168;168m (shift+tab to cycle)\u001b[39m"
+],
+"keyword-clash147/com": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ /com\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;147m (shift+tab to cycle)\u001b[39m"
+],
+"keyword-clash147/help": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"create a util logging.py that…\"\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;147m! for shell mode\u001b[39m    \u001b[38;5;147mesc twice to clear input\u001b[39m    \u001b[38;5;147mctrl+shift+_ to undo\u001b[39m",
+"  \u001b[38;5;147m/ for commands\u001b[39m    \u001b[38;5;147mshift+tab to cycle modes\u001b[39m    \u001b[38;5;147mctrl+z to suspend\u001b[39m",
+"  \u001b[38;5;147m@ for file paths\u001b[39m    \u001b[38;5;147mctrl+o to see full transcript\u001b[39m    \u001b[38;5;147mctrl+v to paste images\u001b[39m",
+"  \u001b[38;5;147m/btw for side question\u001b[39m  \u001b[38;5;147mctrl+t to toggle tasks\u001b[39m    \u001b[38;5;147mopt+p to switch model\u001b[39m",
+"  \u001b[38;5;147mshift+← to select text\u001b[39m  \u001b[38;5;147mbackslash (\\) then enter to add a\u001b[39m  \u001b[38;5;147mctrl+s to stash prompt\u001b[39m",
+"  \u001b[38;5;147mctrl+] to open the \u001b[39m    \u001b[38;5;147mline\u001b[39m    \u001b[38;5;147mctrl+g to edit in $EDITOR\u001b[39m",
+"  \u001b[38;5;147mlink at the cursor\u001b[39m    \u001b[38;5;147m/keybindings to customize\u001b[39m"
+],
+"keyword-clash147/help-paste": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ panel paste\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;147m! for shell mode\u001b[39m    \u001b[38;5;147mesc twice to clear input\u001b[39m    \u001b[38;5;147mctrl+shift+_ to undo\u001b[39m",
+"  \u001b[38;5;147m/ for commands\u001b[39m    \u001b[38;5;147mshift+tab to cycle modes\u001b[39m    \u001b[38;5;147mctrl+z to suspend\u001b[39m",
+"  \u001b[38;5;147m@ for file paths\u001b[39m    \u001b[38;5;147mctrl+o to see full transcript\u001b[39m    \u001b[38;5;147mctrl+v to paste images\u001b[39m",
+"  \u001b[38;5;147m/btw for side question\u001b[39m  \u001b[38;5;147mctrl+t to toggle tasks\u001b[39m    \u001b[38;5;147mopt+p to switch model\u001b[39m",
+"  \u001b[38;5;147mshift+← to select text\u001b[39m  \u001b[38;5;147mbackslash (\\) then enter to add a\u001b[39m  \u001b[38;5;147mctrl+s to stash prompt\u001b[39m",
+"  \u001b[38;5;147mctrl+] to open the \u001b[39m    \u001b[38;5;147mline\u001b[39m    \u001b[38;5;147mctrl+g to edit in $EDITOR\u001b[39m",
+"  \u001b[38;5;147mlink at the cursor\u001b[39m    \u001b[38;5;147m/keybindings to customize\u001b[39m"
+],
+"keyword-clash147/ultracode": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;147multracode\u001b[7m\u001b[39m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;147m (shift+tab to cycle)\u001b[39m"
+],
+"keyword-clash147/ultracode-home": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mu\u001b[0m\u001b[38;5;147mltracode\u001b[39m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;147m (shift+tab to cycle)\u001b[39m"
+],
+"keyword-clash147/ultrathink": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;210mu\u001b[38;5;216ml\u001b[38;5;222mt\u001b[38;5;151mr\u001b[38;5;146mat\u001b[38;5;182mh\u001b[38;5;210mi\u001b[38;5;216mn\u001b[38;5;222mk\u001b[7m\u001b[39m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;147m (shift+tab to cycle)\u001b[39m"
+],
+"keyword-clash147/ultrathink-home": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mu\u001b[0m\u001b[38;5;216ml\u001b[38;5;222mt\u001b[38;5;151mr\u001b[38;5;146mat\u001b[38;5;182mh\u001b[38;5;210mi\u001b[38;5;216mn\u001b[38;5;222mk\u001b[39m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;147m (shift+tab to cycle)\u001b[39m"
 ],
 "light-ansi-true/fresh": [
 "\u001b[37m──────────────── gs1probe ─",
@@ -1260,6 +1367,82 @@
 "\u001b[38;5;245m────────────────",
 "\u001b[39m  \u001b[34mready for agents\u001b[39m",
 "  \u001b[38;5;240m⏸ manual mode on\u001b[39m"
+],
+"status3-dark/cmd": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;153m/compact\u001b[7m\u001b[39m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248mstatus row 1\u001b[39m",
+"  \u001b[38;5;248mstatus row 2\u001b[39m",
+"  \u001b[38;5;248mstatus row 3\u001b[39m",
+"  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"status3-dark/fresh": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"edit <filepath> to…\"\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248mstatus row 1\u001b[39m",
+"  \u001b[38;5;248mstatus row 2\u001b[39m",
+"  \u001b[38;5;248mstatus row 3\u001b[39m",
+"  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle) · ← for agents\u001b[39m"
+],
+"status3-dark/suggest": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248mstatus row 1\u001b[39m",
+"  \u001b[38;5;248mstatus row 2\u001b[39m",
+"  \u001b[38;5;248mstatus row 3\u001b[39m",
+"  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"status3-dark/typed": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248mstatus row 1\u001b[39m",
+"  \u001b[38;5;248mstatus row 2\u001b[39m",
+"  \u001b[38;5;248mstatus row 3\u001b[39m",
+"  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"status4-dark/cmd": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;153m/compact\u001b[7m\u001b[39m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248mstatus row 1\u001b[39m",
+"  \u001b[38;5;248mstatus row 2\u001b[39m",
+"  \u001b[38;5;248mstatus row 3\u001b[39m",
+"  \u001b[38;5;248mstatus row 4\u001b[39m",
+"  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"status4-dark/fresh": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"edit <filepath> to…\"\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248mstatus row 1\u001b[39m",
+"  \u001b[38;5;248mstatus row 2\u001b[39m",
+"  \u001b[38;5;248mstatus row 3\u001b[39m",
+"  \u001b[38;5;248mstatus row 4\u001b[39m",
+"  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle) · ← for agents\u001b[39m"
+],
+"status4-dark/suggest": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248mstatus row 1\u001b[39m",
+"  \u001b[38;5;248mstatus row 2\u001b[39m",
+"  \u001b[38;5;248mstatus row 3\u001b[39m",
+"  \u001b[38;5;248mstatus row 4\u001b[39m",
+"  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"status4-dark/typed": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248mstatus row 1\u001b[39m",
+"  \u001b[38;5;248mstatus row 2\u001b[39m",
+"  \u001b[38;5;248mstatus row 3\u001b[39m",
+"  \u001b[38;5;248mstatus row 4\u001b[39m",
+"  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
 ]
 },
 "same_as": {

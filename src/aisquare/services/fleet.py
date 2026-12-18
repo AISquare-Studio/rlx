@@ -364,6 +364,16 @@ class EndedMeanwhile(NoSuchAgent):
     """
 
 
+class ExitHeld(FleetError):
+    """A stop typed no exit command into the agent's pane, and killed nothing, because its
+    input box holds what the exit command would join or run (:func:`_exit_held`): a draft, or
+    Claude Code's shell mode. Its message says what and the way on ("send or clear it, then
+    stop again"); the row stays live. Every stop that is not ``--force`` holds so, the owner's
+    and the automatic ones (pause, restart, a hand-over, ``shutdown``) alike: the owner's
+    unsent words are never typed over, and no window is killed in place of the exit while
+    they stand (GS1's review, round 3)."""
+
+
 class FleetInterrupted(FleetError):
     """The operator interrupted ``shutdown`` mid-loop; ``report`` says how far it got.
 
@@ -14204,6 +14214,9 @@ def _stop_row(
                     "pane the fleet has no record of"
                 )
             if not force and killed is None and window is not None and not window.dead:
+                kept = _exit_held(pane, place) if place is not None else None
+                if kept is not None:
+                    raise ExitHeld(kept)
                 killed = _exit_withheld(pane, place) if place is not None else None
                 if killed is not None and dismiss_dialog and place is not None:
                     dismissed, killed = _dismissed(pane, place, killed)
@@ -14399,6 +14412,39 @@ def _exit_withheld(pane: PlacedPane, agent: FleetAgent) -> str | None:
         f"its pane showed {adapter.label} at a dialog or a draft, not its empty prompt, "
         f"where {adapter.exit_command} and its Enter would have answered it: its window "
         "was killed without one"
+    )
+
+
+def _exit_held(pane: PlacedPane, agent: FleetAgent) -> str | None:
+    """Why :func:`_stop_row` neither types the exit command into ``agent``'s pane nor kills its
+    window, in the words :class:`ExitHeld` says, or ``None`` to go on
+    (``captain.screen.input_held``).
+
+    Claude Code's input box in its shell mode, or under a mark no reader here knows: ``/exit``
+    and its Enter ran there as a shell command, the owner's ``!`` draft and the exit joined
+    (``echo …/exit``, measured on 2.1.352, GS1's review, round 3). Its box at its prompt holding
+    text (its own suggestion and hints are no text): the exit joined that draft, and its Enter
+    sent both. Killing the window instead would lose the draft, so nothing is done; the owner
+    sends or clears it and stops again. No box found is no such evidence: a dialog of Claude
+    Code's own draws none, and the exit is typed as it always was, so the agent still gets its
+    ``SessionEnd``. Nor is a screen tmux cannot read. Never raises."""
+    if recorded_adapter(agent.agent) is None:
+        return None
+    try:
+        rows = pane.captured()
+    except TmuxError:
+        return None
+    held = pane_screen.input_held(agent, rows)
+    if held is None:
+        return None
+    if held == pane_screen.DRAFT_HELD:
+        return (
+            f"{agent.label} has unsent text in its input box; send or clear it, then stop "
+            "again. Nothing was typed or killed"
+        )
+    return (
+        f"{agent.label} was not stopped: {held}, and its exit command would run there. Clear "
+        "its input box, then stop again; nothing was typed or killed"
     )
 
 

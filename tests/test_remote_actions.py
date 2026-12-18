@@ -28,6 +28,7 @@ from starlette.responses import Response
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app as cli
+from aisquare.core.agent_adapters import claude_screen
 from aisquare.core.paths import remote_audit_path
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxPartlyTyped, TmuxTimedOut
@@ -730,8 +731,16 @@ class FakePane:
         """How each prompt drawn was answered, in order."""
         self.gone = False
         """The pane is gone: tmux names no pane under its id (``pane_facts`` is ``None``)."""
+        self.draws_box = False
+        """Opt in, as ``tests.test_fleet_service.FakeTmux``'s: a pane a test drew nothing on
+        shows Claude Code's empty input box, a paste lands in it and an Enter sends it. What
+        ``fleet tell`` types into: no box found, it types nothing (GS1)."""
 
     def send_keys(self, pane_id: str, *keys: str) -> None:
+        lost = self.failing | self.timing_out
+        sending = self.draws_box and keys == ("Enter",) and "Enter" not in lost
+        if sending and claude_screen.composer_text(self.screens.get(pane_id, [])):
+            del self.screens[pane_id]  # sent: the box is empty again
         for key in keys:
             if key in self.failing:
                 raise TmuxError(f"send-keys {key}: lost server")
@@ -752,6 +761,9 @@ class FakePane:
             raise TmuxTimedOut("tmux did not answer within 30s: paste-buffer")
         self.sent.append((pane_id, "paste", text))
         self.log.append("paste")
+        if self.draws_box:  # in the input line, between the box's two rules
+            box = captain_screens.INPUT_BOX
+            self.screens[pane_id] = [box[0], f"{box[1]}{text}", *box[2:]]
 
     def send_literal(self, pane_id: str, text: str) -> None:
         """``send-keys``' text: keystrokes, not a paste."""
@@ -772,6 +784,8 @@ class FakePane:
 
     def capture(self, pane_id: str, **_kwargs: object) -> SimpleNamespace:
         """The pane's screen, as the delivery door reads it before it types (P0-W2)."""
+        if self.draws_box and pane_id not in self.screens:
+            return SimpleNamespace(lines=list(captain_screens.INPUT_BOX))
         return SimpleNamespace(lines=list(self.screens.get(pane_id, [])))
 
     def started_at(self) -> datetime:
@@ -2509,6 +2523,7 @@ def test_every_write_tmux_did_not_answer_in_time_says_it_may_still_land_and_audi
     if write.shows == "working":
         needs.state = "working"
     if write.body.get("mode") == "auto":  # fleet tell types, into an agent reading `waiting`
+        pane.draws_box = True  # at Claude Code's box, where it types (GS1)
         monkeypatch.setattr(fleet_service, "tell", _FLEET_TELL)
         monkeypatch.setattr(
             fleet_service, "status_of", lambda row, record=None: SimpleNamespace(state="waiting")
@@ -3251,8 +3266,10 @@ def test_an_auto_tell_never_types_into_a_permission_prompt_left_for_half_an_hour
     ``fleet._derive`` reads the quiet pane as ``waiting``. ``fleet tell`` typed into
     it, and its Enter took "1. Yes": the command the message meant to refuse ran.
     Needs-you's own predicate reads that row as a prompt, so auto files the note
-    instead. The control: once the session says ``waiting``, the same tell is typed."""
+    instead. The control: once the session says ``waiting``, the same tell is typed, at
+    Claude Code's box (GS1)."""
     _row(project)
+    pane.draws_box = True
     asked = T0 - timedelta(hours=8)
     own_predicates.state = "waiting"
     own_predicates.session = TeamSession(
@@ -3475,6 +3492,104 @@ def test_send_keys_with_the_dialog_guard_types_nothing_into_the_account_prompt(
     sent = phone.post("send-keys", **body)
     assert sent.status_code == 200, sent.text
     assert pane.sent == [("%7", "literal", "carry on"), ("%7", "key", "Enter")]
+
+
+_SHELL_BOX = [
+    captain_screens.TOP_RULE,
+    "\x1b[38;5;211m!\xa0\x1b[39mecho owners unsent command",
+    captain_screens.RULE,
+    "\x1b[39m  \x1b[38;5;211m! for shell mode\x1b[39m",
+]
+"""Claude Code's input box in its shell mode, the owner's ``!`` draft in it (2.1.352): its Enter
+runs the box as a shell command (GS1)."""
+_DRAFT_BOX = [
+    captain_screens.TOP_RULE,
+    f"{captain_screens.MARK} my own draft",
+    captain_screens.RULE,
+    captain_screens.INPUT_BOX[3],
+]
+"""Its box at its prompt holding the owner's draft."""
+
+
+@pytest.mark.parametrize(
+    ("screen", "message"),
+    [
+        (
+            _SHELL_BOX,
+            f"coder-1: {claude_screen.SHELL_REFUSED}; clear its input box, then send again — "
+            "nothing was sent",
+        ),
+        (
+            _DRAFT_BOX,
+            "coder-1 has unsent text in its input box; send or clear it, then send again — "
+            "nothing was sent",
+        ),
+    ],
+    ids=["shell mode", "draft"],
+)
+def test_send_keys_with_the_dialog_guard_types_nothing_into_a_shell_box_or_a_draft(
+    phone: Phone,
+    needs: FakeNeeds,
+    pane: FakePane,
+    project: ProjectInfo,
+    screen: list[str],
+    message: str,
+) -> None:
+    """GS1's review, round 3: the Transcript tab's Send typed its text and Enter into Claude
+    Code's shell mode, where the Enter ran the owner's ``!`` draft and the text as one shell
+    command, and joined a draft. Refused, nothing sent; the Live tab's keys, the person's own at
+    the pane they see, go as before. At its empty box the guarded Send goes."""
+    _row(project)
+    needs.state = "waiting"
+    pane.screens["%7"] = screen
+    body = {"agent": LABEL, "text": "carry on", "enter": True}
+    refused = phone.post("send-keys", **body, dialog_guard=True)
+    assert refused.status_code == 409
+    assert refused.json() == {"error": "input_held", "message": message}
+    assert pane.sent == []
+    pane.screens["%7"] = list(captain_screens.INPUT_BOX)
+    sent = phone.post("send-keys", **body, dialog_guard=True)
+    assert sent.status_code == 200, sent.text
+    assert pane.sent == [("%7", "literal", "carry on"), ("%7", "key", "Enter")]
+
+
+@pytest.mark.parametrize(
+    ("row", "error", "said"),
+    [
+        (
+            '\x1b[38;5;211m!\xa0\x1b[7m\x1b[39mT\x1b[0;2mry "how do I log an error?"\x1b[0m',
+            "fleet_error",
+            "a draft is in its input box",
+        ),
+        ("\x1b[39m%\xa0probe", "input_held", claude_screen.MARK_REFUSED.format("%")),
+    ],
+    ids=["bare shell", "unknown mark"],
+)
+def test_the_phones_prompt_types_nothing_into_shell_mode_or_under_a_mark_it_does_not_know(
+    phone: Phone,
+    needs: FakeNeeds,
+    pane: FakePane,
+    project: ProjectInfo,
+    row: str,
+    error: str,
+    said: str,
+) -> None:
+    """The prompt's text and its Enter would run as a shell command in Claude Code's shell
+    mode, a bare ``!`` too (its mark is read as typed, a draft), and do what no reader here
+    knows under another mark: refused, nothing sent (GS1). The owner's own words that start
+    with ``!`` go as written into its prompt."""
+    _row(project)
+    needs.state, needs.at_prompt = "waiting", True
+    pane.screens["%7"] = [captain_screens.TOP_RULE, row, *_SHELL_BOX[2:]]
+    response = phone.post("agent/tell", agent=LABEL, text="hi", mode="prompt")
+    assert response.status_code == 409
+    assert response.json()["error"] == error, response.json()
+    assert said in response.json()["message"]
+    assert pane.sent == []
+    pane.screens["%7"] = list(captain_screens.INPUT_BOX)
+    mine = phone.post("agent/tell", agent=LABEL, text="!ls the owner's own", mode="prompt")
+    assert mine.status_code == 200, mine.text
+    assert ("%7", "paste", "!ls the owner's own") in pane.sent
 
 
 @pytest.mark.parametrize(

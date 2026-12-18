@@ -530,6 +530,7 @@ def test_a_worktree_agent_survives_the_rename_and_its_task_carries_on_its_old_br
 
     _board_session(coder, "waiting")
     tmux.set_command(coder.pane_id, "claude")  # the agent, not the launcher, is up
+    tmux.draws_box = True  # at Claude Code's box, where a tell types (GS1)
     told = fleet_service.tell(project, coder.label, "rebase onto main")
     assert told.delivered and (coder.pane_id, "paste", "rebase onto main") in tmux.typed
     statuses = {s.agent.label: s for s in fleet_service.list_agents(project)}

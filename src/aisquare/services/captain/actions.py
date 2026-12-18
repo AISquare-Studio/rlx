@@ -949,6 +949,15 @@ def _press(target: ProjectInfo, label: str, key: str) -> Outcome:
             raise Refused(f"the prompt on {label} offers no {key}: {before.question}")
     else:
         sent = KEYS[key]
+    if sent == "Enter" and before is None:
+        # Never at Claude Code's shell mode, where the Enter runs what its box holds as a shell
+        # command (GS1's review, round 3): the owner's to press, in its pane.
+        held = screen.input_held(agent, lines, draft=False)
+        if held is not None:
+            raise Refused(
+                f"{label}: {held}, and Enter would run it — nothing pressed; only the owner "
+                "presses Enter there, in its pane"
+            )
     srv.send_keys(agent.pane_id, sent)
     data: dict[str, Any] = {
         "label": label,
@@ -991,6 +1000,11 @@ def _paste(target: ProjectInfo, label: str, text: str, submit: bool = False) -> 
     if not text:
         raise Refused("nothing to paste")
     agent, _, srv, lines = _ready(target, label, verb="pasted")
+    # Never a text to send that starts with `!`, which turns Claude Code's empty box into its
+    # shell mode and its Enter runs as a shell command (GS1's review, round 3).
+    bang = screen.text_unsafe(agent, text) if submit else None
+    if bang is not None:
+        raise Refused(f'{label}: nothing pasted: {bang}; send it without the leading "!"')
     # Into its input box, where no prompt is showing for the paste to answer: never one in
     # Claude Code's shell mode, where the text would run as a shell command, under a mark no
     # reader knows, or one not found at all (GS1).

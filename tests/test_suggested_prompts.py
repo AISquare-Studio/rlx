@@ -163,11 +163,13 @@ SCREENS: dict[str, tuple[list[str], str, str, str | None]] = {
     ),
     "light": (_screen(LIGHT_SUGGESTED, footer=LIGHT_FOOTER), "", f"{MARK} {_said(SAID)}", None),
     "typed": (_screen(TYPED), "ru", f"{MARK}\xa0ru", None),
-    # The cursor not on the box's first cell: its letter is a typed one.
+    # The cursor after typed text, before a dim run: its letter is that run's first, Claude
+    # Code's, a completion's (round 4; read as typed before, ``/com`` with the cursor on the
+    # ``p`` of a dim ``act`` read ``/comp``).
     "typed + tail": (
         _screen(TYPED_WITH_TAIL),
-        "run",
-        f"{MARK}\xa0run {_hinted('the tests again')}",
+        "ru",
+        f"{MARK}\xa0ru {_hinted('n the tests again')}",
         None,
     ),
     # The hint colour where Claude Code's own text does not stand: typed, and said.
@@ -362,6 +364,20 @@ MEASURED: dict[str, tuple[str | None, str | None, str | None]] = {
     "mode3": ("", "suggests", SUGGESTION),
     "mode4": ("", "suggests", SUGGESTION),
     "mode4-cmd": ("/compact", None, None),
+    # Round 4: two and three background agents listed one a row under the box, a status line
+    # of three and of four rows, a keyword in a custom theme's hint colour, the shortcuts panel.
+    "two-idle": ("", "suggests", SUGGESTION),
+    "two-typed": ("my own draft", None, None),
+    "three-idle": ("", "suggests", SUGGESTION),
+    "three-typed": ("my own draft", None, None),
+    "three-cmd": ("/compact", None, None),
+    "ultracode": ("ultracode", None, None),
+    "ultracode-home": ("ultracode", None, None),
+    "ultrathink": ("ultrathink", None, None),
+    "ultrathink-home": ("ultrathink", None, None),
+    "com": ("/com", None, None),
+    "help": ("", "suggests", None),
+    "help-paste": ("panel paste", None, None),
 }
 #: Captures that read otherwise, and why.
 MEASURED_SO: dict[str, tuple[str | None, str | None, str | None]] = {
@@ -377,6 +393,8 @@ MEASURED_SO: dict[str, tuple[str | None, str | None, str | None]] = {
     "custom-clash256/typed": ("hello there", None, None),
     "custom-clashhex/typed": ("hello there", None, None),
     "status-light/typed": ("hello there", None, None),
+    "status3-dark/typed": ("my own draft", None, None),
+    "status4-dark/typed": ("my own draft", None, None),
 }
 #: What the reader says it could not tell, by capture (``theme/state``) or by state; nothing
 #: anywhere else.
@@ -393,6 +411,10 @@ UNREAD: dict[str, str] = {
     "custom-clashhex/cmd": claude_screen.HINT_TYPED_SAID,
     "custom-clashhex/cmd-arg": claude_screen.HINT_TYPED_SAID,
     "custom-clashhex/suggest-cmd": claude_screen.HINT_TYPED_SAID,
+    # Round 4: a keyword Claude Code colours as it is typed, in a theme whose hint colour is
+    # its colour: typed at Home too, and said.
+    "ultracode": claude_screen.HINT_TYPED_SAID,
+    "ultracode-home": claude_screen.HINT_TYPED_SAID,
 }
 #: Rows drawn otherwise than the mark, a no-break space and the typed text: the cursor's own
 #: cell after a typed space, no space before a hint the cursor left at Home, the shell's mark.
@@ -427,7 +449,12 @@ MARKS: dict[str, tuple[str | None, str | None, str | None]] = {
             ("equals", "="),
         )
     },
-    "key-help": (None, None, None),
+    # `?` opens the shortcuts under the box, empty: the box and its placeholder, read past them.
+    "key-help": (
+        "",
+        MARK,
+        f"{MARK} (Claude Code suggests: 'Try \"how do I log an error?\"', not typed)",
+    ),
     "bang-text": ("! echo owner", "!", "!\xa0echo owner"),
     "paste-bang": ("! echo pasted", "!", "!\xa0echo pasted"),
     "bang-then-paste": ("! tell text", "!", "!\xa0tell text"),
@@ -499,8 +526,9 @@ def test_every_mark_claude_code_draws_at_its_box_reads_as_measured(
     """Only ``!`` changes the box's mark (2.1.352): its shell mode, where typed words run as a
     shell command. It is read as the box, and what follows it as a draft, a bare ``!`` too; the
     box is no place for rlx's words (``box_unsafe``). Every other mark typed alone is text
-    after the prompt; ``?`` opens the shortcuts under the box, which then reads as no box. The
-    shell draft read as no box before, and a tell typed into it."""
+    after the prompt; ``?`` opens the shortcuts under the empty box, which is read past them
+    (round 4: read as no box before). The shell draft read as no box before, and a tell typed
+    into it."""
     lines = CAPTURED[f"marks-dark/{state}"]
     typed, mark, row = MARKS[state]
     assert claude_screen.composer_text(lines) == typed
@@ -555,6 +583,10 @@ def test_every_theme_was_measured() -> None:
         "custom-clashhex",
         "bgshell-light",
         "status-light",
+        "bgagents-light",
+        "status3-dark",
+        "status4-dark",
+        "keyword-clash147",
     } <= themes
     for theme in ("dark-auto", "light-auto", "dark-ansi", "light-ansi", "light-dalt"):
         assert f"{theme}/suggest" in every and f"{theme}/turn-queued" in every, theme
@@ -932,6 +964,201 @@ def test_a_spawns_prompt_that_starts_with_a_bang_is_never_typed(
         assert any(claude_screen.SHELL_TEXT_REFUSED in said for said in receipt.failures), receipt
 
 
+# --- round 4: a box under any number of rows; the stop; a completion; a coloured word -------------
+
+#: The captures with more rows under the box than the three a footer was bounded by (round 3's
+#: review): two and three background agents listed one a row, a status line of three and of four.
+UNDER_MANY = sorted(
+    key for key in CAPTURED if key.startswith(("bgagents-light/", "status3-dark/", "status4-dark/"))
+)
+
+
+@pytest.mark.parametrize("key", UNDER_MANY)
+def test_the_box_is_found_whatever_sits_under_it(key: str) -> None:
+    """Round 3's review: with two background agents (the mode row, ``⏺ main``, one row each) or
+    a status line of three rows, the box was read as none, and rlx typed no tell, nudge or
+    first prompt where rc did. Its bottom rule is the last rule on the screen: found, its draft
+    read, its agents counted (AS1 keeps an agent whose background agents run)."""
+    lines = CAPTURED[key]
+    assert claude_screen.box_mark(lines) == MARK
+    assert claude_screen.box_unsafe(lines) is None
+    assert claude_screen.box_idle(lines)
+    running = {"two": ["2 background agents"], "three": ["3 background agents"]}
+    state = key.split("/")[1]
+    assert claude_screen.background_tasks(lines) == running.get(state.split("-")[0], [])
+
+
+@pytest.mark.parametrize("under", [0, 1, 3, 4, 6, 9, 12, 20])
+def test_a_box_and_the_spinner_over_it_are_read_under_any_number_of_rows(under: int) -> None:
+    """Any number of rows under the box, none of them a rule: its draft is read, and a turn's
+    spinner just above it still says it is at work, past the fourteen rows read for the rest."""
+    rows = [
+        f"  \x1b[38;5;240m\u25ef general-purpose  probe agent {n}\x1b[39m" for n in range(under)
+    ]
+    lines = [*_screen(TYPED), *rows]
+    assert claude_screen.composer_text(lines) == "ru"
+    assert claude_screen.box_unsafe(lines) is None
+    assert claude_screen.box_idle(lines)
+    working = ["\x1b[38;5;174m\u273b\x1b[39m Cogitating\u2026 (esc to interrupt)", *lines[2:]]
+    assert claude_screen.box_mark(working) == MARK
+    assert not claude_screen.box_idle(working)
+
+
+def test_a_screen_whose_last_rule_is_no_box_reads_as_none() -> None:
+    """A dialog framed under the box's rule: what is under the last rule is no box, and nothing
+    is typed into one read as none."""
+    lines = [*_screen(TYPED), RULE, "  Do you want to proceed?", "  \u276f 1. Yes"]
+    assert claude_screen.box_mark(lines) is None
+    assert claude_screen.box_unsafe(lines) == claude_screen.NO_BOX_REFUSED
+
+
+@pytest.mark.parametrize("key", UNDER_MANY)
+def test_a_tell_and_the_nudge_reach_a_box_under_many_rows_and_wait_at_its_draft(
+    key: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """rc typed on these screens, and round 3 did not: typed over a suggestion or an empty box,
+    filed (a tell) or held back (the nudge) at a draft."""
+    lines = CAPTURED[key]
+    draft = bool(_measured(key)[0])
+    tmux.draws_box = True  # the paste lands in the box, and its Enter sends it
+    agent = _waiting_coder(tmux, project, lines)
+    told = fleet_service.tell(project, agent.label, "please rebase")
+    assert told.delivered is not draft, told.how
+    if draft:
+        assert told.how.startswith("a draft is in its input box"), told.how
+    manager = _waiting(tmux, project)
+    tmux.screens[manager.pane_id] = lines
+    went = fleet_service.nudge_manager(project.id, reason="task_done")
+    assert went is not draft
+    assert ((manager.pane_id, "paste", NUDGE_TEXT) in tmux.typed) is not draft
+
+
+@pytest.mark.parametrize("key", ["bgagents-light/two-idle", "status4-dark/fresh"])
+def test_a_spawns_prompt_is_typed_at_a_box_under_many_rows(
+    key: str,
+    tmux: FakeTmux,
+    typed_first_lines: FakeTmux,
+    clock: fleet_suite.FakeClock,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A spawn's typed first prompt waited 20 s for a box it read as none, and was not typed
+    (round 3's review): typed now."""
+    original = tmux.pane_facts
+
+    def up(pane_id: str) -> Any:
+        tmux.set_command(pane_id, "claude")
+        tmux.screens.setdefault(pane_id, list(CAPTURED[key]))
+        return original(pane_id)
+
+    monkeypatch.setattr(tmux, "pane_facts", up)
+    monkeypatch.setenv("AISQUARE_TEAM", "0")
+
+    receipt = fleet_service.spawn(project, "coder", worktree=False, prompt="start on it")
+
+    assert receipt.prompt_typed == "yes", receipt
+    assert (receipt.agent.pane_id, "paste", "start on it") in tmux.typed
+
+
+#: Each screen the stop holds at, nothing typed or killed, and what it says.
+HELD: dict[str, tuple[list[str], str]] = {
+    "draft": (_screen(TYPED), "coder-1 has unsent text in its input box; send or clear it"),
+    "draft under agents": (
+        CAPTURED["bgagents-light/two-typed"],
+        "coder-1 has unsent text in its input box; send or clear it",
+    ),
+    "shell draft": (UNSAFE["shell draft"][0], f"coder-1 was not stopped: {SHELL_SAID}"),
+    "bare shell": (UNSAFE["bare shell"][0], f"coder-1 was not stopped: {SHELL_SAID}"),
+    "unknown mark": (
+        UNSAFE["unknown mark"][0],
+        f"coder-1 was not stopped: {claude_screen.MARK_REFUSED.format('%')}",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(HELD))
+def test_a_stop_never_types_its_exit_over_a_draft_or_into_shell_mode(
+    name: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """Round 3's review: the stop typed ``/exit`` and Enter whatever the box held, and Claude
+    Code ran the owner's ``!`` draft joined with it as a shell command; a draft was joined and
+    sent. Held now: nothing typed, the window not killed in its place, the row live, and the
+    words say what to do. A stop by the fleet (shutdown) holds the same way, and says so."""
+    lines, said = HELD[name]
+    agent = _waiting_coder(tmux, project, lines)
+
+    with pytest.raises(fleet_service.ExitHeld, match=re.escape(said)) as held:
+        fleet_service.stop(project, agent.label)
+    assert str(held.value).endswith("then stop again. Nothing was typed or killed") or str(
+        held.value
+    ).endswith("then stop again; nothing was typed or killed"), held.value
+    report = fleet_service.shutdown(project)
+    assert [row.agent.label for row in report.failed] == [agent.label], report
+    assert said in report.failed[0].reason
+    assert tmux.typed == [] and tmux.killed == []
+    assert [row.agent.label for row in fleet_service.list_agents(project)] == [agent.label]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [_screen(SUGGESTED), CAPTURED["bgagents-light/two-idle"], UNSAFE["no box"][0]],
+    ids=["suggestion", "suggestion under agents", "no box"],
+)
+def test_a_stop_types_its_exit_over_a_suggestion_and_where_no_box_is_found(
+    lines: list[str], tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """Claude Code's own suggestion is no draft: the exit replaces it. No box found (a dialog of
+    its own draws none) is as it was: the exit is typed, so the agent gets its ``SessionEnd``."""
+    agent = _waiting_coder(tmux, project, lines)
+    fleet_service.stop(project, agent.label)
+    assert tmux.typed[:2] == [(agent.pane_id, "literal", "/exit"), (agent.pane_id, "key", "Enter")]
+
+
+@pytest.mark.parametrize(
+    ("line", "read"),
+    [
+        # A command's completion: the cursor on its first letter, the rest dim.
+        (f"\x1b[39m{MARK}\xa0/com\x1b[7mp\x1b[0;2mact\x1b[0m", "/com"),
+        # Its shell mode's history: the rest of a word, dim after the cursor.
+        ("\x1b[38;5;211m!\xa0\x1b[39mecho owner \x1b[7mh\x1b[0;2mello\x1b[0m", "! echo owner"),
+        # A typed letter under the cursor, nothing dim after it: typed.
+        (f"\x1b[39m{MARK}\xa0/com\x1b[7mp\x1b[0m", "/comp"),
+        (f"\x1b[39m{MARK}\xa0my dr\x1b[7ma\x1b[0mft", "my draft"),
+    ],
+    ids=["completion", "shell history", "typed under the cursor", "cursor inside"],
+)
+def test_a_completions_first_letter_under_the_cursor_is_never_typed(line: str, read: str) -> None:
+    """Round 3's review: ``/com`` with the cursor on a dim completion's first letter read
+    ``/comp``, and ``echo owner`` with a word from its history read ``echo owner h``. The letter
+    under the cursor before a dim run is that run's, Claude Code's."""
+    assert (claude_screen.composer_text(_screen(line)) or "").rstrip() == read
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # Typed at Home in a theme whose hint colour is its colour (keyword-clash147).
+        f"\x1b[39m{MARK}\xa0\x1b[7mu\x1b[0m\x1b[38;5;153mltracode\x1b[39m",
+        f"\x1b[39m{MARK}\xa0\x1b[7mU\x1b[0m\x1b[38;5;153mltrathink\x1b[39m",
+        # Any one word in that colour at Home.
+        f"\x1b[39m{MARK}\xa0\x1b[7md\x1b[0m\x1b[38;5;153meploy\x1b[39m",
+        # A keyword among other words in it.
+        f"\x1b[39m{MARK}\xa0\x1b[7mu\x1b[0m\x1b[38;5;153mltracode the fix\x1b[39m",
+    ],
+    ids=["ultracode", "ultrathink", "one word", "keyword among words"],
+)
+def test_a_coloured_word_at_home_is_typed_never_claude_codes(line: str) -> None:
+    """Round 3's review: ``ultracode``, drawn in its colour as it is typed, in a custom theme
+    whose hint colour is that colour, read as Claude Code's suggestion with the cursor at Home,
+    and rlx typed over it. A keyword Claude Code colours is never its own text, nor is a single
+    word in the hint colour: typed, and said. A suggestion of more than one word still reads as
+    Claude Code's (:func:`test_colour_alone_never_makes_text_in_the_box_claude_codes`)."""
+    lines = _screen(line, footer=CUSTOM_FOOTER)
+    assert claude_screen.composer_text(lines), line
+    assert claude_screen.shown_rows(lines).unread == claude_screen.HINT_TYPED_SAID
+
+
 # --- no key rlx presses can send a suggestion ---------------------------------------------------
 
 
@@ -1119,6 +1346,7 @@ def test_enter_is_never_pressed_again_once_the_box_turned_to_shell_mode() -> Non
     )
 
     assert pane.keys == ["paste", "Enter"] and done.presses == 1
+    assert isinstance(done.told, fleet_service.TellResult), done.told
     assert done.told.how == f"typed into its pane, but no turn has started on it yet ({SHELL_SAID})"
 
 
@@ -1222,11 +1450,11 @@ def test_peek_prints_a_suggestion_as_one_and_types_nothing(
 def test_peek_says_when_it_finds_no_box_to_read(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, runner: CliRunner
 ) -> None:
-    """A screen whose box rlx cannot find (more rows under it than a footer has, a dialog): its
-    rows print as they are, and peek says it could not tell Claude Code's own text there from
-    typed text, never printing it as typed without a word."""
+    """A screen whose box rlx cannot find (a dialog framed under it): its rows print as they
+    are, and peek says it could not tell Claude Code's own text there from typed text, never
+    printing it as typed without a word."""
     agent = _coder(project)
-    tmux.screens[agent.pane_id] = [*_screen(SUGGESTED), "one", "two", "three", "four"]
+    tmux.screens[agent.pane_id] = [*_screen(SUGGESTED), RULE, "  Do you want to proceed?"]
     _history(tmux, agent.pane_id, [])
 
     seen = fleet_service.peek(project, agent.label)
