@@ -63,6 +63,8 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import urlparse
 
 from aisquare.core import atomic, locking, parsed_files
+from aisquare.core.key_rule import KeyFlaw as KeyFlaw
+from aisquare.core.key_rule import key_flaw as key_flaw
 from aisquare.models import AccountProvider, ClaudeAccount
 
 if TYPE_CHECKING:
@@ -871,11 +873,6 @@ def host_agent() -> str:
     return AGENT
 
 
-KeyFlaw = Literal["missing", "empty", "split", "not_ascii"]
-"""Why a slot holds no key to send (:func:`key_file_flaw`): its file is missing or unreadable,
-empty, has spaces, line breaks or control characters inside (``split``), or a character no key
-has (``not_ascii``: a pasted key cut short ends in '…')."""
-
 KEY_FLAW_WORDS: Final[dict[KeyFlaw, str]] = {
     "missing": "is missing or cannot be read",
     "empty": "is empty",
@@ -883,20 +880,6 @@ KEY_FLAW_WORDS: Final[dict[KeyFlaw, str]] = {
     "not_ascii": "is not a whole key: it has a character no key has",
 }
 """How a key file with each flaw is said, after its name (never with any of its bytes)."""
-
-
-def key_flaw(key: str) -> KeyFlaw | None:
-    """Why ``key`` (already stripped) is not one key a request can carry, else ``None``: THE
-    rule, which the add (``services.kimi_slots.clean_key``) and the reader (:func:`read_key`)
-    both apply. A key with a line break inside put in a request header makes the HTTP client
-    raise an error that quotes the header, the key with it (tester's S3 on #784)."""
-    if not key:
-        return "empty"
-    if any(ch.isspace() or not ch.isprintable() for ch in key):
-        return "split"
-    if not key.isascii():
-        return "not_ascii"
-    return None
 
 
 def _key_text(provider: SlotProvider) -> str | None:

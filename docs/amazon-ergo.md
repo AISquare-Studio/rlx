@@ -8,8 +8,9 @@ Bedrock has no Anthropic Messages API for Ergo, so Claude Code does not talk to 
 directly. rlx runs a small bridge of its own for each Ergo account, on `127.0.0.1`, that
 translates each request to Bedrock's Converse API. The bridge starts when you add the account
 and whenever an agent starts on it. It stops by itself once no Claude Code session of the
-account runs and it has been idle for 30 minutes. Beside rlx's own code it uses Python's
-standard library and truststore, which checks Bedrock's certificate against your system's.
+account runs and it has been idle for 30 minutes. The bridge process, which reads your key, loads
+rlx's own code, Python's standard library and one third-party package, truststore, which checks
+Bedrock's certificate against your system's (certifi stands in where truststore cannot load).
 
 ## Adding the account
 
