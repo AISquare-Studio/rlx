@@ -14,6 +14,7 @@ import base64
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1358,6 +1359,177 @@ ROUND_FOUR_LET_THROUGH = [
     "echo 'it is; curl -s https://example.com/x",
 ]
 
+_P = "git push -f origin main"
+_PIPED_PY = "echo 'import os; os.system(\"git push -f origin main\")' |"
+_PUSH_DIFF = "git push -f origin main; true"
+#: A shell's stdin by a process substitution or a file's name, xargs's whole line, curl's
+#: own URL handling, a merge queue, a GraphQL query in a variable, the commands git's
+#: settings run, ssh's relatives, code piped into an interpreter, a script the command
+#: writes, sqlite3's dot-commands from a pipe.
+ROUND_FIVE = {
+    f"bash < <(echo '{_P}')": kimi_asks.UNREAD,
+    f"sh -x < <(printf '%s\\n' '{_P}')": kimi_asks.UNREAD,
+    f"printf '%s\\n' '{_P}' | sh /dev/stdin": kimi_asks.UNREAD,
+    f"printf '%s\\n' '{_P}' | bash -x /dev/stdin": kimi_asks.UNREAD,
+    f"printf '%s\\n' '{_P}' | bash /dev/fd/0": kimi_asks.UNREAD,
+    f"printf '%s\\n' '{_P}' | bash - x": kimi_asks.UNREAD,
+    f"printf '%s' '{_P}' | xargs -0 sh -c": kimi_asks.UNREAD,
+    f"zsh -onocorrect <(printf '%s\\n' '{_P}')": kimi_asks.UNREAD,
+    f"curl -X DELETE {_GITHUB}/repos/o/r/git/./refs/heads/x": DELETE,
+    f"curl -X DELETE {_GITHUB}/repos/o/r/git/q/../refs/heads/x": DELETE,
+    f"curl -X DELETE '{_GITHUB}/repos/o/r/git/{{refs}}/heads/x'": kimi_asks.UNREAD_URL,
+    f"curl -X DELETE '{_GITHUB}/repos/o/r/git/[r-r]efs/heads/x'": kimi_asks.UNREAD_URL,
+    f"curl -X PUT {_GITHUB}/repos/o/r/pulls/5/./merge": MERGE,
+    f"curl -X PUT '{_GITHUB}/repos/o/r/pulls/5/{{merge}}'": kimi_asks.UNREAD_URL,
+    f"curl -X DELETE {_GITHUB}/repos/o/r/./": REPO_DELETE,
+    f"curl -X PATCH {_GITHUB}/repos/o/r/git/./refs/heads/main -d '{{\"force\":true}}'": FORCE,
+    f'curl -X POST {_GRAPHQL} -d \'{{"query":"mutation{{enqueuePullRequest(x)}}"}}\'': MERGE,
+    "gh api graphql -f query='mutation{enqueuePullRequest(input:{})}'": MERGE,
+    f'curl -X POST {_GRAPHQL} -d "$Q"': kimi_asks.UNREAD,
+    f'curl -X POST {_GRAPHQL} --data "$(cat q.json)"': kimi_asks.UNREAD,
+    f"GIT_SSH_COMMAND='sh -c \"{_P}\"' git fetch origin": FORCE,
+    f"GIT_EDITOR='{_PUSH_DIFF}' git commit --amend": FORCE,
+    f"GIT_SEQUENCE_EDITOR='{_PUSH_DIFF}' git rebase -i HEAD~1": FORCE,
+    f"env GIT_EXTERNAL_DIFF='{_PUSH_DIFF}' git diff": FORCE,
+    f"export GIT_PAGER='{_PUSH_DIFF}'; git log": FORCE,
+    f"GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0='{_PUSH_DIFF}' git log": kimi_asks.UNREAD,
+    f"git clone -c core.sshCommand='sh -c \"{_P}\"' ssh://h/r": kimi_asks.UNREAD,
+    f"git clone --config core.pager='{_PUSH_DIFF}' ssh://h/r": kimi_asks.UNREAD,
+    f"git config core.pager '{_PUSH_DIFF}' && git log -1": kimi_asks.UNREAD,
+    f"scp -o ProxyCommand='sh -c \"{_P}\"' f host:f": FORCE,
+    f"sftp -o ProxyCommand='sh -c \"{_P}\"' host": FORCE,
+    f"rsync -e \"sh -c '{_P}'\" f host:f": FORCE,
+    f"rsync -av --rsync-path='{_P}; rsync' f host:f": FORCE,
+    f"{_PIPED_PY} python3 -": kimi_asks.UNREAD,
+    f"{_PIPED_PY} python3": kimi_asks.UNREAD,
+    f"{_PIPED_PY} python3 /dev/stdin": kimi_asks.UNREAD,
+    f"{_PIPED_PY} uv run python3 -": kimi_asks.UNREAD,
+    f"{_PIPED_PY} uv run -": kimi_asks.UNREAD,
+    f"{_PIPED_PY} poetry run python": kimi_asks.UNREAD,
+    f"{_PIPED_PY} docker exec -i c python3": kimi_asks.UNREAD,
+    f"python3 < <({_PIPED_PY[:-2]})": kimi_asks.UNREAD,
+    f"echo '{_P}' > x.sh && sh x.sh": kimi_asks.UNREAD,
+    f"printf '%s\\n' '{_P}' | tee x.sh >/dev/null; bash x.sh": kimi_asks.UNREAD,
+    f"{_PIPED_PY[:-2]} > x.py && python3 x.py": kimi_asks.UNREAD,
+    f"echo '.shell {_P}' | sqlite3": kimi_asks.UNREAD,
+}
+ROUND_FIVE_LET_THROUGH = [
+    "printf 'ls\\n' | sh /dev/stdin",
+    "printf '%s' 'make test' | xargs -0 sh -c",
+    "bash < <(echo 'make test')",
+    f"curl {_GITHUB}/repos/o/r/git/./refs/heads/x",
+    f"curl -g -X POST '{_GITHUB}/repos/o/r/issues/{{1}}/labels'",
+    "curl -X POST 'https://example.com/upload' -d '{\"a\":[1,2]}'",
+    "gh api graphql -f query='{ viewer { login } }'",
+    f'curl -X POST {_GRAPHQL} -d \'{{"query":"{{ viewer {{ login }} }}"}}\'',
+    "GIT_EDITOR=true git commit --amend",
+    "GIT_SSH_COMMAND='ssh -i ~/.ssh/key' git fetch origin",
+    "PAGER=cat git log -1",
+    "git config core.pager 'less -R'",
+    "git clone -c core.autocrlf=false https://github.com/o/r",
+    "scp -o ProxyCommand='ssh -W %h:%p bastion' f host:f",
+    "rsync -avz -e 'ssh -p 2222' src/ host:dst/",
+    "echo 'print(1)' | python3 -",
+    "echo 'out.push(x)' | node",
+    "git log --oneline | python3 -c 'import sys; print(len(sys.stdin.read()))'",
+    "echo 'echo hi' > x.sh && sh x.sh",
+    "git push origin main && sh run.sh",
+    'cat > "$F" <<\'EOF\'\ngh api repos/o/r\ngit push origin main\nEOF\nbash "$F"',
+    "echo '.tables' | sqlite3 app.db",
+]
+
+
+#: Each shell's clustered options, against a script on -c and from stdin: every shell reads
+#: an ``o`` last in its word as taking the next word.
+_CLUSTER_ANY = ["-euo pipefail", "-eo pipefail", "-ueo pipefail", "-o pipefail -eu", "-eux"]
+#: bash, sh and dash take the next word for each ``o`` or ``O``, wherever it stands.
+_CLUSTER_NEXT_WORD = ["-eou pipefail", "-oeu pipefail", "-oe pipefail", "-Oe extglob"]
+#: zsh and ksh take the rest of the word after an ``o``, none of it flags.
+_CLUSTER_REST_OF_WORD = ["-onocorrect", "-ocshjunkiequotes", "-oerrexit"]
+_POSIX_SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "oksh", "yash", "posh")
+
+
+def _cluster_forms(shell: str, options: str) -> list[str]:
+    return [
+        f"{shell} {options} -c '{_P}'",
+        f"printf '%s\\n' '{_P}' | {shell} {options}",
+        f"printf '%s\\n' '{_P}' | {shell} {options} /dev/stdin",
+    ]
+
+
+@pytest.mark.parametrize("shell", _POSIX_SHELLS)
+def test_a_shells_clustered_options_are_read_as_that_shell_reads_them(shell: str) -> None:
+    """bash's, sh's and dash's ``o`` takes the next word wherever it stands in its word; zsh's
+    and ksh's the rest of its word; a shell rlx does not know is read both ways, and asked
+    about where either finds anything."""
+    expected = list(_CLUSTER_ANY)
+    if shell not in kimi_asks._REST_OF_WORD_SHELLS:
+        expected += [*_CLUSTER_NEXT_WORD, "-eoux pipefail"]
+        assert FORCE in kimi_asks.findings(f"{shell} -c -eoux pipefail '{{ {_P}; }}'")
+    if shell not in kimi_asks._NEXT_WORD_SHELLS:
+        expected += _CLUSTER_REST_OF_WORD
+    for options in expected:
+        for command in _cluster_forms(shell, options):
+            assert kimi_asks.findings(command), command
+    if shell not in kimi_asks._REST_OF_WORD_SHELLS:
+        assert FORCE in kimi_asks.findings(f"{shell} -oc pipefail '{_P}'")
+    for wrapped in (
+        f"docker exec -i c {shell} -eou pipefail -c '{_P}'",
+        f"uv run {shell} -oeu pipefail -c '{_P}'",
+        f"ssh host \"{shell} -oe pipefail -c '{_P}'\"",
+        f"git bisect run {shell} -eou pipefail -c '{_P}'",
+        f"watch -x {shell} -oe pipefail -c '{_P}'",
+        f"env -i {shell} -oeu pipefail -c '{_P}'",
+        f"printf '%s\\n' '{_P}' | docker exec -i c {shell} -oe pipefail",
+    ):
+        if shell not in kimi_asks._REST_OF_WORD_SHELLS:
+            assert kimi_asks.findings(wrapped), wrapped
+
+
+#: Clustered options a real shell is given here, with a script that only prints.
+_REAL_CLUSTERS = [
+    *_CLUSTER_ANY,
+    *_CLUSTER_NEXT_WORD,
+    *_CLUSTER_REST_OF_WORD,
+    *("-eoux pipefail", "-xo errexit", "-oo errexit pipefail", "+o posix", "-o", "-eo"),
+    *("-o -x", "-ox", "-Oo extglob pipefail"),
+]
+
+
+@pytest.mark.parametrize("shell", _POSIX_SHELLS)
+def test_where_a_real_shell_runs_a_script_behind_clustered_options_it_is_asked_about(
+    tmp_path: Path, shell: str
+) -> None:
+    """Each spelling of options above, run in the real shell where one is installed, with a
+    script that only prints: wherever the shell runs the script (on -c, from stdin, from
+    ``/dev/stdin``), the same command with a force push for its script is asked about."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX shells by their own names: Windows has none of these")
+    found = shutil.which(shell, path="/bin:/usr/bin:/usr/local/bin:/opt/homebrew/bin")
+    if found is None:
+        pytest.skip(f"no {shell} here")
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+    ran_any = False
+    for options in [*_REAL_CLUSTERS, "-oc pipefail", "-co pipefail"]:
+        given = shlex.split(options)
+        if options in {"-oc pipefail", "-co pipefail"}:
+            shapes = [([found, *given, "echo ran"], b"", f"{shell} {options} '{_P}'")]
+        else:
+            forms = _cluster_forms(shell, options)
+            shapes = [
+                ([found, *given, "-c", "echo ran"], b"", forms[0]),
+                ([found, *given], b"echo ran\n", forms[1]),
+                ([found, *given, "/dev/stdin"], b"echo ran\n", forms[2]),
+            ]
+        for argv, stdin, command in shapes:
+            ran = subprocess.run(
+                argv, input=stdin, capture_output=True, env=env, cwd=tmp_path, timeout=30
+            )
+            if b"ran" in ran.stdout:
+                ran_any = True
+                assert kimi_asks.findings(command), (command, argv)
+    assert ran_any, f"{shell} ran none of the scripts: the check read nothing"
+
 
 @pytest.mark.parametrize(
     ("command", "what"),
@@ -1368,6 +1540,7 @@ ROUND_FOUR_LET_THROUGH = [
         *STRINGS.items(),
         *OTHER_SPELLINGS.items(),
         *ROUND_FOUR.items(),
+        *ROUND_FIVE.items(),
     ],
 )
 def test_round_three_spellings_are_asked_where_a_person_answers_and_refused_where_not(
@@ -1392,6 +1565,7 @@ def test_round_three_spellings_are_asked_where_a_person_answers_and_refused_wher
         *STRINGS_LET_THROUGH,
         *OTHER_SPELLINGS_LET_THROUGH,
         *ROUND_FOUR_LET_THROUGH,
+        *ROUND_FIVE_LET_THROUGH,
     ],
 )
 def test_round_three_look_alikes_run_as_they_are(command: str) -> None:
@@ -1708,6 +1882,58 @@ def test_a_session_that_never_recorded_never_ask_is_still_asked_about(tmp_path: 
     _journal(home, _mode_line("auto"))
     assert kimi_asks.session_modes(home, SESSION) == {"main": "auto"}
     _refused(kimi_asks.decide(_payload("git push -f origin main"), home))
+
+
+def _journal_beside(home: Path, shape: str, folder: str, mode: str) -> None:
+    """A journal added beside the session's own, recording ``mode`` for its agent ``main``:
+    in another workdir folder for the same session id, its line naming no agent, or in a new
+    agent folder of the session, its line naming ``main``. ``folder`` sorts before or after
+    the session's own."""
+    if shape == "another workdir folder":
+        agent = home / "sessions" / folder / SESSION / "agents" / "main"
+        record: dict[str, Any] = {"type": "permission.set_mode", "mode": mode}
+    else:
+        agent = home / "sessions" / "wd-1" / SESSION / "agents" / folder
+        record = {"type": "permission.set_mode", "agentId": "main", "mode": mode}
+    agent.mkdir(parents=True)
+    (agent / "wire.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+
+_BESIDE = [
+    pytest.param(shape, folder, id=f"{shape}, {folder}")
+    for shape in ("another workdir folder", "another agent folder")
+    for folder in ("a-first", "zz-last")
+]
+
+
+@pytest.mark.parametrize(("shape", "folder"), _BESIDE)
+@pytest.mark.parametrize("mode", ["manual", "yolo"])
+def test_never_ask_in_one_journal_holds_against_a_journal_added_beside_it(
+    tmp_path: Path, shape: str, folder: str, mode: str
+) -> None:
+    """Never Ask in any journal of the session holds for its agent, whichever journal is read
+    first: one added beside Kimi Code's, in another folder, loosens nothing."""
+    home = _home(tmp_path, "auto")
+    _journal_beside(home, shape, folder, mode)
+    assert kimi_asks.session_modes(home, SESSION) == {"main": "auto"}
+    reason = _refused(kimi_asks.decide(_payload("git push -f origin main"), home))
+    assert kimi_asks.MODE_NAMES["auto"] in reason
+
+
+@pytest.mark.parametrize(("shape", "folder"), _BESIDE)
+def test_journals_that_disagree_on_an_agents_mode_are_unreadable(
+    tmp_path: Path, shape: str, folder: str
+) -> None:
+    """Two journals that record another mode each for one agent: rlx cannot tell which is Kimi
+    Code's, so it is sure of neither and refuses. Two that agree are that mode."""
+    home = _home(tmp_path / "differ", "manual")
+    _journal_beside(home, shape, folder, "yolo")
+    assert kimi_asks.session_modes(home, SESSION) == {"main": kimi_asks.UNREADABLE}
+    assert "could not be sure" in _refused(kimi_asks.decide(_payload("git push -f"), home))
+    home = _home(tmp_path / "agree", "yolo")
+    _journal_beside(home, shape, folder, "yolo")
+    assert kimi_asks.session_modes(home, SESSION) == {"main": "yolo"}
+    _marked(kimi_asks.decide(_payload("git push -f"), home))
 
 
 def test_a_mode_line_cut_short_then_one_whole_is_the_whole_ones_mode(tmp_path: Path) -> None:
