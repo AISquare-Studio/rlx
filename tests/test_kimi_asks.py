@@ -2118,6 +2118,38 @@ def test_a_long_word_is_read_in_a_line_and_in_time(command: str) -> None:
         assert FORCE in found
 
 
+#: What a command opens many deep, as (what each level opens, what follows, once a level).
+_DEEP_OPEN = {
+    "substitutions in substitutions": ("$(", ""),
+    "backquotes in substitutions": ("$(", "`x`"),
+    "parentheses, then words": ("(", "x "),
+    "parentheses, then substitutions": ("(", "$("),
+}
+
+
+@pytest.mark.parametrize("opens, then", list(_DEEP_OPEN.values()), ids=list(_DEEP_OPEN))
+def test_what_stands_open_is_split_in_a_time_linear_in_its_depth(opens: str, then: str) -> None:
+    """A command opening thousands of substitutions or parentheses is split in a time linear
+    in its length: four times as deep takes about four times as long, not sixteen times, or
+    is quick whatever it takes. Asking whether a quote or a substitution stands open walked
+    all that stood open, at each character and at each one opened, so a command at the size
+    cap ran the hook's reading out of its time on a slow core (round 5's test, the MINOR)."""
+    deepest = kimi_asks.MAX_COMMAND // len(opens + then)
+
+    def took(depth: int) -> float:
+        command = opens * depth + then * depth
+        assert len(command) <= kimi_asks.MAX_COMMAND
+        best = float("inf")
+        for _ in range(3):
+            start = time.perf_counter()
+            kimi_asks._joined(command)
+            best = min(best, time.perf_counter() - start)
+        return best
+
+    shallow, deep = took(deepest // 4), took(deepest)
+    assert deep < 0.1 or deep < 10 * shallow, f"{shallow:.4f} s, then {deep:.4f} s"
+
+
 def test_the_hook_refuses_a_long_brace_word_before_a_force_push_in_time(tmp_path: Path) -> None:
     """The real hook, as installed, in Never Ask: the here-document's brace word and the force
     push after it end in a refusal well within :data:`WATCHDOG_SECONDS`."""

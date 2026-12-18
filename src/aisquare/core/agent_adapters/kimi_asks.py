@@ -750,6 +750,7 @@ def _joined(source: str) -> tuple[str, list[str], list[str]]:
     inside: list[str] = []  # each `"`, `$(` and `(` open here, the outermost first
     opened = -1  # where in `out` the outermost substitution open here starts, or -1
     nested = False  # a substitution in quotes stands inside the outermost one open here
+    quotes = subs = 0  # how many `"` and `$(` are in `inside`: asked so, never by a walk of it
     at, end = 0, len(source)
     while at < end:
         char = source[at]
@@ -765,7 +766,7 @@ def _joined(source: str) -> tuple[str, list[str], list[str]]:
             while close < end and source[close] != "`":
                 close += 2 if source[close] == "\\" else 1
             text = source[at : close + 1]
-            nested = nested or '"' in inside
+            nested = nested or quotes > 0
             if opened < 0:
                 substitutions.append(source[at + 1 : close])
                 if inside[-1:] == ['"']:  # its quotes close none around it (as `$(…)`'s below)
@@ -785,18 +786,20 @@ def _joined(source: str) -> tuple[str, list[str], list[str]]:
         if source.startswith("$(", at) or (
             inside[-1:] != ['"'] and source.startswith(("<(", ">("), at)
         ):
-            if "$(" not in inside:
+            if not subs:
                 opened = len(out) + 1
                 nested = False
             else:
-                nested = nested or '"' in inside
+                nested = nested or quotes > 0
             inside.append("$(")
+            subs += 1
             out.append(source[at : at + 2])
             at += 2
             continue
         if inside[-1:] == ['"']:
             if char == '"':
                 inside.pop()
+                quotes -= 1
             out.append(char)
             at += 1
             continue
@@ -832,7 +835,7 @@ def _joined(source: str) -> tuple[str, list[str], list[str]]:
             out.append(heredoc.group())
             at = heredoc.end()
             continue
-        if "$(" in inside and (not out or out[-1][-1:] in _WORD_STARTS) and _starts_command(out):
+        if subs and (not out or out[-1][-1:] in _WORD_STARTS) and _starts_command(out):
             # A `case` in a substitution: its patterns' `)` close nothing, to its `esac`.
             reserved = _CASE_WORD.match(source, at)
             if reserved is not None and (reserved.group() == "case" or inside[-1:] == ["case"]):
@@ -849,9 +852,11 @@ def _joined(source: str) -> tuple[str, list[str], list[str]]:
             continue
         if char in '"(':
             inside.append(char)
+            quotes += char == '"'
         elif char == ")" and inside:
             closed = inside.pop()
-            if closed == "$(" and "$(" not in inside:  # the outermost substitution: its script
+            subs -= closed == "$("
+            if closed == "$(" and not subs:  # the outermost substitution: its script
                 script = "".join(out[opened:])
                 substitutions.append(script)
                 if inside[-1:] != ['"'] and nested:
