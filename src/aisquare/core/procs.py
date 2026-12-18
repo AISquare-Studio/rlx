@@ -152,7 +152,13 @@ def alive(pid: int) -> bool:
     ``CTRL_C_EVENT`` there, sent to the console group ``pid`` is in (rc/p3's Windows leg: adopt,
     asked about the test runner's own pid, interrupted the whole suite). A process this user may
     not look at is someone else's, alive. Where a pid is recycled, a live answer says only that
-    *a* process has it: callers that must not wait on a stranger add an age."""
+    *a* process has it: callers that must not wait on a stranger add an age.
+
+    One that ended and whose parent has not read its exit (a zombie) does not run, though
+    signal 0 reaches it (:func:`_ended_unread`). The service a failed one-click update starts
+    again is a child of the process that then becomes the app, which never reads the exit of a
+    child it did not start: the next update asked that service to stop, it did, and the wait
+    for it read it as alive until it gave up."""
     if pid <= 0:
         return False
     if sys.platform == "win32":
@@ -165,7 +171,39 @@ def alive(pid: int) -> bool:
         return True  # someone else's process, alive
     except OSError:
         return False
-    return True
+    return not _ended_unread(pid)
+
+
+_SHORT_INFO = 13
+"""``PROC_PIDT_SHORTBSDINFO``: ``proc_pidinfo``'s short answer, its fourth word the status."""
+_SHORT_INFO_BYTES = 64
+_SZOMB = 5
+"""``<sys/proc.h>``'s status of a process that ended and waits for its parent."""
+
+
+def _ended_unread(pid: int) -> bool:
+    """Whether ``pid`` is a zombie: ended, its exit not read by its parent. ``False`` wherever
+    it cannot be told, so that a process is never called gone on a guess."""
+    try:
+        if sys.platform == "darwin":
+            import ctypes  # here, not at module scope: every hook imports this module
+
+            words = (ctypes.c_uint32 * (_SHORT_INFO_BYTES // 4))()
+            # The argument 1 asks for a zombie too, which the call says nothing of otherwise.
+            got = ctypes.CDLL(None).proc_pidinfo(
+                pid, _SHORT_INFO, ctypes.c_uint64(1), ctypes.byref(words), _SHORT_INFO_BYTES
+            )
+            return bool(got == _SHORT_INFO_BYTES and words[3] == _SZOMB)
+        if sys.platform.startswith("linux"):
+            stat = (_PROC / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+            # The state is the first field after the command, in parentheses it may hold too,
+            # and the thread count the 18th. A process whose first thread ended while another
+            # runs reads Z as well, and counts them both: it runs.
+            fields = stat[stat.rfind(")") + 1 :].split()
+            return fields[0] in ("Z", "X") and int(fields[17]) <= 1
+    except Exception:
+        return False
+    return False
 
 
 def _alive_on_windows(pid: int) -> bool:

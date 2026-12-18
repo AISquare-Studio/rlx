@@ -152,6 +152,7 @@ _SAMPLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "fleet switch --project amber-otter coder-1",
         ("fleet", "switch", "--project", "amber-otter", "coder-1"),
     ),
+    "watch --restart": ("watch --restart", ("watch", "--restart")),
     "watch --stop": ("watch --stop", ("watch", "--stop")),
     "watch --detach": ("watch --detach", ("watch", "--detach")),
     "service start": ("service start", ("service", "start")),

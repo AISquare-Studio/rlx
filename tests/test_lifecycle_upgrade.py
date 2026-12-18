@@ -1300,6 +1300,11 @@ class Machine:
     asked: list[dict[str, Any]] = field(default_factory=list)
     installs: list[tuple[list[str], dict[str, str], bool]] = field(default_factory=list)
     captured: list[list[str]] = field(default_factory=list)
+    index_has_it: bool | None = True
+    """Whether PyPI's index, which uv installs from, has the latest release already; ``None``
+    when it does not answer. ``tests/test_update_leaves_nothing_silent.py`` drives the rest."""
+    slept: list[float] = field(default_factory=list)
+    """The seconds each wait for that index took, none of them really waited."""
 
     def connects(self) -> list[list[str]]:
         return [argv for argv in self.captured if argv[-1] != "--version"]
@@ -1351,6 +1356,8 @@ def machine(monkeypatch: pytest.MonkeyPatch) -> Machine:
     monkeypatch.setattr(install_route, "fetch_latest", fetch_latest)
     monkeypatch.setattr(install_route, "run_installer", run_installer)
     monkeypatch.setattr(install_route, "run_captured", run_captured)
+    monkeypatch.setattr(install_route, "index_serves", lambda _version: world.index_has_it)
+    monkeypatch.setattr(lifecycle, "_lag_sleep", world.slept.append)
     return world
 
 
@@ -2600,7 +2607,7 @@ def test_a_bad_version_is_answered_with_an_example_this_flag_takes(
 
     result = runner.invoke(app, ["upgrade", "--version", "garbage"])
 
-    example = re.search(r"--version takes a version such as (\S+), not 'garbage'", result.stderr)
+    example = re.search(r"rlx upgrade takes a version such as (\S+), not 'garbage'", result.stderr)
     assert result.exit_code == 1
     assert example is not None, result.stderr
     assert example[1] == "0.7.0" and install_route.version_argument(example[1]) == example[1]
