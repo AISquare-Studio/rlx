@@ -15,6 +15,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pick saved with one is read as `k3.1-pro` when rlx loads it: the Doctor names it until its
   next save writes `k3.1-pro`. When Kimi refuses one of them in a session started before the
   change, the board's line says to pick `k3.1-pro`.
+- **Every Claude Code account here now keeps Claude Code's file tools off your Amazon Ergo key,**
+  your plain `claude` included, not the Ergo account alone. rlx adds the rule to each account's
+  `settings.json` when you add an Ergo account or replace its key, and whenever it launches
+  Claude Code, so accounts you have already get it too. Your own rules stay as they are, and
+  removing the Ergo account takes rlx's out again.
+- **Removing an Amazon Ergo account is refused while any Claude Code session runs on it,** not
+  only the fleet's agents, as their next request would fail. End them first, or add `--force`.
+- **When an Amazon Ergo account's bridge is stuck, rlx says how to get it back:** end the
+  account's Claude Code sessions, then start again, and rlx starts a new bridge. It used to say
+  only to try again.
+- **An update's fixes to the Amazon Ergo bridge reach an account once its sessions end,** as rlx
+  never replaces a bridge under a running session. [Amazon Ergo](docs/amazon-ergo.md) now says
+  so: after updating, stop the account's agents and start them again.
 - **`rlx accounts list` names a Kimi Code account Kimi Code (beta), as the rest of rlx does,**
   not Kimi (beta). The lines that name a Kimi Code or Amazon Ergo account carry the kind's
   beta mark too: the line an add ends with, in `rlx accounts add` and on the Accounts page,

@@ -1601,6 +1601,8 @@ def _say_added(added: Any, *, row: claude_provider.Provider) -> None:
     it, and how to opt it into automatic selection. The kind is named as the add menu names
     it, a beta one's mark on it (``Added Kimi Code (beta) account 4``), as the line under it
     names it (:func:`~aisquare.core.agent_adapters.claude_kimi.opt_in_hint`)."""
+    from aisquare.services import provider_slots
+
     console = stderr_console()
     status = added.status
     account = status.account
@@ -1631,7 +1633,10 @@ def _say_added(added: Any, *, row: claude_provider.Provider) -> None:
     if status.detail:
         console.print(status.detail, markup=False, style="yellow")
     for note in added.notes:
-        console.print(f"  ⚠ {note}", markup=False, style="yellow")
+        done = isinstance(note, provider_slots.Done)
+        console.print(
+            f"  {'·' if done else '⚠'} {note}", markup=False, style="dim" if done else "yellow"
+        )
     if not status.hooks_installed:
         console.print(
             "  ⚠ rlx's hooks did not install into it — run: "
@@ -1704,8 +1709,8 @@ def remove(
         bool,
         typer.Option(
             "--force",
-            help="Remove a Kimi or Ergo account even while fleet agents run on it (they lose "
-            "its key).",
+            help="Remove a Kimi or Ergo account even while fleet agents, or an Ergo account's "
+            "Claude Code sessions, run on it (they lose its key).",
         ),
     ] = False,
 ) -> None:
@@ -1715,6 +1720,8 @@ def remove(
     notes: list[str] = []
     try:
         moved = accounts_service.remove(account, notes=notes, force=force)
+    except accounts_service.SessionsOnSlot as exc:
+        fail(str(exc), error="sessions_on_slot", ref=slot)
     except accounts_service.LiveOnSlot as exc:
         fail(str(exc), error="agents_on_slot", ref=slot)
     except accounts_service.AccountsError as exc:

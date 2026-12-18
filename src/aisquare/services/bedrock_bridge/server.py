@@ -10,8 +10,9 @@ in :data:`API_KEY_HEADER` or ``Authorization: Bearer``, as Claude Code sends its
   inside the bridge is still answered (a 500, or an error event in a stream that began).
 - ``POST /v1/messages/count_tokens``: 404, which Claude Code takes as a gateway without
   one and counts with its own estimate (Bedrock counts no tokens for Ergo).
-- ``HEAD`` (Claude Code's warming probe, ``/api/hello``): 200, empty, no token needed; a
-  403 under a Host name that is not loopback's, as on every route.
+- ``HEAD`` (Claude Code's warming probe, ``/api/hello``): 200, empty, no token needed.
+- Under a Host name that is not loopback's, on every route and by any method: a bare 403 that
+  names nothing (no body, no ``Server`` header), before the token is looked at.
 - ``GET /_bridge/proof?nonce=<hex>``: no token needed, and none given: the HMAC of the nonce,
   this port and this pid under the slot's token (:func:`proof`), which ``lifecycle`` checks
   before it sends the token to a port, so a program that took the slot's port never gets it.
@@ -53,6 +54,7 @@ import json
 import os
 import queue
 import random
+import re
 import signal
 import socket
 import socketserver
@@ -108,6 +110,8 @@ answers them and is never taken for one that does not. A connection on a kept pl
 once; any other request there gets the 503 (and counts as turned away)."""
 KEPT_READ_S: Final = 3.0
 BRIDGE_PATHS: Final = "/_bridge/"
+_LOOPBACK_HOST: Final = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]*)?")
+"""A ``Host`` that names this machine's loopback, with a port or none, and nothing more."""
 TURN_AWAY_QUEUE: Final = 64
 """Turned-away connections the bridge holds at once, lingering (:data:`TURN_AWAY_S`) or about
 to; past that one is closed as soon as its 503 is written, however fast more come."""
@@ -818,9 +822,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def parse_request(self) -> bool:
         """The request's head, read; on a place kept for rlx's own calls, only a ``/_bridge/``
-        one is answered (once), any other gets the 503 a full bridge gives."""
+        one is answered (once), any other gets the 503 a full bridge gives. A Host name that is
+        not loopback's is refused here (:meth:`_bare_refusal`), whatever the method, before
+        anything else looks at the request."""
         self._wait_for_reads()  # the request came: its headers and body get the full wait
         if not super().parse_request():
+            return False
+        if not self._local_host():
+            self._fresh()
+            self._bare_refusal(403)
             return False
         if not self.server.on_kept_place():
             return True
@@ -938,14 +948,25 @@ class Handler(BaseHTTPRequestHandler):
         """The Host header names this loopback listener: a page in a browser that a DNS name
         rebinds to 127.0.0.1 sends its own name, and is refused before the token is looked at."""
         host = (self.headers.get("host") or "").strip().lower()
-        name = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]", 1)[0] + "]"
-        return name in ("127.0.0.1", "localhost", "[::1]")
+        return _LOOPBACK_HOST.fullmatch(host) is not None
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        """The library's own refusals (a request it cannot read, a method the bridge has not),
+        bare too: some come before the Host name is known."""
+        self._bare_refusal(code)
+
+    def _bare_refusal(self, code: int) -> None:
+        """An answer that is its status and no more: no body and no ``Server`` header, so it
+        names nothing to whoever asked. The request's body, if any, is unread, so the
+        connection closes."""
+        self.close_connection = True
+        self._answered = True
+        self.send_response_only(code)
+        self.send_header("content-length", "0")
+        self.send_header("connection", "close")
+        self.end_headers()
 
     def _refused(self) -> bool:
-        if not self._local_host():
-            self.close_connection = True  # its body is unread
-            self._error(403, "the bridge answers only requests made to 127.0.0.1")
-            return True
         if not self._authorized():
             self.close_connection = True  # its body is unread
             self._log(f"{self.command} {self._route()} 401 no or wrong local token")
@@ -1001,15 +1022,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self) -> None:
         """Claude Code's warm-up (``HEAD`` to its base URL, ``Host: 127.0.0.1:<port>``): a bare
-        200, asked without the token as it is sent. Under any other Host name it is refused
-        as every route is, with no body."""
+        200, asked without the token as it is sent."""
         self._fresh()
-        if not self._local_host():
-            self.close_connection = True
-            self.send_response(403)
-            self.send_header("content-length", "0")
-            self.end_headers()
-            return
         self.send_response(200)
         self.send_header("content-length", "0")
         self.end_headers()
@@ -1043,9 +1057,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def _prove(self) -> None:
         """The proof that this listener holds the slot's token, asked without it."""
-        if not self._local_host():
-            self._error(403, "the bridge answers only requests made to 127.0.0.1")
-            return
         nonce = (parse_qs(urlsplit(self.path).query).get("nonce") or [""])[0]
         token = self.server.local_token()
         if not nonce_ok(nonce) or token is None:
