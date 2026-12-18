@@ -573,14 +573,16 @@ def _stop_all(on_step: Step | None) -> Stopped:
     return result
 
 
-def _tasks_held(project_id: str | None = None) -> dict[str, set[str]]:
-    """The tasks in progress, by the session each is claimed by: every project's, or one's."""
+def _tasks_held(board: str | None = None) -> dict[str, set[str]]:
+    """The tasks in progress, by the session each is claimed by: every board's, or one's. An
+    agent's are on the board it reads (``fleet.board_of_row``), a hub's say, which need not be
+    its project's."""
     held: dict[str, set[str]] = {}
     with contextlib.suppress(Exception), store_session() as store:
         ids = (
             [project.id for project in store.list_projects(all=True, include_forgotten=True)]
-            if project_id is None
-            else [project_id]
+            if board is None
+            else [board]
         )
         for task in (task for one in ids for task in store.team_tasks(one, status="doing")):
             if task.claimed_by is not None:
@@ -626,7 +628,7 @@ def _pause_one(
     else:
         result.paused.append(receipt.agent)
         if agent.session_id is not None:  # what it finished, or took up, before this
-            held = _tasks_held(project.id).get(agent.session_id, set())
+            held = _tasks_held(fleet_service.board_of_row(agent)).get(agent.session_id, set())
             result.on_tasks[agent.session_id] = held
 
 

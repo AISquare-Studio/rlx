@@ -567,6 +567,58 @@ def test_an_agent_resumed_that_then_would_not_stop_is_left_running_alone(
     ]
 
 
+@pytest.mark.parametrize("choice", ["stop", "restart"])
+def test_an_agent_on_a_hub_s_board_gets_its_task_back_too(
+    crew: Crew, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, choice: str
+) -> None:
+    """An agent of alpha spawned under a hub claims its tasks on the hub's board, beta's here.
+    What it held was read off alpha's, which has none of them, so a task its own exit let go was
+    not given back (board 13629)."""
+    task = _add_task(crew.fleet.beta, "the hub's work, done in alpha")
+    with monkeypatch.context() as under:
+        under.setenv("AISQUARE_TEAM_HUB", str(crew.fleet.beta.root))
+        agent = fleet_service.spawn(crew.fleet.alpha, "tester", worktree=False).agent
+    assert (agent.project_id, agent.board) == (crew.fleet.alpha.id, crew.fleet.beta.id)
+    _board_session(agent.model_copy(update={"project_id": agent.board}), "working")
+    transcript = tmp_path / "transcripts" / f"{agent.session_id}.jsonl"
+    transcript.write_text('{"type":"user"}\n', encoding="utf-8")
+    _with_transcript(agent, transcript)
+    _claim(agent, task)
+    pause, close = fleet_service.pause_agent, fleet_service._kill_fleet_sessions
+    let_go: list[str] = []
+
+    def paused(where: ProjectInfo, label: str, **kwargs: Any) -> Any:
+        if kwargs["agent_id"] == crew.agents["beta/manager"].id:
+            raise fleet_service.FleetError("a dialog is open")  # so the server is still up
+        return pause(where, label, **kwargs)
+
+    def closed(*args: Any, **kwargs: Any) -> None:
+        if let_go:
+            return close(*args, **kwargs)
+        fleet_service.restart(
+            crew.fleet.alpha, agent.label, agent_id=agent.id, spawned_by="user", verb="resume"
+        )
+        close(*args, **kwargs)
+        team_service.hook_session_end(str(agent.session_id), agent.cwd)
+        let_go.append(_task(task).status)
+
+    monkeypatch.setattr(fleet_service, "pause_agent", paused)
+    monkeypatch.setattr(fleet_service, "_kill_fleet_sessions", closed)
+    monkeypatch.setattr(quit_choices, "server_pid", lambda srv=None: None)
+
+    if choice == "stop":
+        quit_choices.stop_agents()
+        waits = _newest(crew.fleet.alpha, agent.label)
+        assert waits.paused_at is not None and _is_on(task, waits, for_days=1000)
+        quit_choices.bring_back_waiting()
+    else:
+        quit_choices.restart_agents()
+
+    assert let_go == ["todo"], "the premise: its hook gave the task to the hub's board"
+    back = _newest(crew.fleet.alpha, agent.label)
+    assert back.ended_at is None and _is_on(task, back)
+
+
 def test_a_task_another_took_meanwhile_stays_theirs(crew: Crew) -> None:
     """Let go by the agent's own exit, and claimed by a looper before the stop had recorded it."""
     held = {crew.review.id}
