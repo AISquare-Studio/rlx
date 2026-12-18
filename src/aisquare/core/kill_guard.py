@@ -218,7 +218,7 @@ def _stops(what: str) -> _Refused:
     return _Refused(f"rlx refused {what}: it can stop other agents' processes. {SAFE_WAY}")
 
 
-def _unread(what: str) -> _Refused:
+def _unreadable(what: str) -> _Refused:
     return _Refused(
         f"rlx refused {what}, which it cannot read before it runs: spell it out. {SAFE_WAY}"
     )
@@ -246,7 +246,7 @@ def _verdict(text: str, line: _Line, *, depth: int) -> None:
     if not text.strip():
         return
     if depth > _DEPTH:
-        raise _unread("a command nested deeper than it reads")
+        raise _unreadable("a command nested deeper than it reads")
     script = _parse(text)
     for body in script.nested:
         _verdict(body, line, depth=depth + 1)
@@ -720,7 +720,7 @@ def _program(word: str) -> str:
     return name[:-4] if name.endswith(".exe") else name
 
 
-def _named(word: _Word, line: _Line) -> str:
+def _spelled_values(word: _Word, line: _Line) -> str:
     """``word``'s text with each parameter it expands that the line spells out, in its value."""
     if not word.params:
         return word.text
@@ -733,7 +733,7 @@ def _named(word: _Word, line: _Line) -> str:
     return _PARAM_REF.sub(value, word.text)
 
 
-def _left(word: _Word, text: str) -> list[str]:
+def _params_left(word: _Word, text: str) -> list[str]:
     """The parameters ``word`` expands still in ``text``: none the line spelled out."""
     if not word.params:
         return []
@@ -746,15 +746,15 @@ def _programs(word: _Word, line: _Line) -> list[str] | None:
     it); ``None`` for one a parameter from the environment names (``$PYTHON``). Raises where
     the shell would put in its name what the guard cannot read."""
     if word.braced or word.arith or word.procsub:
-        raise _unread("a program name")
-    text = _named(word, line)
+        raise _unreadable("a program name")
+    text = _spelled_values(word, line)
     last = text.rsplit("/", 1)[-1]
     if _SUB in last:
-        raise _unread("a program name")
-    left = _left(word, last)
+        raise _unreadable("a program name")
+    left = _params_left(word, last)
     if left:
         if any(name in line.names for name in left):  # the line set it, to what it cannot read
-            raise _unread("a program name")
+            raise _unreadable("a program name")
         return None
     if word.bare[:1] == [True] and text.startswith("="):
         text = text[1:]  # zsh's `=name`: the path of the program named
@@ -766,7 +766,7 @@ def _programs(word: _Word, line: _Line) -> list[str] | None:
         if globbed or len(texts) > 1:
             reached = sorted(guarded for guarded in _GUARDED if fnmatch.fnmatchcase(guarded, name))
             if reached:
-                raise _unread(f"a program name that can be {reached[0]}")
+                raise _unreadable(f"a program name that can be {reached[0]}")
         names.append(name)
     return names
 
@@ -810,12 +810,12 @@ def _runs(
             return
         if name == "eval":
             if any(word.unread() or word.params for word in args):
-                raise _unread("eval of what an expansion gives")
+                raise _unreadable("eval of what an expansion gives")
             _verdict(" ".join(word.text for word in args), line, depth=depth + 1)
             return
         if name in ("source", "."):
             if any(word.procsub or _from_input(word.text) for word in args[:1]):
-                raise _unread("a script sourced from a command's output")
+                raise _unreadable("a script sourced from a command's output")
             return  # a file: out of sight, as every program's code is
         if name == "trap":
             if args and not args[0].text.startswith("-"):
@@ -831,7 +831,7 @@ def _runs(
         if name == "watch":
             rest = _after_options(args, _WATCH_VALUED, 0)
             if any(word.unread() for word in rest):
-                raise _unread("a command watch is handed")
+                raise _unreadable("a command watch is handed")
             _verdict(" ".join(word.text for word in rest), line, depth=depth + 1)
             return
         if name == "flock":
@@ -896,7 +896,7 @@ def _after_options(args: Sequence[_Word], valued: frozenset[str], positional: in
     return list(args[at + positional :])
 
 
-def _part_of(word: _Word, text: str) -> _Word:
+def _word_cut(word: _Word, text: str) -> _Word:
     """A word of the text ``text`` cut from ``word``, with what it holds."""
     return _Word(
         text=text,
@@ -921,7 +921,7 @@ def _env(args: Sequence[_Word]) -> tuple[_Word | None, list[_Word]]:
             at += 1
             break
         if text.startswith("--split-string="):
-            return _part_of(word, text.partition("=")[2]), []
+            return _word_cut(word, text.partition("=")[2]), []
         if text in ("-S", "--split-string"):
             return (args[at + 1] if at + 1 < len(args) else None), []
         if text.startswith("--"):
@@ -933,7 +933,7 @@ def _env(args: Sequence[_Word]) -> tuple[_Word | None, list[_Word]]:
                 if text[index] == "S":
                     attached = text[index + 1 :]
                     if attached:
-                        return _part_of(word, attached), []
+                        return _word_cut(word, attached), []
                     return (args[at + 1] if at + 1 < len(args) else None), []
                 if text[index] in "uCP":
                     step = 1 if index + 1 < len(text) else 2
@@ -951,7 +951,7 @@ def _script_word(word: _Word, line: _Line, *, depth: int) -> None:
     """Read the script ``word`` hands a shell (``-c``, a trap's action, ``env -S``): refused
     when an expansion it cannot read would be part of it."""
     if word.unread():
-        raise _unread("a script an expansion is part of")
+        raise _unreadable("a script an expansion is part of")
     _verdict(word.text, line, depth=depth + 1)
 
 
@@ -973,7 +973,7 @@ def _shell_options(args: Sequence[_Word]) -> tuple[_Word | None, bool, list[_Wor
             at += 1
             break
         if text.startswith("--command="):
-            return _part_of(args[at], text.partition("=")[2]), False, []
+            return _word_cut(args[at], text.partition("=")[2]), False, []
         if text.startswith("--"):
             at += 1
             continue
@@ -1007,19 +1007,19 @@ def _shell(
         return
     if operands and not from_input:
         if operands[0].procsub or _from_input(operands[0].text):
-            raise _unread("a script a command prints into a shell")
+            raise _unreadable("a script a command prints into a shell")
         return
     for feed in feeds:  # `bash <<EOF`, `sh -s <<< "…"`: the script is its input
         _verdict(feed, line, depth=depth + 1)
     if feeds or not upstream:
         return
-    printed = _printed(upstream)
+    printed = _piped_text(upstream)
     if printed is None:
-        raise _unread("a script a command prints into a shell")
+        raise _unreadable("a script a command prints into a shell")
     _verdict(printed, line, depth=depth + 1)
 
 
-def _printed(upstream: Sequence[_Command]) -> str | None:
+def _piped_text(upstream: Sequence[_Command]) -> str | None:
     """What a pipeline's commands print, where it spells it out: one ``echo`` or ``printf`` of
     words with nothing to expand. ``None`` for anything else."""
     if len(upstream) != 1:
@@ -1041,7 +1041,7 @@ def _su(args: Sequence[_Word], line: _Line, *, depth: int) -> None:
             _script_word(args[at + 1], line, depth=depth)
             return
         if text.startswith(("--command=", "--session-command=")):
-            _script_word(_part_of(args[at], text.partition("=")[2]), line, depth=depth)
+            _script_word(_word_cut(args[at], text.partition("=")[2]), line, depth=depth)
             return
         at += 2 if text in _SU_VALUED else 1
 
@@ -1121,21 +1121,21 @@ def _kill(args: Sequence[_Word], line: _Line, *, from_input: bool) -> None:
 
 def _kill_target(word: _Word, line: _Line) -> None:
     if word.procsub or word.braced or word.arith or word.bare_any("*?["):
-        raise _unread("a kill of a target an expansion gives")
-    text = _named(word, line)
+        raise _unreadable("a kill of a target an expansion gives")
+    text = _spelled_values(word, line)
     if word.subs:
         if text.strip() == "-" + _SUB and len(word.subs) == 1:
             _group_read(word.subs[0], line)  # `-$(ps -o pgid= -p <pid>)`
             return
         if text.lstrip().startswith("-"):
-            raise _unread("a kill of a process group a command prints")
+            raise _unreadable("a kill of a process group a command prints")
         line.loose = True
         return
-    if _left(word, text):
+    if _params_left(word, text):
         if text.strip() in _OWN_JOB:
             return
         if text.lstrip().startswith("-"):
-            raise _unread("a kill of a process group a parameter holds")
+            raise _unreadable("a kill of a process group a parameter holds")
         line.loose = True
         return
     for each in _brace_words(text) if word.bare_any("{") else [text]:
@@ -1163,20 +1163,20 @@ def _group_read(body: str, line: _Line) -> None:
     script = _parse(body)
     pipelines = [pipeline for pipeline in script.pipelines if any(c.words for c in pipeline)]
     if script.nested or len(pipelines) != 1:
-        raise _unread("a kill of a process group a command prints")
+        raise _unreadable("a kill of a process group a command prints")
     first, *rest = pipelines[0]
     words = first.words
     if not words or _program(words[0].text) != "ps" or not _ps_by_pid(words[1:]):
-        raise _unread("a kill of a process group a command prints")
+        raise _unreadable("a kill of a process group a command prints")
     if not any("pgid" in word.text for word in words) or any(
         not c.words or _program(c.words[0].text) not in _FORMATTERS for c in rest
     ):
-        raise _unread("a kill of a process group a command prints")
+        raise _unreadable("a kill of a process group a command prints")
     pid = _pid_asked(words[1:])
     if pid in _OWN_JOB:
         return
     if pid is None or not pid.isdigit():
-        raise _unread("a kill of a process group a command prints")
+        raise _unreadable("a kill of a process group a command prints")
     group = _group_of(int(pid))
     if group is not None:
         _kill_number(str(-group), line)

@@ -359,21 +359,24 @@ def flagged_in(store: ContextStore, project_id: str, now: datetime) -> bool:
     """Whether a listing of ``project_id`` would flag a row (:func:`revive_flags`): one rlx is
     bringing back, or one left for the person. A reader that lists only projects with a live
     row (the needs scan) lists this one too: an incident that ends every agent leaves none
-    live, and their rows must still say ``reviving``, never crashed."""
+    live, and their rows must still say ``reviving``, never crashed. Reads the project's rows
+    that ended within :data:`KEEP_MARKS`, the longest a flag lasts, and none of its history."""
+    rows = store.fleet_agents_ended_since(project_id, now - KEEP_MARKS)
+    newest = {row.label: row.id for row in rows}  # oldest first: each label's last is its newest
+    killed = [
+        row
+        for row in rows
+        if row.ended_by == "died" and row.paused_at is None and killed_by_signal(row.exit_status)
+    ]
+    if not killed:
+        return False
     marks = revive_marks(store)
     on_hold = revive_held(store, now) is not None
-    for row in store.fleet_label_heads():
-        if (
-            row.project_id != project_id
-            or row.ended_at is None
-            or row.ended_by != "died"
-            or row.paused_at is not None
-            or not killed_by_signal(row.exit_status)
-        ):
-            continue
-        if _flag_of(row, marks.get(row.id), now, head=True, on_hold=on_hold) is not None:
-            return True
-    return False
+    return any(
+        _flag_of(row, marks.get(row.id), now, head=newest[row.label] == row.id, on_hold=on_hold)
+        is not None
+        for row in killed
+    )
 
 
 # --- the look -----------------------------------------------------------------------------------
