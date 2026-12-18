@@ -2,8 +2,8 @@
 
 Single-call suites lie (the fixer notes on issue #19): the misrouting and
 lying-success bugs only surfaced under many concurrent writers with reader
-loops hammering the same store. This harness drives the REAL CLI as
-subprocesses — 8 writers x 25 mixed writes against ONE shared isolated
+loops hammering the same store. This harness drives the REAL CLI from
+processes of its own — 8 writers x 25 mixed writes against ONE shared isolated
 ``AISQUARE_HOME`` while time-boxed reader loops (the #19 repro signature)
 run alongside — and holds the #20 delivery contract in bulk:
 
@@ -21,17 +21,30 @@ run alongside — and holds the #20 delivery contract in bulk:
     write that gave up waiting on the lock is the runner's, and up to
     ``MAX_LOCKED_ON_WINDOWS`` of them pass (:func:`_why_the_drops_fail`); (a)
     and (b) still hold every write there.
+
+What makes it a storm is writers meeting at the store's one lock, and what it cost was
+starting Python: each write was a process of its own, about a second of import for the
+tens of milliseconds it held the lock. So each writer and reader runs the CLI's entry point
+again and again in one process (:class:`_WarmCli`), and starts one anew for a call in
+``FRESH_EVERY``: the same eight writers and 200 writes, which meet at the lock as often or
+more, for a quarter of the CPU. And on Linux, whose runners have four cores, the storm keeps
+to half of them (:func:`_keep_to_half_the_cores`). Started anew for every call it held all
+four for 160 s, and the tests beside it ran two to four times as long as elsewhere: one
+page's took 48 s for its 18 s, and failed on its own 30 s wait (CI 50251050489).
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
@@ -46,40 +59,32 @@ from tests.budgets import budget
 
 WRITERS = 8
 WRITES_PER_WRITER = 25
+#: One call in this many starts a process of its own, as a person's shell and an agent's do:
+#: 22 of the 200 writes, of every kind and all through the storm. The rest are run in their
+#: writer's or reader's one process (:class:`_WarmCli`). Odd, so that a reader's two reads
+#: take turns at it.
+FRESH_EVERY = 9
 READERS = 2
 #: The CI budget for the whole storm, NOT the pathology detector. It is the clock
-#: ``elapsed`` reads, from the readers' start to their end: the 280 CLI starts
-#: inside the box (200 writes, 80 reads). A hung call fails at ``_CLI_TIMEOUT``. A
+#: ``elapsed`` reads, from the readers' start to their end: the 200 writes, and the reads
+#: made beside them. A hung call fails at ``_CLI_TIMEOUT``. A
 #: lock convoy does not: a write that waits on the store's lock past its busy
 #: timeout (:func:`_busy_ms`: the product's 5 s, 15 s on Windows) exits ``store_locked``,
 #: so a convoy is a storm of loud drops inside both limits, and ``MAX_DROPPED`` is what
 #: fails it (on Windows, ``MAX_LOCKED_ON_WINDOWS``: :func:`_why_the_drops_fail`). So this
 #: box only has to hold what a healthy run costs on the slowest
 #: machine that runs it.
-#: Measured: 11.7 s on a 16-core workstation; 61.6 s and 61.7 s on GitHub's
-#: two-core ubuntu-latest runners (a4975fd on #108, c0946fb on main) against the
-#: 60 s this was set to when the CLI imported less — 200 CLI invocations at ~0.3 s
-#: of import each, eight abreast on two cores, is a minute. Three times that,
-#: 180 s, kept the box a guard against the catastrophic and stopped it grading the
-#: runner, until the storm grew with the CLI. In pytest's durations (the whole
-#: test: ``team on``, the storm and the read-back), CI went 54.5 s (2026-10) ->
-#: 98.8 -> 127.5 -> 117.9 -> 133.5 s (2026-11-27), and rc's push run 46171646076
-#: (2026-11-28) took 144, 151, 167 and 196 s on its four Linux legs (py3.12,
-#: captain-off, py3.11 proxy-down, py3.13 proxy-up); on the last, the box read
-#: 190.0 s and failed 180 s. 0.10.2 itself added ~4% a start (#73, medians of 10
-#: on one Mac: `import aisquare.cli.app` 263 -> 277 ms; the storm's own commands
-#: 381 -> 395 ms); the rest is the runner, one tree spanning 144-196 s in one run.
-#: 400 s is twice the slowest healthy run measured. Beside the suite's other
-#: clocks: a test past pyproject's ``faulthandler_timeout`` (300 s) dumps every
-#: thread's stack to stderr and runs on, so a storm that passes in 300-400 s leaves
-#: stacks in the log that are a slow storm's, not a hang's. The Windows leg is held
-#: to ``budget(TIME_BOX_SECONDS)`` (tests/budgets.py), 1200 s, 20 of its job's 25
-#: minutes: barely a box there, so ``MAX_LOCKED_ON_WINDOWS`` (writes that gave up on the
-#: lock), ``MAX_DROPPED`` (every other drop) and ``_CLI_TIMEOUT`` (90 s there, room for a
-#: write that waits its 15 s for the lock twice) are what hold that leg.
-#: The storm took 86-143 s on eight windows-latest runs, 191.7 s on a ninth (job
-#: 108259151826) and 195 s in 46171646076.
-TIME_BOX_SECONDS = 400.0
+#: Measured beside the storm it replaced, which started a process for each of its 280 calls,
+#: in turn on the same four Linux cores: 23 s for that one's 53 s, 44 s of CPU for 184 s, on
+#: 1.9 cores for 3.4. That one took up to 196 s on CI's Linux legs (46171646076) and had a box
+#: of twice that, 400 s; this is half of it, as the storm takes under half the time. Under
+#: pyproject's ``faulthandler_timeout`` (300 s) too, past which a test that only runs long
+#: leaves every thread's stack in the log, as a hang does. The Windows leg is held to
+#: ``budget(TIME_BOX_SECONDS)`` (tests/budgets.py), 600 s of its job's 25 minutes: barely a box
+#: there, where the old storm took 86-195 s, so ``MAX_LOCKED_ON_WINDOWS`` (writes that gave up
+#: on the lock), ``MAX_DROPPED`` (every other drop) and ``_CLI_TIMEOUT`` (90 s there, room for
+#: a write that waits its 15 s for the lock twice) are what hold that leg.
+TIME_BOX_SECONDS = 200.0
 #: How many of the storm's 200 writes may drop: none. Measured on one Mac (#73),
 #: three healthy storms dropped 0 of 200 (31-37 s in pytest's durations); in each
 #: one's 265 write transactions, the longest wait for the store's lock was 6-10 ms
@@ -167,38 +172,122 @@ def _base_env(home: Path) -> dict[str, str]:
     return env
 
 
-def _cli(args: list[str], *, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _cli(
+    args: list[str], *, cwd: Path, env: dict[str, str], limit: float = _CLI_TIMEOUT
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-m", "aisquare", *args],
         cwd=cwd,
         env=env,
         capture_output=True,
         text=True,
-        timeout=budget(_CLI_TIMEOUT),
+        timeout=budget(limit),
     )
+
+
+_WARM_SCRIPT = """\
+import io
+import json
+import sys
+import traceback
+from contextlib import redirect_stderr, redirect_stdout
+
+from aisquare.cli.app import main
+
+answers = sys.stdout
+for asked in sys.stdin:
+    sys.argv = ["aisquare", *json.loads(asked)]
+    said = [io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="") for _ in range(2)]
+    code = 0
+    with redirect_stdout(said[0]), redirect_stderr(said[1]):
+        try:
+            main(prog_name="aisquare")
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
+        except Exception:
+            traceback.print_exc()
+            code = 1
+    for stream in said:
+        stream.flush()
+    texts = [stream.buffer.getvalue().decode("utf-8") for stream in said]
+    print(json.dumps([code, *texts]), file=answers, flush=True)
+"""
+
+
+class _WarmCli:
+    """The CLI in one process that stays: each call runs ``cli.app.main``, the entry point of
+    ``python -m aisquare``, on its own arguments, and answers with the exit code and the output
+    a process of its own would have ended with. Each command opens the store and closes it, as
+    there; only Python and its imports are kept."""
+
+    def __init__(self, *, cwd: Path, env: dict[str, str]) -> None:
+        self._process = subprocess.Popen(
+            [sys.executable, "-c", _WARM_SCRIPT],
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+
+    def __enter__(self) -> _WarmCli:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._process.kill()  # between two calls, or past the one that hung
+        self._process.communicate()
+
+    def __call__(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+        process, limit = self._process, budget(_CLI_TIMEOUT)
+        assert process.stdin is not None and process.stdout is not None
+        hung = threading.Timer(limit, process.kill)
+        hung.start()
+        try:
+            process.stdin.write(json.dumps(args) + "\n")
+            process.stdin.flush()
+            answer = process.stdout.readline()
+        finally:
+            hung.cancel()
+        assert answer, f"no answer to {args}: the writer crashed, or hung for {limit:.0f} s"
+        code, stdout, stderr = json.loads(answer)
+        return subprocess.CompletedProcess(args, code, stdout, stderr)
+
+
+def _keep_to_half_the_cores() -> None:
+    """On Linux, this thread and every process it starts run on the first half of the cores
+    this one may use, so the storm leaves the tests beside it the rest. A thread's own mask
+    there, so nothing else of the suite is held to it; macOS and Windows have no such call."""
+    if sys.platform == "linux":
+        cores = sorted(os.sched_getaffinity(0))
+        os.sched_setaffinity(0, cores[: max(1, len(cores) // 2)])
 
 
 def _writer(index: int, *, project: Path, env: dict[str, str]) -> list[WriteResult]:
     """25 mixed writes: note → task add → review that task, repeating."""
+    with _WarmCli(cwd=project, env=env) as warm:
+        return _writes(index, warm=warm, fresh=partial(_cli, cwd=project, env=env))
+
+
+_Cli = Callable[[list[str]], subprocess.CompletedProcess[str]]
+
+
+def _writes(index: int, *, warm: _Cli, fresh: _Cli) -> list[WriteResult]:
     results: list[WriteResult] = []
     reviewable: str | None = None
     for turn in range(WRITES_PER_WRITER):
         shape = turn % 3
+        cli = fresh if (index + turn) % FRESH_EVERY == 0 else warm
         if shape == 1:
             marker = f"bulk-task w{index} t{turn} {uuid.uuid4().hex[:8]}"
-            proc = _cli(["--json", "task", "add", marker], cwd=project, env=env)
+            proc = cli(["--json", "task", "add", marker])
             kind = "task_add"
         elif shape == 2 and reviewable is not None:
             marker = reviewable
-            proc = _cli(
-                ["--json", "task", "review", reviewable, "--note", "bulk verify"],
-                cwd=project,
-                env=env,
-            )
+            proc = cli(["--json", "task", "review", reviewable, "--note", "bulk verify"])
             kind = "task_review"
         else:
             marker = f"bulk-note w{index} t{turn} {uuid.uuid4().hex[:8]}"
-            proc = _cli(["--json", "note", marker], cwd=project, env=env)
+            proc = cli(["--json", "note", marker])
             kind = "note"
         payload = _json_or_none(proc.stdout)
         delivered = payload is not None and payload.get("delivered") is True
@@ -293,38 +382,21 @@ def _shape_of(batch: list[WriteResult]) -> list[str]:
     return shapes
 
 
-_READER_SCRIPT = """\
-import subprocess
-import sys
-
-# The #19 repro signature, in Python rather than `seq | while read` + `timeout`:
-# separate short-lived processes hammering one store, each call time-boxed, each
-# failure swallowed (the shell's `|| true`). Driving it from Python keeps the
-# repro identical on every platform instead of only where coreutils exists.
-iterations = int(sys.argv[1])
-for _ in range(iterations):
-    for args in (["board"], ["--json", "task", "list"]):
-        try:
-            subprocess.run(
-                [sys.executable, "-m", "aisquare", *args],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-            )
-        except (subprocess.TimeoutExpired, OSError):
-            pass
-"""
-
-
-def _reader_loop(project: Path, env: dict[str, str], iterations: int) -> subprocess.Popen[bytes]:
-    """The #19 repro signature: a read loop with per-call timeouts."""
-    return subprocess.Popen(
-        [sys.executable, "-c", _READER_SCRIPT, str(iterations)],
-        cwd=project,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+def _reader(written: threading.Event, *, project: Path, env: dict[str, str]) -> int:
+    """The #19 repro signature, a read loop beside the writers for as long as they write: how
+    many reads it made. A short-lived process's read is time-boxed, and its failure swallowed
+    (the shell's ``|| true``)."""
+    reads = 0
+    with _WarmCli(cwd=project, env=env) as warm:
+        while not written.is_set():
+            args = ["board"] if reads % 2 else ["--json", "task", "list"]
+            if reads % FRESH_EVERY:
+                warm(args)
+            else:
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    _cli(args, cwd=project, env=env, limit=5)
+            reads += 1
+    return reads
 
 
 class _ProbeUnavailable(RuntimeError):
@@ -407,6 +479,60 @@ def test_a_call_has_room_to_wait_on_the_lock_twice_before_it_counts_as_hung(
     _cli(["note", "x"], cwd=tmp_path, env=_base_env(tmp_path))
     assert asked["timeout"] == seconds
     assert asked["timeout"] > 2 * int(_base_env(tmp_path)["AISQUARE_DB_BUSY_MS"]) / 1000
+
+
+@pytest.mark.parametrize(
+    ("args", "code"),
+    [
+        (["--version"], 0),
+        (["--json", "task", "list"], 0),
+        (["--json", "task", "show", "nothing"], 1),
+        (["--json", "task", "nothing"], 2),
+    ],
+)
+def test_a_warm_call_answers_as_a_process_of_its_own_does(
+    args: list[str], code: int, tmp_path: Path
+) -> None:
+    """:class:`_WarmCli` is the storm's stand-in for a process a call, so it says what one
+    would: the exit code, stdout and stderr, and the same again on its second call."""
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    where: dict[str, Any] = {"cwd": tmp_path / "repo", "env": _base_env(tmp_path / "home")}
+    assert _cli(["team", "on"], **where).returncode == 0
+    alone = _cli(args, **where)
+    assert alone.returncode == code, alone.stdout + alone.stderr
+    with _WarmCli(**where) as warm:
+        for answer in (warm(args), warm(args)):
+            assert (answer.returncode, answer.stdout, answer.stderr) == (
+                alone.returncode,
+                alone.stdout,
+                alone.stderr,
+            )
+
+
+def test_a_warm_call_that_hangs_fails_its_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ended at ``_CLI_TIMEOUT`` and said, as a process of its own is: never a storm that
+    waits for good."""
+    monkeypatch.setattr(sys.modules[__name__], "_WARM_SCRIPT", "import time; time.sleep(60)")
+    monkeypatch.setattr(sys.modules[__name__], "_CLI_TIMEOUT", 0.2)
+    with (
+        _WarmCli(cwd=tmp_path, env=_base_env(tmp_path)) as warm,
+        pytest.raises(AssertionError, match=r"no answer to \['note', 'x'\]"),
+    ):
+        warm(["note", "x"])
+
+
+def test_the_storm_keeps_to_half_the_cores_and_leaves_the_suite_all_of_them() -> None:
+    """Its threads and the processes they start, and nothing else of this one."""
+    if sys.platform != "linux":
+        pytest.skip("only Linux gives a thread its own cores")
+    count = "import os; print(len(os.sched_getaffinity(0)))"
+    mine = os.sched_getaffinity(0)
+    with ThreadPoolExecutor(1, initializer=_keep_to_half_the_cores) as pool:
+        storms = pool.submit(subprocess.check_output, [sys.executable, "-c", count], text=True)
+        assert int(storms.result()) == max(1, len(mine) // 2)
+    assert os.sched_getaffinity(0) == mine
 
 
 def _write(kind: str, *, error: str | None = None) -> WriteResult:
@@ -516,34 +642,19 @@ def test_bulk_concurrent_writes_never_lose_a_confirmed_write(tmp_path: Path) -> 
     except _ProbeUnavailable:
         daemons_before = None
     started = time.monotonic()
-    readers = [_reader_loop(project, env, iterations=20) for _ in range(READERS)]
-    try:
-        with ThreadPoolExecutor(max_workers=WRITERS) as pool:
-            batches = list(pool.map(partial(_writer, project=project, env=env), range(WRITERS)))
-    finally:
+    written = threading.Event()
+    with ThreadPoolExecutor(WRITERS + READERS, initializer=_keep_to_half_the_cores) as pool:
+        readers = [pool.submit(_reader, written, project=project, env=env) for _ in range(READERS)]
         try:
-            for reader in readers:
-                reader.wait(timeout=60)
+            batches = list(pool.map(partial(_writer, project=project, env=env), range(WRITERS)))
         finally:
-            # A reader loop still running a minute after the writers fails the
-            # test (the `TimeoutExpired` above), and is killed so that it starts
-            # no more calls against this store and, on Windows, stops holding the
-            # temp directory it runs in against pytest's cleanup. Readers make 40
-            # calls to a writer's 25, and the storm's first windows-latest runs
-            # are this release's (review of the #203 tests-ci fixes, round 1).
-            # The one CLI call a loop has in flight is its own process and is
-            # NOT killed with it: it runs until that call ends, with nothing left
-            # to enforce the call's 5 s limit. Killing the tree would need the
-            # readers in a process group of their own, which would also keep a
-            # Ctrl-C at the terminal from reaching them (round 2).
-            for reader in readers:
-                if reader.poll() is None:
-                    reader.kill()
-                    reader.wait()
+            written.set()
+        reads = [reader.result() for reader in readers]
     elapsed = time.monotonic() - started
 
     results = [result for batch in batches for result in batch]
     assert len(results) == WRITERS * WRITES_PER_WRITER
+    assert all(reads), "control: every reader read while the writers wrote"
 
     # The success marker and the exit code must always agree — an exit-0
     # write without a receipt (or a receipt on a failed write) is exactly
