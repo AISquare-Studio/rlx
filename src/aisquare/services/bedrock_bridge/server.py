@@ -10,8 +10,9 @@ in :data:`API_KEY_HEADER` or ``Authorization: Bearer``, as Claude Code sends its
   inside the bridge is still answered (a 500, or an error event in a stream that began).
 - ``POST /v1/messages/count_tokens``: 404, which Claude Code takes as a gateway without
   one and counts with its own estimate (Bedrock counts no tokens for Ergo).
-- ``HEAD`` (Claude Code's warming probe, ``/api/hello``): 200, empty, no token needed; a
-  403 under a Host name that is not loopback's, as on every route.
+- ``HEAD`` (Claude Code's warming probe, ``/api/hello``): 200, empty, no token needed.
+- Under a Host name that is not loopback's, on every route: a bare 403 that names nothing
+  (no body, no ``Server`` header), before the token is looked at.
 - ``GET /_bridge/proof?nonce=<hex>``: no token needed, and none given: the HMAC of the nonce,
   this port and this pid under the slot's token (:func:`proof`), which ``lifecycle`` checks
   before it sends the token to a port, so a program that took the slot's port never gets it.
@@ -941,10 +942,20 @@ class Handler(BaseHTTPRequestHandler):
         name = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]", 1)[0] + "]"
         return name in ("127.0.0.1", "localhost", "[::1]")
 
+    def _foreign(self) -> None:
+        """The answer under a Host name that is not loopback's, on every route: a bare 403,
+        with no body and no ``Server`` header, so it names nothing to whoever asked. Its body,
+        if any, is unread, so the connection closes."""
+        self.close_connection = True
+        self._answered = True
+        self.send_response_only(403)
+        self.send_header("content-length", "0")
+        self.send_header("connection", "close")
+        self.end_headers()
+
     def _refused(self) -> bool:
         if not self._local_host():
-            self.close_connection = True  # its body is unread
-            self._error(403, "the bridge answers only requests made to 127.0.0.1")
+            self._foreign()
             return True
         if not self._authorized():
             self.close_connection = True  # its body is unread
@@ -1002,13 +1013,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         """Claude Code's warm-up (``HEAD`` to its base URL, ``Host: 127.0.0.1:<port>``): a bare
         200, asked without the token as it is sent. Under any other Host name it is refused
-        as every route is, with no body."""
+        as every route is (:meth:`_foreign`)."""
         self._fresh()
         if not self._local_host():
-            self.close_connection = True
-            self.send_response(403)
-            self.send_header("content-length", "0")
-            self.end_headers()
+            self._foreign()
             return
         self.send_response(200)
         self.send_header("content-length", "0")
@@ -1044,7 +1052,7 @@ class Handler(BaseHTTPRequestHandler):
     def _prove(self) -> None:
         """The proof that this listener holds the slot's token, asked without it."""
         if not self._local_host():
-            self._error(403, "the bridge answers only requests made to 127.0.0.1")
+            self._foreign()
             return
         nonce = (parse_qs(urlsplit(self.path).query).get("nonce") or [""])[0]
         token = self.server.local_token()
