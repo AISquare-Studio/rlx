@@ -23,14 +23,17 @@ _FLAGS: Final = (
 )
 
 
-def open_regular(path: Path) -> BinaryIO:
+def open_regular(path: Path, *, asked: bool = False) -> BinaryIO:
     """``path`` open for reading its bytes, as ``path.open("rb")`` opens it, when it is a regular
     file: asked before it is opened, and again of what was opened. ``OSError`` otherwise, whose
-    words are :data:`NOT_REGULAR` for a pipe, a folder, a socket or a device."""
-    _refuse_unless_regular(os.stat(path), path)
+    words are :data:`NOT_REGULAR` for a pipe, a folder, a socket or a device. ``asked``: by the
+    caller, of a stat of its own (:func:`refuse_unless_regular`), or it opens a file of rlx's
+    own; the open waits on nothing either way."""
+    if not asked:
+        refuse_unless_regular(os.stat(path), path)
     descriptor = os.open(path, _FLAGS)
     try:
-        _refuse_unless_regular(os.fstat(descriptor), path)
+        refuse_unless_regular(os.fstat(descriptor), path)
         return os.fdopen(descriptor, "rb")
     except BaseException:
         os.close(descriptor)
@@ -43,7 +46,8 @@ def read_regular(path: Path) -> bytes:
         return handle.read()
 
 
-def _refuse_unless_regular(info: os.stat_result, path: Path) -> None:
+def refuse_unless_regular(info: os.stat_result, path: Path) -> None:
+    """``OSError`` (:data:`NOT_REGULAR`) unless ``info``, ``path``'s stat, is a regular file's."""
     if not stat.S_ISREG(info.st_mode):
         code = errno.EISDIR if stat.S_ISDIR(info.st_mode) else errno.EINVAL
         raise OSError(code, NOT_REGULAR, str(path))

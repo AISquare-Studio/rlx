@@ -85,6 +85,7 @@ def test_a_regular_file_is_read_as_it_is_and_a_missing_one_is_missing(tmp_path: 
         pytest.param(agents.settings_for_write, id="settings_for_write"),
         pytest.param(lambda path: sharing.read_settings(path, "it"), id="sharing"),
         pytest.param(lambda path: parsed_files.parsed(path, parsed_files.json_object), id="parsed"),
+        pytest.param(parsed_files.read_signed, id="markers"),
     ],
 )
 def test_every_settings_reader_refuses_what_is_no_file_in_words(
@@ -101,7 +102,7 @@ def test_a_pipe_put_there_after_the_check_is_not_waited_on_either(
     path = tmp_path / "settings.json"
     path.write_text("{}", encoding="utf-8")
     checks: list[os.stat_result] = []
-    real = regular_files._refuse_unless_regular
+    real = regular_files.refuse_unless_regular
 
     def swapped(info: os.stat_result, where: Path) -> None:
         real(info, where)
@@ -109,6 +110,6 @@ def test_a_pipe_put_there_after_the_check_is_not_waited_on_either(
             put_no_file(path, "pipe")
         checks.append(info)
 
-    monkeypatch.setattr(regular_files, "_refuse_unless_regular", swapped)
+    monkeypatch.setattr(regular_files, "refuse_unless_regular", swapped)
     with pytest.raises(OSError, match="not a regular file"):
         in_time(lambda: regular_files.read_regular(path), path)

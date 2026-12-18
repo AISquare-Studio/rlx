@@ -92,13 +92,18 @@ def _stat_signature(stat: os.stat_result) -> Signature:
 
 
 def _stat(path: Path) -> Signature:
-    """The signature ``os.stat`` gives the path now."""
-    return _stat_signature(os.stat(path))
+    """The signature ``os.stat`` gives the path now; ``OSError`` for a path that is no regular
+    file (``regular_files``), so none is opened after it."""
+    info = os.stat(path)
+    regular_files.refuse_unless_regular(info, path)
+    return _stat_signature(info)
 
 
 def _read(path: Path) -> tuple[Signature, bytes]:
-    """The bytes of the file at ``path``, and the signature of the file they were read from."""
-    with regular_files.open_regular(path) as handle:
+    """The bytes of the file at ``path``, and the signature of the file they were read from.
+    :func:`parsed` has asked :func:`_stat` first, and a marker's reader, whose file is rlx's
+    own, pays for no stat more (tests/test_kimi_launch_cost.py)."""
+    with regular_files.open_regular(path, asked=True) as handle:
         return _stat_signature(os.fstat(handle.fileno())), handle.read()
 
 
