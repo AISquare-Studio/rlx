@@ -652,10 +652,12 @@ functions, `{ }` and `( )`; in `sh -c` and `bash -c` (whatever options come befo
 the `-c`), `eval`, `trap`, `$(…)` and backquotes, inside double quotes too; behind variable
 prefixes such as `GIT_SSH_COMMAND=…`, wrappers such as `env`, `sudo`, `setsid` or `flock`,
 the string `env -S` splits, `find -exec`, `script -c`, `su -c`, `npx -c`, and `git -C <dir>`;
-in the command `ssh` runs on another machine and what `tmux` types into a pane or runs; and
-behind a launcher it has no list for, such as `uv run git push -f` or `poetry run`, from the
-`git`, `gh` or `sh -c` among its words. It reads short options given together
-(`curl -sX DELETE`), `$'…'` quoting and brace lists (`{a,b}`) as the shell expands them. A
+in the command `ssh` runs on another machine and what `tmux` types into a pane or runs; in
+PowerShell's `-Command` and cmd's `/c`; and behind a launcher it has no list for, such as
+`uv run git push -f` or `poetry run`, from the `git`, `gh` or `sh -c` among its words. It
+reads short options given together (`curl -sX DELETE`), `$'…'` quoting and brace lists
+(`{a,b}`) as the shell expands them. A program counts by its name in any case and at any
+path (`/usr/bin/GIT` runs git on macOS), and a URL's host in any case. A
 here-document's body is taken out of its command first, as a shell takes it, and read as a
 script of its own. It isn't a shell, so where it can't know, it asks (see below). When it
 finds one of the commands above:
@@ -691,6 +693,12 @@ harmless command rather than let through one it can't read:
 - `git $CMD` or `gh pr $ACTION`, `xargs` or `parallel` feeding `git` or `gh`, a script fed
   to a shell on stdin, a GraphQL query read from a file or a variable, and text it can't
   split into words that names `git`, `gh` or an HTTP client;
+- a brace list in the words of a `git push`, a git setting or a `gh` command (outside the
+  text of a field, a query, a body or a title), such as `git push origin {main,dev}`: read
+  as the shell expands it, and asked about too;
+- another language's code given on its command line or in a here-document, such as
+  `python3 -c`, `perl -e`, `node -e`, `ruby -e` or `osascript -e`, when its text names
+  `git` and `push`, `gh` and a merge or delete, or a write to GitHub's API;
 - an API request whose method is a variable, such as `gh api -X "$METHOD"`, on a path some
   method rewrites or deletes;
 - a `DELETE`, `PATCH`, `PUT` or `POST` (or a body) through `curl`, `wget` or `http` to a URL
@@ -703,7 +711,8 @@ harmless command rather than let through one it can't read:
 - a setting that makes a later plain push rewrite or delete: an alias that pushes, a
   remote's push refspecs, or mirroring. That covers one set with `git -c`, in
   `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_KEY_<n>`, by `git config`, or by
-  `git remote add --mirror`, and a `gh alias set` whose alias would push, delete or merge;
+  `git remote add --mirror`, a `gh alias set` whose alias would push, delete or merge, and
+  `gh alias import`;
 - shell syntax it doesn't follow (a here-document's body, a function that runs git by a
   variable) wrapped around a risky word anywhere in the text: `push` with a force, delete,
   mirror or prune flag, a `+`, `:` or `$` refspec, `pr merge`, `pr` with `--delete-branch`,
@@ -720,10 +729,11 @@ ask itself, since nobody can approve one.
 
 It is a check, not a sandbox. It reads the commands the agent runs, not the files they run,
 so some things still get past it: a push from inside a script the agent wrote, another
-language's process (`python -c`, `node -e`), an alias or a function set up by one command
-and used by the next (git's, gh's or the shell's), a command another program runs from its
-own settings or input rather than from its words, or a request to GitHub's API through a
-client it doesn't know. So keep branch protection on the branches that matter.
+language's code that does not spell the command out, or that reaches the program through a
+pipe or a file, an alias or a function set up by one command and used by the next (git's,
+gh's or the shell's), a command another program runs from its own settings or input rather
+than from its words, or a request to GitHub's API through a client it doesn't know. So keep
+branch protection on the branches that matter.
 
 The hook uses only the standard library and runs before rlx's command line loads, because
 Kimi Code lets a hook that times out through. `rlx agents disconnect kimi` takes out the hook

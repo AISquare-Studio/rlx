@@ -10,6 +10,7 @@ command, and under Never Ask it approves every ask itself.
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -1110,13 +1111,13 @@ SHELL_TEXT = {
     "git push origin {+main,+dev}": FORCE,
     "git push origin {:old,:older}": DELETE,
     "git push {-f,} origin main": FORCE,
+    "git push origin {main,dev}": kimi_asks.UNREAD,  # a brace list in a push's words
     "echo 'it is; curl -X DELETE " + _API: kimi_asks.UNREAD,  # nothing closes the quote
 }
 SHELL_TEXT_LET_THROUGH = [
     "echo $'it\\'s fine' && git push origin main",
     "echo $((1<<2)) && git push origin main",
     "echo \\ # git push -f",
-    "git push origin {main,dev}",
     "git log --format='%h {a,b}' -1",
     'gh api graphql -f query=\'mutation { addComment(input: {subjectId: "S", body: "b"}) '
     "{ clientMutationId } }'",
@@ -1148,17 +1149,88 @@ STRINGS_LET_THROUGH = [
     "npx -c 'eslint .'",
 ]
 
+#: A program named in another case or by a Windows path, as macOS and Windows find it; a
+#: brace list in gh's words; another language's code, a Windows shell's command; an alias
+#: from a file; GitHub's API in capitals.
+OTHER_SPELLINGS = {
+    "GIT push -f origin main": FORCE,
+    "/usr/bin/GIT push -f origin main": FORCE,
+    "SUDO Git push --force origin main": FORCE,
+    '"C:\\Git\\cmd\\GIT.EXE" push -f origin main': FORCE,
+    "GH pr merge 5": MERGE,
+    "BASH -c 'git push -f origin main'": FORCE,
+    "git push {-f,origin,main}": FORCE,
+    "git push origin {+,}main": FORCE,
+    "gh pr {merge,view} 5": MERGE,
+    "gh {pr,} merge 5": MERGE,
+    "gh pr close 5 -c {x,--delete-branch}": DELETE,
+    "gh api {repos/o/r,x} -X DELETE": REPO_DELETE,
+    "gh repo {sync,x} --force": kimi_asks.UNREAD,
+    "python3 -c \"import os; os.system('git push -f origin main')\"": kimi_asks.UNREAD,
+    "perl -e 'system(\"git push -f origin main\")'": kimi_asks.UNREAD,
+    "node -e \"require('child_process').execSync('gh pr merge 5')\"": kimi_asks.UNREAD,
+    "ruby -e 'system(\"git push --force origin main\")'": kimi_asks.UNREAD,
+    "osascript -e 'do shell script \"git push -f origin main\"'": kimi_asks.UNREAD,
+    "uv run python3 -c \"import subprocess; subprocess.run(['git', 'push', '-f'])\"": (
+        kimi_asks.UNREAD
+    ),
+    "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['git', 'push', '-f'])\nEOF": (
+        kimi_asks.UNREAD
+    ),
+    "python3 <<< \"import os; os.system('git push -f origin main')\"": kimi_asks.UNREAD,
+    "python3 -c \"import requests; requests.delete('https://api.github.com/repos/o/r')\"": (
+        kimi_asks.UNREAD
+    ),
+    "deno eval \"new Deno.Command('git', {args: ['push', '-f']}).spawn()\"": kimi_asks.UNREAD,
+    "pwsh -Command git push -f origin main": FORCE,
+    'powershell -c "gh pr merge 5"': MERGE,
+    "pwsh -EncodedCommand "
+    + base64.b64encode("git push -f origin main".encode("utf-16-le")).decode(): FORCE,
+    "pwsh -e not-base64": kimi_asks.UNREAD,
+    'cmd /c "git push -f origin main"': FORCE,
+    "gh alias import aliases.yml": kimi_asks.UNREAD,
+    "gh alias set mm - < aliases.txt": kimi_asks.UNREAD,
+    "curl -X DELETE https://API.GITHUB.COM/repos/o/r/git/refs/heads/x": DELETE,
+    "curl -X DELETE https://Api.GitHub.Com/repos/o/r": REPO_DELETE,
+    "gh api -X DELETE REPOS/o/r/GIT/REFS/heads/x": DELETE,
+}
+OTHER_SPELLINGS_LET_THROUGH = [
+    "echo GIT push -f origin main",
+    "brew install python3 && git push origin main",
+    "python3 --version && git push origin main",
+    "python3 -m pytest && git push origin feature",
+    "python3 -c 'print(1)' && git push origin feature",
+    "pip install python-dateutil && git push origin main",
+    "node build.js && git push origin feature",
+    "git commit -m 'fix {a,b}'",
+    "mkdir -p src/{a,b} && git push origin feature",
+    "gh pr create --title 'x {a, b}' --body 'const {a, b} = c'",
+    "gh api repos/o/r/pulls --jq '.[] | {n: .number, t: .title}'",
+    'gh api repos/o/r/pulls -f title=x -f body=\'{"a": 1, "b": 2}\' -f head=f -f base=main',
+    "gh api graphql -f query='query { viewer { login, name } }'",
+    "curl https://API.GITHUB.COM/repos/o/r",
+    "pwsh -Command git status",
+    "cmd /c dir",
+]
+
 
 @pytest.mark.parametrize(
     ("command", "what"),
-    [*SHELL_OPTIONS.items(), *API_FORMS.items(), *SHELL_TEXT.items(), *STRINGS.items()],
+    [
+        *SHELL_OPTIONS.items(),
+        *API_FORMS.items(),
+        *SHELL_TEXT.items(),
+        *STRINGS.items(),
+        *OTHER_SPELLINGS.items(),
+    ],
 )
 def test_round_three_spellings_are_asked_where_a_person_answers_and_refused_where_not(
     tmp_path: Path, command: str, what: str
 ) -> None:
     """Options given together or after ``-c``, a method only the shell knows, quoting and
-    arithmetic as the shell reads them, a string another program runs: each is found as what
-    it does (or as unread), asked where a person answers, refused where nobody does."""
+    arithmetic as the shell reads them, a string another program runs, a program's name in
+    another case, another language's code: each is found as what it does (or as unread),
+    asked where a person answers, refused where nobody does."""
     assert what in kimi_asks.findings(command)
     _marked(kimi_asks.decide(_payload(command), _home(tmp_path / "y", "yolo")))
     reason = _refused(kimi_asks.decide(_payload(command), _home(tmp_path / "a", "auto")))
@@ -1172,6 +1244,7 @@ def test_round_three_spellings_are_asked_where_a_person_answers_and_refused_wher
         *API_FORMS_LET_THROUGH,
         *SHELL_TEXT_LET_THROUGH,
         *STRINGS_LET_THROUGH,
+        *OTHER_SPELLINGS_LET_THROUGH,
     ],
 )
 def test_round_three_look_alikes_run_as_they_are(command: str) -> None:

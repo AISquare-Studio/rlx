@@ -35,18 +35,23 @@ double quotes too, matched as the shell matches them), behind ``NAME=value`` pre
 ``env``/``command``/``sudo``/``setsid``-like wrappers, in the string ``env -S`` splits, in
 ``find -exec``, ``flock``, ``script -c``, ``su -c``, ``npx -c`` and ``parallel``, in the
 remote command of ``ssh``, in what tmux types into a pane or runs, behind a launcher it does
-not model (``uv run git push -f``: :func:`_launched`), ``git -C <dir>``/``-c k=v``, short
-flags combined (``-uf``, ``-sX DELETE``), ``$'…'`` quoting and brace lists (``{a,b}``) as the
-shell expands them, and ``$((…))`` as arithmetic. A here-document's body is taken out of its
-command's words, as a shell takes it, and read as a script of its own (:func:`_joined`). It
-is no shell, and no sandbox: it reads the command Kimi Code hands it, and a push hidden from
-that text (in a script file the command runs, an alias set in a file) is not seen. It FAILS
-CLOSED where it cannot know:
+not model (``uv run git push -f``: :func:`_launched`), in PowerShell's ``-Command`` and cmd's
+``/c``, ``git -C <dir>``/``-c k=v``, short flags combined (``-uf``, ``-sX DELETE``), ``$'…'``
+quoting and brace lists (``{a,b}``) as the shell expands them, and ``$((…))`` as arithmetic. A
+program's name counts in any case and by any path (``/usr/bin/GIT``: :func:`_program`), as
+macOS and Windows find it, and a URL's host and path in any case. A here-document's body is
+taken out of its command's words, as a shell takes it, and read as a script of its own
+(:func:`_joined`). It is no shell, and no sandbox: it reads the command Kimi Code hands it,
+and a push hidden from that text (in a script file the command runs, an alias set in a file)
+is not seen. It FAILS CLOSED where it cannot know:
 
 - a ``git push`` word it cannot know (a ``$VAR``, a ``$(…)``); code only the shell has
   (``$CMD``, ``eval $CMD``, ``bash -c "$CMD"``, ``source <(…)``) where the text names a push or
   a ``gh`` merge; an alias or remote push spec set by ``git -c``, ``GIT_CONFIG_*``, ``git
-  config`` or ``git remote add --mirror``, and a ``gh`` alias that would push or merge;
+  config`` or ``git remote add --mirror``, a ``gh`` alias that would push or merge and ``gh
+  alias import``; a brace list in a push's, a setting's or ``gh``'s words (expanded too);
+  another language's code (``python3 -c``, ``perl -e``, ``node -e``, ``osascript -e``, a
+  here-document fed to one) that names a push, a ``gh`` merge or a write to GitHub's API;
   ``xargs`` feeding ``git``/``gh`` or a shell; a shell reading its script from a pipe; a
   GraphQL query from a file or a variable; an API request whose method only the shell knows;
   text it cannot split that names ``git``, ``gh`` or an HTTP client; a script nested past
@@ -114,6 +119,7 @@ from __future__ import annotations
 
 import functools
 import json
+import ntpath
 import os
 import re
 import shlex
@@ -302,21 +308,33 @@ _MERGES_PATH = re.compile(
 )
 _RISKY_WORD = re.compile(
     r"mergePullRequest|enablePullRequestAutoMerge|deleteRef|updateRef|pulls/[^/\s]+/merge"
-    r"|deleteRepository|mergeBranch|/merges\b|/merge-upstream\b"
+    r"|deleteRepository|mergeBranch|/merges\b|/merge-upstream\b",
+    re.IGNORECASE,
 )
 #: A program named by a path under a variable (``"$VENV/bin/python"``): a path, as ``./bin/x``.
 _VARIABLE_PATH = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/[^$`]*")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 #: An HTTP client named in a text, as a program (``curl``, ``http``), not a URL's scheme.
-_HTTP_NAMED = re.compile(r"\b(?:curl|wget|xhs?|https?)\b(?!:)")
-#: What :func:`_rough` asks of a text: ``git`` and after it ``push``; ``gh`` and after it a
-#: word of a merge, a delete, a sync or the API.
+_HTTP_NAMED = re.compile(r"\b(?:curl|wget|xhs?|https?)\b(?!:)", re.IGNORECASE)
+#: GitHub's API named in a text (its host in any case, GitHub Enterprise's path, GraphQL's),
+#: and a word of a request that writes there (a method, a merge, a GraphQL mutation).
+_API_NAMED = re.compile(r"api\.github\.com|/api/v3/|/graphql\b", re.IGNORECASE)
+_API_WRITE = re.compile(
+    r"\b(?:delete|patch|put|post|merge|mutation)\b|" + _RISKY_WORD.pattern,
+    re.IGNORECASE,
+)
+#: What :func:`_rough` asks of a text: ``git`` (in any case, as a program's name is found on
+#: macOS and Windows) and after it ``push``; ``gh`` and after it a word of a merge, a delete,
+#: a sync or the API; GitHub's API and a write to it, in either order (``requests.delete(
+#: "https://api.github.com/…")``).
 _ROUGH_PAIRS = (
-    (re.compile(r"\bgit\b"), re.compile(r"\bpush\b")),
-    (re.compile(r"\bgh\b"), re.compile(r"\b(?:merge|delete|sync|api)\b")),
+    (re.compile(r"\b(?i:git)\b"), re.compile(r"\bpush\b")),
+    (re.compile(r"\b(?i:gh)\b"), re.compile(r"\b(?:merge|delete|sync|api)\b")),
+    (_API_NAMED, _API_WRITE),
+    (_API_WRITE, _API_NAMED),
 )
 #: A hook that failed on a payload that names ``git`` or ``gh`` at all refuses it.
-_MENTIONS = re.compile(r"\bgit\b|\bgh\b|git-push")
+_MENTIONS = re.compile(r"\bgit\b|\bgh\b|git-push", re.IGNORECASE)
 #: How deep it reads a script inside a script (``eval``, ``sh -c``, ``$(…)``, ``find -exec``):
 #: past it, it reads no further and asks (:data:`UNREAD`), whatever the text holds.
 _DEPTH = 6
@@ -403,7 +421,7 @@ def _scan(source: str, found: _Reading, depth: int, body: bool = False) -> None:
         if _sets_git_config(word):
             found.add(UNREAD)  # GIT_CONFIG_* in the environment: as `git -c`, an alias or more
     for simple in _simple_commands(words):
-        _command(simple, found, depth, said)
+        _command(simple, found, depth, said, "\n".join(bodies))
     if not found and (body or _unmodelled(words)) and _risky(words):
         found.add(UNREAD)  # syntax it does not model, around a risky word: asked (fails closed)
 
@@ -411,11 +429,12 @@ def _scan(source: str, found: _Reading, depth: int, body: bool = False) -> None:
 @functools.lru_cache(maxsize=16)
 def _rough(text: str) -> bool:
     """Whether ``text`` names ``git`` and after it ``push``, or ``gh`` and after it ``merge``,
-    ``delete``, ``sync`` or ``api``, anywhere (:data:`_ROUGH_PAIRS`): where it is no command
-    rlx can read, asked about. Each pair in one pass: the first ``git`` comes before any later
-    ``push`` that a ``git`` does. One pattern with ``.*`` between them backtracked, and asked of
-    every simple command's text it cost the cube of a long chain's length (``gh;`` 800 times,
-    2.4 KB: 4 s, the review of #993). Kept for the few texts a command reads it of."""
+    ``delete``, ``sync`` or ``api``, or GitHub's API and a write to it, anywhere
+    (:data:`_ROUGH_PAIRS`): where it is no command rlx can read, asked about. Each pair in one
+    pass: the first ``git`` comes before any later ``push`` that a ``git`` does. One pattern
+    with ``.*`` between them backtracked, and asked of every simple command's text it cost the
+    cube of a long chain's length (``gh;`` 800 times, 2.4 KB: 4 s, the review of #993). Kept
+    for the few texts a command reads it of."""
     for lead, then in _ROUGH_PAIRS:
         first = lead.search(text)
         if first is not None and then.search(text, first.end()) is not None:
@@ -447,7 +466,7 @@ def _risky(words: Sequence[str]) -> bool:
                 return True
             pushed = pr = repo = synced = refs = rewrite = False  # each simple command apart
             continue
-        if word == "push" or os.path.basename(word) in {"git-push", "git-push.exe"}:
+        if word == "push" or _program(word) == "git-push":
             pushed = True
             continue
         if pushed and _risky_push_word(word):
@@ -461,7 +480,7 @@ def _risky(words: Sequence[str]) -> bool:
         synced = synced or (repo and word == "sync")
         pr = pr or word == "pr"
         repo = repo or word == "repo"
-        refs = refs or "git/refs" in word or _REPO_PATH.search(word) is not None
+        refs = refs or "git/refs" in word.lower() or _REPO_PATH.search(word.lower()) is not None
         rewrite = rewrite or word.upper().endswith(("DELETE", "PATCH"))
     return refs and rewrite
 
@@ -514,6 +533,12 @@ def _braces(word: str) -> list[str]:
         if len(words) > _BRACE_WORDS:
             return [*words[:_BRACE_WORDS], "$"]
     return words
+
+
+def _expanded(words: Sequence[str]) -> list[str]:
+    """``words`` as the shell's brace expansion makes them (:func:`_braces`), each word it makes
+    empty dropped, as the shell drops one (``gh {pr,} merge`` is ``gh pr merge``)."""
+    return [made for word in words for made in _braces(word) if made or not _BRACE.search(word)]
 
 
 _HEREDOC = re.compile(r"<<(-?)[ \t]*((?:'[^']*'|\"[^\"]*\"|\\.|[^\s;&|()<>'\"\\])+)")
@@ -731,7 +756,10 @@ def _simple_commands(words: Sequence[str]) -> Iterable[list[str]]:
         yield current
 
 
-def _command(words: list[str], found: _Reading, depth: int, source: str) -> None:
+def _command(words: list[str], found: _Reading, depth: int, source: str, bodies: str = "") -> None:
+    """One simple command's ``words``, in a script whose text (here-documents' bodies too) is
+    ``source`` and whose here-documents' bodies are ``bodies``: what it runs, and what of it
+    :func:`findings` asks about."""
     if depth > _DEPTH:
         found.add(UNREAD)  # `find -exec` in `find -exec` …: as deep as a script in a script
         return
@@ -739,12 +767,18 @@ def _command(words: list[str], found: _Reading, depth: int, source: str) -> None
     for at, word in enumerate(words[:-1]):
         if word == "<<<":  # a here-string: what the command reads, a shell's script
             _scan(words[at + 1], found, depth + 1)
+    fed_by = words  # its redirections too: a here-document or a file its stdin reads
     words, xargs = _unwrapped(words)
     if not words:
         return
-    name = os.path.basename(words[0])
+    name = _program(words[0])
     rest = words[1:]
     rough = _rough(source)
+    interpreter = _interpreter(name)
+    if interpreter is not None:  # another language's code, or a command shell's of Windows
+        heard = [fed_by[at + 1] for at, word in enumerate(fed_by[:-1]) if word == "<<<"]
+        fed = any(word.startswith("<<") for word in fed_by)
+        _interpreted(interpreter, rest, found, depth, "\n".join([bodies, *heard]) if fed else "")
     if _unknowable(words[0]) and not _VARIABLE_PATH.fullmatch(words[0]) and rough:
         found.add(UNREAD)  # `$CMD`, `` `echo git push -f` ``: code only the shell has
     if name in _SHELLS:
@@ -843,12 +877,134 @@ def _command(words: list[str], found: _Reading, depth: int, source: str) -> None
 def _launched(args: Sequence[str]) -> Iterable[list[str]]:
     """The commands a program rlx does not model may run from its own words (``uv run git push
     -f``, ``poetry run``, ``npx``, ``docker exec <c>``): its words from each ``git`` or ``gh``
-    on, and from each shell handed a ``-c`` script. No launcher's options are listed here:
-    the command behind one is found by its own name."""
+    on, from each shell handed a ``-c`` script, and from each interpreter handed code, a file
+    or a module (``uv run python3 -c …``). No launcher's options are listed here: the command
+    behind one is found by its own name (:func:`_program`)."""
     for at, word in enumerate(args):
-        name = os.path.basename(word)
-        if name in _GIT_OR_GH or (name in _SHELLS and _shell_args(args[at + 1 :])[0] is not None):
+        name = _program(word)
+        if (
+            name in _GIT_OR_GH
+            or (name in _SHELLS and _shell_args(args[at + 1 :])[0] is not None)
+            or (
+                (interpreter := _interpreter(name)) is not None
+                and _interpreter_code(interpreter, args[at + 1 :]) != ([], None)
+            )
+        ):
             yield list(args[at:])
+
+
+def _program(word: str) -> str:
+    """The program ``word`` names, as rlx compares names: its last path part (after a ``/`` or
+    a ``\\``), in lower case, without ``.exe`` (``/usr/bin/GIT``, ``C:\\Git\\cmd\\git.exe``:
+    ``git``). macOS's and Windows's file systems find a program by its name in any case
+    (``/usr/bin/GIT`` runs git); where a name in another case is another program, the most it
+    costs is an ask. A program's own words (git's ``push``) keep their case: git refuses
+    ``PUSH``."""
+    return ntpath.basename(word).lower().removesuffix(".exe")
+
+
+#: Programs that run another language's code given among their words, by the options that
+#: give it, the other short options that take a value (a module, a library, a folder), and
+#: the long options that give it: Python's ``-c``, Perl's ``-e``/``-E``, Ruby's, Lua's,
+#: AppleScript's (``osascript``) and R's ``-e``, Node's and Bun's ``-e``/``-p``/``--eval``,
+#: PHP's ``-r``.
+_INTERPRETERS: Mapping[str, tuple[str, str, frozenset[str]]] = {
+    "python": ("c", "WXm", frozenset()),
+    "pypy": ("c", "WXm", frozenset()),
+    "perl": ("eE", "", frozenset()),
+    "ruby": ("e", "rI", frozenset()),
+    "lua": ("e", "l", frozenset()),
+    "osascript": ("e", "l", frozenset()),
+    "rscript": ("e", "", frozenset()),
+    "node": ("ep", "r", frozenset({"--eval", "--print"})),
+    "nodejs": ("ep", "r", frozenset({"--eval", "--print"})),
+    "bun": ("ep", "r", frozenset({"--eval", "--print"})),
+    "php": ("r", "cdf", frozenset()),
+}
+#: Windows's command shells, and Deno (``deno eval <code>``), read by words of their own.
+_OWN_WORDS = frozenset({"pwsh", "powershell", "cmd", "deno"})
+#: An interpreter's name with its version (``python3.12``, ``perl5``, ``lua5.4``).
+_VERSIONED = re.compile(r"([a-z]+?)[0-9][0-9.]*")
+
+
+def _interpreter(name: str) -> str | None:
+    """The interpreter ``name`` (:func:`_program`'s) is (:data:`_INTERPRETERS`,
+    :data:`_OWN_WORDS`), its version taken off (``python3`` is ``python``); None for none."""
+    if name in _INTERPRETERS or name in _OWN_WORDS:
+        return name
+    versioned = _VERSIONED.fullmatch(name)
+    if versioned is not None and versioned.group(1) in _INTERPRETERS:
+        return versioned.group(1)
+    return None
+
+
+def _interpreted(
+    interpreter: str, args: Sequence[str], found: _Reading, depth: int, fed: str
+) -> None:
+    """Another language's code, which rlx does not read as that language: asked about
+    (:data:`UNREAD`) where its text names a push, a ``gh`` merge or a write to GitHub's API
+    (:func:`_rough`), given among the interpreter's words (``python3 -c``, ``perl -e``,
+    ``osascript -e``) or ``fed`` on its stdin by a here-document or a here-string
+    (``python3 - <<EOF``: every body of its script's, for all rlx knows which it reads).
+    PowerShell's ``-Command`` (and ``-EncodedCommand``, decoded) and cmd's ``/c`` are a
+    shell's command, read as a script; one that does not decode is asked about."""
+    codes, operand = _interpreter_code(interpreter, args)
+    if interpreter in {"pwsh", "powershell", "cmd"}:
+        for command in codes:
+            inner = _Reading(found)
+            _scan(command, inner, depth + 1)
+            found.update(inner)
+            if not inner and _rough(command):
+                found.add(UNREAD)  # its own syntax, around a push: asked
+        if operand == _UNDECODED:
+            found.add(UNREAD)  # an encoded command that does not decode: never read
+        return
+    if any(_rough(code) for code in codes):
+        found.add(UNREAD)  # another language's code that names a push, a merge or the API
+    elif not codes and operand in {None, "-"} and _rough(fed):
+        found.add(UNREAD)  # its code on stdin, from a here-document or a here-string
+
+
+#: PowerShell's options that give its command, each by any prefix PowerShell takes of it.
+_PWSH_COMMAND = ("-command", "-c")
+_PWSH_ENCODED = ("-encodedcommand", "-ec", "-e")
+#: What :func:`_interpreter_code` says of an encoded command that does not decode.
+_UNDECODED = "\0undecoded"
+
+
+def _interpreter_code(interpreter: str, args: Sequence[str]) -> tuple[list[str], str | None]:
+    """The code ``interpreter`` (:func:`_interpreter`'s) is given among its words ``args``,
+    and the first word it takes as no option (a file it runs, ``-`` for stdin; ``""`` where a
+    module or its code runs instead, None for none). Windows's shells: ``cmd``'s command after
+    ``/c``, ``/k`` or ``/r``; PowerShell's after ``-Command`` (or a prefix of it), or
+    ``-EncodedCommand``'s base64 decoded as PowerShell does (UTF-16LE; :data:`_UNDECODED` for
+    one that does not decode)."""
+    if interpreter in {"pwsh", "powershell", "cmd"}:
+        for at, word in enumerate(args):
+            lowered = word.lower()
+            if interpreter == "cmd":
+                if lowered in {"/c", "/k", "/r"}:
+                    return [" ".join(args[at + 1 :])], ""
+                continue
+            if lowered.startswith("-c") and any(full.startswith(lowered) for full in _PWSH_COMMAND):
+                return [" ".join(args[at + 1 :])], ""
+            if lowered.startswith("-e") and any(full.startswith(lowered) for full in _PWSH_ENCODED):
+                import base64
+
+                try:
+                    return [base64.b64decode(args[at + 1], validate=True).decode("utf-16-le")], ""
+                except (IndexError, ValueError):  # binascii.Error, UnicodeDecodeError
+                    return [], _UNDECODED
+        return [], None
+    if interpreter == "deno":
+        plain = [word for word in args if not word.startswith("-")]
+        return (plain[1:2], "") if plain[:1] == ["eval"] and len(plain) > 1 else ([], None)
+    letters, valued, long = _INTERPRETERS[interpreter]
+    options, operands = _options(args, letters + valued, long, intersperse=False)
+    codes = [value for option, value in options if option[1:] in letters or option in long]
+    if codes or any(option == "-m" for option, _ in options):
+        return codes, ""
+    return codes, operands[0] if operands else None
 
 
 def _unwrapped(words: list[str]) -> tuple[list[str], bool]:
@@ -861,7 +1017,7 @@ def _unwrapped(words: list[str]) -> tuple[list[str], bool]:
         if _ASSIGNMENT.match(words[0]) or words[0] in _LEADING_RESERVED:
             words = words[1:]
             continue
-        name = os.path.basename(words[0])
+        name = _program(words[0])
         valued = _WRAPPERS.get(name)
         if valued is None:
             return words, xargs
@@ -998,6 +1154,7 @@ def _options(
     valued_long: frozenset[str] = frozenset(),
     *,
     intersperse: bool = True,
+    held_by: list[int] | None = None,
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """``args`` as a program's options, each with its value (``""`` for a flag), and its other
     words. Short options may share a word (``-sX DELETE``): the first of them that takes a
@@ -1005,9 +1162,11 @@ def _options(
     leads it (``-XDELETE``, ``-X=DELETE``), or else the next word. A long one in
     ``valued_long`` takes its ``=`` part or the next word. After ``--`` every word is no
     option, and from the first such word on too where options are not interspersed (POSIX
-    ``getopt``: ``ssh <host> <command…>``)."""
+    ``getopt``: ``ssh <host> <command…>``). ``held_by`` gets, for each option, where in
+    ``args`` the word that holds its value is (its own word, for a flag)."""
     options: list[tuple[str, str]] = []
     operands: list[str] = []
+    held = held_by if held_by is not None else []
     at = 0
     while at < len(args):
         word = args[at]
@@ -1017,16 +1176,18 @@ def _options(
             break
         if word.startswith("--"):
             option, attached, value = word.partition("=")
+            held.append(at - 1)
             if not attached and option in valued_long and at < len(args):
-                value, at = args[at], at + 1
+                value, held[-1], at = args[at], at, at + 1
             options.append((option, value))
             continue
         if word.startswith("-") and len(word) > 1:
             for n, letter in enumerate(word[1:], 1):
+                held.append(at - 1)
                 if letter in valued:
                     value = word[n + 1 :]
                     if not value and at < len(args):
-                        value, at = args[at], at + 1
+                        value, held[-1], at = args[at], at, at + 1
                     options.append(("-" + letter, value.removeprefix("=")))
                     break
                 options.append(("-" + letter, ""))
@@ -1093,11 +1254,17 @@ def _tmux(args: Sequence[str], found: _Reading, depth: int) -> None:
 
 def _gh_alias(args: Sequence[str]) -> str | None:
     """What ``gh alias set <name> <expansion>`` makes a later ``gh <name>`` run, as a script:
-    ``gh <expansion>``, or the expansion itself where it is a shell's (``!…``, ``--shell``)."""
-    plain = [word for word in args if not word.startswith("-")]
+    ``gh <expansion>``, or the expansion itself where it is a shell's (``!…``, ``--shell``).
+    One from stdin (``-``) and ``gh alias import`` (a file's, or stdin's) are ``$``: only the
+    shell knows them."""
+    plain = [word for word in args if not word.startswith("-") or word == "-"]
+    if plain[:2] == ["alias", "import"]:
+        return "gh $ALIASES"
     if plain[:2] != ["alias", "set"] or len(plain) < 4:
         return None
     expansion = plain[3]
+    if expansion == "-":
+        return "gh $ALIAS"
     if expansion.startswith("!"):
         return expansion[1:]
     shell = any(word in {"-s", "--shell"} for word in args)
@@ -1105,7 +1272,12 @@ def _gh_alias(args: Sequence[str]) -> str | None:
 
 
 def _git(args: Sequence[str], found: set[str]) -> None:
-    args = [expanded for word in args for expanded in _braces(word)]
+    """``git``'s words: its own options, then a ``push`` (or ``send-pack``), or a setting that
+    makes a later push a rewrite. Each brace list (``{-f,origin,main}``) is expanded as the
+    shell expands it, and where one stands in the words of a push or a setting, it is
+    :data:`UNREAD` too: read as the shell may read it, and asked about."""
+    braced = any(_BRACE.search(word) for word in args)
+    args = _expanded(args)
     at = 0
     while at < len(args) and args[at].startswith("-"):
         option, _, attached = args[at].partition("=")
@@ -1118,6 +1290,8 @@ def _git(args: Sequence[str], found: set[str]) -> None:
         found.add(UNREAD)  # `git $CMD …`: a push, for all rlx knows
         return
     sub = args[at] if at < len(args) else ""
+    if braced and sub in {"push", "send-pack", "config", "remote"}:
+        found.add(UNREAD)  # a brace list in a push's or a setting's words: asked
     if sub in {"config", "remote"} and _sets_push(sub, args[at + 1 :]):
         found.add(UNREAD)  # a setting that makes a later plain push a rewrite
         return
@@ -1174,7 +1348,8 @@ def _http(name: str, args: Sequence[str], found: set[str]) -> None:
     ``PATCH`` there with ``force``, a ``PUT`` on ``…/pulls/<n>/merge``, a GraphQL mutation;
     a GraphQL body from a file, and a method only the shell knows on a path some method
     rewrites (``curl -X "$M" …/git/refs/…``), unread. Its options are read as the client reads
-    them, short ones in a word together too (``curl -sX DELETE``, ``-sXDELETE``)."""
+    them, short ones in a word together too (``curl -sX DELETE``, ``-sXDELETE``), and its URLs
+    in any case (``https://API.GITHUB.COM/…``: a host is one in any case)."""
     client = name.removesuffix(".exe")
     short = _HTTP_SHORT_VALUED.get(client, _HTTPIE_SHORT_VALUED)
     options, operands = _options(args, short, _HTTP_VALUED_LONG)
@@ -1198,23 +1373,25 @@ def _http(name: str, args: Sequence[str], found: set[str]) -> None:
     if sent != "GET" and any(_variable_url(word) for word in operands):
         found.add(UNREAD_URL)  # a write to a URL only the shell knows: GitHub's, for all rlx knows
         return
-    if not re.search(r"api\.github\.com|/api/v3/|/graphql\b", said):
+    low = said.lower()
+    paths = [word.lower() for word in args]
+    if not _API_NAMED.search(low):
         return
-    if method is not None and _unknowable(method) and _rewritable(args):
+    if method is not None and _unknowable(method) and _rewritable(paths):
         found.add(UNREAD)  # a method only the shell knows, on a path a method rewrites
-    if any(_REPO_PATH.search(word) for word in args) and method == "DELETE":
+    if any(_REPO_PATH.search(word) for word in paths) and method == "DELETE":
         found.add(REPO_DELETE)
-    if any(_MERGES_PATH.search(word) for word in args) and sent == "POST":
+    if any(_MERGES_PATH.search(word) for word in paths) and sent == "POST":
         found.add(BRANCH_MERGE)
-    if "graphql" in said:
+    if "graphql" in low:
         _graphql(said, found)
         if re.search(r"(?:^|\s)(?:-d|--data\S*|-T|--upload-file|-F)\s*@|--post-file", said):
             found.add(UNREAD)  # the query in a file rlx never reads
-    if "git/refs/" in said and method == "DELETE":
+    if "git/refs/" in low and method == "DELETE":
         found.add(DELETE)
-    elif "git/refs/" in said and method == "PATCH" and ("force" in said.lower() or "@" in said):
+    elif "git/refs/" in low and method == "PATCH" and ("force" in low or "@" in said):
         found.add(FORCE)
-    elif sent == "PUT" and re.search(r"pulls/[^/\s]+/merge\b", said):
+    elif sent == "PUT" and re.search(r"pulls/[^/\s]+/merge\b", low):
         found.add(MERGE)
 
 
@@ -1330,21 +1507,49 @@ def _rewrites_push(setting: str) -> bool:
     )
 
 
-#: ``gh``'s short options that take a value (``-X``, ``-f``, ``-R``…), and its long ones.
-_GH_VALUED = "fFXRHqtp"
+#: ``gh``'s short options that take a value (``-X``, ``-f``, ``-R``, a body, a comment…), and
+#: its long ones.
+_GH_VALUED = "fFXRHqtpbcn"
 _GH_VALUED_LONG = frozenset(
     {
         *("--field", "--raw-field", "--input", "--repo", "--header", "--jq", "--template"),
-        *("--hostname", "--preview", "--cache", "--method"),
+        *("--hostname", "--preview", "--cache", "--method", "--body", "--title", "--subject"),
+        *("--comment", "--notes"),
+    }
+)
+#: ``gh``'s options whose value is text of the person's (a field, a query, a template, a
+#: body, a title, a comment): a GraphQL query, a JSON body or a jq filter there holds braces
+#: and commas that are no brace list the shell expands, as they stand in quotes.
+_GH_TEXT = frozenset(
+    {
+        *("-f", "-F", "--field", "--raw-field", "-q", "--jq", "-t", "--template", "-H"),
+        *("--header", "-b", "--body", "--title", "--subject", "-c", "--comment", "-n"),
+        "--notes",
     }
 )
 
 
 def _gh(args: Sequence[str], found: set[str]) -> None:
+    """``gh``'s words (:func:`_gh_words`), and where a brace list (``{merge,view}``) stands in
+    them, their words as the shell expands it too, and :data:`UNREAD` where it stands in a
+    word other than one of :data:`_GH_TEXT`'s values: a brace list in the words that say what
+    ``gh`` does is asked about, as in ``git``'s."""
+    _gh_words(args, found)
+    braced = [at for at, word in enumerate(args) if _BRACE.search(word)]
+    if not braced:
+        return
+    held: list[int] = []
+    options, _ = _options(args, _GH_VALUED, _GH_VALUED_LONG, held_by=held)
+    texts = {held[n] for n, (option, _) in enumerate(options) if option in _GH_TEXT}
+    if any(at not in texts for at in braced):
+        found.add(UNREAD)  # a brace list in the words that say what gh does: asked
+    _gh_words(_expanded(args), found)
+
+
+def _gh_words(args: Sequence[str], found: set[str]) -> None:
     """``gh``'s words: its options as its flag parser reads them, short ones in a word together
     too (``-iX DELETE``, ``-X=DELETE``), and a method only the shell knows (``-X "$M"``) on a
-    path a method rewrites, unread. No brace list is expanded here: a GraphQL query or a JSON
-    body holds braces and commas the shell leaves alone in quotes."""
+    path a method rewrites, unread. An API path is read in any case (``…/GIT/REFS/…``)."""
     options, plain = _options(args, _GH_VALUED, _GH_VALUED_LONG)
     fields = [
         value for option, value in options if option in {"-f", "-F", "--field", "--raw-field"}
@@ -1368,32 +1573,33 @@ def _gh(args: Sequence[str], found: set[str]) -> None:
         found.add(REPO_DELETE)
     elif plain[:1] == ["api"] and len(plain) > 1:
         endpoint = plain[1]
+        path = endpoint.lower()
         said = "\n".join(fields)
         # gh api's own default: POST when it sends fields or a body, else GET
         sent = method or ("POST" if fields or from_file else "GET")
-        if _GRAPHQL_ENDPOINT.search(endpoint):
+        if _GRAPHQL_ENDPOINT.search(path):
             if from_file or any(
                 field.startswith("query=") and field[6:7] in {"$", "@", "`"} for field in fields
             ):
                 found.add(UNREAD)  # a query from a file, stdin or a variable: never read
             _graphql(said, found)
-        elif method == "DELETE" and _REPO_PATH.search(endpoint):
+        elif method == "DELETE" and _REPO_PATH.search(path):
             found.add(REPO_DELETE)
-        elif sent == "POST" and _MERGES_PATH.search(endpoint):
+        elif sent == "POST" and _MERGES_PATH.search(path):
             found.add(BRANCH_MERGE)
-        elif method == "DELETE" and "git/refs/" in endpoint:
+        elif method == "DELETE" and "git/refs/" in path:
             found.add(DELETE)
-        elif method == "PATCH" and "git/refs/" in endpoint:
+        elif method == "PATCH" and "git/refs/" in path:
             if from_file or any(field.lower().startswith("force") for field in fields):
                 found.add(FORCE)  # a ref moved by force; without it GitHub moves it forward only
-        elif method == "PUT" and re.search(r"pulls/[^/]+/merge\b", endpoint):
+        elif method == "PUT" and re.search(r"pulls/[^/]+/merge\b", path):
             found.add(MERGE)
         elif method in {"DELETE", "PATCH", "PUT"} and _unknowable(endpoint):
             found.add(UNREAD)  # a rewrite of an endpoint rlx cannot read
         elif (
             method is not None
             and _unknowable(method)
-            and (_rewritable([endpoint]) or _unknowable(endpoint))
+            and (_rewritable([path]) or _unknowable(endpoint))
         ):
             found.add(UNREAD)  # a method only the shell knows, on a path a method rewrites
 
