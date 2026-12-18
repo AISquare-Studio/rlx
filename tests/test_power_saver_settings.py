@@ -452,8 +452,17 @@ def test_the_toggle_from_another_page_starts_no_live_reads_on_the_hidden_section
     assert seen["shown"] == (True, True), "shown again, the live line reads"
 
 
-def test_each_slider_steps_by_key_saves_once_it_rests_and_reads_again_with_the_form() -> None:
+def test_each_slider_steps_by_key_saves_once_it_rests_and_reads_again_with_the_form(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two steps of the CPU slider, the file read between them and its rest: its rest is held
+    (``SAVE_AFTER`` an hour) for that read, then run as its timer runs it. On the real 0.6 s, a
+    runner slow enough to take longer than that between two key presses rested and saved the
+    first step, and the read found 30 (CI run 49077501286, captain-off). The memory slider rests
+    on the real timer."""
     settings_service.set_power_saver(True)
+    rest = section_view.SAVE_AFTER
+    monkeypatch.setattr(section_view, "SAVE_AFTER", 3600.0)
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:
         app, section = await _section(pilot)
@@ -463,7 +472,9 @@ def test_each_slider_steps_by_key_saves_once_it_rests_and_reads_again_with_the_f
         cpu.focus()
         await pilot.press("right", "right")
         seen["before rest"] = _cpu()
+        section._save_pending()  # its rest, as its timer runs it
         seen["cpu saved"] = await _saved(pilot, _cpu, 35)
+        monkeypatch.setattr(section_view, "SAVE_AFTER", rest)
         memory.focus()
         await pilot.press("end")
         seen["memory at the end"] = await _saved(pilot, _memory, 80)

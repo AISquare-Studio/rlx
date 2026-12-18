@@ -299,9 +299,9 @@ def test_a_spawn_that_races_into_the_burst_says_15_s_as_it_backs_out(
     message = str(raced.value)
     assert (
         "that would be 3 agents started above busy_floor = 3 in the last 15 s (busy_burst = 2) "
-        "— another spawn took the burst's last seat while this one was starting; retry at "
+        "— another spawn took the burst's last seat while this one was starting; retry in 15 s"
     ) in message, message
-    assert " or later (in 15 s)" in message, message
+    assert "retry at" not in message and "or later" not in message, message
     assert "0.25" not in message and "min" not in message, message
 
 

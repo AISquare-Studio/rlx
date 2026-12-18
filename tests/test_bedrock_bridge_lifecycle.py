@@ -32,6 +32,7 @@ from aisquare.services import bedrock_bridge
 from aisquare.services.bedrock_bridge import doctor, lifecycle, slot_files, upstream
 from tests import bedrock_fake
 from tests.bedrock_fake import FAKE_KEY, FakeBedrock
+from tests.fsperms import can_symlink
 
 
 @pytest.fixture(autouse=True)
@@ -530,14 +531,38 @@ def test_a_busy_bridge_of_another_version_is_kept_until_idle() -> None:
 # 4: a bridge that never answers is ended, and its log's tail is in the error
 
 
+class _MovedClock:
+    """``lifecycle``'s ``time``: its monotonic clock moved on by :attr:`moved` seconds."""
+
+    moved = 0.0
+    sleep = staticmethod(time.sleep)
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.moved
+
+
 def test_a_bridge_that_never_answers_is_ended_and_its_log_tail_is_said(
     slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(lifecycle, "_health", lambda *args: None)
+    """The wait runs out once the bridge has said it listens: a stand-in health check that
+    never answers moves the start's clock past its wait then. A fixed 3 s wait counted the
+    bridge's own start in it, and a runner that took longer to start Python had nothing in
+    the log yet (windows-py3.12 2/10, run 50291381465: "its log is empty"). The wait is a
+    bound here, never what the test waits on."""
+    wait = 60.0
+    clock = _MovedClock()
+    monkeypatch.setattr(lifecycle, "time", clock)
+
+    def never_answers(config_dir: Path, *args: object) -> None:
+        if any("listening on 127.0.0.1:" in line for line in slot_files.log_tail(config_dir, 3)):
+            clock.moved = wait  # it listens, and never answers: the rest of the wait, gone
+
+    monkeypatch.setattr(lifecycle, "_health", never_answers)
     with pytest.raises(bedrock_bridge.BridgeError) as raised:
-        bedrock_bridge.ensure_running(slot, wait_s=3)
+        bedrock_bridge.ensure_running(slot, wait_s=wait)
     said = str(raised.value)
-    assert "did not answer within 3s; its log ends:" in said
+    assert clock.moved == wait, "the bridge said it listens before the wait ran out"
+    assert f"did not answer within {wait:.0f}s; its log ends:" in said
     assert "listening on 127.0.0.1:" in said
     state = slot_files.read_state(lifecycle.real(slot.config_dir))
     assert state is None or state.pid == 0 or not lifecycle.alive(state.pid)
@@ -1949,8 +1974,13 @@ def test_a_bridge_that_misses_its_checks_is_not_ended_while_a_session_runs_on_it
                 bedrock_bridge.ensure_running(slot)
             said = str(raised.value)
             assert "sessions run on it" in said and str(other.pid) not in said
+            # the way out, named: a bridge that stays so cannot heal while they run
+            assert "(1 now)" in said and "end those sessions" in said, said
+            assert said.endswith("then try again: rlx starts a new bridge then"), said
+            assert raised.value.kept  # it runs: never worded as one that did not start
             status, out, err = lifecycle.helper_token(slot.config_dir)
             assert (status, out) == (1, "") and token not in err
+            assert "end those sessions" in err
         else:  # as before: ended, then replaced
             with pytest.raises(_Ended, match="asked=False"):
                 bedrock_bridge.ensure_running(slot)
@@ -1961,6 +1991,27 @@ def test_a_bridge_that_misses_its_checks_is_not_ended_while_a_session_runs_on_it
     finally:
         _ended(other)
         _ended(claude)
+
+
+def test_the_removal_counts_the_slots_sessions_by_the_check_that_keeps_the_port(
+    slot: bedrock_bridge.BridgeSlot, tmp_path: Path
+) -> None:
+    """``running_sessions``, which the slot's removal asks before it stops the bridge, is the
+    check that keeps the bridge's port (``server.sessions_running``), at the slot's real place
+    whichever spelling names it: a session gone is not counted."""
+    config_dir = lifecycle.real(slot.config_dir)
+    assert bedrock_bridge.running_sessions(slot.config_dir) == 0
+    claude = _sleeper()
+    try:
+        _session_beside(config_dir, claude.pid)
+        assert bedrock_bridge.running_sessions(slot.config_dir) == 1
+        if can_symlink():
+            link = tmp_path / "slot-link"
+            link.symlink_to(config_dir, target_is_directory=True)
+            assert bedrock_bridge.running_sessions(link) == 1
+    finally:
+        _ended(claude)
+    assert bedrock_bridge.running_sessions(slot.config_dir) == 0
 
 
 def test_a_bridge_of_another_rlx_version_keeps_its_sessions_and_its_port(

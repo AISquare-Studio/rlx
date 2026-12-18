@@ -1833,15 +1833,22 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
                 tabs.active = DISPLAY_TAB
             await tabs.remove_pane(REMOTE_TAB)
 
-    def show_tab(self, tab: str) -> None:
+    def show_tab(self, tab: str | None) -> None:
         """Bring ``tab`` (:data:`AGENT_TAB`, :data:`PREFERENCES_TAB`, :data:`REMOTE_TAB`) to
         the front, or for :data:`EXPERIMENTAL` *Agent settings* scrolled to that section, its
-        last section: where the hub's *Captain* link lands."""
+        last section: where the hub's *Captain* link lands. ``None``: the page as it was.
+
+        Any but :data:`EXPERIMENTAL` lets go of a scroll that link still owes: the page was
+        left before it was laid out (a page never laid out takes no Hide to drop it on), and
+        this opening asks for something else."""
         if tab == EXPERIMENTAL:
             self.query_one("#app-settings-tabs", TabbedContent).active = AGENT_TAB
-            # Once the tab is laid out: from another tab, its scroll had no region to reach.
-            box = self.query_one(ExperimentalSection)
-            self.call_after_refresh(box.scroll_visible, animate=False, top=True)
+            # In the layout that lays the tab out: from another tab, a scroll before it had no
+            # region to reach.
+            self.query_one(ExperimentalSection).come_into_view()
+            return
+        self.query_one(ExperimentalSection).keep_the_view()
+        if tab is None:
             return
         self.query_one("#app-settings-tabs", TabbedContent).active = tab
         if tab == AGENT_TAB:
@@ -1850,7 +1857,12 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
     @on(TabbedContent.TabActivated, "#app-settings-tabs")
     def _tab_shown(self, event: TabbedContent.TabActivated) -> None:
         """Reset all, and the note on where a change is saved, are the first two tabs':
-        *Display* and *Remote* have their own words, and nothing for Reset to do."""
+        *Display* and *Remote* have their own words, and nothing for Reset to do. Another tab
+        than *Agent settings* at the front lets go of a scroll the *Captain* link still owed:
+        the tab at the front as this runs, not the one the message names, which may be the
+        tab before the link's (picked, then the link handled before its message came)."""
+        if self.query_one("#app-settings-tabs", TabbedContent).active != AGENT_TAB:
+            self.query_one(ExperimentalSection).keep_the_view()  # gone elsewhere: none owed
         forms = event.pane.id not in (REMOTE_TAB, DISPLAY_TAB)
         self.query_one("#settings-buttons").display = forms
         self.query_one("#settings-note").display = forms

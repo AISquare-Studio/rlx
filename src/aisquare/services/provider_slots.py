@@ -39,7 +39,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from aisquare.core import atomic
+from aisquare.core import atomic, regular_files
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core import program as prog
@@ -73,10 +73,16 @@ class Unreachable(ProviderError):
     """The provider could not be asked: the network, TLS or the provider itself failed."""
 
 
+class Done(str):
+    """A note of an add's that says what it did, not what it could not: shown as news, without
+    the warning's mark."""
+
+
 @dataclass(frozen=True)
 class Added:
     """What an add did: the slot's status, whether it was an existing slot refreshed, and
-    what could not be done beside it (the plain claude's permissions not merged in)."""
+    what could not be done beside it (the plain claude's permissions not merged in), then
+    what was (:class:`Done`)."""
 
     status: ClaudeAccountStatus
     refreshed: bool
@@ -173,7 +179,8 @@ def make(
 
 def _forget_provider(account: ClaudeAccount) -> None:
     """What a new slot that failed holds of its provider, let go before the slot is discarded:
-    its bridge stopped and forgotten (a bridged provider's: Ergo's), then its key file deleted.
+    its bridge stopped and forgotten (a bridged provider's: Ergo's), then its key file deleted,
+    and the rules that guarded it taken out of the other accounts (``services.key_denies``).
     The discard's ``rmtree`` ignores errors, so on Windows a file the bridge still held open
     could have kept the folder, the key in it (EG2 review, nit 13). Best effort, whatever goes
     wrong here: the key file is still deleted when the bridge's forget fails, the slot is still
@@ -192,6 +199,10 @@ def _forget_provider(account: ClaudeAccount) -> None:
             provider_bridge.forget(account)
     with contextlib.suppress(Exception):
         provider_core.forget_key(account)
+    with contextlib.suppress(Exception):  # the rules other accounts were given for that key
+        from aisquare.services import key_denies
+
+        key_denies.take_denies_back(key_denies.guard_of(account))
 
 
 def write_slot(
@@ -208,8 +219,10 @@ def write_slot(
     the plain claude's permissions merged in, and, for a new slot (``onboard``), its first-run
     answers. The key first: a slot whose marker names a provider always has its key. A bridged
     provider's settings are its running bridge's (``services.provider_bridge.bridge_settings``;
-    ``provider_bridge.BridgeDown`` when it would not start). What could not be done beside it,
-    in words (the permissions not merged: the slot is made all the same)."""
+    ``provider_bridge.BridgeDown`` when it would not start). Then every account here keeps
+    Claude Code's file tools off each key there is to guard (``services.key_denies``). What was
+    done on other accounts, and what could not be done beside it, in words (the permissions not
+    merged: the slot is made all the same)."""
     record = provider_core.marker_record(region, model, provider=provider)
     key_path = account.config_dir / record["key_file"]
     provider_core.write_key(key_path, key)
@@ -227,7 +240,14 @@ def write_slot(
         settings.unlink()  # never write the key helper through a link into another file
     merged = provider_core.apply_settings(json_object(settings), found, bridge=bridge)
     atomic.write_replacing(settings, provider_core.dump(merged), keep_mode=False)
-    notes = _merge_plain_permissions(account)
+    from aisquare.services import key_denies
+
+    kept = key_denies.keep_denied()
+    notes = (
+        *_merge_plain_permissions(account),
+        *key_denies.left_notes(kept),
+        *(Done(line) for line in key_denies.written_note(kept, but=account)),
+    )
     if onboard:
         first = core.claude_json_path(account)
         answers = {**json_object(first), **ONBOARDED}
@@ -269,10 +289,10 @@ def json_object(path: Any) -> dict[str, Any]:
     """The JSON object at ``path``, ``{}`` when there is no file; :class:`ProviderError` for
     one that cannot be read or holds no object."""
     try:
-        loaded: Any = json.loads(path.read_text(encoding="utf-8"))
+        loaded: Any = json.loads(regular_files.read_regular(path).decode("utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:  # nested past Python's depth
         raise ProviderError(f"{path} could not be read ({exc})") from exc
     if not isinstance(loaded, dict):
         raise ProviderError(f"{path} holds no JSON object")
