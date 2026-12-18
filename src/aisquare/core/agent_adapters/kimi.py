@@ -182,6 +182,7 @@ LAUNCH_ENV: Mapping[str, str] = MappingProxyType(
 CONFIG_DEFAULTS: Mapping[str, Any] = MappingProxyType({"disable_feedback_survey": True})
 TUI_DEFAULTS: Mapping[str, Any] = MappingProxyType({"cache_expiry_hint": False})
 #: The legacy ``kimi-cli`` migration's marker: no migration prompt in a home rlx launches.
+#: One rlx made is removed again by a disconnect (``kimi_config.KimiHooksFile.take_back``).
 NO_MIGRATION = ".skip-migration-from-kimi-cli"
 #: The flags that choose its permission mode, which a launch's own win over an intent's.
 _MODE_FLAGS = frozenset({"-y", "--yolo", "--yes", "--auto-approve", "--auto", "--plan"})
@@ -346,7 +347,7 @@ class KimiHomeMode:
         from aisquare.core import agents
 
         path = home / CONFIG
-        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        text = path.read_bytes().decode("utf-8") if path.exists() else ""  # its line ends kept
         found = kimi_config.spellings(kimi_config.settings(text), MODE_FIELD)
         # Every spelling of it taken out, and one line that asks left in their place.
         body = kimi_config.with_value(text, MODE_KEY, ASKS, name=MODE_FIELD)
@@ -428,7 +429,7 @@ class KimiAdapter:
     hook_trust: AgentHookTrust | None = None  # it runs every hook its config holds
     mcp_registration: AgentMcpRegistration | None = None  # no command of its own adds one
     hooks_file: AgentHooksFile | None = kimi_config.KimiHooksFile(
-        {CONFIG: CONFIG_DEFAULTS, TUI: TUI_DEFAULTS}
+        {CONFIG: CONFIG_DEFAULTS, TUI: TUI_DEFAULTS}, (NO_MIGRATION,)
     )
     home_mode: AgentHomeMode | None = KimiHomeMode()
     telemetry_reader: TelemetryReader | None = None
@@ -825,10 +826,13 @@ class KimiAdapter:
                 continue
             path = home / name
             try:
-                text = path.read_text(encoding="utf-8") if path.exists() else ""
+                made = not os.path.lexists(path)
+                text = path.read_bytes().decode("utf-8") if path.exists() else ""  # line ends kept
                 body, kept = kimi_config.with_defaults(text, wanted, mark=True)
                 if body != text:
                     agents.write_settings_text(path, body.encode("utf-8"))
+                    if made:  # rlx's own, which a disconnect removes once it holds nothing
+                        agents.record_made(path)
             except (OSError, UnicodeError, ValueError) as exc:
                 notes.append(f"{self.label}'s {path} is left as it is ({exc})")
                 continue
@@ -844,9 +848,10 @@ class KimiAdapter:
             except (OSError, UnicodeError, ValueError) as exc:
                 notes.append(f"{self.label}'s {path} is left as it is, no aisquare server ({exc})")
         marker = home / NO_MIGRATION
-        if not marker.exists():
+        if not os.path.lexists(marker):
             with suppress(OSError):
                 marker.touch()
+                agents.record_made(marker)  # a disconnect removes it, still empty
         # The session reads the very files written here.
         return LaunchPart(env={HOME_ENV: str(home)}, notes=tuple(notes))
 
@@ -860,7 +865,7 @@ class KimiAdapter:
 
         path = home / CONFIG
         try:
-            text = path.read_text(encoding="utf-8")
+            text = path.read_bytes().decode("utf-8")  # its line ends kept
             body = kimi_config.with_asks_matcher(text, kimi_asks.MATCHER)
             if body != text:
                 agents.write_settings_text(path, body.encode("utf-8"))

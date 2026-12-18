@@ -20,7 +20,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from aisquare.core import agents, launch_seal, prompt_origin
-from aisquare.core.agent_adapters import get_adapter, kimi_config
+from aisquare.core.agent_adapters import get_adapter, kimi, kimi_config
 from aisquare.core.agent_adapters.types import PermissionIntent
 from aisquare.core.orchestrator import team_project
 from aisquare.core.store import store_session
@@ -161,20 +161,67 @@ def test_disconnect_takes_back_the_launch_settings_and_leaves_the_operators_file
     assert agents.remove_hooks("kimi", home)
     assert (home / "config.toml").read_text(encoding="utf-8") == THEIRS
     assert (home / "tui.toml").read_text(encoding="utf-8") == '# mine\ntheme = "dark"\n'
+    assert not (home / kimi.NO_MIGRATION).exists()  # the launch made it: it goes
 
 
-def test_disconnect_leaves_nothing_of_rlxs_in_a_config_connect_made_and_a_launch_wrote_to(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("config", "tui"),
+    [
+        pytest.param(THEIRS.replace("\n", "\r\n"), '# mine\r\ntheme = "dark"\r\n', id="CRLF"),
+        pytest.param(THEIRS, 'theme = "dark"', id="no last new line"),
+        pytest.param(
+            'theme = "dark"\r\n\r\n[x]\r\ny = 1\r\n', "# only a comment", id="CRLF, table"
+        ),
+    ],
+)
+def test_disconnect_gives_back_the_operators_files_byte_for_byte_whatever_their_line_ends(
+    tmp_path: Path, config: str, tui: str
 ) -> None:
-    """Connect made the files and a launch wrote its settings in: a disconnect leaves them
-    as one with no launch leaves them, holding nothing at all."""
+    """Connect, a launch, disconnect: each file is the operator's bytes again, its ``\\r\\n``
+    line ends and a last line with no new line as they were (tester-km1's review of round 3)."""
+    home = tmp_path / "k"
+    home.mkdir()
+    (home / "config.toml").write_bytes(config.encode("utf-8"))
+    (home / "tui.toml").write_bytes(tui.encode("utf-8"))
+    (home / kimi.NO_MIGRATION).write_bytes(b"")  # the operator's own: it stays
+    assert agents.install_hooks("kimi", home)
+    _launch(home, tmp_path)
+    if "\r\n" in config:
+        written = (home / "config.toml").read_bytes()
+        assert b"\r\n" in written and b"\n" not in written.replace(b"\r\n", b"")
+    assert agents.remove_hooks("kimi", home)
+    assert (home / "config.toml").read_bytes() == config.encode("utf-8")
+    assert (home / "tui.toml").read_bytes() == tui.encode("utf-8")
+    assert (home / kimi.NO_MIGRATION).is_file()
+
+
+def test_disconnect_removes_the_files_connect_and_a_launch_made(tmp_path: Path) -> None:
+    """Connect made ``config.toml`` and a launch made ``tui.toml`` and the migration marker,
+    in a home that had none: a disconnect leaves the home as it found it, no empty file
+    behind (tester-km1's review of round 3). Kimi Code's ask rule, which stands beside the
+    hooks, goes with them."""
     home = tmp_path / "k"
     home.mkdir()
     assert agents.install_hooks("kimi", home)
     _launch(home, tmp_path)
+    made = sorted(path.name for path in home.iterdir())
+    assert {"config.toml", "tui.toml", kimi.NO_MIGRATION} <= set(made), made
     assert agents.remove_hooks("kimi", home)
-    for name in ("config.toml", "tui.toml"):
-        assert (home / name).read_text(encoding="utf-8").strip() == "", name
+    left = [path.name for path in home.iterdir() if path.name not in {"mcp.json"}]
+    assert left == [], left
+
+
+def test_disconnect_keeps_a_file_a_launch_made_that_the_operator_wrote_in(tmp_path: Path) -> None:
+    home = tmp_path / "k"
+    home.mkdir()
+    assert agents.install_hooks("kimi", home)
+    _launch(home, tmp_path)
+    tui = home / "tui.toml"
+    tui.write_bytes(tui.read_bytes() + b'theme = "dark"\n')
+    (home / kimi.NO_MIGRATION).write_bytes(b"x")
+    assert agents.remove_hooks("kimi", home)
+    assert tui.read_bytes() == b'theme = "dark"\n'
+    assert (home / kimi.NO_MIGRATION).read_bytes() == b"x"
 
 
 def test_disconnect_keeps_a_launch_setting_the_operator_set_or_changed(tmp_path: Path) -> None:
@@ -188,6 +235,29 @@ def test_disconnect_keeps_a_launch_setting_the_operator_set_or_changed(tmp_path:
     assert agents.remove_hooks("kimi", home)
     assert (home / "config.toml").read_text(encoding="utf-8") == "disable_feedback_survey = true\n"
     assert (home / "tui.toml").read_text(encoding="utf-8") == changed
+
+
+@pytest.mark.parametrize(
+    "theirs",
+    [
+        'theme = "dark"',
+        'theme = "dark"\r\n',
+        "",
+        "# only a comment",
+        "\n\n",
+        "[x]\ny = 1",
+        "a = 1\r\n\r\n[x]\r\ny = 1\r\n",
+        "a = 1\r\nb = 2\n[x]\r\ny = 1",
+    ],
+)
+def test_a_launchs_marked_lines_come_out_as_they_went_in(theirs: str) -> None:
+    """Put first in the file, rlx's lines come out leaving the operator's bytes: a last line
+    with no new line, ``\\r\\n`` line ends or both kinds, an empty file, a table first."""
+    defaults = {"disable_feedback_survey": True, "other": 1}
+    marked, _ = kimi_config.with_defaults(theirs, defaults, mark=True)
+    assert marked.startswith(f"disable_feedback_survey = true  # {kimi_config.LAUNCH_MARK}")
+    assert ("\r\n" in marked) == ("\r\n" in theirs)
+    assert kimi_config.without_defaults(marked, defaults) == theirs
 
 
 def test_without_defaults_takes_only_rlxs_marked_lines_before_the_first_table() -> None:

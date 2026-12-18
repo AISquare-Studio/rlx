@@ -462,7 +462,8 @@ def _write_settings(path: Path, settings: dict[str, Any]) -> None:
     codec = _hooks_file_of(path)
     if codec is not None:
         try:
-            before = path.read_text(encoding="utf-8") if _regular_settings(path) else ""
+            # Its line ends as they are (a Windows editor's \r\n), which the codec keeps.
+            before = path.read_bytes().decode("utf-8") if _regular_settings(path) else ""
         except FileNotFoundError:
             before = ""
         try:
@@ -905,6 +906,10 @@ def remove_hooks(name: str, config_dir: Path | None = None) -> bool:
         spec.settings_path.unlink()
     elif removed:
         _write_settings(spec.settings_path, settings)
+        if made and _plain_file(spec.settings_path) and not spec.settings_path.read_bytes().strip():
+            # Written as nothing: what else it held was rlx's (Kimi Code's ask rule, which goes
+            # with its hook), so a file connect made goes, as one that held only the hooks does.
+            spec.settings_path.unlink()
     if made:
         with suppress(OSError):
             _record_made(spec.settings_path, False)
@@ -1778,6 +1783,20 @@ def _hook_files_made(registry: dict[str, Any] | None = None) -> list[str]:
     """The hook files aisquare made (:data:`_MADE_KEY`), in the order it made them."""
     raw = (registry if registry is not None else _registry()).get(_MADE_KEY)
     return [item for item in raw if isinstance(item, str)] if isinstance(raw, list) else []
+
+
+def made_here(path: Path) -> bool:
+    """Whether aisquare made the file ``path`` in an agent's home (:func:`record_made`)."""
+    return str(path) in _hook_files_made()
+
+
+def record_made(path: Path, made: bool = True) -> None:
+    """Record (or forget) that aisquare made the file ``path`` in an agent's home: a hooks file
+    connect made, or one a launch made there (Kimi Code's ``tui.toml``, its migration marker),
+    which is removed again where it is left holding nothing (:func:`remove_hooks`,
+    ``AgentHooksFile.take_back``). A record it cannot write is none: the file then stays."""
+    with suppress(OSError):
+        _record_made(path, made)
 
 
 def _record_made(path: Path, made: bool) -> None:

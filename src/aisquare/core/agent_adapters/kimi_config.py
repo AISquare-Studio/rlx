@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import re
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -76,26 +76,47 @@ class KimiHooksFile:
     Where the document holds rlx's ``kimi-asks`` hook, the file holds its ask rule too
     (:func:`with_ask_rule`); where it no longer does, the rule goes. ``launch_defaults`` are
     the settings a launch writes in each of its home's files (by name) where the operator set
-    none, which :meth:`take_back` takes out again."""
+    none, which :meth:`take_back` takes out again, and ``launch_markers`` the empty files a
+    launch makes there (by name), which it removes again where rlx made them."""
 
-    def __init__(self, launch_defaults: Mapping[str, Mapping[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        launch_defaults: Mapping[str, Mapping[str, Any]] | None = None,
+        launch_markers: Sequence[str] = (),
+    ) -> None:
         self._launch_defaults = dict(launch_defaults or {})
+        self._launch_markers = tuple(launch_markers)
 
     def take_back(self, path: Path) -> None:
         """Each of :attr:`_launch_defaults`' settings taken back out of the home ``path`` (its
         ``config.toml``) is in, where a launch wrote it and it still reads as it did, marked
         (:func:`without_defaults`); a value the operator set, or changed, is theirs and kept.
-        A file it cannot read or write is left as it is."""
+        Its line ends kept as they were (``\\r\\n``). A file rlx made (``agents.made_here``)
+        that holds nothing once they are out is removed, as is each of ``launch_markers`` rlx
+        made that is still empty. A file it cannot read or write is left as it is."""
         from aisquare.core import agents
 
         for name, defaults in self._launch_defaults.items():
             file = path.parent / name
             try:
-                text = file.read_text(encoding="utf-8")
+                text = file.read_bytes().decode("utf-8")  # its line ends as they are
                 body = without_defaults(text, defaults)
-                if body != text:
+                if body == text:
+                    continue
+                if not body.strip() and agents.made_here(file) and file.is_file():
+                    file.unlink()
+                    agents.record_made(file, False)
+                else:
                     agents.write_settings_text(file, body.encode("utf-8"))
             except (OSError, UnicodeError, ValueError):
+                continue
+        for name in self._launch_markers:
+            marker = path.parent / name
+            try:
+                if agents.made_here(marker) and marker.is_file() and not marker.stat().st_size:
+                    marker.unlink()
+                    agents.record_made(marker, False)
+            except OSError:
                 continue
 
     def read(self, text: str) -> dict[str, Any]:
@@ -356,22 +377,28 @@ def with_defaults(
 ) -> tuple[str, tuple[str, ...]]:
     """``text`` (a TOML file of Kimi Code's) with each top-level key of ``defaults`` it does
     not set, each put before its first table so it stays top-level, and the keys it already
-    set (the operator's choice, left as it is). Each line put in is marked rlx's
-    (:data:`LAUNCH_MARK`) where ``mark``. ``ValueError`` for a file that is no TOML."""
+    set (the operator's choice, left as it is). Where ``mark``, each line put in is marked
+    rlx's (:data:`LAUNCH_MARK`) and put first in the file, where :func:`without_defaults`
+    takes it out and leaves the file as it was, byte for byte. Its line ends are kept
+    (``\\r\\n``). ``ValueError`` for a file that is no TOML."""
     data = _loads(text)
     missing = {key: value for key, value in defaults.items() if key not in data}
     kept = tuple(key for key in defaults if key in data)
     if not missing:
         return text, kept
     crlf = "\r\n" in text
+    if mark:
+        added = "".join(_marked(key, value) for key, value in missing.items())
+        body = (added.replace("\n", "\r\n") if crlf else added) + text
+        if _loads(body) != {**data, **missing}:
+            raise ValueError("its top-level settings cannot be added to")
+        return body, kept
     lines = text.replace("\r\n", "\n").splitlines(keepends=True)
     at = next((n for n, line in enumerate(lines) if _ANY_HEADER.match(line)), len(lines))
     head = "".join(lines[:at])
     if head and not head.endswith("\n"):
         head += "\n"
-    added = "".join(
-        _marked(key, value) if mark else _dumps({key: value}) for key, value in missing.items()
-    )
+    added = "".join(_dumps({key: value}) for key, value in missing.items())
     tail = "".join(lines[at:])
     body = head + added + ("\n" + tail if tail else "")
     if crlf:
@@ -389,30 +416,17 @@ def _marked(key: str, value: Any) -> str:
 def without_defaults(text: str, defaults: Mapping[str, Any]) -> str:
     """``text`` (a TOML file of Kimi Code's) without each of ``defaults``' lines that a launch
     wrote (:func:`with_defaults`) and that still reads as it wrote it, marked and before the
-    first table, with the blank line it put before that table: a line the operator wrote, or
-    changed, is theirs and stays. ``ValueError``
+    first table: a line the operator wrote, or changed, is theirs and stays. ``ValueError``
     for a file that is no TOML, or one whose settings that would change otherwise."""
     data = _loads(text)
-    crlf = "\r\n" in text
-    lines = text.replace("\r\n", "\n").splitlines(keepends=True)
+    lines = text.splitlines(keepends=True)  # each line's own end kept: the rest is byte for byte
     end = next((n for n, line in enumerate(lines) if _ANY_HEADER.match(line)), len(lines))
     ours = {_marked(key, value).strip(): key for key, value in defaults.items()}
     dropped = {n for n, line in enumerate(lines[:end]) if line.strip() in ours}
     if not dropped:
         return text
     taken = {ours[lines[n].strip()] for n in dropped}
-    # The blank line with_defaults put between its lines and the first table goes with them.
-    dropped |= {
-        n
-        for n in range(1, end)
-        if n - 1 in dropped
-        and not lines[n].strip()
-        and (n + 1 in dropped or n + 1 == end)
-        and end < len(lines)
-    }
     body = "".join(line for n, line in enumerate(lines) if n not in dropped)
-    if crlf:
-        body = body.replace("\n", "\r\n")
     if _loads(body) != {key: value for key, value in data.items() if key not in taken}:
         raise ValueError("its launch settings cannot be taken out alone")
     return body

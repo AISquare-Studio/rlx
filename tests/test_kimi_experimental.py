@@ -623,7 +623,8 @@ def test_disconnect_takes_out_the_hooks_connected_while_it_was_on(
         app, ["agents", "disconnect", "kimi", "--config-dir", str(connected_while_on)]
     )
     assert gone.exit_code == 0, gone.output
-    assert "rlx" not in (connected_while_on / "config.toml").read_text(encoding="utf-8")
+    # Connect made the file, and with its hooks and its ask rule out it holds nothing: gone.
+    assert not (connected_while_on / "config.toml").exists()
     refused = runner.invoke(
         app, ["agents", "connect", "kimi", "--config-dir", str(connected_while_on)]
     )
