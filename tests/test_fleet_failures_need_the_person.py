@@ -760,6 +760,7 @@ def test_a_stop_marks_before_its_exit_so_a_non_zero_exit_is_no_need(
     Here the ``/exit`` takes the pane down with status 1 and a listing comes at once: the
     session already holds the mark, and nothing is a need or rings. The stop ends the row
     itself, and the mark goes."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     if stopped != "the last agent on its server":
         manager = fleet_service.spawn(project, "manager").agent
         _on_the_board(project, manager, now)
@@ -807,6 +808,7 @@ def test_a_stop_that_fails_takes_its_mark_back(
     the mark goes with it, or the row would read as one a stop is ending for the hand-over's
     grace (no ``lost`` said for it, and a restart refused). The mark is set before the
     ``/exit``, so a stop that fails there holds one too."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = _coder(project)
     _on_the_board(project, coder, now)
     if fails == "its kill":
@@ -836,6 +838,7 @@ def test_a_graceful_stop_s_own_session_end_parks_its_claim_for_the_stop_to_relea
     released it as ``session ended`` and the receipt counted none. So a coder stopped by hand
     in the middle of its task now wakes the manager (``team.exit_wakes``: it released a claim),
     as ``--force`` already did."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     mine = _task(project, "the task this coder is for")
     agent, first = _spawned(project, "coder", mine.id, tmux, monkeypatch)
     team_service.hook_session_start(first, project.root, "startup")

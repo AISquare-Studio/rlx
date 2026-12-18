@@ -62,6 +62,7 @@ from aisquare.services.captain import state as captain_state
 from aisquare.services.captain.errors import Failed, Refused
 from tests import captain_screens as shots
 from tests.rendered import plain
+from tests.test_suggested_prompts import shows
 
 CONTRACT_TOOLS = frozenset(
     {
@@ -1126,7 +1127,15 @@ def test_read_pane_says_claude_codes_suggestion_is_one_never_typed_words(
     typed = ok(actions.read_pane("alpha", "coder-1", lines=5))["lines"][2]
     assert typed == "\u276f\xa0my own words"
 
-    pane.screen = ["✻ done", rule, suggested, rule, "  ⏵⏵ auto mode on", rule, "  Proceed?"]
+    pane.screen = [
+        "✻ done",
+        rule,
+        suggested,
+        rule,
+        "  ⏵⏵ auto mode on",
+        " \u276f 1. Yes",
+        "   2. No",
+    ]
     unread = ok(actions.read_pane("alpha", "coder-1", lines=8))
     assert unread["lines"][2] == "\u276f\xa0run the tests again"
     assert unread["unread"] == screen_reader.NO_BOX_SAID
@@ -1259,7 +1268,15 @@ def test_since_keeps_its_panes_unread_as_read_pane_does(
     pane = fleet_rec.panes["%1"]
     rule = "─" * 40
     suggested = "\x1b[39m\u276f\xa0\x1b[7mr\x1b[0;2mun the tests again\x1b[0m"
-    pane.screen = ["✻ done", rule, suggested, rule, "  ⏵⏵ auto mode on", rule, "  Proceed?"]
+    pane.screen = [
+        "✻ done",
+        rule,
+        suggested,
+        rule,
+        "  ⏵⏵ auto mode on",
+        " \u276f 1. Yes",
+        "   2. No",
+    ]
     unread = ok(actions.since("alpha", agent="coder-1"))
     assert unread["pane_unread"] == screen_reader.NO_BOX_SAID
     pane.screen = ["✻ done", rule, suggested, rule, "  ⏵⏵ auto mode on", ""]
@@ -2570,25 +2587,51 @@ def test_paste_with_submit_refuses_a_text_that_starts_with_a_bang(
     assert pane.keys == [("Enter",)]
 
 
+_TALL: dict[str, list[str]] = json.loads(
+    (Path(__file__).parent / "screens" / "claude_input_box_2_1_352.json").read_text(
+        encoding="utf-8"
+    )
+)["captures"]
+"""Claude Code 2.1.352's own screens (``tests/test_suggested_prompts.py``'s fixture)."""
+
+
 @pytest.mark.parametrize(
-    "screen",
+    ("screen", "said"),
     [
-        [shots.TOP_RULE, "\x1b[38;5;211m!\xa0\x1b[39mecho owner", shots.RULE, "  ! for shell mode"],
-        [shots.TOP_RULE, "!\xa0", shots.RULE, "  ! for shell mode"],
+        (
+            [
+                shots.TOP_RULE,
+                "\x1b[38;5;211m!\xa0\x1b[39mecho owner",
+                shots.RULE,
+                "  ! for shell mode",
+            ],
+            screen_reader.SHELL_REFUSED,
+        ),
+        ([shots.TOP_RULE, "!\xa0", shots.RULE, "  ! for shell mode"], screen_reader.SHELL_REFUSED),
+        # Round 4's review: a hand-typed `!echo` of 130 words, taller than eight rows, read as no
+        # box, and the captain's Enter ran it; at 40 columns Claude Code scrolls it.
+        (_TALL["tall-110/tall-shell"], screen_reader.SHELL_REFUSED),
+        (_TALL["tall-80/tall-shell"], screen_reader.SHELL_REFUSED),
+        (_TALL["tall-40/tall-shell"], screen_reader.SHELL_REFUSED),
+        (_TALL["tall-40/tall-draft"], screen_reader.HIDDEN_MARK_REFUSED),
     ],
-    ids=["shell-draft", "bare-shell"],
+    ids=["shell-draft", "bare-shell", "tall-110", "tall-80", "tall-40", "scrolled-40"],
 )
 def test_press_enter_refuses_claude_codes_shell_mode(
-    alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet, screen: list[str]
+    alpha: ProjectInfo,
+    agents: dict[str, FleetAgent],
+    fleet_rec: Fleet,
+    screen: list[str],
+    said: str,
 ) -> None:
     """GS1's review, round 3: the captain's Enter ran the owner's ``!`` draft as a shell command.
-    Refused there, nothing pressed: the owner's to press. Other keys, and Enter at its prompt,
-    go as before."""
+    Refused there, at any height, and where the box's mark is scrolled out of sight, nothing
+    pressed: the owner's to press. Other keys, and Enter at its prompt, go as before."""
     pane = fleet_rec.panes["%1"]
     pane.screen = list(screen)
     message = refused(lambda: actions.press("alpha", "coder-1", "enter"))
     assert message.startswith(
-        f"refused: coder-1: {screen_reader.SHELL_REFUSED}, and Enter would run it — nothing "
+        f"refused: coder-1: {said}, and Enter would run it — nothing "
         "pressed; only the owner presses Enter there, in its pane"
     ), message
     assert pane.keys == []
@@ -2597,6 +2640,31 @@ def test_press_enter_refuses_claude_codes_shell_mode(
     pane.screen = list(shots.INPUT_BOX)
     ok(actions.press("alpha", "coder-1", "enter"))
     assert pane.keys == [("Escape",), ("Enter",)]
+
+
+@pytest.mark.parametrize("key", sorted(_TALL))
+def test_the_captains_enter_over_every_capture(
+    key: str, alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet
+) -> None:
+    """Every screen Claude Code 2.1.352 was captured at (GS1's review, round 4), set by what it
+    shows (``test_suggested_prompts.shows``): the captain's Enter is refused only where an
+    Enter would run the box as a shell command, its shell mode at any height or a mark out
+    of sight; anywhere else it is pressed, a dialog's answer or the owner's own draft sent (at
+    a dialog this fake pane does not close, the captain then says the key did not answer it)."""
+    pane = fleet_rec.panes["%1"]
+    pane.screen = list(_TALL[key])
+    kind = shows(key)
+    if kind in ("shell", "hidden"):
+        message = refused(lambda: actions.press("alpha", "coder-1", "enter"))
+        assert ", and Enter would run it — nothing pressed" in message, message
+        assert pane.keys == []
+        return
+    if kind == "none":
+        with pytest.raises(Failed, match="the key did not answer it"):
+            actions.press("alpha", "coder-1", "enter")
+    else:
+        ok(actions.press("alpha", "coder-1", "enter"))
+    assert pane.keys == [("Enter",)]
 
 
 def test_paste_refuses_a_busy_pane(

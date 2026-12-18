@@ -1024,11 +1024,18 @@ def action_screen_dialog(agent: FleetAgent, server: TmuxServer | None = None) ->
     return pane_screen.typing_refused(agent, lines)
 
 
-def action_input_held(agent: FleetAgent, server: TmuxServer | None = None) -> str | None:
+def action_input_held(
+    agent: FleetAgent, server: TmuxServer | None = None, *, keys_only: bool = False
+) -> str | None:
     """What ``agent``'s own input box holds that keys and their Enter would join or run
-    (``captain.screen.input_held``: Claude Code's shell mode, a mark no reader here knows, a
-    draft), or ``None``; ``None`` for a screen tmux will not show, as :func:`action_screen_dialog`
-    reads one."""
+    (``captain.screen.input_held``: Claude Code's shell mode, a mark no reader here knows or none
+    in sight, a draft), or that no box was found where text would go, or ``None``; ``None`` for a
+    screen tmux will not show, as :func:`action_screen_dialog` reads one.
+
+    ``keys_only``, a body of keys and no text (Enter, Backspace, the arrows): a draft at Claude
+    Code's prompt is no bar to them, so the Transcript tab can send or clear text it typed with
+    ⏎ off; its shell mode, a mark not known or not seen, and no box still are (GS1's review,
+    round 4)."""
     from aisquare.core.tmux import TmuxError
     from aisquare.services import fleet as fleet_service
     from aisquare.services.captain import screen as pane_screen
@@ -1038,11 +1045,13 @@ def action_input_held(agent: FleetAgent, server: TmuxServer | None = None) -> st
         lines = on.capture(agent.pane_id).lines
     except TmuxError:
         return None
-    return pane_screen.input_held(agent, lines)
+    held = pane_screen.input_held(agent, lines, no_box=True)
+    return None if keys_only and held in pane_screen.DRAFTS else held
 
 
 def action_held_sentence(label: str, held: str) -> str:
     """409 ``input_held``'s sentence: what the agent's input box holds and the way on."""
+    from aisquare.core.claude_screen import NO_BOX_REFUSED
     from aisquare.services.captain import screen as pane_screen
 
     if held == pane_screen.DRAFT_HELD:
@@ -1050,16 +1059,27 @@ def action_held_sentence(label: str, held: str) -> str:
             f"{label} has unsent text in its input box; send or clear it, then send again — "
             "nothing was sent"
         )
+    if held == pane_screen.UNSURE_HELD:
+        return (
+            f"rlx cannot tell whether the text in {label}'s input box was typed or is Claude "
+            "Code's own suggestion; look at its pane, send or clear it, then send again — "
+            "nothing was sent"
+        )
+    if held == NO_BOX_REFUSED:
+        return f"{label}: {held} — nothing was sent; look at its pane first"
     return f"{label}: {held}; clear its input box, then send again — nothing was sent"
 
 
-def action_keys_guard(target: ProjectInfo, label: str, pin: str) -> None:
+def action_keys_guard(
+    target: ProjectInfo, label: str, pin: str, *, keys_only: bool = False
+) -> None:
     """``send-keys`` with ``dialog_guard``: nothing is typed unless the agent's pane is at
     rest (:func:`action_at_rest`) and the agent is not parked on its usage limit. 409
     ``dialog_open`` while anything typed may answer a dialog (:func:`action_may_answer`),
     ``input_held`` while its input box holds what the keys would join or run
     (:func:`action_input_held`: Claude Code's shell mode, where an Enter ran the owner's ``!``
-    draft as a command, or a draft, GS1's review, round 3), ``agent_busy`` while the agent is
+    draft as a command, or a draft, GS1's review, round 3; ``keys_only``, a body of keys and no
+    text, passes a draft, round 4; no box found stops all of it), ``agent_busy`` while the agent is
     at work or limited, and ``not_agent`` for a pane the agent is not running.
 
     For a sender that does not see the pane: the page's Transcript tab, whose Send
@@ -1085,7 +1105,7 @@ def action_keys_guard(target: ProjectInfo, label: str, pin: str) -> None:
     showing = action_screen_dialog(agent)
     if showing is not None:
         raise action_prompt_up(label, showing)
-    held = action_input_held(agent)
+    held = action_input_held(agent, keys_only=keys_only)
     if held is not None:
         raise RequestError(409, "input_held", action_held_sentence(label, held))
     if remote_needs.needs_tool_pending(snap):
@@ -1216,6 +1236,7 @@ def action_paste(
         )
     # Nor into Claude Code's shell mode, where the text and its Enter would run as a shell
     # command (GS1): the draft guard above reads a draft there, and an empty `!` box is none.
+    # Nor where its input box is not found: nothing types where it cannot see (round 4).
     held = action_input_held(agent, server)
     if held is not None:
         raise RequestError(

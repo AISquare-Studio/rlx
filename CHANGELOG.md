@@ -16,14 +16,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `(Claude Code suggests: "…", not typed)` or `(Claude Code's hint: "…", not typed)`, and
   says so when it cannot tell. The captain's reads of a pane do the same, and every agent is
   told what the faint or grey text is. Suggestions stay on. rlx never types into your draft,
-  and a command typed in a truecolour pane (`CLAUDE_CODE_TMUX_TRUECOLOR=1`), or in a custom
-  theme that gives your commands Claude Code's hint colour, now counts as your draft too. It
-  never types into Claude Code's shell mode (`!`) either, where its words would run as a shell
-  command, and it types nothing where it cannot find the input box: a tell says why and leaves
-  the message on the board. rlx and its agents never type a message that starts with `!`;
-  what you type yourself in Remote is sent as written. A stop no longer types `/exit` into
-  your draft or shell mode: it leaves the agent running and asks you to send or clear the
-  text, then stop again.
+  however tall it is, whatever rows sit under the input box and whatever its top line says (a
+  session you renamed, a message you recalled with Up). A command typed in a truecolour pane
+  (`CLAUDE_CODE_TMUX_TRUECOLOR=1`), or in a custom theme that gives your commands Claude Code's
+  hint colour, now counts as your draft too, and so does a long paste you have not sent: a
+  tell no longer presses Enter on it. It never types into Claude Code's shell mode (`!`)
+  either, where its words would run as a shell command, and it types nothing where it cannot
+  find the input box: a tell says why and leaves the message on the board. rlx and its agents
+  never type a message that starts with `!`; what you type yourself in Remote is sent as
+  written. A stop, pause or restart no longer types `/exit` into your draft or shell mode: it
+  leaves the agent running and asks you to send or clear the text, then try again. Where it
+  cannot tell Claude Code's grey text from yours (a light theme with none of its hints in
+  sight), it says so and names `--force`. Where rlx cannot find the input box, a stop types
+  nothing: it closes the agent's window and says its session-end note may be missing.
 
 - **A Kimi Code account no longer asks Kimi for K3, which Kimi retired on 2026-12-18.** rlx
   stopped offering `k3` and `k3-256k`, and whatever still names one now runs `k3.1-pro`, the

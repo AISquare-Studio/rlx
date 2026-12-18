@@ -367,8 +367,9 @@ class EndedMeanwhile(NoSuchAgent):
 class ExitHeld(FleetError):
     """A stop typed no exit command into the agent's pane, and killed nothing, because its
     input box holds what the exit command would join or run (:func:`_exit_held`): a draft, or
-    Claude Code's shell mode. Its message says what and the way on ("send or clear it, then
-    stop again"); the row stays live. Every stop that is not ``--force`` holds so, the owner's
+    Claude Code's shell mode, at any height. Its message says what and the way on ("send or
+    clear it, then try again": the stop, the pause, the restart or the switch that held); the
+    row stays live. Every stop that is not ``--force`` holds so, the owner's
     and the automatic ones (pause, restart, a hand-over, ``shutdown``) alike: the owner's
     unsent words are never typed over, and no window is killed in place of the exit while
     they stand (GS1's review, round 3)."""
@@ -14222,6 +14223,8 @@ def _stop_row(
                     dismissed, killed = _dismissed(pane, place, killed)
                     if dismissed is not None:
                         window = _window()  # a dialog whose key quits the agent left it dead
+                if killed is None and dismissed is None and place is not None:
+                    killed = _no_box_to_exit(pane, place)
             if (
                 not force
                 and killed is None
@@ -14415,6 +14418,32 @@ def _exit_withheld(pane: PlacedPane, agent: FleetAgent) -> str | None:
     )
 
 
+def _no_box_to_exit(pane: PlacedPane, agent: FleetAgent) -> str | None:
+    """Why :func:`_stop_row` types no exit command into ``agent``'s pane and kills its window
+    instead, as ``--force`` does, or ``None`` to type it: Claude Code's screen shows no input box
+    (``captain.screen.input_unsafe``), so rlx cannot tell where ``/exit`` and its Enter would
+    go. Typed there, they went into whatever showed: a draft the box reader could not find, its
+    shell mode, a dialog (GS1's review, round 4). The window is killed with no key pressed, and
+    the receipt says so: the agent's ``SessionEnd`` hook does not run, so the note it leaves on
+    the board may be missing. Asked of an agent whose screen says where typed words go
+    (``AgentScreen.unsafe_on_screen``, Claude Code's) alone: another's dialogs are read by
+    :func:`_exit_withheld`. A screen tmux cannot read is no such evidence. Never raises."""
+    from aisquare.core.claude_screen import NO_BOX_REFUSED
+
+    if recorded_adapter(agent.agent) is None:
+        return None
+    try:
+        rows = pane.captured()
+    except TmuxError:
+        return None
+    if pane_screen.input_unsafe(agent, rows) != NO_BOX_REFUSED:
+        return None
+    return (
+        "its exit command could not be typed: rlx found no input box on its screen to type it "
+        "into, so its window was killed without one, and its session-end note may be missing"
+    )
+
+
 def _exit_held(pane: PlacedPane, agent: FleetAgent) -> str | None:
     """Why :func:`_stop_row` neither types the exit command into ``agent``'s pane nor kills its
     window, in the words :class:`ExitHeld` says, or ``None`` to go on
@@ -14425,9 +14454,11 @@ def _exit_held(pane: PlacedPane, agent: FleetAgent) -> str | None:
     (``echo …/exit``, measured on 2.1.352, GS1's review, round 3). Its box at its prompt holding
     text (its own suggestion and hints are no text): the exit joined that draft, and its Enter
     sent both. Killing the window instead would lose the draft, so nothing is done; the owner
-    sends or clears it and stops again. No box found is no such evidence: a dialog of Claude
-    Code's own draws none, and the exit is typed as it always was, so the agent still gets its
-    ``SessionEnd``. Nor is a screen tmux cannot read. Never raises."""
+    sends or clears it and tries again, or, where rlx cannot tell that text from Claude Code's own
+    (``captain.screen.UNSURE_HELD``), stops it with ``--force``. Where no box is found nothing is
+    held:
+    :func:`_no_box_to_exit` kills the window. Nor is a screen tmux cannot read any evidence.
+    Never raises."""
     if recorded_adapter(agent.agent) is None:
         return None
     try:
@@ -14439,12 +14470,19 @@ def _exit_held(pane: PlacedPane, agent: FleetAgent) -> str | None:
         return None
     if held == pane_screen.DRAFT_HELD:
         return (
-            f"{agent.label} has unsent text in its input box; send or clear it, then stop "
+            f"{agent.label} has unsent text in its input box; send or clear it, then try "
             "again. Nothing was typed or killed"
         )
+    if held == pane_screen.UNSURE_HELD:
+        return (
+            f"rlx cannot tell whether the text in {agent.label}'s input box is yours or Claude "
+            "Code's own suggestion; send or clear it, then try again"
+            + prog.shell_advice(", or stop it with --force")
+            + ". Nothing was typed or killed"
+        )
     return (
-        f"{agent.label} was not stopped: {held}, and its exit command would run there. Clear "
-        "its input box, then stop again; nothing was typed or killed"
+        f"{agent.label} was not stopped: {held}, and its exit command would go there. Clear "
+        "its input box, then try again; nothing was typed or killed"
     )
 
 

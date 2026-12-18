@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from itertools import pairwise
 from typing import NamedTuple
 
 from aisquare.core.agent_adapters.types import PaneText, ScreenPrompt
@@ -58,10 +59,22 @@ bare two-byte sequences. T1's pattern, character for character (coderp's S1 on #
 PROMPT_MARK = "\u276f"
 """Claude Code's prompt mark, U+276F: its input line and a chooser's highlighted option."""
 
-RULE = re.compile(r"^\s*[─━]{8,}(?: \S+ [─━]{1,8})?\s*$")
-"""A horizontal rule: the two that frame the input line. The TOP one carries the agent's
-name (T2b, 13383): the fleet launches every agent with --name, and Claude Code draws it
-there — a long rule, one space, the name, one space, a short closing run, nothing else."""
+RULE = re.compile(r"^(?=(?:[^─━]*[─━]){8})\s*[─━]++(?: .* [─━]+)?\s*$")
+"""A horizontal rule: the two that frame the input line. A run of rule characters, eight of
+them at least, and between its ends any words, each end a space away from them.
+
+The TOP one carries words (measured on 2.1.352): the agent's name, as the fleet launches
+every agent with --name (T2b, 13383: ``──… gs1probe ─``); whatever ``/rename`` named the
+session, several words too (``──… two words ─``); ``─── History 65/65 ──…`` while Up recalls a
+message, until it is edited. A box holding more rows than it shows is scrolled, and its rules
+say so: ``─── ↑ 8 more ──`` on top while rows are hidden above, ``─── ↓ 8 more ──`` under it
+while rows are hidden below (:data:`SCROLLED`; a hand-typed draft of 130 words at 40 columns).
+Read as no rule, each was no box: a rule of one word alone read a renamed session's box and
+a recalled message's as none, and rlx typed into them (GS1's review, round 4). So the words
+are not read: the box is found by its shape (:func:`_rule_pairs`, :func:`_box_bounds`).
+The possessive run keeps a long row that is no rule from being tried each way it splits."""
+SCROLLED = re.compile(r"[\u2191\u2193] \d+ more")
+"""What a rule of a scrolled input box says (:data:`RULE`)."""
 INPUT_LINE = re.compile(r"^\s*" + PROMPT_MARK)
 SHELL_MARK = "!"
 """The mark Claude Code draws at the start of its input box in its shell mode, where
@@ -92,6 +105,14 @@ MARK_REFUSED = (
     "typed words would do there"
 )
 """The same for a mark no reader here knows (:func:`box_unsafe`)."""
+HIDDEN_MARK_REFUSED = (
+    "its input box holds more rows than it shows, and the mark that starts it is scrolled out "
+    "of sight, so rlx cannot tell whether an Enter would run its text as a shell command"
+)
+"""The same for a box Claude Code scrolled with its first row out of sight (:data:`SCROLLED`):
+its shell mode draws ``!`` on the first row it shows, its prompt draws no mark there (measured
+on 2.1.352), and a mark not seen is none read. What it holds is typed text: Claude Code's own
+suggestion and hints take one row."""
 SHELL_TEXT_REFUSED = (
     'it starts with "!", which turns Claude Code\'s empty input box into its shell mode, where '
     "it would run as a shell command"
@@ -100,6 +121,10 @@ SHELL_TEXT_REFUSED = (
 (:func:`text_unsafe`): a paste that starts with one turns an empty box into its shell mode
 (measured on 2.1.352, GS1), and its Enter runs it."""
 OPTION = re.compile(r"^\s*(" + PROMPT_MARK + r"\s*)?(\d)[.)]\s+(\S.*)$")
+CHOSEN = re.compile(r"^\s+" + PROMPT_MARK + r"\s*\d[.)]\s")
+"""A dialog's highlighted option, its mark (:data:`PROMPT_MARK`) indented and a number after
+it (a space, the mark, ``1. Yes``): never a row under Claude Code's input box
+(:func:`_rule_pairs`)."""
 MODAL_FOOTER = re.compile(r"\b(?:esc to (?:cancel|clear|exit)|enter to confirm)\b", re.IGNORECASE)
 """A dialog's footer: ``Esc to cancel``, ``Enter to confirm`` and, on 2.1.318's ``/config``
 (``Type to filter · Enter/↓ to select · ↑ to tabs · Esc to clear``), ``Esc to clear``. And
@@ -265,11 +290,17 @@ comment monitor``, each with its plural), and a shell's was seen on a live foote
 Read under the input box alone (:func:`background_tasks`): the transcript above it says ``Ran 1
 shell command`` of work that ended."""
 
-AGENT_LIST = re.compile(r"^\s*\u23fa main\s*$")
+AGENT_LIST = re.compile(r"^(?:\s*|" + PROMPT_MARK + r" )\u23fa main\s*$")
 """The head of the list of background agents Claude Code 2.1.352 draws under its input box,
 past its mode row: ``⏺ main`` (the session itself), then one row per agent, ``◯ general-purpose
 <its description> <how long>``, with no count said anywhere (measured with two and three, GS1's
-review, round 3). Each row after it is one background agent (:func:`background_tasks`)."""
+review, round 3). Each row after it is one background agent (:func:`background_tasks`).
+
+Down from the box selects the list: the selected row is drawn with :data:`PROMPT_MARK` where
+its indent stood (the mark, then ``⏺ main``; a row lower, the mark, then ``◯ general-purpose
+…``), and the mode row gives way to the list's own keys (``↑/↓ to select``). Unread, the
+selected head counted no agent, and an agent whose two agents ran read as idle (round 4's
+review)."""
 
 TAIL_LINES = 14
 """How many non-blank lines at the bottom are read: the box takes about five, a dialog about
@@ -390,31 +421,65 @@ def box_idle(lines: Sequence[str]) -> bool:
     return not any(LIVE_SPINNER.match(row) for row in above)
 
 
-def _box_bounds(rows: Sequence[str], first: re.Pattern[str] = INPUT_LINE) -> tuple[int, int] | None:
-    """The input box's two rules, top and bottom, or ``None`` (see :func:`input_box_at`): a box
-    whose first input row ``first`` matches, the prompt mark's unless given.
+def _at_margin(row: str) -> bool:
+    """Whether ``row`` starts in the screen's first column, as Claude Code draws its input box's
+    rules and the mark that starts it, in every capture of it."""
+    return bool(row) and not row[0].isspace()
 
-    Its bottom rule is the last rule on the screen, whatever sits under it: the mode row, a
-    custom status line of any height above that, the background agents Claude Code lists one a
-    row (``⏺ main``, then each agent), the shortcuts panel ``?`` opens, none of them a rule.
-    Its top rule is the first one above, at most :data:`BOX_BODY_LINES` rows up, with the mark
-    under it. A bound of three rows under the box read two background agents' list, or a status
-    line of three rows, as no box, where rlx then typed nothing (GS1's review, round 3). A
-    screen whose last rule is not a box's (a dialog framed under it) has no box: nothing is
-    typed into what is read as none."""
+
+def _rule_pairs(rows: Sequence[str]) -> list[tuple[int, int]]:
+    """The pairs of rules among ``rows`` that may frame Claude Code's input box, top and bottom,
+    the lowest first: two rules in the screen's first column (:func:`_at_margin`) with none
+    between them there. One indented between them is a row of the box (a typed draft wraps
+    indented).
+
+    Claude Code draws its box's rules there, and indents every row it draws under the box by
+    two columns, a custom status line's included: a status line that printed a rule (``──…``,
+    then ``my branch: main``) put the last rule on the screen under the box, read as no box,
+    and one that printed a box of its own (a rule, ``❯ not a box``, a rule) was read for the
+    real one (GS1's review, round 4; measured on 2.1.352). Its dialogs' rules start there too,
+    but every row it draws inside one is indented (``Do you want to proceed?``, `` ❯ 1. Yes``),
+    so the mark the box reader asks for in the first column under the top rule is never a
+    dialog's. It draws a dialog in the box's place, the box gone (a permission prompt, a
+    question, the ``/model`` picker, measured): no pair with a dialog's highlighted option
+    anywhere under its top rule (:data:`CHOSEN`), between its rules or under them, is the
+    box's, however box-like its rows.
+
+    A screen with no rule in its first column at all, as drawn by hand, gives its last two
+    rules alone, wherever they start (round 4's rule)."""  # noqa: RUF002
     end = len(rows)
     while end and not rows[end - 1].strip():
         end -= 1
-    below = next((at for at in range(end - 1, -1, -1) if RULE.match(rows[at])), None)
-    if below is None or below < 2:
-        return None
-    above = below - 1
-    while above >= 0 and not RULE.match(rows[above]) and below - above <= BOX_BODY_LINES:
-        above -= 1
-    if above < 0 or not RULE.match(rows[above]):
-        return None
-    body = rows[above + 1 : below]
-    return (above, below) if body and first.match(body[0]) else None
+    rules = [at for at in range(end) if RULE.match(rows[at])]
+    chosen = max((at for at in range(end) if CHOSEN.match(rows[at])), default=-1)
+    if not any(_at_margin(rows[at]) for at in rules):
+        last = rules[-2:] if len(rules) > 1 and rules[-2] > chosen else []
+        return [(last[0], last[1])] if last else []
+    margin = [at for at in rules if _at_margin(rows[at])]
+    return [(above, below) for above, below in pairwise(margin) if above > chosen][::-1]
+
+
+def _box_bounds(rows: Sequence[str], first: re.Pattern[str] = INPUT_LINE) -> tuple[int, int] | None:
+    """The input box's two rules, top and bottom, or ``None`` (see :func:`input_box_at`): the
+    lowest pair of rules that frames one (:func:`_rule_pairs`), at most :data:`BOX_BODY_LINES`
+    rows apart, whose first input row ``first`` matches, the prompt mark's unless given, in the
+    screen's first column where the rules are.
+
+    Whatever sits under the box is looked past: the mode row, a custom status line of any
+    height above it, rules and all, the background agents Claude Code lists one a row
+    (``⏺ main``, then each agent), the shortcuts panel ``?`` opens. A bound of three rows under
+    the box read two background agents' list, or a status line of three rows, as no box (GS1's
+    review, round 3), and the last rule on the screen taken for the box's bottom one read a
+    status line's rule the same way (round 4). A screen with no pair framing a box (a dialog
+    of its own, which draws none) has none: nothing is typed into what is read as none."""
+    for above, below in _rule_pairs(rows):
+        body = rows[above + 1 : below]
+        if not body or len(body) > BOX_BODY_LINES or not first.match(body[0]):
+            continue
+        if _at_margin(rows[above]) and not _at_margin(body[0]):
+            continue
+        return above, below
+    return None
 
 
 def background_tasks(lines: Sequence[str]) -> list[str] | None:
@@ -514,11 +579,12 @@ def _shell_box(lines: Sequence[str]) -> _Box | None:
 def box_mark(lines: Sequence[str]) -> str | None:
     """The mark that starts Claude Code's input box on this screen (``lines`` as captured):
     :data:`PROMPT_MARK` for its prompt, at whatever height a long text grew the box to,
-    :data:`SHELL_MARK` in its shell mode, or another a later Claude Code may draw; ``None``
-    where no box is found."""
-    if _strict_box(lines) is not None or _tall_box(lines) is not None:
+    :data:`SHELL_MARK` in its shell mode, or another a later Claude Code may draw, at any height;
+    ``""`` for a box it scrolled with its mark out of sight (:func:`_tall_box`); ``None`` where no
+    box is found."""
+    if _strict_box(lines) is not None:
         return PROMPT_MARK
-    marked = _marked_box(lines)
+    marked = _marked_box(lines) or _tall_box(lines)
     return marked[1] if marked is not None else None
 
 
@@ -526,7 +592,8 @@ def box_unsafe(lines: Sequence[str]) -> str | None:
     """Why no text may be typed into Claude Code's input box on this screen (``lines`` as
     captured), in plain words, or ``None`` for its prompt (``AgentScreen.unsafe_on_screen``,
     GS1): its shell mode (:data:`SHELL_REFUSED`), a mark no reader here knows
-    (:data:`MARK_REFUSED`), or no box found (:data:`NO_BOX_REFUSED`). A box at its prompt with a
+    (:data:`MARK_REFUSED`) or none in sight (:data:`HIDDEN_MARK_REFUSED`), or no box found
+    (:data:`NO_BOX_REFUSED`). A box at its prompt with a
     draft in it is not this reader's to refuse: the draft guard reads it.
 
     fleet tell typed into an owner's ``!`` draft, and Claude Code ran the draft and the tell
@@ -538,6 +605,8 @@ def box_unsafe(lines: Sequence[str]) -> str | None:
         return None
     if mark is None:
         return NO_BOX_REFUSED
+    if not mark:
+        return HIDDEN_MARK_REFUSED
     return SHELL_REFUSED if mark == SHELL_MARK else MARK_REFUSED.format(mark)
 
 
@@ -549,23 +618,32 @@ def text_unsafe(text: str) -> str | None:
     return SHELL_TEXT_REFUSED if text.startswith(SHELL_MARK) else None
 
 
-def _tall_box(lines: Sequence[str]) -> _Box | None:
-    """A box taller than :func:`_strict_box` reads, as :func:`input_text` finds one, or
-    ``None``."""
+def _tall_box(lines: Sequence[str]) -> tuple[_Box, str] | None:
+    """A box of any height, as :func:`input_text` finds one, and the mark that starts it, or
+    ``None``: the lowest pair of rules that frames one (:func:`_rule_pairs`), its first input
+    row starting with a mark (:data:`_ANY_MARK`) in the screen's first column, and every row
+    after it indented, as Claude Code draws a wrapped input line. A box it
+    scrolled (:data:`SCROLLED`) may show no mark: its prompt draws none on the first row it
+    shows, its first row out of sight (measured on 2.1.352). Then the mark is ``""``.
+
+    A shell-mode draft taller than :data:`BOX_BODY_LINES` read as no box, and rlx's stop and
+    the captain's Enter ran it as a shell command (GS1's review, round 4): the tall reader took
+    the prompt's mark alone."""
     shown = [index for index, line in enumerate(lines) if PANE_ESCAPES.sub("", line).strip()]
     rows = [PANE_ESCAPES.sub("", lines[index].rstrip()) for index in shown]
-    # Its bottom rule the last on the screen, as :func:`_box_bounds` reads it.
-    below = next((at for at in range(len(rows) - 1, -1, -1) if RULE.match(rows[at])), None)
-    if below is None or below < 2:
-        return None
-    above = below - 1
-    while above >= 0 and not RULE.match(rows[above]):
-        above -= 1
-    if above < 0 or not rows[above + 1].startswith(PROMPT_MARK):
-        return None
-    if not all(row[:1].isspace() for row in rows[above + 2 : below]):
-        return None
-    return _Box(shown[above + 1 : below], shown[below + 1 :])
+    for above, below in _rule_pairs(rows):
+        body = rows[above + 1 : below]
+        if not body or not all(row[:1].isspace() for row in body[1:]):
+            continue
+        found = _ANY_MARK.match(body[0]) if _at_margin(body[0]) else None
+        if found is not None:
+            mark = found.group(1)
+        elif SCROLLED.search(rows[above]) and not _at_margin(body[0]):
+            mark = ""
+        else:
+            continue
+        return _Box(shown[above + 1 : below], shown[below + 1 :]), mark
+    return None
 
 
 def _typed_in(lines: Sequence[str], box: _Box) -> str:
@@ -626,7 +704,8 @@ def shown_rows(lines: Sequence[str]) -> PaneText:
     an Enter alone sends nothing (2.1.352, GS1). Text anywhere else on the screen (the
     transcript, the footer) stays as it is."""  # noqa: RUF002
     rows = [PANE_ESCAPES.sub("", line).rstrip() for line in lines]
-    box = _strict_box(lines) or _tall_box(lines) or _shell_box(lines)
+    tall = _tall_box(lines)
+    box = _strict_box(lines) or _shell_box(lines) or (tall[0] if tall is not None else None)
     if box is None:
         return PaneText(rows, NO_BOX_SAID)
     split, hints = _read_box(lines, box)
@@ -656,16 +735,17 @@ def input_text(lines: Sequence[str]) -> str | None:
     read as "a menu of choices rlx can't name", and its Enter was held back (review of #940,
     round 2).
 
-    Read strictly past those bounds: the bottom rule the last on the screen, the top rule the
-    first one above it, the mark at the margin starting the row under that, as in every capture
-    of the box, and every row between them under it indented, as Claude Code draws a wrapped
-    input line. A dialog's chosen option has its mark indented (a space before it,
-    in every capture of one), and what :func:`modal_showing`, asked first, names."""
+    Read strictly past those bounds (:func:`_tall_box`): two rules in the screen's first column,
+    the mark there starting the row under the top one, as in every capture of the box, and every
+    row between them under it indented, as Claude Code draws a wrapped input line; any mark, the
+    shell mode's ``!`` too, its text read with it. A dialog's chosen option has its mark
+    indented (a space before it, in every capture of one), and what :func:`modal_showing`, asked
+    first, names."""
     found = composer_text(lines)
     if found is not None:
         return found
-    box = _tall_box(lines)
-    return _typed_in(lines, box) if box is not None else None
+    tall = _tall_box(lines)
+    return _typed_in(lines, tall[0]) if tall is not None else None
 
 
 _SGR = re.compile(r"\x1b\[([0-9;:]*)m")
@@ -835,9 +915,10 @@ def _read_box(lines: Sequence[str], box: _Box) -> tuple[list[_Split], frozenset[
     review, round 2). A run in a hint colour is Claude Code's only where its own text stands
     at rest, as in every capture of it: the cursor on the box's first cell, one reverse-video
     cell in the default colour, and every run after it in the box dim or in a hint colour; and,
-    where any of them is in a hint colour and not dim, more than one word, none of them a
-    keyword Claude Code colours as it is typed (:data:`KEYWORDS`): a single word in a colour at
-    Home may be typed, ``ultracode`` in a theme whose hint colour is its colour (round 3).
+    where any of them is in a hint colour and not dim, none of them a keyword Claude Code
+    colours as it is typed (:data:`KEYWORDS`): ``ultracode`` typed and at Home in a theme whose
+    hint colour is its colour (round 3). A word is no keyword for being one word: a one-word
+    suggestion, ``commit`` in the light theme's hint colour, is Claude Code's (round 4).
     Anywhere else a run in a hint colour is typed (``hint_coloured``, and
     :data:`HINT_TYPED_SAID` says so), and so is anything uncertain: read as a draft, nothing
     types over it.
@@ -873,7 +954,7 @@ def _read_box(lines: Sequence[str], box: _Box) -> tuple[list[_Split], frozenset[
     )
     if at_rest and not all(run.dim for run in solid[1:]):
         words = "".join(run.text for run in solid).split()
-        at_rest = len(words) > 1 and not any(word.lower() in KEYWORDS for word in words)
+        at_rest = not any(word.lower() in KEYWORDS for word in words)
     split: list[_Split] = []
     for mark, plain, runs in rows:
         own = [run.dim or (at_rest and run.colour in known) for run in runs]

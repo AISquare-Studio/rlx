@@ -170,6 +170,7 @@ def _states(project: ProjectInfo) -> dict[str, str]:
 def test_pause_of_a_project_exits_its_agents_keeps_their_claims_and_sets_its_signal(
     fleet: Fleet, tmux: FakeTmux
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder_key = _coder_label(fleet, "alpha")
     coder = fleet.agents[coder_key]
 

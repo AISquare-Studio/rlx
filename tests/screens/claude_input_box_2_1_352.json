@@ -317,6 +317,24 @@
 "\u001b[38;5;245m────────────────",
 "\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m · \u001b[38;5;25m1 shell\u001b[39m"
 ],
+"commit-clash147/commit": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mc\u001b[0;2mommit\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;147m (shift+tab to cycle)\u001b[39m"
+],
+"commit-dark/commit": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mc\u001b[0;2mommit\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"commit-light/commit": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mc\u001b[0m\u001b[38;5;240mommit\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
 "custom-clash256/cmd": [
 "\u001b[38;5;244m──────────────── gs1probe ─",
 "\u001b[39m❯ \u001b[38;5;153m/compact\u001b[7m\u001b[39m \u001b[0m",
@@ -646,6 +664,149 @@
 "\u001b[39m❯ \u001b[7mr\u001b[0mu",
 "\u001b[38;2;136;136;136m────────────────",
 "\u001b[39m  \u001b[38;2;255;193;7m⏵⏵ auto mode on\u001b[38;2;168;168;168m (shift+tab to cycle)\u001b[39m"
+],
+"dialogs-dark/ask": [
+"\u001b[38;5;231m⏺\u001b[39m Here it is.",
+"  ---",
+"  ❯ not a box",
+"  ---",
+"  end of the probe answer",
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mSautéed for 0s · done 7:44 AM\u001b[39m",
+"\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231mbash please\u001b[39m",
+"  \u001b[38;5;248mDid not run \u001b[1m1\u001b[0m\u001b[38;5;248m call \u001b[39m",
+"\u001b[38;5;248m  ⎿  $ touch probe-made.txt && git init probe-repo\u001b[39m",
+"\u001b[38;5;248m  ⎿  Interrupted · What should Claude do instead?\u001b[39m",
+"\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231mask please\u001b[39m",
+"────────────────",
+"  \u001b[1mAsk\u001b[0m \u001b[1;7m Branch \u001b[0m  Gate   Submit",
+"  Which branch should the probe use?",
+"  \u001b[38;5;153m❯\u001b[39m \u001b[38;5;248m1.\u001b[39m \u001b[38;5;153mmain\u001b[39m",
+"    \u001b[38;5;248mthe default\u001b[39m",
+"    \u001b[38;5;248m2.\u001b[39m dev",
+"    \u001b[38;5;248mthe other\u001b[39m",
+"    \u001b[38;5;248m3. Type something else\u001b[39m",
+"  \u001b[38;5;248m↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel\u001b[39m",
+"\u001b[38;5;244m──────────────── gs1probe ─"
+],
+"dialogs-dark/model": [
+"  ---",
+"  end of the probe answer",
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mSautéed for 0s · done 7:44 AM\u001b[39m",
+"\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231mbash please\u001b[39m",
+"  \u001b[38;5;248mDid not run \u001b[1m1\u001b[0m\u001b[38;5;248m call \u001b[39m",
+"\u001b[38;5;248m  ⎿  $ touch probe-made.txt && git init probe-repo\u001b[39m",
+"\u001b[38;5;248m  ⎿  Interrupted · What should Claude do instead?\u001b[39m",
+"\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231mask please\u001b[39m",
+"\u001b[38;5;248m\u001b[49m⏺\u001b[39m Declined to answer Claude's questions:",
+"\u001b[38;5;248m  ⎿  · Which branch should the probe use? (main / dev)\u001b[39m",
+"    \u001b[38;5;248m· Run the gate now? (yes / no)\u001b[39m",
+"▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+"  \u001b[1mSelect model\u001b[0m",
+"  \u001b[38;5;248mYour pick is the default for new sessions. For other models, use --model.\u001b[39m",
+"  \u001b[38;5;153m❯\u001b[39m \u001b[38;5;248m1. \u001b[38;5;114mDefault (recommended)\u001b[39m \u001b[38;5;114m✔\u001b[39m  \u001b[38;5;248mUse the default model (currently Opus 5.5) · $4/$20 per Mtok\u001b[39m",
+"    \u001b[38;5;248m2. \u001b[39mOpus    \u001b[38;5;248mOpus 5.5 · For complex work and everyday tasks · $4/$20 per Mtok\u001b[39m",
+"    \u001b[38;5;248m3. \u001b[39mFable    \u001b[38;5;174mFable 5.2\u001b[38;5;248m · For your toughest challenges · $8/$40 per Mtok\u001b[39m",
+"    \u001b[38;5;248m4. \u001b[39mSonnet    \u001b[38;5;248mSonnet 5.5 · Most efficient for simpler tasks · $2/$10 per Mtok\u001b[39m",
+"    \u001b[38;5;248m5. \u001b[39mHaiku    \u001b[38;5;248mHaiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok \u001b[39m",
+"    \u001b[38;5;248m($0.50/$2.50 for prompts over 100k)\u001b[39m",
+"  \u001b[38;5;174m◐\u001b[38;5;248m Medium effort (default) ←/→ to adjust\u001b[39m",
+"  \u001b[38;5;248m↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\u001b[39m"
+],
+"dialogs-dark/perm": [
+"  ---",
+"  ❯ not a box",
+"  ---",
+"  end of the probe answer",
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mSautéed for 0s · done 7:44 AM\u001b[39m",
+"\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231mbash please\u001b[39m",
+"\u001b[38;5;248m\u001b[49m⏺\u001b[39m Probing dialog",
+"\u001b[38;5;248m  ⎿  $ touch probe-made.txt && git init probe-repo\u001b[39m",
+"\u001b[38;5;153m────────────────",
+"\u001b[39m \u001b[1m\u001b[38;5;153mBash command\u001b[0m",
+" \u001b[38;5;248mprobe dialog\u001b[39m",
+"\u001b[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+"\u001b[39m touch probe-made.txt && git init probe-repo",
+"\u001b[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+"\u001b[39m Do you want to proceed?",
+" \u001b[38;5;153m❯\u001b[39m \u001b[38;5;248m1. \u001b[38;5;153mYes\u001b[39m",
+"   \u001b[38;5;248m2. \u001b[39mYes, and don't ask again for \u001b[1mtouch probe-made.txt\u001b[0m and \u001b[1mgit init *\u001b[0m commands in",
+"    \u001b[1m/work/repo\u001b[0m",
+"   \u001b[38;5;248m3. \u001b[39mYes, and switch to auto mode\u001b[38;5;248m · auto mode handles these prompts for you\u001b[39m",
+"   \u001b[38;5;248m4. \u001b[39mNo",
+" \u001b[38;5;248mtab to amend · esc to cancel\u001b[39m",
+"\u001b[38;5;244m──────────────── gs1probe ─"
+],
+"fakebox-dark/fake-fresh": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"fix lint errors\"\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248m────────────────\u001b[39m",
+"  \u001b[38;5;248m❯ not a box\u001b[39m",
+"  \u001b[38;5;248m────────────────\u001b[39m",
+"  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle) · ← for agents\u001b[39m"
+],
+"fakebox-dark/fake-typed": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248m────────────────\u001b[39m",
+"  \u001b[38;5;248m❯ not a box\u001b[39m",
+"  \u001b[38;5;248m────────────────\u001b[39m",
+"  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"history-dark/history-after": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"history-dark/history-complete": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[38;5;211m! \u001b[39mecho probe-h\u001b[7mi\u001b[0;2mstory\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"history-dark/history-shell": [
+"\u001b[38;5;211m───\u001b[39m \u001b[38;5;248mHistory 76/76\u001b[39m \u001b[38;5;211m────────────────",
+"! \u001b[39mecho probe-history\u001b[7m \u001b[0m",
+"\u001b[38;5;211m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"history-dark/history-up2": [
+"\u001b[38;5;244m───\u001b[39m \u001b[38;5;248mHistory 75/76\u001b[39m \u001b[38;5;244m────────────────",
+"\u001b[39m❯ hello again\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"history-dark/history-up3": [
+"\u001b[38;5;244m───\u001b[39m \u001b[38;5;248mHistory 74/76\u001b[39m \u001b[38;5;244m────────────────",
+"\u001b[39m❯ hello\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"history-light/history-complete": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[38;5;163m! \u001b[39mecho probe-h\u001b[7mi\u001b[0m\u001b[38;5;240mstory\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;163m! for shell mode\u001b[39m"
+],
+"history-light/history-shell": [
+"\u001b[38;5;163m───\u001b[39m \u001b[38;5;240mHistory 65/65\u001b[39m \u001b[38;5;163m────────────────",
+"! \u001b[39mecho probe-history\u001b[7m \u001b[0m",
+"\u001b[38;5;163m────────────────",
+"\u001b[39m  \u001b[38;5;163m! for shell mode\u001b[39m"
+],
+"history-light/history-up2": [
+"\u001b[38;5;245m───\u001b[39m \u001b[38;5;240mHistory 64/65\u001b[39m \u001b[38;5;245m────────────────",
+"\u001b[39m❯ hello again\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"history-light/history-up3": [
+"\u001b[38;5;245m───\u001b[39m \u001b[38;5;240mHistory 63/65\u001b[39m \u001b[38;5;245m────────────────",
+"\u001b[39m❯ hello\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
 ],
 "keyword-clash147/com": [
 "\u001b[38;5;244m──────────────── gs1probe ─",
@@ -977,6 +1138,96 @@
 "\u001b[38;2;138;138;138m────────────────",
 "\u001b[39m  \u001b[38;2;128;76;0m⏵⏵ auto mode on\u001b[38;2;95;95;95m (shift+tab to cycle)\u001b[39m"
 ],
+"list-dark/list-down1": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[2mpush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248m↑/↓ to select\u001b[39m",
+"\u001b[38;5;153m❯\u001b[39m \u001b[1m\u001b[38;5;153m⏺ main\u001b[0m",
+"  \u001b[38;5;248m◯ general-purpose\u001b[39m  \u001b[38;5;248mprobe agent 0\u001b[39m    \u001b[38;5;248m11s\u001b[39m",
+"  \u001b[38;5;248m◯ general-purpose\u001b[39m  \u001b[38;5;248mprobe agent 1\u001b[39m    \u001b[38;5;248m11s\u001b[39m"
+],
+"list-dark/list-down2": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[2mpush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248menter to view · x to stop · ctrl+x ctrl+k to stop all agents\u001b[39m",
+"  \u001b[1m⏺ main\u001b[0m",
+"\u001b[38;5;153m❯\u001b[39m \u001b[38;5;153m◯ general-purpose\u001b[39m  \u001b[38;5;153mprobe agent 0\u001b[39m    12s",
+"  \u001b[38;5;248m◯ general-purpose\u001b[39m  \u001b[38;5;248mprobe agent 1\u001b[39m    \u001b[38;5;248m12s\u001b[39m"
+],
+"list-dark/list-escaped": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ pasted while listed\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;147m⏵⏵ accept edits on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m",
+"  \u001b[1m⏺ main\u001b[0m",
+"  \u001b[38;5;248m◯ general-purpose\u001b[39m  \u001b[38;5;248mprobe agent 0\u001b[39m    \u001b[38;5;248m15s\u001b[39m",
+"  \u001b[38;5;248m◯ general-purpose\u001b[39m  \u001b[38;5;248mprobe agent 1\u001b[39m    \u001b[38;5;248m15s\u001b[39m"
+],
+"list-dark/list-idle": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;147m⏵⏵ accept edits on\u001b[38;5;248m (shift+tab to cycle) · ↓ to manage\u001b[39m",
+"  \u001b[1m⏺ main\u001b[0m",
+"  \u001b[38;5;248m◯ general-purpose\u001b[39m  \u001b[38;5;248mprobe agent 0\u001b[39m    \u001b[38;5;248m10s\u001b[39m",
+"  \u001b[38;5;248m◯ general-purpose\u001b[39m  \u001b[38;5;248mprobe agent 1\u001b[39m    \u001b[38;5;248m10s\u001b[39m"
+],
+"list-dark/list-paste": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ pasted while listed\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;147m⏵⏵ accept edits on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m",
+"  \u001b[1m⏺ main\u001b[0m",
+"  \u001b[38;5;248m◯ general-purpose\u001b[39m  \u001b[38;5;248mprobe agent 0\u001b[39m    \u001b[38;5;248m14s\u001b[39m",
+"  \u001b[38;5;248m◯ general-purpose\u001b[39m  \u001b[38;5;248mprobe agent 1\u001b[39m    \u001b[38;5;248m14s\u001b[39m"
+],
+"list-light/list-down1": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;240mpush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;240m↑/↓ to select\u001b[39m",
+"\u001b[38;5;63m❯\u001b[39m \u001b[1m\u001b[38;5;63m⏺ main\u001b[0m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 0\u001b[39m    \u001b[38;5;240m11s\u001b[39m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m11s\u001b[39m"
+],
+"list-light/list-down2": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;240mpush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;240menter to view · x to stop · ctrl+x ctrl+k to stop all agents\u001b[39m",
+"  \u001b[1m⏺ main\u001b[0m",
+"\u001b[38;5;63m❯\u001b[39m \u001b[38;5;63m◯ general-purpose\u001b[39m  \u001b[38;5;63mprobe agent 0\u001b[39m    12s",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m12s\u001b[39m"
+],
+"list-light/list-escaped": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ pasted while listed\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m",
+"  \u001b[1m⏺ main\u001b[0m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 0\u001b[39m    \u001b[38;5;240m15s\u001b[39m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m15s\u001b[39m"
+],
+"list-light/list-idle": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle) · ↓ to manage\u001b[39m",
+"  \u001b[1m⏺ main\u001b[0m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 0\u001b[39m    \u001b[38;5;240m10s\u001b[39m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m10s\u001b[39m"
+],
+"list-light/list-paste": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ pasted while listed\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m",
+"  \u001b[1m⏺ main\u001b[0m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 0\u001b[39m    \u001b[38;5;240m14s\u001b[39m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m14s\u001b[39m"
+],
 "m-auto-light-paste/after": [
 "\u001b[38;5;245m──────────────── gs1probe ─",
 "\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
@@ -1265,6 +1516,30 @@
 "\u001b[38;5;244m────────────────",
 "\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
 ],
+"narrow30-dark/narrow-fresh": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"fix lint errors\"\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m · ← for a…\u001b[39m"
+],
+"narrow30-dark/narrow-suggest": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR onc…",
+"\u001b[0m\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[39m"
+],
+"narrow30-light/narrow-fresh": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0m\u001b[38;5;240mry \"fix typecheck errors\"\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m · ← for a…\u001b[39m"
+],
+"narrow30-light/narrow-suggest": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR onc…",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[39m"
+],
 "narrow36-dark/suggest": [
 "\u001b[38;5;244m──────────────── gs1probe ─",
 "\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the …",
@@ -1318,6 +1593,212 @@
 "\u001b[38;5;240m❯ \u001b[7m\u001b[39mP\u001b[0m\u001b[38;5;240mress up to edit queued messages\u001b[39m",
 "\u001b[38;5;245m────────────────",
 "\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m · esc to interrupt\u001b[39m"
+],
+"panel-dark/panel-ctrlc": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248mctrl+c again to exit\u001b[39m"
+],
+"panel-dark/panel-fresh": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"how does <filepath> work?\"\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle) · ← for agents\u001b[39m"
+],
+"panel-dark/panel-help": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"how does <filepath> work?\"\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248m! for shell mode\u001b[39m    \u001b[38;5;248mesc twice to clear input\u001b[39m    \u001b[38;5;248mctrl+shift+_ to undo\u001b[39m",
+"  \u001b[38;5;248m/ for commands\u001b[39m    \u001b[38;5;248mshift+tab to cycle modes\u001b[39m    \u001b[38;5;248mctrl+z to suspend\u001b[39m",
+"  \u001b[38;5;248m@ for file paths\u001b[39m    \u001b[38;5;248mctrl+o to see full transcript\u001b[39m    \u001b[38;5;248mctrl+v to paste images\u001b[39m",
+"  \u001b[38;5;248m/btw for side question\u001b[39m  \u001b[38;5;248mctrl+t to toggle tasks\u001b[39m    \u001b[38;5;248mopt+p to switch model\u001b[39m",
+"  \u001b[38;5;248mshift+← to select text\u001b[39m  \u001b[38;5;248mbackslash (\\) then enter to add a\u001b[39m  \u001b[38;5;248mctrl+s to stash prompt\u001b[39m",
+"  \u001b[38;5;248mctrl+] to open the \u001b[39m    \u001b[38;5;248mline\u001b[39m    \u001b[38;5;248mctrl+g to edit in $EDITOR\u001b[39m",
+"  \u001b[38;5;248mlink at the cursor\u001b[39m    \u001b[38;5;248m/keybindings to customize\u001b[39m"
+],
+"panel-dark/panel-help-suggest": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248m! for shell mode\u001b[39m    \u001b[38;5;248mesc twice to clear input\u001b[39m    \u001b[38;5;248mctrl+shift+_ to undo\u001b[39m",
+"  \u001b[38;5;248m/ for commands\u001b[39m    \u001b[38;5;248mshift+tab to cycle modes\u001b[39m    \u001b[38;5;248mctrl+z to suspend\u001b[39m",
+"  \u001b[38;5;248m@ for file paths\u001b[39m    \u001b[38;5;248mctrl+o to see full transcript\u001b[39m    \u001b[38;5;248mctrl+v to paste images\u001b[39m",
+"  \u001b[38;5;248m/btw for side question\u001b[39m  \u001b[38;5;248mctrl+t to toggle tasks\u001b[39m    \u001b[38;5;248mopt+p to switch model\u001b[39m",
+"  \u001b[38;5;248mshift+← to select text\u001b[39m  \u001b[38;5;248mbackslash (\\) then enter to add a\u001b[39m  \u001b[38;5;248mctrl+s to stash prompt\u001b[39m",
+"  \u001b[38;5;248mctrl+] to open the \u001b[39m    \u001b[38;5;248mline\u001b[39m    \u001b[38;5;248mctrl+g to edit in $EDITOR\u001b[39m",
+"  \u001b[38;5;248mlink at the cursor\u001b[39m    \u001b[38;5;248m/keybindings to customize\u001b[39m"
+],
+"panel-light/panel-ctrlc": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;240mctrl+c again to exit\u001b[39m"
+],
+"panel-light/panel-help": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0m\u001b[38;5;240mry \"fix typecheck errors\"\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;240m! for shell mode\u001b[39m    \u001b[38;5;240mesc twice to clear input\u001b[39m    \u001b[38;5;240mctrl+shift+_ to undo\u001b[39m",
+"  \u001b[38;5;240m/ for commands\u001b[39m    \u001b[38;5;240mshift+tab to cycle modes\u001b[39m    \u001b[38;5;240mctrl+z to suspend\u001b[39m",
+"  \u001b[38;5;240m@ for file paths\u001b[39m    \u001b[38;5;240mctrl+o to see full transcript\u001b[39m    \u001b[38;5;240mctrl+v to paste images\u001b[39m",
+"  \u001b[38;5;240m/btw for side question\u001b[39m  \u001b[38;5;240mctrl+t to toggle tasks\u001b[39m    \u001b[38;5;240mopt+p to switch model\u001b[39m",
+"  \u001b[38;5;240mshift+← to select text\u001b[39m  \u001b[38;5;240mbackslash (\\) then enter to add a\u001b[39m  \u001b[38;5;240mctrl+s to stash prompt\u001b[39m",
+"  \u001b[38;5;240mctrl+] to open the \u001b[39m    \u001b[38;5;240mline\u001b[39m    \u001b[38;5;240mctrl+g to edit in $EDITOR\u001b[39m",
+"  \u001b[38;5;240mlink at the cursor\u001b[39m    \u001b[38;5;240m/keybindings to customize\u001b[39m"
+],
+"panel-light/panel-help-suggest": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;240m! for shell mode\u001b[39m    \u001b[38;5;240mesc twice to clear input\u001b[39m    \u001b[38;5;240mctrl+shift+_ to undo\u001b[39m",
+"  \u001b[38;5;240m/ for commands\u001b[39m    \u001b[38;5;240mshift+tab to cycle modes\u001b[39m    \u001b[38;5;240mctrl+z to suspend\u001b[39m",
+"  \u001b[38;5;240m@ for file paths\u001b[39m    \u001b[38;5;240mctrl+o to see full transcript\u001b[39m    \u001b[38;5;240mctrl+v to paste images\u001b[39m",
+"  \u001b[38;5;240m/btw for side question\u001b[39m  \u001b[38;5;240mctrl+t to toggle tasks\u001b[39m    \u001b[38;5;240mopt+p to switch model\u001b[39m",
+"  \u001b[38;5;240mshift+← to select text\u001b[39m  \u001b[38;5;240mbackslash (\\) then enter to add a\u001b[39m  \u001b[38;5;240mctrl+s to stash prompt\u001b[39m",
+"  \u001b[38;5;240mctrl+] to open the \u001b[39m    \u001b[38;5;240mline\u001b[39m    \u001b[38;5;240mctrl+g to edit in $EDITOR\u001b[39m",
+"  \u001b[38;5;240mlink at the cursor\u001b[39m    \u001b[38;5;240m/keybindings to customize\u001b[39m"
+],
+"rename-dark/renamed": [
+"\u001b[38;5;244m──────────────── two words ─",
+"\u001b[39m❯ \u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle) · ← for agents\u001b[39m"
+],
+"rename-dark/renamed-shell": [
+"\u001b[38;5;244m──────────────── two words ─",
+"\u001b[38;5;211m! \u001b[39mecho owner-shell-draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"rename-dark/renamed-suggest": [
+"\u001b[38;5;244m──────────────── two words ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"rename-dark/renamed-typed": [
+"\u001b[38;5;244m──────────────── two words ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"rename-light/renamed": [
+"\u001b[38;5;245m──────────────── two words ─",
+"\u001b[39m❯ \u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle) · ← for agents\u001b[39m"
+],
+"rename-light/renamed-shell": [
+"\u001b[38;5;245m──────────────── two words ─",
+"\u001b[38;5;163m! \u001b[39mecho owner-shell-draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;163m! for shell mode\u001b[39m"
+],
+"rename-light/renamed-suggest": [
+"\u001b[38;5;245m──────────────── two words ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"rename-light/renamed-typed": [
+"\u001b[38;5;245m──────────────── two words ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"rulestatus-dark/rule-bang": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[38;5;211m! \u001b[7m\u001b[39m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248m────────────────\u001b[39m",
+"  \u001b[38;5;248mmy branch: main\u001b[39m",
+"  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"rulestatus-dark/rule-fresh": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"edit <filepath> to…\"\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248m────────────────\u001b[39m",
+"  \u001b[38;5;248mmy branch: main\u001b[39m",
+"  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle) · ← for agents\u001b[39m"
+],
+"rulestatus-dark/rule-shell": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[38;5;211m! \u001b[39mecho owner-shell-draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248m────────────────\u001b[39m",
+"  \u001b[38;5;248mmy branch: main\u001b[39m",
+"  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"rulestatus-dark/rule-suggest": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248m────────────────\u001b[39m",
+"  \u001b[38;5;248mmy branch: main\u001b[39m",
+"  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"rulestatus-dark/rule-typed": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248m────────────────\u001b[39m",
+"  \u001b[38;5;248mmy branch: main\u001b[39m",
+"  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"rulestatus-light/rule-fresh": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0m\u001b[38;5;240mry \"create a util logging.py that…\"\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;240m────────────────\u001b[39m",
+"  \u001b[38;5;240mmy branch: main\u001b[39m",
+"  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle) · ← for agents\u001b[39m"
+],
+"rulestatus-light/rule-shell": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[38;5;163m! \u001b[39mecho owner-shell-draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;240m────────────────\u001b[39m",
+"  \u001b[38;5;240mmy branch: main\u001b[39m",
+"  \u001b[38;5;163m! for shell mode\u001b[39m"
+],
+"rulestatus-light/rule-suggest": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;240m────────────────\u001b[39m",
+"  \u001b[38;5;240mmy branch: main\u001b[39m",
+"  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"rulestatus-light/rule-typed": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;240m────────────────\u001b[39m",
+"  \u001b[38;5;240mmy branch: main\u001b[39m",
+"  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"small9-dark/small-fresh": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"refactor <filepath>\"\u001b[0m",
+"\u001b[38;5;244m────────────────"
+],
+"small9-dark/small-suggest": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────"
+],
+"small9-light/small-fresh": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0m\u001b[38;5;240mry \"how does <filepath> work?\"\u001b[39m",
+"\u001b[38;5;245m────────────────"
+],
+"small9-light/small-suggest": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────"
 ],
 "status-light/cmd": [
 "\u001b[38;5;245m──────────────── gs1probe ─",
@@ -1443,6 +1924,247 @@
 "  \u001b[38;5;248mstatus row 3\u001b[39m",
 "  \u001b[38;5;248mstatus row 4\u001b[39m",
 "  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"tall-110/tall-draft": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ word000 word001 word002 word003 word004 word005 word006 word007 word008 word009 word010 word011 word012",
+"  word013 word014 word015 word016 word017 word018 word019 word020 word021 word022 word023 word024 word025",
+"  word026 word027 word028 word029 word030 word031 word032 word033 word034 word035 word036 word037 word038",
+"  word039 word040 word041 word042 word043 word044 word045 word046 word047 word048 word049 word050 word051",
+"  word052 word053 word054 word055 word056 word057 word058 word059 word060 word061 word062 word063 word064",
+"  word065 word066 word067 word068 word069 word070 word071 word072 word073 word074 word075 word076 word077",
+"  word078 word079 word080 word081 word082 word083 word084 word085 word086 word087 word088 word089 word090",
+"  word091 word092 word093 word094 word095 word096 word097 word098 word099 word100 word101 word102 word103",
+"  word104 word105 word106 word107 word108 word109 word110 word111 word112 word113 word114 word115 word116",
+"  word117 word118 word119 word120 word121 word122 word123 word124 word125 word126 word127 word128 word129\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"tall-110/tall-shell": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[38;5;211m! \u001b[39mecho word000 word001 word002 word003 word004 word005 word006 word007 word008 word009 word010 word011",
+"  word012 word013 word014 word015 word016 word017 word018 word019 word020 word021 word022 word023 word024",
+"  word025 word026 word027 word028 word029 word030 word031 word032 word033 word034 word035 word036 word037",
+"  word038 word039 word040 word041 word042 word043 word044 word045 word046 word047 word048 word049 word050",
+"  word051 word052 word053 word054 word055 word056 word057 word058 word059 word060 word061 word062 word063",
+"  word064 word065 word066 word067 word068 word069 word070 word071 word072 word073 word074 word075 word076",
+"  word077 word078 word079 word080 word081 word082 word083 word084 word085 word086 word087 word088 word089",
+"  word090 word091 word092 word093 word094 word095 word096 word097 word098 word099 word100 word101 word102",
+"  word103 word104 word105 word106 word107 word108 word109 word110 word111 word112 word113 word114 word115",
+"  word116 word117 word118 word119 word120 word121 word122 word123 word124 word125 word126 word127 word128",
+"  word129\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"tall-40/tall-draft": [
+"\u001b[38;5;244m─── \u001b[38;5;248m↑ 8 more\u001b[38;5;244m ──────────────── gs1probe ─",
+"\u001b[39m  word032 word033 word034 word035",
+"  word036 word037 word038 word039",
+"  word040 word041 word042 word043",
+"  word044 word045 word046 word047",
+"  word048 word049 word050 word051",
+"  word052 word053 word054 word055",
+"  word056 word057 word058 word059",
+"  word060 word061 word062 word063",
+"  word064 word065 word066 word067",
+"  word068 word069 word070 word071",
+"  word072 word073 word074 word075",
+"  word076 word077 word078 word079",
+"  word080 word081 word082 word083",
+"  word084 word085 word086 word087",
+"  word088 word089 word090 word091",
+"  word092 word093 word094 word095",
+"  word096 word097 word098 word099",
+"  word100 word101 word102 word103",
+"  word104 word105 word106 word107",
+"  word108 word109 word110 word111",
+"  word112 word113 word114 word115",
+"  word116 word117 word118 word119",
+"  word120 word121 word122 word123",
+"  word124 word125 word126 word127",
+"  word128 word129\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"tall-40/tall-draft-home": [
+"\u001b[38;5;244m─── \u001b[38;5;248m↑ 8 more\u001b[38;5;244m ──────────────── gs1probe ─",
+"\u001b[39m  word032 word033 word034 word035",
+"  word036 word037 word038 word039",
+"  word040 word041 word042 word043",
+"  word044 word045 word046 word047",
+"  word048 word049 word050 word051",
+"  word052 word053 word054 word055",
+"  word056 word057 word058 word059",
+"  word060 word061 word062 word063",
+"  word064 word065 word066 word067",
+"  word068 word069 word070 word071",
+"  word072 word073 word074 word075",
+"  word076 word077 word078 word079",
+"  word080 word081 word082 word083",
+"  word084 word085 word086 word087",
+"  word088 word089 word090 word091",
+"  word092 word093 word094 word095",
+"  word096 word097 word098 word099",
+"  word100 word101 word102 word103",
+"  word104 word105 word106 word107",
+"  word108 word109 word110 word111",
+"  word112 word113 word114 word115",
+"  word116 word117 word118 word119",
+"  word120 word121 word122 word123",
+"  word124 word125 word126 word127",
+"  \u001b[7mw\u001b[0mord128 word129",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"tall-40/tall-draft-up": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ word000 word001 word002 word003",
+"  word004 word005 word006 word007",
+"  \u001b[7mw\u001b[0mord008 word009 word010 word011",
+"  word012 word013 word014 word015",
+"  word016 word017 word018 word019",
+"  word020 word021 word022 word023",
+"  word024 word025 word026 word027",
+"  word028 word029 word030 word031",
+"  word032 word033 word034 word035",
+"  word036 word037 word038 word039",
+"  word040 word041 word042 word043",
+"  word044 word045 word046 word047",
+"  word048 word049 word050 word051",
+"  word052 word053 word054 word055",
+"  word056 word057 word058 word059",
+"  word060 word061 word062 word063",
+"  word064 word065 word066 word067",
+"  word068 word069 word070 word071",
+"  word072 word073 word074 word075",
+"  word076 word077 word078 word079",
+"  word080 word081 word082 word083",
+"  word084 word085 word086 word087",
+"  word088 word089 word090 word091",
+"  word092 word093 word094 word095",
+"  word096 word097 word098 word099",
+"\u001b[38;5;244m─── \u001b[38;5;248m↓ 8 more\u001b[38;5;244m ────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"tall-40/tall-shell": [
+"\u001b[38;5;244m─── \u001b[38;5;248m↑ 8 more\u001b[38;5;244m ──────────────── gs1probe ─",
+"\u001b[38;5;211m! \u001b[39mword032 word033 word034 word035",
+"  word036 word037 word038 word039",
+"  word040 word041 word042 word043",
+"  word044 word045 word046 word047",
+"  word048 word049 word050 word051",
+"  word052 word053 word054 word055",
+"  word056 word057 word058 word059",
+"  word060 word061 word062 word063",
+"  word064 word065 word066 word067",
+"  word068 word069 word070 word071",
+"  word072 word073 word074 word075",
+"  word076 word077 word078 word079",
+"  word080 word081 word082 word083",
+"  word084 word085 word086 word087",
+"  word088 word089 word090 word091",
+"  word092 word093 word094 word095",
+"  word096 word097 word098 word099",
+"  word100 word101 word102 word103",
+"  word104 word105 word106 word107",
+"  word108 word109 word110 word111",
+"  word112 word113 word114 word115",
+"  word116 word117 word118 word119",
+"  word120 word121 word122 word123",
+"  word124 word125 word126 word127",
+"  word128 word129\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"tall-40/tall-shell-up": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[38;5;211m! \u001b[39mecho word000 word001 word002 word003",
+"  word004 word005 word006 word007",
+"  word008 word009\u001b[7m \u001b[0mword010 word011",
+"  word012 word013 word014 word015",
+"  word016 word017 word018 word019",
+"  word020 word021 word022 word023",
+"  word024 word025 word026 word027",
+"  word028 word029 word030 word031",
+"  word032 word033 word034 word035",
+"  word036 word037 word038 word039",
+"  word040 word041 word042 word043",
+"  word044 word045 word046 word047",
+"  word048 word049 word050 word051",
+"  word052 word053 word054 word055",
+"  word056 word057 word058 word059",
+"  word060 word061 word062 word063",
+"  word064 word065 word066 word067",
+"  word068 word069 word070 word071",
+"  word072 word073 word074 word075",
+"  word076 word077 word078 word079",
+"  word080 word081 word082 word083",
+"  word084 word085 word086 word087",
+"  word088 word089 word090 word091",
+"  word092 word093 word094 word095",
+"  word096 word097 word098 word099",
+"\u001b[38;5;244m─── \u001b[38;5;248m↓ 8 more\u001b[38;5;244m ────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"tall-80/tall-draft": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ word000 word001 word002 word003 word004 word005 word006 word007 word008",
+"  word009 word010 word011 word012 word013 word014 word015 word016 word017",
+"  word018 word019 word020 word021 word022 word023 word024 word025 word026",
+"  word027 word028 word029 word030 word031 word032 word033 word034 word035",
+"  word036 word037 word038 word039 word040 word041 word042 word043 word044",
+"  word045 word046 word047 word048 word049 word050 word051 word052 word053",
+"  word054 word055 word056 word057 word058 word059 word060 word061 word062",
+"  word063 word064 word065 word066 word067 word068 word069 word070 word071",
+"  word072 word073 word074 word075 word076 word077 word078 word079 word080",
+"  word081 word082 word083 word084 word085 word086 word087 word088 word089",
+"  word090 word091 word092 word093 word094 word095 word096 word097 word098",
+"  word099 word100 word101 word102 word103 word104 word105 word106 word107",
+"  word108 word109 word110 word111 word112 word113 word114 word115 word116",
+"  word117 word118 word119 word120 word121 word122 word123 word124 word125",
+"  word126 word127 word128 word129\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"tall-80/tall-shell": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[38;5;211m! \u001b[39mecho word000 word001 word002 word003 word004 word005 word006 word007 word008",
+"  word009 word010 word011 word012 word013 word014 word015 word016 word017",
+"  word018 word019 word020 word021 word022 word023 word024 word025 word026",
+"  word027 word028 word029 word030 word031 word032 word033 word034 word035",
+"  word036 word037 word038 word039 word040 word041 word042 word043 word044",
+"  word045 word046 word047 word048 word049 word050 word051 word052 word053",
+"  word054 word055 word056 word057 word058 word059 word060 word061 word062",
+"  word063 word064 word065 word066 word067 word068 word069 word070 word071",
+"  word072 word073 word074 word075 word076 word077 word078 word079 word080",
+"  word081 word082 word083 word084 word085 word086 word087 word088 word089",
+"  word090 word091 word092 word093 word094 word095 word096 word097 word098",
+"  word099 word100 word101 word102 word103 word104 word105 word106 word107",
+"  word108 word109 word110 word111 word112 word113 word114 word115 word116",
+"  word117 word118 word119 word120 word121 word122 word123 word124 word125",
+"  word126 word127 word128 word129\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"tall-80/tall-shell-up": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[38;5;211m! \u001b[39mecho word000 word001 word002 wo\u001b[7mr\u001b[0md003 word004 word005 word006 word007 word008",
+"  word009 word010 word011 word012 word013 word014 word015 word016 word017",
+"  word018 word019 word020 word021 word022 word023 word024 word025 word026",
+"  word027 word028 word029 word030 word031 word032 word033 word034 word035",
+"  word036 word037 word038 word039 word040 word041 word042 word043 word044",
+"  word045 word046 word047 word048 word049 word050 word051 word052 word053",
+"  word054 word055 word056 word057 word058 word059 word060 word061 word062",
+"  word063 word064 word065 word066 word067 word068 word069 word070 word071",
+"  word072 word073 word074 word075 word076 word077 word078 word079 word080",
+"  word081 word082 word083 word084 word085 word086 word087 word088 word089",
+"  word090 word091 word092 word093 word094 word095 word096 word097 word098",
+"  word099 word100 word101 word102 word103 word104 word105 word106 word107",
+"  word108 word109 word110 word111 word112 word113 word114 word115 word116",
+"  word117 word118 word119 word120 word121 word122 word123 word124 word125",
+"  word126 word127 word128 word129",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
 ]
 },
 "same_as": {
@@ -1471,6 +2193,7 @@
 "dark-dalt/suggest": "autotheme-dark/suggest",
 "dark-dalt/typed": "autotheme-dark/typed",
 "dark-dalt/typed-home": "autotheme-dark/typed-home",
+"history-light/history-after": "m-auto-light-paste/after",
 "light-ansi-true/bang": "light-ansi/bang",
 "light-ansi-true/slash": "light-ansi/slash",
 "light-ansi-true/slash-home": "light-ansi/slash-home",
@@ -1510,6 +2233,9 @@
 "narrow50-light/after": "m-auto-light-paste/after",
 "narrow50-light/at-typed": "m-auto-light-paste/at-typed",
 "narrow50-light/pasted": "m-auto-light-paste/pasted",
+"panel-dark/panel-ctrlc-later": "history-dark/history-after",
+"panel-light/panel-ctrlc-later": "m-auto-light-paste/after",
+"panel-light/panel-fresh": "light-dalt/fresh",
 "status-light/mode4": "status-light/suggest",
 "status-light/mode4-cmd": "status-light/cmd"
 }

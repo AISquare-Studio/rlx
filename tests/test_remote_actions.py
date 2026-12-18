@@ -731,10 +731,11 @@ class FakePane:
         """How each prompt drawn was answered, in order."""
         self.gone = False
         """The pane is gone: tmux names no pane under its id (``pane_facts`` is ``None``)."""
-        self.draws_box = False
-        """Opt in, as ``tests.test_fleet_service.FakeTmux``'s: a pane a test drew nothing on
-        shows Claude Code's empty input box, a paste lands in it and an Enter sends it. What
-        ``fleet tell`` types into: no box found, it types nothing (GS1)."""
+        self.draws_box = True
+        """As a pane at rest shows it: a pane a test drew nothing on shows Claude Code's empty
+        input box, a paste lands in it and an Enter sends it. Where no box is found, the
+        phone's prompt and its guarded keys type nothing, as ``fleet tell`` does (GS1, round 4's
+        review); a test of that sets it off, or draws a screen of its own."""
 
     def send_keys(self, pane_id: str, *keys: str) -> None:
         lost = self.failing | self.timing_out
@@ -3561,7 +3562,8 @@ def test_send_keys_with_the_dialog_guard_types_nothing_into_a_shell_box_or_a_dra
             "fleet_error",
             "a draft is in its input box",
         ),
-        ("\x1b[39m%\xa0probe", "input_held", claude_screen.MARK_REFUSED.format("%")),
+        # Its text read as a draft, whatever the mark (round 5's reader takes any).
+        ("\x1b[39m%\xa0probe", "fleet_error", "a draft is in its input box"),
     ],
     ids=["bare shell", "unknown mark"],
 )
@@ -3590,6 +3592,127 @@ def test_the_phones_prompt_types_nothing_into_shell_mode_or_under_a_mark_it_does
     mine = phone.post("agent/tell", agent=LABEL, text="!ls the owner's own", mode="prompt")
     assert mine.status_code == 200, mine.text
     assert ("%7", "paste", "!ls the owner's own") in pane.sent
+
+
+_NO_BOX = ["\x1b[38;5;231m⏺\x1b[39m done", "", " Do you want to proceed?"]
+"""A Claude Code screen with no input box drawn (round 5): what rlx cannot read, nothing types
+into."""
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [{"keys": ["Enter"]}, {"keys": ["BSpace", "BSpace"]}, {"keys": ["Left"]}, {"enter": True}],
+    ids=["enter", "backspace", "arrow", "enter alone"],
+)
+def test_the_transcript_tabs_keys_alone_go_into_a_draft_and_its_text_does_not(
+    phone: Phone, needs: FakeNeeds, pane: FakePane, project: ProjectInfo, keys: dict[str, Any]
+) -> None:
+    """GS1's review, round 4: with ⏎ off, the Transcript tab's Send typed its text into the box,
+    and then its pad's ⏎ and Backspace were refused at that draft, so the text could neither be
+    sent nor cleared from there. Keys alone go into a draft at Claude Code's prompt; text still
+    does not."""
+    _row(project)
+    needs.state = "waiting"
+    pane.screens["%7"] = _DRAFT_BOX
+    sent = phone.post("send-keys", agent=LABEL, **keys, dialog_guard=True)
+    assert sent.status_code == 200, sent.text
+    assert pane.sent and all(kind == "key" for _pane, kind, _what in pane.sent), pane.sent
+    pane.sent.clear()
+    pane.screens["%7"] = _DRAFT_BOX
+    text = phone.post("send-keys", agent=LABEL, text="more", dialog_guard=True)
+    assert text.status_code == 409
+    assert text.json()["error"] == "input_held"
+    assert pane.sent == []
+
+
+@pytest.mark.parametrize(
+    ("screen", "said"),
+    [
+        (_SHELL_BOX, claude_screen.SHELL_REFUSED),
+        (
+            [captain_screens.TOP_RULE, "\x1b[39m%\xa0probe", *_SHELL_BOX[2:]],
+            claude_screen.MARK_REFUSED.format("%"),
+        ),
+        (_NO_BOX, claude_screen.NO_BOX_REFUSED),
+    ],
+    ids=["shell mode", "unknown mark", "no box"],
+)
+@pytest.mark.parametrize(
+    "body",
+    [{"keys": ["Enter"]}, {"enter": True}, {"text": "carry on"}],
+    ids=["key", "enter", "text"],
+)
+def test_the_transcript_tabs_keys_and_text_type_nothing_into_shell_mode_or_where_no_box_is(
+    phone: Phone,
+    needs: FakeNeeds,
+    pane: FakePane,
+    project: ProjectInfo,
+    screen: list[str],
+    said: str,
+    body: dict[str, Any],
+) -> None:
+    """Keys alone pass a draft at the prompt, never Claude Code's shell mode (an Enter runs the
+    owner's command), a mark no reader knows, or a screen with no box found (round 5: nothing
+    types where it cannot see where it goes). Refused in words, nothing sent."""
+    _row(project)
+    needs.state = "waiting"
+    pane.screens["%7"] = screen
+    refused = phone.post("send-keys", agent=LABEL, **body, dialog_guard=True)
+    assert refused.status_code == 409
+    assert refused.json()["error"] == "input_held", refused.json()
+    assert said in refused.json()["message"]
+    assert pane.sent == []
+
+
+def test_the_phones_prompt_types_nothing_where_no_box_is_found(
+    phone: Phone, needs: FakeNeeds, pane: FakePane, project: ProjectInfo
+) -> None:
+    """GS1's review, round 4: no typing path types where no box is found. The phone's prompt
+    read no draft and no dialog there, and typed; refused now, in words, nothing sent."""
+    _row(project)
+    needs.state, needs.at_prompt = "waiting", True
+    pane.screens["%7"] = _NO_BOX
+    response = phone.post("agent/tell", agent=LABEL, text="hi", mode="prompt")
+    assert response.status_code == 409
+    assert response.json() == {
+        "error": "input_held",
+        "message": f"{LABEL}: {claude_screen.NO_BOX_REFUSED} — nothing was sent; look at its pane "
+        "first",
+    }
+    assert pane.sent == []
+
+
+_UNSURE_BOX: list[str] = json.loads(
+    (Path(__file__).parent / "screens" / "claude_input_box_2_1_352.json").read_text(
+        encoding="utf-8"
+    )
+)["captures"]["small9-light/small-suggest"]
+"""Claude Code 2.1.352 in its light theme, its suggestion in its hint colour, in a pane 9 rows
+high that cuts off every hint of its own under the box: rlx cannot tell that grey text from
+typed text (GS1's review, round 4)."""
+
+
+def test_the_transcript_tab_says_when_it_cannot_tell_the_text_is_typed(
+    phone: Phone, needs: FakeNeeds, pane: FakePane, project: ProjectInfo
+) -> None:
+    """Round 4's review: where rlx cannot tell Claude Code's own text from typed text, its text
+    is refused as at a draft, and said so (look at the pane); its keys alone go in, as at a
+    draft."""
+    _row(project)
+    needs.state = "waiting"
+    pane.screens["%7"] = _UNSURE_BOX
+    text = phone.post("send-keys", agent=LABEL, text="more", dialog_guard=True)
+    assert text.status_code == 409
+    assert text.json() == {
+        "error": "input_held",
+        "message": f"rlx cannot tell whether the text in {LABEL}'s input box was typed or is "
+        "Claude Code's own suggestion; look at its pane, send or clear it, then send again — "
+        "nothing was sent",
+    }
+    assert pane.sent == []
+    keys = phone.post("send-keys", agent=LABEL, keys=["BSpace"], dialog_guard=True)
+    assert keys.status_code == 200, keys.text
+    assert [kind for _pane, kind, _what in pane.sent] == ["key"]
 
 
 @pytest.mark.parametrize(

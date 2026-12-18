@@ -81,8 +81,17 @@ started, the input box still holds the text, and no dialog is drawn."""
 LAST_WAIT = 10.0
 """The wait for an acknowledgement after the last press: 60 s in all with :data:`RE_PRESS`."""
 
-_PASTE_CHIP = re.compile(r"^\[Pasted text #\d+(?: \+\d+ lines?)?\]")
-"""What Claude Code draws in the box for a long paste, in place of its text."""
+_PASTE_CHIP = re.compile(r"^\[Pasted text #\d+(?: \+(\d+) lines?)?\]")
+"""What Claude Code draws in the box for a long paste, in place of its text: ``#N`` counts the
+session's pastes, ``+N lines`` the paste's line breaks, said where it has any (measured on
+2.1.352, GS1: ``[Pasted text #6 +5 lines]`` for six lines, ``+3 lines`` for ``a\nb\nc\n``,
+``[Pasted text #1]`` for 801 characters on one line)."""
+_CHIP_OVER = 800
+"""Claude Code folds a paste longer than this into its chip (:data:`_PASTE_CHIP`), counted in
+UTF-16 units as its strings are: 800 characters on one line are drawn, 801 folded (2.1.352)."""
+_CHIP_BREAKS = 3
+"""And one with this many line breaks or more, whatever its length: four short lines (three
+breaks) are folded, three are drawn (2.1.352)."""
 _FOLDED_PASTE = re.compile(r"\[Pasted Content (\d+) chars\](?: #\d+)?")
 """What Codex draws in its composer for a paste of more than 1000 characters, in place of its
 text: ``[Pasted Content N chars]``, ``N`` the paste's characters, `` #2`` on for a second
@@ -269,7 +278,8 @@ class Delivered:
 def holds(composer: str | None, text: str) -> bool:
     """Whether the input box (``composer``, :func:`screen.input_text`) holds ``text`` as it
     was pasted and nothing else: all of it, a part of it a wrapped box shows, Claude Code's
-    chip for a long paste, or Codex's (:data:`_FOLDED_PASTE`, its count this text's). A box a
+    chip for a long paste where ``text`` is one (:func:`_folded`, its line breaks this
+    text's), or Codex's (:data:`_FOLDED_PASTE`, its count this text's). A box a
     human cleared, or typed into, holds something else, and is never pressed again.
 
     Compared with the whitespace out, as the box can show it neither way: its rows are read
@@ -280,8 +290,10 @@ def holds(composer: str | None, text: str) -> bool:
     Claude Code 2.1.318, as 0.9.2 read it too (#95, the manager's tell to a busy coder)."""
     if not composer:
         return False
-    if _PASTE_CHIP.match(composer):
-        return not _PASTE_CHIP.sub("", composer, count=1).strip()
+    chip = _PASTE_CHIP.match(composer)
+    if chip is not None:
+        alone = not composer[chip.end() :].strip()
+        return alone and _folded(text) and int(chip[1] or 0) == text.count("\n")
     folded = _FOLDED_PASTE.fullmatch(composer.strip())
     if folded is not None:
         return int(folded[1]) == len(text)
@@ -291,6 +303,15 @@ def holds(composer: str | None, text: str) -> bool:
 
 def _squashed(text: str) -> str:
     return "".join(text.split())
+
+
+def _folded(text: str) -> bool:
+    """Whether Claude Code draws ``text`` pasted as its chip (:data:`_PASTE_CHIP`): longer than
+    :data:`_CHIP_OVER`, or of :data:`_CHIP_BREAKS` line breaks or more. A chip in the box is
+    ``text`` only where ``text`` would be one, with as many line breaks: any chip read as rlx's
+    own, the owner's long paste unsent was taken for the text a delivery had pasted, and its
+    Enter sent it (GS1's review, round 4: a tell's guard read it so, and pressed it)."""
+    return len(text.encode("utf-16-le")) // 2 > _CHIP_OVER or text.count("\n") >= _CHIP_BREAKS
 
 
 def _box(server: TmuxServer, pane_id: str) -> list[str] | None:
@@ -637,11 +658,18 @@ def draft_guard(
     which also covers a draft the box reader cannot see — a long one wrapped past the box,
     a binary that is not Claude Code. A human at ``tmux attach`` leaves no lease; the box
     reader covers them. A screen tmux will not show is no draft.
+
+    Claude Code's chip for a long paste (:data:`_PASTE_CHIP`) is a draft here whatever
+    ``ours`` holds: asked before anything is pasted, the chip cannot say whose paste it is, and
+    the owner's own, unsent, was read as the text a delivery had pasted and was sent with
+    its Enter (GS1, round 5).
     """
     if human_typing(server, pane_id, quiet=quiet):
         return "someone is typing in its pane"
     composer = _composer(server, pane_id)
     owned = (ours,) if isinstance(ours, str) else (ours or ())
+    if composer and _PASTE_CHIP.match(composer):
+        return "a draft is in its input box"
     if composer and not any(holds(composer, one) for one in owned):
         return "a draft is in its input box"
     return None

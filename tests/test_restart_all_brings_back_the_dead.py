@@ -495,6 +495,7 @@ def test_a_stop_whose_exit_the_tick_recorded_first_is_left_down_by_restart_all(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """m2, ``fleet stop``: the death this stop's ``/exit`` caused is the owner's stop."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = fleet.agents["alpha/coder-1"]
     _the_tick_records_the_exit_first(tmux, fleet.alpha, monkeypatch)
 

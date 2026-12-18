@@ -254,28 +254,33 @@ def test_a_stop_or_switch_by_hand_at_the_dialog_still_presses_nothing(
     assert codex.agent.pane_id in tmux.killed
 
 
-def test_a_claude_code_hand_over_types_its_exit_as_before(
+@pytest.mark.parametrize("at_a_dialog", [False, True], ids=["at its box", "at a dialog"])
+def test_a_claude_code_hand_over_types_its_exit_only_at_its_box(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    at_a_dialog: bool,
 ) -> None:
-    """Control: Claude Code's stop reads no screen (it has no empty-prompt mark), so its
-    automatic hand-over types ``/exit`` and its Enter, and no dismiss key, whatever its
-    pane shows."""
+    """Control: Claude Code has no dismiss key, so its automatic hand-over never presses one.
+    At its input box it types ``/exit`` and its Enter, as before. At a dialog, which draws no
+    box, it types nothing: GS1 (round 5) kills a window whose box it cannot find, and the
+    hand-over goes on."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, tmp_path / "missing.jsonl")
-    tmux.screens[agent.pane_id] = ["  Do you want to proceed?", "\u276f 1. Yes", "  2. No"]
+    if at_a_dialog:
+        tmux.screens[agent.pane_id] = ["  Do you want to proceed?", " \u276f 1. Yes", "   2. No"]
 
     receipt = fleet_service.switch(project, agent.label, reason="session limit", automatic=True)
 
     assert receipt.to_slot == 3
-    assert [(kind, text) for pane_id, kind, text in tmux.typed if pane_id == agent.pane_id] == [
-        ("literal", "/exit"),
-        ("key", "Enter"),
-    ]
+    typed = [(kind, text) for pane_id, kind, text in tmux.typed if pane_id == agent.pane_id]
+    assert typed == ([] if at_a_dialog else [("literal", "/exit"), ("key", "Enter")])
+    if at_a_dialog:  # killed with nothing typed (at its box, the grace runs out first here)
+        assert agent.pane_id in tmux.killed
     assert not any("stopped with" in note for note in receipt.notes)
     assert _events(project, "switched")
 

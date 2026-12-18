@@ -134,14 +134,21 @@ def input_unsafe(agent: FleetAgent, lines: Sequence[str]) -> str | None:
     return read(lines) if read is not None else None
 
 
-def input_held(agent: FleetAgent, lines: Sequence[str], *, draft: bool = True) -> str | None:
+def input_held(
+    agent: FleetAgent, lines: Sequence[str], *, draft: bool = True, no_box: bool = False
+) -> str | None:
     """What ``agent``'s own input on its pane (``lines``, as captured) holds that a keystroke, an
     Enter or an exit command would join or run, in plain words, or ``None`` (GS1's review, round
-    3): Claude Code's box in its shell mode or under a mark no reader here knows
-    (:func:`input_unsafe`), or, with ``draft``, text in its box (``AgentScreen.input_on_screen``:
-    its own suggestion and hints are no text). No box found is none of these: a dialog of its own
-    draws none, and what reads dialogs reads it (:func:`typing_refused`). Its stop, Remote's
-    send-keys with ``dialog_guard`` and the captain's Enter ask it.
+    3): Claude Code's box in its shell mode, under a mark no reader here knows or one scrolled
+    out of sight, at any height (:func:`input_unsafe`), or, with ``draft``, text in its box
+    (``AgentScreen.input_on_screen``: its own suggestion and hints are no text): :data:`UNSURE_HELD`
+    where the reader could not tell that text from Claude Code's own (``PaneText.unread``: no hint
+    under the box to learn its hint colour from, in a light theme, or text in that colour read
+    as typed), :data:`DRAFT_HELD` where it could. No box found is
+    none of these unless ``no_box`` asks for it: a dialog of its own draws none, and what reads
+    dialogs reads it (:func:`typing_refused`); its stop kills a window whose box it cannot find
+    (``fleet._no_box_to_exit``). Its stop, Remote's send-keys with ``dialog_guard`` and its
+    prompt, and the captain's Enter ask it.
 
     Asked only of an agent whose screen says where typed words go
     (``AgentScreen.unsafe_on_screen``, Claude Code's), whose box reader tells a draft from a
@@ -155,12 +162,13 @@ def input_held(agent: FleetAgent, lines: Sequence[str], *, draft: bool = True) -
     if screen is None or screen.unsafe_on_screen is None:
         return None
     unsafe = screen.unsafe_on_screen(lines)
-    if unsafe is not None and unsafe != NO_BOX_REFUSED:
+    if unsafe is not None and (no_box or unsafe != NO_BOX_REFUSED):
         return unsafe
     read = screen.input_on_screen if unsafe is None else None
-    if draft and read is not None and (read(lines) or "").strip():
-        return DRAFT_HELD
-    return None
+    if not draft or read is None or not (read(lines) or "").strip():
+        return None
+    shown = screen.shown_on_screen
+    return UNSURE_HELD if shown is not None and shown(lines).unread is not None else DRAFT_HELD
 
 
 def text_unsafe(agent: FleetAgent, text: str) -> str | None:
@@ -179,6 +187,14 @@ def text_unsafe(agent: FleetAgent, text: str) -> str | None:
 
 DRAFT_HELD = "it has unsent text in its input box"
 """What :func:`input_held` says of a draft in the agent's input box."""
+UNSURE_HELD = "rlx cannot tell whether the text in its input box was typed"
+"""What :func:`input_held` says of text in the agent's input box that may be Claude Code's own
+suggestion or hint, not typed: in a light theme it draws its own text in its hint colour, and
+learns nothing of that colour where no hint of its own shows under the box (a pane cut short,
+the shortcuts panel open, ``ctrl+c again to exit``, the background-agent list selected; GS1's
+review, round 4). Read as a draft: nothing types over it."""
+DRAFTS = frozenset({DRAFT_HELD, UNSURE_HELD})
+"""What :func:`input_held` says of text in the agent's input box, typed or perhaps not."""
 
 
 def reads_background(agent: FleetAgent) -> bool:
