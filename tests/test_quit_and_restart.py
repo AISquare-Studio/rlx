@@ -399,6 +399,7 @@ def test_one_the_pause_fails_on_is_stopped_by_the_shutdown_and_resume_agents_fin
     assert [agent.id for agent in stopped.stopped] == [crew.reviewer.id]
     assert stopped.count == 5 and stopped.failed == [] and len(stopped.recorded) == 5
     assert _row(crew.reviewer.id).paused_at is not None
+    assert _is_on(crew.review, crew.reviewer, for_days=1000), "held for it however long it waits"
     fleet_service.reap(crew.fleet.alpha)
     assert Path(crew.reviewer.cwd).is_dir(), "kept, as a paused one's tree is"
     report = fleet_service.bulk("resume")
@@ -418,16 +419,30 @@ def _is_on(task: TeamTask, agent: FleetAgent, *, for_days: int = 0) -> bool:
 
 @pytest.mark.parametrize("choice", ["stop", "restart"])
 @pytest.mark.parametrize(
-    "when", ["during the pauses", "before its session is closed", "after it", "every time"]
+    "when",
+    [
+        "during the pauses",
+        "before its session is closed",
+        "as its session is closed",
+        "after it",
+        "every time",
+    ],
 )
 def test_an_agent_resumed_during_a_stop_keeps_its_task_and_counts_once(
     crew: Crew, monkeypatch: pytest.MonkeyPatch, when: str, choice: str
 ) -> None:
     """*Resume* on a reviewer's own page, partway through: it is stopped again and comes back to
     its session. The stop's later looks released its claim, so the board offered its task to
-    others while it worked on it, and it read as two agents (board 13296, 13341)."""
+    others while it worked on it, and it read as two agents (board 13296, 13341).
+
+    As its session is closed: its window goes before its row is written, so there is nothing to
+    pause, and the shutdown's own last scan records it (``ShutdownReport.recorded``). The server
+    is still up then for an agent that would not pause, beta's manager."""
     pause, close = fleet_service.pause_agent, fleet_service._kill_fleet_sessions
+    write, shutdown = fleet_service._write_row, fleet_service.shutdown
     resumed: list[str] = []
+    closing: list[Any] = []
+    recorded: list[str] = []
 
     def resume(at: str) -> None:
         waits = _newest(crew.fleet.alpha, crew.reviewer.label)
@@ -438,18 +453,38 @@ def test_an_agent_resumed_during_a_stop_keeps_its_task_and_counts_once(
             crew.fleet.alpha, waits.label, agent_id=waits.id, spawned_by="user", verb="resume"
         )
 
-    def paused(*args: Any, **kwargs: Any) -> Any:
-        receipt = pause(*args, **kwargs)
+    def paused(where: ProjectInfo, label: str, **kwargs: Any) -> Any:
+        if when == "as its session is closed" and (where.id, label) == (
+            crew.fleet.beta.id,
+            fleet_service.MANAGER_LABEL,
+        ):
+            raise fleet_service.FleetError("a dialog is open")
+        receipt = pause(where, label, **kwargs)
         resume("during the pauses")
         return receipt
 
     def closed(*args: Any, **kwargs: Any) -> None:
         resume("before its session is closed")
-        close(*args, **kwargs)
+        closing.append(lambda: close(*args, **kwargs))
+        resume("as its session is closed")
+        while closing:
+            closing.pop()()
         resume("after it")
+
+    def written(*args: Any, **kwargs: Any) -> Any:
+        while closing:
+            closing.pop()()
+        return write(*args, **kwargs)
+
+    def shut(*args: Any, **kwargs: Any) -> Any:
+        report = shutdown(*args, **kwargs)
+        recorded.extend(row.agent.label for row in report.recorded)
+        return report
 
     monkeypatch.setattr(fleet_service, "pause_agent", paused)
     monkeypatch.setattr(fleet_service, "_kill_fleet_sessions", closed)
+    monkeypatch.setattr(fleet_service, "_write_row", written)
+    monkeypatch.setattr(fleet_service, "shutdown", shut)
     monkeypatch.setattr(quit_choices, "server_pid", lambda srv=None: None)
 
     if choice == "stop":
@@ -461,7 +496,9 @@ def test_an_agent_resumed_during_a_stop_keeps_its_task_and_counts_once(
     else:
         stopped = quit_choices.restart_agents().stopped
 
-    assert len(resumed) == (3 if when == "every time" else 1), "the premise"
+    assert len(resumed) == (4 if when == "every time" else 1), "the premise"
+    if when == "as its session is closed":
+        assert recorded == [crew.reviewer.label], "the premise: the shutdown recorded it itself"
     exits = _events(crew.fleet.alpha, "agent_exited")
     assert exits == [], "nothing finished: no manager is woken for it"
     assert stopped.count == 5 and stopped.failed == [] and stopped.left == []

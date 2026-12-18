@@ -654,10 +654,9 @@ after."""
 def test_an_agent_started_as_the_sessions_are_closed_is_kept(
     team: Team, what: str, when: str
 ) -> None:
-    """Resumed from its own page, where no lock keeps it off, after the stop has read who runs.
-    Just before its session is closed, its window goes with it: ended as stopped and on no list,
-    the agent was lost for good. Just after, it runs on: the stop looks again, and stops it.
-    Either way each is on the task it was on: it comes back to it."""
+    """Resumed from its own page, where no lock keeps it off, after the stop has read who runs,
+    just before the sessions are closed or just after. Either way it runs on, and the stop looks
+    again and pauses it: on the list, and on the task it was on."""
     tasks = [_add_task(team.projects[i // 2], f"work {i}") for i in (1, 2)]
     for i, task in zip((1, 2), tasks, strict=True):
         _claim(team.agents[i], task)
@@ -684,8 +683,11 @@ def test_an_agent_started_as_the_sessions_are_closed_is_kept(
 
 def test_a_row_written_after_the_stop_has_looked_is_kept(team: Team) -> None:
     """A *Resume* whose window the stop closes before its row is written: the row then named a
-    window that was gone, after the stop's last look. The stop waits for it, and looks again."""
+    window that was gone, after the stop's last look. The stop waits for it, and looks again: it
+    is paused with the rest, and on its task."""
     paused = team.agents[0]
+    task = _add_task(team.projects[0], "its work")
+    _claim(paused, task)
     fleet_service.pause_agent(team.projects[0], paused.label, agent_id=paused.id, actor="user")
     person, pane = _a_resume_under_way(paused)
     assert person.stdin is not None
@@ -702,5 +704,7 @@ def test_a_row_written_after_the_stop_has_looked_is_kept(team: Team) -> None:
     person.communicate(timeout=60)
 
     assert len(_paused()) == 4 and quit_choices.server_pid() is None
+    assert (_task(task).status, _task(task).claimed_by) == ("doing", paused.session_id)
     assert len(_the_next_start().resumed) == 4
     _everyone_is_up_once_and_at_home(team)
+    assert (_task(task).status, _task(task).claimed_by) == ("doing", paused.session_id)
