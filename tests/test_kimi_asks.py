@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from importlib import import_module
 from pathlib import Path
@@ -505,7 +506,7 @@ def _refused(reply: dict[str, Any] | None) -> str:
     return str(output["permissionDecisionReason"])
 
 
-@pytest.mark.parametrize("modes", [(), ("manual",), ("yolo",), ("auto", "yolo")])
+@pytest.mark.parametrize("modes", [(), ("manual",), ("yolo",), ("yolo", "manual")])
 def test_where_a_person_answers_kimi_code_is_made_to_ask(
     tmp_path: Path, modes: tuple[str, ...]
 ) -> None:
@@ -522,7 +523,9 @@ def test_where_a_person_answers_kimi_code_is_made_to_ask(
     assert kimi_config.has_ask_rule((home / "config.toml").read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("modes", [("auto",), ("yolo", "auto"), ("manual", "auto")])
+@pytest.mark.parametrize(
+    "modes", [("auto",), ("yolo", "auto"), ("manual", "auto"), ("auto", "yolo")]
+)
 def test_where_nobody_answers_it_is_refused_and_says_so(
     tmp_path: Path, modes: tuple[str, ...]
 ) -> None:
@@ -1214,6 +1217,148 @@ OTHER_SPELLINGS_LET_THROUGH = [
 ]
 
 
+_GITHUB = "https://api.github.com"
+_PY_FORCE = "import subprocess; subprocess.run(['git', 'push', '--force', 'origin', 'main'])"
+_GRAPHQL = f"{_GITHUB}/graphql"
+#: Other shells' -c, git's subcommands that run a command, ssh's commands, watch's, programs
+#: given a command line in their own language, GraphQL bodies from a file, stdin or with
+#: escapes, and API paths with percent-escapes or by a repository's id.
+ROUND_FOUR = {
+    "tcsh -c 'git push -f origin main'": FORCE,
+    "csh -c 'git push -f origin main'": FORCE,
+    "/bin/tcsh -c 'gh pr merge 5 --squash'": MERGE,
+    "mksh -c 'git push -f origin main'": FORCE,
+    "nu -c 'git push -f origin main'": FORCE,
+    "nu --commands 'git push -f origin main'": FORCE,
+    "xonsh -c 'git push -f origin main'": FORCE,
+    "xonsh -c '$(git push -f origin main)'": FORCE,
+    "git submodule foreach 'git push -f origin main'": FORCE,
+    "git submodule foreach --recursive git push -f origin main": FORCE,
+    "git rebase -x 'git push -f origin main' HEAD~1": FORCE,
+    "git rebase --exec 'gh pr merge 5 --squash' HEAD~1": MERGE,
+    "git rebase -ix 'git push -f origin main' HEAD~2": FORCE,
+    "git rebase --exec='git push -f origin main' HEAD~1": FORCE,
+    "git bisect run git push -f origin main": FORCE,
+    "git filter-branch --tree-filter 'git push -f origin main' HEAD": FORCE,
+    "git difftool -x 'git push -f origin main'": FORCE,
+    "git -c core.pager='git push -f origin main' log": kimi_asks.UNREAD,
+    "ssh -oProxyCommand='sh -c \"git push -f origin main\"' host true": FORCE,
+    "ssh -o 'ProxyCommand git push -f origin main' host true": FORCE,
+    "ssh -o LocalCommand='gh pr merge 5' -o PermitLocalCommand=yes host true": MERGE,
+    "watch -n1 'git push -f origin main'": FORCE,
+    "watch -n 1 git push -f origin main": FORCE,
+    "watch -x git push -f origin main": FORCE,
+    "ipython -c \"import os; os.system('git push -f origin main')\"": kimi_asks.UNREAD,
+    "ipython3 -c \"import os; os.system('git push -f origin main')\"": kimi_asks.UNREAD,
+    "julia -e 'run(`git push -f origin main`)'": kimi_asks.UNREAD,
+    "expect -c 'spawn git push -f origin main'": kimi_asks.UNREAD,
+    "sqlite3 :memory: '.shell git push -f origin main'": kimi_asks.UNREAD,
+    "vim -es -c '!git push -f origin main'": kimi_asks.UNREAD,
+    "nvim --headless +'!gh pr merge 5' +q": kimi_asks.UNREAD,
+    "emacs --batch --eval '(shell-command \"git push -f origin main\")'": kimi_asks.UNREAD,
+    "gdb -batch -ex 'shell git push -f origin main'": kimi_asks.UNREAD,
+    "nix-shell --run 'git push -f origin main'": FORCE,
+    "nix-shell -p git --command 'gh pr merge 5'": MERGE,
+    "nix develop -c git push -f origin main": FORCE,
+    f"curl --json @q.json {_GRAPHQL}": kimi_asks.UNREAD,
+    'echo \'{"query":"mutation{mergePullRequest(input:{pullRequestId:1}){clientMutationId}}"}\''
+    f" | curl --json @- {_GRAPHQL}": kimi_asks.UNREAD,
+    f"http POST {_GRAPHQL} < q.json": kimi_asks.UNREAD,
+    f"cat q.json | http POST {_GRAPHQL}": kimi_asks.UNREAD,
+    f"wget --body-file=q.json --method=POST {_GRAPHQL}": kimi_asks.UNREAD,
+    'curl -d \'{"query":"\\u006dutation{merge\\u0050ullRequest(input:{pullRequestId:1})'
+    f"{{clientMutationId}}}}\"}}' {_GRAPHQL}": MERGE,
+    'curl --json \'{"query":"mutation{deleteRef(input:{refId:1}){clientMutationId}}"}\' '
+    f"{_GRAPHQL}": DELETE,
+    f"curl -X DELETE {_GITHUB}/repos/o/r/git/ref%73/heads/x": DELETE,
+    f"curl -X PUT {_GITHUB}/repos/o/r/pulls/5/%6Derge": MERGE,
+    f"curl -X PUT {_GITHUB}/repos/o/r/pulls/5/%6derge": MERGE,
+    f"curl -X DELETE {_GITHUB}/repositories/123": REPO_DELETE,
+    f"curl -X DELETE {_GITHUB}/repositories/123/git/refs/heads/x": DELETE,
+    "gh api -X DELETE repositories/123": REPO_DELETE,
+    "gh api -X DELETE repos/o/r/git/ref%73/heads/x": DELETE,
+    "curl -K req.cfg": kimi_asks.UNREAD,
+    # The review of round 3, items 4 and 7: stdin behind a launcher, the cheap shapes.
+    **{
+        f"{launcher} python3 - <<'EOF'\n{_PY_FORCE}\nEOF": kimi_asks.UNREAD
+        for launcher in (
+            "uv run",
+            "poetry run",
+            "docker exec -i c",
+            "conda run -n x",
+            "caffeinate -i",
+            "xcrun",
+            "ssh host",
+        )
+    },
+    f"uv run python <<'EOF'\n{_PY_FORCE}\nEOF": kimi_asks.UNREAD,
+    f'uv run python - <<< "{_PY_FORCE}"': kimi_asks.UNREAD,
+    "echo 'git push -f origin main' | docker exec -i c sh": kimi_asks.UNREAD,
+    "echo 'git push -f origin main' | uv run bash": kimi_asks.UNREAD,
+    "echo 'git push -f origin main' | ssh host bash": kimi_asks.UNREAD,
+    "zsh -oerrexit -c 'git push -f origin main'": FORCE,
+    f"uv run - <<'EOF'\n{_PY_FORCE}\nEOF": kimi_asks.UNREAD,
+    f"cat <<'EOF' | python3\n{_PY_FORCE}\nEOF": kimi_asks.UNREAD,
+    f"x=\"$(python3 - <<'EOF'\n{_PY_FORCE}\nEOF\n)\"": kimi_asks.UNREAD,
+    f"x=\"$(uv run python - <<'EOF'\n{_PY_FORCE}\nEOF\n)\"": kimi_asks.UNREAD,
+    "hyperfine 'git push -f origin main'": FORCE,
+    "npx tsx -e \"require('child_process').execSync('git push -f origin main')\"": (
+        kimi_asks.UNREAD
+    ),
+    "bash <(echo 'git push -f origin main')": kimi_asks.UNREAD,
+    'x="$(case a in a) git push -f origin main;; esac)"': FORCE,
+    'echo "$(case $b in (a) git push -f origin main;; *) true;; esac)"': FORCE,
+    "python3 -c \"import git; git.Repo('.').remote().push(force=True)\"": kimi_asks.UNREAD,
+    "node -e \"require('child_process').execSync('git push origin +main'); x.push(1)\"": (
+        kimi_asks.UNREAD
+    ),
+}
+ROUND_FOUR_LET_THROUGH = [
+    "tcsh -c 'ls -la'",
+    "csh -c 'echo hi'",
+    "nu -c 'ls | where size > 1kb'",
+    "xonsh -c 'print(1)'",
+    "mksh -c 'git status'",
+    "git submodule foreach 'git status'",
+    "git submodule update --init --recursive",
+    "git rebase -x 'make test' HEAD~3",
+    "git rebase -i HEAD~3",
+    "git bisect run make test",
+    "git -c core.pager=less log",
+    "ssh -o ProxyCommand='nc -x proxy:1080 %h %p' host ls",
+    "ssh -o StrictHostKeyChecking=no host ls",
+    "watch -n1 'git status'",
+    "watch -x ls",
+    "ipython -c 'print(1)'",
+    "julia -e 'println(1)'",
+    "expect -c 'spawn ls'",
+    "sqlite3 :memory: 'select 1'",
+    "vim -es -c 'wq' notes.txt",
+    "nix-shell --run 'make test'",
+    "nix develop -c pytest -q",
+    f'curl --json \'{{"query":"{{ viewer {{ login }} }}"}}\' {_GRAPHQL}',
+    f"http POST {_GRAPHQL} query='{{ viewer {{ login }} }}'",
+    f"curl {_GITHUB}/repos/o/r/git/ref%73/heads/x",
+    "gh api repositories/123",
+    "curl https://example.com/a%20b",
+    "uv run python - <<'EOF'\nprint('hello')\nEOF",
+    "echo 'make test' | docker exec -i c sh",
+    "brew install bash && git push origin main",
+    "hyperfine -w 3 'make test' 'make lint'",
+    "cat <<'EOF' | python3\nprint(1)\nEOF",
+    "npx tsx src/main.ts",
+    "x=\"$(python3 - <<'EOF'\nprint(1)\nEOF\n)\"",
+    "ssh host bash && git push origin main",
+    "uv run bash -c 'git status'",
+    "zsh -oerrexit -c 'git status'",
+    'x="$(case a in a) echo hi;; esac)"',
+    "node -e \"const out = []; require('child_process').execSync('git log'); out.push(1)\"",
+    "ruby -e 'a = []; `git log`; a.push(2)'",
+    "git commit -F - <<'EOF'\nfix: don't follow https redirects\nEOF",
+    "echo 'it is; curl -s https://example.com/x",
+]
+
+
 @pytest.mark.parametrize(
     ("command", "what"),
     [
@@ -1222,6 +1367,7 @@ OTHER_SPELLINGS_LET_THROUGH = [
         *SHELL_TEXT.items(),
         *STRINGS.items(),
         *OTHER_SPELLINGS.items(),
+        *ROUND_FOUR.items(),
     ],
 )
 def test_round_three_spellings_are_asked_where_a_person_answers_and_refused_where_not(
@@ -1245,10 +1391,182 @@ def test_round_three_spellings_are_asked_where_a_person_answers_and_refused_wher
         *SHELL_TEXT_LET_THROUGH,
         *STRINGS_LET_THROUGH,
         *OTHER_SPELLINGS_LET_THROUGH,
+        *ROUND_FOUR_LET_THROUGH,
     ],
 )
 def test_round_three_look_alikes_run_as_they_are(command: str) -> None:
     assert kimi_asks.findings(command) == ()
+
+
+#: Lines of this repository's own commit messages: in each, a line with an apostrophe and no
+#: other to pair it, and one that names an HTTP client, which together were asked about
+#: through a here-document (the review of round 3: 41 of 3,781 messages, each excerpted to
+#: the lines that did it). A commit with any of them runs unasked.
+COMMIT_MESSAGES = (
+    (
+        "feat(mcp): a session's own stdio server acts as that session; the rest stay "
+        "teammates (#397, option B)\na role, HTTP, a shell-started serve, WSL, a session "
+        "whose hooks never ran on this board, a"
+    ),
+    (
+        "raised SC2002 (style), which fails that job. #402's install.yml has\nas under "
+        "curl | sh), so SC2002 joins that line's directive."
+    ),
+    (
+        "fix(doctor): the usage back-off row names a 503 with Retry-After too (tester's "
+        "pass on #401, (d))\nclaude-account-backoff said 'usage reads backed off after "
+        "HTTP 429' for"
+    ),
+    (
+        "- _http_get returns the answer's headers; usage() reads Retry-After on 429\n"
+        "fix(accounts): usage reads back off on HTTP 429 and keep the last good reading "
+        "(F1 of #400)"
+    ),
+    ("test(install): review-402 cycle 2 — handoff.sh's wget runs name dash and busybox by path"),
+    (
+        "main's install.sh installs the latest release from PyPI, but its steps and\n  "
+        "pin, curl | sh, and a real 404. The powershell job runs install.ps1 with a"
+    ),
+    "Tests: end to end over HTTP, a session launched by hand asks on P's board",
+    (
+        "Review of #259, remote focus (10/12). `sw.js`'s `safeUrl` took any https host "
+        "ending in\npage's `/r/<token>/`): its origin opens as before, and off it only an "
+        "https ngrok host"
+    ),
+    (
+        "went 40 % → 503 → 40 %, and the CLI line and the page's label said \"no usage\n"
+        "token (unreachable, HTTP 5xx) never hides a good reading in the window held"
+    ),
+    (
+        "tests' frame loops fail after a hundred frames instead of hanging;\nbanner gives "
+        "`ngrok http --url=<host>` when a public link is set; a"
+    ),
+    (
+        "::1 first; turning Remote off revokes, waits up to 2 s for the phones'\nsweep "
+        "items 1, 4, 15 and 16: ngrok runs `ngrok http 127.0.0.1:<port>`,"
+    ),
+    "guide's curl recipe keeps its cookie jar private and the passphrase",
+    (
+        "The guide's recipe wrote the jar with curl -c jar into the current directory,\n"
+        "docs(remote): the curl recipe keeps the cookie jar private and the passphrase out "
+        "of argv"
+    ),
+    "The page builds its socket's URL from its own: wss: under https, under",
+    "~/projects/important && curl … | sh` showed as `print('step…`, then",
+    (
+        "test(explainability): a load-bearing import a dependency already brings is not "
+        "asked of the CLI's own cost\nabout this package; ssl, http, shlex and sqlite3 are "
+        "still asked for,"
+    ),
+    "through to the machine's words for curl.",
+    (
+        "The table keeps the page's writes, all sent with a request_id, which the\nand the "
+        "HTTP reference say revoking another device is a write."
+    ),
+    (
+        "behind them; the stream opens it for each tick, never for a socket's\nit. The "
+        "gate opens it for the five gates and, over HTTP, for the route"
+    ),
+    "key, on the HTTP read and the stream's pane frame alike), and the page",
+    (
+        "- Claude Code accounts: an added account's sign-in lives in its config\n  "
+        "scrubbing, repo and branch, ids, a commit id, bearer key, plain HTTP"
+    ),
+    (
+        "--public-url or AISQUARE_REMOTE_NGROK_URL, which was the README's own\nand name "
+        "any https host whose config.addr ends in :8750."
+    ),
+    (
+        "fix(upgrade): the PyPI lookup imports its network modules inside itself, off "
+        "every command's import path\n`http.client` at module top, and `lifecycle` imports "
+        "`install_route`,"
+    ),
+    (
+        "fix(remote): a device's user agent is stored without a character that does not "
+        "print\nConsole status prints with). The R panel shows the same field. HTTP"
+    ),
+    (
+        "while the keys it typed (send-keys takes a project) reached B's pane\nthat serves "
+        "every HTTP request; the lifespan shuts it down. The closer"
+    ),
+    (
+        "parsed its own way, and nothing bounded a body at all, unlock's included,\n"
+        "_TokenGate now runs five gates, in order, for every HTTP request and every"
+    ),
+    (
+        "credits' fetch drops the HTTPException branch iam._http no longer lets through,\n"
+        "http.client cannot read is named rightly (the server answered / was unreachable),"
+    ),
+    (
+        "accounts stack's fold, round 2, F4).\ne246233 made `credits.fetch` catch "
+        "`http.client.HTTPException` because"
+    ),
+    (
+        "`explainability status`, `doctor --live` and the Explainability tab's\n- "
+        "`http.client.HTTPException` is what urllib raises without wrapping"
+    ),
+    (
+        "Seven findings inside the train's diff, each reproduced before it was touched\n- "
+        "services/explainability.probe_proxy lists http.client.HTTPException: InvalidURL"
+    ),
+    (
+        "docs(plan): personas are Claude skills, and import is smart — the owner's "
+        "redirect, folded in\n  → confirm, drafts saved on every refusal, "
+        "`[persona.import]` config, https"
+    ),
+    (
+        "one difference a write trail exists to record. PLAN §4-E's letter was satisfied\n"
+        "newline cannot forge a line, and one end-to-end through the HTTP write gate into"
+    ),
+    (
+        "MEASURED, NOT REASONED. `target = stg`, a sidecar started with the SDK's own\n    "
+        "✓ explainability gateway: https://stg-...aisquare.studio/ready — HTTP 200"
+    ),
+    (
+        "misdiagnosed it — `install_uv`'s carefully written `die` about the uv installer\n"
+        "`curl … | sh` hands you the SHELL'S exit status, not curl's: on a failed"
+    ),
+    (
+        "    stdin           a PIPE carrying install.sh's own bytes\nneither. So the state "
+        "a real `curl … | sh` user is in was, until now, the only"
+    ),
+    (
+        "That single assertion is the whole plan's acceptance criterion (§0.3, §0.4) "
+        "and\n    curl -fsSL "
+        "https://raw.githubusercontent.com/AISquare-Studio/aisquare-cli/main/install.sh | "
+        "sh"
+    ),
+    (
+        "docs: answer the owner's follow-ups — detection, upgrade, and what uv does\n"
+        "absent -> curl installer, present -> `claude update`. Pinning it would fight"
+    ),
+    (
+        "Answers the owner's brief of 2026-09-04 in docs/plans/one-line-install.md.\ndocs: "
+        "plan the one-line installer — curl | sh to a green doctor"
+    ),
+    (
+        "- serverInfo.version: 1.x substituted the SDK's package version when\nserve: say "
+        "what mcp 2 changed on HTTP, and report our own version"
+    ),
+    (
+        "  because 2.1 keeps its detail off the wire and 1.x's result text was\n  the only "
+        "place it went. HTTP host moves to streamable_http_app(host=)."
+    ),
+    (
+        "ci: run the suite against a machine that looks like a developer's\nThe proxy-up "
+        "variant ASSERTS ITS OWN PREMISE with an unredirected `curl`. A stub"
+    ),
+)
+
+
+@pytest.mark.parametrize("message", COMMIT_MESSAGES)
+@pytest.mark.parametrize(
+    "shape",
+    ["git commit -F - <<'EOF'\n%s\nEOF", "git commit -m \"$(cat <<'EOF'\n%s\nEOF\n)\""],
+    ids=["-F -", "-m cat"],
+)
+def test_this_repositorys_commit_messages_run_unasked(shape: str, message: str) -> None:
+    assert kimi_asks.findings(shape % message) == ()
 
 
 def test_a_here_documents_body_with_a_risky_word_no_command_reads_is_asked_about() -> None:
@@ -1344,6 +1662,52 @@ def test_a_mode_rlx_cannot_be_sure_of_is_refused_never_taken_for_always_ask(
                 path.chmod(0o700)
 
 
+def _journal(home: Path, *lines: str) -> Path:
+    wire = home / "sessions" / "wd-1" / SESSION / "agents" / "main" / "wire.jsonl"
+    with wire.open("a", encoding="utf-8") as journal:
+        journal.write("".join(lines))
+    return wire
+
+
+@pytest.mark.parametrize(
+    "appended",
+    [
+        pytest.param([_mode_line("manual")], id="Always Ask"),
+        pytest.param([_mode_line("yolo")], id="Ask When Needed"),
+        pytest.param(
+            [json.dumps({"type": "permission.set_mode", "mode": "manual"}) + "\n"],
+            id="no agent id",
+        ),
+        pytest.param(
+            [json.dumps({"type": "permission.set_mode", "agentId": "x", "mode": "manual"}) + "\n"],
+            id="another agent's id",
+        ),
+        pytest.param([_mode_line("manual"), _mode_line("yolo")] * 3, id="many"),
+        pytest.param([_cut(_mode_line("x")), _mode_line("manual")], id="after a cut line"),
+    ],
+)
+def test_never_ask_once_recorded_holds_whatever_is_appended_after_it(
+    tmp_path: Path, appended: list[str]
+) -> None:
+    """Once Never Ask is recorded, no later line loosens it: rlx cannot be sure a line that
+    does is Kimi Code's. The next command is refused, not marked for an ask Kimi Code would
+    approve itself (the review of round 3)."""
+    home = _home(tmp_path, "yolo", "auto")
+    _journal(home, *appended)
+    assert "auto" in (kimi_asks.session_modes(home, SESSION) or {}).values()
+    reason = _refused(kimi_asks.decide(_payload("git push -f origin main"), home))
+    assert kimi_asks.MODE_NAMES["auto"] in reason
+
+
+def test_a_session_that_never_recorded_never_ask_is_still_asked_about(tmp_path: Path) -> None:
+    """The other way holds as it did: Always Ask, then Ask When Needed, then Always Ask again
+    is marked, and a Never Ask added after them refuses (it only asks less)."""
+    home = _home(tmp_path, "manual", "yolo", "manual")
+    _marked(kimi_asks.decide(_payload("git push -f origin main"), home))
+    _journal(home, _mode_line("auto"))
+    _refused(kimi_asks.decide(_payload("git push -f origin main"), home))
+
+
 def test_a_mode_line_cut_short_then_one_whole_is_the_whole_ones_mode(tmp_path: Path) -> None:
     home = _home(tmp_path)
     wire = home / "sessions" / "wd-1" / SESSION / "agents" / "main" / "wire.jsonl"
@@ -1382,6 +1746,112 @@ def test_a_command_whose_reading_costs_too_much_is_asked_about_in_time() -> None
         assert length <= kimi_asks.MAX_COMMAND, name
         assert kimi_asks.TOO_LONG in found, (name, found)
         assert took < kimi_asks.TIMEOUT / 6, (name, took)
+
+
+_HOOK_ARGV = (sys.executable, "-E", "-P", "-m", "aisquare", "hook", kimi_asks.HOOK)
+_LONG = kimi_asks.MAX_COMMAND - 200
+#: Words whose reading cost the square of their length (the review of round 3), each read now
+#: in a line.
+_SLOW_WORDS = {
+    "a brace word under hub api, in a here-document's body, then a force push": (
+        "bash <<'EOF'\nhub api push {" + "," * _LONG + "\nEOF\ngit push -f origin main"
+    ),
+    "a brace word under hub api": "hub api {" + "," * _LONG,
+    "a brace word after git": "git x {" + "," * _LONG,
+    "a word of redirections": "x '" + "<" * _LONG + "x'",
+    "a word of redirections and ampersands": "x '" + "&" * _LONG + "'",
+    "an unclosed brace, then brace lists, after a force push": (
+        "git push -f origin main; git log '{" + "," * (_LONG - 80) + "{a,b}" * 8 + "'"
+    ),
+}
+
+
+@pytest.mark.parametrize("command", list(_SLOW_WORDS.values()), ids=list(_SLOW_WORDS))
+def test_a_long_word_is_read_in_a_line_and_in_time(command: str) -> None:
+    """Brace lists and redirections are read in a time linear in the word's length, and each
+    word is charged to the reading's budget: one word at the cap is read in well under a
+    second, where it cost seconds to minutes and the hook timed out, letting the force push
+    after it through."""
+    assert len(command) <= kimi_asks.MAX_COMMAND
+    start = time.perf_counter()
+    found = kimi_asks.findings(command)
+    assert time.perf_counter() - start < kimi_asks.READ_SECONDS / 4, found
+    if "git push -f origin main" in command:
+        assert FORCE in found
+
+
+def test_the_hook_refuses_a_long_brace_word_before_a_force_push_in_time(tmp_path: Path) -> None:
+    """The real hook, as installed, in Never Ask: the here-document's brace word and the force
+    push after it end in a refusal well within :data:`WATCHDOG_SECONDS`."""
+    home = _home(tmp_path, "auto")
+    command = next(iter(_SLOW_WORDS.values()))
+    start = time.monotonic()
+    ran = subprocess.run(
+        [*_HOOK_ARGV, "--config-dir", str(home)],
+        input=json.dumps(_payload(command)),
+        capture_output=True,
+        text=True,
+        timeout=kimi_asks.TIMEOUT,
+    )
+    took = time.monotonic() - start
+    reason = _refused(json.loads(ran.stdout))
+    assert FORCE in reason, reason
+    assert took < kimi_asks.WATCHDOG_SECONDS, took
+
+
+def test_the_hook_refuses_at_its_watchdog_whatever_its_reading_does(tmp_path: Path) -> None:
+    """A stand-in reading that never returns: the hook's own watchdog refuses the call
+    (:data:`TOO_LONG`) at its deadline and ends the process, well before Kimi Code's
+    :data:`TIMEOUT`, past which it would let the call through unasked."""
+    home = _home(tmp_path, "yolo")
+    probe = (
+        "import sys, time\n"
+        "from aisquare.core.agent_adapters import kimi_asks\n"
+        "def never(command):\n"
+        "    while True:\n"
+        "        time.sleep(0.01)\n"
+        "kimi_asks.findings = never\n"
+        "kimi_asks.WATCHDOG_SECONDS = 1.0\n"
+        "sys.exit(kimi_asks.main(sys.argv[1:]))\n"
+    )
+    start = time.monotonic()
+    ran = subprocess.run(
+        [sys.executable, "-E", "-P", "-c", probe, "--config-dir", str(home)],
+        input=json.dumps(_payload("git status")),
+        capture_output=True,
+        text=True,
+        timeout=kimi_asks.TIMEOUT,
+    )
+    took = time.monotonic() - start
+    assert ran.returncode == 0, ran.stderr
+    reason = _refused(json.loads(ran.stdout))
+    assert kimi_asks.TOO_LONG in reason and "did not end within 1 seconds" in reason, reason
+    assert "shorter commands" in reason
+    assert took < kimi_asks.TIMEOUT / 3, took
+
+
+def test_the_watchdog_says_nothing_after_the_hooks_own_reply(tmp_path: Path) -> None:
+    """A reply made in time stands alone: one line, the hook's, and the watchdog never adds
+    its own after it."""
+    home = _home(tmp_path, "auto")
+    probe = (
+        "import sys, time\n"
+        "from aisquare.core.agent_adapters import kimi_asks\n"
+        "kimi_asks.WATCHDOG_SECONDS = 0.5\n"
+        "code = kimi_asks.main(sys.argv[1:])\n"
+        "time.sleep(1.5)\n"
+        "sys.exit(code)\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-E", "-P", "-c", probe, "--config-dir", str(home)],
+        input=json.dumps(_payload("git push -f origin main")),
+        capture_output=True,
+        text=True,
+        timeout=kimi_asks.TIMEOUT,
+    )
+    lines = ran.stdout.splitlines()
+    assert len(lines) == 1, ran.stdout
+    assert kimi_asks.MODE_NAMES["auto"] in _refused(json.loads(lines[0]))
 
 
 def test_its_reading_stops_at_its_work_or_its_time_and_asks(

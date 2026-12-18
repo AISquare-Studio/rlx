@@ -30,11 +30,14 @@ backslash-continued lines and drops its comments as a shell would (:func:`_joine
 it into shell words (``shlex``) and reads each simple command in it: after ``&&``, ``||``, ``;``,
 ``|`` and new lines, after ``if``/``then``/``else``/``while``/``until``/``do`` and in ``{ }``
 and ``( )`` groups, in ``sh -c``/``bash -c`` (whatever options stand before or after the
-``-c``: :func:`_shell_args`), ``eval``, ``trap``, ``$(…)``, ``<(…)`` and backticks (inside
+``-c``: :func:`_shell_args`) and other shells' (:data:`_SHELLS`), ``eval``, ``trap``,
+``$(…)``, ``<(…)`` and backticks (inside
 double quotes too, matched as the shell matches them), behind ``NAME=value`` prefixes and
 ``env``/``command``/``sudo``/``setsid``-like wrappers, in the string ``env -S`` splits, in
-``find -exec``, ``flock``, ``script -c``, ``su -c``, ``npx -c`` and ``parallel``, in the
-remote command of ``ssh``, in what tmux types into a pane or runs, behind a launcher it does
+``find -exec``, ``flock``, ``script -c``, ``su -c``, ``npx -c``, ``parallel``, ``watch`` and
+``nix-shell --run``, in what git runs (``submodule foreach``, ``rebase -x``, ``bisect run``:
+:func:`_git_runs`), in the remote command of ``ssh`` and the commands its settings run
+(``ProxyCommand``), in what tmux types into a pane or runs, behind a launcher it does
 not model (``uv run git push -f``: :func:`_launched`), in PowerShell's ``-Command`` and cmd's
 ``/c``, ``git -C <dir>``/``-c k=v``, short flags combined (``-uf``, ``-sX DELETE``), ``$'…'``
 quoting and brace lists (``{a,b}``) as the shell expands them, and ``$((…))`` as arithmetic. A
@@ -51,9 +54,15 @@ is not seen. It FAILS CLOSED where it cannot know:
   config`` or ``git remote add --mirror``, a ``gh`` alias that would push or merge and ``gh
   alias import``; a brace list in a push's, a setting's or ``gh``'s words (expanded too);
   another language's code (``python3 -c``, ``perl -e``, ``node -e``, ``osascript -e``, a
-  here-document fed to one) that names a push, a ``gh`` merge or a write to GitHub's API;
+  here-document fed to one), a command line given to a program that runs it in a language
+  of its own (:data:`_CODE_OPTIONS`, sqlite3's ``.shell``) or to a shell of another
+  language (:data:`_OTHER_LANGUAGE_SHELLS`), and a ``git -c`` setting, each that names a
+  push, a ``gh`` merge or a write to GitHub's API;
   ``xargs`` feeding ``git``/``gh`` or a shell; a shell reading its script from a pipe; a
-  GraphQL query from a file or a variable; an API request whose method only the shell knows;
+  GraphQL query from a file, stdin or a variable, or a body with escapes that is no JSON (a
+  JSON body is read decoded, as GitHub reads it); a ``curl`` config file; an API request
+  whose method only the shell knows (an API path is read as GitHub routes it: its
+  percent-escapes decoded, ``repositories/<id>`` a repository's);
   text it cannot split that names ``git``, ``gh`` or an HTTP client; a script nested past
   :data:`_DEPTH` deep, whatever it holds; a command nested past Python's stack; a hook that
   fails: each is :data:`UNREAD`, asked about;
@@ -61,7 +70,10 @@ is not seen. It FAILS CLOSED where it cannot know:
   a URL in a variable: :data:`UNREAD_URL`;
 - a command longer than :data:`MAX_COMMAND` (read by no regular expression: Kimi Code lets a
   hook that times out through), or one whose reading costs more than :data:`_WORK` or takes
-  longer than :data:`READ_SECONDS`: :data:`TOO_LONG`;
+  longer than :data:`READ_SECONDS`: :data:`TOO_LONG`. Each regular expression it reads a
+  command with runs in a time linear in the text's length, so neither the budget nor the clock
+  waits on one; and the hook itself refuses, :data:`TOO_LONG`, at :data:`WATCHDOG_SECONDS`
+  whatever its reading is doing (:func:`main`), well before Kimi Code's :data:`TIMEOUT`;
 - shell syntax it does not model (``if``/``for``/``while``/``case``, functions, groups,
   here-docs and their bodies) around a risky word anywhere (:func:`_risky`: ``push`` then a
   force, delete, mirror or prune flag, a ``+``/``:``/``$`` refspec; ``gh pr merge``, ``gh pr``
@@ -102,9 +114,11 @@ hook, matched on ``Write`` and ``Edit`` beside ``Bash`` (:data:`MATCHER`), refus
 tools there (:data:`WRITE_TOOLS`, the two Plan mode refuses) and lets them through anywhere
 else. Its shell runs as its mode has it, as in Plan mode: a command can still change a file.
 
-The session's mode is the last ``permission.set_mode`` its agents' wire journals record
-(Kimi Code journals each mode it commits: its flags', its config's, a ``/auto`` mid-session);
-a session with none runs Always Ask (``permissionModeKey``'s default).
+The session's mode is what its agents' wire journals record (Kimi Code journals each mode it
+commits, ``permission.set_mode``: its flags', its config's, a ``/auto`` mid-session); a
+session with none runs Always Ask (``permissionModeKey``'s default). Never Ask, once recorded,
+holds for the rest of the session (:func:`session_modes`): a later switch back to asking is
+one rlx cannot be sure Kimi Code made.
 
 LEAN ON PURPOSE, as ``aisquare.statusline`` is: it runs before every ``Bash`` call of every
 native Kimi agent, so it imports the standard library only, and ``core.program`` (as light)
@@ -124,6 +138,7 @@ import os
 import re
 import shlex
 import sys
+import threading
 import time
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
@@ -172,7 +187,16 @@ UNREAD_URL = "a request to a URL rlx could not read"
 TOO_LONG = "a command too long for rlx to read in time"
 _ORDER = (FORCE, DELETE, MERGE, REPO_DELETE, BRANCH_MERGE, UNREAD, UNREAD_URL, TOO_LONG)
 
-_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"})
+_SHELLS = frozenset(
+    {
+        *("sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "mksh", "oksh", "yash", "posh"),
+        *("csh", "tcsh", "nu", "xonsh", "elvish"),
+    }
+)
+#: Shells whose language is not the POSIX shell's (C shell's, Nushell's, Python's for xonsh,
+#: Elvish's): their script is read as one too, and where that finds nothing but its text names
+#: a push, a ``gh`` merge or a write to GitHub's API (:func:`_rough`), it is asked about.
+_OTHER_LANGUAGE_SHELLS = frozenset({"csh", "tcsh", "nu", "xonsh", "elvish"})
 #: Wrappers that run the rest of their words as a command, and their options with a value.
 _WRAPPERS: Mapping[str, frozenset[str]] = {
     "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
@@ -229,7 +253,6 @@ _WRAPPERS: Mapping[str, frozenset[str]] = {
         }
     ),
     "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
-    "watch": frozenset({"-n", "--interval", "-d"}),
     "setsid": frozenset(),
     "chronic": frozenset(),
     "busybox": frozenset(),
@@ -319,6 +342,12 @@ _HTTP_NAMED = re.compile(r"\b(?:curl|wget|xhs?|https?)\b(?!:)", re.IGNORECASE)
 #: GitHub's API named in a text (its host in any case, GitHub Enterprise's path, GraphQL's),
 #: and a word of a request that writes there (a method, a merge, a GraphQL mutation).
 _API_NAMED = re.compile(r"api\.github\.com|/api/v3/|/graphql\b", re.IGNORECASE)
+#: An HTTP method that writes, as a client is given it (``-X DELETE``, ``-XPATCH``).
+_WRITE_METHOD = re.compile(r"DELETE|PATCH|PUT|POST")
+#: A method called ``push`` in another language's code (``out.push(x)``, ``list.push (x)``).
+_METHOD_PUSH = re.compile(r"\.push\s*\(")
+#: What in another language's code makes its ``.push(`` a push rlx asks about.
+_FORCED_IN_CODE = re.compile(r"force|delete|mirror|prune|['\"][+:]", re.IGNORECASE)
 _API_WRITE = re.compile(
     r"\b(?:delete|patch|put|post|merge|mutation)\b|" + _RISKY_WORD.pattern,
     re.IGNORECASE,
@@ -397,36 +426,62 @@ def findings(command: str) -> tuple[str, ...]:
     return tuple(what for what in _ORDER if what in found)
 
 
-def _scan(source: str, found: _Reading, depth: int, body: bool = False) -> None:
+def _scan(
+    source: str, found: _Reading, depth: int, body: bool = False, fed: Sequence[str] = ()
+) -> None:
     """Read ``source``, a script: its commands, each command substitution's, and each
     here-document's body as a script of its own (``body``), which the program it feeds may run
-    (``sh <<EOF``, ``ssh host <<EOF``)."""
+    (``sh <<EOF``, ``ssh host <<EOF``). ``fed`` are the bodies of the script around a command
+    substitution, which :func:`_joined` took out there: one of its own commands may read them
+    (``"$(python3 - <<EOF … EOF)"``)."""
     if depth > _DEPTH:
         found.add(UNREAD)  # a script that deep in scripts: asked, whatever it holds
         return
     found.spend(len(source) + 1)
     source, bodies, substitutions = _joined(source)
-    said = "\n".join([source, *bodies])  # what a command's `_rough` is asked of: bodies too
+    heard = [*bodies, *fed]  # what a here-document of its commands may feed them
+    said = "\n".join([source, *heard])  # what a command's `_rough` is asked of: bodies too
     for text in bodies:
         _scan(text, found, depth + 1, body=True)
     for inner in substitutions:
-        _scan(inner, found, depth + 1)
+        _scan(inner, found, depth + 1, fed=heard)
     try:
         words = _split(source)
     except ValueError:
-        if _rough(source) or _HTTP_NAMED.search(source):
-            found.add(UNREAD)  # text it cannot split, naming git, gh or an HTTP client
+        if _rough(source) or _http_rough(source):
+            found.add(UNREAD)  # text it cannot split, naming git, gh or a write over HTTP
         return
     for word in words:
         if _sets_git_config(word):
             found.add(UNREAD)  # GIT_CONFIG_* in the environment: as `git -c`, an alias or more
-    for simple in _simple_commands(words):
-        _command(simple, found, depth, said, "\n".join(bodies))
+    for simple, piped in _piped_commands(words):
+        _command(simple, found, depth, said, "\n".join(heard), piped=piped)
     if not found and (body or _unmodelled(words)) and _risky(words):
         found.add(UNREAD)  # syntax it does not model, around a risky word: asked (fails closed)
 
 
 @functools.lru_cache(maxsize=16)
+def _http_rough(text: str) -> bool:
+    """Whether ``text`` names an HTTP client (:data:`_HTTP_NAMED`) and, beside it, GitHub's
+    API or a write to a URL only the shell knows (a method that writes and a ``$``): what text
+    rlx cannot split into words is asked about for. The client's name alone is in many a
+    commit message with an apostrophe (``don't follow https redirects``)."""
+    return _HTTP_NAMED.search(text) is not None and (
+        _API_NAMED.search(text) is not None
+        or ("$" in text and _WRITE_METHOD.search(text) is not None)
+    )
+
+
+def _rough_code(code: str) -> bool:
+    """:func:`_rough` of another language's ``code``: a method named ``push`` (JavaScript's
+    and Ruby's arrays: ``out.push(x)``) is no ``git push``, unless the code also names a force,
+    a delete, a mirror or a prune, or a quoted ``+``/``:`` refspec (GitPython's
+    ``origin.push(force=True)``)."""
+    if _FORCED_IN_CODE.search(code) is None:
+        code = _METHOD_PUSH.sub(".method(", code)
+    return _rough(code)
+
+
 def _rough(text: str) -> bool:
     """Whether ``text`` names ``git`` and after it ``push``, or ``gh`` and after it ``merge``,
     ``delete``, ``sync`` or ``api``, or GitHub's API and a write to it, anywhere
@@ -508,23 +563,36 @@ def _push_long(word: str) -> frozenset[str]:
     return frozenset().union(*(what for full, what in _PUSH_LONG.items() if full.startswith(name)))
 
 
-#: A brace list (``{+main,+dev}``) or a range of characters (``{a..c}``), not ``${…}``.
-_BRACE = re.compile(r"(?<!\$)\{(?:([^{}]*,[^{}]*)|(.)\.\.(.))\}")
+#: A brace group with no brace inside (``{+main,+dev}``, ``{a..c}``), not ``${…}``: a list
+#: where a comma stands in it, a range of characters where it is ``<c>..<c>``
+#: (:func:`_brace`). Linear: each run of characters is read once, where a pattern that
+#: matched a list by its comma took the square of a long word's length.
+_BRACE = re.compile(r"(?<!\$)\{([^{}]*)\}")
+_BRACE_RANGE = re.compile(r"(.)\.\.(.)")
 #: How many words a brace expansion makes before rlx stops expanding and asks instead.
 _BRACE_WORDS = 64
+
+
+def _brace(word: str) -> re.Match[str] | None:
+    """The first brace list or range in ``word`` (:data:`_BRACE`), or None."""
+    for match in _BRACE.finditer(word):
+        if "," in match.group(1) or _BRACE_RANGE.fullmatch(match.group(1)):
+            return match
+    return None
 
 
 def _braces(word: str) -> list[str]:
     """``word`` as the shell's brace expansion makes it words: ``{+main,+dev}`` is ``+main``
     and ``+dev``, ``{a..c}`` is ``a``, ``b`` and ``c``. Past :data:`_BRACE_WORDS` of them, a
     ``$`` is among them, a word only the shell knows (asked). A word without one is itself."""
-    match = _BRACE.search(word)
+    match = _brace(word)
     if match is None:
         return [word]
-    if match.group(1) is not None:
+    ranged = None if "," in match.group(1) else _BRACE_RANGE.fullmatch(match.group(1))
+    if ranged is None:
         alternatives = match.group(1).split(",")
     else:
-        low, high = ord(match.group(2)), ord(match.group(3))
+        low, high = ord(ranged.group(1)), ord(ranged.group(2))
         step = 1 if high >= low else -1
         alternatives = [chr(code) for code in range(low, high + step, step)][: _BRACE_WORDS + 1]
     words: list[str] = []
@@ -535,15 +603,33 @@ def _braces(word: str) -> list[str]:
     return words
 
 
-def _expanded(words: Sequence[str]) -> list[str]:
+def _expanded(words: Sequence[str], found: set[str]) -> list[str]:
     """``words`` as the shell's brace expansion makes them (:func:`_braces`), each word it makes
-    empty dropped, as the shell drops one (``gh {pr,} merge`` is ``gh pr merge``)."""
-    return [made for word in words for made in _braces(word) if made or not _BRACE.search(word)]
+    empty dropped, as the shell drops one (``gh {pr,} merge`` is ``gh pr merge``). Each word's
+    length is charged to the reading (:func:`_charge`)."""
+    made: list[str] = []
+    for word in words:
+        _charge(found, len(word) + 1)
+        made += [each for each in _braces(word) if each or _brace(word) is None]
+    return made
+
+
+def _charge(found: set[str], work: int) -> None:
+    """``work`` charged to ``found``'s reading where it is one (:meth:`_Reading.spend`): past
+    its budget or its time, the reading stops."""
+    if isinstance(found, _Reading):
+        found.spend(work)
 
 
 _HEREDOC = re.compile(r"<<(-?)[ \t]*((?:'[^']*'|\"[^\"]*\"|\\.|[^\s;&|()<>'\"\\])+)")
 """A here-document's operator and its delimiter, quoted or not: ``<<EOF``, ``<<-EOF``,
 ``<< 'EOF'``, ``<<"EOF"``, ``<<\\EOF``."""
+
+
+#: Where a shell word starts (after a blank or an operator): where ``case`` is a reserved word.
+_WORD_STARTS = frozenset(" \t\r\n;&|()")
+#: ``case`` and ``esac`` as reserved words: the word alone, before a blank or an operator.
+_CASE_WORD = re.compile(r"(?:case|esac)(?=[\s;&|()]|$)")
 
 
 def _joined(source: str) -> tuple[str, list[str], list[str]]:
@@ -646,6 +732,21 @@ def _joined(source: str) -> tuple[str, list[str], list[str]]:
             out.append(heredoc.group())
             at = heredoc.end()
             continue
+        if "$(" in inside and (not out or out[-1][-1:] in _WORD_STARTS):
+            # A `case` in a substitution: its patterns' `)` close nothing, to its `esac`.
+            reserved = _CASE_WORD.match(source, at)
+            if reserved is not None and (reserved.group() == "case" or inside[-1:] == ["case"]):
+                if reserved.group() == "case":
+                    inside.append("case")
+                else:
+                    inside.pop()
+                out.append(reserved.group())
+                at = reserved.end()
+                continue
+        if char == ")" and inside[-1:] == ["case"]:
+            out.append(char)
+            at += 1
+            continue
         if char in '"(':
             inside.append(char)
         elif char == ")" and inside:
@@ -744,22 +845,39 @@ def _separates(word: str) -> bool:
 
 
 def _simple_commands(words: Sequence[str]) -> Iterable[list[str]]:
+    for simple, _ in _piped_commands(words):
+        yield simple
+
+
+def _piped_commands(words: Sequence[str]) -> Iterable[tuple[list[str], bool]]:
+    """Each simple command of ``words``, and whether a pipe feeds its stdin (``|`` or ``|&``
+    before it)."""
     current: list[str] = []
+    piped = False
     for word in words:
         if _separates(word):
             if current:
-                yield current
+                yield current, piped
             current = []
+            piped = word in {"|", "|&"}
         else:
             current.append(word)
     if current:
-        yield current
+        yield current, piped
 
 
-def _command(words: list[str], found: _Reading, depth: int, source: str, bodies: str = "") -> None:
+def _command(
+    words: list[str],
+    found: _Reading,
+    depth: int,
+    source: str,
+    bodies: str = "",
+    *,
+    piped: bool = False,
+) -> None:
     """One simple command's ``words``, in a script whose text (here-documents' bodies too) is
-    ``source`` and whose here-documents' bodies are ``bodies``: what it runs, and what of it
-    :func:`findings` asks about."""
+    ``source`` and whose here-documents' bodies are ``bodies``, a pipe feeding it where
+    ``piped``: what it runs, and what of it :func:`findings` asks about."""
     if depth > _DEPTH:
         found.add(UNREAD)  # `find -exec` in `find -exec` …: as deep as a script in a script
         return
@@ -777,18 +895,25 @@ def _command(words: list[str], found: _Reading, depth: int, source: str, bodies:
     interpreter = _interpreter(name)
     if interpreter is not None:  # another language's code, or a command shell's of Windows
         heard = [fed_by[at + 1] for at, word in enumerate(fed_by[:-1]) if word == "<<<"]
-        fed = any(word.startswith("<<") for word in fed_by)
+        # A here-document's or here-string's, or a pipe's: `cat <<EOF | python3` too.
+        fed = piped or any(word.startswith("<<") for word in fed_by)
         _interpreted(interpreter, rest, found, depth, "\n".join([bodies, *heard]) if fed else "")
     if _unknowable(words[0]) and not _VARIABLE_PATH.fullmatch(words[0]) and rough:
         found.add(UNREAD)  # `$CMD`, `` `echo git push -f` ``: code only the shell has
     if name in _SHELLS:
         script, stdin = _shell_args(rest)
         if script is not None:
-            _scan(script, found, depth + 1)
+            inner = _Reading(found)
+            _scan(script, inner, depth + 1)
+            found.update(inner)
             if (_unknowable(script) or xargs) and rough:
                 found.add(UNREAD)  # `bash -c "$CMD"`, `xargs sh -c {}`: a script rlx never sees
+            if name in _OTHER_LANGUAGE_SHELLS and not inner and _rough(script):
+                found.add(UNREAD)  # another shell's language, around a push: asked
         elif stdin and rough:
             found.add(UNREAD)  # a shell reading its script from stdin: a pipe, a heredoc
+        elif rough and any(_unknowable(word) or word.startswith("<(") for word in rest):
+            found.add(UNREAD)  # `bash <(…)`, `bash "$F"`: a script file rlx never reads
         return
     if name in {"source", "."} and rough and (not rest or _unknowable(rest[0]) or "<" in rest[0]):
         found.add(UNREAD)  # `source <(…)`, `. "$F"`: a script rlx never reads
@@ -807,9 +932,23 @@ def _command(words: list[str], found: _Reading, depth: int, source: str, bodies:
                 found.add(UNREAD)  # `trap "$CMD" EXIT`: code only the shell has
         return
     if name in {"ssh", "ssh.exe"}:  # ssh [options] <host> [<command>…]: a remote shell's script
-        _, operands = _options(rest, _SSH_VALUED, intersperse=False)
+        options, operands = _options(rest, _SSH_VALUED, intersperse=False)
+        for option, value in options:
+            key, _, command = value.strip().partition("=" if "=" in value else " ")
+            if option == "-o" and key.strip().lower() in _SSH_COMMANDS:
+                _scan(command.strip(), found, depth + 1)  # a command ssh runs (here, mostly)
         if len(operands) > 1:
-            _scan(" ".join(operands[1:]), found, depth + 1)
+            remote = " ".join(operands[1:])
+            _scan(remote, found, depth + 1)
+            # Its stdin (a pipe, a here-document) is the remote command's: a shell or another
+            # language's interpreter there reads it as one here would (`ssh host python3 -`).
+            feeding = _feeding(fed_by)
+            try:
+                remote_words = _split(remote) if feeding or piped else []
+            except ValueError:  # what the _scan above asks about, where it names a push
+                remote_words = []
+            for simple in _simple_commands(remote_words):
+                _command([*simple, *feeding], found, depth + 1, source, bodies, piped=piped)
         elif rough:
             found.add(UNREAD)  # the remote shell reads its script from stdin: a pipe
         return
@@ -823,6 +962,34 @@ def _command(words: list[str], found: _Reading, depth: int, source: str, bodies:
     if name == "tmux":
         _tmux(rest, found, depth)
         return
+    if name == "hyperfine":  # hyperfine [options] <command>…: each a shell's, its -p/-c/-s too
+        for word in rest:
+            _scan(word, found, depth + 1)
+        return
+    if name == "watch":  # watch [options] <command…>: `sh -c` of its words, or them with -x
+        options, operands = _options(rest, "nq", _WATCH_VALUED_LONG, intersperse=False)
+        if any(option in {"-x", "--exec"} for option, _ in options):
+            _command(operands, found, depth + 1, source)
+        else:
+            _scan(" ".join(operands), found, depth + 1)
+        return
+    if name == "nix-shell":  # nix-shell --run <script> (--command too): bash runs the string
+        for at, word in enumerate(rest[:-1]):
+            if word in {"--run", "--command"}:
+                _scan(rest[at + 1], found, depth + 1)
+        return
+    if name == "nix" and rest[:1] in (["develop"], ["shell"]):  # nix develop -c <command…>
+        for at, word in enumerate(rest):
+            if word in {"-c", "--command"}:
+                _command(list(rest[at + 1 :]), found, depth + 1, source)
+                break
+        return
+    if name in {"sqlite3", "sqlite"}:  # its dot-commands: `.shell <command>`, `.system …`
+        if any(_rough(word) for word in rest):
+            found.add(UNREAD)  # a command its shell runs, around a push: asked
+        return
+    if _code_given(name, rest):
+        found.add(UNREAD)  # a command line given to a program that runs it, around a push
     if name == "script" or name == "npx" or (name == "npm" and rest[:1] in (["exec"], ["x"])):
         # script -c <script>, npx -c <script> (and npm exec's): a shell runs the string
         script = _option_value(rest, "c", "--command" if name == "script" else "--call")
@@ -853,6 +1020,11 @@ def _command(words: list[str], found: _Reading, depth: int, source: str, bodies:
         return
     if name in {"git", "git.exe", "hub"}:  # hub: git under another name, and its own `api`
         _git(rest, found)
+        for script, argv in _git_runs(rest):
+            if argv:
+                _command(argv, found, depth + 1, source)
+            else:
+                _scan(script, found, depth + 1)
         if name == "hub" and rest[:1] == ["api"]:
             _gh(rest, found)
     elif name in {"git-push", "git-push.exe"}:  # git's own dashed form (git-core/git-push)
@@ -868,29 +1040,160 @@ def _command(words: list[str], found: _Reading, depth: int, source: str, bodies:
     elif name.startswith("$") and ("push" in rest or {"pr", "merge"} <= set(rest)):
         found.add(UNREAD)  # a program named by a variable: git or gh, for all rlx can tell
     elif name not in _TEXT_ONLY:
-        for launched in _launched(rest):
+        feeding = _feeding(fed_by)  # its stdin's here-documents and here-strings: the launched's
+        if name == "uv" and rest[:1] == ["run"] and "-" in rest[1:] and (feeding or piped):
+            # `uv run -`: Python's code from its stdin, as `python3 -` reads it
+            _command(["python3", "-", *feeding], found, depth + 1, source, bodies, piped=piped)
+        for launched in _launched(rest, stdin=bool(feeding) or piped):
             if xargs:
                 found.add(UNREAD)  # xargs adds words rlx never sees
-            _command(launched, found, depth + 1, source)
+            _command([*launched, *feeding], found, depth + 1, source, bodies, piped=piped)
 
 
-def _launched(args: Sequence[str]) -> Iterable[list[str]]:
+#: ``watch``'s long options that take the next word as their value.
+_WATCH_VALUED_LONG = frozenset({"--interval", "--equexit"})
+#: Programs that run a command line given among their own words, in a language of their own
+#: (IPython's, Julia's, Expect's, Vim's ``:!``, Emacs Lisp, a debugger's), by the options
+#: that give it; a Vim's ``+<command>`` too. rlx does not read those languages: where the
+#: text names a push, a ``gh`` merge or a write to GitHub's API (:func:`_rough`), it asks.
+_CODE_OPTIONS: Mapping[str, frozenset[str]] = {
+    "ipython": frozenset({"-c"}),
+    **dict.fromkeys(("tsx", "ts-node"), frozenset({"-e", "--eval", "-p", "--print"})),
+    "julia": frozenset({"-e", "-E", "--eval", "--print"}),
+    "expect": frozenset({"-c"}),
+    **dict.fromkeys(
+        ("vim", "nvim", "vi", "ex", "view", "gvim", "mvim", "vimdiff"),
+        frozenset({"-c", "--cmd"}),
+    ),
+    "emacs": frozenset({"--eval", "-eval", "--execute"}),
+    "guile": frozenset({"-c"}),
+    "racket": frozenset({"-e", "--eval"}),
+    "elixir": frozenset({"-e", "--eval"}),
+    "erl": frozenset({"-eval"}),
+    "groovy": frozenset({"-e"}),
+    "scala": frozenset({"-e"}),
+    "r": frozenset({"-e"}),
+    "gdb": frozenset({"-ex", "--eval-command", "-iex", "--init-eval-command"}),
+    "lldb": frozenset({"-o", "--one-line", "-O", "--one-line-before-file"}),
+}
+_VIMS = frozenset({"vim", "nvim", "vi", "ex", "view", "gvim", "mvim", "vimdiff"})
+
+
+def _code_given(name: str, args: Sequence[str]) -> bool:
+    """Whether a program of :data:`_CODE_OPTIONS` (``name``, a version taken off:
+    ``ipython3``) is given, among ``args``, a command line whose text names a push, a ``gh``
+    merge or a write to GitHub's API (:func:`_rough`)."""
+    versioned = _VERSIONED.fullmatch(name)
+    program = versioned.group(1) if versioned is not None and name not in _CODE_OPTIONS else name
+    options = _CODE_OPTIONS.get(program)
+    if options is None:
+        return False
+    for at, word in enumerate(args):
+        option, attached, value = word.partition("=")
+        if option in options:
+            given = value if attached else (args[at + 1] if at + 1 < len(args) else "")
+        elif program in _VIMS and word.startswith("+"):
+            given = word[1:]
+        else:
+            continue
+        if _rough_code(given):
+            return True
+    return False
+
+
+#: ``git``'s subcommands' options whose value is a command a shell runs: ``rebase -x``, the
+#: filters of ``filter-branch``, ``difftool -x``, ``send-email``'s ``--to-cmd``, and the
+#: program a fetch, a clone or a push runs for its other side (``--upload-pack``).
+_GIT_RUNS: Mapping[str, tuple[str, frozenset[str]]] = {
+    "rebase": ("x", frozenset({"--exec"})),
+    "filter-branch": (
+        "",
+        frozenset(
+            {
+                *("--env-filter", "--tree-filter", "--index-filter", "--parent-filter"),
+                *("--msg-filter", "--commit-filter", "--tag-name-filter"),
+            }
+        ),
+    ),
+    "difftool": ("x", frozenset({"--extcmd"})),
+    "send-email": ("", frozenset({"--to-cmd", "--cc-cmd", "--header-cmd"})),
+    "fetch": ("", frozenset({"--upload-pack"})),
+    "pull": ("", frozenset({"--upload-pack"})),
+    "clone": ("u", frozenset({"--upload-pack"})),
+    "ls-remote": ("", frozenset({"--upload-pack"})),
+    "push": ("", frozenset({"--receive-pack", "--exec"})),
+}
+
+
+def _git_runs(args: Sequence[str]) -> list[tuple[str, list[str]]]:
+    """The commands ``git``'s words ``args`` make it run: a shell's script (``rebase -x
+    <script>``, ``submodule foreach <script…>``, :data:`_GIT_RUNS`), or a command's words
+    (``bisect run <command…>``), each as ``(script, [])`` or ``("", words)``."""
+    at = 0
+    while at < len(args) and args[at].startswith("-"):
+        at += 2 if args[at].partition("=")[0] in _GIT_VALUED and "=" not in args[at] else 1
+    sub, rest = (args[at], list(args[at + 1 :])) if at < len(args) else ("", [])
+    if sub == "submodule":
+        plain = [word for word in rest if not word.startswith("-")]
+        if plain[:1] == ["foreach"]:
+            after = rest[rest.index("foreach") + 1 :]
+            words = [word for word in after if word not in {"--recursive", "-q", "--quiet"}]
+            return [(" ".join(words), [])]
+        return []
+    if sub == "bisect" and rest[:1] == ["run"] and len(rest) > 1:
+        return [("", rest[1:])]
+    letters, long = _GIT_RUNS.get(sub, ("", frozenset()))
+    if not letters and not long:
+        return []
+    scripts: list[tuple[str, list[str]]] = []
+    for at, word in enumerate(rest):
+        option, attached, value = word.partition("=")
+        if option in long:
+            following = rest[at + 1] if at + 1 < len(rest) else ""
+            scripts.append((value if attached else following, []))
+        elif letters and word.startswith("-") and not word.startswith("--"):
+            for n, letter in enumerate(word[1:], 1):
+                if letter in letters:
+                    given = word[n + 1 :] or (rest[at + 1] if at + 1 < len(rest) else "")
+                    scripts.append((given, []))
+                    break
+    return scripts
+
+
+def _launched(args: Sequence[str], *, stdin: bool = False) -> Iterable[list[str]]:
     """The commands a program rlx does not model may run from its own words (``uv run git push
     -f``, ``poetry run``, ``npx``, ``docker exec <c>``): its words from each ``git`` or ``gh``
     on, from each shell handed a ``-c`` script, and from each interpreter handed code, a file
-    or a module (``uv run python3 -c …``). No launcher's options are listed here: the command
-    behind one is found by its own name (:func:`_program`)."""
+    or a module (``uv run python3 -c …``); where something feeds the launcher's ``stdin`` (a
+    pipe, a here-document: :func:`_feeding`), which it hands on, from each shell or
+    interpreter that reads it too (``docker exec -i c sh``, ``uv run python -``). No
+    launcher's options are listed here: the command behind one is found by its own name
+    (:func:`_program`)."""
     for at, word in enumerate(args):
         name = _program(word)
         if (
             name in _GIT_OR_GH
-            or (name in _SHELLS and _shell_args(args[at + 1 :])[0] is not None)
+            or name in _CODE_OPTIONS
+            or (name in _SHELLS and (stdin or _shell_args(args[at + 1 :])[0] is not None))
             or (
                 (interpreter := _interpreter(name)) is not None
-                and _interpreter_code(interpreter, args[at + 1 :]) != ([], None)
+                and (stdin or _interpreter_code(interpreter, args[at + 1 :]) != ([], None))
             )
         ):
             yield list(args[at:])
+
+
+def _feeding(words: Sequence[str]) -> list[str]:
+    """The here-documents' and here-strings' redirections of a command's ``words``
+    (``<<EOF``, ``<<< text``): what its stdin reads, which a launcher or ``ssh`` hands on to
+    the command it runs, for :func:`_command` to give that command's reading."""
+    fed: list[str] = []
+    for at, word in enumerate(words):
+        if word == "<<<":
+            fed += words[at : at + 2]
+        elif word.startswith("<<") and (at == 0 or words[at - 1] != "<<<"):
+            fed.append(word)
+    return fed
 
 
 def _program(word: str) -> str:
@@ -959,9 +1262,9 @@ def _interpreted(
         if operand == _UNDECODED:
             found.add(UNREAD)  # an encoded command that does not decode: never read
         return
-    if any(_rough(code) for code in codes):
+    if any(_rough_code(code) for code in codes):
         found.add(UNREAD)  # another language's code that names a push, a merge or the API
-    elif not codes and operand in {None, "-"} and _rough(fed):
+    elif not codes and operand in {None, "-"} and _rough_code(fed):
         found.add(UNREAD)  # its code on stdin, from a here-document or a here-string
 
 
@@ -1090,7 +1393,19 @@ def _env_words(string: str) -> list[str]:
         return string.split()
 
 
-_REDIRECTION = re.compile(r"[<>&]*[<>][<>&|]*-?")
+def _redirection(word: str) -> bool:
+    """Whether ``word`` is a redirection's operator (``>``, ``2>&``, ``<<<``, ``&>>``, ``>|``,
+    ``<&-``): ``<``, ``>`` and ``&`` up to its first ``<`` or ``>``, then those and ``|``, a
+    ``-`` last. Read once, in a line, where a pattern of it took the square of a long word's
+    length."""
+    body = word.removesuffix("-")
+    if not body or not set(body) <= _REDIRECTION_CHARS:
+        return False
+    first = next((at for at, char in enumerate(body) if char in "<>"), None)
+    return first is not None and "|" not in body[:first]
+
+
+_REDIRECTION_CHARS = frozenset("<>&|")
 
 
 def _without_redirections(words: list[str]) -> list[str]:
@@ -1100,9 +1415,9 @@ def _without_redirections(words: list[str]) -> list[str]:
     at = 0
     while at < len(words):
         word = words[at]
-        if _REDIRECTION.fullmatch(word):
+        if _redirection(word):
             at += 2
-        elif word.isdigit() and at + 1 < len(words) and _REDIRECTION.fullmatch(words[at + 1]):
+        elif word.isdigit() and at + 1 < len(words) and _redirection(words[at + 1]):
             at += 3
         else:
             kept.append(word)
@@ -1120,7 +1435,8 @@ def _shell_args(args: Sequence[str]) -> tuple[str | None, bool]:
     from a file. ``-c`` is a flag, alone or among others (``-ec``, ``-lc``), and the script is
     the first word after the options, wherever the ``-c`` stood among them (``-c -e '…'``,
     ``-c -- '…'``). Each ``o`` or ``O`` among a word's flags takes the next word as its value
-    (``-o pipefail``, ``-euo pipefail``, ``+O extglob``); fish's ``--command`` takes its own."""
+    (``-o pipefail``, ``-euo pipefail``, ``+O extglob``), or the rest of its own word where
+    any follows it (zsh's ``-oerrexit``); fish's ``--command`` takes its own."""
     command = stdin = False
     at = 0
     while at < len(args):
@@ -1130,7 +1446,7 @@ def _shell_args(args: Sequence[str]) -> tuple[str | None, bool]:
             break
         if word.startswith("--"):
             option, attached, value = word.partition("=")
-            if option == "--command":  # fish
+            if option in {"--command", "--commands"}:  # fish's, Nushell's
                 return (value if attached else (args[at] if at < len(args) else None)), False
             at += 1 if option in _SHELL_VALUED_LONG and not attached else 0
             continue
@@ -1138,7 +1454,9 @@ def _shell_args(args: Sequence[str]) -> tuple[str | None, bool]:
             letters = word[1:]
             command = command or "c" in letters
             stdin = stdin or "s" in letters
-            at += letters.count("o") + letters.count("O")
+            valued = next((n for n, letter in enumerate(letters) if letter in "oO"), None)
+            # zsh takes the rest of the word as its value (`-oerrexit`), else the next word.
+            at += 1 if valued == len(letters) - 1 else 0
             continue
         at -= 1
         break
@@ -1219,6 +1537,9 @@ def _option_value(args: Sequence[str], letter: str, *long: str) -> str | None:
 
 #: ssh's short options that take a value (OpenSSH's ``getopt`` string).
 _SSH_VALUED = "BbcDEeFIiJLlmOoPpQRSWw"
+#: ssh's settings (``-o <name>=<command>``) that name a command it runs: here, in the user's
+#: shell (``ProxyCommand``, ``LocalCommand``, ``KnownHostsCommand``), or on the remote host.
+_SSH_COMMANDS = frozenset({"proxycommand", "localcommand", "knownhostscommand", "remotecommand"})
 #: tmux's commands that type keys into a pane or run a shell command, and their short options
 #: that take a value: the rest of their words is keys typed, or a shell's command.
 _TMUX_RUNS: Mapping[str, str] = {
@@ -1276,15 +1597,15 @@ def _git(args: Sequence[str], found: set[str]) -> None:
     makes a later push a rewrite. Each brace list (``{-f,origin,main}``) is expanded as the
     shell expands it, and where one stands in the words of a push or a setting, it is
     :data:`UNREAD` too: read as the shell may read it, and asked about."""
-    braced = any(_BRACE.search(word) for word in args)
-    args = _expanded(args)
+    braced = any(_brace(word) is not None for word in args)
+    args = _expanded(args, found)
     at = 0
     while at < len(args) and args[at].startswith("-"):
         option, _, attached = args[at].partition("=")
         if option in {"-c", "--config-env"}:
             setting = attached or (args[at + 1] if at + 1 < len(args) else "")
-            if _rewrites_push(setting):
-                found.add(UNREAD)  # an alias could be a push; a remote's push spec a force
+            if _rewrites_push(setting) or _rough(setting.partition("=")[2]):
+                found.add(UNREAD)  # an alias, a remote's push spec, a command a setting runs
         at += 2 if args[at] in _GIT_VALUED else 1
     if at < len(args) and _unknowable(args[at]):
         found.add(UNREAD)  # `git $CMD …`: a push, for all rlx knows
@@ -1370,11 +1691,13 @@ def _http(name: str, args: Sequence[str], found: set[str]) -> None:
         for option, _ in options
     ) or (httpie and any(_HTTPIE_DATA.match(word) for word in operands[1:]))
     sent = method or ("PUT" if uploaded else "POST" if body else "GET")
+    if client == "curl" and any(option in {"-K", "--config"} for option, _ in options):
+        found.add(UNREAD)  # its URL, method and body may be in a file rlx never reads
     if sent != "GET" and any(_variable_url(word) for word in operands):
         found.add(UNREAD_URL)  # a write to a URL only the shell knows: GitHub's, for all rlx knows
         return
-    low = said.lower()
-    paths = [word.lower() for word in args]
+    low = _api_path(said)
+    paths = [_api_path(word) for word in args]
     if not _API_NAMED.search(low):
         return
     if method is not None and _unknowable(method) and _rewritable(paths):
@@ -1385,8 +1708,25 @@ def _http(name: str, args: Sequence[str], found: set[str]) -> None:
         found.add(BRANCH_MERGE)
     if "graphql" in low:
         _graphql(said, found)
-        if re.search(r"(?:^|\s)(?:-d|--data\S*|-T|--upload-file|-F)\s*@|--post-file", said):
-            found.add(UNREAD)  # the query in a file rlx never reads
+        if re.search(
+            r"(?:^|\s)(?:-d|--data\S*|--json|-T|--upload-file|-F)\s*@|--post-file|--body-file",
+            said,
+        ):
+            found.add(UNREAD)  # the query in a file (or stdin) rlx never reads
+        bodies = [
+            value
+            for option, value in options
+            if option.startswith(_HTTP_BODY) or (client == "curl" and option == "-d")
+        ] + [word.split(":=", 1)[1] for word in operands if ":=" in word]
+        for sent_body in bodies:
+            strings = _json_strings(sent_body)
+            if strings is not None:
+                _graphql(strings, found)  # its JSON as GitHub decodes it: `\u006dutation`
+            elif "\\" in sent_body:
+                found.add(UNREAD)  # escapes in a body that is no JSON rlx can decode
+        items = any(_HTTPIE_DATA.match(word) for word in operands[1:])
+        if httpie and not items and not {"--ignore-stdin", "-I"} & set(args):
+            found.add(UNREAD)  # httpie sends its stdin as the body: a file, a pipe
     if "git/refs/" in low and method == "DELETE":
         found.add(DELETE)
     elif "git/refs/" in low and method == "PATCH" and ("force" in low or "@" in said):
@@ -1424,6 +1764,40 @@ _HTTP_BODY = ("--data", "--json", "--form", "--post-", "--body-")
 #: httpie's and xh's request items that send a body: ``field=value``, ``field:=json``,
 #: ``field@file`` (``name==value`` is a query, ``Name:value`` a header).
 _HTTPIE_DATA = re.compile(r"^[^=:@]+(?:=(?!=)|:=|@)")
+
+
+#: GitHub's route to a repository by its id (``repositories/<id>``), the same as
+#: ``repos/<owner>/<repo>`` for every path under it.
+_REPOSITORY_ID = re.compile(r"(^|/)repositories/[^/\s?#]+")
+
+
+def _api_path(text: str) -> str:
+    """``text`` (a URL, a path or a command's words) as GitHub routes it, for rlx to read: its
+    percent-escapes decoded once (``ref%73`` is ``refs``, ``%6Derge`` is ``merge``), in lower
+    case, and ``repositories/<id>`` as ``repos/<owner>/<repo>``."""
+    from urllib.parse import unquote  # off the hot path: only where a command names an API
+
+    return _REPOSITORY_ID.sub(r"\1repos/_/_", unquote(text).lower())
+
+
+def _json_strings(text: str) -> str | None:
+    """Every string in ``text`` read as JSON (its keys and values, escapes decoded: what
+    GitHub reads of a request's body), one a line; None where it is no JSON."""
+    try:
+        data: Any = json.loads(text)
+    except ValueError:
+        return None
+    strings: list[str] = []
+    pending = [data]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            strings.append(item)
+        elif isinstance(item, dict):
+            pending += [*item.keys(), *item.values()]
+        elif isinstance(item, list):
+            pending += item
+    return "\n".join(strings)
 
 
 def _rewritable(words: Sequence[str]) -> bool:
@@ -1535,7 +1909,7 @@ def _gh(args: Sequence[str], found: set[str]) -> None:
     word other than one of :data:`_GH_TEXT`'s values: a brace list in the words that say what
     ``gh`` does is asked about, as in ``git``'s."""
     _gh_words(args, found)
-    braced = [at for at, word in enumerate(args) if _BRACE.search(word)]
+    braced = [at for at, word in enumerate(args) if _brace(word) is not None]
     if not braced:
         return
     held: list[int] = []
@@ -1543,7 +1917,7 @@ def _gh(args: Sequence[str], found: set[str]) -> None:
     texts = {held[n] for n, (option, _) in enumerate(options) if option in _GH_TEXT}
     if any(at not in texts for at in braced):
         found.add(UNREAD)  # a brace list in the words that say what gh does: asked
-    _gh_words(_expanded(args), found)
+    _gh_words(_expanded(args, found), found)
 
 
 def _gh_words(args: Sequence[str], found: set[str]) -> None:
@@ -1573,7 +1947,7 @@ def _gh_words(args: Sequence[str], found: set[str]) -> None:
         found.add(REPO_DELETE)
     elif plain[:1] == ["api"] and len(plain) > 1:
         endpoint = plain[1]
-        path = endpoint.lower()
+        path = _api_path(endpoint)
         said = "\n".join(fields)
         # gh api's own default: POST when it sends fields or a body, else GET
         sent = method or ("POST" if fields or from_file else "GET")
@@ -1646,9 +2020,11 @@ MODE_NAMES: Mapping[str, str] = {
 
 
 def session_modes(home: Path, session_id: str) -> dict[str, str] | None:
-    """Each agent's last ``permission.set_mode`` in ``session_id``'s wire journals under
-    ``home`` (``sessions/<workdir>/<id>/agents/<agent>/wire.jsonl``), by agent id: ``{}``
-    for a session that recorded none (Always Ask), ``None`` for no such session.
+    """Each agent's mode by the ``permission.set_mode`` lines of ``session_id``'s wire journals
+    under ``home`` (``sessions/<workdir>/<id>/agents/<agent>/wire.jsonl``), by agent id: ``{}``
+    for a session that recorded none (Always Ask), ``None`` for no such session. Its last,
+    but Never Ask (``auto``), once recorded, holds: rlx cannot be sure a later line that
+    loosens it is Kimi Code's.
 
     It fails closed: only ``manual``, ``yolo`` and ``auto`` (:data:`MODE_NAMES`) are a mode.
     :data:`UNREADABLE` (its mode unknown, never Always Ask) is what it records for a session
@@ -1675,7 +2051,8 @@ def session_modes(home: Path, session_id: str) -> dict[str, str] | None:
 
 
 def _journal_modes(agent: Path) -> dict[str, str]:
-    """The modes ``agent``'s ``wire.jsonl`` sets last, by agent id (:func:`session_modes`)."""
+    """The modes ``agent``'s ``wire.jsonl`` sets, by agent id: the last, but Never Ask once set
+    (:func:`session_modes`)."""
     modes: dict[str, str] = {}
     cut = False  # the last line that names permission.set_mode is no whole record
     try:
@@ -1692,11 +2069,13 @@ def _journal_modes(agent: Path) -> dict[str, str]:
                     continue
                 mode, who = record.get("mode"), record.get("agentId")
                 known = mode if isinstance(mode, str) and mode in MODE_NAMES else UNREADABLE
-                modes[str(who) if who else agent.name] = known
+                key = str(who) if who else agent.name
+                if modes.get(key) != "auto":  # Never Ask holds: no later line loosens it
+                    modes[key] = known
                 cut = False
     except OSError:
         return {agent.name: UNREADABLE}  # none, a dangling link, or one it cannot open
-    if cut:
+    if cut and modes.get(agent.name) != "auto":
         modes[agent.name] = UNREADABLE
     return modes
 
@@ -1896,9 +2275,51 @@ def _refuse(what: str, why: str) -> dict[str, Any]:
     }
 
 
+#: Seconds after its start at which the hook refuses the call (:data:`TOO_LONG`) and exits,
+#: whatever it is doing (:func:`main`): past :data:`READ_SECONDS` and the journals' reading on
+#: a loaded machine, and a third of Kimi Code's :data:`TIMEOUT`, past which it lets the call
+#: through unasked.
+WATCHDOG_SECONDS = 20.0
+
+
+def _watchdog(seconds: float, replying: threading.Lock) -> threading.Timer:
+    """A timer that, ``seconds`` from now, refuses the call (:data:`TOO_LONG`) and ends the
+    process, unless the hook holds ``replying`` by then, which it takes to reply itself. A
+    thread of its own runs it between any two steps of Python's, on every OS (``os._exit``):
+    the reading's regular expressions are linear, so none holds it off for long."""
+
+    def refuse() -> None:
+        if not replying.acquire(blocking=False):
+            return  # the hook is replying: its own reply stands
+        try:
+            reply = _refuse(
+                TOO_LONG, f"its reading did not end within {seconds:g} seconds on this machine"
+            )
+            sys.stdout.write(json.dumps(reply, ensure_ascii=True) + "\n")
+            sys.stdout.flush()
+        finally:
+            os._exit(0)
+
+    timer = threading.Timer(seconds, refuse)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 def main(argv: Sequence[str]) -> int:
     """``aisquare hook kimi-asks [--config-dir <home>]``: the payload on stdin, the reply on
-    stdout. Exits 0 always: a reply it cannot make lets the call run, as Kimi Code would."""
+    stdout. Exits 0 always: a reply it cannot make lets the call run, as Kimi Code would. At
+    :data:`WATCHDOG_SECONDS` it refuses, whatever it is doing (:func:`_watchdog`)."""
+    replying = threading.Lock()
+    timer = _watchdog(WATCHDOG_SECONDS, replying)
+    try:
+        return _main(argv, replying)
+    finally:
+        replying.acquire(blocking=False)  # however it ended, the watchdog says nothing after
+        timer.cancel()
+
+
+def _main(argv: Sequence[str], replying: threading.Lock) -> int:
     home: Path | None = None
     args = list(argv)
     for at, word in enumerate(args):
@@ -1919,6 +2340,7 @@ def main(argv: Sequence[str]) -> int:
         reply = _refuse(UNREAD, f"rlx's hook failed ({type(exc).__name__}: {exc})")
         if not _MENTIONS.search(raw):
             reply = None
+    replying.acquire()  # held to the end: the watchdog's refusal comes first, or never
     if reply is not None:
         # ASCII alone, escapes for the rest: a Windows pipe in its ANSI code page takes it
         # whole, where a command's ``東京`` would raise, and a hook that fails is let through.
