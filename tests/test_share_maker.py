@@ -1157,6 +1157,8 @@ def test_the_latest_press_wins_whichever_is_written_last(
     assert _names_pressed(False, at=1_001.5) is False
     assert _names_pressed(True, at=1_001.0) is False, "pressed before it was taken off"
     assert _names_pressed(True, at=1_001.2) is False, "and the one before it is no later press"
+    assert _names_pressed(True, at=1_001.6) is True, "nor does either make one since a late one"
+    assert _names_pressed(False, at=1_001.65) is False
     assert _names_pressed(True) is True, "their press since"
     assert _names_pressed(False, at=1_001.7) is False, "a tick taken off, however late, is off"
 

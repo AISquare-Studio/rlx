@@ -2323,11 +2323,11 @@ def test_ticks_taken_when_a_page_first_meets_the_agent_are_not_said(
         await settle_page(app)
         assert not hours.value and not view.query_one(CardPreview).choices.hours
         assert said == []
-        read()
-        await settle_page(app)
-        assert said == []
         maker.page_now(week(), CardChoices(hours=False, mark=False), pressed="mark")
         asked.share_frame(_listed(theirs))
+        await settle_page(app)
+        assert said == [page.off_for_the_agent(["mark"])], "gone off since they met"
+        read()
         await settle_page(app)
 
     _page(go)
@@ -2356,8 +2356,10 @@ def test_a_page_that_could_not_tell_who_is_there_is_told_by_the_next_frame(
         assert view.agent is None and view.query_one("#week-names", Checkbox).value
         keeps.real(week(), CardChoices(names=False), pressed="names")  # in another window
         asked.share_frame(_listed(theirs))
-        await settle_page(app)
         assert view.agent == theirs and view.query_one("#week-agent").display
+        assert not view.query_one("#week-make").display
+        assert str(view.query_one("#week-maker-says", Static).render()) == page.AT_WORK
+        await settle_page(app)
         assert not view.query_one("#week-names", Checkbox).value
         assert not view.query_one(CardPreview).choices.names
 
@@ -2388,11 +2390,12 @@ def test_the_window_that_started_the_agent_follows_it_too(
     assert keeps.said() == [NAMES_OFF]
 
 
+@pytest.mark.parametrize("by", ["a frame", "the page shown again"])
 @pytest.mark.parametrize(
     ("after", "on"), [(0.1, False), (0.4, False), (1.1, True)], ids=["0.1 s", "0.4 s", "1.1 s"]
 )
 def test_a_press_made_as_the_page_turned_its_tick_off_leaves_it_off(
-    out: Out, keeps: Keeps, monkeypatch: pytest.MonkeyPatch, after: float, on: bool
+    out: Out, keeps: Keeps, monkeypatch: pytest.MonkeyPatch, after: float, on: bool, by: str
 ) -> None:
     """Names off in another window; the person comes here to turn them off too, and they go off
     just before the click, which would have turned them on for the agent."""
@@ -2410,7 +2413,10 @@ def test_a_press_made_as_the_page_turned_its_tick_off_leaves_it_off(
         clock = SimpleNamespace(time=time.time, monotonic=lambda: now["at"])
         monkeypatch.setattr(page, "time", clock)
         keeps.real(week(), CardChoices(names=False), pressed="names")  # in the other window
-        view.look_again(theirs)
+        if by == "a frame":
+            view.look_again(theirs)
+        else:
+            view.load_the_period()
         await settle_page(app)
         assert not names.value
         keeps.pressed.clear()
