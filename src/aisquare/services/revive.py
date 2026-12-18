@@ -87,6 +87,8 @@ EVERY = 5.0
 """Seconds between two looks (the service's part; asq's frame when no service runs)."""
 TAKE_STALE = timedelta(minutes=3)
 """A claim older than this whose looker never finished (it died mid-restart) is taken over."""
+CLAIMS_READ = 100
+"""How many of a dead agent's newest claims are read for one still open."""
 KEEP_MARKS = timedelta(days=1)
 """How long a row's marks are kept: past any need they can raise."""
 NOTICE_FOR = timedelta(hours=1)
@@ -548,7 +550,9 @@ def _work_over(statuses: Sequence[FleetAgentStatus]) -> dict[str, str]:
     none, so the newer of what else says it had one decides: the record that retirement
     kept (:data:`FLEET_RETIRED_META`), and the newest task its session claimed on the board
     (an agent spawned with no task that took one, or one that went on to its next task).
-    A task that cannot be read is not over: rlx brings the agent back, as before PK1."""
+    Closed, it is still no end for an agent that holds another open task
+    (:func:`_holds_open_task`), nor ever for a manager, whose work is its team's. A task that
+    cannot be read is not over: rlx brings the agent back, as before PK1."""
     from aisquare.models import CLOSED_STATUSES
     from aisquare.services import fleet
 
@@ -556,17 +560,41 @@ def _work_over(statuses: Sequence[FleetAgentStatus]) -> dict[str, str]:
     with store_session() as store:
         for status in statuses:
             row = status.agent
-            if row.task_id is not None or row.id in closed:
+            if row.task_id is not None or row.id in closed or row.role == "manager":
                 continue
+            board = fleet._board_of_row(row)
             try:
-                task_id = _last_task_of(store, row, fleet._board_of_row(row))
+                task_id = _last_task_of(store, row, board)
                 task = store.get_task(task_id) if task_id is not None else None
+                if task is None or task.status not in CLOSED_STATUSES:
+                    continue
+                if not _holds_open_task(store, row, board):
+                    closed[row.id] = f"task is {task.status}"
             except Exception:
                 _log.warning("the task of %s could not be read", row.label, exc_info=True)
-                continue
-            if task is not None and task.status in CLOSED_STATUSES:
-                closed[row.id] = f"task is {task.status}"
     return closed
+
+
+def _holds_open_task(store: ContextStore, row: FleetAgent, board: str) -> bool:
+    """Whether ``row``'s session was at a task still open when it died: one it claimed on
+    ``board`` that is neither closed nor another session's since. Read from its claims, not
+    from the tasks: its death gave them back to the pool (``team.release_agent_claims``)."""
+    from aisquare.models import CLOSED_STATUSES
+
+    if row.session_id is None:
+        return False
+    claims = store.filtered_events(
+        board, session_id=row.session_id, kind="task_claimed", limit=CLAIMS_READ
+    )
+    for task_id in {claim.task_id for claim in claims if claim.task_id is not None}:
+        task = store.get_task(task_id)
+        if (
+            task is not None
+            and task.status not in CLOSED_STATUSES
+            and task.claimed_by in (None, row.session_id)
+        ):
+            return True
+    return False
 
 
 def _last_task_of(store: ContextStore, row: FleetAgent, board: str) -> str | None:

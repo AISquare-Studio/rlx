@@ -425,6 +425,70 @@ def test_an_agent_that_went_on_to_a_next_task_comes_back(
     assert _at(now, NOW + timedelta(seconds=30)).back == 1
 
 
+@pytest.mark.parametrize("other", ["still its own", "taken by another since"])
+def test_an_agent_that_holds_an_open_task_is_not_done_when_its_newest_one_closes(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    other: str,
+) -> None:
+    """Reviewer-pk1 on round 2: an agent at one task claims and finishes a small one, and is
+    killed back at the first. Its newest claim is closed, and its work is not over. Its death
+    gives the open task back to the pool, so what it held is read from its claims; one another
+    session took since is not its any more."""
+    long = _add_task(project, "Ship auth")
+    short = _add_task(project, "Fix a typo")
+    agent = _transcribed(project, tmp_path)
+    neighbour = _transcribed(project, tmp_path)
+    session = _on_the_board(agent, tmux, monkeypatch, project)
+    now[0] = NOW + timedelta(seconds=1)
+    team_service.claim_task(long.id, session_ref=session)
+    now[0] = NOW + timedelta(seconds=2)
+    team_service.claim_task(short.id, session_ref=session)
+    now[0] = NOW + timedelta(seconds=3)
+    team_service.finish_task(short.id, session_ref=session)
+    now[0] = NOW + timedelta(seconds=5)
+    _kill(tmux, project, agent)
+    if other != "still its own":
+        taker = _on_the_board(neighbour, tmux, monkeypatch, project)
+        team_service.claim_task(long.id, session_ref=taker)
+    look = _at(now, NOW + timedelta(seconds=30))
+    assert look.back == (1 if other == "still its own" else 0), look
+
+
+def test_a_manager_that_finished_a_task_of_its_own_comes_back(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reviewer-pk1 on round 2: a manager's work is its team's, never the one small task it
+    once claimed and finished."""
+    task = _add_task(project, "Tidy the board")
+    now[0] = NOW - timedelta(days=2)
+    receipt = fleet_service.spawn(project, "manager", worktree=False)
+    manager = receipt.agent
+    transcript = tmp_path / f"{manager.session_id}.jsonl"
+    transcript.write_text('{"type":"user"}\n', encoding="utf-8")
+    _with_transcript(manager, transcript)
+    assert manager.session_id is not None
+    _become(manager, tmux, monkeypatch, pid=PANE_PID, role="manager")
+    team_service.hook_session_start(manager.session_id, project.root, "startup")
+    team_service.claim_task(task.id, session_ref=manager.session_id)
+    team_service.finish_task(task.id, session_ref=manager.session_id)
+    now[0] = NOW
+    _kill(tmux, project, manager)
+    assert _at(now, NOW + timedelta(seconds=30)).back == 1
+    assert _live_labels(project) == ["manager"]
+
+
 def test_a_retired_assignment_is_kept_while_its_row_may_come_back(
     tmux: FakeTmux,
     claude_on_path: Path,

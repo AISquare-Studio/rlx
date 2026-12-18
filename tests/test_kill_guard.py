@@ -253,7 +253,7 @@ def test_a_kill_of_picked_pids_points_at_the_checked_pid_and_never_at_a_loop() -
 
 
 def test_what_it_cannot_read_it_refuses_and_says_so() -> None:
-    why = refusal("$(echo x) -f y")
+    why = refusal("$(cat name.txt) -f y")
     assert why == (
         f"rlx refused a program name, which it cannot read before it runs: spell it out. {SAFE_WAY}"
     )
@@ -261,6 +261,172 @@ def test_what_it_cannot_read_it_refuses_and_says_so() -> None:
     for _ in range(12):
         deep = f"sh -c {json.dumps(deep)}"
     assert refusal(deep) is not None, "past the depth it reads, refused"
+
+
+# --- everyday shell, read as shell ---------------------------------------------------------------
+
+COMMIT = """git commit -m "$(cat <<'EOF'
+It's done: see a) or b), and never `pkill` here
+EOF
+)\""""
+"""A commit message as Claude Code writes one: prose with an apostrophe, a lone ``)`` and a name in
+backquotes, in a heredoc inside a substitution inside quotes."""
+
+EVERYDAY = [
+    # a case's patterns are never commands, nor is what `[[ ]]` or an array holds
+    'case "$HOME_DIR" in "$SCRATCH"/*) ;; *) exit 3;; esac',
+    "case $f in bash|sh) echo shell;; skill) echo s;; -*) echo opt;; [a-z]*) ;; (*) ;; esac",
+    "case $a in x) case $b in *) ;; esac ;; *) echo no ;; esac",
+    "[[ $ext =~ ^(py|sh)$ ]] && echo code",
+    "[[ $f == *.(sh|bash) || ( -n $x && $x > y ) ]] && echo yes",
+    "files=(*); echo ${#files}",
+    "for ((i = 0; i < 3; i++)); do echo $i; done; (( i-- ))",
+    "end=$(( $(date +%s) + 3 * 3600 )); while [ $(date +%s) -lt $end ]; do sleep 5; done",
+    "function build { make; }; build",
+    COMMIT,
+    # this shell's own job, however it is kept
+    "make & P=$!; sleep 600; kill -TERM -- -$P",
+    "trap 'kill -TERM -- -$P' EXIT; make & P=$!; wait $P",
+    "make & P=$!; ps aux | grep server; kill $P",
+    'jobs=(); make & jobs+=($!); make lint & jobs+=($!); ps aux | head; kill "${jobs[@]}"',
+    "make & P=$!; G=$(ps -o pgid= -p $P | tr -d ' '); kill -TERM -- -$G",
+    # the check every refusal asks for, then the kill
+    "pid=$(cat run.pid); ps -fp $pid; kill $pid",
+    "pid=$(cat run.pid); ps $pid; kill $pid",
+    'pid=$(cat run.pid); ps -ww -o command= -p "$pid" && lsof -a -p $pid -d cwd; kill "$pid"',
+    "for pid in 4321 4322; do ps -o command= -p $pid; kill $pid; done; pgrep -fl server",
+    "pgrep -fl server; kill -0 $pid && echo still there",
+    # a program a variable names: its folder and the rest of the line are not the program
+    "PY=$K/venv/bin/python; $PY -m pytest",
+    'T="env -u TMUX tmux -S $K/s"; $T ls',
+    "PY=$(command -v python3.11 || command -v python3); $PY -V",
+    "$(which python3) -m venv v",
+    "prog=$(sed -n 's/^TryExec=//p' rlx.desktop); \"$prog\" --help",
+    '"${VENV:-/tmp/venv}/bin/python" -m pip list',
+    'cmd=(python -m pytest); cmd+=(-q); "${cmd[@]}"',
+    "step=build; run_$step; extra_$(date +%a)",
+    # what xargs reads is file names; what `-n` reads is never run
+    "find . -name '*.sh' | xargs -n1 bash -n",
+    "ls tests/install/*.sh | xargs -n1 bash",
+    "git show HEAD:install.sh | bash -n",
+    "cat <<'EOF' | bash\nmake test\nEOF",
+    'bash -c "cd ${DIR:-.} && make"',
+]
+
+NEWLY_READ = [
+    "function f { pkill x; }; f",
+    "cat <<EOF\n$(pkill x)\nEOF",
+    "cat <<EOF\nit's `pkill x`\nEOF",
+    f"{COMMIT} && kill -9 -1",
+    "netstat -anv | awk '/8080/ {print $9}' | xargs kill",
+    "pgrep x | parallel kill",
+    "pgrep x | parallel 'kill {}'",
+    "parallel ::: 'pkill x' ls",
+    "arch -arm64 pkill x",
+    "script -q /dev/null pkill x",
+    "script -qc 'pkill x' /dev/null",
+    "printf '%s\\n' 'pkill x' | sh",
+    'cmd=(pkill -f x); "${cmd[@]}"',
+    'RUN="env X=1 pkill"; $RUN -f x',
+    "K=$(command -v pkill); $K -f x",
+    "K=$(basename /usr/bin/pkill); $K -f x",
+    'kill -9 "$(echo -1)"',
+    "${KILLER:-pkill} -f x",
+    "for k in pkill killall; do $k x; done",
+    # a name is this shell's own job only if nothing else fills it
+    "P=$!; for P in $(pgrep x); do kill $P; done",
+    "P=$!; pgrep x | while read P; do kill $P; done",
+    'ids=($!); ids+=($(pgrep x)); kill "${ids[@]}"',
+    "read p < <(pgrep x); kill $p",
+    "P=$(cat run.pgid); kill -TERM -- -$P",
+    "ps -u me -o pid= | xargs kill",
+]
+
+
+@pytest.mark.parametrize("command", EVERYDAY)
+def test_everyday_shell_is_never_refused(command: str) -> None:
+    """Failing closed once refused what agents write all day, some of it what their own rules ask
+    for: the scratch-folder check, the stop of a run that timed out, a commit message."""
+    assert refusal(command) is None
+
+
+@pytest.mark.parametrize("command", NEWLY_READ)
+def test_what_everyday_shell_hides_is_still_refused(command: str) -> None:
+    why = refusal(command)
+    assert why is not None and why.endswith(SAFE_WAY)
+
+
+#: Shell grammar with a place for a command in it, ``@`` where it goes.
+GRAMMAR = [
+    'case "$x" in "$D"/*) ;; *) @ ;; esac',
+    "case $f in bash|sh) echo;; s*) @\nesac",
+    'case "$x" in a) ;; *) exit 3;; esac; @',
+    "case $x in (*) echo;; (b|c) @;; esac",
+    'echo "$(case $x in a) echo one;; *) @;; esac)"',
+    "[[ $e =~ ^(py|sh)$ ]] && @",
+    "files=(*); more+=(a b); @",
+    "f() { @; }; f",
+    "function f () {\n @\n}\nf",
+    f"{COMMIT} && @",
+    "x=$(cat <<EOF\nit's\nEOF) ; @",
+    "cat > f <<'EOF'\nit's `one` $(thing\nEOF\n@",
+    "echo hi # it's a ) comment\n@",
+    "x=$(echo hi # it's a )\n); @",
+    "n=$(( $(date +%s) + 3*60 )); (( n++ )); @",
+    "for ((i=0;i<3;i++)); do @; done",
+    "while read -r a; do @; done < f",
+    "if [ -f x ]; then @; fi",
+    "( cd /tmp && @ )",
+    "cat <<EOF\n$( @ )\nEOF",
+    "a=( $( @ ) )",
+    "x=${y:-$( @ )}",
+    "[[ -n $( @ ) ]]",
+    'echo "a $( @ ) b"',
+]
+
+
+@pytest.mark.parametrize("grammar", GRAMMAR)
+def test_a_kill_is_found_wherever_the_grammar_puts_it(grammar: str) -> None:
+    """Every refused and every allowed command, in every place a shell runs one: reading a
+    ``case`` or a heredoc as what it is must never swallow the command beside it."""
+    commented = [command for command in ALLOWED if "#" in command and "$( @ )" in grammar]
+    for command in [*REFUSED, *NEWLY_READ]:
+        if "\n" not in command or grammar.endswith("@"):
+            assert refusal(grammar.replace("@", command)) is not None, command
+    for command in ALLOWED:
+        if command not in commented:
+            assert refusal(grammar.replace("@", command)) is None, command
+
+
+def _repo_scripts() -> dict[str, str]:
+    """Every shell script this repository ships or runs in CI, by name."""
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    found = {
+        str(path.relative_to(root)): path.read_text(encoding="utf-8")
+        for path in [
+            root / "install.sh",
+            *root.glob("scripts/*.sh"),
+            *root.glob("tests/install/*.sh"),
+        ]
+    }
+    for path in sorted(root.glob(".github/workflows/*.yml")):
+        jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+        for job, steps in ((name, each.get("steps", [])) for name, each in jobs.items()):
+            for at, step in enumerate(steps):
+                if "run" in step and "pwsh" not in step.get("shell", ""):
+                    found[f"{path.name}, {job}, step {at + 1}"] = step["run"]
+    return found
+
+
+def test_no_script_of_this_repository_is_refused() -> None:
+    """Real shell, some thousands of lines of it, as an agent could type it: the installer, its
+    test cells and every CI step."""
+    scripts = _repo_scripts()
+    assert "install.sh" in scripts and len(scripts) > 50, sorted(scripts)
+    refused = {name: why for name, text in scripts.items() if (why := refusal(text)) is not None}
+    assert refused == {}
 
 
 # --- a group: its own, or not --------------------------------------------------------------------

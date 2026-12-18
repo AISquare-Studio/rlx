@@ -17,8 +17,14 @@ wherever the command line runs them; ``kill`` of every process the user owns, or
 whole group; ``kill`` of a process group that is not the agent's own (:func:`_owns_group`); a
 command line that runs a program that picks processes and also kills anything it does not spell
 out; and, failing closed, anything it cannot read where a program or a kill's target would be.
-Allowed: ``kill <pid>``, the agent's own process groups, the pickers on their own, and every
-mention of those names as an argument (a search, a commit message, a file's name).
+Allowed: ``kill <pid>``, the agent's own jobs and process groups (``$!``, kept in a variable or
+not), the pickers on their own, and every mention of those names as an argument (a search, a
+commit message, a file's name).
+
+Failing closed holds for those two places alone, so everyday shell must be read as what it is
+(:class:`_ShellText`): a ``case``'s patterns, ``[[ … ]]``, an array's words, arithmetic and a
+heredoc's text are no commands, though a substitution inside one is. A guard that refuses those
+refuses what agents write all day, and some of what their own rules ask them to.
 
 A check, not a sandbox: what another interpreter runs is out of its sight, and rlx bringing back
 the agents a signal ended (``services.revive``) is the backstop. A fault of its own (a bug, an
@@ -32,13 +38,14 @@ every agent, it imports the standard library alone (some 30 ms), never the CLI.
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import os
 import re
 import subprocess
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 SAFE_WAY = "Stop your own processes by PID: kill <pid>, after checking its command line."
 """The one line every refusal ends with: the way that is never refused."""
@@ -62,7 +69,9 @@ PID_ENV_FLAG = "--pid-env"
 _PATTERN_KILLERS = frozenset({"pkill", "killall", "killall5", "skill"})
 """Programs that stop processes by name, pattern, user or terminal: refused wherever a command
 line runs them. Named as an argument, they are a mention."""
-_PID_PICKERS = frozenset({"pgrep", "pidof", "ps", "lsof", "fuser", "pstree", "top", "ss"})
+_PID_PICKERS = frozenset(
+    {"pgrep", "pidof", "ps", "lsof", "fuser", "pstree", "top", "ss", "netstat"}
+)
 """Programs that print the pids of processes they pick: by name, user, file or port."""
 _SHELLS = frozenset(
     {"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash", "fish", "csh", "tcsh", "rbash"}
@@ -71,22 +80,26 @@ _SHELLS = frozenset(
 _RESERVED = frozenset(
     {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until"}
 )
-#: Words that open what is no command: a loop's list, a case's word.
-_NO_COMMAND = frozenset({"for", "select", "case", "function", "esac", "in"})
-_ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?\+?=")
+_LOOPS = frozenset({"for", "select", "foreach"})
+#: Words that open what is no command: a case's word, and what is left of one.
+_NO_COMMAND = frozenset({"case", "esac", "in"})
+#: Commands whose arguments are assignments (``export X=1``), and those that fill the names
+#: they are given from their input.
+_DECLARES = frozenset({"export", "local", "declare", "typeset", "readonly"})
+_READS = frozenset({"read", "mapfile", "readarray"})
+_ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?(\+?)=")
+_ARRAY_OPENS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_PARAM_REF = re.compile(
-    r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*|[!@*#?$0-9-])\}|([A-Za-z_][A-Za-z0-9_]*|[!@*#?$0-9-]))"
-)
 _SPECIAL_PARAMS = "!@*#?$-0123456789"
-_PLAIN_BRACED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[!@*#?$0-9-]")
+#: ``${name}``, ``${name[…]}``, and the operators that give the name's own value
+#: (``${name:?…}``) or another word (``${name:-word}``, ``${name:+word}``).
+_BRACED = re.compile(
+    r"([A-Za-z_][A-Za-z0-9_]*|[!@*#?$0-9-])(\[[^\]]*\])?(?:(:?[-=?+])(.*))?", re.DOTALL
+)
+_SHELL_PARAM = re.compile(r"(^|_)(SHELL|(BA|Z|DA|K)?SH)$")
 _NUMBER = re.compile(r"^\d+$")
 _SIGNED = re.compile(r"[+-]?\d+")
-_OWN_JOB = frozenset({"$!", "-$!", "$$", "-$$"})
-"""A kill's targets that are this shell's own: its last background job, or itself."""
-_SUB = "$(…)"
-_PROC_SUB = "<(…)"
-_UNREAD_MARKS = (_SUB, _PROC_SUB, "${", "$((")
+_PID_LIST = re.compile(r"[\d,\ue000-\uf8ff]+")
 
 #: Each wrapper that runs the rest of its words as a command: its options that take a value
 #: (the next word, or the rest of a cluster), and how many words it reads before the command.
@@ -119,18 +132,23 @@ _WRAPPERS: dict[str, tuple[frozenset[str], int]] = {
     "caffeinate": (frozenset({"-t", "-w"}), 0),
     "chronic": (frozenset(), 0),
     "unbuffer": (frozenset(), 0),
+    "arch": (frozenset({"-e", "-d"}), 0),
+    "script": (frozenset({"-t", "-T", "-F"}), 1),
     "ionice": (frozenset({"-c", "-n", "-p", "-P", "-u", "--class", "--classdata"}), 0),
     "chrt": (frozenset({"-T", "-P", "-D"}), 1),
     "taskset": (frozenset(), 1),
     "chroot": (frozenset({"--userspec", "--groups"}), 1),
     "busybox": (frozenset(), 0),
     "toybox": (frozenset(), 0),
-    "xargs": (
-        frozenset({"-a", "-d", "-E", "-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s"})
-        | {"--arg-file", "--delimiter", "--eof", "--replace", "--max-lines", "--max-args"}
-        | {"--max-procs", "--max-chars", "--process-slot-var"},
-        0,
-    ),
+}
+#: The wrappers that take the command's arguments from their input.
+_FEEDERS: dict[str, frozenset[str]] = {
+    "xargs": frozenset({"-a", "-d", "-E", "-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s"})
+    | {"--arg-file", "--delimiter", "--eof", "--replace", "--max-lines", "--max-args"}
+    | {"--max-procs", "--max-chars", "--process-slot-var"},
+    "parallel": frozenset({"-a", "-C", "-d", "-I", "-j", "-L", "-N", "-n", "-P", "-S", "-s"})
+    | {"--arg-file", "--colsep", "--delimiter", "--jobs", "--joblog", "--max-args", "--results"}
+    | {"--delay", "--retries", "--timeout", "--tmpdir", "--workdir", "--env", "--sshlogin"},
 }
 _FLOCK_VALUED = frozenset({"-w", "--timeout", "-E", "--conflict-exit-code"})
 _WATCH_VALUED = frozenset({"-n", "--interval", "-q", "--equexit"})
@@ -138,14 +156,41 @@ _SU_VALUED = frozenset({"-s", "--shell", "-g", "--group", "-G", "--supp-group", 
 #: Every name a program word in a glob or braces may not be able to reach: past one of these,
 #: what runs is the guard's to read, which a pattern hides.
 _GUARDED = frozenset(
-    {*_PATTERN_KILLERS, *_SHELLS, *_WRAPPERS, "kill", "fuser", "eval", "source", ".", "trap"}
-    | {"env", "find", "watch", "flock", "su", "runuser", "coproc"}
+    {*_PATTERN_KILLERS, *_SHELLS, *_WRAPPERS, *_FEEDERS, "kill", "fuser", "eval", "source", "."}
+    | {"trap", "env", "find", "watch", "flock", "su", "runuser", "coproc"}
 )
 #: The programs that may follow a ``ps`` that reads one pid's group, as ``tr -d ' '`` does.
 _FORMATTERS = frozenset({"tr", "sed", "awk", "cut", "head", "tail"})
 _DEPTH = 8
 """How deep strings inside strings are read (``sh -c "bash -c '…'"``): past it, refused."""
+_GRAMMAR_WORDS = 16
+"""How many words into a command the grammar that opens it (``case``, ``for``) is looked for."""
+_NESTING = 40
+"""How deep substitutions are read inside one another: past it, refused."""
 _BRACE_LIMIT = 64
+_VALUES = 256
+"""The most values a word with parameters is read as: past it, refused."""
+
+# What a word holds that the shell fills in when it runs: one private-use character of the
+# word's text stands for each (so a split, a strip or a path's last part keeps it whole), by its
+# index in `_Word.holes`.
+_FIRST_HOLE, _LAST_HOLE = "\ue000", "\uf8ff"
+_HOLES = re.compile(f"[{_FIRST_HOLE}-{_LAST_HOLE}]")
+_NAMES_A_KILLER = re.compile(rf"\b({'|'.join(sorted(_PATTERN_KILLERS))}|kill|fuser)\b")
+_PARAM, _SUB, _UNREAD = "parameter", "substitution", "unread"
+
+
+@dataclass(frozen=True)
+class _Hole:
+    """One expansion in a word: a parameter by ``name`` (with the word that stands in for it,
+    ``${name:-word}``), a command substitution by its ``body`` (and the ``name`` of the variable
+    it came through, if it did), or one whose result the guard does not read (an operator,
+    arithmetic, ``<(…)``, a name a command fills)."""
+
+    kind: str
+    name: str = ""
+    body: str = ""
+    default: _Word | None = None
 
 
 @dataclass
@@ -156,24 +201,67 @@ class _Word:
     quoted: bool = False
     bare: list[bool] = field(default_factory=list)
     """For each character of :attr:`text`, whether it was outside quotes (a glob, a brace)."""
-    subs: list[str] = field(default_factory=list)
-    """The bodies of the command substitutions in it (``$(…)``, backticks)."""
-    params: list[str] = field(default_factory=list)
-    """The parameters it expands (``$name``, ``${name}``, ``$!``): its text keeps them."""
-    braced: bool = False
-    """It holds a ``${…}`` with an operator (``${x:-…}``): what that gives is not read."""
-    arith: bool = False
-    """It holds an arithmetic expansion (``$((…))``)."""
-    procsub: bool = False
-    """It is a process substitution (``<(…)``): a path to what a command prints."""
+    holes: list[_Hole] = field(default_factory=list)
+    elements: list[_Word] | None = None
+    """The words of the array it assigns (``name=(…)``)."""
 
-    def unread(self) -> bool:
-        """Whether the shell would put in it what the guard cannot read: a command's output, an
-        operator's result, arithmetic."""
-        return bool(self.subs) or self.braced or self.arith or self.procsub
+    def add_text(self, chars: str, *, quoted: bool) -> None:
+        self.text += chars
+        self.bare.extend([not quoted] * len(chars))
+        self.quoted = self.quoted or quoted
+
+    def add_hole(self, hole: _Hole, *, quoted: bool) -> None:
+        if len(self.holes) > ord(_LAST_HOLE) - ord(_FIRST_HOLE):
+            raise _unreadable("a word of that many expansions")
+        self.text += chr(ord(_FIRST_HOLE) + len(self.holes))
+        self.bare.append(False)
+        self.quoted = self.quoted or quoted
+        self.holes.append(hole)
+
+    def joined(self, other: _Word) -> _Word:
+        """This word and ``other`` after it, as one."""
+        both = _Word(self.text, self.quoted or other.quoted, [*self.bare], [*self.holes])
+        for at, char in enumerate(other.text):
+            hole = other.hole_of(char)
+            if hole is not None:
+                both.add_hole(hole, quoted=False)
+            else:
+                both.add_text(char, quoted=not (at < len(other.bare) and other.bare[at]))
+        both.quoted = self.quoted or other.quoted
+        return both
+
+    def hole_of(self, char: str) -> _Hole | None:
+        return self.holes[ord(char) - ord(_FIRST_HOLE)] if _HOLES.match(char) else None
+
+    def expansions(self, text: str | None = None) -> list[_Hole]:
+        """The expansions in ``text``, a part of this word's (all of it by default)."""
+        found = (self.hole_of(char) for char in (self.text if text is None else text))
+        return [hole for hole in found if hole is not None]
+
+    def part(self, start: int, end: int | None = None) -> _Word:
+        return _Word(self.text[start:end], self.quoted, self.bare[start:end], self.holes)
+
+    def bare_is(self, text: str) -> bool:
+        """Whether this is the word ``text`` with nothing quoted: what a shell reads as its own."""
+        return not self.quoted and self.text == text
 
     def bare_any(self, chars: str) -> bool:
         return any(char in chars and bare for char, bare in zip(self.text, self.bare, strict=False))
+
+    def source(self) -> str:
+        """This word as a script would spell it, for a shell it is handed to (``sh -c``)."""
+        return _HOLES.sub(lambda found: _hole_source(self.hole_of(found.group())), self.text)
+
+
+def _hole_source(hole: _Hole | None) -> str:
+    if hole is None:
+        return ""
+    if hole.kind == _PARAM and hole.default is None:
+        return "$" + hole.name if hole.name in _SPECIAL_PARAMS else f"${{{hole.name}}}"
+    if hole.kind == _PARAM and hole.default is not None:
+        stands = f"{hole.name}:-" if hole.name else "_:+"
+        return f"${{{stands}{hole.default.source()}}}"
+    return "$(:)" if hole.kind == _SUB else "${_%_}"
 
 
 @dataclass
@@ -195,15 +283,22 @@ class _Script:
 
 @dataclass
 class _Line:
-    """What one command line does, across its pipelines and the scripts inside it."""
+    """What one command line does, across its pipelines and the scripts inside it. It is read
+    twice: first for the names it assigns anywhere (``gathering``), then to judge it, so a name
+    reads the same before and after the line that sets it (``trap 'kill $P' EXIT; …; P=$!``)."""
 
     pid_env: str | None
+    gathering: bool = False
     picks: list[str] = field(default_factory=list)
     """The programs it runs that pick processes (:data:`_PID_PICKERS`)."""
     loose: bool = False
     """Whether it kills a target it does not spell out (``kill $p``, ``xargs kill``)."""
-    names: dict[str, str | None] = field(default_factory=dict)
-    """Its assignments, by name: the value it spells out, or ``None`` for one it cannot read."""
+    fed: int = 0
+    """How many ``xargs`` (``parallel``) the command being read is inside of."""
+    names: dict[str, list[_Word]] = field(default_factory=dict)
+    """Every value it gives each name: assignments, a loop's words, a command that fills it."""
+    arrays: dict[str, list[list[_Word]]] = field(default_factory=dict)
+    """The words of each array it makes, by name."""
 
 
 class _Refused(Exception):
@@ -228,9 +323,12 @@ def refusal(command: str, *, pid_env: str | None = None) -> str | None:
     """Why ``command`` may not run in an agent's shell, in one line ending with
     :data:`SAFE_WAY`; ``None`` when it may. ``pid_env`` names the variable that holds the
     agent's own pid, the root of the process groups that are its own (:func:`_owns_group`)."""
-    line = _Line(pid_env)
+    text = _HOLES.sub("\ufffd", command)
+    line = _Line(pid_env, gathering=True)
     try:
-        _verdict(command, line, depth=0)
+        _verdict(text, line, depth=0)
+        line.gathering = False
+        _verdict(text, line, depth=0)
     except _Refused as refused:
         return refused.said
     except Exception:  # never in the agent's way for a fault of its own: open
@@ -247,258 +345,445 @@ def _verdict(text: str, line: _Line, *, depth: int) -> None:
         return
     if depth > _DEPTH:
         raise _unreadable("a command nested deeper than it reads")
-    script = _parse(text)
+    script = _script_of(text)
     for body in script.nested:
         _verdict(body, line, depth=depth + 1)
     for pipeline in script.pipelines:
         for at, command in enumerate(pipeline):
-            _judge(command, line, depth=depth, upstream=pipeline[:at])
+            try:
+                _judge(command, line, depth=depth, upstream=pipeline[:at])
+            except _Refused:
+                if not line.gathering:
+                    raise
 
 
 # --- reading a command line ------------------------------------------------------------------
 
 
-def _parse(text: str) -> _Script:
-    """``text`` read as a POSIX shell reads it, far enough to find each command's words."""
-    script = _Script()
-    word: _Word | None = None
-    target: str | None = None
-    """What the next word is, when it is no argument: ``redirect``, ``heredoc``,
-    ``heredoc-``, ``herestring``."""
-    pending: list[tuple[str, bool, _Command]] = []
-    n = len(text)
+@functools.lru_cache(maxsize=512)
+def _script_of(text: str) -> _Script:
+    """``text`` read as a POSIX shell (bash, zsh) reads it, far enough to find each command."""
+    return _ShellText(text).read_script(0)[0]
 
-    def command() -> _Command:
-        return script.pipelines[-1][-1]
 
-    def word_now() -> _Word:
-        nonlocal word
-        if word is None:
-            word = _Word()
-        return word
+class _ShellText:
+    """One text being read as shell source. A substitution is read by the same grammar as the
+    line around it, so a ``)`` in a heredoc, a comment or a ``case`` pattern inside it never
+    ends it early; where each one ends is kept (:attr:`_ends`), so each is read once."""
 
-    def end_word() -> None:
-        nonlocal word, target
-        if word is None:
-            return
-        done, word = word, None
-        if target == "redirect":
-            target = None
-            return
-        if target in ("heredoc", "heredoc-"):
-            pending.append((done.text, target == "heredoc-", command()))
-            target = None
-            return
-        if target == "herestring":
-            command().feeds.append(done.text)
-            target = None
-            return
-        command().words.append(done)
+    def __init__(self, text: str, nesting: int = 0) -> None:
+        self.text = text
+        self.nesting = nesting
+        self._ends: dict[int, int | None] = {}
 
-    def new_command(*, piped: bool) -> None:
-        end_word()
-        if piped:
-            script.pipelines[-1].append(_Command())
-        else:
-            script.pipelines.append([_Command()])
+    def substitution_end(self, start: int) -> int:
+        """The index past the ``)`` that closes the ``$(`` (``<(``) whose body starts at
+        ``start``; the end of the text when nothing does."""
+        if start not in self._ends:
+            if self.nesting >= _NESTING:
+                raise _unreadable("substitutions nested deeper than it reads")
+            self.nesting += 1
+            try:
+                self._ends[start] = self.read_script(start, closing=True)[1]
+            finally:
+                self.nesting -= 1
+        end = self._ends[start]
+        return len(self.text) if end is None else end
 
-    def take(chars: str, *, quoted: bool = False) -> None:
-        held = word_now()
-        held.text += chars
-        held.bare.extend([not quoted] * len(chars))
-        held.quoted = held.quoted or quoted
+    def read_script(
+        self, i: int, *, closing: bool = False, listing: bool = False
+    ) -> tuple[_Script, int | None]:
+        """The commands from ``i``; with ``closing``, up to the ``)`` that closes them, and the
+        index past it (``None``: none does). ``listing``: an array's words, where no word opens
+        a ``case``, a condition or an array."""
+        text, n = self.text, len(self.text)
+        script = _Script()
+        word: _Word | None = None
+        target: str | None = None
+        """What the next word is, when it is no argument: ``redirect``, ``heredoc``,
+        ``heredoc-``, ``herestring``."""
+        pending: list[tuple[_Word, bool, _Command]] = []
+        parens = cases = 0
+        pattern = condition = False
+        """Reading a ``case``'s pattern, or inside ``[[ … ]]``: never commands."""
+        extglob = 0
 
-    def substitution(body: str) -> None:
-        held = word_now()
-        held.subs.append(body)
-        held.text += _SUB
-        held.bare.extend([False] * len(_SUB))
-        script.nested.append(body)
+        def command_now() -> _Command:
+            return script.pipelines[-1][-1]
 
-    def dollar(i: int, *, quoted: bool) -> int:
-        """Read the expansion at ``text[i] == "$"``: the index after it, ``i`` for a plain
-        dollar sign."""
-        nxt = text[i + 1] if i + 1 < n else ""
-        if text.startswith("$((", i):
-            arith = _find_close(text, i + 3, opener="((", closer="))")
-            body = text[i + 3 : arith - 2] if arith is not None else ""
-            if arith is None or ";" in body or "\n" in body:
-                close = _closing(text, i + 2)  # `$((cmd); cmd)`: a substitution of a subshell
-                substitution(text[i + 2 : close - 1])
-                return close
-            take(text[i:arith], quoted=quoted)
-            word_now().arith = True
-            script.nested.append(text[i + 2 : arith - 1])  # and read as commands, which it may be
-            return arith
-        if nxt == "(":
-            close = _closing(text, i + 2)
-            substitution(text[i + 2 : close - 1])
-            return close
-        if nxt == "{":
-            close = _closing(text, i + 2, opener="{", closer="}")
-            body = text[i + 2 : close - 1]
-            take(text[i:close], quoted=quoted)
-            if _PLAIN_BRACED.fullmatch(body):
-                word_now().params.append(body)
+        def past_reserved() -> list[_Word]:
+            words = command_now().words
+            at = 0
+            if len(words) > _GRAMMAR_WORDS:  # an ordinary command by now, however long
+                return words
+            while at < len(words) and not words[at].quoted and words[at].text in _RESERVED:
+                at += 1
+            return words[at:]
+
+        def end_word() -> None:
+            nonlocal word, target, cases, pattern, condition
+            if word is None:
+                return
+            done, word = word, None
+            if target is not None:
+                if target in ("heredoc", "heredoc-"):
+                    pending.append((done, target == "heredoc-", command_now()))
+                elif target == "herestring":
+                    command_now().feeds.append(done.source())
+                target = None
+                return
+            command_now().words.append(done)
+            if listing:
+                return
+            if condition:
+                condition = not done.bare_is("]]")
+                return
+            words = past_reserved()
+            if len(words) == 1 and done.bare_is("[["):
+                condition = True
+            elif len(words) == 1 and done.bare_is("esac") and cases:
+                cases -= 1
+            elif len(words) == 3 and words[0].bare_is("case") and done.bare_is("in"):
+                cases += 1
+                pattern = True
+                new_command(piped=False)
+
+        def new_command(*, piped: bool) -> None:
+            end_word()
+            if piped:
+                script.pipelines[-1].append(_Command())
             else:
-                word_now().braced = True
-                script.nested.extend(_parse(body).nested)
-            return close
-        if nxt == "'" and not quoted:
-            close, decoded = _ansi_c(text, i + 2)
-            take(decoded, quoted=True)
-            return close
-        if nxt == '"' and not quoted:
-            return double_quoted(i + 2)
-        named = _NAME.match(text, i + 1)
-        if named is not None:
-            take("$" + named.group(), quoted=quoted)
-            word_now().params.append(named.group())
-            return named.end()
-        if nxt and nxt in _SPECIAL_PARAMS:
-            take("$" + nxt, quoted=quoted)
-            word_now().params.append(nxt)
-            return i + 2
-        return i
+                script.pipelines.append([_Command()])
 
-    def double_quoted(i: int) -> int:
-        """Read a double-quoted string from ``i`` (just after its quote); the index after it."""
         while i < n:
             char = text[i]
-            if char == '"':
-                take("", quoted=True)  # `""` is a word too, and every word it is in is quoted
-                return i + 1
-            if char == "\\" and i + 1 < n:
-                following = text[i + 1]
-                if following in '"\\$`':
-                    take(following, quoted=True)
-                    i += 2
+            nxt = text[i + 1] if i + 1 < n else ""
+            if pattern and char in " \t\n|();&<>#":
+                # `esac` where a pattern would start ends the case; any other word here is one.
+                if word is not None and word.bare_is("esac") and not command_now().words:
+                    pattern = False
+                    end_word()
                     continue
-                if following == "\n":
-                    i += 2
+                if char == "(" and word is not None:
+                    extglob += 1
+                elif char == ")" and extglob:
+                    extglob -= 1
+                elif char == ")":
+                    end_word()
+                    command_now().words.clear()
+                    pattern = False
+                    new_command(piped=False)
+                elif char == "#" and word is None:
+                    i = _line_end(text, i)
                     continue
-            if char == "`":
-                close = _backtick_end(text, i + 1)
-                substitution(text[i + 1 : close])
-                i = close + 1
+                elif word is not None:
+                    end_word()
+                i += 1
                 continue
-            if char == "$":
-                after = dollar(i, quoted=True)
-                if after != i:
-                    i = after
-                    continue
-            take(char, quoted=True)
-            i += 1
-        take("", quoted=True)
-        return n
-
-    i = 0
-    while i < n:
-        char = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if char == "\\":
-            if nxt == "\n":
+            if condition and char in "()|&<>;" and not (word is not None and word.bare_is("]]")):
+                word = word or _Word()
+                word.add_text(char, quoted=False)
+                i += 1
+                continue
+            if char == "\\":
+                if nxt and nxt != "\n":
+                    word = word or _Word()
+                    word.add_text(nxt, quoted=True)
                 i += 2
                 continue
-            if nxt:
-                take(nxt, quoted=True)
-            i += 2
-            continue
+            if char in "'\"`$":
+                held = word or _Word()
+                after = self._quote_or_expansion(i, held, script.nested)
+                if after != i:
+                    word, i = held, after
+                    continue
+            if char in "<>" and nxt == "(":
+                end_word()
+                close = self.substitution_end(i + 2)
+                script.nested.append(text[i + 2 : close - 1])
+                word = _Word()
+                word.add_hole(_Hole("process substitution"), quoted=False)
+                end_word()
+                i = close
+                continue
+            if char == "#" and word is None and not condition:
+                i = _line_end(text, i)
+                continue
+            if char in " \t":
+                end_word()
+                i += 1
+                continue
+            if char == "\n":
+                end_word()
+                words = past_reserved()
+                if not condition and not (len(words) == 2 and words[0].bare_is("case")):
+                    new_command(piped=False)
+                i += 1
+                for delimiter, strip, owner in pending:
+                    body, i = _heredoc(text, i, delimiter.text, strip, closing=closing)
+                    owner.feeds.append(body)
+                    if not delimiter.quoted:
+                        script.nested.extend(_quoted_bodies(body, self.nesting))
+                pending.clear()
+                continue
+            if char == ";":
+                new_command(piped=False)
+                clause = re.compile(r";;&|;;|;&|;\|").match(text, i)
+                pattern = clause is not None and cases > 0
+                i = clause.end() if clause is not None else i + 1
+                continue
+            if char == "|":
+                new_command(piped=nxt != "|")
+                i += 2 if nxt and nxt in "|&" else 1
+                continue
+            if char == "&":
+                if nxt == ">":
+                    end_word()
+                    target = "redirect"
+                    i += 3 if text.startswith("&>>", i) else 2
+                    continue
+                new_command(piped=False)
+                i += 2 if nxt == "&" else 1
+                continue
+            if char == "(":
+                if not listing:
+                    past = self._group_opens(i, word, past_reserved(), script)
+                    if past is not None:
+                        if word is None or word.elements is None:
+                            word = None
+                            if not text[i + 1 : past - 1].strip():
+                                # `name()`: what a function is called, no command
+                                command_now().words.clear()
+                        i = past
+                        continue
+                new_command(piped=False)
+                parens += 1
+                i += 1
+                continue
+            if char == ")":
+                if closing and parens == 0:
+                    end_word()
+                    return script, i + 1
+                parens = max(0, parens - 1)
+                new_command(piped=False)
+                i += 1
+                continue
+            if char in "<>":
+                if word is not None and not word.quoted and _NUMBER.match(word.text):
+                    word = None  # the descriptor of `2>`, never a word
+                end_word()
+                target, i = _redirection(text, i)
+                continue
+            word = word or _Word()
+            word.add_text(char, quoted=False)
+            i += 1
+        end_word()
+        return script, None
+
+    def _group_opens(
+        self, i: int, word: _Word | None, words: Sequence[_Word], script: _Script
+    ) -> int | None:
+        """What the ``(`` at ``i`` opens when it is no subshell: an array's words (kept on
+        ``word``), a zsh loop's, an arithmetic command, or the ``()`` of a function. The index
+        past it; ``None`` for a subshell."""
+        text = self.text
+        loop = len(words) == 2 and not words[0].quoted and words[0].text in _LOOPS
+        array = word is not None and not word.quoted and _ARRAY_OPENS.fullmatch(word.text)
+        if array or (word is None and loop):
+            listed, end = self.read_script(i + 1, closing=True, listing=True)
+            script.nested.extend(listed.nested)
+            found = [
+                each for pipeline in listed.pipelines for one in pipeline for each in one.words
+            ]
+            if word is not None:
+                word.elements = found
+            else:
+                script.pipelines[-1][-1].words.extend([_Word("in"), *found])
+            return len(text) if end is None else end
+        if word is None and text.startswith("((", i) and len(words) <= 1:
+            end = self._arithmetic_end(i + 2)
+            if end is not None and (not words or words[0].text in _LOOPS):
+                script.nested.extend(_quoted_bodies(text[i + 2 : end - 2], self.nesting))
+                return end
+        named = len(words) == (1 if word is None else 0)
+        empty = re.compile(r"\([ \t]*\)").match(text, i)
+        return empty.end() if named and empty is not None else None
+
+    def _arithmetic_end(self, start: int) -> int | None:
+        """The index past the ``))`` that closes the ``((`` before ``start``; ``None`` when what
+        closes it is no such pair, which makes it a subshell's first parenthesis."""
+        text, n, depth, i = self.text, len(self.text), 2, start
+        while i < n:
+            if text[i] == "\\":
+                i += 2
+                continue
+            if text.startswith("$(", i) and not text.startswith("$((", i):
+                i = self.substitution_end(i + 2)
+                continue
+            if text[i] == "(":
+                depth += 1
+            elif text[i] == ")":
+                depth -= 1
+                if depth == 1:
+                    return i + 2 if text.startswith("))", i) else None
+            i += 1
+        return None
+
+    def _quote_or_expansion(self, i: int, held: _Word, nested: list[str]) -> int:
+        """Read the quote, backquote or ``$`` at ``i`` into ``held``, every body it runs into
+        ``nested``: the index after it, ``i`` for a dollar sign of its own."""
+        text, n = self.text, len(self.text)
+        char = text[i]
         if char == "'":
             close = text.find("'", i + 1)
             close = n if close < 0 else close
-            take(text[i + 1 : close], quoted=True)
-            i = close + 1
-            continue
+            held.add_text(text[i + 1 : close], quoted=True)
+            return close + 1
         if char == '"':
-            i = double_quoted(i + 1)
-            continue
+            return self.read_quoted(i + 1, held, nested)
         if char == "`":
-            close = _backtick_end(text, i + 1)
-            substitution(text[i + 1 : close])
-            i = close + 1
-            continue
-        if char == "$":
-            after = dollar(i, quoted=False)
+            return self._backquoted(i, held, nested, quoted=False)
+        return self._dollar(i, held, nested, quoted=False)
+
+    def read_quoted(self, i: int, held: _Word, nested: list[str], *, whole: bool = False) -> int:
+        """Read double-quoted text from ``i`` into ``held``: the index past its closing quote.
+        ``whole``: all of the text, whose double quotes are its own (a heredoc's body)."""
+        text, n = self.text, len(self.text)
+        held.quoted = True  # `""` is a word too
+        while i < n:
+            char = text[i]
+            if char == '"' and not whole:
+                return i + 1
+            if char == "\\" and i + 1 < n and text[i + 1] in '"\\$`\n':
+                if text[i + 1] != "\n":
+                    held.add_text(text[i + 1], quoted=True)
+                i += 2
+                continue
+            after = i
+            if char == "`":
+                after = self._backquoted(i, held, nested, quoted=True)
+            elif char == "$":
+                after = self._dollar(i, held, nested, quoted=True)
             if after != i:
                 i = after
                 continue
-            take(char)
+            held.add_text(char, quoted=True)
             i += 1
-            continue
-        if char in "<>" and nxt == "(":
-            end_word()
-            close = _closing(text, i + 2)
-            script.nested.append(text[i + 2 : close - 1])
-            held = word_now()
-            held.text, held.bare, held.procsub = _PROC_SUB, [False] * len(_PROC_SUB), True
-            end_word()
-            i = close
-            continue
-        if char == "#" and word is None:
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if char in " \t":
-            end_word()
-            i += 1
-            continue
-        if char == "\n":
-            new_command(piped=False)
-            i += 1
-            for delimiter, strip, owner in pending:
-                body, i = _heredoc(text, i, delimiter, strip)
-                owner.feeds.append(body)
-            pending.clear()
-            continue
-        if char == ";":
-            new_command(piped=False)
-            i += 2 if nxt == ";" else 1
-            continue
-        if char == "|":
-            if nxt == "|":
-                new_command(piped=False)
+        return n
+
+    def _backquoted(self, i: int, held: _Word, nested: list[str], *, quoted: bool) -> int:
+        close = _backtick_end(self.text, i + 1)
+        body = re.sub(r"\\([`$\\])", r"\1", self.text[i + 1 : close])
+        nested.append(body)
+        held.add_hole(_Hole(_SUB, body=body), quoted=quoted)
+        return close + 1
+
+    def _dollar(self, i: int, held: _Word, nested: list[str], *, quoted: bool) -> int:
+        """Read the expansion at ``text[i] == "$"``."""
+        text, n = self.text, len(self.text)
+        nxt = text[i + 1] if i + 1 < n else ""
+        if text.startswith("$((", i):
+            end = self._arithmetic_end(i + 3)
+            if end is not None:
+                nested.extend(_quoted_bodies(text[i + 3 : end - 2], self.nesting))
+                held.add_hole(_Hole("arithmetic"), quoted=quoted)
+                return end
+        if nxt == "(":
+            close = self.substitution_end(i + 2)
+            body = text[i + 2 : close - 1]
+            nested.append(body)
+            held.add_hole(_Hole(_SUB, body=body), quoted=quoted)
+            return close
+        if nxt == "{":
+            close = self._brace_end(i + 2, quoted=quoted)
+            held.add_hole(self._braced(text[i + 2 : close - 1], nested), quoted=quoted)
+            return close
+        if nxt == "'" and not quoted:
+            close, decoded = _ansi_c(text, i + 2)
+            held.add_text(decoded, quoted=True)
+            return close
+        if nxt == '"' and not quoted:
+            return self.read_quoted(i + 2, held, nested)
+        named = _NAME.match(text, i + 1)
+        if named is not None:
+            held.add_hole(_Hole(_PARAM, named.group()), quoted=quoted)
+            return named.end()
+        if nxt and nxt in _SPECIAL_PARAMS:
+            held.add_hole(_Hole(_PARAM, nxt), quoted=quoted)
+            return i + 2
+        return i
+
+    def _brace_end(self, i: int, *, quoted: bool) -> int:
+        """The index past the ``}`` that closes the ``${`` before ``i``."""
+        text, n = self.text, len(self.text)
+        while i < n:
+            char = text[i]
+            if char == "}":
+                return i + 1
+            if char == "\\":
                 i += 2
+            elif char == "'" and not quoted:
+                close = text.find("'", i + 1)
+                i = n if close < 0 else close + 1
+            elif char == '"':
+                i = self.read_quoted(i + 1, _Word(), [])
+            elif char == "`":
+                i = _backtick_end(text, i + 1) + 1
+            elif text.startswith("$(", i):
+                i = self.substitution_end(i + 2)
+            elif text.startswith("${", i):
+                i = self._brace_end(i + 2, quoted=quoted)
             else:
-                new_command(piped=True)
-                i += 2 if nxt == "&" else 1
-            continue
-        if char == "&":
-            if nxt == "&":
-                new_command(piped=False)
-                i += 2
-            elif nxt == ">":
-                end_word()
-                target = "redirect"
-                i += 3 if text.startswith("&>>", i) else 2
-            else:
-                new_command(piped=False)
                 i += 1
-            continue
-        if char in "()":
-            new_command(piped=False)
-            i += 1
-            continue
-        if char in "<>":
-            if word is not None and not word.quoted and _NUMBER.match(word.text):
-                word = None  # the descriptor of `2>`, never a word
-            end_word()
-            if text.startswith("<<<", i):
-                target, i = "herestring", i + 3
-            elif text.startswith("<<-", i):
-                target, i = "heredoc-", i + 3
-            elif text.startswith("<<", i):
-                target, i = "heredoc", i + 2
-            else:
-                target = "redirect"
-                i += 1
-                while i < n and text[i] in "<>&|":
-                    i += 1
-            continue
-        take(char)
+        return n
+
+    def _braced(self, body: str, nested: list[str]) -> _Hole:
+        """What ``${body}`` gives: a parameter, with the word that stands in for it when it has
+        one, or a result that is not read (``${x%.*}``, ``${#x}``)."""
+        found = _BRACED.fullmatch(body)
+        if found is None:
+            nested.extend(_quoted_bodies(body, self.nesting))
+            return _Hole("operator")
+        name, index, operator, rest = found.groups()
+        nested.extend(_quoted_bodies((index or "") + (rest or ""), self.nesting))
+        if not operator or operator.endswith("?") or not rest:
+            return _Hole(_PARAM, name)
+        default = _Word()
+        _ShellText(rest, self.nesting + 1).read_quoted(0, default, [], whole=True)
+        if rest[:1] == rest[-1:] and rest[:1] in ("'", '"') and len(rest) > 1:
+            default = default.part(1, -1)
+        # `${name:+word}` gives the word or nothing, never the name's value.
+        return _Hole(_PARAM, "" if operator.endswith("+") else name, default=default)
+
+
+def _quoted_bodies(text: str, nesting: int) -> list[str]:
+    """The bodies of the substitutions a shell runs in ``text``, read as it reads the inside of
+    double quotes: an unquoted heredoc's body, arithmetic, an operator's word."""
+    if nesting >= _NESTING:
+        raise _unreadable("substitutions nested deeper than it reads")
+    nested: list[str] = []
+    if "$" in text or "`" in text:
+        _ShellText(text, nesting + 1).read_quoted(0, _Word(), nested, whole=True)
+    return nested
+
+
+def _line_end(text: str, i: int) -> int:
+    end = text.find("\n", i)
+    return len(text) if end < 0 else end
+
+
+def _redirection(text: str, i: int) -> tuple[str, int]:
+    """What the redirection at ``i`` makes of the next word, and the index past its operator."""
+    if text.startswith("<<<", i):
+        return "herestring", i + 3
+    if text.startswith("<<-", i):
+        return "heredoc-", i + 3
+    if text.startswith("<<", i):
+        return "heredoc", i + 2
+    i += 1
+    while i < len(text) and text[i] in "<>&|":
         i += 1
-    end_word()
-    return script
+    return "redirect", i
 
 
 _ANSI_ESCAPES = {
@@ -569,70 +854,24 @@ def _backtick_end(text: str, i: int) -> int:
     return n
 
 
-def _find_close(text: str, i: int, *, opener: str = "(", closer: str = ")") -> int | None:
-    """The index just past the ``closer`` that balances the ``opener`` before ``i``, quotes
-    and nested openers skipped; ``None`` when none does."""
-    n, depth = len(text), 1
-    while i < n:
-        char = text[i]
-        if char == "\\":
-            i += 2
-            continue
-        if char == "'":
-            close = text.find("'", i + 1)
-            i = n if close < 0 else close + 1
-            continue
-        if char == '"':
-            i = _skip_double(text, i + 1)
-            continue
-        if text.startswith(closer, i):
-            depth -= 1
-            i += len(closer)
-            if depth == 0:
-                return i
-            continue
-        if text.startswith(opener, i):
-            depth += 1
-            i += len(opener)
-            continue
-        i += 1
-    return None
-
-
-def _closing(text: str, i: int, *, opener: str = "(", closer: str = ")") -> int:
-    """:func:`_find_close`, or the end of ``text`` when nothing closes it."""
-    found = _find_close(text, i, opener=opener, closer=closer)
-    return len(text) if found is None else found
-
-
-def _skip_double(text: str, i: int) -> int:
-    """The index past the double quote that closes the string from ``i``."""
-    n = len(text)
-    while i < n:
-        if text[i] == "\\":
-            i += 2
-            continue
-        if text[i] == '"':
-            return i + 1
-        if text.startswith("$(", i):
-            i = _closing(text, i + 2)
-            continue
-        i += 1
-    return n
-
-
-def _heredoc(text: str, i: int, delimiter: str, strip: bool) -> tuple[str, int]:
+def _heredoc(
+    text: str, i: int, delimiter: str, strip: bool, *, closing: bool = False
+) -> tuple[str, int]:
     """A heredoc's body from ``i`` (the line after its operator's) to the line that is
-    ``delimiter``, and the index after that line."""
+    ``delimiter``, and the index after that line. ``closing``: inside a substitution, whose
+    ``)`` may follow the delimiter on its line."""
     lines: list[str] = []
     n = len(text)
     while i < n:
         end = text.find("\n", i)
         end = n if end < 0 else end
         line = text[i:end]
+        shown = line.lstrip("\t") if strip else line
+        if shown == delimiter:
+            return "\n".join(lines), min(end + 1, n)
+        if closing and shown.startswith(delimiter + ")"):
+            return "\n".join(lines), i + len(line) - len(shown) + len(delimiter)
         i = end + 1
-        if (line.lstrip("\t") if strip else line) == delimiter:
-            break
         lines.append(line)
     return "\n".join(lines), min(i, n)
 
@@ -686,31 +925,91 @@ def _split_top(body: str) -> list[str]:
     return parts
 
 
-# --- judging a command -----------------------------------------------------------------------
+# --- what a word can be ----------------------------------------------------------------------
 
 
-def _judge(command: _Command, line: _Line, *, depth: int, upstream: Sequence[_Command]) -> None:
-    """Read one simple command into ``line``. ``upstream``: the commands before it in its
-    pipeline, whose output is its input."""
-    words = command.words
-    start = 0
-    while start < len(words):
-        word = words[start]
-        if not word.quoted and word.text in _RESERVED:
-            start += 1
-            continue
-        assigned = _ASSIGNMENT.match(word.text) if word.bare[:1] == [True] else None
-        if assigned is not None:
-            literal = not (word.unread() or word.params)
-            line.names[assigned.group(1)] = word.text[assigned.end() :] if literal else None
-            start += 1
-            continue
-        break
-    if start >= len(words):
-        return
-    if not words[start].quoted and words[start].text in _NO_COMMAND:
-        return
-    _runs(words[start:], command.feeds, line, depth=depth, upstream=upstream)
+def _filled(word: _Word, line: _Line, seen: frozenset[str] = frozenset()) -> list[_Word]:
+    """``word`` with each parameter the line gives a value in that value: one word for each it
+    can be. A parameter from the environment stays one."""
+    ways = [_Word(quoted=word.quoted)]
+    for found in re.finditer(f"{_HOLES.pattern}|[^{_FIRST_HOLE}-{_LAST_HOLE}]+", word.text):
+        hole = word.hole_of(found.group())
+        each = [word.part(*found.span())]
+        if hole is not None and hole.kind == _PARAM:
+            each = _hole_values(hole, line, seen)
+        elif hole is not None and hole.kind == _SUB and len(word.text) == 1:
+            printed = _printed_words(hole.body) or []
+            each = [one for name in printed for one in _filled(name, line, seen)] or each
+        ways = [way.joined(one) for way in ways for one in each]
+        if len(ways) > _VALUES:
+            raise _unreadable("a word of that many values")
+    return ways
+
+
+def _hole_values(hole: _Hole, line: _Line, seen: frozenset[str]) -> list[_Word]:
+    """What the parameter ``hole`` can be: each value the line gives its name (itself when none
+    does), and the word that stands in for it."""
+    itself = _Word()
+    itself.add_hole(_Hole(_PARAM, hole.name), quoted=False)
+    values: list[_Word] = []
+    if hole.name and hole.name not in seen:
+        known = line.names.get(hole.name, [])
+        for array in line.arrays.get(hole.name, []):
+            known = [*known, *array]
+        for value in known:
+            for way in _filled(value, line, seen | {hole.name}):
+                way.holes = [
+                    replace(one, name=hole.name) if one.kind == _SUB else one for one in way.holes
+                ]
+                values.append(way)
+    if not values:
+        values = [itself if hole.name else _Word()]
+    if hole.default is not None:
+        values += _filled(hole.default, line, seen)
+    once = {
+        (value.text, *((hole.kind, hole.name, hole.body) for hole in value.expansions())): value
+        for value in values
+    }
+    return list(once.values())
+
+
+def _split(word: _Word) -> list[_Word]:
+    """The words an unquoted expansion's value is split into."""
+    return [word.part(*found.span()) for found in re.finditer(r"\S+", word.text)]
+
+
+def _printed_words(body: str) -> list[_Word] | None:
+    """The words ``$(body)`` prints one of, where ``body`` only looks a program up among names
+    it spells out (``command -v python3 || which python``, ``ls -d .venv/bin/python | head -1``);
+    ``None`` for anything else."""
+    script = _script_of(body)
+    found: list[_Word] = []
+    for pipeline in script.pipelines:
+        for at, command in enumerate(pipeline):
+            if not command.words:
+                continue
+            program, *args = command.words
+            if at:
+                if program.text not in ("head", "tail"):
+                    return None
+                continue
+            if program.text not in ("command", "which", "type", "ls", "echo"):
+                return None
+            options = ("-n", "-e", "-E") if program.text == "echo" else ("-",)
+            found += [word for word in args if not word.text.startswith(options)]
+    return found or None
+
+
+def _command_words(word: _Word, line: _Line) -> list[list[_Word]]:
+    """The words the command word ``word`` can be: itself, or each value its parameters have
+    (``$PY``, ``$RUN`` for ``RUN="env X=1 python"``, ``"${cmd[@]}"``), split as the shell splits
+    it. Only the first is a program."""
+    holes = word.expansions()
+    if not any(hole.kind in (_PARAM, _SUB) for hole in holes):
+        return [[word]]
+    if len(word.text) == 1 and holes[0].default is None and holes[0].name in line.arrays:
+        return [list(array) for array in line.arrays[holes[0].name]]
+    return [_split(way) for way in _filled(word, line)]
 
 
 def _program(word: str) -> str:
@@ -720,46 +1019,39 @@ def _program(word: str) -> str:
     return name[:-4] if name.endswith(".exe") else name
 
 
-def _spelled_values(word: _Word, line: _Line) -> str:
-    """``word``'s text with each parameter it expands that the line spells out, in its value."""
-    if not word.params:
-        return word.text
-
-    def value(found: re.Match[str]) -> str:
-        name = found.group(1) or found.group(2)
-        known = line.names.get(name) if name in word.params else None
-        return known if isinstance(known, str) else found.group()
-
-    return _PARAM_REF.sub(value, word.text)
+def _file_of_its_own(folder: str) -> bool:
+    """Whether ``folder``, a command word up to its last ``/``, is spelled out as no folder of
+    programs (``./``, ``scripts``, ``"$dir/tests"``): what it holds is a file of the line's
+    own, however its name is written."""
+    last = folder.rstrip("/").rsplit("/", 1)[-1]
+    return bool(folder) and last not in ("bin", "sbin", "") and not _HOLES.search(last)
 
 
-def _params_left(word: _Word, text: str) -> list[str]:
-    """The parameters ``word`` expands still in ``text``: none the line spelled out."""
-    if not word.params:
-        return []
-    found = (match.group(1) or match.group(2) for match in _PARAM_REF.finditer(text))
-    return [name for name in found if name in word.params]
+def _may_name_one(hole: _Hole) -> bool:
+    """Whether a program's name may come from ``hole``: the environment, or a variable a command
+    filled (``prog=$(sed … entry)``), unless that command itself names a program that kills."""
+    if hole.kind == _SUB and hole.name:
+        return _NAMES_A_KILLER.search(hole.body) is None
+    return hole.kind == _PARAM
 
 
-def _programs(word: _Word, line: _Line) -> list[str] | None:
-    """The programs the command word ``word`` can run, by name (several where braces expand
-    it); ``None`` for one a parameter from the environment names (``$PYTHON``). Raises where
-    the shell would put in its name what the guard cannot read."""
-    if word.braced or word.arith or word.procsub:
-        raise _unreadable("a program name")
-    text = _spelled_values(word, line)
-    last = text.rsplit("/", 1)[-1]
-    if _SUB in last:
-        raise _unreadable("a program name")
-    left = _params_left(word, last)
-    if left:
-        if any(name in line.names for name in left):  # the line set it, to what it cannot read
-            raise _unreadable("a program name")
+def _programs(word: _Word) -> list[str] | None:
+    """The programs the command word ``word`` can run, by name (several where braces expand it);
+    ``None`` for one a variable names (``$PYTHON``) or a file of the line's own. Raises where what
+    the shell would put in its name, which the guard cannot read, can make it one it guards."""
+    folder, _, last = word.text.rpartition("/")
+    holes = word.expansions(last)
+    if holes:
+        if not all(map(_may_name_one, holes)) and not _file_of_its_own(folder):
+            unread = _HOLES.sub("*", last).lower()
+            if any(fnmatch.fnmatchcase(guarded, unread) for guarded in _GUARDED):
+                raise _unreadable("a program name")
         return None
+    text = word.text
     if word.bare[:1] == [True] and text.startswith("="):
         text = text[1:]  # zsh's `=name`: the path of the program named
     texts = _brace_words(text) if word.bare_any("{") else [text]
-    globbed = word.bare_any("*?[")
+    globbed = word.bare_any("*?[") and not _file_of_its_own(folder)
     names: list[str] = []
     for each in texts:
         name = _program(each)
@@ -771,6 +1063,72 @@ def _programs(word: _Word, line: _Line) -> list[str] | None:
     return names
 
 
+# --- judging a command -----------------------------------------------------------------------
+
+
+def _past_grammar(words: Sequence[_Word]) -> list[_Word]:
+    """``words`` from the command they run: past what a shell reads as grammar in front of one
+    (``do``, ``{``, ``function name``)."""
+    at = 0
+    while at < len(words):
+        if not words[at].quoted and words[at].text in _RESERVED:
+            at += 1
+        elif words[at].bare_is("function"):
+            at += 2  # and its name: `function f { …; }`
+        else:
+            break
+    return list(words[at:])
+
+
+def _judge(command: _Command, line: _Line, *, depth: int, upstream: Sequence[_Command]) -> None:
+    """Read one simple command into ``line``. ``upstream``: the commands before it in its
+    pipeline, whose output is its input."""
+    words = _past_grammar(command.words)
+    while words and _assigns(words[0], line):
+        words = words[1:]
+    if not words:
+        return
+    if not words[0].quoted and words[0].text in _NO_COMMAND:
+        return
+    if not words[0].quoted and words[0].text in _LOOPS:
+        if len(words) > 2 and words[2].bare_is("in"):
+            _gives_name(line, words[1].text, words[3:] or [_Word()])
+        return
+    _runs(words, command.feeds, line, depth=depth, upstream=upstream)
+
+
+def _assigns(word: _Word, line: _Line) -> bool:
+    """Whether ``word`` is an assignment, whose value ``line`` then has."""
+    found = _ASSIGNMENT.match(word.text) if word.bare[:1] == [True] else None
+    if found is None:
+        return False
+    name, index, more = found.groups()
+    if word.elements is not None:
+        if line.gathering:
+            arrays = line.arrays.setdefault(name, [])
+            if more and arrays:
+                arrays[-1] = [*arrays[-1], *word.elements]
+            else:
+                arrays.append(list(word.elements))
+    elif index is None and more:
+        _gives_name(line, name, [_joined_to(name, word.part(found.end()))])
+    else:
+        _gives_name(line, name, [word.part(found.end())])
+    return True
+
+
+def _joined_to(name: str, value: _Word) -> _Word:
+    """``name+=value``: the name's value before it, and ``value``."""
+    before = _Word()
+    before.add_hole(_Hole(_PARAM, name), quoted=False)
+    return before.joined(value)
+
+
+def _gives_name(line: _Line, name: str, values: Sequence[_Word]) -> None:
+    if line.gathering:
+        line.names.setdefault(name, []).extend(values)
+
+
 def _runs(
     words: Sequence[_Word],
     feeds: Sequence[str],
@@ -779,86 +1137,103 @@ def _runs(
     depth: int,
     upstream: Sequence[_Command],
 ) -> None:
-    """Read the command ``words`` run into ``line``, through every wrapper in front of it."""
-    through_xargs = False
-    while words:
-        if not words[0].quoted and words[0].text in _RESERVED:  # `coproc { …; }`, `! cmd`
-            words = words[1:]
-            continue
-        names = _programs(words[0], line)
-        args = list(words[1:])
-        if names is None:  # a program the environment names: any script it is handed is read
-            _scripts_handed(args, line, depth=depth)
-            return
-        name = names[0]
+    """Read the command ``words`` run into ``line``, as each command its first word can be."""
+    if not words:
+        return
+    ways = _command_words(words[0], line)
+    for way in ways:
+        _runs_one([*way, *words[1:]], feeds, line, depth=depth, upstream=upstream)
+
+
+def _runs_one(
+    words: Sequence[_Word],
+    feeds: Sequence[str],
+    line: _Line,
+    *,
+    depth: int,
+    upstream: Sequence[_Command],
+) -> None:
+    """Read one command into ``line``, through the wrapper in front of it when it has one."""
+    if not words:
+        return
+
+    def rest(after: Sequence[_Word]) -> None:
+        _runs(after, feeds, line, depth=depth, upstream=upstream)
+
+    if not words[0].quoted and words[0].text in _RESERVED:  # `coproc { …; }`, `time ! cmd`
+        return rest(words[1:])
+    names = _programs(words[0])
+    args = list(words[1:])
+    if names is None:
+        _scripts_handed(words[0], args, line, depth=depth)
+        return None
+    for name in names:
         if name in _PATTERN_KILLERS:
             raise _stops(name)
-        if name == "fuser":
-            if any(_has_letter(word.text, "k") or word.text == "--kill" for word in args):
-                raise _stops("fuser -k")
+    name = names[0]
+    if line.fed and name == "{}":
+        raise _unreadable("a program its input names")
+    if name == "kill":
+        _kill(args, line)
+    elif name == "fuser" and any(
+        _has_letter(word.text, "k") or word.text == "--kill" for word in args
+    ):
+        raise _stops("fuser -k")
+    elif name in _PID_PICKERS:
+        if not _asks_by_pid(name, args):
             line.picks.append(name)
-            return
-        if name == "kill":
-            _kill(args, line, from_input=through_xargs)
-            return
-        if name in _PID_PICKERS:
-            if not (name == "ps" and _ps_by_pid(args)):
-                line.picks.append(name)
-            return
-        if name in _SHELLS:
-            _shell(args, feeds, line, depth=depth, upstream=upstream)
-            return
-        if name == "eval":
-            if any(word.unread() or word.params for word in args):
-                raise _unreadable("eval of what an expansion gives")
-            _verdict(" ".join(word.text for word in args), line, depth=depth + 1)
-            return
-        if name in ("source", "."):
-            if any(word.procsub or _from_input(word.text) for word in args[:1]):
-                raise _unreadable("a script sourced from a command's output")
-            return  # a file: out of sight, as every program's code is
-        if name == "trap":
-            if args and not args[0].text.startswith("-"):
-                _script_word(args[0], line, depth=depth)
-            return
-        if name == "coproc":
-            named = len(args) > 1 and args[1].text == "{" and not args[1].quoted
-            words = args[1:] if named else args
-            continue
-        if name == "find":
-            _find(args, line, depth=depth)
-            return
-        if name == "watch":
-            rest = _after_options(args, _WATCH_VALUED, 0)
-            if any(word.unread() for word in rest):
-                raise _unreadable("a command watch is handed")
-            _verdict(" ".join(word.text for word in rest), line, depth=depth + 1)
-            return
-        if name == "flock":
-            for at, word in enumerate(args):
-                if word.text in ("-c", "--command") and at + 1 < len(args):
-                    _script_word(args[at + 1], line, depth=depth)
-                    return
-            words = _after_options(args, _FLOCK_VALUED, 1)
-            continue
-        if name in ("su", "runuser"):
-            _su(args, line, depth=depth)
-            return
-        if name == "env":
-            split, rest = _env(args)
-            if split is not None:
-                _script_word(split, line, depth=depth)
-                return
-            words = rest
-            continue
-        if name == "command" and any(word.text in ("-v", "-V") for word in args[:1]):
-            return  # it says what a name is, and runs nothing
-        if name in _WRAPPERS:
-            valued, positional = _WRAPPERS[name]
-            through_xargs = through_xargs or name == "xargs"
-            words = _after_options(args, valued, positional)
-            continue
-        return
+    elif name in _SHELLS:
+        _shell(args, feeds, line, depth=depth, upstream=upstream)
+    elif name == "eval":
+        _eval(args, line, depth=depth)
+    elif name in ("source", "."):
+        if any(_is_process(word) or _from_input(word.text) for word in args[:1]):
+            raise _unreadable("a script sourced from a command's output")
+    elif name in _DECLARES:
+        for word in args:
+            _assigns(word, line)
+    elif name in _READS:
+        for word in args:
+            if _NAME.fullmatch(word.text):
+                filled = _Word()
+                filled.add_hole(_Hole(_UNREAD, word.text), quoted=False)
+                _gives_name(line, word.text, [filled])
+    elif name == "trap":
+        if args and not args[0].text.startswith("-"):
+            _script_word(args[0], line, depth=depth)
+    elif name == "coproc":
+        named = len(args) > 1 and args[1].bare_is("{")
+        rest(args[1:] if named else args)
+    elif name == "find":
+        _find(args, line, depth=depth)
+    elif name == "watch":
+        _script_of_words(_after_options(args, _WATCH_VALUED, 0), line, depth=depth)
+    elif name == "flock":
+        handed = _option_value(args, ("-c", "--command"))
+        if handed is not None:
+            _script_word(handed, line, depth=depth)
+        else:
+            rest(_after_options(args, _FLOCK_VALUED, 1))
+    elif name in ("su", "runuser", "script") and _su(args, line, depth=depth):
+        pass  # the command its -c was handed
+    elif name == "env":
+        split, after = _env(args)
+        if split is not None:
+            _script_word(split, line, depth=depth)
+        else:
+            rest(after)
+    elif name == "command" and any(word.text in ("-v", "-V") for word in args[:1]):
+        pass  # it says what a name is, and runs nothing
+    elif name in _FEEDERS:
+        _feeds_a_command(name, args, line, depth=depth, upstream=upstream)
+    elif name in _WRAPPERS:
+        valued, positional = _WRAPPERS[name]
+        rest(_after_options(args, valued, positional))
+    return None
+
+
+def _is_process(word: _Word) -> bool:
+    return any(hole.kind == "process substitution" for hole in word.expansions())
 
 
 def _has_letter(text: str, letter: str) -> bool:
@@ -869,6 +1244,14 @@ def _has_letter(text: str, letter: str) -> bool:
 
 def _from_input(text: str) -> bool:
     return text in ("-", "/dev/stdin") or text.startswith("/dev/fd/")
+
+
+def _option_value(args: Sequence[_Word], names: Sequence[str]) -> _Word | None:
+    """The word after the first of the options ``names`` in ``args``."""
+    for at, word in enumerate(args[:-1]):
+        if word.text in names:
+            return args[at + 1]
+    return None
 
 
 def _after_options(args: Sequence[_Word], valued: frozenset[str], positional: int) -> list[_Word]:
@@ -896,20 +1279,6 @@ def _after_options(args: Sequence[_Word], valued: frozenset[str], positional: in
     return list(args[at + positional :])
 
 
-def _word_cut(word: _Word, text: str) -> _Word:
-    """A word of the text ``text`` cut from ``word``, with what it holds."""
-    return _Word(
-        text=text,
-        quoted=word.quoted,
-        bare=[False] * len(text),
-        subs=list(word.subs),
-        params=list(word.params),
-        braced=word.braced,
-        arith=word.arith,
-        procsub=word.procsub,
-    )
-
-
 def _env(args: Sequence[_Word]) -> tuple[_Word | None, list[_Word]]:
     """What ``env`` runs: the string its ``-S`` splits into a command, or the words of the
     command after its options and assignments."""
@@ -921,7 +1290,7 @@ def _env(args: Sequence[_Word]) -> tuple[_Word | None, list[_Word]]:
             at += 1
             break
         if text.startswith("--split-string="):
-            return _word_cut(word, text.partition("=")[2]), []
+            return word.part(len("--split-string=")), []
         if text in ("-S", "--split-string"):
             return (args[at + 1] if at + 1 < len(args) else None), []
         if text.startswith("--"):
@@ -931,9 +1300,8 @@ def _env(args: Sequence[_Word]) -> tuple[_Word | None, list[_Word]]:
             step = 1
             for index in range(1, len(text)):
                 if text[index] == "S":
-                    attached = text[index + 1 :]
-                    if attached:
-                        return _word_cut(word, attached), []
+                    if index + 1 < len(text):
+                        return word.part(index + 1), []
                     return (args[at + 1] if at + 1 < len(args) else None), []
                 if text[index] in "uCP":
                     step = 1 if index + 1 < len(text) else 2
@@ -942,23 +1310,65 @@ def _env(args: Sequence[_Word]) -> tuple[_Word | None, list[_Word]]:
             continue
         break
     rest = list(args[at:])
-    while rest and rest[0].bare[:1] == [True] and _ASSIGNMENT.match(rest[0].text):
+    while rest and "=" in rest[0].text:  # any such word is one to env: `"$NAME"=1` too
         rest = rest[1:]
     return None, rest
 
 
 def _script_word(word: _Word, line: _Line, *, depth: int) -> None:
-    """Read the script ``word`` hands a shell (``-c``, a trap's action, ``env -S``): refused
-    when an expansion it cannot read would be part of it."""
-    if word.unread():
-        raise _unreadable("a script an expansion is part of")
-    _verdict(word.text, line, depth=depth + 1)
+    """Read the script ``word`` hands a shell (``-c``, a trap's action, ``env -S``), each
+    expansion in it left where it stands: refused only where one names a program or a kill."""
+    _verdict(word.source(), line, depth=depth + 1)
 
 
-def _shell_options(args: Sequence[_Word]) -> tuple[_Word | None, bool, list[_Word]]:
+def _script_of_words(words: Sequence[_Word], line: _Line, *, depth: int) -> None:
+    """Read ``words`` as the one script a command joins them into (``watch``, ``eval``)."""
+    _verdict(" ".join(word.source() for word in words), line, depth=depth + 1)
+
+
+def _eval(args: Sequence[_Word], line: _Line, *, depth: int) -> None:
+    """Read what ``eval`` runs, each parameter in the value the line gives it: refused when an
+    expansion it cannot read would be part of it."""
+    ways = [_Word()]
+    for word in args:
+        ways = [way.joined(one) for way in ways for one in _filled(word, line)]
+        ways = [way.joined(_Word(" ", bare=[True])) for way in ways[: _VALUES + 1]]
+    for way in ways:
+        if way.expansions() or len(ways) > _VALUES:
+            raise _unreadable("eval of what an expansion gives")
+        _verdict(way.text, line, depth=depth + 1)
+
+
+def _feeds_a_command(
+    name: str, args: Sequence[_Word], line: _Line, *, depth: int, upstream: Sequence[_Command]
+) -> None:
+    """Read the command ``xargs`` (``parallel``) runs over its input: a ``kill`` in it aims at
+    what the input says, and a shell in it reads no script from there."""
+    words = _after_options(args, _FEEDERS[name], 0)
+    listed: list[_Word] = []
+    if name == "parallel":
+        at = next((at for at, word in enumerate(words) if word.text[:3] == ":::"), len(words))
+        words, listed = words[:at], words[at + 1 :]
+        if not words and not listed and upstream:  # each line of its input is a command
+            return _runs_input(upstream, line, depth=depth)
+    line.fed += 1
+    try:
+        if name == "parallel" and len(words) == 1:
+            _script_word(words[0], line, depth=depth)
+        elif words:
+            _runs(words, (), line, depth=depth, upstream=())
+        for each in () if words else listed:
+            _script_word(each, line, depth=depth)
+    finally:
+        line.fed -= 1
+    return None
+
+
+def _shell_options(args: Sequence[_Word]) -> tuple[_Word | None, bool, bool, list[_Word]]:
     """A shell's arguments read: the script it runs with ``-c`` (``--command``), whether it
-    reads its script from its input (``-s``), and its operands."""
-    commanded = from_input = False
+    reads its script from its input (``-s``), whether it runs none of it (``-n``), and its
+    operands."""
+    commanded = from_input = checks = False
     at = 0
     while at < len(args):
         text = args[at].text
@@ -973,19 +1383,20 @@ def _shell_options(args: Sequence[_Word]) -> tuple[_Word | None, bool, list[_Wor
             at += 1
             break
         if text.startswith("--command="):
-            return _word_cut(args[at], text.partition("=")[2]), False, []
+            return args[at].part(len("--command=")), False, False, []
         if text.startswith("--"):
             at += 1
             continue
         if text[:1] in ("-", "+") and len(text) > 1:
             commanded = commanded or "c" in text[1:]
             from_input = from_input or "s" in text[1:]
+            checks = checks or (text[0] == "-" and "n" in text[1:])
             at += 1
             continue
         break
     if commanded:
-        return (args[at] if at < len(args) else None), False, []
-    return None, from_input, list(args[at:])
+        return (args[at] if at < len(args) else None), False, checks, list(args[at + 1 :])
+    return None, from_input, checks, list(args[at:])
 
 
 def _shell(
@@ -998,60 +1409,73 @@ def _shell(
 ) -> None:
     """Read what a shell runs: its ``-c`` script, its heredoc, or the script a pipeline prints
     into it. A script file is out of sight, as every program's code is."""
-    for at, word in enumerate(args[:-1]):  # fish's init command runs before anything
-        if word.text in ("-C", "--init-command"):
-            _script_word(args[at + 1], line, depth=depth)
-    script, from_input, operands = _shell_options(args)
+    before = _option_value(args, ("-C", "--init-command"))  # fish's, before anything
+    if before is not None:
+        _script_word(before, line, depth=depth)
+    script, from_input, checks, operands = _shell_options(args)
     if script is not None:
         _script_word(script, line, depth=depth)
         return
+    if checks:  # `bash -n`: it reads the script and runs none of it
+        return
     if operands and not from_input:
-        if operands[0].procsub or _from_input(operands[0].text):
+        if _is_process(operands[0]) or _from_input(operands[0].text):
             raise _unreadable("a script a command prints into a shell")
         return
     for feed in feeds:  # `bash <<EOF`, `sh -s <<< "…"`: the script is its input
         _verdict(feed, line, depth=depth + 1)
-    if feeds or not upstream:
-        return
+    if not feeds and upstream:
+        _runs_input(upstream, line, depth=depth)
+
+
+def _runs_input(upstream: Sequence[_Command], line: _Line, *, depth: int) -> None:
+    """Read the script ``upstream`` prints into a shell: refused unless the line spells it out."""
     printed = _piped_text(upstream)
     if printed is None:
         raise _unreadable("a script a command prints into a shell")
-    _verdict(printed, line, depth=depth + 1)
+    for script in printed:
+        _verdict(script, line, depth=depth + 1)
 
 
-def _piped_text(upstream: Sequence[_Command]) -> str | None:
+def _piped_text(upstream: Sequence[_Command]) -> list[str] | None:
     """What a pipeline's commands print, where it spells it out: one ``echo`` or ``printf`` of
-    words with nothing to expand. ``None`` for anything else."""
-    if len(upstream) != 1:
+    words, or a ``cat`` of a heredoc. ``None`` for anything else."""
+    words = _past_grammar(upstream[0].words) if len(upstream) == 1 else []
+    if not words:
         return None
-    words = upstream[0].words
-    if not words or _program(words[0].text) not in ("echo", "printf"):
+    program, *args = words
+    name = _program(program.text)
+    if name == "cat" and not args and upstream[0].feeds:
+        return list(upstream[0].feeds)
+    if name not in ("echo", "printf") or any(word.expansions() for word in args):
         return None
-    if any(word.unread() or word.params for word in words):
-        return None
-    return " ".join(word.text for word in words[1:] if word.text not in ("-n", "-e", "-E"))
+    said = [word.text.replace("\\n", "\n") for word in args if word.text not in ("-n", "-e", "-E")]
+    return said if name == "printf" else [" ".join(said)]
 
 
-def _su(args: Sequence[_Word], line: _Line, *, depth: int) -> None:
-    """Read the command ``su`` (``runuser``) is handed with ``-c``."""
+def _su(args: Sequence[_Word], line: _Line, *, depth: int) -> bool:
+    """Read the command ``su`` (``runuser``, Linux's ``script``) is handed with ``-c``; whether
+    there is one."""
     at = 0
     while at < len(args):
         text = args[at].text
-        if text in ("-c", "--command", "--session-command") and at + 1 < len(args):
-            _script_word(args[at + 1], line, depth=depth)
-            return
         if text.startswith(("--command=", "--session-command=")):
-            _script_word(_word_cut(args[at], text.partition("=")[2]), line, depth=depth)
-            return
+            _script_word(args[at].part(text.index("=") + 1), line, depth=depth)
+            return True
+        if text in ("--command", "--session-command") or _has_letter(text, "c"):
+            if at + 1 < len(args):
+                _script_word(args[at + 1], line, depth=depth)
+            return True
         at += 2 if text in _SU_VALUED else 1
+    return False
 
 
-def _scripts_handed(args: Sequence[_Word], line: _Line, *, depth: int) -> None:
-    """For a program the environment names (``$SHELL``): any ``-c`` script it is handed, read
-    as a shell's."""
+def _scripts_handed(program: _Word, args: Sequence[_Word], line: _Line, *, depth: int) -> None:
+    """For a shell the environment names (``$SHELL``): the ``-c`` script it is handed."""
+    if not any(_SHELL_PARAM.search(hole.name) for hole in program.expansions()):
+        return
     for at, word in enumerate(args[:-1]):
-        short = _has_letter(word.text, "c") and len(word.text) <= 4
-        if word.text in ("-c", "--command") or short:
+        if word.text == "--command" or (_has_letter(word.text, "c") and len(word.text) <= 4):
             _script_word(args[at + 1], line, depth=depth)
             return
 
@@ -1069,73 +1493,106 @@ def _find(args: Sequence[_Word], line: _Line, *, depth: int) -> None:
         at += 1
 
 
-def _ps_by_pid(args: Sequence[_Word]) -> bool:
-    """Whether this ``ps`` selects processes by pid alone (``-p <pid>``), which picks by no
-    name: ``ps -o pgid= -p <pid>``, the heavy-run rules' read of a group."""
-    by_pid = by_others = False
+def _asks_by_pid(name: str, args: Sequence[_Word]) -> bool:
+    """Whether a picker is asked about pids it is given, and so picks by no name: the check of
+    a pid's command line that every refusal asks for."""
+    texts = [word.text for word in args]
+    if name == "ps":
+        return _pids_asked(args) is not None
+    if name == "lsof":  # `lsof -a -p <pid> -d cwd`; without -a, its other choices add to it
+        chosen = any(_has_letter(text, "p") for text in texts)
+        others = any(_has_letter(text, letter) for text in texts for letter in "ciu")
+        return chosen and (not others or any(_has_letter(text, "a") for text in texts))
+    return name == "top" and any(text in ("-p", "-pid") for text in texts)
+
+
+def _pids_asked(args: Sequence[_Word]) -> list[_Word] | None:
+    """The pids this ``ps`` is asked about, as written (``-p <pid>``, ``-fp <pid>``, ``ps
+    <pid>``); ``None`` when it picks by anything else, or lists them all."""
+    asked: list[_Word] = []
     at = 0
     while at < len(args):
-        text = args[at].text
-        if text in ("-p", "--pid", "-q", "--quick-pid"):
-            by_pid, at = True, at + 2
-            continue
-        if text.startswith(("--pid=", "--quick-pid=")) or re.fullmatch(r"-[pq]\d[\d,]*", text):
-            by_pid, at = True, at + 1
-            continue
-        if text.startswith("--"):
-            at += 2 if text in ("--format", "--sort") else 1
-            continue
-        if text.startswith("-"):
-            letters = re.match(r"-([^oOk]*)", text)
-            selected = letters.group(1) if letters else ""
-            by_others = by_others or bool(set(selected) & set("AeaxdNCuUgGts"))
-            valued_next = len(text) == len(selected) + 2 and text[-1] in "oOk"  # `-o` alone
-            at += 2 if valued_next else 1
-            continue
-        by_others = by_others or bool(set(text) & set("ax"))  # BSD's `aux`
+        word = args[at]
+        text = word.text
         at += 1
-    return by_pid and not by_others
+        if text.startswith("--"):
+            option, _, value = text.partition("=")
+            if option in ("--pid", "--quick-pid"):
+                asked += [word.part(len(option) + 1)] if value else args[at : at + 1]
+            elif option not in ("--format", "--sort", "--no-headers", "--no-heading", "--cols"):
+                return None
+            at += 0 if value or option in ("--no-headers", "--no-heading") else 1
+            continue
+        if not text.startswith("-"):
+            if _PID_LIST.fullmatch(text):
+                asked.append(word)
+            elif set(text) & set("axt"):  # BSD's `aux`
+                return None
+            elif text[-1:] in ("o", "O", "k"):  # BSD's `o pid=`
+                at += 1
+            continue
+        for index, letter in enumerate(text[1:], start=1):
+            if letter in "pq":
+                asked += [word.part(index + 1)] if index + 1 < len(text) else args[at : at + 1]
+            elif letter in "AeaxdNCuUgGts":
+                return None
+            if letter in "pqoOk":
+                at += 0 if index + 1 < len(text) else 1
+                break
+    return asked or None
 
 
 # --- what a kill aims at -----------------------------------------------------------------------
 
 
-def _kill(args: Sequence[_Word], line: _Line, *, from_input: bool) -> None:
+def _kill(args: Sequence[_Word], line: _Line) -> None:
     """Read a ``kill``: refused for ``-1``, ``0``, a group not the agent's own, or what it cannot
-    read; a target it does not spell out (from ``xargs``, a parameter) is noted in ``line``."""
-    if from_input:
-        line.loose = True
+    read; a target it does not spell out (from ``xargs``, a parameter) is noted in ``line``.
+    Signal 0 asks whether a process is there and ends none: only its spelled-out targets are
+    read, as the deny rules read them."""
+    if line.gathering:
+        return
     texts = [word.text for word in args]
     at = 0
+    signal = ""
     if texts[:1] and texts[0] in ("-l", "-L", "--list", "--table"):
         return
     if texts[:1] and texts[0] in ("-s", "-n", "--signal"):
-        at = 2
+        at, signal = 2, "".join(texts[1:2])
     elif texts[:1] and texts[0].startswith("-") and texts[0] != "--":
-        at = 1
+        at, signal = 1, texts[0][1:]
     if at < len(texts) and texts[at] == "--":
         at += 1
+    asks = signal == "0"
+    if line.fed and not asks:
+        line.loose = True
     for word in args[at:]:
-        _kill_target(word, line)
+        if not (asks and word.expansions()):
+            for way in _filled(word, line):
+                _kill_target(way, line)
+
+
+def _own_job(hole: _Hole) -> bool:
+    """Whether ``hole`` is this shell's own: its last background job, or itself."""
+    return hole.kind == _PARAM and hole.name in ("!", "$")
 
 
 def _kill_target(word: _Word, line: _Line) -> None:
-    if word.procsub or word.braced or word.arith or word.bare_any("*?["):
+    text = word.text.strip()
+    holes = word.expansions()
+    if any(hole.kind not in (_PARAM, _SUB, _UNREAD) for hole in holes) or (
+        word.bare_any("*?[") and not text.startswith("%")
+    ):
         raise _unreadable("a kill of a target an expansion gives")
-    text = _spelled_values(word, line)
-    if word.subs:
-        if text.strip() == "-" + _SUB and len(word.subs) == 1:
-            _group_read(word.subs[0], line)  # `-$(ps -o pgid= -p <pid>)`
+    if len(holes) == 1 and _HOLES.sub("", text) in ("", "-"):
+        if _own_job(holes[0]):
             return
-        if text.lstrip().startswith("-"):
-            raise _unreadable("a kill of a process group a command prints")
-        line.loose = True
-        return
-    if _params_left(word, text):
-        if text.strip() in _OWN_JOB:
+        if text.startswith("-") and holes[0].kind == _SUB:
+            _group_read(holes[0].body, line)  # `-$(ps -o pgid= -p <pid>)`
             return
-        if text.lstrip().startswith("-"):
-            raise _unreadable("a kill of a process group a parameter holds")
+    if holes:
+        if text.startswith("-"):
+            raise _unreadable("a kill of a process group an expansion names")
         line.loose = True
         return
     for each in _brace_words(text) if word.bare_any("{") else [text]:
@@ -1143,9 +1600,10 @@ def _kill_target(word: _Word, line: _Line) -> None:
 
 
 def _kill_number(text: str, line: _Line) -> None:
-    """A kill's spelled-out target: refused for ``-1``, ``0`` and a group not the agent's own;
-    a pid, a job (``%1``) or anything else (which ``kill`` refuses) passes."""
+    """A kill's spelled-out target: refused for ``-1``, ``0`` and a group not the agent's own; a
+    pid or a job (``%1``) passes. Anything else is one only an ``xargs`` gives a value."""
     if not _SIGNED.fullmatch(text):
+        line.loose = line.loose or not text.startswith("%")
         return
     value = int(text)
     if value == -1:
@@ -1160,39 +1618,31 @@ def _group_read(body: str, line: _Line) -> None:
     """A kill of the group ``$(body)`` prints: read when ``body`` is a ``ps`` of one pid's group
     (``ps -o pgid= -p <pid>``, then at most a formatter such as ``tr -d ' '``); the group of a
     job this shell started (``$!``) is its own."""
-    script = _parse(body)
+    unread = _unreadable("a kill of a process group a command prints")
+    script = _script_of(body)
     pipelines = [pipeline for pipeline in script.pipelines if any(c.words for c in pipeline)]
     if script.nested or len(pipelines) != 1:
-        raise _unreadable("a kill of a process group a command prints")
+        raise unread
     first, *rest = pipelines[0]
-    words = first.words
-    if not words or _program(words[0].text) != "ps" or not _ps_by_pid(words[1:]):
-        raise _unreadable("a kill of a process group a command prints")
-    if not any("pgid" in word.text for word in words) or any(
-        not c.words or _program(c.words[0].text) not in _FORMATTERS for c in rest
+    if not first.words or _program(first.words[0].text) != "ps":
+        raise unread
+    asked = _pids_asked(first.words[1:])
+    if (
+        asked is None
+        or len(asked) != 1
+        or not any("pgid" in word.text for word in first.words)
+        or any(not c.words or _program(c.words[0].text) not in _FORMATTERS for c in rest)
     ):
-        raise _unreadable("a kill of a process group a command prints")
-    pid = _pid_asked(words[1:])
-    if pid in _OWN_JOB:
-        return
-    if pid is None or not pid.isdigit():
-        raise _unreadable("a kill of a process group a command prints")
-    group = _group_of(int(pid))
-    if group is not None:
-        _kill_number(str(-group), line)
-
-
-def _pid_asked(args: Sequence[_Word]) -> str | None:
-    """The one pid a ``ps -p`` asks for, as written."""
-    for at, word in enumerate(args):
-        text = word.text
-        if text in ("-p", "--pid", "-q", "--quick-pid"):
-            return args[at + 1].text.strip() if at + 1 < len(args) else None
-        if text.startswith(("--pid=", "--quick-pid=")):
-            return text.partition("=")[2].strip()
-        if re.fullmatch(r"-[pq]\d+", text):
-            return text[2:]
-    return None
+        raise unread
+    for pid in _filled(asked[0], line):
+        holes = pid.expansions()
+        if len(holes) == 1 and len(pid.text.strip()) == 1 and _own_job(holes[0]):
+            continue
+        if not pid.text.strip().isdigit():
+            raise unread
+        group = _group_of(int(pid.text))
+        if group is not None:
+            _kill_number(str(-group), line)
 
 
 # --- whose process group ---------------------------------------------------------------------
