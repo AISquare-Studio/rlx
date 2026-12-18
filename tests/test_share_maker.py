@@ -11,7 +11,9 @@ No test starts an agent, opens a browser or writes the clipboard: each is a stan
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -877,6 +879,76 @@ def test_words_that_name_a_project_stay_here_once_the_tick_is_off(
     assert len(out) == 1, "that yes was not spent on it"
 
 
+def _unreadable(
+    monkeypatch: pytest.MonkeyPatch, *targets: Path, code: int = errno.EMFILE, times: int = 10**6
+) -> list[Path]:
+    """The next ``times`` reads of ``targets`` fail with ``code``: each such read, as it comes."""
+    real = Path.read_text
+    failed: list[Path] = []
+
+    def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self in targets and len(failed) < times:
+            failed.append(self)
+            raise OSError(code, os.strerror(code))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    return failed
+
+
+def test_choices_that_cannot_be_read_are_not_taken_for_no_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a file that is not there, or is no JSON, has no card in it. Any other failure is the
+    page's to try again: taken for no card, a tick taken off was lost, and called kept."""
+    off = CardChoices(names=False)
+    _start(monkeypatch, CardChoices(names=True))
+    _there()
+    with monkeypatch.context() as patch:
+        _unreadable(patch, maker._kept_path())
+        for ask in (
+            lambda: maker.page_now(week(), off, pressed="names"),
+            lambda: maker.page_kept(week(), off, pressed="names"),
+            maker.ticks_kept,
+        ):
+            with pytest.raises(OSError, match=os.strerror(errno.EMFILE)):
+                ask()
+    kept = maker.ticks_kept()
+    assert kept is not None and kept.names, "nothing was written over it"
+    maker._kept_path().write_text("{", encoding="utf-8")
+    assert maker.ticks_kept() is None and maker.page_now(week(), off, pressed="names") is None
+    maker._kept_path().unlink()
+    assert maker.ticks_kept() is None and maker.page_kept(week(), off, pressed="names")
+
+
+def test_a_go_ahead_opens_nothing_while_what_was_opened_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, ready: list[str]
+) -> None:
+    """Read as empty, the list forgot each go-ahead already used, and one opened a place twice."""
+    _turn("post it on linkedin")
+    maker.open_for_person("linkedin", 1, environ=ENV)
+    with monkeypatch.context() as patch:
+        _unreadable(patch, maker._spent_path())
+        with pytest.raises(OSError, match=os.strerror(errno.EMFILE)):
+            maker.open_for_person("linkedin", 1, environ=ENV)
+    with pytest.raises(maker.NotAsked, match="opened once already"):
+        maker.open_for_person("linkedin", 1, environ=ENV)
+    assert len(ready) == 1
+
+
+def test_a_draft_handed_in_while_the_choices_cannot_be_read_is_refused_in_words(
+    monkeypatch: pytest.MonkeyPatch, runner: CliRunner
+) -> None:
+    _start(monkeypatch, CardChoices(names=False))
+    _there()
+    draft = _write_draft()
+    _unreadable(monkeypatch, maker._kept_path())
+    told = runner.invoke(cli_app, ["share", "draft", str(draft)])
+    assert told.exit_code == 1 and isinstance(told.exception, SystemExit)
+    assert os.strerror(errno.EMFILE) in told.output
+    assert maker.words_of("linkedin", 1) is None, "and the page has them"
+
+
 def test_what_opens_is_held_to_one_reading_of_the_choices(
     monkeypatch: pytest.MonkeyPatch, out: list[str]
 ) -> None:
@@ -1247,6 +1319,19 @@ def test_a_clock_set_back_lets_no_older_press_turn_a_tick_on(
     assert _names_pressed(False, at=1_001.9) is False
     clock["now"] -= back
     assert _names_pressed(True, at=pressed) is False
+
+
+def test_a_press_from_before_a_clock_was_set_far_back_turns_nothing_on(
+    monkeypatch: pytest.MonkeyPatch, clock: dict[str, float]
+) -> None:
+    """On, its write waiting; the clock is set back an hour; off, in another window, at a time an
+    hour before the first. That one lands last, from a time still to come."""
+    _start(monkeypatch, CardChoices(names=True))
+    _there()
+    clock["now"] = 1_002.0 - 3_600.0
+    assert _names_pressed(False) is False
+    clock["now"] += 0.5
+    assert _names_pressed(True, at=1_001.0) is False
 
 
 def test_what_the_agent_reads_is_the_answer_to_a_page(monkeypatch: pytest.MonkeyPatch) -> None:

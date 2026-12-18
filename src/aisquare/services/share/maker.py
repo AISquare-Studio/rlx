@@ -361,6 +361,8 @@ def page_now(
     nor anything once it is older than :data:`TURNS_ON_FOR`. However late, it turns its tick off.
     With a press on record from further ahead than that, the clock has been set back, and nobody
     can tell which came first: the next press on turns nothing on either, and the one after does.
+    One case is left: set back between a press on that waits here and a later press off in another
+    window, the clock gives the later one the earlier time, and the tick is on.
 
     Names, turned on, name the agent's period's projects: the page's own when it shows that period,
     else those the agent was told of at *Start* (none, unless names were on then).
@@ -371,7 +373,7 @@ def page_now(
     store that cannot say (locked, unreadable) is taken for the agent there: a write with no agent
     is harmless, a press lost is not. Off the UI thread; raises ``OSError`` for its caller to try
     again: a ``TimeoutError`` when another window holds ``making.lock`` past :data:`KEEP_WAIT`,
-    the disk's own when it refuses the write."""
+    the disk's own when it refuses the read or the write."""
     moment = time.time() if at is None else at
     try:
         agent_there = at_work() is not None
@@ -398,7 +400,7 @@ def page_kept(
 ) -> bool:
     """Whether what the agent reads already says what :func:`page_now` would keep of the page, by
     an earlier write or another window's: one that failed then lost nothing. Reads, never writes,
-    and waits for nobody."""
+    and waits for nobody; raises ``OSError`` when what the agent reads cannot be read."""
     body = _read(_kept_path())
     moment = time.time() if at is None else at
     now = _as_the_page(body, week, choices, seen=seen, pressed=pressed, at=moment)
@@ -460,7 +462,7 @@ def _as_the_page(
 
 def ticks_kept() -> CardChoices | None:
     """The choices kept for the card being made, its privacy ticks among them; ``None`` when no
-    card is being made."""
+    card is being made. Raises ``OSError`` when they cannot be read."""
     try:
         return _making()[1]
     except MakerError:
@@ -490,12 +492,13 @@ def last_chosen() -> Network | None:
 
 
 def _read(source: Path) -> dict[str, Any]:
-    """``source``'s JSON; ``{}`` when there is none. Tried again while Windows says it is busy, as
-    it does for a moment while another window replaces it: that is not a file with nothing in it."""
+    """``source``'s JSON; ``{}`` when it is not there, or is none. Tried again while Windows says it
+    is busy, as it does for a moment while another window replaces it. Any other ``OSError`` is
+    raised: a file that cannot be read now is not one with nothing in it."""
     try:
         said = paths.despite_windows_contention(lambda: source.read_text(encoding="utf-8"))
         found = json.loads(said)
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         return {}
     return found if isinstance(found, dict) else {}
 
@@ -771,7 +774,8 @@ def hand_in(file: Path) -> Made:
 
 
 def made_for(key: str) -> Made | None:
-    """What was made for the period ``key``, when there is something."""
+    """What was made for the period ``key``, when there is something. Raises ``OSError`` when it
+    cannot be read."""
     body = _read(made_path())
     if body.get("key") != key:
         return None
@@ -977,10 +981,11 @@ def _named_in(text: str, told: object) -> list[str]:
 
 
 def words_of(network: Network, version: int) -> str | None:
-    """A version's words for ``network``, of what was handed in; ``None`` when there is none."""
+    """A version's words for ``network``, of what was handed in; ``None`` when there is none, or it
+    cannot be read."""
     try:
         made = made_for(_making()[0].key)
-    except MakerError:
+    except (MakerError, OSError):
         return None
     if made is None or not 1 <= version <= len(made.versions):
         return None

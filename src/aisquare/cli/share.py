@@ -42,7 +42,7 @@ def share_draft(
 
     try:
         made = maker.hand_in(file)
-    except maker.MakerError as exc:
+    except (maker.MakerError, OSError) as exc:
         raise _refused(str(exc)) from exc
     if get_state().json_output:
         typer.echo(json.dumps({"ok": True, "period": made.key, "check": list(made.check)}))

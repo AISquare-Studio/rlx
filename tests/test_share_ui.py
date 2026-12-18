@@ -12,6 +12,7 @@ stand-in, and every figure is made up (``tests/share_weeks.py``).
 from __future__ import annotations
 
 import asyncio
+import errno
 import functools
 import sqlite3
 import subprocess
@@ -1786,6 +1787,85 @@ def test_a_tick_given_up_is_passed_by_the_next_look_at_the_page(
     _page(go)
 
 
+@pytest.mark.parametrize(
+    ("code", "seconds"),
+    [(errno.EACCES, 2.0), (errno.EMFILE, 0.0)],
+    ids=["unreadable for 2 s", "one read with no file handle left"],
+)
+def test_a_tick_taken_off_while_the_choices_cannot_be_read_lands_once_they_can(
+    out: Out, making: None, monkeypatch: pytest.MonkeyPatch, code: int, seconds: float
+) -> None:
+    """With the real waits between tries. Read as a file with nothing in it, there was no card to
+    keep the press for: the page showed names off, the agent had them on, and nobody was told."""
+    real = Path.read_text
+    failed: list[int] = []
+    said: list[str] = []
+    until_then = {"at": 0.0}
+
+    def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        held = time.monotonic() < until_then["at"] or not failed
+        if self == maker._kept_path() and until_then["at"] and held:
+            failed.append(code)
+            raise OSError(code, "cannot be read")
+        return real(self, *args, **kwargs)
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        monkeypatch.setattr(app, "notify", lambda message, **_kw: said.append(str(message)))
+        _tick(view, "names", True)
+        await settle_page(app)
+        assert _ticks_kept()["names"] is True
+        monkeypatch.setattr(Path, "read_text", read_text)
+        until_then["at"] = time.monotonic() + seconds
+        _tick(view, "names", False)
+        assert await until(pilot, lambda: bool(failed), seconds=10)
+        assert await until(pilot, lambda: _idle(view), seconds=15)
+        assert time.monotonic() >= until_then["at"] and _ticks_kept()["names"] is False
+        assert not view.query_one("#week-names", Checkbox).value
+
+    _page(go)
+    assert said == []
+    _go_ahead_names_nothing(out)
+
+
+def test_a_page_read_while_the_choices_cannot_be_shows_its_figures_and_follows_later(
+    out: Out, making: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither the figures nor the page are lost with them: the next frame that can reads the
+    ticks, as at any first meeting, with nothing said; and one that cannot changes nothing."""
+    said: list[str] = []
+    real = Path.read_text
+    unreadable = {"now": True}
+    maker.page_now(week(), CardChoices(hours=False), pressed="hours")
+
+    def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        if unreadable["now"] and self in (maker._kept_path(), maker.made_path()):
+            raise OSError(errno.EMFILE, "cannot be read")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(App, "notify", lambda _app, message, **_kw: said.append(str(message)))
+    monkeypatch.setattr(page, "KEEP_AGAIN", 60.0)
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        hours = view.query_one("#week-hours", Checkbox)
+        assert view.week is not None and view.query_one("#week-body").display
+        assert hours.value, "its ticks are not read yet"
+        view.look_again(THEIRS)
+        view.made_came()
+        await settle_page(app)
+        assert hours.value
+        unreadable["now"] = False
+        view.look_again(THEIRS)
+        await settle_page(app)
+        assert not hours.value
+        maker.page_now(week(), CardChoices(hours=False, mark=False), pressed="mark")
+        view.look_again(THEIRS)
+        await settle_page(app)
+
+    _page(go)
+    assert said == [page.off_for_the_agent(["mark"])]
+
+
 def test_a_choice_nobody_can_tell_has_landed_is_said(
     out: Out, keeps: Keeps, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1958,6 +2038,34 @@ def test_a_tick_turned_on_and_lost_at_quit_is_said_though_a_later_press_lands(
     assert _ticks_kept() == {"hours": True, "names": False, "mark": False}
     said = [one.getMessage() for one in caplog.records if one.name == page.__name__]
     assert said == [page.NOT_KEPT_AT_QUIT]
+
+
+def test_a_tick_turned_on_and_off_again_as_rlx_closes_is_no_loss(
+    out: Out, keeps: Keeps, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Names on is refused as rlx closes, and off, pressed meanwhile, lands: the agent has what
+    the page showed last."""
+    unmount = YourWeekView.on_unmount
+
+    def unmounted(view: YourWeekView) -> None:
+        unmount(view)
+        keeps.left = 1
+        keeps.go_on.set()
+
+    monkeypatch.setattr(YourWeekView, "on_unmount", unmounted)
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        keeps.log.clear()
+        keeps.hold_at = 0
+        _tick(view, "names", True)
+        assert await until(pilot, keeps.held.is_set, seconds=10)
+        _tick(view, "names", False)
+        assert await until(pilot, lambda: not view.choices.names, seconds=10)
+
+    with caplog.at_level("WARNING", logger=page.__name__):
+        _page(go)
+    assert keeps.log == ["refused", "kept"] and _ticks_kept()["names"] is False
+    assert [one for one in caplog.records if one.name == page.__name__] == []
 
 
 @pytest.mark.parametrize("young", [True, False], ids=["just now", "longer ago"])
@@ -2449,6 +2557,56 @@ def test_a_look_older_than_a_press_turns_nothing_off(
 
     _page(go)
     assert keeps.said() == [] and _ticks_kept()["names"] is True
+
+
+def test_a_look_at_another_agent_than_the_pages_turns_nothing_off(
+    out: Out, keeps: Keeps, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The look's agent ended before its answer came, and another may have been started since:
+    what was read is of a card the page shows no longer."""
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        _hear(app, keeps, monkeypatch)
+        for theirs, agent in (("agt_gone", THEIRS), (THEIRS.id, None)):
+            view.agent = agent
+            met = view._met
+            view._looked(theirs, view.choices, CardChoices(hours=False))
+            assert view.query_one("#week-hours", Checkbox).value and view.choices.hours
+            assert view._met == met
+
+    _page(go)
+    assert keeps.said() == []
+
+
+@pytest.mark.parametrize("by", ["a frame", "the page shown again"])
+@pytest.mark.parametrize("on", [False, True], ids=["names off", "names on"])
+def test_a_tick_turned_off_puts_back_no_box_whose_press_is_still_on_its_way(
+    out: Out, keeps: Keeps, monkeypatch: pytest.MonkeyPatch, on: bool, by: str
+) -> None:
+    """A click changes its box at once, and the page hears of it a few milliseconds later. The
+    mark goes off in between, for another window: the box of names was written back from before
+    the click, and showed the reverse of what the agent had from then on."""
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        _hear(app, keeps, monkeypatch)
+        names = view.query_one("#week-names", Checkbox)
+        _tick(view, "names", not on)
+        await settle_page(app)
+        reads = replace(view.choices, mark=False)
+        _tick(view, "names", on)
+        assert view.choices.names is not on, "the page has not heard of it"
+        if by == "a frame":
+            view._follow(reads)
+        else:
+            view._take_ticks(reads, say=True)
+        await settle_page(app)
+        assert names.value is view.choices.names is on
+        assert not view.query_one("#week-mark", Checkbox).value
+        assert view.query_one(CardPreview).choices.names is on
+
+    _page(go)
+    assert _ticks_kept() == {"hours": True, "names": on, "mark": False}
+    assert keeps.said() == [page.off_for_the_agent(["mark"])]
 
 
 def test_what_is_said_of_ticks_that_are_off_names_them() -> None:

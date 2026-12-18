@@ -665,9 +665,8 @@ class YourWeekView(VerticalScroll, can_focus=False):
                         self._on_ui(self._week_not_loaded, asked, why)
                     return
                 there = _agent_there()
-                last = maker.ticks_kept() if there is not None else None
-                made = maker.made_for(week.key)
-                self._on_ui(self._week_loaded, asked, week, made, there, last)
+                last = _ticks_kept() if there is not None else None
+                self._on_ui(self._week_loaded, asked, week, _made_for(week.key), there, last)
                 if week.empty:
                     return
 
@@ -697,7 +696,10 @@ class YourWeekView(VerticalScroll, can_focus=False):
         if asked != self._asked or not self.is_attached:
             return
         self.agent = agent
-        met, self._met = self._met, None if agent is None else agent.id
+        met = self._met
+        if agent is None or last is not None or agent.id != met:
+            # Met once its ticks are read: until then the next frame has the page look for them.
+            self._met = None if agent is None or last is None else agent.id
         if week.empty:
             self.week = None
             self.query_one("#week-body").display = False
@@ -739,19 +741,19 @@ class YourWeekView(VerticalScroll, can_focus=False):
             # kept (before a card was made, its keep kept nothing) and wherever its ticks came
             # from, a press or a page's defaults. A page and the agent's way out never differ.
             self._told = None
-        self._set_ticks(ticks)
+        self._set_ticks(dict.fromkeys(off, False))
         self._went_off |= dict.fromkeys(off, time.monotonic())
         if say and off:
             self._say_off(off)
 
     def _set_ticks(self, ticks: Mapping[str, Any]) -> None:
-        """``ticks`` (``maker.TICKS``) as the page's own, with no press made of it."""
+        """``ticks`` (``maker.TICKS``) as the page's own, with no press made of it. No other box is
+        written: a press of one may have changed it, and be still on its way to the page."""
         self.choices = replace(self.choices, **ticks)
         with self.prevent(Checkbox.Changed):
-            for tick in HOURS_TICKS:
-                self.query_one(f"#week-{tick}", Checkbox).value = self.choices.hours
-            self.query_one("#week-names", Checkbox).value = self.choices.names
-            self.query_one("#week-mark", Checkbox).value = self.choices.mark
+            for tick, on in ticks.items():
+                for box in HOURS_TICKS if tick == "hours" else (tick,):
+                    self.query_one(f"#week-{box}", Checkbox).value = on
 
     def _shown(self) -> object:
         """What the page shows of what is kept for their agent, to tell a change by."""
@@ -941,7 +943,7 @@ class YourWeekView(VerticalScroll, can_focus=False):
         shown = self.choices
 
         def look() -> None:
-            reads = maker.ticks_kept()
+            reads = _ticks_kept()
             if reads is not None:
                 self._on_ui(self._looked, agent.id, shown, reads)
 
@@ -1428,7 +1430,7 @@ class YourWeekView(VerticalScroll, can_focus=False):
         week = self.week
         if week is None:
             return
-        made = maker.made_for(week.key)
+        made = _made_for(week.key)
         if made is None or made == self.made:
             return
         self.made = made
@@ -1439,6 +1441,20 @@ class YourWeekView(VerticalScroll, can_focus=False):
         self._paint_versions()
         self._paint_week()
         self.query_one("#week-share", Collapsible).collapsed = False
+
+
+def _ticks_kept() -> CardChoices | None:
+    try:
+        return maker.ticks_kept()
+    except OSError:  # not now: the app's next frame has the page look again
+        return None
+
+
+def _made_for(key: str) -> maker.Made | None:
+    try:
+        return maker.made_for(key)
+    except OSError:  # nothing to show yet: read again with the period
+        return None
 
 
 def _agent_there() -> FleetAgent | None:
