@@ -611,8 +611,8 @@ def test_a_batch_waits_for_the_burst_guard_and_comes_back_whole(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With ``busy_floor = 1`` and ``busy_burst = 1``, three killed agents: two come back at
-    once (the floor's one, the burst's one), the third once the burst's hold has passed, and
-    meanwhile its row stays quiet. One notice for the batch, widened, never a second."""
+    once (the floor's one, the burst's one), the third once the burst has passed, and meanwhile
+    its row stays quiet. One notice for the batch, widened, never a second."""
     _settings(monkeypatch, busy_floor=1, busy_burst=1, busy_hold_minutes=5.0)
     agents = []
     for minutes in (60, 50, 40):  # spawned an hour ago, each past the last one's hold
@@ -627,7 +627,7 @@ def test_a_batch_waits_for_the_burst_guard_and_comes_back_whole(
     assert sorted(one.outcome for one in first.revived) == ["back", "back", "held"]
     assert len(tmux.spawned) == started + 2
     (held,) = [one for one in first.revived if one.outcome == "held"]
-    assert held.until == NOW + timedelta(seconds=20) + timedelta(minutes=5)
+    assert held.until == NOW + timedelta(seconds=20) + fleet_service.HELD_SPAWN_WAIT
     status = _statuses(project)[held.row.id]
     assert status.reviving and needs.agent_need(status) is None, "rlx still acts on it"
     assert first.notice is not None
@@ -636,7 +636,9 @@ def test_a_batch_waits_for_the_burst_guard_and_comes_back_whole(
         "back as the machine has room."
     )
 
-    assert _at(now, NOW + timedelta(minutes=2)).revived == [], "its hold has not passed"
+    assert _at(now, NOW + timedelta(seconds=30)).revived == [], "its hold has not passed"
+    again = _at(now, NOW + timedelta(minutes=2))
+    assert [one.outcome for one in again.revived] == ["held"], "asked again, in the same burst"
     assert len(tmux.spawned) == started + 2
 
     last = _at(now, NOW + timedelta(minutes=5, seconds=30))
