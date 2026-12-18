@@ -55,6 +55,7 @@ from aisquare.core import program as prog
 from aisquare.core.config import WatchSettings, load_config
 from aisquare.core.spawn import untraced_env
 from aisquare.core.store import KeptOpen, store_session
+from aisquare.core.version import __version__, release_name
 from aisquare.models import ProjectInfo
 from aisquare.services import github_prs
 
@@ -90,6 +91,12 @@ def lock_path() -> Path:
 
 def pid_path() -> Path:
     return watch_dir() / "watch.pid"
+
+
+def release_path() -> Path:
+    """The running watcher's pid and the release it runs, ``<pid> <release>``: a file of its own,
+    as a release before 0.10.6 reads ``watch.pid`` as the pid alone."""
+    return watch_dir() / "watch.release"
 
 
 @dataclass(frozen=True)
@@ -858,6 +865,8 @@ def run(
         stop = True
 
     try:
+        # Its release first: who reads this pid then never misses the release beside it.
+        release_path().write_text(f"{os.getpid()} {__version__}\n", encoding="utf-8")
         pid_path().write_text(str(os.getpid()), encoding="utf-8")
         with contextlib.suppress(ValueError):  # not the main thread (tests)
             signal.signal(signal.SIGTERM, stopping)
@@ -875,8 +884,9 @@ def run(
                 waited += 1.0
     finally:
         kept.close()
-        with contextlib.suppress(OSError):
-            pid_path().unlink()
+        for path in (pid_path(), release_path()):
+            with contextlib.suppress(OSError):
+                path.unlink()
         os.close(fd)
 
 
@@ -923,10 +933,47 @@ def stop_detached() -> int | None:
     return pid
 
 
+def _release_of(pid: int | None) -> str | None:
+    """The release the watcher ``pid`` runs, as it recorded it when it started
+    (:func:`release_path`); ``None`` for one that recorded none, a release before 0.10.6."""
+    try:
+        said, _, release = release_path().read_text(encoding="utf-8").strip().partition(" ")
+    except (OSError, ValueError):
+        return None
+    return release or None if said == str(pid) else None
+
+
+def restart_detached() -> int:
+    """Stop the running watcher, wait for it to end, and start one as :func:`detach` does, on the
+    release of this command; its pid. One step, as the way back to a watcher must not hang on a
+    second press: the Doctor's *Stop the watcher* left a row with nothing to start it again.
+    Raises :class:`AlreadyWatching` when the old one will not end."""
+    stop_detached()
+    for _ in range(150):  # up to 15 s: it ends between two looks
+        if running_pid() is None:
+            break
+        _sleep(0.1)
+    return detach()
+
+
 @dataclass(frozen=True)
 class Status:
     pid: int | None
     last_scan_at: datetime | None
+    release: str | None = None
+    """The release the watcher runs; ``None`` when none runs or it recorded none
+    (:func:`_release_of`)."""
+
+    def left_on(self, version: str) -> str | None:
+        """The release the running watcher keeps when that is not ``version``, in words: a
+        process keeps the code it started with, so one started before an update runs the
+        release before it until it is restarted. ``None`` when it runs ``version``, when none
+        runs, and while one that is starting has not said who it is."""
+        if self.pid is None or self.pid < 0:
+            return None
+        if self.release is None:
+            return "an older rlx"
+        return None if self.release == version else release_name(self.release)
 
     def age(self, now: datetime | None = None) -> timedelta | None:
         if self.last_scan_at is None:
@@ -940,7 +987,8 @@ def watch_status() -> Status:
         last = datetime.fromisoformat(said) if isinstance(said, str) else None
     except ValueError:
         last = None
-    return Status(running_pid(), last)
+    pid = running_pid()
+    return Status(pid, last, _release_of(pid))
 
 
 # --- watch show ------------------------------------------------------------------------

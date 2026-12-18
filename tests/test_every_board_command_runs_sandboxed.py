@@ -440,8 +440,9 @@ def test_watch_show_through_the_broker_reads_its_own_projects_detail_files_alone
 
 
 def test_the_watcher_itself_stays_out_of_the_broker() -> None:
-    """``watch show`` reads; the watcher, its detach and its stop run processes."""
-    for argv in (["watch"], ["watch", "--detach"], ["watch", "--stop"], ["watch", "--once"]):
+    """``watch show`` reads; the watcher, its detach, its stop and its restart run processes."""
+    for flag in ([], ["--detach"], ["--stop"], ["--restart"], ["--once"]):
+        argv = ["watch", *flag]
         why = store_broker.vet(argv)
         assert why is not None and "fleet operation" in why and "an approval" in why, argv
         assert store_broker.refusal_kind(argv) == "fleet"

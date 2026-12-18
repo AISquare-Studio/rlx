@@ -261,6 +261,39 @@ def test_a_process_that_runs_is_alive_and_one_that_is_gone_is_not() -> None:
     assert procs.alive(0) is False and procs.alive(-1) is False
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps no zombie")
+def test_a_process_that_ended_and_was_never_waited_for_is_not_alive() -> None:
+    """Signal 0 reaches a zombie. The rlx service one update's process starts is, once that
+    process has become the app, a child nobody waits for: asked to stop by the next update, it
+    ended, and read as alive until the wait for it gave up."""
+    pid = subprocess.Popen([sys.executable, "-c", ""], stdin=subprocess.DEVNULL)
+    deadline = time.monotonic() + 10
+    while procs.alive(pid.pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    os.kill(pid.pid, 0)  # control: it is still there to signal, as nobody read its exit
+    assert procs.alive(pid.pid) is False
+    assert pid.wait() == 0
+
+
+@pytest.mark.parametrize(
+    ("state", "alive"), [("Z", False), ("X", False), ("S", True), ("R", True), (None, True)]
+)
+def test_linux_reads_a_zombie_from_its_stat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str | None, alive: bool
+) -> None:
+    """One whose state cannot be read is alive, as signal 0 said: never gone on a guess."""
+    root = tmp_path / "proc"
+    if state is not None:
+        (root / "500").mkdir(parents=True)
+        (root / "500" / "stat").write_text(f"500 (a) Z) b) {state} 1 5 5 0\n", encoding="utf-8")
+    monkeypatch.setattr(procs, "_PROC", root)
+    monkeypatch.setattr(procs, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+
+    assert procs.alive(500) is alive
+
+
 def test_liveness_on_windows_asks_the_process_and_never_signals_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

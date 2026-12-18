@@ -6,6 +6,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`rlx watch --restart` restarts the fleet's watcher in one step.** The Doctor's *Restart
+  the watcher* does the same. It used to offer a stop and a start as two buttons, and the
+  second was gone once you pressed the first.
+
+### Changed
+
+- **`rlx upgrade 0.10.4` works,** as `rlx upgrade --version 0.10.4` does.
+
+### Fixed
+
+- **After an update that failed, the next press of *Restart & update* works.** Where rlx's
+  service does not start at login, that press ended with no word of why, and left the service
+  and its menu bar icon off. When an update is refused because the service will not stop, rlx
+  now says so before it opens again, and starts the service again once it has. An update that
+  fails, or that you stop with Ctrl-C, also says whether the service runs again.
+- **`rlx upgrade` and the app's Update, run in the minutes after a release, wait for PyPI**
+  instead of ending in "the upgrade did not take effect". rlx says what it waits for and
+  tries again for up to about a minute, as the install script does. If PyPI's index is still
+  behind, it says so, leaves you on the version you have, and asks you to try again in a
+  minute.
+- **rlx says when the fleet's watcher still runs the release from before an update.** The
+  upgrade's last line, the app's note after *Restart & update* and the Doctor each name it and
+  how to restart it. A watcher keeps the release it started with until then.
+
 ## [0.10.5] - 2026-12-15
 
 **After upgrading:** Claude Code can run on Amazon Ergo, in beta, billed per token to your
