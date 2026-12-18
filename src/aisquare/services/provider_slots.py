@@ -196,7 +196,7 @@ def _forget_provider(account: ClaudeAccount) -> None:
     with contextlib.suppress(Exception):  # the rules other accounts were given for that key
         from aisquare.services import key_denies
 
-        key_denies.take_back(key_denies.rules_for(account))
+        key_denies.take_denies_back(key_denies.rules_for(account))
 
 
 def write_slot(

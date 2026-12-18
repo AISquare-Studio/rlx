@@ -7101,14 +7101,14 @@ def _live_on(account: ClaudeAccount) -> list[FleetAgent]:
 
 def _bridged_sessions(account: ClaudeAccount) -> int:
     """How many Claude Code sessions run on ``account`` now when its provider is bridged
-    (Amazon Ergo's), by the bridge's own check (``provider_bridge.sessions``); 0 for any
+    (Amazon Ergo's), by the bridge's own check (``provider_bridge.bridge_sessions``); 0 for any
     other slot."""
     found = claude_provider.provider_of(account)
     if found is None or not found.spec.bridged:
         return 0
     from aisquare.services import provider_bridge
 
-    return provider_bridge.sessions(account)
+    return provider_bridge.bridge_sessions(account)
 
 
 def _stop_or_reap(rows: Sequence[FleetAgent]) -> str:
@@ -7220,7 +7220,7 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
         notes.append(_key_deleted(provider))
     moved = core.remove_account(account)
     with contextlib.suppress(Exception):  # a rule left names a file that is gone: harmless
-        key_denies.take_back(guarding)
+        key_denies.take_denies_back(guarding)
     # After the rename, never before: the number is free again the moment the
     # directory moves, and a default or alias left behind would be inherited by
     # whatever `add` puts in that slot next.

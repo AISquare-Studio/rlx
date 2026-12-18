@@ -3549,7 +3549,7 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
         from aisquare.services import key_denies
 
         with contextlib.suppress(Exception):  # one left names a file that is gone: harmless
-            key_denies.take_back(key_denies.all_rules())
+            key_denies.take_denies_back(key_denies.all_rules())
     removals: list[HookRemoval] = []
     trust_notes: list[tuple[Path, str]] = []
     for site in plan.hooks:

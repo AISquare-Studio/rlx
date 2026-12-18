@@ -6,7 +6,7 @@ account's settings instead, so the same rules go into every other one's ``settin
 the plain claude's among them: :func:`keep_denied`, at an add and a re-key
 (``provider_slots.write_slot``) and at every launch of Claude Code through rlx
 (``account_provider.on_provider``), which is how an account made before has them.
-:func:`take_back` takes exactly those out again when the account they guard is removed, and
+:func:`take_denies_back` takes exactly those out again when the account they guard is removed, and
 when an uninstall deletes rlx's home with its keys.
 
 Nothing is read or written where no account has a key file to guard (Kimi Code's row denies
@@ -50,14 +50,16 @@ def keep_denied() -> Kept:
     rules = _guarding(core.managed_accounts())
     if not rules:
         return Kept()
-    return _each(lambda settings: claude_provider.with_denied(settings, rules), asked=rules)
+    return _every_account_edited(
+        lambda settings: claude_provider.with_denied(settings, rules), asked=rules
+    )
 
 
-def take_back(rules: Sequence[str]) -> Kept:
+def take_denies_back(rules: Sequence[str]) -> Kept:
     """Take ``rules`` (:func:`rules_for` an account now removed), and no other, out of every
     Claude Code account's settings."""
     gone = set(rules)
-    return _each(lambda settings: _without(settings, gone)) if gone else Kept()
+    return _every_account_edited(lambda settings: _deny_without(settings, gone)) if gone else Kept()
 
 
 def rules_for(account: ClaudeAccount) -> list[str]:
@@ -99,14 +101,16 @@ def _guarding(accounts: Sequence[ClaudeAccount]) -> list[str]:
     return list(dict.fromkeys(rule for account in accounts for rule in rules_for(account)))
 
 
-def _each(change: Callable[[Settings], Settings], *, asked: Sequence[str] = ()) -> Kept:
-    """``change`` made to every account's settings; ``asked``, the rules each must deny after."""
+def _every_account_edited(
+    deny_edit: Callable[[Settings], Settings], *, asked: Sequence[str] = ()
+) -> Kept:
+    """``deny_edit`` made to every account's settings; ``asked``, the rules each must deny after."""
     written: list[ClaudeAccount] = []
     left: list[tuple[ClaudeAccount, str]] = []
     plain = core.default_account()
     for account in (plain, *core.managed_accounts()):
         try:
-            if _edited(account, sharing.settings_path(plain), change, asked):
+            if _settings_edited(account, sharing.settings_path(plain), deny_edit, asked):
                 written.append(account)
         except (agents.AgentSettingsError, sharing.SharingError, UnicodeError) as exc:
             left.append((account, str(exc)))
@@ -115,13 +119,13 @@ def _each(change: Callable[[Settings], Settings], *, asked: Sequence[str] = ()) 
     return Kept(tuple(written), tuple(left))
 
 
-def _edited(
+def _settings_edited(
     account: ClaudeAccount,
     shared: Path,
-    change: Callable[[Settings], Settings],
+    deny_edit: Callable[[Settings], Settings],
     asked: Sequence[str],
 ) -> bool:
-    """``change`` made to ``account``'s settings.json, and whether that wrote it."""
+    """``deny_edit`` made to ``account``'s settings.json, and whether that wrote it."""
     path = sharing.settings_path(account)
     if not os.path.isdir(account.config_dir):
         return False  # no Claude Code has run there: no folder is made for it
@@ -130,7 +134,7 @@ def _edited(
             return False  # the plain claude's file, written as its own
         raise sharing.SharingError("it is a link, not a file of its own")
     settings = agents.settings_for_write(path)
-    changed = change(settings)
+    changed = deny_edit(settings)
     if not set(asked) <= set(_denied(changed)):
         raise sharing.SharingError("its permissions are not a list of rules Claude Code reads")
     if changed == settings:
@@ -145,7 +149,7 @@ def _denied(settings: Mapping[str, Any]) -> list[str]:
     return [rule for rule in deny if isinstance(rule, str)] if isinstance(deny, list) else []
 
 
-def _without(settings: Settings, gone: set[str]) -> Settings:
+def _deny_without(settings: Settings, gone: set[str]) -> Settings:
     """``settings`` with the rules in ``gone`` out of its deny list, and the list and the
     ``permissions`` left empty by that out with them."""
     if not gone & set(_denied(settings)):

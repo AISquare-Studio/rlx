@@ -942,7 +942,7 @@ class Handler(BaseHTTPRequestHandler):
         name = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]", 1)[0] + "]"
         return name in ("127.0.0.1", "localhost", "[::1]")
 
-    def _foreign(self) -> None:
+    def _bare_refusal(self) -> None:
         """The answer under a Host name that is not loopback's, on every route: a bare 403,
         with no body and no ``Server`` header, so it names nothing to whoever asked. Its body,
         if any, is unread, so the connection closes."""
@@ -955,7 +955,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _refused(self) -> bool:
         if not self._local_host():
-            self._foreign()
+            self._bare_refusal()
             return True
         if not self._authorized():
             self.close_connection = True  # its body is unread
@@ -1013,10 +1013,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         """Claude Code's warm-up (``HEAD`` to its base URL, ``Host: 127.0.0.1:<port>``): a bare
         200, asked without the token as it is sent. Under any other Host name it is refused
-        as every route is (:meth:`_foreign`)."""
+        as every route is (:meth:`_bare_refusal`)."""
         self._fresh()
         if not self._local_host():
-            self._foreign()
+            self._bare_refusal()
             return
         self.send_response(200)
         self.send_header("content-length", "0")
@@ -1052,7 +1052,7 @@ class Handler(BaseHTTPRequestHandler):
     def _prove(self) -> None:
         """The proof that this listener holds the slot's token, asked without it."""
         if not self._local_host():
-            self._foreign()
+            self._bare_refusal()
             return
         nonce = (parse_qs(urlsplit(self.path).query).get("nonce") or [""])[0]
         token = self.server.local_token()

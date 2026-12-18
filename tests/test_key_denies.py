@@ -121,7 +121,9 @@ def test_with_no_ergo_account_no_settings_are_read_or_made(
 ) -> None:
     _kimi_slot()
     before = sharing.settings_path(anthropic).read_bytes()
-    monkeypatch.setattr(key_denies, "_edited", lambda *args: pytest.fail("settings opened"))
+    monkeypatch.setattr(
+        key_denies, "_settings_edited", lambda *args: pytest.fail("settings opened")
+    )
     assert _launch(anthropic) == _launch(None) == ()
     assert sharing.settings_path(anthropic).read_bytes() == before
     assert not sharing.settings_path(core.default_account()).exists()
