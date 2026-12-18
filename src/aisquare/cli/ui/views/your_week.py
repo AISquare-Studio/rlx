@@ -787,9 +787,11 @@ class YourWeekView(VerticalScroll, can_focus=False):
         """Off the UI thread: the page as it is when this runs, and again for as long as it was
         changed meanwhile, so that what is kept last is the latest.
 
-        A press that turns a tick on is tried once. Tried again, it could land after a later one
-        that took the tick off in another window and could not be written either: no file would
-        say so. One that turns a tick off is tried again, as it can show nobody anything."""
+        A press that turns a tick on goes with one write, and is not tried again: it could land
+        after a later one that took the tick off in another window and could not be written
+        either, and no file would say so. A write refused at one press is refused for every tick
+        turned on in it: they are all for the one file. A press that turns a tick off is tried
+        again, as it can show nobody anything."""
         spent: dict[str, float] = {}  # presses that are not tried again: kept, or turned on
         while (wanted := self._wanted) is not None:
             card, choices, seen = self.week or wanted.card, self.choices, self._seen

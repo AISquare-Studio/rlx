@@ -1604,6 +1604,7 @@ def test_a_tick_taken_off_whose_keep_is_refused_is_tried_again_and_lands(
 
 
 @refused_by
+@pytest.mark.parametrize("together", [False, True], ids=["one by one", "in one write"])
 @pytest.mark.parametrize(
     ("before", "presses"),
     [
@@ -1620,10 +1621,14 @@ def test_a_tick_turned_on_whose_keep_is_refused_is_off_again_and_said(
     error: Exception,
     before: dict[str, bool],
     presses: dict[str, bool],
+    together: bool,
 ) -> None:
     """Not tried again: a later press that took it off in another window, refused as well, would
     be on no record. The page shows what the agent has, says so once, and one press turns it on
-    again. A tick taken off with it is still tried until it lands."""
+    again. A tick taken off with it is still tried until it lands.
+
+    ``together``: every press was made before the write that takes them began, as on a machine
+    that starts a thread late; else the first one's was under way by the next."""
     ons = [tick for tick, on in presses.items() if on]
 
     async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
@@ -1635,14 +1640,17 @@ def test_a_tick_turned_on_whose_keep_is_refused_is_off_again_and_said(
         keeps.log.clear()
         keeps.pressed.clear()
         keeps.error, keeps.refusing, keeps.hold_at = error, True, 0
+        if together:
+            view.query_one("#week-line", Input).value = "A line of mine"  # a write of no press
+            assert await until(pilot, keeps.held.is_set, seconds=10)
+        shown = dict(was)
         for tick, on in presses.items():
-            _tick(view, tick, on)
-        assert await until(pilot, keeps.held.is_set, seconds=10)
-        shown = {**was, **presses}
-        assert await until(
-            pilot, lambda: all(getattr(view.choices, t) is on for t, on in shown.items())
-        )
-        await pilot.pause()
+            shown[tick] = on
+            _tick(view, tick, on)  # the page has each before the next: two boxes keep no order
+            assert await until(
+                pilot, lambda: {t: getattr(view.choices, t) for t in maker.TICKS} == shown
+            )
+            assert await until(pilot, keeps.held.is_set, seconds=10)
         keeps.go_on.set()  # every press is made by the time the first is refused
         assert await until(pilot, lambda: bool(keeps.said()), seconds=10)
         for tick in ons:
@@ -1657,7 +1665,8 @@ def test_a_tick_turned_on_whose_keep_is_refused_is_off_again_and_said(
         }
         assert await until(pilot, lambda: _ticks_kept() == left, seconds=10), _ticks_kept()
         await settle_page(app)
-        assert all(keeps.pressed.count(tick) == 1 for tick in ons), "each tried once"
+        # One try each; refused at the first of a write's, the write takes the others with it.
+        assert [t for t in keeps.pressed if t in ons] == (ons[:1] if together else ons)
         for tick in ons:
             _tick(view, tick, True)  # their press again
             await settle_page(app)
