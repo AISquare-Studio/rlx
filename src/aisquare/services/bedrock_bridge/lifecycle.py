@@ -224,13 +224,11 @@ def _ensure(config_dir: Path, config: slot_files.Config, *, wait_s: float) -> Ru
                 if found is not None and (found.get("version") == __version__ or _busy(found)):
                     return _running(config_dir, state.port, state.pid)
                 ours = found is not None or _bridge_of(state, config_dir) is True
-                if ours and _sessions_on(config_dir):  # never its port freed under them
+                sessions = _sessions_on(config_dir) if ours else 0
+                if sessions:  # never its port freed under them
                     if found is not None:  # an older rlx's bridge: kept until they end
                         return _running(config_dir, state.port, state.pid)
-                    raise BridgeError(
-                        "the slot's bridge is not answering, and rlx keeps it while the slot's "
-                        "Claude Code sessions run on it: try again in a moment, or once they end"
-                    )
+                    raise BridgeError(kept_unanswering(sessions))
                 asked = False
                 if found is not None:  # an older rlx's bridge, idle: asked to stop if still so
                     said = _post(state.port, token, STOP_PATH + "?if_idle=1")
@@ -251,13 +249,25 @@ def _ensure(config_dir: Path, config: slot_files.Config, *, wait_s: float) -> Ru
         ) from None
 
 
-def _sessions_on(config_dir: Path) -> bool:
-    """Whether a Claude Code session of the slot runs now (``server.sessions_running``). Its
-    requests go to the port its settings named at its start, so rlx never frees that port
-    under it: another program could take it in the moment before a new bridge binds it."""
+def _sessions_on(config_dir: Path) -> int:
+    """How many Claude Code sessions of the slot run now (``server.sessions_running``). Their
+    requests go to the port their settings named at their start, so rlx never frees that port
+    under them: another program could take it in the moment before a new bridge binds it."""
     from aisquare.services.bedrock_bridge import server  # here, as in _proven: off rlx's start
 
-    return bool(server.sessions_running(config_dir))
+    return len(server.sessions_running(config_dir))
+
+
+def kept_unanswering(sessions: int) -> str:
+    """Why a bridge that does not answer is left running (``sessions`` of the slot's Claude
+    Code sessions run on it), and the way out: one that stays so cannot come back while they
+    run, so they are ended first. Words a person reads; no process is named."""
+    return (
+        "the slot's bridge is not answering, and rlx never ends it while the slot's Claude Code "
+        f"sessions run on it ({sessions} now). If it does not answer again in a moment, end "
+        "those sessions (stop the slot's agents, and quit any other Claude Code on the slot), "
+        "then try again: rlx starts a new bridge then"
+    )
 
 
 def _busy(found: dict[str, Any]) -> bool:
