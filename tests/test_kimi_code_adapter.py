@@ -877,3 +877,35 @@ def test_a_resume_with_no_mode_flag_says_the_mode_its_session_keeps(
     from aisquare.core.agent_adapters import kimi
 
     assert kimi.session_mode(home, "../../etc") is None
+
+
+@pytest.mark.parametrize(
+    ("typed", "runs", "said"),
+    [
+        (["--model", "kimi-code/k3"], ["--model", "kimi-code/k3.1-pro"], "kimi-code/k3"),
+        (["-m", "k3"], ["-m", "k3.1-pro"], "k3"),
+        (["--model=kimi-code/K3"], ["--model=kimi-code/k3.1-pro"], "kimi-code/K3"),
+        (["-mk3", "--yolo"], ["-mk3.1-pro", "--yolo"], "k3"),
+        (["--model", "kimi-code/k3-256k"], ["--model", "kimi-code/k3.1-pro"], "kimi-code/k3-256k"),
+        (["--model", "kimi-code/k3.1-pro"], ["--model", "kimi-code/k3.1-pro"], None),
+        (["--yolo", "--", "--model", "k3"], ["--yolo", "--", "--model", "k3"], None),
+    ],
+)
+def test_a_retired_model_typed_for_a_native_agent_runs_the_one_in_its_place(
+    typed: list[str], runs: list[str], said: str | None
+) -> None:
+    """K3 on a native Kimi Code agent's line runs the id Kimi names in its place, as a saved
+    binding and a Kimi-backed Claude Code slot run it (the review of round 3), and the launch
+    says so; a prompt after ``--`` is the prompt's."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    assert KIMI.native_args(typed) == runs
+    assert KIMI.native_args(runs) == runs
+    if "--" not in typed:
+        assert KIMI.native_choice(typed).model == KIMI.native_choice(runs).model
+    notes = KIMI.role_defaults("coder", binary="kimi", args=typed).notes
+    if said is None:
+        assert notes == []
+    else:
+        assert notes == [claude_kimi.retired_said(said)], notes
+        assert "retired by Kimi" in notes[0] and "k3.1-pro runs in its place" in notes[0]

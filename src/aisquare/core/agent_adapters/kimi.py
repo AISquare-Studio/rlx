@@ -82,6 +82,7 @@ from aisquare.core.agent_adapters.types import (
     command_entry,
     config_home,
     executable_name,
+    option_occurrences,
     option_values,
     package_version,
     payload_cwd,
@@ -605,11 +606,21 @@ class KimiAdapter:
         return None
 
     def native_args(self, args: list[str]) -> list[str]:
-        return list(args)
+        """``args`` with each model Kimi retired (K3) the id Kimi names in its place
+        (``claude_kimi.replacement``), as a Kimi-backed Claude Code slot runs it and a saved
+        setting reads it (``config``): typed on a launch's line too, it runs that one, and
+        :meth:`role_defaults` says so."""
+        out = list(args)
+        for item in option_occurrences(out, *self.model_flags):
+            current = claude_kimi.replacement(item.value)
+            if current is not None:
+                out[item.value_index] = item.prefix + current
+        return out
 
     def native_choice(self, args: Sequence[str]) -> NativeChoice:
         models = option_values(args, *self.model_flags)
-        return NativeChoice(models[-1] if models else None)
+        model = models[-1] if models else None
+        return NativeChoice(claude_kimi.replacement(model) or model)
 
     def validate(self, model: str | None, effort: str | None) -> None:
         if effort is not None:
@@ -645,7 +656,11 @@ class KimiAdapter:
         return []
 
     def role_defaults(self, role: str, *, binary: str, args: Sequence[str]) -> harness.RoleDefaults:
-        return harness.RoleDefaults()
+        """No flags of its own; a note for each model ``args`` name that Kimi retired, which
+        runs as the one Kimi names in its place (:meth:`native_args`)."""
+        named = (value.strip() for value in option_values(args, *self.model_flags))
+        retired = dict.fromkeys(model for model in named if claude_kimi.replacement(model))
+        return harness.RoleDefaults(notes=[claude_kimi.retired_said(model) for model in retired])
 
     def first_prompts_since(
         self, home: Path, cwd: Path, since: datetime, pane: PaneProcesses
