@@ -260,7 +260,7 @@ def test_on_the_owners_box_the_fourth_agent_is_held_naming_the_signal_and_the_re
 ) -> None:
     """The failing-first case: load5 54 on 14 cores admitted every spawn. Three are admitted,
     each with a note; the fourth is refused before any window, with the signal, its value,
-    its threshold and the earliest retry."""
+    its threshold and the earliest retry: 15 s out, said once, and no setting to edit (AD1)."""
     machine.busy()
     admitted = [fleet_service.spawn(project, "coder", worktree=False) for _ in range(3)]
     assert all(
@@ -270,12 +270,13 @@ def test_on_the_owners_box_the_fourth_agent_is_held_naming_the_signal_and_the_re
     with pytest.raises(fleet_service.CapacityRefused) as held:
         _coder(project)
     assert held.value.code == "capacity_busy"
-    assert held.value.retry_at == NOW + timedelta(minutes=5)
+    assert held.value.retry_at == NOW + timedelta(seconds=15)
     message = str(held.value)
     assert "is held, nothing started: it runs 3 live agents (busy_floor = 3)" in message
-    assert "cpu load 3.86 per CPU (load5 54.0 / 14), busy at >= 1 per CPU" in message
-    at = (NOW + timedelta(minutes=5)).astimezone().isoformat(timespec="seconds")
-    assert f"retry at {at} or later (in 5m 00s)" in message
+    assert message.endswith(
+        "cpu load 3.86 per CPU (load5 54.0 / 14), busy at >= 1 per CPU; retry in 15 s"
+    ), message
+    assert message.count("retry") == 1 and "[fleet]" not in message, message
     assert len(tmux.spawned) == 3, "nothing started"
     assert _live(project) == ["coder-1", "coder-2", "coder-3"]
     [hold] = fleet_service.holds()
@@ -357,15 +358,15 @@ def test_a_retry_inside_the_hold_is_held_without_probing_and_after_it_probes(
     with pytest.raises(fleet_service.CapacityRefused):
         _coder(project)
     asked = machine.probes
-    machine.calm()  # the machine calms, but the hold stands for its five minutes (HOLD_MINUTES)
-    now[0] = NOW + timedelta(minutes=3)
+    machine.calm()  # the machine calms, but the hold stands: 15 s, not HOLD_MINUTES (AD1)
+    now[0] = NOW + timedelta(seconds=10)
     with pytest.raises(
-        fleet_service.CapacityRefused, match=r"read 3m 00s ago; retry at .*\(in 2m 00s\)"
+        fleet_service.CapacityRefused, match=r"read 10 s ago; retry in 5 s$"
     ) as again:
         _coder(project)
-    assert again.value.retry_at == NOW + timedelta(minutes=5), "the same hold, not a new one"
+    assert again.value.retry_at == NOW + timedelta(seconds=15), "the same hold, not a new one"
     assert machine.probes == asked, "no probe inside the hold"
-    now[0] = NOW + timedelta(minutes=5)
+    now[0] = NOW + timedelta(seconds=15)
     assert _coder(project).label == "coder-4"
     assert machine.probes == asked + 1, "probed once the hold ran out"
     assert fleet_service.holds() == [], "admitted calm: the hold is forgotten"
@@ -385,7 +386,7 @@ def test_a_retry_after_the_hold_that_still_reads_busy_is_held_anew(
     now[0] = NOW + timedelta(minutes=6)
     with pytest.raises(fleet_service.CapacityRefused) as again:
         _coder(project)
-    assert again.value.retry_at == NOW + timedelta(minutes=11)
+    assert again.value.retry_at == NOW + timedelta(minutes=6, seconds=15)
 
 
 def test_busy_floor_and_hold_minutes_are_settings(
@@ -396,12 +397,17 @@ def test_busy_floor_and_hold_minutes_are_settings(
     now: list[datetime],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _settings(monkeypatch, busy_floor=1, busy_hold_minutes=2)
+    _settings(monkeypatch, busy_floor=1, busy_hold_minutes=0.1)
     machine.busy()
     _coder(project)
     with pytest.raises(fleet_service.CapacityRefused, match="busy_floor = 1") as held:
         _coder(project)
-    assert held.value.retry_at == NOW + timedelta(minutes=2)
+    assert held.value.retry_at == NOW + timedelta(seconds=6), "under 15 s: the setting's"
+    _settings(monkeypatch, busy_floor=1, busy_hold_minutes=2)
+    now[0] = NOW + timedelta(seconds=6)
+    with pytest.raises(fleet_service.CapacityRefused) as longer:
+        _coder(project)
+    assert longer.value.retry_at == now[0] + timedelta(seconds=15), "past 15 s: 15 s (AD1)"
 
 
 def test_a_signal_turned_off_holds_nothing(
@@ -488,7 +494,7 @@ def test_a_naive_unparsable_or_out_of_range_hold_is_unreadable_and_crashes_nothi
         _coder(project)
     assert held.value.code == "capacity_busy"
     [hold] = fleet_service.holds()
-    assert (hold.held_at, hold.until) == (NOW, NOW + timedelta(minutes=5)), "written over it"
+    assert (hold.held_at, hold.until) == (NOW, NOW + timedelta(seconds=15)), "written over it"
 
 
 @pytest.mark.parametrize(
@@ -594,7 +600,7 @@ def test_the_held_row_names_a_project_the_store_has_no_row_for(
 
 @pytest.mark.parametrize(
     ("minutes", "held_for"),
-    [(math.inf, 525_600), (1e12, 525_600), (math.nan, 0.25), (-5.0, 0)],
+    [(math.inf, 15), (1e12, 15), (math.nan, 15), (-5.0, 0)],
 )
 def test_a_hold_past_the_bounds_is_clamped_and_still_refuses(
     tmux: FakeTmux,
@@ -607,8 +613,8 @@ def test_a_hold_past_the_bounds_is_clamped_and_still_refuses(
     held_for: float,
 ) -> None:
     """The second guard, for a settings object changed without validation: clamped to a year
-    (``nan``: the default, 15 s since 0.10.5), the held spawn is the refusal it should be, not an
-    ``OverflowError``."""
+    (``nan``: the default, 15 s since 0.10.5) and then to 15 s (AD1), the held spawn is the
+    refusal it should be, not an ``OverflowError``."""
     config = _settings(monkeypatch)
     config.busy_hold_minutes = minutes  # an assignment pydantic does not validate
     machine.busy()
@@ -616,9 +622,9 @@ def test_a_hold_past_the_bounds_is_clamped_and_still_refuses(
     with pytest.raises(fleet_service.CapacityRefused) as held:
         _coder(project)
     assert held.value.code == "capacity_busy"
-    assert held.value.retry_at == NOW + timedelta(minutes=held_for)
+    assert held.value.retry_at == NOW + timedelta(seconds=held_for)
     [hold] = fleet_service.holds()
-    assert hold.until == NOW + timedelta(minutes=held_for), "and it reads back as a hold"
+    assert hold.until == NOW + timedelta(seconds=held_for), "and it reads back as a hold"
 
 
 def test_json_fleet_spawn_says_capacity_busy_even_with_an_infinite_hold(
@@ -642,7 +648,7 @@ def test_json_fleet_spawn_says_capacity_busy_even_with_an_infinite_hold(
     payload = json.loads(result.stdout)
     assert payload["error"] == "capacity_busy"
     assert "cpu load 3.86 per CPU" in payload["detail"]
-    retry = (NOW + timedelta(minutes=525_600)).isoformat(timespec="seconds")
+    retry = (NOW + timedelta(seconds=15)).isoformat(timespec="seconds")
     assert payload["hint"] == f"retry_at {retry}"
 
 
@@ -797,11 +803,10 @@ def test_a_spawn_that_races_past_the_floor_while_busy_backs_its_row_out(
     # hint) and a hold, so a retry inside it needs no probe and the watcher wakes for it.
     [hold] = fleet_service.holds()
     assert raced.value.retry_at is not None and raced.value.retry_at == hold.until
-    assert hold.until - hold.held_at == timedelta(minutes=5)
+    assert hold.until - hold.held_at == timedelta(seconds=15)
     assert hold.project_id == project.id and "cpu load 3.86 per CPU" in hold.signal
     assert hold.project_name == project_service.display_name(project)
-    assert "retry at " in str(raced.value)
-    assert "while `rlx watch` runs, it wakes this project's manager" in str(raced.value)
+    assert str(raced.value).endswith("; retry in 15 s"), str(raced.value)
     monkeypatch.setattr(tmux, "spawn_window", original)
     asked = machine.probes
     with pytest.raises(fleet_service.CapacityRefused) as again:
@@ -840,7 +845,7 @@ def test_two_checkouts_named_alike_are_matched_by_project_id_not_by_name(
     with pytest.raises(fleet_service.CapacityRefused):
         _coder(project)
     machine.calm()
-    now[0] = NOW + timedelta(minutes=1)
+    now[0] = NOW + timedelta(seconds=10)
     with pytest.raises(fleet_service.CapacityRefused) as still:
         _coder(project)
     assert still.value.code == "capacity_busy", "the hold in force, no probe"
@@ -1032,7 +1037,7 @@ def test_a_calm_machine_admits_busy_burst_past_the_floor_then_holds_the_next(
     """REVIEW-485 M2: with the machine calm, auto had no per-project number, and a fan-out was
     admitted in full before load5 moved. The floor's 3 and then ``busy_burst`` (2) more are
     admitted; the next is held like a busy one, until the oldest admit above the floor is
-    ``busy_hold_minutes`` old."""
+    ``busy_hold_minutes`` old: told to retry in 15 s at most (AD1), and counted again then."""
     _three(project)
     now[0] = NOW + timedelta(minutes=1)
     _coder(project)
@@ -1047,11 +1052,11 @@ def test_a_calm_machine_admits_busy_burst_past_the_floor_then_holds_the_next(
     with pytest.raises(fleet_service.CapacityRefused) as held:
         _coder(project)
     assert held.value.code == "capacity_busy"
-    assert held.value.retry_at == NOW + timedelta(minutes=6), "the oldest admit ages out"
+    assert held.value.retry_at == NOW + timedelta(minutes=3, seconds=15), "15 s at most"
     message = str(held.value)
     assert "is held, nothing started: it runs 5 live agents (busy_floor = 3)" in message
     assert "burst: 2 agents started above busy_floor in the last 5 min, busy_burst = 2" in message
-    assert "busy_burst = 0 in [fleet] turns the guard off" in message
+    assert message.endswith("; retry in 15 s") and "[fleet]" not in message, message
     assert len(tmux.spawned) == 5, "nothing started"
     [hold] = fleet_service.holds()
     assert hold.burst and hold.until == held.value.retry_at and hold.signal.startswith("burst")
@@ -1063,7 +1068,7 @@ def test_a_calm_machine_admits_busy_burst_past_the_floor_then_holds_the_next(
     assert fleet_service.holds() == [], "admitted: the hold is forgotten"
     with pytest.raises(fleet_service.CapacityRefused) as again:
         _coder(project)
-    assert again.value.retry_at == NOW + timedelta(minutes=7)
+    assert again.value.retry_at == NOW + timedelta(minutes=6, seconds=15)
 
 
 def test_below_the_floor_a_project_is_admitted_while_its_burst_is_full(
@@ -1142,7 +1147,8 @@ def test_spawns_that_race_into_the_burst_back_their_row_out(
     assert raced.value.code == "capacity_busy"
     assert tmux.killed == ["%5"] and len(_live(project)) == 4
     [hold] = fleet_service.holds()
-    assert hold.burst and raced.value.retry_at == hold.until == NOW + timedelta(minutes=5)
+    # AD1: an agent's retry is due in 15 s, its admits counted again then.
+    assert hold.burst and raced.value.retry_at == hold.until == NOW + timedelta(seconds=15)
     assert len(_ledger(project)) == 2, "the backed-out row records no admit"
 
 
@@ -1201,7 +1207,7 @@ def test_spawns_started_in_parallel_below_the_floor_settle_to_the_floor_plus_the
     assert len(tmux.killed) == refused, "each backed-out window is killed"
     if refused:
         [hold] = fleet_service.holds()
-        assert hold.burst and hold.until == NOW + timedelta(minutes=5)
+        assert hold.burst and hold.until == NOW + timedelta(seconds=15)  # AD1: 15 s at most
         with pytest.raises(fleet_service.CapacityRefused):
             _coder(project)  # sequential, at 5 live: held before anything starts
         assert len(tmux.killed) == refused
@@ -1251,7 +1257,7 @@ def test_a_busy_machine_under_a_burst_hold_is_refused_for_the_signal_it_reads(
     assert "burst:" not in message
     [hold] = fleet_service.holds()
     assert not hold.burst and hold.held_at == now[0] and "cpu load 3.86" in hold.signal
-    assert held.value.retry_at == hold.until == now[0] + timedelta(minutes=5)
+    assert held.value.retry_at == hold.until == now[0] + timedelta(seconds=15)
     log = paths.aisquare_home() / "fleet" / "admission.jsonl"
     lines = [json.loads(row) for row in log.read_text(encoding="utf-8").splitlines()]
     assert [line["kind"] for line in lines] == ["burst", "busy"]
@@ -1482,7 +1488,7 @@ def test_watch_wakes_once_the_hold_ran_out_and_the_machine_calmed(
         _coder(project)
     watcher = _watcher()
     machine.calm()
-    assert watcher.tick(NOW + timedelta(minutes=4)).new == [], "inside the hold: no wake"
+    assert watcher.tick(NOW + timedelta(seconds=10)).new == [], "inside the hold: no wake"
     machine.busy()
     assert watcher.tick(NOW + timedelta(minutes=6)).new == [], "past it, still busy"
     machine.calm()
@@ -1842,7 +1848,10 @@ def test_the_captain_counts_toward_its_home_busy_floor_and_the_wake_agrees(
 
 #: Each site that counts a project's agents, or every project's, and what it counts them for.
 COUNTS = {
-    "spawn": "the fixed cap and auto admission",
+    # AD1: spawn's admission is its own function, which ``ask_admission`` asks too (a tmux
+    # pane's Adopt, before the agent there is quit).
+    "_admission": "the fixed cap and auto admission (spawn's, and ask_admission's)",
+    "_counted_ids_of": "a person's burst hold: which of its new agents still run",
     "_verify_cap": "the fixed cap's settlement, and the busy floor's",
     "_after_stopping_finished": "auto admission's count after it stopped finished workers",
     "_verify_burst": "the burst's settlement",
@@ -1880,17 +1889,25 @@ def test_every_count_of_a_projects_agents_is_made_by_the_one_function() -> None:
     around = {
         name: sorted(queries & called(functions[name]))
         for name in [*COUNTS, "capacity", "_admit_by_load", "_admit_by_burst"]
-        if name != "spawn" and queries & called(functions[name])
+        if queries & called(functions[name])
     }
     assert not around, f"count the store's rows themselves: {around}"
     written = [
         name for name, fn in functions.items() if "live_fleet_agent_ids_written" in called(fn)
     ]
     assert written == ["_counted_agents"], written
-    lens = [
-        ast.unparse(call)
-        for call in ast.walk(functions["spawn"])
-        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "len"
-    ]
-    assert "len(_counted_agents(store, project.id))" in lens, lens
-    assert not {"len(standing)", "len(live)"} & set(lens), "spawn counts by its own rows"
+    assert "_admission" in called(functions["spawn"]), "spawn admits through the one admission"
+    assert "_admission" in called(functions["ask_admission"])
+
+    def lens(name: str) -> list[str]:
+        return [
+            ast.unparse(call)
+            for call in ast.walk(functions[name])
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "len"
+        ]
+
+    assert "len(_counted_agents(store, project.id))" in lens("_admission"), lens("_admission")
+    for name in ("spawn", "_admission"):
+        assert not {"len(standing)", "len(live)"} & set(lens(name)), f"{name} counts its rows"

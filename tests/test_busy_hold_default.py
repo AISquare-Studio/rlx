@@ -3,7 +3,8 @@
 ``[fleet] busy_hold_minutes`` defaults to 0.25 (``config.BUSY_HOLD_DEFAULT_MINUTES``), the
 owner's own setting made the default: a spawn held while the machine is busy may be tried
 again 15 s later, when the machine is read again, and the burst guard's window on a calm
-machine is the same 15 s. A ``busy_hold_minutes`` in a person's config still wins. A hold or
+machine is the same 15 s. A ``busy_hold_minutes`` in a person's config still wins: it sets the
+burst guard's window, and a shorter hold, while no hold lasts longer than 15 s (AD1). A hold or
 a window under a minute reads in seconds wherever a person meets it (``per 15 s``, ``in 15 s``,
 ``read 10 s ago``), never ``0.25 min`` or ``0m 11s``; a minute or more reads as before. Nothing
 else in admission changed: tests/test_fleet_auto_admission.py times its holds by a person's
@@ -117,20 +118,27 @@ def test_a_busy_hold_minutes_in_the_config_still_wins(
     machine: Machine,
     now: list[datetime],
 ) -> None:
-    """With none set, a held spawn's retry is 15 s out; ``rlx config set
-    fleet.busy_hold_minutes 5`` (the default before 0.10.5) makes it 5 minutes, through the
-    real settings read."""
-    machine.busy()
-    _three(project)
-    with pytest.raises(fleet_service.CapacityRefused) as default:
-        _coder(project)
-    assert default.value.retry_at == NOW + FIFTEEN_SECONDS
+    """``rlx config set fleet.busy_hold_minutes 5`` (the default before 0.10.5), read through
+    the real settings read, makes the burst guard's window 5 minutes: admits a minute apart
+    fill it, where the default's 15 s lets them through
+    (:func:`test_the_burst_guards_window_is_15_seconds_by_default`). Neither hold makes an
+    agent wait longer than 15 s for it (AD1): each retry is 15 s out at most."""
     assert settings_service.set_value("fleet.busy_hold_minutes", "5") == "5.0"
     assert load_config().fleet.busy_hold_minutes == 5
-    now[0] = NOW + FIFTEEN_SECONDS  # the default's hold ran out: the machine is read again
+    _three(project)
+    now[0] = NOW + timedelta(minutes=1)
+    _coder(project)
+    now[0] = NOW + timedelta(minutes=2)
+    _coder(project)
+    with pytest.raises(fleet_service.CapacityRefused) as burst:
+        _coder(project)
+    assert "in the last 5 min" in str(burst.value), str(burst.value)
+    assert burst.value.retry_at == now[0] + FIFTEEN_SECONDS, "not when the burst ages out"
+    machine.busy()
+    now[0] = NOW + timedelta(minutes=10)  # the burst aged out: only the busy machine holds it
     with pytest.raises(fleet_service.CapacityRefused) as held:
         _coder(project)
-    assert held.value.retry_at == now[0] + timedelta(minutes=5)
+    assert held.value.retry_at == now[0] + FIFTEEN_SECONDS, "a busy hold: 15 s at most (AD1)"
 
 
 # --- the words: under a minute, in seconds -------------------------------------------------
@@ -189,8 +197,7 @@ def test_a_busy_holds_refusal_says_its_read_and_retry_in_seconds(
     with pytest.raises(fleet_service.CapacityRefused) as again:
         _coder(project)
     message = str(again.value)
-    assert "read 10 s ago; retry at " in message, message
-    assert " or later (in 5 s)" in message, message
+    assert message.endswith("read 10 s ago; retry in 5 s"), message  # said once (AD1)
     assert "0m" not in message, message
 
 
@@ -213,7 +220,7 @@ def test_a_burst_says_15_s_in_its_refusal_fleet_capacity_and_the_doctor(
         _coder(project)
     message = str(held.value)
     assert "burst: 2 agents started above busy_floor in the last 15 s, busy_burst = 2" in message
-    assert " or later (in 13 s)" in message, message
+    assert message.endswith("; retry in 13 s"), message  # said once (AD1)
     assert "0.25" not in message and "0m" not in message, message
     lines = runner.invoke(app, ["fleet", "capacity"]).stdout.splitlines()
     name = project_service.display_name(project)
