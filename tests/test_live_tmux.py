@@ -365,7 +365,8 @@ next(running)
 srv = fleet.server()
 srv.run("new-session", "-d", "-s", "one", "--", "sleep", "300")
 pids = [srv.run("display-message", "-p", "#{pid}"), srv.run("display-message", "-p", "#{pane_pid}")]
-child = fence.start("import time\\ntime.sleep(300)", env=os.environ)
+child = fence.start("import time\\nprint('up', flush=True)\\ntime.sleep(300)", env=os.environ)
+assert child.stdout.readline() == "up\\n"  # past its fence, which ends it where the folder is gone
 if sys.argv[4] == "gone":
     fence.folder.rename(fence.folder.with_name("away"))
 time.sleep(1)
