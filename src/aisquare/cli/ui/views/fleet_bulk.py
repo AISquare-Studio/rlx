@@ -155,6 +155,25 @@ def bulk_running(app: App[Any]) -> bool:
     return any(worker.name == BULK_WORKER and not worker.is_finished for worker in app.workers)
 
 
+def may_not_start(app: App[Any]) -> bool:
+    """Whether a restart, stop, pause or resume of many agents may not start now, said in a
+    toast: beside another (:func:`bulk_running`), or beside the *Quit…* menu's stop or restart
+    of every agent, or the start's return of those the last quit stopped (``quit_menu.busy``,
+    which keeps those off these). Two at once walk the same agents in the same order."""
+    from aisquare.cli.ui import quit_menu  # it imports this module where it asks
+
+    running = quit_menu.busy(app)
+    if running is None:
+        return False
+    app.notify(
+        f"{running} is still running — wait for that first",
+        severity="warning",
+        timeout=5,
+        markup=False,
+    )
+    return True
+
+
 def count_words(count: int, *, managers_only: bool, dead: int = 0) -> str:
     """``4 managers``, ``1 agent``, ``3 agents (2 running, 1 dead)``: what the confirm button
     names, with how many died when any did (#38)."""

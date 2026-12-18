@@ -69,6 +69,7 @@ from aisquare.cli.ui.views.fleet_bulk import (
     ConfirmBulk,
     agent_toast,
     bulk_running,
+    may_not_start,
     report_toast,
 )
 from aisquare.core import experimental
@@ -268,17 +269,11 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
 
     def ask(self, action: fleet_service.BulkAction) -> None:
         """The dialog for ``action``; on confirm, the action on what it showed."""
-        if self.bulk_running:
-            self.notify(
-                "agents are being restarted, stopped, paused or resumed — wait for that first",
-                severity="warning",
-                timeout=5,
-                markup=False,
-            )
+        if may_not_start(self.app):
             return
 
         def confirmed(plan: fleet_service.BulkPlan | None) -> None:
-            if plan is not None and plan.acts:
+            if plan is not None and plan.acts and not may_not_start(self.app):
                 self._run_bulk(plan)
 
         self.app.push_screen(ConfirmBulk(action), confirmed)

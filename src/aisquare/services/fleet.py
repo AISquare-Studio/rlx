@@ -110,7 +110,7 @@ from aisquare.core.config import (
     replacing_the_former_reviewer_default_first,
 )
 from aisquare.core.ids import new_agent_id
-from aisquare.core.locking import holding
+from aisquare.core.locking import acquire, holding, open_lock_file
 from aisquare.core.places import APP_SETTINGS
 from aisquare.core.process_table import PaneProcesses
 from aisquare.core.spawn import TMP_KEY_ENV, git_env, untraced_env
@@ -167,6 +167,7 @@ from aisquare.services import (
     agent_tmp,
     auto_mode,
     autostop,
+    come_back,
     delivery,
     explainability_ops,
     handoff,
@@ -174,6 +175,7 @@ from aisquare.services import (
     manager_seat,
     model_memory,
     pane_idle,
+    quit_words,
     suspended,
 )
 from aisquare.services import claude_accounts as claude_accounts_service
@@ -996,6 +998,18 @@ class PlacedPane:
         """Send the one tmux ``key`` (``Escape``), no text: a dialog's own key
         (:func:`_dismissed`). Raises ``TmuxError`` as the tmux call does."""
         self.server().send_keys(self.pane_id, key)
+
+    def start_command(self) -> str:
+        """The command tmux started in it (``#{pane_start_command}``). Raises ``TmuxError`` as
+        the tmux call does."""
+        return self.server().run(
+            "display-message", "-p", "-t", self.pane_id, "#{pane_start_command}"
+        )
+
+    def erase(self, typed: str) -> None:
+        """Take back ``typed``, read unsent in the agent's input box, one Backspace for each
+        character (:func:`undo_a_cut_off_stop`). Raises ``TmuxError`` as the tmux call does."""
+        self.server().send_keys(self.pane_id, *["BSpace"] * len(typed))
 
     def name_window(self, name: str) -> None:
         """Name this pane's window ``name`` (:func:`relabel`). Raises ``TmuxError`` as the
@@ -7153,6 +7167,7 @@ def spawn(
             spec=launch_spec,
             session=session,
             label=picked,
+            starter=launch_seal.this_process(),
         )
         unrecorded = launch_seal.write(launch_record)
         if unrecorded is not None:
@@ -11387,7 +11402,9 @@ def _woken_for(store: ContextStore, agent: FleetAgent, *, parked: bool) -> str |
     (AS1) whose own task has closed since comes back with none. It is woken for what is
     addressed to it, or for a task it still holds (its session keeps those claims), or brought
     back by the owner's own Resume; a closed task given as its assignment refused every such
-    wake (``spawn for a task that still needs work``)."""
+    wake (``spawn for a task that still needs work``). So with one rlx's own quit or restart of
+    every agent stopped (QR1, ``services.come_back``): a reviewer that waited after its task was
+    done ran until then, so it comes back."""
     if not parked or agent.task_id is None:
         return agent.task_id
     try:
@@ -14487,6 +14504,7 @@ def _stop_a_paused_agent(
         if auto_parked(store, row) is None and not _the_owners(actor, store):
             raise _paused_by_the_owner(project, row.label)
         _forget_park(store, row.id)
+        come_back.strike(store, [row.id])  # nor does rlx's next start bring it back (QR1)
         stopped = store.mark_fleet_agent_stopped(row.id)
         released, failed = _release_or_say(store, stopped, why="agent stopped")
         wakes = _emit_exit(
@@ -16078,9 +16096,12 @@ def shutdown(
     grace: float = 5.0,
     forget: bool = False,
     actor: str | None = None,
+    keep_pauses: bool = False,
 ) -> ShutdownReport:
     """Stop this project's live agents (every project's with ``project=None``). ``actor`` is
-    who asked, on each ``agent_exited`` (:func:`stop`'s).
+    who asked, on each ``agent_exited`` (:func:`stop`'s). ``keep_pauses`` leaves every
+    ``fleet-paused`` signal as it is: for rlx's own quit, whose agents come back
+    (``services.quit_choices``), so a project the owner paused is still paused when they do.
 
     The one place a row may be ended without tmux confirming its pane died. Every
     other path — ``stop``, ``reap`` — refuses that: a server that cannot be reached
@@ -16174,8 +16195,9 @@ def shutdown(
             )
             phase = "during the final scan for rows spawned during the shutdown"
             _record_late_rows(project, handled, report, config, snapshot=targets)
-            phase = "while reconciling the fleet-paused signals"
-            _clear_pause([current for current, _ in targets], report)
+            if not keep_pauses:
+                phase = "while reconciling the fleet-paused signals"
+                _clear_pause([current for current, _ in targets], report)
 
         try:
             for current, placements in targets:
@@ -17760,6 +17782,117 @@ def _within(path: Path, root: Path) -> bool:
     return inside == top or top in inside.parents
 
 
+def undo_a_cut_off_stop(agent: FleetAgent, state: str) -> None:
+    """Take back what a stop that was cut off left on ``agent``, for rlx's own quit of every
+    agent, killed between its steps (``services.quit_choices``, which knows the stop was its
+    own and is over).
+
+    The hand-over mark on its session (:func:`_mark_handing_over`), which refuses the next
+    stop and restart for :data:`HANDOVER_GRACE`: the session reads ``state`` again, its own
+    from before. And the exit command, typed with its Enter never sent
+    (:meth:`PlacedPane.type_line`): the next stop typed a second one behind it
+    (``/exit/exit``), which exits nothing, and a person's own Enter would have ended the
+    agent. Erased only when the box holds that command and nothing else. Never raises."""
+    if agent.session_id is not None:
+        with suppress(sqlite3.Error), store_session() as store:
+            store.unmark_handover(agent.session_id, state)
+    placement = resolve_place(agent)
+    if not isinstance(placement, Placed):
+        return
+    with suppress(TmuxError, OSError):
+        if not _its_agent(placement.agent, placement.pane.facts()):
+            return
+        left = _exit_left_typed(placement.agent, placement.pane.captured())
+        if left:
+            placement.pane.erase(left)
+
+
+def end_cut_off_starts(agent: FleetAgent, since: datetime) -> int:
+    """Close each window a start of ``agent`` left when it was cut off after it opened the
+    window and before it wrote the row; how many. For rlx's own quit and restart of every agent
+    (``services.quit_choices``), about to start ``agent`` again: that window runs a second copy
+    of it, resuming the same session, on no list, and the next start made the project a second
+    tmux session beside it.
+
+    A start is cut off when the launch record it wrote before its window, since ``since`` and
+    for this project and label, has no row in the store and the process that ran it is gone
+    (``launch_seal.starter_gone``). While that process runs the start is under way, a person's
+    *Resume* say, and is left alone: its window closed, its row would name a dead one. Asked
+    before the row is looked for, so a start that ends well in between is not taken for one cut
+    off. Never raises."""
+    closed = 0
+    with suppress(sqlite3.Error, TmuxError, OSError):
+        cut_off = [
+            record
+            for record in launch_seal.written_since(since)
+            if (record.project_id, record.label) == (agent.project_id, agent.label)
+            and launch_seal.starter_gone(record)
+        ]
+        if not cut_off:
+            return 0
+        with store_session() as store:
+            cut_off = [one for one in cut_off if store.get_fleet_agent(one.id) is None]
+            live = {row.pane_id for row in store.live_fleet_agents()} if cut_off else set()
+        for pane in _windows_of(cut_off, live) if cut_off else []:
+            pane.kill()
+            closed += 1
+    return closed
+
+
+def starts_under_way(since: datetime) -> bool:
+    """Whether any start recorded ``since`` has yet to write its row, its process running: what
+    rlx's own quit (``services.quit_choices``) waits out, as a row written after its last look
+    would name a window it closed, and the agent be on no list. A start refused in a process
+    that runs on reads so too, so the caller bounds its wait."""
+    with suppress(sqlite3.Error, OSError):
+        running = [
+            one for one in launch_seal.written_since(since) if not launch_seal.starter_gone(one)
+        ]
+        if running:
+            with store_session() as store:
+                return any(store.get_fleet_agent(one.id) is None for one in running)
+    return False
+
+
+def _windows_of(
+    cut_off: Sequence[launch_seal.LaunchRecord], live: Collection[str]
+) -> list[PlacedPane]:
+    """The windows the ``cut_off`` starts left on today's server: each in an ``asq-`` session,
+    the fleet's own (:func:`_swept_sessions`), named with the start's label, its command naming
+    the id of its record or of its session. Never a window in a session a person opened there,
+    nor a row's in ``live``."""
+    config = settings()
+    labels = {record.label for record in cut_off}
+    named = {record.id for record in cut_off}
+    named |= {record.session.id for record in cut_off if record.session is not None}
+    found: list[PlacedPane] = []
+    for address in _shutdown_sockets([], config):
+        for session in _swept_sessions(_server_at(address, config), address, config, skip=()):
+            for window in session.panes():
+                if window.name not in labels or window.pane_id in live:
+                    continue
+                pane = PlacedPane(
+                    session.address, window.pane_id, _now(), config, window.server_started
+                )
+                if any(name in pane.start_command() for name in named):
+                    found.append(pane)
+    return found
+
+
+def _exit_left_typed(agent: FleetAgent, rows: Sequence[str]) -> str:
+    """The exit command as it sits unsent in ``agent``'s input box on the screen ``rows``, once
+    or more, or ``""``: read by the agent's own reader (``AgentScreen.input_on_screen``), else
+    off a prompt line that holds nothing else, as the menu of commands a typed ``/`` opens
+    under the box can hide its edge from that reader."""
+    command = exit_command_for(agent)
+    adapter = recorded_adapter(agent.agent)
+    reader = screen_of(adapter).input_on_screen if adapter is not None else None
+    boxes = [reader(rows)] if reader is not None else []
+    prompt = re.compile(rf"^\s*[❯›>]\s*((?:{re.escape(command)})+)\s*$")  # noqa: RUF001
+    boxes += [found[1] for row in claude_screen.strip_escapes(rows) if (found := prompt.match(row))]
+    return next((box for box in boxes if box and not box.replace(command, "")), "")
+
+
 def exit_command_for(agent: FleetAgent) -> str:
     """What ends ``agent``'s session from its prompt, the command :func:`stop` types into its
     pane: its agent's ``AgentAdapter.exit_command``, and :data:`DEFAULT_AGENT`'s for an agent
@@ -18024,6 +18157,8 @@ def restart(
         if agent_id is not None and agent.id != agent_id:
             raise _replaced(project, label, agent, agent_id)
         parked = auto_parked(store, agent) is not None
+        # Stopped by rlx's own quit or restart of every agent, and not back yet (QR1).
+        by_the_quit = come_back.on_the_list(store, agent.id)
         owners = _the_owners(spawned_by, store)
         if _paused_row(agent) and not parked and not owners:
             # An agent may not resume a paused teammate: the pause is the owner's. Auto-stop's
@@ -18055,7 +18190,8 @@ def restart(
             # `spawn`'s refusal for the task (done, dropped, gone from the board), on the
             # board the replacement will read, as `switch` asks it.
             board_and_hub = _board_and_hub(store, current, agent, session)
-            task = _task_for(store, board_and_hub[0], _woken_for(store, agent, parked=parked))
+            wanted = _woken_for(store, agent, parked=parked or by_the_quit)
+            task = _task_for(store, board_and_hub[0], wanted)
         except FleetError as exc:
             raise FleetError(f"cannot {verb} {label!r}: {exc}") from exc
         recent = _handoff_events(store, agent)
@@ -18286,13 +18422,10 @@ def restart(
         if runs_as == "manager" and not experimental.captain_role(agent.role)
         else None
     )
-    # A parked agent whose own task closed comes back for none (`_woken_for`): spawn refuses
-    # a closed task as an assignment.
-    returning = (
-        agent.model_copy(update={"task_id": None})
-        if parked and task is None and agent.task_id is not None
-        else agent
-    )
+    # A parked agent whose own task closed comes back for none (`_woken_for`), and so does one
+    # rlx's quit stopped: spawn refuses a closed task as an assignment.
+    for_none = (parked or by_the_quit) and task is None and agent.task_id is not None
+    returning = agent.model_copy(update={"task_id": None}) if for_none else agent
     try:
         receipt, resumed, more = _respawn(
             project,
@@ -18312,7 +18445,7 @@ def restart(
             ),
             spawned_by=spawned_by,
             size=size,
-            resume_prompt=first_line or _restart_prompt(agent, woken=parked),
+            resume_prompt=first_line or _restart_prompt(agent, woken=parked or for_none),
             told=first_line,
             takes_over=handed_over is not None or paused,
             # Paused, it has no process whose seat and memory its replacement takes over;
@@ -18361,6 +18494,9 @@ def restart(
         with contextlib.suppress(Exception), store_session() as store:
             store.mark_fleet_agent_stopped(agent.id)
             _forget_park(store, agent.id)
+    if by_the_quit:
+        with contextlib.suppress(Exception), store_session() as store:
+            come_back.strike(store, [agent.id])  # it is back
     started = (
         "woken (it had finished and was stopped)"
         if parked
@@ -19869,7 +20005,8 @@ def bulk_plan(
     agents alone (``paused``, the listing's own state for them): every other row is left
     (:data:`NOT_PAUSED`). One whose
     task is done or dropped is acted on all the same, to end its pause (``BulkRow.closes``);
-    a paused manager's is left, as a restart leaves it. A pause takes each project's manager
+    a paused manager's is left, as a restart leaves it. One rlx's own quit stopped is resumed
+    whatever its task (``services.come_back``). A pause takes each project's manager
     first, as a stop does; a resume brings it back last, as a restart does.
 
     ``projects`` keeps the plan to those projects (``fleet pause -P``, a card's menu), each
@@ -19913,6 +20050,8 @@ def bulk_plan(
         # Only the owner ends a pause (`_the_owners`): an agent's resume is refused row by row,
         # before anything is written (review of the #457 fold, m1 and m2).
         owners = action != "resume" or _the_owners(acting_session or "user", store)
+        # What rlx's own quit stopped comes back, its task closed or not (QR1).
+        by_the_quit = come_back.listed_ids(store) if action == "resume" else frozenset()
     # Each project's label heads, from the one read above (`_label_heads` for one project):
     # read again per project, a plan asked the store 1 + N times (last delta review, n6).
     heads_of: dict[str, dict[str, FleetAgent]] = {}
@@ -19940,7 +20079,9 @@ def bulk_plan(
             if managers_only:  # before the board is asked about any coder's task
                 statuses = [status for status in statuses if status.agent.role == "manager"]
             if action == "resume":
-                closed = _closed_tasks([s for s in statuses if s.state == "paused"])
+                closed = _closed_tasks(
+                    [s for s in statuses if s.state == "paused" and s.agent.id not in by_the_quit]
+                )
             else:
                 closed = _closed_tasks(statuses) if action == "restart" else {}
         except Exception as exc:  # one project's listing is its line, never the others'
@@ -20192,6 +20333,41 @@ def _closed_tasks(statuses: Sequence[FleetAgentStatus]) -> dict[str, str]:
     return closed
 
 
+class BesideAQuit(FleetError):
+    """A restart, stop, pause or resume of many agents asked for while rlx stops, restarts or
+    brings back every agent (``services.quit_choices``). Nothing was done."""
+
+    def __init__(self) -> None:
+        super().__init__(quit_words.ALREADY_WORKING)
+
+
+@contextlib.contextmanager
+def _beside_no_quit() -> Iterator[None]:
+    """Keep rlx's own stop, restart and return of every agent (``services.quit_choices``) off for
+    the block, whichever process asks for one, and refuse the block (:class:`BesideAQuit`) while
+    one runs: a *Resume agents* pressed, or ``fleet resume`` typed, during a *Restart agents*
+    started again the agents it was stopping (board 13247). Their lock, shared, so two of these
+    run beside each other as they always did. A home that takes no lock refuses nobody, and
+    Windows, where rlx runs no agents, has no shared one: the block is refused there, and keeps
+    nobody off."""
+    held: int | None = None
+    try:
+        try:
+            lock = paths.quit_choices_lock_path()
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            held = open_lock_file(lock, mode=0o600)
+            acquire(held, wait_s=0, shared=True)
+        except TimeoutError:
+            raise BesideAQuit from None
+        except OSError:
+            pass  # no lock to be had here: nobody is kept off, as before there was one
+        yield
+    finally:
+        if held is not None:
+            os.close(held)
+
+
+@_beside_no_quit()
 def bulk(
     action: BulkAction,
     *,
@@ -20212,6 +20388,9 @@ def bulk(
     resumes its session when its transcript is on disk. One agent's failure is its own
     receipt, never the end of the rest. ``on_receipt`` is called with each receipt as it is
     made, in this thread: the CLI prints it, asq toasts it.
+
+    Never beside rlx's own stop, restart or return of every agent: refused, nothing done
+    (:class:`BesideAQuit`), and those are refused while this runs.
 
     ``shown`` is the plan a person confirmed (asq's dialog). The plan is read again here
     all the same, and only the rows ``shown`` acts on are acted on: an agent started since
