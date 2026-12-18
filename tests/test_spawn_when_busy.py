@@ -132,7 +132,9 @@ def test_a_persons_press_reads_the_machine_afresh_inside_an_agents_hold(
     now: list[datetime],
 ) -> None:
     """An agent's spawn inside the hold is answered by the hold, without a probe; the person's
-    press seconds later reads the machine itself, which has calmed, and spawns."""
+    press seconds later reads the machine itself, which has calmed, and spawns. A person's
+    saved busy_hold_minutes (5 here) changes nothing for a press."""
+    assert load_config().fleet.busy_hold_minutes == 5
     machine.busy()
     _at_the_floor(project)
     with pytest.raises(fleet_service.CapacityRefused):
@@ -497,6 +499,19 @@ def test_an_agents_spawn_held_by_the_burst_guard_retries_in_15_s_and_is_counted_
     now[0] = NOW + timedelta(minutes=6)  # the first admit is five minutes old
     assert _coder(project).label == "coder-6"
     assert len(tmux.spawned) == 6
+
+
+def test_setting_the_busy_hold_says_agents_still_wait_15_s_at_most() -> None:
+    """``rlx config set fleet.busy_hold_minutes 5`` (0.10.5's way to keep the old hold) says
+    what it now changes: how long a burst counts, never how long an agent waits."""
+    result = CliRunner().invoke(app, ["config", "set", "fleet.busy_hold_minutes", "5"])
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.stdout.split())
+    assert "Agents held while the machine is busy still wait 15 s at most" in said, said
+    assert "how long a burst of new agents counts (5 min)" in said, said
+    assert "never longer" in said, said
+    shorter = CliRunner().invoke(app, ["config", "set", "fleet.busy_hold_minutes", "0.1"])
+    assert "counts (6 s)" in " ".join(shorter.stdout.split()), shorter.output
 
 
 def test_the_clis_json_says_a_retry_15_s_out(
