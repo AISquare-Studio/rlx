@@ -75,7 +75,7 @@ import importlib
 import logging
 import os
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -429,6 +429,8 @@ class Stopped:
     left_running: tuple[FleetAgent, ...] = ()
     """The agents of :attr:`left`."""
     server: ServerEnd = field(default_factory=lambda: ServerEnd("none"))
+    on_tasks: dict[str, set[str]] = field(default_factory=dict, repr=False)
+    """The tasks each session was on, by its id, as it was last paused (:func:`_tasks_held`)."""
     recorded: tuple[Kept, ...] = ()
     """Everyone on the list now: these, and any an earlier stop left."""
 
@@ -547,6 +549,7 @@ def _stop_all(on_step: Step | None) -> Stopped:
         return result
     _hold_the_revives()
     began = datetime.now(tz=UTC)
+    result.on_tasks = _tasks_held()
     for kept in _waiting_or_none(result):
         if not kept.ended:  # a stop was killed on it, and is over: this turn is ours
             with contextlib.suppress(Exception):  # it is stopped with the rest all the same
@@ -568,6 +571,21 @@ def _stop_all(on_step: Step | None) -> Stopped:
     result.recorded = _waiting_or_none(result)
     _hold_the_revives(ending=True)
     return result
+
+
+def _tasks_held(project_id: str | None = None) -> dict[str, set[str]]:
+    """The tasks in progress, by the session each is claimed by: every project's, or one's."""
+    held: dict[str, set[str]] = {}
+    with contextlib.suppress(Exception), store_session() as store:
+        ids = (
+            [project.id for project in store.list_projects(all=True, include_forgotten=True)]
+            if project_id is None
+            else [project_id]
+        )
+        for task in (task for one in ids for task in store.team_tasks(one, status="doing")):
+            if task.claimed_by is not None:
+                held.setdefault(task.claimed_by, set()).add(task.id)
+    return held
 
 
 def _pause_who_runs(
@@ -607,6 +625,9 @@ def _pause_one(
         _list(result, agent, state, paused=False)
     else:
         result.paused.append(receipt.agent)
+        if agent.session_id is not None:  # what it finished, or took up, before this
+            held = _tasks_held(project.id).get(agent.session_id, set())
+            result.on_tasks[agent.session_id] = held
 
 
 def _started_meanwhile(result: Stopped, began: datetime) -> bool:
@@ -670,11 +691,12 @@ def _strike(agent_id: str) -> None:
         come_back.strike(store, [agent_id])
 
 
-def _as_paused(agent: FleetAgent) -> bool:
-    """Record ``agent``, which this module's shutdown stopped, as paused, its claims kept, so
-    that a *Resume agents* finds it while it waits to come back, and no reap takes its tree."""
+def _as_paused(agent: FleetAgent, held: Collection[str] = (), *, actor: str | None = None) -> bool:
+    """Record ``agent``, which this module's shutdown stopped, as paused, its claims kept
+    (``held``), so that a *Resume agents* finds it while it waits to come back, and no reap
+    takes its tree."""
     with contextlib.suppress(Exception):
-        return fleet_service.pause_over_a_stop(agent) is not None
+        return fleet_service.pause_over_a_stop(agent, held=held, actor=actor) is not None
     return False
 
 
@@ -711,7 +733,8 @@ def _shutdown(result: Stopped, not_paused: dict[str, tuple[str, str]]) -> bool:
             continue
         result.stopped.append(agent)
         not_paused.pop(agent.id, None)
-        _list(result, agent, "waiting", paused=_as_paused(agent))
+        held = result.on_tasks.get(agent.session_id or "", set())
+        _list(result, agent, "waiting", paused=_as_paused(agent, held, actor=ACTOR))
     result.left.clear()  # this look says who is left, an earlier one no more
     result.left_running = tuple(row.agent for row in report.failed)
     for row in report.failed:

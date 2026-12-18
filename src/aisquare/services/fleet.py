@@ -762,9 +762,10 @@ class ShutdownReport:
     that the rest of the fleet was left as it was. Rows before it are ended and
     their claims released, committed row by row, so the report is owed even
     then — it travels on :class:`FleetInterrupted` (round 5)."""
-    keeps_claims: bool = False
+    coming_back: bool = False
     """The agents it ends come back (``shutdown``'s ``coming_back``), so no claim of theirs is
-    released: offered to the board, the task of an agent that returns to it went to another."""
+    released, and no exit announced: offered to the board, the task of an agent that returns to
+    it went to another."""
     late_scan_failed: str | None = None
     """Why the final re-read of live rows did not happen (a store that refused).
     A scan that did not run cannot vouch for anything, so every project in the
@@ -14386,7 +14387,7 @@ def _stop_row(
     reason: str | None = None,
     ended_by: EndedBy = "stopped",
     paused: bool = False,
-    keep_claims: bool = False,
+    comes_back: bool = False,
 ) -> StopReceipt:
     """``/exit`` the agent in ``agent``'s pane, wait ``grace`` seconds, then kill its window.
 
@@ -14444,8 +14445,9 @@ def _stop_row(
     (:func:`_mark_stopping`): a listing between the ``/exit`` and the end leaves the row to
     this stop, and the needs model rings for nothing.
 
-    ``keep_claims`` leaves the session's claims on it: rlx's own quit, which brings the agent
-    back (``shutdown``'s ``coming_back``).
+    ``comes_back`` is rlx's own quit, which brings the agent back (``shutdown``'s
+    ``coming_back``): its session keeps its claims, and no ``agent_exited`` goes out, as nothing
+    finished.
 
     ``nudge=False`` is a RESTART's, as for :func:`_end_dead_rows`: the exit is
     still announced, but the manager is not woken for an agent that is coming
@@ -14697,7 +14699,7 @@ def _stop_row(
                         current = store.mark_fleet_agent_stopped(current.id)
                     given = (
                         ([], None)
-                        if keep_claims
+                        if comes_back
                         else _release_or_say(store, current, why="agent stopped")
                     )
                     return StopReceipt(current, *given, dismissed=dismissed)
@@ -14729,9 +14731,8 @@ def _stop_row(
             released: list[TeamTask] = []
             release_failed: str | None = None
             wakes = False
-            if not handover:
-                if not keep_claims:
-                    released, release_failed = _release_or_say(store, ended, why="agent stopped")
+            if not handover and not comes_back:
+                released, release_failed = _release_or_say(store, ended, why="agent stopped")
                 wakes = _emit_exit(
                     store, ended, actor=actor, force=force, released=len(released), reason=reason
                 ) and not _managers_own(store, ended, actor)
@@ -15729,7 +15730,7 @@ def _release_in(store: ContextStore, agent: FleetAgent, report: ShutdownReport) 
     the release, not the report — and is NAMED in it (``release_failures``),
     where a ``suppress(Exception)`` used to leave the stuck claim unmentioned.
     """
-    if report.keeps_claims:
+    if report.coming_back:
         return
     released, failed = _release_or_say(store, agent, why="fleet shutdown")
     _count_release(report, agent, released, failed)
@@ -15782,7 +15783,8 @@ def _record_self_exit(agent: FleetAgent, dead_status: int | None, report: Shutdo
             store.end_fleet_agent(agent.id, exit_status=dead_status, ended_by="stopped")
             ended = store.mark_fleet_agent_stopped(agent.id)
             _release_in(store, ended, report)
-            _emit_exit(store, ended)
+            if not report.coming_back:
+                _emit_exit(store, ended)
     except Exception as exc:  # a vanished row (KeyError), a locked store
         report.failed.append(ShutdownRow(agent, f"its row could not be ended ({exc})"))
         _not_down(report, agent.project_id)
@@ -15955,7 +15957,7 @@ def _shutdown_row(
             placement=placement,
             beside=beside,
             actor=actor,
-            keep_claims=report.keeps_claims,
+            comes_back=report.coming_back,
         )
     except NoSuchAgent as exc:
         _row_that_went_away(agent, str(exc), report)
@@ -16567,7 +16569,7 @@ def shutdown(
     tmux (round 28 of #257).
     """
     config = settings()
-    report = ShutdownReport(keeps_claims=coming_back)
+    report = ShutdownReport(coming_back=coming_back)
     # Where the run is, for the one sentence an interrupt owes: every
     # KeyboardInterrupt inside this function — before the first row, during a
     # row's stop, in the kill phase, the late scan or the pause pass — raises
@@ -20170,25 +20172,39 @@ def pause_agent(
             with suppress(Exception):  # the courtesy, not the record
                 _emit_exit(store, ended, actor=actor, reason=finished, parked=True)
         elif _paused_row(ended):
-            resume = project_service.fleet_command("resume", project)
-            with suppress(Exception):  # the courtesy, not the record
-                _team()._emit(
-                    store,
-                    _board_of_row(ended),
-                    "agent_paused",
-                    f"{ended.label} paused — its claims, worktree and session are kept; "
-                    f"`{resume}` brings it back",
-                    session_id=ended.session_id,
-                    actor=actor,
-                )
+            _say_paused(store, project, ended, actor)
     return replace(receipt, agent=ended)
 
 
-def pause_over_a_stop(agent: FleetAgent) -> FleetAgent | None:
+def _say_paused(
+    store: ContextStore, project: ProjectInfo, ended: FleetAgent, actor: str | None
+) -> None:
+    resume = project_service.fleet_command("resume", project)
+    with suppress(Exception):  # the courtesy, not the record
+        _team()._emit(
+            store,
+            _board_of_row(ended),
+            "agent_paused",
+            f"{ended.label} paused — its claims, worktree and session are kept; "
+            f"`{resume}` brings it back",
+            session_id=ended.session_id,
+            actor=actor,
+        )
+
+
+def pause_over_a_stop(
+    agent: FleetAgent, *, held: Collection[str] = (), actor: str | None = None
+) -> FleetAgent | None:
     """Record ``agent``, which rlx's own quit has stopped through its shutdown, as paused
     (``services.quit_choices``): as :func:`pause_agent` leaves one, so a *Resume agents* finds
     it, no reap takes its tree, and its claims, which that shutdown kept (``coming_back``), are
-    leased to it for as long as it waits. ``None`` when its row had not ended."""
+    leased to it for as long as it waits. ``None`` when its row had not ended.
+
+    ``held`` is the tasks its session had as it was last paused. One that is free now is given
+    back: resumed, and its window closed under it a moment later, its own ``SessionEnd`` found
+    its row live and no mark on its session, and released it before the shutdown could end the
+    row (board 13546). One that another has taken since is theirs. ``actor`` is who asked, for
+    the board to say so as a pause does; ``None`` says nothing."""
     with store_session() as store:
         ended = store.mark_fleet_agent_paused(agent.id, over_a_stop=True)
         if ended is not None and ended.session_id is not None:
@@ -20197,7 +20213,31 @@ def pause_over_a_stop(agent: FleetAgent) -> FleetAgent | None:
                 if session is not None and session.ended_at is None:
                     store.end_session(ended.session_id, release_claims=False)
                 store.renew_leases(ended.session_id, _now() + PAUSED_LEASE)
+                for task_id in held:
+                    _give_back(store, task_id, ended)
+    if ended is not None and actor is not None:
+        with suppress(Exception):  # said once it is paused, whatever becomes of the saying
+            project = project_of(ended)
+            with store_session() as store:
+                _say_paused(store, project, ended, actor)
     return ended
+
+
+def _give_back(store: ContextStore, task_id: str, agent: FleetAgent) -> None:
+    """``task_id`` back on the paused ``agent``'s session, if nobody has it."""
+    task = store.get_task(task_id)
+    if task is None or task.status != "todo" or agent.session_id is None:
+        return
+    if store.claim_task(task_id, agent.session_id, _now() + PAUSED_LEASE):
+        with suppress(Exception):  # the courtesy, not the record
+            _team()._emit(
+                store,
+                task.project_id,
+                "task_claimed",
+                f"{task.title} (still {agent.label}'s, which comes back)",
+                session_id=agent.session_id,
+                task_id=task_id,
+            )
 
 
 # --- every agent at once: ``fleet restart|stop --all``, ``fleet pause|resume`` and Settings ▸ Fleet

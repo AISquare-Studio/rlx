@@ -61,6 +61,7 @@ from aisquare.services import (
     tray,
 )
 from aisquare.services import fleet as fleet_service
+from aisquare.services import team as team_service
 from aisquare.services.tray import (
     QUIT,
     QUIT_AND_STOP,
@@ -401,6 +402,11 @@ def test_one_the_pause_fails_on_is_stopped_by_the_shutdown_and_resume_agents_fin
     assert stopped.count == 5 and stopped.failed == [] and len(stopped.recorded) == 5
     assert _row(crew.reviewer.id).paused_at is not None
     assert _is_on(crew.review, crew.reviewer, for_days=1000), "held for it however long it waits"
+    assert _events(crew.fleet.alpha, "agent_exited") == [], "nothing finished: no manager is woken"
+    said = [
+        line for line in _events(crew.fleet.alpha, "agent_paused") if crew.reviewer.label in line
+    ]
+    assert len(said) == 1, "the board says it is paused, as a pause does"
     fleet_service.reap(crew.fleet.alpha)
     assert Path(crew.reviewer.cwd).is_dir(), "kept, as a paused one's tree is"
     report = fleet_service.bulk("resume")
@@ -425,6 +431,7 @@ def _is_on(task: TeamTask, agent: FleetAgent, *, for_days: int = 0) -> bool:
         "during the pauses",
         "before its session is closed",
         "as its session is closed",
+        "and its own exit lets its task go",
         "after it",
         "every time",
     ],
@@ -438,12 +445,18 @@ def test_an_agent_resumed_during_a_stop_keeps_its_task_and_counts_once(
 
     As its session is closed: its window goes before its row is written, so there is nothing to
     pause, and the shutdown's own last scan records it (``ShutdownReport.recorded``). The server
-    is still up then for an agent that would not pause, beta's manager."""
+    is still up then for an agent that would not pause, beta's manager.
+
+    And its own exit lets its task go: resumed a moment earlier, its row is live and its session
+    under no mark as its window closes, so its ``SessionEnd`` hook releases its task before the
+    shutdown can end the row (tester-qr1 forced it, 5 of 5: board 13546)."""
     pause, close = fleet_service.pause_agent, fleet_service._kill_fleet_sessions
     write, shutdown = fleet_service._write_row, fleet_service.shutdown
     resumed: list[str] = []
     closing: list[Any] = []
     recorded: list[str] = []
+    let_go: list[str] = []
+    needs_the_server = ("as its session is closed", "and its own exit lets its task go")
 
     def resume(at: str) -> None:
         waits = _newest(crew.fleet.alpha, crew.reviewer.label)
@@ -455,7 +468,7 @@ def test_an_agent_resumed_during_a_stop_keeps_its_task_and_counts_once(
         )
 
     def paused(where: ProjectInfo, label: str, **kwargs: Any) -> Any:
-        if when == "as its session is closed" and (where.id, label) == (
+        if when in needs_the_server and (where.id, label) == (
             crew.fleet.beta.id,
             fleet_service.MANAGER_LABEL,
         ):
@@ -468,8 +481,14 @@ def test_an_agent_resumed_during_a_stop_keeps_its_task_and_counts_once(
         resume("before its session is closed")
         closing.append(lambda: close(*args, **kwargs))
         resume("as its session is closed")
+        if when != "every time":  # one more than the stop looks again for
+            resume("and its own exit lets its task go")
         while closing:
             closing.pop()()
+        if when == "and its own exit lets its task go" and not let_go:
+            assert crew.reviewer.session_id is not None
+            team_service.hook_session_end(crew.reviewer.session_id, crew.reviewer.cwd)
+            let_go.append(_task(crew.review).status)
         resume("after it")
 
     def written(*args: Any, **kwargs: Any) -> Any:
@@ -498,7 +517,9 @@ def test_an_agent_resumed_during_a_stop_keeps_its_task_and_counts_once(
         stopped = quit_choices.restart_agents().stopped
 
     assert len(resumed) == (4 if when == "every time" else 1), "the premise"
-    if when == "as its session is closed":
+    if when == "and its own exit lets its task go":
+        assert let_go == ["todo"], "the premise: its hook gave the task to the board"
+    if when in needs_the_server:
         assert recorded == [crew.reviewer.label], "the premise: the shutdown recorded it itself"
     exits = _events(crew.fleet.alpha, "agent_exited")
     assert exits == [], "nothing finished: no manager is woken for it"
@@ -544,6 +565,25 @@ def test_an_agent_resumed_that_then_would_not_stop_is_left_running_alone(
         "stopped 4 agents in 2 projects",
         f"left running: {who}: tmux refused",
     ]
+
+
+def test_a_task_another_took_meanwhile_stays_theirs(crew: Crew) -> None:
+    """Let go by the agent's own exit, and claimed by a looper before the stop had recorded it."""
+    held = {crew.review.id}
+    with store_session() as store:
+        store.end_fleet_agent(crew.reviewer.id, ended_by="stopped")
+        assert crew.reviewer.session_id is not None
+        store.release_claims(crew.reviewer.session_id)
+    other = crew.agents["alpha/manager"]
+    _claim(other, crew.review)
+
+    paused = fleet_service.pause_over_a_stop(crew.reviewer, held=held)
+
+    assert paused is not None and paused.paused_at is not None
+    assert _task(crew.review).claimed_by == other.session_id
+    _close(crew.review, "done")
+    fleet_service.pause_over_a_stop(crew.reviewer, held=held)
+    assert _task(crew.review).status == "done", "nor is one that is finished taken up again"
 
 
 def test_a_plain_shutdown_still_hands_the_tasks_back(crew: Crew) -> None:
