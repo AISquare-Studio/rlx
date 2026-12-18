@@ -6258,6 +6258,7 @@ def _waited_reads() -> dict[str, str]:
         your_week.SHOW_WORKER: "the folder's window",
         MADE_WORKER: "the look at what your agent made",
         your_week.ACCOUNT_WORKER: "the account your agent would run on",
+        your_week.LOOK_WORKER: "the look at your card's choices",
     }
 
 

@@ -1149,15 +1149,29 @@ def _names_pressed(on: bool, at: float | None = None) -> bool:
 def test_the_latest_press_wins_whichever_is_written_last(
     monkeypatch: pytest.MonkeyPatch, clock: dict[str, float]
 ) -> None:
-    """A press whose write failed is tried again, and so can land after one made later."""
+    """A press whose write had to wait for another's can land after one made later."""
     _start(monkeypatch, CardChoices(names=False))
     _there()
-    clock["now"] = 1_010.0
-    assert _names_pressed(True, at=1_001.0) is True
-    assert _names_pressed(False, at=1_005.0) is False
-    assert _names_pressed(True, at=1_003.0) is False, "pressed before it was taken off"
+    clock["now"] = 1_002.0
+    assert _names_pressed(True, at=1_000.5) is True
+    assert _names_pressed(False, at=1_001.5) is False
+    assert _names_pressed(True, at=1_001.0) is False, "pressed before it was taken off"
+    assert _names_pressed(True, at=1_001.2) is False, "and the one before it is no later press"
     assert _names_pressed(True) is True, "their press since"
-    assert _names_pressed(False, at=1_002.0) is False, "a tick taken off, however late, is off"
+    assert _names_pressed(False, at=1_001.7) is False, "a tick taken off, however late, is off"
+
+
+def test_a_press_turns_a_tick_on_for_a_moment_only(
+    monkeypatch: pytest.MonkeyPatch, clock: dict[str, float]
+) -> None:
+    """One that took the tick off since, and could not be written, is on no record. So an old
+    press turns nothing on, whatever the record says; one that turns a tick off always does."""
+    _start(monkeypatch, CardChoices(names=False))
+    _there()
+    clock["now"] = 1_100.0
+    assert _names_pressed(True, at=1_099.9 - maker.TURNS_ON_FOR) is False
+    assert _names_pressed(True, at=1_100.1 - maker.TURNS_ON_FOR) is True
+    assert _names_pressed(False, at=1_001.0) is False
 
 
 def test_a_press_from_before_start_turns_nothing_on(
@@ -1178,6 +1192,31 @@ def test_a_clock_set_back_does_not_hold_their_presses_off(
     assert _names_pressed(False) is False
     clock["now"] -= 600.0
     assert _names_pressed(True) is True
+
+
+@pytest.mark.parametrize("back", [0.5, 1.5, 3_600.0])
+def test_a_clock_set_back_lets_no_older_press_turn_a_tick_on(
+    monkeypatch: pytest.MonkeyPatch, clock: dict[str, float], back: float
+) -> None:
+    """On, its write waiting; off, in another window, which lands; the clock is set back, by a
+    little or a lot, and only then does the first one land."""
+    _start(monkeypatch, CardChoices(names=False))
+    _there()
+    clock["now"] = 1_002.0
+    assert _names_pressed(False, at=1_001.9) is False
+    clock["now"] -= back
+    assert _names_pressed(True, at=1_001.0) is False
+
+
+def test_what_the_agent_reads_is_the_answer_to_a_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    on = CardChoices(names=True)
+    assert maker.page_now(week(), on, pressed="names") is None, "no card is being made"
+    _start(monkeypatch, CardChoices(names=False))
+    assert maker.page_now(week(), on, pressed="names") is None, "nor without their agent"
+    _there()
+    for pressed, names in ((None, False), ("names", True)):
+        reads = maker.page_now(week(), on, pressed=pressed)
+        assert reads is not None and reads == maker.ticks_kept() and reads.names is names
 
 
 def test_page_kept_says_whether_the_agent_reads_the_page(monkeypatch: pytest.MonkeyPatch) -> None:

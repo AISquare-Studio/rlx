@@ -333,6 +333,11 @@ def _keeping() -> Iterator[None]:
 TICKS = ("hours", "names", "mark")
 """What the picture may show of the person: the ticks a page's press alone may turn on."""
 
+TURNS_ON_FOR = 3.0
+"""Seconds after it was made that a press may still turn its tick on. A press that took the tick
+off in another window since, and could not be written, is on no record; but its page tries it for
+longer than this before it gives it up (``your_week.KEEP_TRIES``), so no older press comes after."""
+
 
 def page_now(
     week: Highlight,
@@ -341,8 +346,9 @@ def page_now(
     seen: str = "",
     pressed: str | None = None,
     at: float | None = None,
-) -> None:
-    """The page as it is now, kept for what the agent opens for the person, while it makes a card.
+) -> CardChoices | None:
+    """The page as it is now, kept for what the agent opens for the person, while it makes a card:
+    the choices the agent reads from then on, or ``None`` when no card is being made.
 
     Its privacy ticks (:data:`TICKS`) whatever period the page shows: they are one choice. The one
     the person just pressed (``pressed``) is taken as the page shows it; every other only ever
@@ -350,8 +356,9 @@ def page_now(
     tick on but its own press. Two windows on one home show two pages, one of them stale: its press
     of the mark must not turn the hours back on.
 
-    ``at``: when it was pressed (``time.time()``; now, when not said). A press that had to be
-    tried again comes late: it turns nothing on that was pressed since, in any window.
+    ``at``: when it was pressed (``time.time()``; now, when not said). A press can come late, after
+    a wait for another window's write: it turns nothing on that was pressed since, in any window,
+    nor anything once it is older than :data:`TURNS_ON_FOR`. However late, it turns its tick off.
 
     Names, turned on, name the agent's period's projects: the page's own when it shows that period,
     else those the agent was told of at *Start* (none, unless names were on then).
@@ -369,12 +376,14 @@ def page_now(
     except Exception:
         agent_there = True
     if not agent_there:
-        return
+        return None
     with _keeping():
         body = _read(_kept_path())
         now = _as_the_page(body, week, choices, seen=seen, pressed=pressed, at=moment)
-        if now is not None:
-            _write(_kept_path(), now)
+        if now is None:
+            return None
+        _write(_kept_path(), now)
+        return _choices_in(now)
 
 
 def page_kept(
@@ -414,15 +423,16 @@ def _as_the_page(
     was = _choices_in(body)
     times = body.get("pressed")
     presses = dict(times) if isinstance(times, dict) else {}
-    last = presses.get(pressed)
-    # A time still to come is no press of theirs: the clock was set back.
-    late = isinstance(last, (int, float)) and at < last <= time.time()
+    last, now = presses.get(pressed), time.time()
+    # A time on record that is further ahead than a press lasts is of a clock since set back: it
+    # says nothing of a press made now. Nearer, it may be a later press than this one.
+    late = isinstance(last, (int, float)) and at < last <= now + TURNS_ON_FOR
     if pressed is not None and not late:
         presses[pressed] = at
-    ticks = {
-        tick: getattr(choices, tick)
-        if tick == pressed and not late
-        else getattr(choices, tick) and getattr(was, tick)
+    # Nor does a press from before the clock was set back, whose age nobody can tell, turn one on.
+    turns_on = not late and 0 <= now - at <= TURNS_ON_FOR
+    ticks: dict[str, Any] = {
+        tick: getattr(choices, tick) and (getattr(was, tick) or (tick == pressed and turns_on))
         for tick in TICKS
     }
     same = there.key == week.key

@@ -27,11 +27,11 @@ import contextlib
 import logging
 import textwrap
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from rich.style import Style
 from rich.text import Text
@@ -81,8 +81,32 @@ NOT_KEPT_AT_QUIT = (
 )
 """For the log, which at quit is the person's terminal: the page is gone by then."""
 PLACE_WORKER = "your-week-place"
+LOOK_WORKER = "your-week-look"
 
 VIEW_ID = "your-week"
+
+
+TICK_NAMES = {
+    "hours": "Show when I worked",
+    "names": "Name my projects",
+    "mark": "rlx's mark",
+}
+"""The ticks of ``maker.TICKS``, as the page names them."""
+
+
+def off_for_the_agent(ticks: Iterable[str]) -> str:
+    """What the page says of ``ticks`` it showed on and their agent reads off: their press did not
+    reach it, or another window turned them off."""
+    named = [TICK_NAMES[tick] for tick in ticks]
+    if len(named) == 1:
+        return (
+            f"{named[0]} is off for your agent, so it is off here too. Turn it on again if you "
+            "want it on your card."
+        )
+    return (
+        f"{', '.join(named[:-1])} and {named[-1]} are off for your agent, so they are off here "
+        "too. Turn them on again if you want them on your card."
+    )
 
 
 @dataclass(frozen=True, eq=False)
@@ -92,11 +116,16 @@ class Wanted:
     card: Highlight
     """The card it was made on: a keep tried again has it, whatever the page shows by then."""
     presses: Mapping[str, float]
-    """The ticks pressed and not known kept (``maker.TICKS``), each with when."""
+    """The ticks pressed and still to be kept (``maker.TICKS``), each with when."""
 
     def ticks(self) -> list[tuple[str | None, float | None]]:
         """Each press to keep; one keep with none pressed, when there is none."""
         return [*self.presses.items()] or [(None, None)]
+
+    def without(self, spent: Mapping[str, float]) -> Wanted:
+        """The same change, less the presses in ``spent``; one of the same tick made since stays."""
+        left = {tick: at for tick, at in self.presses.items() if spent.get(tick) != at}
+        return Wanted(self.card, left)
 
 
 Loader = Callable[[Period, int, bool], Highlight]
@@ -421,6 +450,9 @@ class YourWeekView(VerticalScroll, can_focus=False):
         """What their agent made for this period."""
         self.agent: FleetAgent | None = None
         """Their agent, while it is there."""
+        self._met: str | None = None
+        """The agent, by its row's id, whose ticks this page has taken or started it with: one that
+        goes off since was turned off after that, and is said."""
         self.saved: Path | None = None
         self._own_line = False
         """The line was typed, or left out: no suggestion takes its place."""
@@ -660,6 +692,7 @@ class YourWeekView(VerticalScroll, can_focus=False):
         if asked != self._asked or not self.is_attached:
             return
         self.agent = agent
+        met, self._met = self._met, None if agent is None else agent.id
         if week.empty:
             self.week = None
             self.query_one("#week-body").display = False
@@ -676,7 +709,7 @@ class YourWeekView(VerticalScroll, can_focus=False):
             self._say_saved("")
             self._say_next("")
         if last is not None:
-            self._take_ticks(last)
+            self._take_ticks(last, say=met is not None and met == self._met)
         self.made = made
         self._say_status("")
         self.query_one("#week-body").display = True
@@ -689,30 +722,41 @@ class YourWeekView(VerticalScroll, can_focus=False):
         self._paint_versions()
         self._paint_week()
 
-    def _take_ticks(self, last: CardChoices) -> None:
+    def _take_ticks(self, last: CardChoices, *, say: bool) -> None:
         """What the picture may show, while their agent makes a card, whatever period the page
         shows: the more private of the page and what was kept for the agent. A tick is turned off
-        here, never on: only their own press turns one on."""
+        here, never on: only their own press turns one on. ``say``: the page showed what this
+        agent had before, so one that goes off now went off since, out of its sight."""
         ticks = {tick: getattr(self.choices, tick) and getattr(last, tick) for tick in maker.TICKS}
+        off = [tick for tick in maker.TICKS if ticks[tick] != getattr(self.choices, tick)]
         if any(ticks[tick] != getattr(last, tick) for tick in maker.TICKS):
             # This page is the more private: what was kept follows it, whatever this page last
             # kept (before a card was made, its keep kept nothing) and wherever its ticks came
             # from, a press or a page's defaults. A page and the agent's way out never differ.
             self._told = None
+        self._set_ticks(ticks)
+        if say and off:
+            self._say_off(off)
+
+    def _set_ticks(self, ticks: Mapping[str, Any]) -> None:
+        """``ticks`` (``maker.TICKS``) as the page's own, with no press made of it."""
         self.choices = replace(self.choices, **ticks)
         with self.prevent(Checkbox.Changed):
             for tick in HOURS_TICKS:
-                self.query_one(f"#week-{tick}", Checkbox).value = ticks["hours"]
-            self.query_one("#week-names", Checkbox).value = ticks["names"]
-            self.query_one("#week-mark", Checkbox).value = ticks["mark"]
+                self.query_one(f"#week-{tick}", Checkbox).value = self.choices.hours
+            self.query_one("#week-names", Checkbox).value = self.choices.names
+            self.query_one("#week-mark", Checkbox).value = self.choices.mark
+
+    def _shown(self) -> object:
+        """What the page shows of what is kept for their agent, to tell a change by."""
+        return (None if self.week is None else self.week.key, self.choices, self._seen)
 
     def _keep_for_the_agent(self, *, pressed: str | None = None) -> None:
         """The page as it is now, kept where the agent's way out reads it (``maker.page_now``);
         ``pressed``: the tick their press changed (``maker.TICKS``). Whether a card is being made
         is ``page_now``'s to say, never this page's memory of an agent: another window may have
         started one since this page last looked."""
-        week = self.week
-        now = (None if week is None else week.key, self.choices, self._seen)
+        week, now = self.week, self._shown()
         if week is None or (now == self._told and not pressed):
             return
         self._told = now
@@ -741,52 +785,88 @@ class YourWeekView(VerticalScroll, can_focus=False):
 
     def _write_what_is_wanted(self) -> None:
         """Off the UI thread: the page as it is when this runs, and again for as long as it was
-        changed meanwhile, so that what is kept last is the latest."""
+        changed meanwhile, so that what is kept last is the latest.
+
+        A press that turns a tick on is tried once. Tried again, it could land after a later one
+        that took the tick off in another window and could not be written either: no file would
+        say so. One that turns a tick off is tried again, as it can show nobody anything."""
+        spent: dict[str, float] = {}  # presses that are not tried again: kept, or turned on
         while (wanted := self._wanted) is not None:
             card, choices, seen = self.week or wanted.card, self.choices, self._seen
+            change = wanted.without(spent)
+            turned_on = {tick: at for tick, at in change.presses.items() if getattr(choices, tick)}
+            reads: CardChoices | None = None
             failed: Exception | None = None
             try:
-                for tick, at in wanted.ticks():
-                    maker.page_now(card, choices, seen=seen, pressed=tick, at=at)
+                for tick, at in change.ticks():
+                    reads = maker.page_now(card, choices, seen=seen, pressed=tick, at=at)
             except Exception as exc:
                 failed = exc
+                with contextlib.suppress(Exception):
+                    reads = maker.ticks_kept()
+            spent |= turned_on if failed is not None else change.presses
             if wanted is not self._wanted:
                 continue
+            lost = reads is not None and not all(getattr(reads, tick) for tick in turned_on)
             if failed is None:
-                self._on_ui(self._kept, wanted)
+                if not self._on_ui(self._kept, wanted, spent, reads, lost) and lost:
+                    _log.warning(NOT_KEPT_AT_QUIT)
                 return
             try:
                 owed = not all(
                     maker.page_kept(card, choices, seen=seen, pressed=tick, at=at)
-                    for tick, at in wanted.ticks()
+                    for tick, at in wanted.without(spent).ticks()
                 )
             except Exception:  # it cannot be told: taken for a choice that did not get there
                 owed = True
             # Another window's write past the wait, and a disk that refused, may pass: no other
             # failure is mended by waiting.
             again = isinstance(failed, OSError)
-            if not self._on_ui(self._not_kept, wanted, again, owed) and owed:
+            told = self._on_ui(self._not_kept, wanted, spent, reads, lost, again, owed)
+            if not told and (owed or lost):
                 _log.warning(NOT_KEPT_AT_QUIT)
             return
 
-    def _kept(self, wanted: Wanted) -> None:
-        self._keeping = False
-        if wanted is self._wanted:
-            self._wanted = None
-        elif self.is_attached:  # changed as it landed
-            self._keep_what_is_wanted()
-
-    def _not_kept(self, wanted: Wanted, again: bool, owed: bool) -> None:
-        """A keep that could not be written. ``again``: it is tried again shortly, a few times, so
-        that a press never quietly differs from what reaches the agent. Past the last, or when no
-        try would help, the page says so, once, if anything is ``owed``: a tick taken off and put
-        back leaves the agent with what the page shows. Their next change keeps it all."""
+    def _kept(
+        self, wanted: Wanted, spent: Mapping[str, float], reads: CardChoices | None, lost: bool
+    ) -> None:
+        """A keep that was written; ``reads``, and ``lost``, as :meth:`_not_kept`."""
         self._keeping = False
         if not self.is_attached:  # on its way here as the page went
-            if owed:
+            if lost:
                 _log.warning(NOT_KEPT_AT_QUIT)
             return
-        if wanted is not self._wanted:  # changed as it failed
+        changed = wanted is not self._wanted  # as it landed
+        self._let_go(spent, reads)
+        if changed:
+            self._keep_what_is_wanted()
+        else:
+            self._wanted = None
+
+    def _not_kept(
+        self,
+        wanted: Wanted,
+        spent: Mapping[str, float],
+        reads: CardChoices | None,
+        lost: bool,
+        again: bool,
+        owed: bool,
+    ) -> None:
+        """A keep that could not be written. ``reads``: what their agent reads, and ``lost``: a
+        tick turned on is not on in it. ``again``: the keep is tried again shortly, a few times,
+        so that a tick taken off never quietly differs from what reaches the agent. Past the last,
+        or when no try would help, the page says so, once, if anything is ``owed``: a tick put on
+        and taken off again leaves the agent with what the page shows. Then it is given up, its
+        presses too. Their next change keeps the page as it is by then, which still turns off
+        whatever the page shows off."""
+        self._keeping = False
+        if not self.is_attached:  # on its way here as the page went
+            if owed or lost:
+                _log.warning(NOT_KEPT_AT_QUIT)
+            return
+        changed = wanted is not self._wanted  # as it failed
+        self._let_go(spent, reads)
+        if changed:
             self._keep_what_is_wanted()
             return
         self._keep_tries += 1
@@ -794,9 +874,60 @@ class YourWeekView(VerticalScroll, can_focus=False):
             self._owed = owed
             self._keep_timer = self.set_timer(KEEP_AGAIN, self._keep_what_is_wanted)
             return
-        self._told = None  # their next change takes this one with it, its presses too
+        self._wanted = self._told = None
         if owed:
             self.app.notify(NOT_KEPT, severity="warning", timeout=12, markup=False)
+
+    def _let_go(self, spent: Mapping[str, float], reads: CardChoices | None) -> None:
+        """The presses in ``spent`` are not tried again, by this change or a later one; then the
+        page follows what their agent ``reads``."""
+        if self._wanted is not None:
+            self._wanted = self._wanted.without(spent)
+        if reads is not None:
+            self._follow(reads)
+
+    def _follow(self, reads: CardChoices) -> None:
+        """A tick the page shows on and their agent ``reads`` off is off here too, and said, once:
+        the page never shows more than the agent has. Not one they pressed since, whose keep is
+        still to come."""
+        waiting = {} if self._wanted is None else self._wanted.presses
+        off = [
+            tick
+            for tick in maker.TICKS
+            if getattr(self.choices, tick) and not getattr(reads, tick) and tick not in waiting
+        ]
+        if not off:
+            return
+        self._set_ticks(dict.fromkeys(off, False))
+        self._told = self._shown()  # nothing new for the agent in that
+        self._paint_week()
+        self._say_off(off)
+
+    def _say_off(self, ticks: Iterable[str]) -> None:
+        self.app.notify(off_for_the_agent(ticks), severity="warning", timeout=12, markup=False)
+
+    def look_again(self) -> None:
+        """One frame of the app's with their agent in it: what it reads may have been turned off
+        since in another window, whose press can land long after one made here. Off the UI thread;
+        not while this page is out of sight, as it reads its period again when it is shown."""
+        theirs = None if self.agent is None else self.agent.id
+        if theirs is None or theirs != self._met or self.week is None:
+            return
+        if self._keeping or not self.is_on_screen:
+            return
+        shown = self.choices
+
+        def look() -> None:
+            reads = maker.ticks_kept()
+            if reads is not None:
+                self._on_ui(self._looked, shown, reads)
+
+        self.run_worker(look, name=LOOK_WORKER, group=LOOK_WORKER, thread=True, exit_on_error=False)
+
+    def _looked(self, shown: CardChoices, reads: CardChoices) -> None:
+        """``reads`` is older than any press made since the look: the next one sees to those."""
+        if self.is_attached and not self._keeping and shown == self.choices:
+            self._follow(reads)
 
     def _set_select(
         self, selector: str, options: list[tuple[str, str]], value: str | None = None
@@ -1228,7 +1359,7 @@ class YourWeekView(VerticalScroll, can_focus=False):
     def _maker_started(self, agent: FleetAgent | None) -> None:
         if agent is None:
             return
-        self.agent, self.made = agent, None
+        self.agent, self.made, self._met = agent, None, agent.id
         if self.voice.startswith(MADE):
             self.voice = "playful"
         self._paint_versions()

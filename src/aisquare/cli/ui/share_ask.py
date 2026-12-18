@@ -425,7 +425,8 @@ class ShareAsk:
 
     def _their_agent(self, agents: dict[str, list[FleetAgentStatus]]) -> None:
         """Their agent of Your week, as every frame lists it: any window learns of it, not only
-        the one that started it. Its pages are told, and what it hands in is watched for."""
+        the one that started it. Its pages are told, and what it hands in is watched for. While it
+        is there, each frame has a page look whether another window turned a tick off for it."""
         from aisquare.cli.ui.views.your_week import YourWeekView
 
         rows = [
@@ -456,6 +457,9 @@ class ShareAsk:
         self._missed = 0
         theirs = None if found is None else found.id
         if theirs == self._theirs:
+            if found is not None:
+                for page in self.app.query(YourWeekView):
+                    page.look_again()
             return
         self._theirs = theirs
         if found is not None and self._made_timer is None:
