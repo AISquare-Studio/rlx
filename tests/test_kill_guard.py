@@ -436,6 +436,7 @@ NEWLY_READ = [
     "P=pk; P+=i; P+=ll; $P x",
     "P=pk; P=${P}ill; $P x",
     'K=kill; K="$K -9"; $K -1',
+    'K="kill"; K="$K -9"; $K -1',
     "T=-; T+=1; kill -9 $T",
     'if a; then R=echo; else R=sudo; fi; R+=" pkill"; R+=" x"; $R',
     'R="cd /tmp"; R+=" && pgrep x"; R+=" | xargs kill"; bash -c "$R"',
@@ -470,9 +471,19 @@ NEWLY_READ = [
     "pgrep${IFS}x | xargs kill",
     "cat f | xargs -I{} sh -c '{} x'",
     'echo "pkill x" | parallel',
+    "./list | xargs -I{} {} x",
+    "./list | parallel",
     # a group asked for two pids, or of what is no formatter; a pid asked for with others
     "kill -- -$(ps -o pgid= -p $! -p 1)",
     "kill -- -$(ps -o pgid= -p $! | xargs -n1 pgrep)",
+    "kill -- -$(ps -o pgid= -p $! | cat f)",
+    # what a file keeps is all of it a file's, and the last of a pipeline is what prints
+    "f() { pgrep x; }; f > p; kill $(cat p)",
+    "kill $(cat f; pgrep x)",
+    "pgrep x; kill $(awk 1)",
+    "pgrep x; kill $(cat f | ./picker)",
+    "P=$Q; P=$R; pgrep x; kill $P",
+    "true | echo -1 | xargs kill -9",
     "P=$(tmux display -p '#{pane_pid}'); lsof -p $P -i :80; kill $P",
     "P=$(tmux display -p '#{pane_pid}'); ps ax $P; kill $P",
     # a variable glued to the name may be nothing, and then the name is all there is
