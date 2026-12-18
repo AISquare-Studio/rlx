@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Agents no longer take Claude Code's suggested next prompt for words you typed and did
+  not send.** Claude Code draws it faint after its prompt, and a plain copy of the pane shows
+  it as typed text: managers reading another agent's pane held off, logged it as your
+  decision, or asked you to press Enter on it. `rlx fleet peek <label>` prints an agent's last
+  rows with the suggestion written out as `(Claude Code suggests: "…", not typed)`, the
+  captain's reads of a pane say it the same way, and every agent is told what the faint text
+  is. Suggestions stay on. rlx types over a suggestion and never over your draft, and a draft
+  in colour now counts as yours too.
+
 ## [0.10.5] - 2026-12-15
 
 **After upgrading:** Claude Code can run on Amazon Ergo, in beta, billed per token to your

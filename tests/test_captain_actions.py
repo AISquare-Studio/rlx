@@ -1107,6 +1107,24 @@ def test_read_pane_strips_a_hyperlink_ended_by_st(
     assert ok(actions.read_pane("alpha", "coder-1", lines=5))["lines"][-1] == "see the PR now"
 
 
+def test_read_pane_says_claude_codes_suggestion_is_one_never_typed_words(
+    alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet
+) -> None:
+    """GS1: Claude Code draws its suggested next prompt dim in its empty input box. Stripped of
+    its escapes it read as words after the prompt, typed and not sent, which agents reading a
+    pane took for the owner's. The captain is handed it as what it is; a typed draft as typed."""
+    pane = fleet_rec.panes["%1"]
+    rule = "─" * 40
+    suggested = "\x1b[39m\u276f\xa0\x1b[7mr\x1b[0;2mun the tests again\x1b[0m"
+    pane.screen = ["✻ done", rule, suggested, rule, "  ⏵⏵ auto mode on", ""]
+    lines = ok(actions.read_pane("alpha", "coder-1", lines=5))["lines"]
+    assert lines[2] == '\u276f (Claude Code suggests: "run the tests again", not typed)'
+
+    pane.screen = ["✻ done", rule, "\x1b[39m\u276f\xa0my own words\x1b[7m \x1b[0m", rule, ""]
+    typed = ok(actions.read_pane("alpha", "coder-1", lines=5))["lines"][2]
+    assert typed == "\u276f\xa0my own words"
+
+
 def test_read_pane_refuses_an_agent_that_is_not_there(
     alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet
 ) -> None:

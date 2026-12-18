@@ -7965,6 +7965,7 @@ def test_a_fleet_agents_cycle_names_its_own_project_under_a_hub(
         "switch",
         "stop",
         "reap",
+        "peek",  # GS1: every cycle names it for reading another agent's pane
     }
     assert all(command.endswith(f"--project {stored.codename}") for command in commands), commands
     assert team_project(hub).id not in board

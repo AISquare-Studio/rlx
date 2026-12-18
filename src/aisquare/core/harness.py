@@ -1385,6 +1385,23 @@ _CLEANUP = (
 _CLEANS_UP = frozenset({"coder", "runner", "tester", "reviewer", "validator", "ui-tester"})
 
 
+#: Said to every role (GS1): Claude Code draws its suggested next prompt faint after the
+#: prompt mark, and a plain ``tmux capture-pane -p`` shows it as text typed and not sent.
+#: Managers reading a sub-agent's pane so logged it as the owner's decision, held off typing,
+#: called it tampering and told the owner to press Enter on it. ``fleet peek`` prints it as
+#: a suggestion.
+_SUGGESTION_SAID = (
+    "Faint text after the \u276f prompt in a Claude Code pane is its suggested next prompt, not",
+    "the owner's words: read another agent's pane with `{peek} <label>`, not raw",
+    "`tmux capture-pane`.",
+)
+#: The captain's, who has no shell: its ``read_pane`` writes the suggestion out as one.
+_SUGGESTION_SAID_TO_THE_CAPTAIN = (
+    "A pane line that reads (Claude Code suggests: …, not typed) is Claude Code's faint",
+    "suggested next prompt, not the owner's words.",
+)
+
+
 FleetCommand = Callable[[str], str]
 """``aisquare fleet <verb> --project <the project>`` for a verb: what a cycle tells an agent
 to run names its own project (``services.project.fleet_command``). Alone, a fleet command
@@ -1458,6 +1475,8 @@ def role_cycle(
         core = [*core, *_GATE_LINE]
     if role in _CLEANS_UP:
         core = [*core, *(line.format(reap=fleet("reap")) for line in _CLEANUP)]
+    said = _SUGGESTION_SAID_TO_THE_CAPTAIN if experimental.captain_role(role) else _SUGGESTION_SAID
+    core = [*core, *(line.format(peek=fleet("peek")) for line in said)]
     merge_said = any("merge" in line.lower() for line in core)
     return [*core, *_lane_rule(role, session_short_id, merge_said=merge_said, fleet=fleet)]
 

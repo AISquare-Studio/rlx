@@ -382,17 +382,62 @@ def composer_text(lines: Sequence[str]) -> str | None:
     no-break space Claude Code puts after it, and the box's lines are joined with a space:
     a long draft wraps there, and a line break typed into it reads the same. ``""`` is an
     empty box (P0-W1a's delivery reads it; W2's draft guard will).
+
+    Measured again on 2.1.352 (GS1): its next-prompt suggestion is the mark and its no-break
+    space, then the cursor cell and the dim rest (``\x1b[7mp\x1b[0;2mush it…\x1b[0m``), or
+    the dim run alone where no cursor is drawn (``\x1b[2mpush it…\x1b[0m``); typed text has
+    no SGR 2, and typing dismisses the suggestion, so no dim tail follows a typed prefix. Rows
+    captured with their escapes stripped cannot tell the two apart, and a suggestion read so
+    is a draft: nothing types over it.
     """
-    raw = [line.rstrip() for line in lines]
-    shown = [row for row in raw if PANE_ESCAPES.sub("", row).strip()][-TAIL_LINES:]
-    bounds = _box_bounds([PANE_ESCAPES.sub("", row) for row in shown])
-    if bounds is None:
+    at = _box_rows(lines)
+    if at is None:
         return None
-    top, bottom = bounds
-    body = [_undimmed(row) for row in shown[top + 1 : bottom]]
+    body = [_undimmed(lines[index].rstrip()) for index in at]
     if body:
         body[0] = INPUT_LINE.sub("", body[0], count=1)
     return " ".join(" ".join(row.replace("\xa0", " ").split()) for row in body).strip()
+
+
+def _box_rows(lines: Sequence[str]) -> list[int] | None:
+    """Where the rows of Claude Code's input box (its input lines, the mark's first) sit in
+    ``lines``, or ``None`` when no box is drawn: the box :func:`composer_text` reads, among the
+    last :data:`TAIL_LINES` rows that are not blank."""
+    kept = [index for index, line in enumerate(lines) if PANE_ESCAPES.sub("", line).strip()]
+    kept = kept[-TAIL_LINES:]
+    bounds = _box_bounds([PANE_ESCAPES.sub("", lines[index].rstrip()) for index in kept])
+    if bounds is None:
+        return None
+    top, bottom = bounds
+    return kept[top + 1 : bottom]
+
+
+SUGGESTED = 'Claude Code suggests: "{}", not typed'
+"""How a reader that cannot see styles is shown what Claude Code draws dim in its input box,
+its suggested next prompt or a fresh session's placeholder (:func:`shown_rows`): in words, so
+it is never read as text someone typed and did not send (GS1)."""
+
+
+def shown_rows(lines: Sequence[str]) -> list[str]:
+    """The rows as one who cannot see their styles must read them
+    (``AgentScreen.shown_on_screen``, GS1): every escape stripped, as ``capture-pane -p``
+    gives them, and in the input box what Claude Code draws dim there written out as what it
+    is (:data:`SUGGESTED`), after whatever was typed: the mark, then ``(Claude Code suggests:
+    "push it", not typed)`` for a box showing only its suggestion. One row per row of
+    ``lines``, each stripped of trailing blanks.
+
+    Stripped of its escapes the suggestion read as text in the box. Agents reading another
+    agent's pane so took it for the owner's words, unsent: they held off typing, logged it as
+    the owner's decision, called it tampering, and told the owner to press Enter on it, where
+    an Enter alone sends nothing (2.1.352, GS1). Dim text anywhere else on the screen (the
+    transcript, the footer) is Claude Code's own and stays as it is."""
+    rows = [PANE_ESCAPES.sub("", line).rstrip() for line in lines]
+    for index in _box_rows(lines) or ():
+        typed, dimmed = _dim_split(lines[index].rstrip())
+        said = " ".join(dimmed.replace("\xa0", " ").split())
+        if said:
+            rows[index] = f"{typed.rstrip()} ({SUGGESTED.format(said)})"
+    return rows
 
 
 def input_text(lines: Sequence[str]) -> str | None:
@@ -442,26 +487,53 @@ once: Claude Code 2.1.318's fresh placeholder under prompt suggestions. A cursor
 else (after a draft, inside one) is no such cell: what follows it is not dim."""
 
 
-def _undimmed(row: str) -> str:
-    """``row`` with every dim run (SGR 2, until SGR 0 or 22), the cursor cell that opens one
-    (:data:`_CURSOR_ON_DIM`) included, and then every escape removed."""
+_COLOUR_ARGS = {"5": 2, "2": 4}
+"""How many parameters after ``38``, ``48`` or ``58`` (a colour) belong to it, by the kind that
+follows: ``5;<index>`` and ``2;<r>;<g>;<b>``, as tmux writes a 256-colour and an RGB colour.
+Read as attributes of their own, the ``2`` of an RGB colour (and any channel of value 2) was
+dim, and typed text drawn in one read as no draft at all (GS1)."""
+
+
+def _dim_after(params: str, dim: bool) -> bool:
+    """Whether text is dim after one SGR's ``params`` (its ``;``-separated groups, a group's
+    ``:`` sub-parameters its own), given ``dim`` before it: SGR 2 sets it, 0 and 22 clear it, an
+    empty group is 0, and a colour's own parameters (:data:`_COLOUR_ARGS`) are skipped."""
+    groups = params.split(";")
+    index = 0
+    while index < len(groups):
+        group = groups[index]
+        code = group.split(":", 1)[0] or "0"
+        index += 1
+        if code in ("38", "48", "58") and ":" not in group and index < len(groups):
+            index += _COLOUR_ARGS.get(groups[index], 0)
+        elif code == "2":
+            dim = True
+        elif code in ("0", "22"):
+            dim = False
+    return dim
+
+
+def _dim_split(row: str) -> tuple[str, str]:
+    """``row`` as two texts, every escape removed from each: what it draws plain, and what it
+    draws dim (SGR 2, until SGR 0 or 22), the cursor cell that opens a dim run
+    (:data:`_CURSOR_ON_DIM`) counted with the run."""
     row = _CURSOR_ON_DIM.sub(lambda m: f"\x1b[{m.group(2)}m{m.group(1)}", row)
     kept: list[str] = []
+    dimmed: list[str] = []
     dim = False
     position = 0
     for match in _SGR.finditer(row):
-        if not dim:
-            kept.append(row[position : match.start()])
-        params = [part for part in re.split(r"[;:]", match.group(1)) if part] or ["0"]
-        for param in params:
-            if param == "2":
-                dim = True
-            elif param in ("0", "22"):
-                dim = False
+        (dimmed if dim else kept).append(row[position : match.start()])
+        dim = _dim_after(match.group(1), dim)
         position = match.span()[1]  # not `.end()`: a remote module's method of that name
-    if not dim:
-        kept.append(row[position:])
-    return PANE_ESCAPES.sub("", "".join(kept))
+    (dimmed if dim else kept).append(row[position:])
+    return PANE_ESCAPES.sub("", "".join(kept)), PANE_ESCAPES.sub("", "".join(dimmed))
+
+
+def _undimmed(row: str) -> str:
+    """``row`` with every dim run (SGR 2, until SGR 0 or 22), the cursor cell that opens one
+    (:data:`_CURSOR_ON_DIM`) included, and then every escape removed (:func:`_dim_split`)."""
+    return _dim_split(row)[0]
 
 
 def dialog_region(rows: Sequence[str]) -> list[str]:

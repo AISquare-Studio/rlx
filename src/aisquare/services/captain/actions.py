@@ -514,12 +514,15 @@ def _pane_tail(agent: FleetAgent, count: int) -> list[str]:
     """The last ``count`` lines of the agent's pane, escapes stripped, blank tail dropped.
 
     A capture is one screen tall, so history above the screen is read a screen
-    at a time, from the deepest line wanted down to the screen's top.
+    at a time, from the deepest line wanted down to the screen's top. The screen is read as its
+    own agent shows it to a reader of plain text (``screen.pane_as_text``): Claude Code's suggested
+    next prompt said as one, which stripped of its dim style read as the owner's unsent words
+    (GS1).
     """
     count = max(1, min(count, READ_MAX))
     srv = fleet.server_of(agent)
     live = srv.capture(agent.pane_id)
-    rows = [_ESCAPES.sub("", line) for line in live.lines]
+    rows = screen.pane_as_text(agent, live.lines)
     while rows and not rows[-1].strip():
         rows.pop()
     older: list[str] = []

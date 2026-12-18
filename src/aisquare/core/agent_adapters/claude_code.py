@@ -19,6 +19,7 @@ from aisquare.core.agent_adapters.claude_screen import (
     picker_opened,
     prompt_showing,
     raised_dialog,
+    shown_rows,
     suspended_showing,
 )
 from aisquare.core.agent_adapters.claude_shared import SHARE_PARTS, ClaudeSharedMemory
@@ -253,6 +254,7 @@ class ClaudeCodeAdapter:
         picker_on_screen=picker_opened,
         suspended_on_screen=suspended_showing,
         background_on_screen=background_tasks,
+        shown_on_screen=shown_rows,
     )
     #: ``--model`` alone: Claude Code has no ``-m`` ("unknown option '-m'").
     model_flags: tuple[str, ...] = (harness.MODEL_FLAG,)

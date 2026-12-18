@@ -697,6 +697,15 @@ class AgentScreen:
     has no parent in its session), so ``ps`` cannot tell it; it reads nothing until a
     ``SIGCONT``. asq's pane offers Resume while it shows (``services.suspended``). ``None``:
     the screen is not read for it, and only a process ``ps`` shows stopped is."""
+    shown_on_screen: Callable[[Sequence[str]], list[str]] | None = None
+    """The rows as captured (escapes kept) as one who cannot see their styles must read them,
+    one row per row: escapes stripped, and what the agent draws in its own input that nobody
+    typed written out as what it is. Claude Code's ``claude_screen.shown_rows``: its suggested
+    next prompt, drawn dim in its input box, as ``(Claude Code suggests: "…", not typed)``
+    (GS1). Stripped of its escapes it read as text someone typed and did not send, and agents
+    reading another's pane took it for the owner's words. What ``fleet peek`` prints and the
+    captain's ``read_pane`` hands its model (``services.captain.screen.pane_as_text``).
+    ``None``: the rows with their escapes stripped, as they are."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else

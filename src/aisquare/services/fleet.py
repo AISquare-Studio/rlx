@@ -989,6 +989,11 @@ class PlacedPane:
         Code's folder-trust question is read off (``claude_sharing.shows_trust_prompt``)."""
         return list(self.server().capture(self.pane_id).lines)
 
+    def history(self, rows: int) -> list[str]:
+        """Up to ``rows`` rows above its screen, then the screen, each with its escapes, in one
+        frame (``TmuxServer.capture_history``): what :func:`peek` reads."""
+        return list(self.server().capture_history(self.pane_id, history=rows).lines)
+
     def kill(self) -> None:
         self.server().kill_window(self.pane_id)
 
@@ -22176,3 +22181,45 @@ def attach_argv(project: ProjectInfo) -> list[str]:
             "it by hand"
         )
     )
+
+
+PEEK_LINES = 40
+"""How many rows ``fleet peek`` prints when not told: a screen's worth, the captain's
+``read_pane`` default."""
+PEEK_MAX = 500
+"""The most rows ``fleet peek`` prints: its screen and history above it."""
+
+
+@dataclass(frozen=True)
+class Peek:
+    """An agent's pane as text (:func:`peek`)."""
+
+    agent: FleetAgent
+    """The row where its launch record places it."""
+    lines: list[str]
+    """Its last rows, oldest first, as its own agent shows them to a reader of plain text."""
+
+
+def peek(project: ProjectInfo, label: str, lines: int = PEEK_LINES) -> Peek:
+    """The last ``lines`` rows (1 to :data:`PEEK_MAX`) of live agent ``label``'s pane, read
+    only: nothing is typed or pressed. Read where its launch record places it
+    (:func:`resolve_place`), as every act on its pane is, and shown as its own agent shows its
+    screen to one who cannot see its styles (``captain.screen.pane_as_text``): Claude Code's
+    suggested next prompt as ``(Claude Code suggests: "…", not typed)``, never as words after
+    its prompt, which agents reading a pane with ``tmux capture-pane -p`` took for the owner's
+    unsent words (GS1). Blank rows at the end are dropped. :class:`NoSuchAgent` for no such live
+    agent; :class:`FleetError` for a pane no record places or tmux will not show."""
+    count = max(1, min(lines, PEEK_MAX))
+    with store_session() as store:
+        row = _live_agent(store, project, label)
+    placement = resolve_place(row)
+    if not isinstance(placement, Placed):
+        raise FleetError(f"cannot read {label}'s pane: {placement.why}")
+    try:
+        captured = placement.pane.history(count)
+    except TmuxError as exc:
+        raise FleetError(f"tmux would not show {label}'s pane ({exc})") from exc
+    rows = pane_screen.pane_as_text(placement.agent, captured)
+    while rows and not rows[-1].strip():
+        rows.pop()
+    return Peek(placement.agent, rows[-count:])
