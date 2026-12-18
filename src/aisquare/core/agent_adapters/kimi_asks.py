@@ -58,14 +58,17 @@ is not seen. It FAILS CLOSED where it cannot know:
   alias import``; a brace list in a push's, a setting's or ``gh``'s words (expanded too);
   another language's code (``python3 -c``, ``perl -e``, ``node -e``, ``osascript -e``, a
   here-document fed to one), a command line given to a program that runs it in a language
-  of its own (:data:`_CODE_OPTIONS`, sqlite3's ``.shell``) or to a shell of another
+  of its own (:data:`_CODE_OPTIONS`, sqlite3's ``.shell``/``.system``) or to a shell of another
   language (:data:`_OTHER_LANGUAGE_SHELLS`), and a ``git -c`` setting, each that names a
   push, a ``gh`` merge or a write to GitHub's API;
   ``xargs`` feeding ``git``/``gh`` or a shell; a shell or another language's interpreter
-  reading its script from a pipe, a process substitution or stdin by a file's name
-  (``/dev/stdin``), or from a file the same command writes, where the text names a push; a
-  ``git config`` value or a ``git clone -c`` setting that names one; a GraphQL query from a
-  file, stdin or a variable, or a body with escapes that is no JSON (a JSON body is read
+  reading its script from a pipe (into a group too: ``| ( sh )``), a process substitution or
+  stdin by a file's name (``/dev/stdin``), where the text names a push (for a pipe, the text
+  of the command before it); a shell running a script by a path in a variable, or from a
+  file the same command writes, where the text holds a force, a delete or a merge (a plain
+  push beside it runs); a ``git config`` value or a ``git clone -c`` setting that names one;
+  a GraphQL query from a file, stdin, a variable or a command's output (curl's ``-d``/``-F``,
+  httpie's fields), or a body with escapes that is no JSON (a JSON body is read
   decoded, as GitHub reads it); a ``curl`` config file; an API request whose method only the
   shell knows (an API path is read as GitHub routes it: its percent-escapes decoded, its
   dot segments taken out as curl takes them, ``repositories/<id>`` a repository's);
@@ -140,6 +143,7 @@ through by Kimi Code (it fails open).
 from __future__ import annotations
 
 import functools
+import itertools
 import json
 import ntpath
 import os
@@ -366,7 +370,9 @@ _WRITE_METHOD = re.compile(r"DELETE|PATCH|PUT|POST")
 #: A method called ``push`` in another language's code (``out.push(x)``, ``list.push (x)``).
 _METHOD_PUSH = re.compile(r"\.push\s*\(")
 #: What in another language's code makes its ``.push(`` a push rlx asks about.
-_FORCED_IN_CODE = re.compile(r"force|delete|mirror|prune|['\"][+:]", re.IGNORECASE)
+_FORCED_IN_CODE = re.compile(
+    r"force|delete|mirror|prune|['\"][+:]|['\"]-[A-Za-z]*[fd]", re.IGNORECASE
+)
 _API_WRITE = re.compile(
     r"\b(?:delete|patch|put|post|merge|mutation)\b|" + _RISKY_WORD.pattern,
     re.IGNORECASE,
@@ -481,10 +487,26 @@ def _scan(
             if not setting and _rough(runs.group(1)):
                 found.add(UNREAD)  # one only the program it names reads, around a push
     written = _written_files(words)
-    for simple, piped in _piped_commands(words):
-        _command(
-            simple, found, depth, said, "\n".join(heard), piped=piped, own=source, written=written
-        )
+    commands = list(_piped_commands(words))
+    data = _data_text(commands)
+    starts = sorted({0, *(at for at, (_, piped) in enumerate(commands) if not piped)})
+    for start, end in itertools.pairwise([*starts, len(commands)]):
+        pipeline = commands[start:end]
+        # One text for the pipeline, its commands' words but their names: what a pipe in it
+        # may carry (`echo '<code>' | cat | python3`), the same text for each, read once.
+        carried = "\n".join(" ".join(simple[1:]) for simple, _ in pipeline[:-1])
+        for simple, piped in pipeline:
+            _command(
+                simple,
+                found,
+                depth,
+                said,
+                "\n".join(heard),
+                piped=piped,
+                own=data,
+                written=written,
+                before=carried if piped else "",
+            )
     if not found and (body or _unmodelled(words)) and _risky(words):
         found.add(UNREAD)  # syntax it does not model, around a risky word: asked (fails closed)
 
@@ -501,6 +523,18 @@ def _http_rough(text: str) -> bool:
     )
 
 
+def _data_text(commands: Sequence[tuple[list[str], bool]]) -> str:
+    """The text of the simple ``commands`` (:func:`_piped_commands`) other than git's and
+    gh's: what one of them may write into a file the script runs (``printf '…' > run.sh``).
+    git's and gh's commands are read as commands, so a plain ``git push`` beside
+    ``bash "$DIR/run.sh"`` is no text of that file's."""
+    return "\n".join(
+        " ".join(simple)
+        for simple, _ in commands
+        if _program(simple[0]) not in {"git", "gh", "hub"}
+    )
+
+
 def _rough_code(code: str) -> bool:
     """:func:`_rough` of another language's ``code``: a method named ``push`` (JavaScript's
     and Ruby's arrays: ``out.push(x)``) is no ``git push``, unless the code also names a force,
@@ -511,6 +545,7 @@ def _rough_code(code: str) -> bool:
     return _rough(code)
 
 
+@functools.lru_cache(maxsize=16)
 def _rough(text: str) -> bool:
     """Whether ``text`` names ``git`` and after it ``push``, or ``gh`` and after it ``merge``,
     ``delete``, ``sync`` or ``api``, or GitHub's API and a write to it, anywhere
@@ -659,6 +694,27 @@ _HEREDOC = re.compile(r"<<(-?)[ \t]*((?:'[^']*'|\"[^\"]*\"|\\.|[^\s;&|()<>'\"\\]
 _WORD_STARTS = frozenset(" \t\r\n;&|()")
 #: ``case`` and ``esac`` as reserved words: the word alone, before a blank or an operator.
 _CASE_WORD = re.compile(r"(?:case|esac)(?=[\s;&|()]|$)")
+#: The reserved words a command follows (``then case …``, ``do esac``…).
+_BEFORE_COMMAND = frozenset({"then", "do", "else", "elif", "if", "while", "until", "{", "!"})
+#: A substitution's quotes and backslashes, taken out of the text around it (:func:`_joined`).
+_QUOTES_OUT = str.maketrans("", "", "\"'\\")
+_COMMAND_GAP = re.compile(r"[\s;&|()]")
+
+
+def _starts_command(out: Sequence[str]) -> bool:
+    """Whether a word after the text ``out`` holds (:func:`_joined`'s) starts a command: after
+    ``;``, ``&``, ``|``, ``(`` (a substitution's too) or a new line, or after a reserved word
+    a command follows. ``case`` is a reserved word there alone; elsewhere it is an argument
+    (``grep -c case notes.md``)."""
+    pieces: list[str] = []
+    for piece in reversed(out):  # its last 64 characters, never a long piece whole
+        pieces.append(piece[-64:])
+        if sum(map(len, pieces)) >= 64:
+            break
+    tail = "".join(reversed(pieces))[-64:].rstrip(" \t")
+    if not tail or tail[-1] in ";&|(\n":
+        return True
+    return _COMMAND_GAP.split(tail)[-1] in _BEFORE_COMMAND
 
 
 def _joined(source: str) -> tuple[str, list[str], list[str]]:
@@ -700,9 +756,12 @@ def _joined(source: str) -> tuple[str, list[str], list[str]]:
             close = at + 1
             while close < end and source[close] != "`":
                 close += 2 if source[close] == "\\" else 1
+            text = source[at : close + 1]
             if opened < 0:
                 substitutions.append(source[at + 1 : close])
-            out.append(source[at : close + 1])
+                if inside[-1:] == ['"']:  # its quotes close none around it (as `$(…)`'s below)
+                    text = text.translate(_QUOTES_OUT)
+            out.append(text)
             at = close + 1
             continue
         arithmetic = _arithmetic_end(source, at) if source.startswith("$((", at) else None
@@ -761,7 +820,7 @@ def _joined(source: str) -> tuple[str, list[str], list[str]]:
             out.append(heredoc.group())
             at = heredoc.end()
             continue
-        if "$(" in inside and (not out or out[-1][-1:] in _WORD_STARTS):
+        if "$(" in inside and (not out or out[-1][-1:] in _WORD_STARTS) and _starts_command(out):
             # A `case` in a substitution: its patterns' `)` close nothing, to its `esac`.
             reserved = _CASE_WORD.match(source, at)
             if reserved is not None and (reserved.group() == "case" or inside[-1:] == ["case"]):
@@ -781,7 +840,13 @@ def _joined(source: str) -> tuple[str, list[str], list[str]]:
         elif char == ")" and inside:
             closed = inside.pop()
             if closed == "$(" and "$(" not in inside:  # the outermost substitution: its script
-                substitutions.append("".join(out[opened:]))
+                script = "".join(out[opened:])
+                substitutions.append(script)
+                if inside[-1:] == ['"']:
+                    # Read on its own, so its quotes close none of the text around it: left
+                    # in, `"$(cut -d'"' -f4)"` paired its `"` with the next substitution's,
+                    # and the commands between read as one quoted word.
+                    out[opened:] = [script.translate(_QUOTES_OUT)]
                 opened = -1
         out.append(char)
         at += 1
@@ -887,6 +952,8 @@ def _piped_commands(words: Sequence[str]) -> Iterable[tuple[list[str], bool]]:
         if _separates(word):
             if current:
                 yield current, piped
+            elif piped and word in {"(", "{"}:
+                continue  # `| ( sh )`, `| { sh; }`: the group's first command reads the pipe
             current = []
             piped = word in {"|", "|&"}
         else:
@@ -923,11 +990,14 @@ def _command(
     piped: bool = False,
     own: str | None = None,
     written: frozenset[str] = frozenset(),
+    before: str = "",
 ) -> None:
     """One simple command's ``words``, in a script whose text (here-documents' bodies too) is
-    ``source``, ``own`` without them, and whose here-documents' bodies are ``bodies``, a pipe
-    feeding it where ``piped``, and whose commands write the files ``written``
-    (:func:`_written_files`): what it runs, and what of it :func:`findings` asks about."""
+    ``source`` and whose here-documents' bodies are ``bodies``, a pipe feeding it where
+    ``piped`` (from the commands whose words, their names aside, are ``before``), and whose
+    commands write the files ``written`` (:func:`_written_files`), the text of those that may
+    write one ``own`` (:func:`_data_text`; ``source`` where not given): what it runs, and
+    what of it :func:`findings` asks about."""
     if depth > _DEPTH:
         found.add(UNREAD)  # `find -exec` in `find -exec` …: as deep as a script in a script
         return
@@ -954,10 +1024,12 @@ def _command(
     interpreter = _interpreter(name)
     if interpreter is not None:  # another language's code, or a command shell's of Windows
         heard = [fed_by[at + 1] for at, word in enumerate(fed_by[:-1]) if word == "<<<"]
-        if piped or substituted:  # a pipe's: what the commands before it print, its text's
+        if substituted:  # `python3 < <(…)`: what the substitution prints, its text's
             fed = source
-        elif any(word.startswith("<<") for word in fed_by):  # a here-document's or -string's
-            fed = "\n".join([bodies, *heard])
+        elif piped or any(word.startswith("<<") for word in fed_by):
+            # A here-document's or here-string's text, or the words of the commands before the
+            # pipe, their names aside: `echo '<code>' | python3`, not `git push … | tool py`.
+            fed = "\n".join([bodies, *heard, before])
         else:
             fed = ""
         _interpreted(interpreter, rest, found, depth, fed, own, written)
@@ -981,8 +1053,9 @@ def _command(
                 file in written or any(_unknowable(w) or w.startswith("<(") for w in rest)
             ):
                 # `bash <(…)`, `bash "$F"`, `sh x.sh` after `echo … > x.sh`: a script file
-                # rlx never reads, written by text that names a push (a here-document's body
-                # is read as a script of its own, so it is not counted here)
+                # rlx never reads, where the text of the commands that may write it names a
+                # push (`own`: not git's or gh's own, which are read as commands, and not a
+                # here-document's body, which is read as a script of its own)
                 found.add(UNREAD)
         return
     if name in {"source", "."} and rough and (not rest or _unknowable(rest[0]) or "<" in rest[0]):
@@ -1023,7 +1096,8 @@ def _command(
             except ValueError:  # what the _scan above asks about, where it names a push
                 remote_words = []
             for simple in _simple_commands(remote_words):
-                _command([*simple, *feeding], found, depth + 1, source, bodies, piped=piped)
+                there = [*simple, *feeding]
+                _command(there, found, depth + 1, source, bodies, piped=piped, before=before)
         elif rough:
             found.add(UNREAD)  # the remote shell reads its script from stdin: a pipe
         return
@@ -1061,7 +1135,8 @@ def _command(
         return
     if name in {"sqlite3", "sqlite"}:  # its dot-commands: `.shell <command>`, `.system …`
         stdin = piped or substituted or any(word.startswith("<<") for word in fed_by)
-        if any(_rough(word) for word in rest) or (stdin and rough):
+        given = [word for word in rest if _SQLITE_RUNS.search(word)]
+        if any(_rough(word) for word in given) or (stdin and rough and _SQLITE_RUNS.search(source)):
             found.add(UNREAD)  # a command its shell runs, around a push: asked
         return
     if _code_given(name, rest):
@@ -1127,7 +1202,15 @@ def _command(
         for run in runs:
             run_words = [*run, *feeding]
             _command(
-                run_words, found, depth + 1, source, bodies, piped=piped, own=own, written=written
+                run_words,
+                found,
+                depth + 1,
+                source,
+                bodies,
+                piped=piped,
+                own=own,
+                written=written,
+                before=before,
             )
 
 
@@ -1158,6 +1241,8 @@ _CODE_OPTIONS: Mapping[str, frozenset[str]] = {
     "lldb": frozenset({"-o", "--one-line", "-O", "--one-line-before-file"}),
 }
 _VIMS = frozenset({"vim", "nvim", "vi", "ex", "view", "gvim", "mvim", "vimdiff"})
+#: sqlite3's dot-commands that run a command (``.shell``, ``.system``).
+_SQLITE_RUNS = re.compile(r"\.(?:shell|system)\b")
 
 
 def _code_given(name: str, args: Sequence[str]) -> bool:
@@ -1339,10 +1424,10 @@ def _interpreted(
     (:func:`_rough`), given among the interpreter's words (``python3 -c``, ``perl -e``,
     ``osascript -e``), ``fed`` on its stdin by a here-document, a here-string or a pipe
     (``python3 - <<EOF``: every body of its script's, for all rlx knows which it reads; a
-    pipe's: the script's text ``own``), or in a file the same script writes (``written``) by
-    text that names one. PowerShell's ``-Command`` (and ``-EncodedCommand``, decoded) and
-    cmd's ``/c`` are a shell's command, read as a script; one that does not decode is asked
-    about."""
+    pipe's: the words of the commands before it), or in a file the same script writes
+    (``written``) where the text of its commands that may write one (``own``) names one.
+    PowerShell's ``-Command`` (and ``-EncodedCommand``, decoded) and cmd's ``/c`` are a
+    shell's command, read as a script; one that does not decode is asked about."""
     codes, operand = _interpreter_code(interpreter, args)
     if interpreter in {"pwsh", "powershell", "cmd"}:
         for command in codes:
@@ -1869,8 +1954,11 @@ def _http(name: str, args: Sequence[str], found: set[str]) -> None:
         bodies = [
             value
             for option, value in options
-            if option.startswith(_HTTP_BODY) or (client == "curl" and option == "-d")
+            if option.startswith(_HTTP_BODY) or (client == "curl" and option in {"-d", "-F"})
         ] + [word.split(":=", 1)[1] for word in operands if ":=" in word]
+        fields = [word for word in operands[1:] if httpie and _HTTPIE_DATA.match(word)]
+        if any(_unknowable(field) for field in fields):
+            found.add(UNREAD)  # a query from a variable or a substitution: never read
         for sent_body in bodies:
             if _unknowable(sent_body):
                 found.add(UNREAD)  # a query from a variable or a substitution: never read

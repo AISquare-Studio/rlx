@@ -14,6 +14,7 @@ import base64
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -1412,6 +1413,34 @@ ROUND_FIVE = {
     f"printf '%s\\n' '{_P}' | tee x.sh >/dev/null; bash x.sh": kimi_asks.UNREAD,
     f"{_PIPED_PY[:-2]} > x.py && python3 x.py": kimi_asks.UNREAD,
     f"echo '.shell {_P}' | sqlite3": kimi_asks.UNREAD,
+    f"sqlite3 x.db '.shell {_P}'": kimi_asks.UNREAD,
+    f"bash -euoc pipefail '{_P}'": FORCE,
+    f"bash -Oc extglob '{_P}'": FORCE,
+    f"bash +Oe extglob -c '{_P}'": FORCE,
+    f"bash -oo pipefail errexit -c '{_P}'": FORCE,
+    f'V="$(grep v p.json | cut -d\'"\' -f4)"; {_P}; W="$(grep n p.json | cut -d\'"\' -f4)"': FORCE,
+    f'V="$(tr -d \'"\' < f)"; {_P}; W="$(tr -d \'"\' < g)"': FORCE,
+    'V="$(sed \'s/"//g\' f)"; gh pr merge 5; W="$(sed \'s/"//g\' g)"': MERGE,
+    f'V="$(echo "it\'s")"; {_P}; W="$(echo "it\'s")"': FORCE,
+    f'V="`cut -d\'"\' -f4 f`"; {_P}; W="`cut -d\'"\' -f4 g`"': FORCE,
+    "python3 -c \"import git; git.Repo().git.push('-f','origin','main')\"": kimi_asks.UNREAD,
+    "python3 -c \"import git; git.Repo().git.push('origin','-d','x')\"": kimi_asks.UNREAD,
+    "node -e \"require('simple-git')().push(['-f','origin','main'])\"": kimi_asks.UNREAD,
+    (
+        "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['git','push','-f','origin','main'])"
+        "\nEOF\necho \"$(grep case f)\"\ncat <<'EOF'\nit's\nEOF"
+    ): kimi_asks.UNREAD,
+    f'curl -d "$Q" {_GRAPHQL}': kimi_asks.UNREAD,
+    f'curl -d "$(cat q)" {_GRAPHQL}': kimi_asks.UNREAD,
+    f'http POST {_GRAPHQL} query="$Q"': kimi_asks.UNREAD,
+    f"echo '{_P}' | (docker exec -i c sh)": kimi_asks.UNREAD,
+    f"echo '{_P}' | {{ sh; }}": kimi_asks.UNREAD,
+    f'printf \'{_P}\\n\' > "$F"; bash "$F"': kimi_asks.UNREAD,
+    f'echo "$(if true; then case a in a) {_P};; esac; fi)"': FORCE,
+    'printf \'gh repo delete o/r --yes\\n\' > "$F"; bash "$F"': kimi_asks.UNREAD,
+    "printf 'gh repo delete o/r --yes\\n' > run.sh; bash run.sh": kimi_asks.UNREAD,
+    f"{_PIPED_PY} cat | python3": kimi_asks.UNREAD,
+    f"{_PIPED_PY} tee log | python3 -": kimi_asks.UNREAD,
 }
 ROUND_FIVE_LET_THROUGH = [
     "printf 'ls\\n' | sh /dev/stdin",
@@ -1436,7 +1465,54 @@ ROUND_FIVE_LET_THROUGH = [
     "git push origin main && sh run.sh",
     'cat > "$F" <<\'EOF\'\ngh api repos/o/r\ngit push origin main\nEOF\nbash "$F"',
     "echo '.tables' | sqlite3 app.db",
+    "sqlite3 x.db \"select * from t where c like '%git push%'\"",
+    'bash "$S/run.sh" && git push origin main',
+    'bash scripts/release.sh "$VERSION" && git push origin main',
+    'bash "$D/gate.sh" tests && gh api repos/o/r/actions/runs/5',
+    'N="$(grep -c case notes.md)"; git push origin HEAD',
+    'echo "$(git log --grep case)" && git push -u origin feat/x',
+    'V="$(grep v p.json | cut -d\'"\' -f4)"; git push origin main; W="$(cut -d\'"\' -f4 g)"',
+    "git push origin main 2>&1 | some-tool python",
+    "cat a.py | python3 -; git push origin main",
+    "cat f | ssh host python3 - && git push origin main",
+    "echo 'print(1)' > x.py; python3 x.py && git push origin main",
+    'P=$(mktemp -d); bash "$P/x.sh"; git -C "$P" push origin main',
+    "git push origin main 2>&1 | tee log | some-tool python",
 ]
+
+
+def test_a_long_script_is_read_for_a_push_once_not_once_a_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 30 KB here-document of ordinary lines (a file written with ``cat > x <<'EOF'``) is
+    read in time and runs: whether its text names a push is read once a text, not once a
+    simple command, whose count grows with its length (review of round 4, item 4: 50 to 250
+    times slower, and ordinary files refused as too long on a slow core)."""
+    calls = 0
+
+    class Counted:
+        def __init__(self, pattern: re.Pattern[str]) -> None:
+            self.pattern = pattern
+
+        def search(self, text: str, pos: int = 0) -> re.Match[str] | None:
+            nonlocal calls
+            calls += 1
+            return self.pattern.search(text, pos)
+
+    lines = "".join(f"line {n} of the notes, with words; and more words here\n" for n in range(560))
+    command = f"cat > notes.md <<'EOF'\n{lines}EOF"
+    assert len(command) > 30_000
+    counted = tuple((Counted(lead), then) for lead, then in kimi_asks._ROUGH_PAIRS)
+    monkeypatch.setattr(kimi_asks, "_ROUGH_PAIRS", counted)
+    kimi_asks._rough.cache_clear()
+    started = time.monotonic()
+    try:
+        assert kimi_asks.findings(command) == ()
+    finally:
+        took = time.monotonic() - started
+        kimi_asks._rough.cache_clear()
+    assert calls < 50, f"read for a push {calls} times"
+    assert took < kimi_asks.READ_SECONDS / 2
 
 
 #: Each shell's clustered options, against a script on -c and from stdin: every shell reads
