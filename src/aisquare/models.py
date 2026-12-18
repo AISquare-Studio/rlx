@@ -2322,6 +2322,11 @@ class LaunchSpec(BaseModel):
     a hand-over, a resume), so the agent keeps its ``TMPDIR`` and the files in it until it
     really ends. A fork mints its own. ``None`` on a spec recorded before it: the next
     spawn mints one."""
+    took_over: str | None = None
+    """The session a FRESH hand-over took its claims from (``spawn(takes_over=…)``): its row
+    starts on that session and leaves it for its own, and never ran it, so none of its turns is
+    this agent's (``store.session_runs``). Per launch, never replayed. ``None`` for every other
+    launch, and on a spec recorded before it."""
 
 
 class FleetAgent(BaseModel):

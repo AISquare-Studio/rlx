@@ -7149,6 +7149,7 @@ def spawn(
             # Its own temporary directory: a replay's (a restart, a switch, a resume) is the
             # one it had; a new agent's, a fork's included, is new (#57).
             tmp_key=agent_tmp.key_for(spec, fork=fork),
+            took_over=takes_over,
         )
         if launch_spec.tmp_key is not None:
             env[TMP_KEY_ENV] = launch_spec.tmp_key

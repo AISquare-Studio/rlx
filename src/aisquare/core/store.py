@@ -4788,7 +4788,9 @@ class SqliteStore:
 
         A row's session is its own column, else the one its launch bound (``fleet-session:``),
         as :meth:`fleet_agent_for_session` reads it; and the one it has left since for another
-        (a ``/clear`` after the move), which :data:`FLEET_HELD` keeps."""
+        (a ``/clear`` after the move), which :data:`FLEET_HELD` keeps. Not the one a fresh
+        hand-over only took the claims of, which its launch spec names
+        (``LaunchSpec.took_over``): that process never ran it."""
         owned = (
             "COALESCE(session_id, (SELECT value FROM team_meta "
             "WHERE key = 'fleet-session:' || fleet_agent.id))"
@@ -4805,11 +4807,16 @@ class SqliteStore:
             params = (session_id, len(FLEET_HELD) + 1, f"{FLEET_HELD}{session_id}")
         found: dict[str, list[SessionRun]] = {}
         for row in self._conn.execute(
-            f"SELECT {owned} AS owned, account_slot, created_at, agent FROM fleet_agent "
-            f"WHERE {which} UNION ALL "
-            "SELECT substr(held.key, ?), ran.account_slot, ran.created_at, ran.agent "
+            "SELECT owned, account_slot, created_at, agent FROM ("
+            f"SELECT {owned} AS owned, account_slot, created_at, agent, launch_spec "
+            f"FROM fleet_agent WHERE {which} UNION ALL "
+            "SELECT substr(held.key, ?), ran.account_slot, ran.created_at, ran.agent, "
+            "ran.launch_spec "
             "FROM team_meta AS held JOIN fleet_agent AS ran ON ran.id = held.value "
-            f"WHERE {held}",
+            f"WHERE {held}) "
+            # As the spec is written (compact JSON): a quote inside an argument is escaped there,
+            # so only the field itself reads so, and no spec is parsed to ask.
+            "WHERE instr(COALESCE(launch_spec, ''), '\"took_over\":\"' || owned || '\"') = 0",
             params,
         ).fetchall():
             found.setdefault(str(row["owned"]), []).append(
