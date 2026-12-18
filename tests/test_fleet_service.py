@@ -14846,30 +14846,89 @@ def test_a_reviewer_on_a_detached_head_comes_back_on_its_commit(
         assert said in " ".join(receipt.notes), receipt.notes
 
 
-@pytest.mark.parametrize("begun_on", ["its branch", "a detached HEAD"])
-def test_a_reviewer_freed_mid_bisect_comes_back_on_the_commit_it_was_on(
-    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path, begun_on: str
+@pytest.mark.parametrize("branch_is", ["there", "gone"])
+@pytest.mark.parametrize("begun_on", ["its branch", "a branch it made", "a detached HEAD"])
+@pytest.mark.parametrize("way", ["rebase", "bisect"])
+def test_a_tree_removed_mid_way_comes_back_where_that_began_and_says_so(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    tmp_path: Path,
+    way: str,
+    begun_on: str,
+    branch_is: str,
 ) -> None:
-    """Its tree is clean, so a reap frees it, and sweeps its branch, which held nothing: with
-    the commit not kept for a tree mid-way, its restart was refused as before (FU6 round 1)."""
+    """In the middle of a rebase or a bisect HEAD is on a commit git chose. A tester bisecting a
+    pull request came back on its own branch, at another commit, or was refused once that was
+    swept; a coder rebasing a branch it had made came back on the one it was spawned on. Each
+    was told that its tree was as it left it."""
     _remote(project, tmp_path)
-    for name in ("one.txt", "two.txt", "three.txt", "four.txt"):
-        _commit(project.root, name)
-    _git("push", "-q", "origin", "main", cwd=project.root)
-    reviewer = fleet_service.spawn(project, "reviewer", label="reviewer-x", worktree=True).agent
-    if begun_on == "a detached HEAD":
-        _looks_at(project, reviewer.cwd)
-    for step in (("start",), ("bad",), ("good", "main~4")):
-        _git("bisect", *step, cwd=reviewer.cwd)
-    commit = _git("rev-parse", "HEAD", cwd=reviewer.cwd)
-    fleet_service.stop(project, "reviewer-x", force=True)
-    report = fleet_service.reap(project)
-    assert report.worktrees_removed == [reviewer.cwd] and len(report.branches_deleted) == 1
+    agent = fleet_service.spawn(project, "tester", label="tester-x", worktree=True).agent
+    tree = agent.cwd
+    branch: str | None = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=tree)
+    _commit(tree, "its-own.txt")
+    if begun_on == "a branch it made":
+        branch = "fix/auth"
+        _git("checkout", "-q", "-b", branch, cwd=tree)
+    elif begun_on == "a detached HEAD":
+        _looks_at(project, tree)
+    for name in ("one.txt", "two.txt", "three.txt"):
+        _commit(tree, name)
+    began = _git("rev-parse", "HEAD", cwd=tree)
+    _git("branch", "keep", began, cwd=project.root)  # its commits outlive the tree and the branch
+    steps = {"rebase": "rebase -q --exec false HEAD~2", "bisect": "bisect start HEAD HEAD~3"}
+    subprocess.run(["git", *steps[way].split()], cwd=tree, capture_output=True, check=False)
+    at = _git("rev-parse", "HEAD", cwd=tree)
+    assert at != began and _git("rev-parse", "--abbrev-ref", "HEAD", cwd=tree) == "HEAD"
+    fleet_service.stop(project, "tester-x", force=True)
+    assert fleet_service.reap(project).worktrees_removed == [], "the premise: only by hand"
+    shutil.rmtree(tree)
+    _git("worktree", "prune", cwd=project.root)
+    if branch_is == "gone":
+        _git("update-ref", "-d", f"refs/heads/{branch}", cwd=project.root)
 
-    fleet_service.restart(project, "reviewer-x")
+    receipt = fleet_service.restart(project, "tester-x")
 
-    assert _git("rev-parse", "HEAD", cwd=reviewer.cwd) == commit
-    assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=reviewer.cwd) == "HEAD", "detached"
+    detached = begun_on == "a detached HEAD"
+    assert _git("rev-parse", "HEAD", cwd=tree) == began
+    assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=tree) == ("HEAD" if detached else branch)
+    where = (
+        f"on commit {began[:12]} (a detached HEAD)"
+        if detached
+        else f"on branch {branch}, at commit {began[:12]}"
+    )
+    [said] = _first_lines(tmux, receipt.started.pane_id)
+    assert (
+        f"Your worktree was gone and has been made again {where}. The {way} you were in the "
+        f"middle of there, at commit {at[:12]}, is gone. Nothing uncommitted is in it"
+    ) in said
+    notes = " ".join(receipt.notes)
+    assert f"; the {way} it was in the middle of is gone" in notes, notes
+    assert (f"made it again on the commit its {way} began at, {began[:12]}" in notes) is detached
+
+
+def test_a_tree_made_again_on_a_branch_that_moved_says_where_it_was_left(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """Its branch went on without it, in the owner's checkout: it comes back at the new tip,
+    and is told which commit it knew."""
+    coder = fleet_service.spawn(project, "coder", label="coder-x").agent
+    branch = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=coder.cwd)
+    left = _git("rev-parse", "HEAD", cwd=coder.cwd)
+    fleet_service.stop(project, "coder-x", force=True)
+    shutil.rmtree(coder.cwd)
+    _git("worktree", "prune", cwd=project.root)
+    _commit(project.root, "main.txt")
+    tip = _git("rev-parse", "HEAD", cwd=project.root)
+    _git("branch", "-f", branch, tip, cwd=project.root)
+
+    receipt = fleet_service.restart(project, "coder-x")
+
+    [said] = _first_lines(tmux, receipt.started.pane_id)
+    assert (
+        f"made again on branch {branch}, at commit {tip[:12]}. You left it on commit "
+        f"{left[:12]}. Nothing uncommitted is in it"
+    ) in said
 
 
 @pytest.mark.parametrize("then", ["stop", "restart"])
@@ -14940,29 +14999,6 @@ def test_a_fork_of_a_source_whose_tree_is_gone_is_cut_at_the_commit_it_was_on(
     ]
 
 
-def test_a_tree_gone_mid_rebase_comes_back_on_its_branch(
-    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
-) -> None:
-    """Its HEAD is the rebase's, not a commit the agent chose: its branch holds its work."""
-    coder = fleet_service.spawn(project, "coder", label="coder-x").agent
-    branch = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=coder.cwd)
-    for name in ("one.txt", "two.txt"):
-        _commit(coder.cwd, name)
-    tip = _git("rev-parse", "HEAD", cwd=coder.cwd)
-    _commit(project.root, "main.txt")
-    with suppress(subprocess.CalledProcessError):  # it stops after its first commit
-        _git("rebase", "-q", "--exec", "exit 1", "main", cwd=coder.cwd)
-    assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=coder.cwd) == "HEAD", "the premise"
-    fleet_service.stop(project, "coder-x", force=True)
-    shutil.rmtree(coder.cwd)
-    _git("worktree", "prune", cwd=project.root)
-
-    fleet_service.restart(project, "coder-x")
-
-    assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=coder.cwd) == branch
-    assert _git("rev-parse", "HEAD", cwd=coder.cwd) == tip
-
-
 @pytest.mark.parametrize("resumed", [True, False], ids=["resumed", "fresh"])
 def test_an_agent_whose_tree_was_made_again_is_told_what_is_not_in_it(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path, resumed: bool
@@ -14979,14 +15015,21 @@ def test_an_agent_whose_tree_was_made_again_is_told_what_is_not_in_it(
     first = fleet_service.restart(project, "coder-x")
     assert first.resumed is resumed, "the premise"
     [said] = _first_lines(tmux, first.started.pane_id)
-    assert fleet_service.REMADE_SAID not in said
+    assert "made again" not in said
     fleet_service.stop(project, "coder-x", force=True)
     shutil.rmtree(coder.cwd)
 
     again = fleet_service.restart(project, "coder-x")
 
     [said] = _first_lines(tmux, again.started.pane_id)
-    assert said.endswith(fleet_service.REMADE_SAID)
+    branch, commit = (
+        _git("rev-parse", *asked, "HEAD", cwd=coder.cwd) for asked in (["--abbrev-ref"], [])
+    )
+    assert said.endswith(
+        f"Your worktree was gone and has been made again on branch {branch}, at commit "
+        f"{commit[:12]}. Nothing uncommitted is in it, nor what git ignores (a virtual "
+        "environment, build output): set up again what you need."
+    )
     assert again.resumed is resumed and ("\n" in said) is not resumed, "one line when resumed"
 
 

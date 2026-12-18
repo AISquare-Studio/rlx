@@ -317,6 +317,82 @@ def test_a_stopped_agents_unpushed_commit_keeps_its_tree_and_pushed_it_comes_bac
     assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=agent.cwd) == was_on
 
 
+#: What git can be in the middle of, with the commands that leave it there with nothing a status
+#: shows ({patch}: one that does not apply; {other}: a commit of another branch), and those that
+#: call it off.
+_MIDDLES = {
+    "rebase --autostash": ("rebase --autostash --exec false HEAD~2", "rebase --abort"),
+    "rebase": ("rebase --exec false HEAD~2", "rebase --abort"),
+    "git am": ("am {patch}", "am --abort"),
+    "merge --autostash": ("merge --autostash -s ours --no-commit {other}", "merge --abort"),
+    "merge --autostash --squash": (
+        "merge --autostash --squash {other}; rm -q going.txt",
+        "reset -q --hard; stash pop",
+    ),
+    "cherry-pick": ("cherry-pick HEAD", "cherry-pick --abort"),
+    "cherry-pick of two, one committed by hand": (
+        "cherry-pick HEAD HEAD~1; commit --allow-empty -m mine",
+        "cherry-pick --quit",
+    ),
+    "revert": ("revert --no-commit HEAD~1", "revert --abort"),
+    "bisect": ("bisect start HEAD HEAD~2", "bisect reset"),
+}
+
+
+@pytest.mark.parametrize("by", ["tidy", "reap"])
+@pytest.mark.parametrize("way", list(_MIDDLES))
+def test_an_ended_tree_git_is_in_the_middle_of_something_in_is_kept(
+    tmp_path: Path, tmux: object, claude_on_path: Path, project: ProjectInfo, way: str, by: str
+) -> None:
+    """A rebase or a merge begun with ``--autostash`` holds the uncommitted changes in the
+    tree's own git folder, where no status shows them and no ref does. Stopped on a pushed
+    commit, the tree read clean and pushed: it was freed, and the changes went with it."""
+    fleet_suite._remote(project, tmp_path)
+    tree = fleet_service.spawn(project, "coder", label="coder-x").agent.cwd
+    _commit(tree, "kept.txt")
+    _commit(tree, "going.txt")
+    (tree / "going.txt").write_text("the other branch's\n", encoding="utf-8")
+    _git("commit", "-q", "-a", "-m", "other", cwd=tree)
+    other = _git("rev-parse", "HEAD", cwd=tree)
+    _git("reset", "-q", "--hard", "HEAD~1", cwd=tree)
+    _git("rm", "-q", "going.txt", cwd=tree)
+    (tree / "here.txt").write_text("here\n", encoding="utf-8")
+    _git("add", "here.txt", cwd=tree)
+    _git("commit", "-q", "-m", "gone", cwd=tree)
+    patch = tmp_path / "late.patch"
+    patch.write_text(_git("format-patch", "-1", "--stdout", cwd=tree) + "\n", encoding="utf-8")
+    kept = tree / "kept.txt"
+    if "--autostash" in way:
+        kept.write_text("an edit nobody committed\n", encoding="utf-8")
+    begin, abort = (
+        [step.split() for step in steps.format(patch=patch, other=other).split("; ")]
+        for steps in _MIDDLES[way]
+    )
+    _git("push", "-q", "origin", "HEAD:refs/heads/feat/x", cwd=tree)
+    for step in begin:
+        subprocess.run(["git", *step], cwd=tree, capture_output=True, check=False)
+    assert _git("status", "--porcelain", cwd=tree) == "", "the premise: it reads clean"
+    _git("push", "-q", "origin", "HEAD:refs/heads/feat/y", cwd=tree)
+    fleet_service.stop(project, "coder-x", force=True)
+
+    if by == "tidy":
+        made = planned(tmp_path)
+        tidy.apply(made)
+        why = _kept_why(made, tree)
+    else:
+        ((_, why),) = fleet_service.reap(project).worktrees_kept
+
+    what = way if way == "git am" else way.split()[0]
+    aside = ", with the uncommitted changes it set aside" if "--autostash" in way else ""
+    assert why == f"a {what} is under way there{aside}: finish it or abort it, then reap again"
+    for step in abort:
+        _git(*step, cwd=tree)
+    if aside:
+        assert kept.read_text(encoding="utf-8") == "an edit nobody committed\n"
+    else:
+        assert fleet_service.reap(project).worktrees_removed == [tree], "called off, it goes"
+
+
 # --- 2 and 3. checkouts in an ended session ---------------------------------------------------
 
 

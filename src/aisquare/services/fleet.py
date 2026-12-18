@@ -3174,9 +3174,24 @@ def _in_its_recorded_tree(placement: Placement) -> FleetAgent:
 
 
 LEFT_ON = "fleet-left:"
-"""The prefix of the store meta key that holds, by row id, the commit an agent's worktree was
-left on: ``{"commit", "detached", "mid_way"}`` (:func:`_record_the_branch`)."""
+"""The prefix of the store meta key that holds, by row id, where an agent's worktree was left:
+``{"commit", "detached", "under_way", "at"}`` (:class:`LeftOn`, :func:`_record_the_branch`)."""
 _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+_OPERATIONS = {
+    "rebase-merge": "rebase",
+    "rebase-apply/applying": "git am",
+    "rebase-apply": "rebase",
+    "BISECT_START": "bisect",
+    "MERGE_HEAD": "merge",
+    "MERGE_AUTOSTASH": "merge",
+    "CHERRY_PICK_HEAD": "cherry-pick",
+    "REVERT_HEAD": "revert",
+    "sequencer": "cherry-pick",
+}
+"""What git is in the middle of in a worktree, by the state file or folder it keeps there."""
+_SET_ASIDE = ("rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH")
+"""Where one of them keeps the uncommitted changes it began with (``--autostash``): no status
+shows them and no ref holds them."""
 
 
 @dataclass(frozen=True)
@@ -3184,23 +3199,85 @@ class LeftOn:
     """Where an agent's worktree stood when it was last asked: at stop, and at reap."""
 
     commit: str
+    """The commit it was on; in the middle of a rebase or a bisect, the one that began at."""
     detached: bool
     """On no branch: a reviewer or a tester that checked out the commit it was to look at."""
-    mid_way: bool = False
-    """In the middle of a rebase or a bisect, which put it there: its branch comes first."""
+    under_way: str | None = None
+    """What git was in the middle of there (:data:`_OPERATIONS`)."""
+    at: str | None = None
+    """The commit its HEAD was on: in the middle of a rebase or a bisect, none it chose."""
+
+    @property
+    def said(self) -> str:
+        """``commit``, in words."""
+        moved = self.under_way is not None and self.at != self.commit
+        return f"the commit its {self.under_way} began at" if moved else "the commit it was on"
+
+
+@dataclass(frozen=True)
+class _UnderWay:
+    """What git is in the middle of in a worktree (:func:`_under_way`)."""
+
+    what: str
+    set_aside: bool
+    """Whether it holds the uncommitted changes it began with."""
+    branch: str | None = None
+    """The branch a rebase or a bisect began on, its HEAD detached from it since."""
+    commit: str | None = None
+    """The commit one began at."""
+
+
+def _under_way(tree: Path) -> _UnderWay | None:
+    """What git is in the middle of in ``tree``, as its state files say; ``None`` for nothing.
+
+    Raises :class:`FleetError` when git cannot say where they are, and ``OSError`` for one that
+    cannot be looked at."""
+    asked = _git(tree, "rev-parse", "--absolute-git-dir")
+    if asked.returncode != 0:
+        raise FleetError(f"git could not say where it keeps the state of {tree}")
+    state = Path(asked.stdout.strip())
+    what = next((said for name, said in _OPERATIONS.items() if _there(state / name)), None)
+    if what is None:
+        return None
+    branch = commit = None
+    if what == "rebase":
+        for kept in (state / "rebase-merge", state / "rebase-apply"):
+            head = _state_file(kept / "head-name").strip()
+            commit = commit or _state_file(kept / "orig-head").strip() or None
+            if head.startswith("refs/heads/"):
+                branch = head.removeprefix("refs/heads/")
+    elif what == "bisect":
+        began = _state_file(state / "BISECT_START").strip()  # a branch, or a commit
+        if began and _branch_exists(tree, began):
+            tip = _git(tree, "rev-parse", "--verify", "--quiet", f"refs/heads/{began}")
+            branch, commit = began, tip.stdout.strip() or None
+        else:
+            commit = began or None
+    if commit is not None and not _COMMIT.fullmatch(commit):
+        commit = None
+    return _UnderWay(what, any(_there(state / name) for name in _SET_ASIDE), branch, commit)
+
+
+def _there(path: Path) -> bool:
+    """Whether something is at ``path``; ``OSError`` when that cannot be told."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
 
 
 def _record_the_branch(store: ContextStore, agent: FleetAgent) -> None:
     """Record for ``agent``'s row the branch its worktree is on now (:attr:`FleetAgent.branch`)
-    and the commit (:data:`LEFT_ON`), while the tree is there to ask: at stop, and at reap
+    and where it stood (:data:`LEFT_ON`), while the tree is there to ask: at stop, and at reap
     before the tree can go. An agent that ran ``git checkout -b fix/auth`` is restarted there,
     not on the branch it was spawned on. A tree that is gone, or that git cannot read, leaves
     what was recorded.
 
     A detached HEAD leaves the branch: written over with none, the restart of its gone tree
     was refused while its branch still held the agent's commits (review of #259, round 16).
-    Its commit is where the agent was; mid-rebase or mid-bisect the branch is, while there is
-    one (:attr:`LeftOn.mid_way`).
+    Its commit is where the agent was. In the middle of a rebase or a bisect it is git's, and
+    what that began on is recorded: the branch, or the commit of a HEAD detached before it.
 
     A stop asks this between the kill and the row's end, so nothing here may fail it: a git
     that does not answer in time, or a store that refuses the commit, costs the record alone."""
@@ -3213,36 +3290,41 @@ def _record_the_branch(store: ContextStore, agent: FleetAgent) -> None:
     if branch is not None and branch != agent.branch:
         store.record_fleet_agent_branch(agent.id, branch)
     try:
-        commit = _head_of(agent.cwd)
-        mid_way = branch is None and _mid_way(agent.cwd)
+        at = _head_of(agent.cwd)
+        under = _under_way(agent.cwd)
     except (FleetError, OSError):
         return
+    began = under if branch is None else None
+    commit = (began.commit if began is not None else None) or at
     if commit is None:
         return
-    left = {"commit": commit, "detached": branch is None, "mid_way": mid_way}
+    left = {
+        "commit": commit,
+        "detached": branch is None and (began is None or began.branch is None),
+        "under_way": under.what if under is not None else None,
+        "at": at,
+    }
     with suppress(sqlite3.Error):
+        if began is not None and began.branch is not None and began.branch != agent.branch:
+            store.record_fleet_agent_branch(agent.id, began.branch)
         store.set_meta(f"{LEFT_ON}{agent.id}", json.dumps(left))
 
 
-def _mid_way(tree: Path) -> bool:
-    """Whether ``tree`` is in the middle of a rebase or a bisect, whose detached HEAD is none
-    the agent chose."""
-    asked = _git(tree, "rev-parse", "--absolute-git-dir")
-    if asked.returncode != 0:
-        return True  # nothing can be said of its HEAD: the branch stands, as before
-    state = Path(asked.stdout.strip())
-    return any((state / name).exists() for name in ("rebase-merge", "rebase-apply", "BISECT_START"))
-
-
 def _left_on(store: ContextStore, agent: FleetAgent) -> LeftOn | None:
-    """The commit recorded for ``agent``'s row (:func:`_record_the_branch`), or ``None``: a row
-    an earlier release ended, one with no worktree, or a record that does not parse."""
+    """Where ``agent``'s row recorded its worktree was left (:func:`_record_the_branch`), or
+    ``None``: a row an earlier release ended, one with no worktree, or a record that does not
+    parse."""
     try:
         left = json.loads(store.get_meta(f"{LEFT_ON}{agent.id}") or "null")
-        commit = left["commit"]
+        commit, what, at = left["commit"], left.get("under_way"), left.get("at")
         if isinstance(commit, str) and _COMMIT.fullmatch(commit):
-            return LeftOn(commit, left["detached"] is True, left.get("mid_way") is True)
-    except (ValueError, TypeError, KeyError):
+            return LeftOn(
+                commit,
+                left["detached"] is True,
+                what if what in _OPERATIONS.values() else None,
+                at if isinstance(at, str) and _COMMIT.fullmatch(at) else None,
+            )
+    except (ValueError, TypeError, KeyError, AttributeError):
         pass
     return None
 
@@ -3277,8 +3359,7 @@ def _where_a_gone_tree_was(
     its work, and with it went the way back of every reviewer and tester that had made no
     commit: the branch is cut again at the commit the agent was on. One on a detached HEAD is
     put back on its commit, but where that is its branch's own tip and no other tree has the
-    branch out. One in the middle of a rebase or a bisect goes to its branch, and to the commit
-    it was on once the branch is gone.
+    branch out. One in the middle of a rebase or a bisect goes back to where that began.
 
     Raises :class:`FleetError`, saying what it found, when neither the branch nor the commit is
     there, or another tree has the branch out: carried on in a new tree, the agent would work
@@ -3292,14 +3373,12 @@ def _where_a_gone_tree_was(
         left = None
     there = branch is not None and _branch_exists(root, branch)
     holder = _holder_of(root, own, branch) if there and branch is not None else None
-    if left is not None and left.detached and not left.mid_way:
+    if left is not None and left.detached:
         if branch is None or not there or holder is not None:
             return _Again(commit=left.commit)
         tip = _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
         on_it = tip.stdout.strip() == left.commit
         return _Again(branch=branch) if on_it else _Again(commit=left.commit)
-    if left is not None and left.detached and not there:
-        return _Again(commit=left.commit)
     if branch is None:
         raise FleetError(
             f"its worktree {own} is gone, and its row records no branch it was on (a "
@@ -3341,12 +3420,30 @@ def _has_commit(root: Path, commit: str) -> bool:
     return _git(root, "cat-file", "-e", f"{commit}^{{commit}}").returncode == 0
 
 
-REMADE_SAID = (
-    "Your worktree was gone and has been made again where you left it: what git ignores there "
-    "(a virtual environment, build output) is not in it, so set up again what you need."
-)
-"""What an agent whose worktree was made again is told with its first message: its next test
-run failed for want of the ``.venv`` it had made there, with nothing said."""
+def _remade_said(root: Path, own: Path, branch: str | None, left: LeftOn | None) -> str:
+    """What an agent whose worktree ``own`` is made again (:func:`_remake_worktree`) is told
+    with its first message: the branch and the commit it is on, where it stood if that is
+    elsewhere, what git was in the middle of there, and what is not in it. Its next test run
+    failed for want of the ``.venv`` it had made there, with nothing said. One line, as a
+    resumed agent's message is. Raises what :func:`_where_a_gone_tree_was` does."""
+    again = _where_a_gone_tree_was(root, own, branch, left)
+    commit = again.commit
+    if commit is None:
+        tip = _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{again.branch}")
+        commit = tip.stdout.strip()
+    where = f"on branch {again.branch}, at commit" if again.branch is not None else "on commit"
+    detached = "" if again.branch is not None else " (a detached HEAD)"
+    said = [f"Your worktree was gone and has been made again {where} {commit[:12]}{detached}."]
+    if left is not None and left.under_way is not None:
+        at = f", at commit {left.at[:12]}," if left.at is not None else ""
+        said.append(f"The {left.under_way} you were in the middle of there{at} is gone.")
+    if left is not None and left.commit != commit:
+        said.append(f"You left it on commit {left.commit[:12]}.")
+    said.append(
+        "Nothing uncommitted is in it, nor what git ignores (a virtual environment, build "
+        "output): set up again what you need."
+    )
+    return " ".join(said)
 
 
 def _remake_worktree(
@@ -3360,20 +3457,27 @@ def _remake_worktree(
     round 13 of #259 refused every tree that was gone and blamed ``fleet reap`` (round
     14). One reap or tidy removed held nothing found only there, so its branch or its
     commit is all it needs. What git ignored in it is gone, which the agent is told
-    (:data:`REMADE_SAID`): rlx runs no project's own set-up.
+    (:func:`_remade_said`): rlx runs no project's own set-up.
     """
     again = _where_a_gone_tree_was(root, own, branch, left)
-    if again.branch is None and again.commit is not None:
-        _add_worktree(root, own, again.commit, detach=True)
+    lost = (
+        f"; the {left.under_way} it was in the middle of is gone"
+        if left is not None and left.under_way is not None
+        else ""
+    )
+    if again.branch is None and left is not None:
+        _add_worktree(root, own, left.commit, detach=True)
         notes.append(
-            f"its worktree {own} was gone — made it again on the commit it was on, "
-            f"{again.commit[:12]} (a detached HEAD)"
+            f"its worktree {own} was gone — made it again on {left.said}, "
+            f"{left.commit[:12]} (a detached HEAD){lost}"
         )
         return own
     assert again.branch is not None
     _add_worktree(root, own, again.branch, new=again.commit is not None, start_point=again.commit)
     cut = f", cut again at {again.commit[:12]}" if again.commit is not None else ""
-    notes.append(f"its worktree {own} was gone — made it again on its branch {again.branch}{cut}")
+    notes.append(
+        f"its worktree {own} was gone — made it again on its branch {again.branch}{cut}{lost}"
+    )
     return own
 
 
@@ -3588,6 +3692,31 @@ LINKED_TREE = "it is a link: nothing goes through it"
 link would act on wherever it points (review of #58)."""
 
 
+def _in_the_middle(tree: Path) -> str | None:
+    """Why ``tree`` is kept while git is in the middle of something in it, or ``None``: a rebase
+    or a merge that set uncommitted changes aside when it began holds them in the tree's own git
+    folder, where no status shows them and no ref does, and they went with a tree that read clean
+    and pushed. The state of any other goes with the tree too."""
+    try:
+        under = _under_way(tree)
+    except OSError as exc:
+        return f"git's own state there could not be read ({_why(exc)})"
+    if under is None:
+        return None
+    aside = ", with the uncommitted changes it set aside" if under.set_aside else ""
+    return f"a {under.what} is under way there{aside}: finish it or abort it, then reap again"
+
+
+def _set_aside_in(tree: Path) -> bool:
+    """Whether git holds uncommitted changes set aside in ``tree`` (:data:`_SET_ASIDE`); True
+    where it cannot be told."""
+    try:
+        under = _under_way(tree)
+    except (FleetError, OSError):
+        return True
+    return under is not None and under.set_aside
+
+
 def _why_kept(root: Path, tree: Path, default: str) -> str | None:
     """Why ``tree`` must stay — what in it exists only there — or ``None`` when nothing does.
 
@@ -3595,7 +3724,8 @@ def _why_kept(root: Path, tree: Path, default: str) -> str | None:
     branch with no ``.gitignore`` for it) is no work: it does not keep the tree, and
     :func:`_reap_tree` deletes it before the tree goes (the owner's disk tidy, #58). Anything
     else changed or untracked does, an edit ``status`` is told not to see too
-    (:func:`_hidden_tracked`), and so does a ref of the tree's own that alone reaches a commit
+    (:func:`_hidden_tracked`), and so does anything git is in the middle of there
+    (:func:`_in_the_middle`), and a ref of the tree's own that alone reaches a commit
     (:func:`_own_refs_alone`). Ignored files are no work: they go with the tree. Its HEAD's
     reflog is not asked of, as ever."""
     if os.path.islink(tree):
@@ -3608,6 +3738,9 @@ def _why_kept(root: Path, tree: Path, default: str) -> str | None:
     hidden = _hidden_tracked(tree)
     if hidden is not None:
         return hidden
+    middle = _in_the_middle(tree)
+    if middle is not None:
+        return middle
     if cachedir.holds_repository(tree, below_only=True):
         # Ignored by git, or a submodule's: its commits are judged by nothing here (#58, C-a).
         return NESTED_REPOSITORY
@@ -4125,7 +4258,8 @@ def unpushed_work(
     project: ProjectInfo, trees: Sequence[Path], branches: Mapping[str, str]
 ) -> list[FreshUnpushed]:
     """What of ``trees`` and ``branches`` (:func:`fleet_trees`, :func:`fleet_branch_tips`)
-    holds work found nowhere else: a tree with changes not committed, or a tree or a branch
+    holds work found nowhere else: a tree with changes not committed, those a rebase under way
+    there set aside (:func:`_set_aside_in`) included, or a tree or a branch
     no tree has out with commits neither the default branch nor any remote-tracking branch
     has (reap's rule, :func:`_why_kept`). A tree git cannot read is said to hold uncommitted
     work: nothing there is known to be safe. Each carries the tip it was judged at, which a
@@ -4161,7 +4295,7 @@ def unpushed_work(
         head = _git(tree, "rev-parse", "--verify", "--quiet", "HEAD")
         tip = head.stdout.strip() if head.returncode == 0 else ""
         commits = alone(tip) if tip else 0  # no HEAD: an unborn branch, nothing committed
-        dirty = status.returncode != 0 or bool(status.stdout.strip())
+        dirty = status.returncode != 0 or bool(status.stdout.strip()) or _set_aside_in(tree)
         if commits or dirty:
             found.append(
                 FreshUnpushed(
@@ -17575,9 +17709,10 @@ def _respawn(
             if resume is not None and prompt
             else (f"{prompt}\n{team_line}" if prompt else team_line)
         )
-    remade = record.worktree and not Path(record.cwd).exists()
-    if remade and prompt:
-        prompt += f"{' ' if resume is not None else chr(10)}{REMADE_SAID}"
+    left = _left_on_record(agent)
+    if prompt and record.worktree and not Path(record.cwd).exists():
+        said = _remade_said(project.root, Path(record.cwd), agent.branch, left)
+        prompt += f"{' ' if resume is not None else chr(10)}{said}"
     # A take-over from the Spawn dialog may run the label as another role (card
     # tsk_01m3ns5a736s): the recorded launch was the old role's, so it is replayed only
     # for the same role, and the new one launches as today's config says for it, still
@@ -17641,7 +17776,7 @@ def _respawn(
         bin_flag=False,
         own_worktree=Path(record.cwd) if record.worktree else None,
         own_branch=agent.branch,
-        own_left=_left_on_record(agent),
+        own_left=left,
         board_and_hub=board_and_hub,
         session=(
             record.session.model_copy(update={"seam_persona": began_as or ""})
@@ -19669,10 +19804,11 @@ def _fork_point(
     if left is not None and not _has_commit(project.root, left.commit):
         left = None
     at_its_commit = (
-        f"{source.label}'s worktree is gone — the fork is cut at the commit it was on, "
-        f"{left.commit[:12] if left is not None else ''}"
+        f"{source.label}'s worktree is gone — the fork is cut at {left.said}, {left.commit[:12]}"
+        if left is not None
+        else ""
     )
-    if left is not None and left.detached and not left.mid_way:
+    if left is not None and left.detached:
         notes.append(at_its_commit)
         return left.commit
     if source.branch is not None:

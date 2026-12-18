@@ -66,8 +66,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An agent whose worktree `rlx tidy` or `rlx fleet reap` freed restarts where it left off,**
   on the commit it was on. A reviewer or tester that had checked out a commit was refused,
   and so was an agent whose branch went with its worktree because it held nothing new. Its
-  first message says what is not in the new worktree: what git ignores, such as a virtual
-  environment.
+  first message says which branch and commit the new worktree is on, and what is not in it:
+  what git ignores, such as a virtual environment.
+- **`rlx tidy` and `rlx fleet reap` keep a worktree with a rebase, merge or bisect under way,**
+  and say so. One begun with `--autostash` holds your uncommitted changes where `git status`
+  does not show them, and they went with the worktree. `rlx project fresh` counts them as
+  uncommitted changes too.
 - **A finished agent that was woken and has no task frees its seat again** once it has had its
   turn and has nothing left to read or run. One note to a role can wake several, and each kept
   its seat until it wrote a new result. A task added for a role no longer keeps an idle coder
