@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import http.client
 import json
 import os
 import shutil
@@ -1372,6 +1373,14 @@ def test_the_doctor_row_says_when_the_bridge_was_full(tmp_path: Path) -> None:
     row = doctor.row(directory, 5)
     assert row is not None and row.ok
     assert "full 1970-01-01 00:01 UTC" in row.detail and "503" in row.detail
+    # Claude Code retries a turned-away turn for a few seconds only, then stops it ("The API
+    # is at capacity", reviewer-eg1 round 6): the row says so, never that it is simply retried.
+    assert row.detail.endswith(
+        "; it was full 1970-01-01 00:01 UTC and turned connections away with a 503, which "
+        "Claude Code retries only for a few seconds: a turn sent then may have stopped with a "
+        "capacity error, and sending it again goes on"
+    ), row.detail
+    assert "503 Claude Code retries" not in row.detail
 
 
 def test_a_listeners_answer_nested_past_pythons_depth_is_no_answer() -> None:
@@ -1466,8 +1475,41 @@ def test_a_frozen_bridge_another_process_started_is_replaced_by_the_helper(
 # --- follow-ups after round 6 (reviewer seq 11787): rlx's own failed call, the lines no test held
 
 
-OWN_SIDE_ERRORS = ["EADDRNOTAVAIL", "EMFILE", "ENFILE", "ENOBUFS"]
-"""Errors a call of rlx's fails with on rlx's own side: no free port, no free file, no buffer."""
+OWN_SIDE_ERRORS = [
+    "EADDRNOTAVAIL",
+    "EMFILE",
+    "ENFILE",
+    "ENOBUFS",
+    "ENOMEM",
+    "EPERM",
+    "EACCES",
+    "EAGAIN",
+    "ENETDOWN",
+    "ENETUNREACH",
+    "EHOSTUNREACH",
+]
+"""Errors a call of rlx's fails with on rlx's own side: no free port, file, buffer or memory; a
+connect the system does not allow (a firewall: EPERM, EACCES); no room to send now (EAGAIN); a
+network the system calls down or unreachable, even to loopback (reviewer-eg1, seq 11943)."""
+
+KEPT_THROUGH = ["EADDRNOTAVAIL", "EMFILE", "ENFILE", "ENOBUFS", "ENOMEM", "EACCES"]
+"""Those a live bridge is shown kept through, end to end: each kind of want, one of each."""
+
+WSA_OWN_SIDE = {
+    "WSAEADDRNOTAVAIL": 10049,
+    "WSAEMFILE": 10024,
+    "WSAENOBUFS": 10055,
+    "WSAEACCES": 10013,
+    "WSAEWOULDBLOCK": 10035,
+    "WSAENETDOWN": 10050,
+    "WSAENETUNREACH": 10051,
+    "WSAEHOSTUNREACH": 10065,
+}
+"""The same wants as Windows says them, by name, with the number Windows gives each where this
+``errno`` has none: a number the bridge never answers with reads as rlx's own side anywhere."""
+
+WSA_BRIDGE_SIDE = ["WSAECONNREFUSED", "WSAECONNRESET", "WSAECONNABORTED", "WSAETIMEDOUT"]
+"""The listener's own answers as Windows says them: still no answer, never rlx's side."""
 
 
 def _failing_with(error: OSError) -> Any:
@@ -1496,14 +1538,62 @@ def test_a_call_that_fails_on_rlxs_side_reads_as_a_full_bridge_never_a_gone_one(
     assert lifecycle._post(24000, "t" * 43, lifecycle.STOP_PATH) == lifecycle.FULL
 
 
+@pytest.mark.parametrize("name", WSA_OWN_SIDE)
+def test_a_windows_error_on_rlxs_side_reads_as_a_full_bridge(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    import socket
+
+    code = getattr(errno, name, WSA_OWN_SIDE[name])  # Windows' own; its number elsewhere
+    error = OSError(code, "a Windows socket error")
+    monkeypatch.setattr(socket, "create_connection", _failing_with(error))
+    assert lifecycle._get(24000, lifecycle.HEALTH_PATH) == lifecycle.FULL_ANSWER
+    assert lifecycle._proven(24000, 4242, "t" * 43) is None
+    assert lifecycle._post(24000, "t" * 43, lifecycle.STOP_PATH) == lifecycle.FULL
+
+
+@pytest.mark.parametrize("name", WSA_BRIDGE_SIDE)
+def test_a_windows_refusal_reset_or_timeout_is_still_no_answer(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    import socket
+
+    code = getattr(errno, name, None)
+    if code is None:
+        pytest.skip(f"{name}: Windows' socket errors, which this errno does not name")
+    monkeypatch.setattr(socket, "create_connection", _failing_with(OSError(code, name)))
+    assert lifecycle._get(24000, lifecycle.HEALTH_PATH) is None
+    assert lifecycle._post(24000, "t" * 43, lifecycle.STOP_PATH) is None
+
+
 @pytest.mark.parametrize(
     "error",
     [
         ConnectionRefusedError(errno.ECONNREFUSED, "refused"),
         TimeoutError("timed out"),
+        TimeoutError(errno.ETIMEDOUT, "timed out"),
         ConnectionResetError(errno.ECONNRESET, "reset"),
+        ConnectionAbortedError(errno.ECONNABORTED, "aborted"),
+        BrokenPipeError(errno.EPIPE, "broken pipe"),
+        OSError(errno.ESHUTDOWN, "cut off"),
+        http.client.RemoteDisconnected("hung up"),
+        # A reset as macOS says it, to a call on a socket the listener just reset
+        # (reviewer-fu2, round 1, 1): read as rlx's side, a resetting bridge was kept.
+        OSError(errno.EINVAL, "Invalid argument"),
+        OSError(errno.EPROTOTYPE, "Protocol wrong type for socket"),
     ],
-    ids=["refused", "timeout", "reset"],
+    ids=[
+        "refused",
+        "timeout",
+        "etimedout",
+        "reset",
+        "aborted",
+        "pipe",
+        "shutdown",
+        "hung-up",
+        "einval",
+        "eprototype",
+    ],
 )
 def test_a_refused_or_timed_out_call_is_still_no_answer(
     monkeypatch: pytest.MonkeyPatch, error: OSError
@@ -1526,7 +1616,7 @@ def test_a_call_with_no_thread_for_its_deadline_reads_as_a_full_bridge(
         assert lifecycle._get(listener.port, lifecycle.HEALTH_PATH) == lifecycle.FULL_ANSWER
 
 
-@pytest.mark.parametrize("name", OWN_SIDE_ERRORS)
+@pytest.mark.parametrize("name", KEPT_THROUGH)
 def test_rlxs_own_failed_calls_end_no_bridge_and_renew_no_token(
     slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
@@ -1594,8 +1684,9 @@ def test_a_process_rlx_cannot_tell_gets_no_token_from_the_helper_when_full_or_un
 
 class _Proving(Recorder):
     """A listener that answers rlx as the slot's bridge, process ``pid``, would: the proof made
-    with the slot's token; health with ``health`` (``None``: the 503 a full bridge gives); and
-    a stop with ``stop_status``. It keeps every request it was sent."""
+    with the slot's token; health with ``health`` (``None``: the 503 a full bridge gives), its
+    first ``full_first`` asks with that 503 all the same; and a stop with ``stop_status`` (0:
+    no answer at all, the connection closed). It keeps every request it was sent."""
 
     def __init__(
         self,
@@ -1603,9 +1694,11 @@ class _Proving(Recorder):
         pid: int,
         health: dict[str, Any] | None,
         stop_status: int = 200,
+        full_first: int = 0,
     ) -> None:
         self.config_dir, self.pid = config_dir, pid
         self.health, self.stop_status = health, stop_status
+        self.full_first = full_first
         super().__init__(handler=_Proves)
 
 
@@ -1625,14 +1718,17 @@ class _Proves(_Recording):
 
         self.server.seen.append((self.command, self.path, dict(self.headers.items())))
         self.rfile.read(int(self.headers.get("content-length") or 0))
-        if self.command == "POST":
+        if self.command == "POST" and not self.server.stop_status:
+            self.close_connection = True  # no answer: closed unanswered
+        elif self.command == "POST":
             self._said(self.server.stop_status, {})
         elif self.path.startswith(server.PROOF):
             token = slot_files.read_token(self.server.config_dir) or ""
             nonce = self.path.partition("nonce=")[2]
             proof = server.proof(token, nonce, self.server.port, self.server.pid)
             self._said(200, {"proof": proof})
-        elif self.server.health is None:
+        elif self.server.health is None or self.server.full_first > 0:
+            self.server.full_first -= 1
             self._said(503, {"type": "error"})
         else:
             self._said(200, self.server.health)
@@ -1679,10 +1775,13 @@ def test_a_bridge_that_proves_itself_then_answers_health_full_is_kept(
         _ended(other)
 
 
-@pytest.mark.parametrize("said", [409, 503, 200])
+@pytest.mark.parametrize("said", [409, 503, 200, 404, 0])
 def test_an_older_idle_bridge_is_asked_to_stop_only_if_still_idle_and_kept_when_it_refuses(
     slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch, said: int
 ) -> None:
+    """A 200 is the older bridge agreeing to stop: waited for (``asked``) before it is
+    signalled. Any other answer, or none (0), is no agreement: ended at once, never waited
+    on for ``STOP_WAIT_S`` (tester-eg1, seq 11941)."""
     _proven_bridge(monkeypatch)
     config_dir = lifecycle.real(slot.config_dir)
     other = _sleeper()
@@ -1695,10 +1794,38 @@ def test_an_older_idle_bridge_is_asked_to_stop_only_if_still_idle_and_kept_when_
             if said == 200:  # it agreed: ended as asked, then replaced
                 with pytest.raises(_Ended, match="asked=True"):
                     bedrock_bridge.ensure_running(slot)
+            elif said in (404, 0):  # it did not agree: ended unasked, then replaced
+                with pytest.raises(_Ended, match="asked=False"):
+                    bedrock_bridge.ensure_running(slot)
             else:  # 409: a request came in since; 503: it is full. Either way: busy, kept
                 assert bedrock_bridge.ensure_running(slot).pid == other.pid
         stops = [path for method, path, _ in older.seen if method == "POST"]
         assert stops == [lifecycle.STOP_PATH + "?if_idle=1"]
+        assert other.poll() is None
+    finally:
+        _ended(other)
+
+
+def test_a_bridge_that_answers_full_once_is_asked_again_before_it_is_taken_for_gone(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Health answered full, by a bridge no start token proves (as on Windows), is asked once
+    more before anything is decided: this rlx's bridge, answering the second time, is kept,
+    never ended for a moment's 503 (reviewer-eg1, seq 11943, nit 4)."""
+    from aisquare import __version__
+
+    _proven_bridge(monkeypatch)
+    monkeypatch.setattr(lifecycle, "_bridge_of", lambda state, where: None)  # cannot tell
+    config_dir = lifecycle.real(slot.config_dir)
+    other = _sleeper()
+    try:
+        health = {"slot": str(config_dir), "pid": other.pid, "version": __version__}
+        with _Proving(config_dir, other.pid, health=health, full_first=1) as bridge:
+            _helper_ready(slot, bridge.port)
+            _state_naming(config_dir, other.pid, bridge.port, "")
+            assert bedrock_bridge.ensure_running(slot).pid == other.pid
+        asked = [path for method, path, _ in bridge.seen if path == lifecycle.HEALTH_PATH]
+        assert len(asked) == 2, bridge.seen
         assert other.poll() is None
     finally:
         _ended(other)
