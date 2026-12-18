@@ -48,6 +48,7 @@ import pytest
 if sys.platform == "win32":  # pragma: no cover - the POSIX installer's own tests
     pytest.skip("install.sh is a POSIX shell script", allow_module_level=True)
 
+from tests.real_tools import real_tool
 from tests.test_install_script_functions import SCRIPT, SH, base_path, sh
 
 #: The stand-in sudo's password. Only the test, the stand-in's own state file and the
@@ -354,7 +355,7 @@ def machine(
     # The real tools the stand-ins and the keep-alive are written in terms of: `ps` is how
     # it reads its parent where there is no /proc (macOS).
     for tool in ("bash", "sleep", "ps"):
-        found = shutil.which(tool)
+        found = real_tool(tool)
         assert found, f"{tool} is needed on the machine running these tests"
         (bin_dir / tool).symlink_to(found)
     path = f"{bin_dir}:{base_path(tmp_path)}"

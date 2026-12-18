@@ -46,6 +46,7 @@ from types import ModuleType
 import pytest
 
 from tests.install_flags import DRY
+from tests.real_tools import real_tool
 
 if sys.platform == "win32":  # pragma: no cover - the POSIX installer's own tests
     pytest.skip("install.sh is a POSIX shell script", allow_module_level=True)
@@ -274,7 +275,7 @@ def machine(tmp_path: Path) -> Machine:
     for directory in (bin_dir, real, served, tmp, home):
         directory.mkdir()
     for tool in _TOOLS:
-        found = shutil.which(tool)
+        found = real_tool(tool)
         if found:
             (real / tool).symlink_to(found)
     log = tmp_path / "downloads.log"

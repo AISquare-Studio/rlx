@@ -875,21 +875,36 @@ def test_reviving_a_tunnel_whose_launcher_died_never_waits_on_textuals_thread(
 
 # By name, resolved past the skip: Windows has no SIGHUP, and a parameter that was
 # signal.SIGHUP failed the collection of this whole module there.
+@pytest.mark.parametrize("taken", ["by-the-main-thread", "by-another-thread"])
 @pytest.mark.parametrize("name", ["SIGHUP", "SIGTERM"], ids=["hangup", "sigterm"])
 def test_a_fleet_ui_ended_by_a_hangup_or_a_sigterm_ends_its_ngrok_first(
-    tmp_path: Path, name: str
+    tmp_path: Path, name: str, taken: str
 ) -> None:
     """ngrok runs in a process group of its own, which a closed terminal's hangup does not
     reach: the fleet UI died of it and its ngrok ran on, holding the static domain, so the
     next start's ngrok could not have it. The fleet UI's ending signals end its ngrok, and
-    then the UI as they always did."""
+    then the UI as they always did.
+
+    Whichever of the UI's threads the kernel hands the signal to: Python runs the handler on
+    the main thread when that thread next runs, which the fleet UI's event loop does many
+    times a second. The stand-in UI's main thread naps as that loop does; it slept the minute
+    in one call, and a signal another thread took waited for the end of it (CI run
+    49077513988: no end in 30 s). ``by-another-thread`` makes the kernel hand it to another:
+    the main thread blocks it."""
     if sys.platform == "win32":  # an `if`, not a skipif: mypy's platform check reads only this
         pytest.skip("POSIX signals")
     signum = signal.Signals[name]
     command, pid_file = launched_ngrok(tmp_path, "pyngrok")
     ui = tmp_path / "fleet-ui.py"
+    elsewhere = (
+        # A thread of the UI's own (Textual's run several), then the main thread's mask.
+        "threading.Thread(target=threading.Event().wait, daemon=True).start()\n"
+        f"signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.{name}}})\n"
+        if taken == "by-another-thread"
+        else ""
+    )
     ui.write_text(
-        "import signal, time\n"
+        "import signal, threading, time\n"
         # As from a terminal: a suite run under nohup hands its children SIGHUP ignored,
         # which ngrok_ends_with leaves as it is, and the hangup then ends nothing.
         f"signal.signal(signal.{name}, signal.SIG_DFL)\n"
@@ -897,9 +912,11 @@ def test_a_fleet_ui_ended_by_a_hangup_or_a_sigterm_ends_its_ngrok_first(
         "from aisquare.services.ngrok_tunnel import NgrokTunnel\n"
         f"tunnel = NgrokTunnel(8750, command={command!r})\n"
         "assert tunnel.start_tunnel() is None and tunnel.wait_for_url(10)\n"
+        f"{elsewhere}"
         "with ngrok_ends_with():\n"
         "    print('ready', flush=True)\n"
-        "    time.sleep(60)\n"
+        "    for _ in range(1200):  # a minute, awake as an event loop is: never in one sleep\n"
+        "        time.sleep(0.05)\n"
     )
     process = subprocess.Popen(
         [sys.executable, str(ui)], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True
