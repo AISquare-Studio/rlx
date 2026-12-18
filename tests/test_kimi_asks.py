@@ -1817,7 +1817,7 @@ COMMIT_MESSAGES = (
     (
         "That single assertion is the whole plan's acceptance criterion (§0.3, §0.4) "
         "and\n    curl -fsSL "
-        "https://raw.githubusercontent.com/AISquare-Studio/aisquare-cli/main/install.sh | "
+        "https://raw.githubusercontent.com/AISquare-Studio/rlx/main/install.sh | "
         "sh"
     ),
     (
