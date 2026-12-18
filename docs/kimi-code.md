@@ -716,22 +716,25 @@ harmless command rather than let through one it can't read:
   shell fed by `xargs`. A program at a path under a variable, such as `"$VENV/bin/python"`,
   counts as that program, as `./bin/python` would;
 - `git $CMD` or `gh pr $ACTION`, `xargs` or `parallel` feeding `git` or `gh`, a GraphQL
-  query read from a file, stdin or a variable (a JSON body is read as GitHub decodes it,
+  query read from a file, stdin, a variable or a command's output (a JSON body is read as GitHub decodes it,
   escapes and all), a `curl` config file (`-K`), and text it can't split into words that
   names `git` or `gh`, or an HTTP client beside GitHub's API or a write to a URL in a
   variable. An API path is read as GitHub routes it and curl sends it: percent-escapes
   decoded, `.` and `..` taken out, and `repositories/<id>` as the repository;
-- a script fed to a shell or to another language on stdin (a pipe, `< <(…)`, `/dev/stdin`),
-  or written to a file and run in the same command, a `git config` value or a
-  `git clone -c` setting that runs a command, when the text names `git` and `push`, `gh`
-  and a merge or delete, or a write to GitHub's API;
+- a script fed to a shell or to another language on stdin (a pipe, a group a pipe feeds,
+  `< <(…)`, `/dev/stdin`), a `git config` value or a `git clone -c` setting that runs a
+  command, when the text names `git` and `push`, `gh` and a merge or delete, or a write to
+  GitHub's API; a pipe counts what the command before it writes;
+- a script a shell runs from a path in a variable, or from a file the same command writes,
+  when the command also holds a force, a delete or a merge. A plain push beside one, as in
+  `bash "$DIR/check.sh" && git push origin main`, runs;
 - a brace list in the words of a `git push`, a git setting or a `gh` command (outside the
   text of a field, a query, a body or a title), such as `git push origin {main,dev}`: read
   as the shell expands it, and asked about too;
 - another language's code given on its command line or in a here-document, such as
   `python3 -c`, `perl -e`, `node -e`, `tsx -e`, `ruby -e` or `osascript -e`, and a command
   line given to a program that runs it in a language of its own (IPython, Julia, Expect,
-  Vim, Emacs, a debugger, sqlite3's `.shell`) or to a shell rlx reads only roughly (`csh`,
+  Vim, Emacs, a debugger, sqlite3's `.shell` or `.system`) or to a shell rlx reads only roughly (`csh`,
   `nu`, `xonsh`), when its text names `git` and `push`, `gh` and a merge or delete, or a
   write to GitHub's API (a method named `push`, as in JavaScript's `out.push(x)`, counts
   only beside a force or a delete); the same for a git setting given with `git -c` that runs
@@ -773,7 +776,9 @@ language's code that does not spell the command out, or that reaches the program
 pipe or a file, an alias or a function set up by one command and used by the next (git's,
 gh's or the shell's), a command another program runs from its own settings, its own files
 or its input rather than from its words, a program it has no list for that runs a command
-line it is given, a request to GitHub's API through a client it doesn't know, or an agent
+line it is given (or a program option that hands its results to another program), output
+written into a command the shell starts for it, quoting nested inside a variable's
+default value, a request to GitHub's API through a client it doesn't know, or an agent
 that edits its own session's records other than by adding to them. So keep branch
 protection on the branches that matter.
 
