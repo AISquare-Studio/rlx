@@ -475,10 +475,10 @@ def _scan(
             found.add(UNREAD)  # GIT_CONFIG_* in the environment: as `git -c`, an alias or more
         runs = _COMMAND_ENV.fullmatch(word)
         if runs is not None:  # GIT_SSH_COMMAND=…, GIT_EDITOR=…: a command git runs, a script
-            inner = _Reading(found)
-            _scan(runs.group(1), inner, depth + 1)
-            found.update(inner)
-            if not inner and _rough(runs.group(1)):
+            setting = _Reading(found)
+            _scan(runs.group(1), setting, depth + 1)
+            found.update(setting)
+            if not setting and _rough(runs.group(1)):
                 found.add(UNREAD)  # one only the program it names reads, around a push
     written = _written_files(words)
     for simple, piped in _piped_commands(words):
