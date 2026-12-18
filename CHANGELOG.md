@@ -36,6 +36,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An Amazon Ergo account's bridge keeps running when rlx's own check of it fails on your
   machine's side,** such as a firewall refusing a connection to it or the network saying it is
   down. Such a failure used to end a healthy bridge and cut the turn it was answering.
+- **rlx writes down that it asked for a GitHub star before the ask shows,** and shows it only
+  once that is written. It used to write it down just after, so an rlx closed as the card
+  came up asked again the next time it opened, and one that could not write it asked every
+  time it opened instead of resting 8 days.
+- **The board's select mode (`v`) opens at the Stream's newest line every time.** Now and
+  then it opened at the oldest, most often on a busy machine.
+- **Settings ▸ Experimental scrolls to App settings' Experimental section once the tab is laid
+  out.** Now and then it scrolled before, found nothing to scroll to, and opened at the top of
+  *Agent settings* instead, most often with *Advanced* open.
+- **A suspended agent's bar stays up while its pane makes room for it.** The bar and its
+  *Resume* take rows from the agent's pane, and until tmux resized the window the pane showed
+  only its lower rows, without Claude Code's suspended line: the bar could vanish for half a
+  second as it came up, or keep blinking where rlx polls the pane, and a *Resume* pressed
+  while it was gone did nothing.
 
 ## [0.10.5] - 2026-12-15
 
