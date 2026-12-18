@@ -694,8 +694,9 @@ def adopt(
     *Adopt*, AD1): asked after it, the agent was quit first, and a hold left it stopped and
     not adopted. Held, ``fleet.BusyHeld`` as it is (the page offers *Spawn anyway*); refused
     otherwise, :class:`PaneRefused` saying so. Either way nothing is typed: it runs on. Held
-    after all once it has quit (the machine busy since the ask: the spawn reads it again),
-    :class:`PaneRefused` says it quit, and where its conversation can be adopted from."""
+    or refused after all once it has quit (the spawn checks again: the machine busy since,
+    the cap reached, memory short), :class:`PaneRefused` says it quit, and where its
+    conversation can be adopted from."""
     config = config or fleet_service.settings()
     now, srv = _again(pane, config, listed)
     _require_adoptable(now)
@@ -727,14 +728,16 @@ def adopt(
         _sleep(_POLL)
     try:
         spawned = adopt_service.adopt(str(fresh.transcript), role=role, press=press)
-    except fleet_service.BusyHeld as held:
-        # Busy since the ask, seconds ago (the spawn reads the machine again): the agent has
-        # quit, so the page's "nothing was quit" would be untrue. Its conversation is whole.
+    except fleet_service.FleetError as exc:
+        # Refused since the ask, seconds ago (the spawn checks again: the machine busy, the
+        # cap reached, memory short): the agent has quit, so the page's "nothing was quit"
+        # would be untrue. Its conversation is whole, and adoptable from Accounts.
+        said = f"{exc.headline} " if isinstance(exc, fleet_service.BusyHeld) else f"{exc} — "
         raise PaneRefused(
-            f"{held.headline} {fresh.agent_label} in {now.where} had already quit, so its "
-            "conversation was not adopted: adopt it from Accounts, Adopt a conversation "
+            f"{said}{fresh.agent_label} in {now.where} had already quit, so its conversation "
+            "was not adopted: adopt it from Accounts, Adopt a conversation "
             f"({fresh.conversation.session_id[:8]})"
-        ) from held
+        ) from exc
     return AdoptReceipt(spawned, fresh, _close_if_dead(now, srv), now.siblings)
 
 

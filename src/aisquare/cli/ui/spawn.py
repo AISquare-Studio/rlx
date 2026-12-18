@@ -781,11 +781,14 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         """What the user had typed, kept while the manager role locks the field."""
         self._spawning = False
         self._answer: tuple[Worker[Any], WorkerState] | None = None
+        """A spawn's answer that found another screen on top of this one, kept until this
+        dialog is the active screen again (review of #240, finding 5)."""
         self._held: fleet_service.BusyHeld | None = None
         """The hold the status line says (AD1), until a press, or a change of what the next
         press would do, takes it and *Spawn anyway* away."""
-        """A spawn's answer that found another screen on top of this one, kept until this
-        dialog is the active screen again (review of #240, finding 5)."""
+        self._pressed_as: tuple[object, ...] | None = None
+        """What the last press asked (:meth:`_what_a_press_does`), as the form said it then: a
+        hold is shown only beside a form that still says it (AD1)."""
         self._sources, self._sources_unavailable = (
             ([], None) if self._captain else self._read_sources()
         )
@@ -2583,6 +2586,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         if self._spawning or not self._validate():
             return
         press = fleet_service.PersonsPress(anyway=anyway, via=PRESSED_VIA)
+        self._pressed_as = self._what_a_press_does()
         if self._source is not None:
             # A take-over's Take over asked in place first: this is the press that confirmed.
             self._hand_off(self._source.agent.label, {**self.handoff_kwargs(), "press": press})
@@ -2699,9 +2703,28 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
 
     def _show_hold(self, held: fleet_service.BusyHeld) -> None:
         """Auto admission held this press (AD1): two plain lines, not a red wall; the numbers
-        dim under them; and *Spawn anyway* beside *Spawn*, which checks again when pressed."""
+        dim under them; and *Spawn anyway* beside *Spawn*, which checks again when pressed.
+
+        Only beside the form that was pressed: Role and Continue from stay editable while the
+        check runs, and a hold of a coder's spawn shown beside a tester, or beside a Fork,
+        offered *Spawn anyway* for what was never held (review of AD1, round 2). Changed
+        since, it says so, and the next press checks what the form says now."""
         self._set_spawning(False)
+        if self._what_a_press_does() != self._pressed_as:
+            self._note(
+                "#spawn-status",
+                "The form changed while it was checked: press again to check it as it is.",
+                style="dim",
+            )
+            return
         self._show_busy(held)
+
+    def _what_a_press_does(self) -> tuple[object, ...]:
+        """What a press of Spawn (or Spawn anyway) would ask, as far as auto admission's hold
+        goes: the project, the role, the teammate continued from, Fork or Take over, and the
+        agent it crosses onto."""
+        source = self._source.agent.id if self._source is not None else None
+        return (self.project.id, self._role, source, self._take_over(), self._crossing_onto())
 
     def _show_busy(self, held: fleet_service.BusyHeld | None) -> None:
         """Say ``held`` in the status line, its numbers dim under it, and offer *Spawn anyway*;

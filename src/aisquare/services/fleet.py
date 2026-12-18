@@ -8919,6 +8919,21 @@ def _admission(
     return seats
 
 
+def _end_dead_panes_of(project: ProjectInfo, config: FleetSettings) -> None:
+    """``project``'s live rows whose pane has died, ended as :func:`spawn` ends them before its
+    checks (#138), for :func:`ask_admission`: a row whose agent is gone counted toward the cap
+    there, and refused a spawn that spawn itself then started (review of AD1, round 2). A
+    store or server that cannot be read ends nothing: spawn reads again."""
+    try:
+        with store_session() as store:
+            rows = store.fleet_agents(project.id, live_only=True)
+        if rows:
+            live = _resolve_all(rows, config)
+            _end_dead_rows(live, _observe_sockets(live), best_effort=True)
+    except Exception:  # its own read: spawn's, after the quit, is the one that counts
+        return
+
+
 def ask_admission(
     project: ProjectInfo, role: str = "coder", *, press: PersonsPress | None = None
 ) -> list[str]:
@@ -8926,13 +8941,19 @@ def ask_admission(
     something is given up for it (AD1: Settings ▸ tmux's *Adopt* asks before it quits the agent
     in a pane, so a hold leaves that agent running, not stopped and not adopted). Each refusal
     :func:`spawn` makes there (:func:`_admission`), raised as it raises it, with ``press`` a
-    person's (:class:`PersonsPress`): its notes when admitted. Nothing is started or recorded;
-    the spawn that follows asks again."""
+    person's (:class:`PersonsPress`): its notes when admitted. Its rows are read as spawn reads
+    them, a row whose pane has died ended first (:func:`_end_dead_panes_of`), so it never
+    refuses where spawn would start. Nothing is started, but it is spawn's admission all the
+    same: a hold it meets is written and logged (``admission.jsonl``), and with
+    ``auto_stop_finished`` on it may stop the project's finished workers, as spawn would. The
+    spawn that follows asks again."""
     notes: list[str] = []
+    config = settings()
+    _end_dead_panes_of(project, config)
     _admission(
         project,
         role,
-        settings(),
+        config,
         spawned_by="user",
         admit=True,
         auto_admit=True,
@@ -9483,6 +9504,12 @@ def _admit_by_load(
     )
 
 
+_HOLD_SKEW = timedelta(seconds=1)
+"""How much "later" a hold another spawn wrote may have begun and still be the one in force
+(:func:`_hold_project`): two spawns racing into one hold read their clocks milliseconds
+apart, and the second replaced the first's, with a second ``capacity_busy`` line. Begun
+later than this, it is a clock set back, and replaced."""
+
 HELD_SPAWN_WAIT = timedelta(seconds=15)
 """The longest an agent's held spawn waits (AD1): a busy, burst or power saver hold lasts at
 most this long, so the reading a retry is answered by is never older, and its retry never
@@ -9851,9 +9878,9 @@ def _hold_project(store: ContextStore, fresh: Hold, *, live: int, floor: int) ->
     if (
         kept is not None
         and kept.kind == fresh.kind
-        and kept.held_at
+        and kept.held_at - _HOLD_SKEW
         <= fresh.held_at
-        < kept.until  # one begun "later" (a clock set back): replaced
+        < kept.until  # one begun "later" than a race's skew (a clock set back): replaced
     ):
         return kept
     store.set_meta(_BUSY_HOLD_META + fresh.project_id, fresh.as_meta())

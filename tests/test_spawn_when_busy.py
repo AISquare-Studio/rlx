@@ -53,7 +53,7 @@ from tests import test_ui_spawn as ui_spawn_suite
 from tests.test_fleet_auto_admission import NOW, Machine
 from tests.test_fleet_service import FakeTmux, _coder, _settings
 from tests.test_ui_spawn import HandOffRecorder, Host, note, settle, teammate
-from tests.ui_workers import released, settle_until_held
+from tests.ui_workers import released, settle_page, settle_until_held
 
 tmux = fleet_suite.tmux
 claude_on_path = fleet_suite.claude_on_path
@@ -1248,3 +1248,102 @@ def test_spawn_anyway_over_a_held_take_over_asks_first_as_take_over_does(
     [(_, _, first), (_, _, second)] = recorder.calls
     assert first["mode"] == second["mode"] == "take_over"
     assert first["press"] == _press() and second["press"] == _press(anyway=True)
+
+
+def test_asking_admission_ends_a_dead_panes_row_first_as_spawn_does(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of AD1 round 2, finding 3: with max 3 and one of the three panes dead, the ask
+    answered "already runs 3 agents" and the spawn then started one, since spawn ends a dead
+    pane's row before it counts. The ask does too, so it never refuses where spawn starts."""
+    _settings(monkeypatch, max_agents_per_project=3)
+    _at_the_floor(project)
+    with store_session() as store:
+        dead = store.fleet_agents(project.id, live_only=True)[0]
+    tmux.die(dead.pane_id, 0)
+    assert fleet_service.ask_admission(project, press=_press()) is not None
+    with store_session() as store:
+        assert dead.id not in {a.id for a in store.fleet_agents(project.id, live_only=True)}
+    started = _coder(project)  # the dead one's label is free again
+    assert started.id != dead.id and len(_live(project)) == 3
+
+
+def test_two_spawns_racing_into_one_hold_log_it_once(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+) -> None:
+    """Review of AD1 round 2, NIT 5: a hold begun "later" was replaced as a clock set back,
+    so a second agent whose clock read 5 ms before the first's wrote a second hold and a
+    second capacity_busy line. A race's skew keeps the one hold; a clock set back further
+    still replaces it (``test_a_clock_set_back_never_puts_an_agents_retry_more_than_15_s_out``)."""
+    machine.busy()
+    _at_the_floor(project)
+    with pytest.raises(fleet_service.CapacityRefused):
+        _coder(project)
+    now[0] = NOW - timedelta(milliseconds=5)
+    with pytest.raises(fleet_service.CapacityRefused):
+        _coder(project)
+    assert len([row for row in _log() if row["outcome"] == "capacity_busy"]) == 1, _log()
+
+
+@pytest.mark.parametrize("change", ["role", "fork"])
+def test_a_hold_that_lands_after_the_form_changed_offers_no_spawn_anyway(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    teammates: list[Any],
+    hand_offs: HandOffRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    """Review of AD1 round 2, finding 1: Role and Continue from stay editable while the check
+    runs. A coder's spawn held, the role changed to tester before the answer: Spawn anyway was
+    shown beside the tester, and one press of it started a tester that was never held. The
+    hold now lands only beside the form that was pressed; changed, the dialog says so, and the
+    next press checks what it says now."""
+    import threading
+
+    machine.busy()
+    _at_the_floor(project)
+    teammates.append(teammate(project, label="coder-1", state="working"))
+    gate = threading.Event()
+    real = fleet_service.spawn
+
+    def held_back(*args: Any, **kwargs: Any) -> fleet_service.SpawnReceipt:
+        assert gate.wait(10), "the test never let the check answer"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(fleet_service, "spawn", held_back)
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
+        dialog.query_one("#spawn-submit", Button).press()
+        await pilot.pause()
+        if change == "role":
+            dialog.query_one("#spawn-role", Select).value = "tester"
+        else:
+            dialog.query_one("#spawn-from", Select).value = teammates[0].agent.id
+        await pilot.pause()
+        await pilot.pause()
+        gate.set()
+        await settle_until_held(pilot.app, lambda: not dialog._spawning, what="the check's answer")
+        await settle_page(pilot.app)
+        landed = _hold_line(dialog)
+        _anyway(dialog).press()  # hidden: does nothing
+        await settle(pilot)
+        return [landed, len(host.results)]
+
+    (landed, results), _ = _drive(project, scenario)
+    status, details, anyway = landed
+    assert status == "The form changed while it was checked: press again to check it as it is."
+    assert details is None and anyway is False, landed
+    assert results == 0 and hand_offs.calls == [] and len(tmux.spawned) == 3

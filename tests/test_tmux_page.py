@@ -861,25 +861,36 @@ def test_adopt_asks_first_naming_the_window_and_its_project_then_quits_and_resum
     assert adopt_spy.adopted == [(str(_plan(world, world.claude).transcript), "coder")]
 
 
+@pytest.mark.parametrize("answer", ["held", "capped"])
 def test_an_adopt_held_after_the_agent_quit_says_it_quit_and_where_to_adopt_it(
-    world: World, tmux: PagedTmux, adopt_spy: AdoptSpy, monkeypatch: pytest.MonkeyPatch
+    world: World,
+    tmux: PagedTmux,
+    adopt_spy: AdoptSpy,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
 ) -> None:
     """AD1: admitted when asked, then held by the spawn's own fresh reading once the agent had
-    quit (the machine busy in between). The page's box would say "nothing was quit", which is
-    untrue by then: it says the agent quit, and where its conversation can be adopted."""
+    quit (the machine busy in between), or refused (the cap reached meanwhile: review round 2,
+    finding 4). The page's box would say "nothing was quit", which is untrue by then: it says
+    the agent quit, and where its conversation can be adopted."""
     claude = _by_pane(tmux_panes.read())[world.claude]
     plan = tmux_panes.plan_adopt(claude)
+    capped = fleet_service.CapacityRefused(
+        "capacity_project", "alpha already runs 6 agents (max_agents_per_project = 6)"
+    )
+    refusal: fleet_service.FleetError = HELD if answer == "held" else capped
 
     def held_adopt(ref: str, **_: object) -> Any:
         adopt_spy.adopted.append((ref, "coder"))
-        raise HELD
+        raise refusal
 
     monkeypatch.setattr(adopt_service, "adopt", held_adopt)
     with pytest.raises(PaneRefused) as no:
         tmux_panes.adopt(claude, plan, press=fleet_service.PersonsPress(via=TMUX_ADOPT_VIA))
     said = str(no.value)
-    assert not isinstance(no.value, fleet_service.BusyHeld)
-    assert said.startswith(HELD.headline), said
+    assert not isinstance(no.value, fleet_service.CapacityRefused)
+    first = HELD.headline if answer == "held" else f"{capped} — "
+    assert said.startswith(first), said
     assert "had already quit, so its conversation was not adopted" in said, said
     assert "adopt it from Accounts, Adopt a conversation (" in said, said
     assert "nothing was quit" not in said.lower(), said
