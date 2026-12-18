@@ -45,8 +45,10 @@ window): each a ``claude_provider.PROVIDERS`` name."""
 class AccountKind(NamedTuple):
     """One entry of the add menu: what it adds (an agent's id, or one of :data:`KEY_KINDS`), its
     mark and
-    name, what it says beside them, whether what it needs is installed, and whether it is the
-    default: the kind the page's add button names and adds."""
+    name, what it says beside them, whether what it needs is installed, whether it is the
+    default: the kind the page's add button names and adds, and its release stage's mark
+    (``types.stage_mark``: ``" (beta)"``, ``""`` for a stable kind), which follows the name
+    here and nowhere in the button's own words."""
 
     kind: str
     mark: Text
@@ -54,18 +56,27 @@ class AccountKind(NamedTuple):
     detail: str
     installed: bool
     default: bool = False
+    stage: str = ""
+
+    @property
+    def shown(self) -> str:
+        """``Amazon Ergo (beta)``: the name as the menu says it, with its stage's mark."""
+        return self.name + self.stage
 
 
 def kind_line(entry: AccountKind, *, name_width: int) -> Text:
     """``✓ ✻  Claude Code  2.1.335 · /usr/bin/claude · the default``: one entry's words (its mark
     two cells wide, ``agent_marks``), the ✓ on the default alone and first, where a narrow
-    terminal never cuts it; dim as a whole where what it needs is not installed."""
+    terminal never cuts it; dim as a whole where what it needs is not installed. A beta kind's
+    mark follows its name, dim (``✻  Amazon Ergo (beta)``)."""
     line = Text(no_wrap=True, overflow="ellipsis")
     line.append("✓ " if entry.default else "  ", style="" if entry.installed else "dim")
     # Not installed: its mark too, in no agent's colour (AC5 of #6762: a fact, not an alarm).
     line.append_text(entry.mark if entry.installed else Text(entry.mark.plain, style="dim"))
     line.append(" ")
-    line.append(entry.name.ljust(name_width), style="" if entry.installed else "dim")
+    line.append(entry.name, style="" if entry.installed else "dim")
+    line.append(entry.stage, style="dim")
+    line.append(" " * (name_width - len(entry.shown)))
     line.append("  ")
     line.append(entry.detail, style="dim")
     return line
@@ -166,7 +177,7 @@ class AddAccountMenu(_AnchoredMenu):
     OPTIONS_ID = "accounts-add-options"
 
     def __init__(self, anchor: Region, kinds: Sequence[AccountKind]) -> None:
-        name_width = max((len(entry.name) for entry in kinds), default=0)
+        name_width = max((len(entry.shown) for entry in kinds), default=0)
         super().__init__(
             anchor,
             [(entry.kind, kind_line(entry, name_width=name_width)) for entry in kinds],

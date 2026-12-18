@@ -151,19 +151,28 @@ class InstallRoute:
 
 
 ReleaseStage = Literal["stable", "beta"]
-"""How far aisquare's support for an agent has come (:attr:`AgentAdapter.release_stage`):
-``stable``, or ``beta`` while a release asks its users to report what breaks. Leaving beta
-is that one line of the agent's adapter."""
+"""How far aisquare's support for an agent has come (:attr:`AgentAdapter.release_stage`), or
+for a kind of account on another provider's key (``claude_provider.Provider.release_stage``:
+Kimi Code, Amazon Ergo): ``stable``, or ``beta`` while it works, is new, and may change.
+Leaving beta is that one line of the agent's adapter, or of the provider's row."""
 
 
-def stage_mark(adapter: AgentAdapter) -> str:
-    """What every shared surface writes after an agent's name where a person chooses or sees
-    that agent (Spawn's agent picker, the Accounts page and ``aisquare accounts``, doctor's
-    agent rows, Welcome, ``aisquare agents``, an ``--agent`` option's help, persona Export's
-    destinations): ``" (beta)"`` for a ``beta`` agent, and ``""`` for a ``stable`` one, whose
+class Staged(Protocol):
+    """What has a release stage: an agent's adapter, or a provider's row."""
+
+    @property
+    def release_stage(self) -> ReleaseStage: ...
+
+
+def stage_mark(staged: Staged) -> str:
+    """What every shared surface writes after an agent's name, or an account kind's, where a
+    person chooses or sees it (Spawn's agent picker and account list, the Accounts page's add
+    menu and ``aisquare accounts``, doctor's agent rows, Welcome, ``aisquare agents``, an
+    ``--agent`` option's help, ``accounts add``'s ``--kimi`` and ``--ergo``, persona Export's
+    destinations): ``" (beta)"`` for a ``beta`` one, and ``""`` for a ``stable`` one, whose
     name reads exactly as it did before the slot (``tests/test_release_stage.py`` holds Claude
     Code's to that)."""
-    stage = adapter.release_stage
+    stage = staged.release_stage
     return "" if stage == "stable" else f" ({stage})"
 
 

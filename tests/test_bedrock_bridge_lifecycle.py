@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1752,3 +1753,128 @@ def test_a_listener_that_answers_full_to_everything_never_sees_the_token(
     finally:
         if other is not None:
             _ended(other)
+
+
+# --- the bridge is kept while the slot's Claude Code sessions run on it ---------------------
+
+
+def _session_beside(config_dir: Path, pid: int) -> None:
+    """``sessions/<pid>.json`` as a running Claude Code session of the slot keeps it."""
+    from aisquare.services.bedrock_bridge import server
+
+    sessions = config_dir / server.SESSIONS
+    sessions.mkdir(exist_ok=True)
+    said = {"pid": pid, "startedAt": int(time.time() * 1000)}
+    (sessions / f"{pid}.json").write_text(json.dumps(said), encoding="utf-8")
+    assert server.sessions_running(config_dir) == [pid]
+
+
+@pytest.mark.parametrize("session", [True, False], ids=["a_session_runs", "no_session"])
+def test_an_older_bridge_is_kept_and_never_asked_to_stop_while_a_session_runs_on_it(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch, session: bool
+) -> None:
+    _proven_bridge(monkeypatch)
+    config_dir = lifecycle.real(slot.config_dir)
+    other, claude = _sleeper(), _sleeper()  # the older bridge; a Claude Code session
+    try:
+        health = {"slot": str(config_dir), "pid": other.pid, "version": "0.0.0-older"}
+        health["inflight"] = 0  # idle between turns: no request in flight
+        with _Proving(config_dir, other.pid, health=health, stop_status=200) as older:
+            _helper_ready(slot, older.port)
+            _state_naming(config_dir, other.pid, older.port, "")
+            token = slot_files.read_token(config_dir)
+            if session:
+                _session_beside(config_dir, claude.pid)
+                running = bedrock_bridge.ensure_running(slot)
+                assert (running.pid, running.port) == (other.pid, older.port)
+                status, out, _ = lifecycle.helper_token(slot.config_dir)
+                assert (status, out.strip()) == (0, token)
+                assert slot_files.read_token(config_dir) == token  # no start, no new token
+            else:  # as before: asked to stop once idle, then replaced
+                with pytest.raises(_Ended, match="asked=True"):
+                    bedrock_bridge.ensure_running(slot)
+        stops = [path for method, path, _ in older.seen if method == "POST"]
+        assert stops == ([] if session else [lifecycle.STOP_PATH + "?if_idle=1"])
+        assert other.poll() is None
+    finally:
+        _ended(other)
+        _ended(claude)
+
+
+@pytest.mark.parametrize("session", [True, False], ids=["a_session_runs", "no_session"])
+def test_a_bridge_that_misses_its_checks_is_not_ended_while_a_session_runs_on_it(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch, session: bool
+) -> None:
+    _proven_bridge(monkeypatch)
+    checks: list[object] = []
+    monkeypatch.setattr(lifecycle, "_health", lambda *args: checks.append(args))  # no answer
+    config_dir = lifecycle.real(slot.config_dir)
+    other, claude = _sleeper(), _sleeper()  # the slot's bridge; a Claude Code session
+    try:
+        port = _free_port()
+        _helper_ready(slot, port)
+        _state_naming(config_dir, other.pid, port, "")
+        token = slot_files.read_token(config_dir)
+        assert token is not None
+        if session:
+            _session_beside(config_dir, claude.pid)
+            with pytest.raises(bedrock_bridge.BridgeError) as raised:
+                bedrock_bridge.ensure_running(slot)
+            said = str(raised.value)
+            assert "sessions run on it" in said and str(other.pid) not in said
+            status, out, err = lifecycle.helper_token(slot.config_dir)
+            assert (status, out) == (1, "") and token not in err
+        else:  # as before: ended, then replaced
+            with pytest.raises(_Ended, match="asked=False"):
+                bedrock_bridge.ensure_running(slot)
+        assert len(checks) >= 2  # asked twice before it is taken for one that does not answer
+        assert slot_files.read_token(config_dir) == token  # no start, no new token
+        assert slot_files.read_state(config_dir) is not None
+        assert other.poll() is None
+    finally:
+        _ended(other)
+        _ended(claude)
+
+
+def test_a_bridge_of_another_rlx_version_keeps_its_sessions_and_its_port(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = bedrock_bridge.ensure_running(slot)
+    claude = _sleeper()
+    try:
+        _session_beside(lifecycle.real(slot.config_dir), claude.pid)
+        monkeypatch.setattr(lifecycle, "__version__", "999.0.0", raising=False)  # rlx was updated
+        second = bedrock_bridge.ensure_running(slot)
+        assert (second.pid, second.port) == (first.pid, first.port)
+        assert lifecycle.alive(first.pid)
+    finally:
+        _ended(claude)
+    log = (slot_files.folder(slot.config_dir) / slot_files.LOG).read_text(encoding="utf-8")
+    assert "stop asked" not in log and "stop refused" not in log
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGSTOP holds a process without ending it")
+def test_a_bridge_that_stopped_answering_keeps_its_port_while_a_session_runs_on_it(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import signal
+
+    monkeypatch.setattr(lifecycle, "STOP_WAIT_S", 1.0)
+    monkeypatch.setattr(lifecycle, "HEALTH_TIMEOUT_S", 0.5)
+    hold, go_on = getattr(signal, "SIGSTOP"), getattr(signal, "SIGCONT")  # noqa: B009
+    first = bedrock_bridge.ensure_running(slot)
+    claude = _sleeper()
+    try:
+        _session_beside(lifecycle.real(slot.config_dir), claude.pid)
+        os.kill(first.pid, hold)  # alive, holding its port, answering nothing
+        try:
+            with pytest.raises(bedrock_bridge.BridgeError):
+                bedrock_bridge.ensure_running(slot)
+            assert lifecycle.alive(first.pid)
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(first.pid, go_on)
+        again = bedrock_bridge.ensure_running(slot)  # it answers again: the same bridge
+        assert (again.pid, again.port) == (first.pid, first.port)
+    finally:
+        _ended(claude)

@@ -78,7 +78,8 @@ support for it has come: wherever a person chooses or sees an agent (Spawn's age
 the Accounts page and `aisquare accounts`, doctor's agent rows, Welcome, `aisquare agents`,
 an `--agent` option's help) a `beta` agent's name carries `stage_mark` (`staged_label`,
 `stage_mark_of` by id) and a `stable` one's reads as it did, so leaving beta is that one
-line. Welcome offers its `install_routes`,
+line. `stage_mark` takes anything `Staged` (a `release_stage`), so a kind of account on a
+beta provider (Kimi Code, Amazon Ergo) wears the same mark. Welcome offers its `install_routes`,
 `agents connect <id>` is the doctor's one-click fix for it (`onboarding.KNOWN_FIXES`' one
 agent row), `core.agents.install_hooks` writes its `hook_entry`, and upgrade and uninstall
 find its homes (the ones it was connected in, its default, its `~/<home_name>*` siblings and

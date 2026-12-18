@@ -379,13 +379,16 @@ KIMI_DOC_LINES = [
     " API key: no session is opened, and ``--json`` is honoured.",
 ]
 KIMI_OPTION_ROWS = [
-    "│ --kimi     A Claude Code account backed by your Kimi Code subscription: asks for the Kimi",
-    "│ Code Console key (hidden), checks it with Kimi, and makes a slot whose Claude Code runs on",
-    "│ Kimi. Again later: replaces that slot's key in place.",
-    "│ --ergo A Claude Code account on Amazon Ergo, billed to your AWS account: asks for an",
-    "│ Amazon Bedrock API key (hidden; long-term, from the Bedrock console), checks it with",
-    "│ Bedrock, and makes a slot whose Claude Code runs on Ergo through rlx's own local Bedrock",
-    "│ bridge. Again later: replaces that slot's key in place.",
+    # Each kind on another provider's key opens with its name and its beta mark (0.10.5).
+    "│ --kimi     Kimi Code (beta): a Claude Code account backed by your Kimi Code subscription.",
+    "│ Asks for the Kimi Code Console key (hidden), checks it with Kimi, and makes a slot whose",
+    "│ Claude Code runs on Kimi. Again later: replaces that slot's key in place.",
+    "│ --ergo Amazon Ergo (beta): a Claude Code account on Amazon Ergo, billed to your AWS",
+    "│ account. Asks for an Amazon Bedrock API key (hidden; long-term, from the Bedrock console),",
+    "│ checks it with Bedrock, and makes a slot whose Claude Code runs on Ergo through rlx's own",
+    "│ local Bedrock bridge. Again later: replaces that slot's key in place. Give the key an",
+    "│ expiry and only these: bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream,",
+    "│ bedrock:CallWithBearerToken.",
     "│ --key-file PATH --kimi, --ergo: read the key from this file (`-`: from stdin) instead of",
     "│ asking.",
     "│ --region REGION --kimi: global (kimi.ai) or china (kimi.com), found by trying both when",
