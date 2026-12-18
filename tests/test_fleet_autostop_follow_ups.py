@@ -504,14 +504,32 @@ def test_a_restart_by_hand_is_no_wake(
     assert _verdict(again).blocked == "it has written no result since it was spawned"
 
 
+@pytest.mark.parametrize("by", ["restart", "restart --all", "switch"])
 def test_the_bound_goes_on_to_what_replaces_a_woken_agent(
-    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    by: str,
 ) -> None:
-    """Restarted, its result is from before the wake still, and it kept its seat for good again.
-    Not before a turn of its own, as after the wake."""
+    """Replaced, as at a limit or by a restart of every agent, its result is from before the wake
+    still, and it kept its seat for good again. Not before a turn of its own, as after the wake."""
+    if by == "switch":
+        fleet_suite._two_slots_with_usage(monkeypatch, work=10, personal=10)
     row, _ = _woken_reviewers(project, tmux, tmp_path)
-    for _ in range(2):
-        row = fleet_service.restart(project, row.label).started
+    for slot in ("2", "3"):
+        if by == "switch":
+            row = fleet_service.switch(project, row.label, to=slot).started
+        elif by == "restart":
+            row = fleet_service.restart(project, row.label).started
+        else:
+            before = row
+            assert fleet_service.bulk("restart").receipts, "the premise"
+            with store_session() as store:
+                live = store.fleet_agents(project.id, live_only=True)
+            [row] = [agent for agent in live if agent.label == before.label]
+            assert row.id != before.id
         _at_rest(row, tmux)
         assert _verdict(row).blocked == "it has written no result since it was spawned"
         _turn(row, tmux)

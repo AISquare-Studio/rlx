@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import itertools
 import os
 import stat
 import sys
@@ -424,6 +425,60 @@ def test_a_folder_swapped_for_a_junction_mid_removal_is_never_gone_through(
     kept = {each.name: each.read_text(encoding="utf-8") for each in theirs.iterdir()}
     assert kept == dict.fromkeys(("a.txt", "b.txt", "c.txt", "theirs.txt"), "mine")
     assert left == [] and not os.path.lexists(top), "the junction went, and the copy with it"
+
+
+def test_a_swap_at_any_point_of_a_removal_costs_one_entry_at_most(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before each call the removal makes in turn, the folder it is in or above is swapped for a
+    junction to one with folders of the same names. A call by path cannot be taken back, so the
+    one entry it names may go there; swapped before a folder in it was first looked at, that
+    folder was taken for the copy's and all it held went."""
+    monkeypatch.setattr(personas, "_BY_DESCRIPTOR", False)  # Windows' way, on every OS
+    names = ("lstat", "listdir", "chmod", "unlink", "rmdir")
+    worst: dict[int, set[str]] = {}
+    for at in itertools.count():
+        top, outside = tmp_path / str(at) / "staged", tmp_path / str(at) / "outside"
+        for folder in (top / "a", outside):
+            for inner in (folder / "b" / "c", folder / "d"):
+                inner.mkdir(parents=True)
+                for where in (inner, inner.parent):
+                    (where / "one.txt").write_text("mine", encoding="utf-8")
+                    (where / "two.txt").write_text("mine", encoding="utf-8")
+        before = {str(found.relative_to(outside)) for found in outside.rglob("*")}
+        calls = itertools.count()
+        ends = contextlib.ExitStack()
+
+        def counted(
+            name: str,
+            real: Callable[..., Any],
+            *,
+            at: int = at,
+            top: Path = top,
+            outside: Path = outside,
+            calls: Iterator[int] = calls,
+            ends: contextlib.ExitStack[bool | None] = ends,
+        ) -> Callable[..., Any]:
+            def call(*args: Any, **kwargs: Any) -> Any:
+                if next(calls) != at or not (top / "a").is_dir():
+                    return real(*args, **kwargs)
+                (top / "a").rename(top.parent / "aside")
+                ends.enter_context(_a_junction(kind, top / "a", outside, monkeypatch))
+                return getattr(os, name)(*args, **kwargs)
+
+            return call
+
+        with monkeypatch.context() as patch, ends:
+            for name in names:
+                patch.setattr(os, name, counted(name, getattr(os, name)))
+            personas._clear_away(top)
+        if next(calls) <= at:
+            break
+        lost = before - {str(found.relative_to(outside)) for found in outside.rglob("*")}
+        if len(lost) > 1:
+            worst[at] = lost
+    assert at > 40, "the premise: there was a call to swap it before"
+    assert worst == {}
 
 
 @pytest.mark.parametrize("walk", ["index", "ignore", "source", "cache"])

@@ -1710,6 +1710,8 @@ def _clear_by_path(top: str) -> None:
             continue
         path = os.path.join(here.path, here.names.pop())
         inside = _gone_into(path)
+        if not here.still():
+            continue  # what was read may be another folder's: none of it is this copy's
         if inside is not None:
             way.append(inside)
         else:
