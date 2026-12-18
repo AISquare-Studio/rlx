@@ -132,15 +132,18 @@ role's model, a model ladder's rung, the Spawn dialog, `--model`) speak in Claud
 (`opus`, `sonnet`, …), and every tier runs the slot's model. A Kimi model id (`k3.1-pro`,
 `k3.1-pro-highspeed`, `kimi-for-coding`, …) runs as itself. `k3.1-pro[1m]` runs only on a slot
 added with it: on a 256K slot it runs the slot's model. Anything else, a full Anthropic model
-id first, is refused before anything starts, with the ids the slot can run. Kimi retired K3
-and K3 256K (`k3`, `k3-256k`) on 2026-12-18
-([Kimi's notice](https://www.kimi.com/code/docs/en/kimi-code/models.html)): rlx no longer
-offers them, and a role, a Spawn pick, a `--model` or an account that still names one runs
-`k3.1-pro` in its place. The launch says so, the Doctor names each setting that still holds
-one, and that setting's next save writes `k3.1-pro`. Effort maps to K3.1 Pro's
-three levels, never below what you asked: `low` stays low, `medium` and `high` run high,
-`xhigh` and `max` run max. Thinking stays on, which K3.1 Pro requires: a shell's
-`MAX_THINKING_TOKENS=0` is left out of the launch, and the launch says so.
+id first, is refused before anything starts, with the ids the slot can run. Kimi retired K3 and
+K3 256K (`k3`, `k3-256k`) on 2026-12-18 ([Kimi's
+notice](https://www.kimi.com/code/docs/en/kimi-code/models.html)): rlx no longer offers them,
+and whatever still names one runs `k3.1-pro` in its place. A `--model k3` you type, and an
+account set to one, say so when they launch, and the account records `k3.1-pro` then. A role, a
+team profile or a Spawn pick saved with one is read as `k3.1-pro` when rlx loads it, so its
+launch has nothing to say: the Doctor names it until its next save writes `k3.1-pro`. An
+account whose settings.json is a link is the exception: rlx does not write the file a link
+points to, so each launch and the Doctor name that file until you change its model settings to
+`k3.1-pro`. Effort maps to K3.1 Pro's three levels, never below what you asked: `low` stays
+low, `medium` and `high` run high, `xhigh` and `max` run max. Thinking stays on, which K3.1 Pro
+requires: a shell's `MAX_THINKING_TOKENS=0` is left out of the launch, and the launch says so.
 
 ## Moving an agent between accounts
 

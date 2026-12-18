@@ -194,6 +194,21 @@ def _target(slot: str | None, *, new: bool) -> ClaudeAccount | None:
     return provider_slots.target(provider_core.KIMI, slot, new=new)
 
 
+def check_choices(*, region: str | None, model: str | None) -> None:
+    """:class:`KimiError` when ``region`` or ``model`` is none an add can take: asked first by
+    :func:`add`, and by ``accounts add --kimi`` before it says it is checking the key, so a
+    refused choice is said before anything is sent anywhere. ``model`` is one of
+    ``claude_provider.KIMI_MODELS``; one Kimi retired (``claude_kimi.RETIRED``) is refused
+    with the date and the ids to use."""
+    if region is not None and region not in provider_core.REGIONS:
+        raise KimiError(f"no Kimi region {region!r} — {' or '.join(provider_core.REGIONS)}")
+    if model is not None and model not in provider_core.CONTEXT_WINDOWS:
+        pins = " or ".join(provider_core.KIMI_MODELS)
+        if claude_kimi.replacement(model) is not None:  # K3's: say why, not "no such model"
+            raise KimiError(f"{model} was retired by Kimi on {claude_kimi.RETIRED_ON}: use {pins}")
+        raise KimiError(f"no Kimi model {model!r} — {pins}")
+
+
 def add(
     key: str,
     *,
@@ -211,13 +226,7 @@ def add(
     ``k3.1-pro``; a refresh keeps the slot's); one Kimi retired (``claude_kimi.RETIRED``) is
     refused with the date and the ids to use."""
     key = clean_key(key)
-    if region is not None and region not in provider_core.REGIONS:
-        raise KimiError(f"no Kimi region {region!r} — {' or '.join(provider_core.REGIONS)}")
-    if model is not None and model not in provider_core.CONTEXT_WINDOWS:
-        pins = " or ".join(provider_core.KIMI_MODELS)
-        if claude_kimi.replacement(model) is not None:  # K3's: say why, not "no such model"
-            raise KimiError(f"{model} was retired by Kimi on {claude_kimi.RETIRED_ON}: use {pins}")
-        raise KimiError(f"no Kimi model {model!r} — {pins}")
+    check_choices(region=region, model=model)
     target = _target(slot, new=new)
     current = provider_core.provider_of(target) if target is not None else None
     found = check_key(key, region, fetch=fetch, first=current.region if current else None)

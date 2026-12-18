@@ -21,6 +21,7 @@ machine.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -61,15 +62,22 @@ CLAUDE_CODE_K3_256K = claude_code_says("k3-256k")
 
 # The API's own words, which Claude Code relays for a 400 (``API Error: <status> <text>``):
 # Kimi's error reference (https://www.kimi.com/code/docs/en/kimi-code/error-reference.html,
-# read 2026-12-17), its 404 and 400 for a model id it does not serve.
+# read 2026-12-18), its 404 and 400 for a model id it does not serve. The 400 ends "Please set
+# model id as `k3`" whatever was asked: that k3 is Kimi's suggestion, not the turn's model.
 RAW_404_K3 = (
     'API Error: 404 {"error":{"message":"Not found the model k3 or Permission denied",'
     '"type":"resource_not_found_error"}}'
 )
-RAW_400_K3_256K = (
-    "API Error: 400 Your model id does not exist, recognized as k3-256k. Please set model id "
-    "as `k3.1-pro`."
-)
+
+
+def kimi_400(model: str) -> str:
+    return (
+        f"API Error: 400 Your model id does not exist, recognized as {model}. Please set model "
+        "id as `k3`."
+    )
+
+
+RAW_400_K3_256K = kimi_400("k3-256k")
 
 FIX_K3 = (
     "k3 was retired by Kimi on 2026-12-18: pick k3.1-pro (/model k3.1-pro in the session); a "
@@ -79,6 +87,24 @@ FIX_K3_256K = FIX_K3.replace("k3 was", "k3-256k was", 1)
 
 
 # --------------------------------------------------------------------------- the notice
+
+
+def test_every_provider_row_loads_on_python_3_11() -> None:
+    """Python 3.11, pyproject's minimum, refuses a dataclass default whose class it cannot
+    hash: ``MappingProxyType({})`` as ``Provider.retired``'s stopped rlx from importing there
+    (tester-k3, board seq 13012; CI's 3.11 leg died in setup). 3.12 and later take it, so this
+    asks what 3.11 asks, on every Python: each default hashes."""
+    from dataclasses import MISSING, fields, is_dataclass
+
+    for module in (claude_provider, claude_kimi):
+        for value in vars(module).values():
+            if not (isinstance(value, type) and is_dataclass(value)):
+                continue
+            for item in fields(value):
+                if item.default is not MISSING:
+                    hash(item.default)  # TypeError where 3.11 refuses the class
+    assert claude_provider.ERGO_ROW.retired == {}  # the default, made per row
+    assert claude_provider.Provider.__dataclass_fields__["retired"].default is MISSING
 
 
 def test_kimi_retired_k3_and_k3_256k_on_2026_12_18_for_k3_1_pro() -> None:
@@ -122,6 +148,21 @@ def test_the_add_refuses_a_retired_id_saying_why_before_asking_kimi(model: str) 
         f"{model} was retired by Kimi on 2026-12-18: use k3.1-pro or k3.1-pro[1m]"
     )
     assert asked == []  # refused before the key went anywhere
+
+
+def test_accounts_add_refuses_a_retired_id_before_it_says_it_checks_the_key(
+    tmp_path: Path,
+) -> None:
+    key = tmp_path / "key"
+    key.write_text("sk-kimi-test-km2-fake-key-0000\n", encoding="utf-8")
+    key.chmod(0o600)
+    refused = CliRunner().invoke(
+        app, ["accounts", "add", "--kimi", "--model", "k3", "--key-file", str(key)]
+    )
+    said = " ".join(refused.output.split())
+    assert refused.exit_code != 0
+    assert "k3 was retired by Kimi on 2026-12-18: use k3.1-pro or k3.1-pro[1m]" in said, said
+    assert "Checking the key" not in said  # it was not: nothing was sent
 
 
 # --------------------------------------------------------------------------- a launch
@@ -218,6 +259,81 @@ def test_a_launch_on_such_a_slot_records_the_replacement_and_says_so_once() -> N
     assert settings["env"]["OTHER"] == "kept" and settings["theme"] == "dark"
     assert _marker_model(account) == "k3.1-pro"
     assert account_provider.keep_current_model(routed) == []  # said once
+
+
+def test_a_launch_on_such_a_slot_with_model_k3_says_it_once() -> None:
+    account = _kimi_slot("km2-twice", model="k3")
+    env = {"CLAUDE_CONFIG_DIR": str(account.config_dir)}
+    routed = account_provider.in_env(env, "claude-code")
+    assert routed is not None
+    done = account_provider.on_provider(
+        ["claude", "--model", "k3"], env, routed, agent="claude-code"
+    )
+    assert done.argv[-2:] == ["--model", "k3.1-pro"] and "k3" not in done.argv
+    assert [note for note in done.notes if "was retired" in note] == [
+        f"{routed.name}: {RETIRED_NOTE}; the slot records it now"
+    ]
+    # The slot records it now: the next launch with --model k3 says the launch's line alone.
+    again = account_provider.on_provider(
+        ["claude", "--model", "k3"], env, routed, agent="claude-code"
+    )
+    assert [note for note in again.notes if "was retired" in note] == [RETIRED_NOTE]
+
+
+def _linked_settings(account: Any, tmp_path: Path, model: str) -> Path:
+    """The slot's settings.json made a link to a file elsewhere, which pins ``model``."""
+    held = tmp_path / "elsewhere" / "settings.json"
+    held.parent.mkdir()
+    held.write_text(
+        json.dumps({"env": dict.fromkeys(claude_provider.MODEL_VARS, model)}), encoding="utf-8"
+    )
+    own = _settings_of(account)
+    own.unlink(missing_ok=True)
+    try:
+        own.symlink_to(held)
+    except OSError as exc:  # Windows without the privilege to make one
+        pytest.skip(f"no symlink here: {exc}")
+    return held
+
+
+def test_a_slot_whose_settings_json_is_a_link_is_told_where_to_change_it(tmp_path: Path) -> None:
+    account = _kimi_slot("km2-link", model="k3-256k")
+    held = _linked_settings(account, tmp_path, "k3-256k")
+    before = held.read_bytes()
+    found = claude_provider.provider_of(account)
+    assert found is not None
+    routed = account_provider.Routed(account=account, provider=found)
+    where = Path(os.path.realpath(held))
+    told = (
+        f"{routed.name}'s settings.json is a link to {where}, which still names k3-256k "
+        f"({', '.join(claude_provider.MODEL_VARS)}), and rlx does not write what a link points "
+        "to: its sessions can still ask Kimi for k3-256k. Change each to k3.1-pro in that file"
+    )
+
+    said = account_provider.keep_current_model(routed)
+
+    assert said == [
+        f"{routed.name}: k3-256k was retired by Kimi on 2026-12-18: k3.1-pro runs in its place; "
+        "the slot's own record says so now",
+        told,
+    ]
+    assert not any("the slot records it now" in line for line in said)
+    assert held.read_bytes() == before and _settings_of(account).is_symlink()
+    assert _marker_model(account) == "k3.1-pro"
+    # Every launch says it until it is changed, and the Doctor's row fails naming the file.
+    assert account_provider.keep_current_model(routed) == [told]
+    row = claude_kimi.doctor_row(account, fetch=None)
+    assert row is not None and not row.ok
+    assert f"its settings.json is a link to {where}, which still names k3-256k" in row.detail
+    assert row.fix == f"change {', '.join(claude_provider.MODEL_VARS)} to k3.1-pro in {where}"
+    # Changed there, nothing is said, and the row passes.
+    held.write_text(
+        json.dumps({"env": dict.fromkeys(claude_provider.MODEL_VARS, "k3.1-pro")}),
+        encoding="utf-8",
+    )
+    assert account_provider.keep_current_model(routed) == []
+    row = claude_kimi.doctor_row(account, fetch=None)
+    assert row is not None and row.ok and "retired" not in row.detail
 
 
 # --------------------------------------------------------------------------- the Spawn pick
@@ -318,13 +434,16 @@ def test_the_doctor_says_where_a_retired_id_is_still_named_until_each_is_written
         (CLAUDE_CODE_K3_256K, FIX_K3_256K),
         (claude_code_says("kimi-code/k3"), FIX_K3),
         # The API's own words, kept: a 400 Claude Code relays, the raw 404, a retirement's.
+        # The 400's own "set model id as `k3`" is Kimi's suggestion: only the id asked is named.
         (RAW_400_K3_256K, FIX_K3_256K),
+        (kimi_400("k3"), FIX_K3),
         (RAW_404_K3, FIX_K3),
         ("Model kimi-code/k3 has been retired", FIX_K3),
         # The controls: Claude Code's words for a current id and for an Anthropic one, the
         # Open Platform's id, another error naming k3, a quota.
         (claude_code_says("k3.1-pro"), None),
         (claude_code_says("claude-opus-5-5"), None),
+        (kimi_400("k3.1-pro"), None),
         ("Not found the model k3.1-pro or Permission denied", None),
         ("Not found the model kimi-k3 or Permission denied", None),
         ("Your current subscription does not have access to k3", None),

@@ -244,7 +244,9 @@ def on_provider(
     tail, mapped = claude_provided.launch_argv(
         routed.provider, out[1:], env, slot=routed.account.slot
     )
-    notes.extend(mapped)
+    # A line the slot's own said already is not said twice: a slot on k3 launched with
+    # `--model k3` says once that k3 was retired (keep_current_model's line holds the launch's).
+    notes.extend(line for line in mapped if not any(line in said for said in notes))
     return OnProvider([out[0], *tail], tuple(notes))
 
 
@@ -358,11 +360,14 @@ def keep_key_helper(routed: Routed) -> list[str]:
 def keep_current_model(routed: Routed) -> list[str]:
     """Make sure the slot a launch runs on names no model its provider retired
     (``claude_provider.RETIRED_MODELS``: Kimi's K3, on 2026-12-18): its marker's model and the
-    model variables of its settings.json (``claude_provider.retired_pins``), each written as the
-    id that runs in its place, the rest of each file kept. The session already runs that id
-    (``claude_provider.provider_of`` reads the marker so); this records it, so a subagent or a
-    tier the session asks for runs it too. Nothing written, and nothing said, when nothing
-    names one, so its line comes once; one when it could not, which never stops the launch."""
+    model variables of its settings.json (``claude_provider.retired_settings``), each written as
+    the id that runs in its place, the rest of each file kept. The session already runs that
+    id where the marker decides (``claude_provider.provider_of`` reads it so); this records it,
+    so a subagent or a tier the session asks for runs it too. Nothing written, and nothing
+    said, when nothing names one, so its line comes once; one when it could not, which never
+    stops the launch. A settings.json that is a link is not the slot's to write
+    (``claude_sharing.allow_rules``): its line names the file the link points to and what to
+    change there, at every launch until it is changed, as the Doctor's row does."""
     from aisquare.core import atomic, claude_sharing
 
     if not routed.provider.spec.retired:
@@ -370,29 +375,47 @@ def keep_current_model(routed: Routed) -> list[str]:
     account = routed.account
     runs = routed.provider.model
     named: list[str] = []
-    target = claude_sharing.settings_path(account)
+    linked: claude_provider.RetiredSettings | None = None
     try:
         pinned = claude_provider.retired_pin(account)
         if pinned is not None:
             claude_provider.update_marker(account, lambda _data: True)
             named.append(pinned)
-        if not target.is_symlink() and target.is_file():
-            own = claude_sharing.read_settings(target, "its own settings.json")
-            pins = claude_provider.retired_pins(own, routed.provider)
+        found = claude_provider.retired_settings(account, routed.provider)
+        if found is not None and found.linked is not None:
+            linked = found
+        elif found is not None:
+            own = claude_sharing.read_settings(found.path, "its own settings.json")
             env = own.get("env")
-            if pins and isinstance(env, dict):
-                named.extend(str(env[name]).strip() for name in pins)
-                merged = {**own, "env": {**env, **pins}}
-                atomic.write_replacing(target, json.dumps(merged, indent=2) + "\n")
+            if isinstance(env, dict):
+                merged = {**own, "env": {**env, **found.pins}}
+                atomic.write_replacing(found.path, json.dumps(merged, indent=2) + "\n")
+                named.extend(found.named)
     except (claude_sharing.SharingError, OSError, ValueError) as exc:
         return [
             f"{routed.name} still names a model Kimi retired, not rewritten ({exc}): the "
             f"session runs {runs}, and a subagent pinned to the old id may fail"
         ]
-    return [
-        f"{routed.name}: {claude_kimi.retired_said(model, now=runs)}; the slot records it now"
+    recorded = "the slot records it now" if linked is None else "the slot's own record says so now"
+    notes = [
+        f"{routed.name}: {claude_kimi.retired_said(model, now=runs)}; {recorded}"
         for model in dict.fromkeys(named)
     ]
+    if linked is not None:
+        notes.append(linked_retired_said(routed.name, linked, runs))
+    return notes
+
+
+def linked_retired_said(name: str, found: claude_provider.RetiredSettings, runs: str) -> str:
+    """What a launch says of a slot (``name``) whose settings.json is a link to a file still
+    naming a model its provider retired (``found``), which rlx leaves alone: where that file
+    is, and what to change there."""
+    models = " and ".join(found.named)
+    return (
+        f"{name}'s settings.json is a link to {found.held_in}, which still names {models} "
+        f"({', '.join(found.pins)}), and rlx does not write what a link points to: its sessions "
+        f"can still ask Kimi for {models}. Change each to {runs} in that file"
+    )
 
 
 def denied_board(account: ClaudeAccount) -> list[str]:

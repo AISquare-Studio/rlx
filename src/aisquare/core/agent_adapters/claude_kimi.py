@@ -924,14 +924,26 @@ denied" (https://www.kimi.com/code/docs/en/kimi-code/error-reference.html, read 
 and a retirement's own words."""
 
 
+_SUGGESTED = re.compile(
+    r"\b(?:set|change|switch)\s+(?:the\s+|your\s+)?model(?:\s+id)?\s+(?:as|to)\s+`?[\w./\[\]-]+`?",
+    re.IGNORECASE,
+)
+"""An id an error suggests rather than one the request asked for: Kimi's 400 ends "Please set
+model id as `k3`" whatever was asked (its error reference, read 2026-12-18), so that ``k3`` is
+no model of the turn's."""
+
+
 def retired_fix(text: str | None) -> str | None:
     """The fix rlx adds to an error that refuses a model Kimi retired (:data:`RETIRED`):
     ``text`` names one and says, in Claude Code's words or Kimi's, that it may not exist, does
     not exist, is not found or is retired (:data:`_NO_SUCH_MODEL`). Names the id to pick, and
-    that rlx's own next launch runs it already; ``None`` for any other text."""
+    that rlx's own next launch runs it already; ``None`` for any other text. Only the ids the
+    turn asked for are named: one the error suggests in their place is not (:data:`_SUGGESTED`).
+    """
     if not text or _NO_SUCH_MODEL.search(text) is None:
         return None
-    named = list(dict.fromkeys(m.group("model").lower() for m in _RETIRED_NAMED.finditer(text)))
+    asked = _SUGGESTED.sub(" ", text)
+    named = list(dict.fromkeys(m.group("model").lower() for m in _RETIRED_NAMED.finditer(asked)))
     if not named:
         return None
     runs = list(dict.fromkeys(RETIRED[model] for model in named))
@@ -1321,6 +1333,34 @@ class DoctorRow:
     ui_fix: str | None = None
 
 
+def retired_kept(account: ClaudeAccount, provider: SlotProvider) -> list[str]:
+    """The retired ids (:data:`RETIRED`) a Kimi slot still records in files of its own, its
+    marker and its own settings.json, each once: what its next launch rewrites
+    (``services.account_provider.keep_current_model``)."""
+    found = provider_core.retired_settings(account, provider)
+    own = found.named if found is not None and found.linked is None else ()
+    pinned = provider_core.retired_pin(account)
+    return list(dict.fromkeys([*([pinned] if pinned is not None else []), *own]))
+
+
+def retired_link(account: ClaudeAccount, provider: SlotProvider) -> Check | None:
+    """A failing check when a Kimi slot's settings.json is a link to a file that still names
+    a retired id (:data:`RETIRED`): rlx writes no file a link points to, so it stays until a
+    person changes it, and the row names it until then. ``None`` otherwise."""
+    found = provider_core.retired_settings(account, provider)
+    if found is None or found.linked is None:
+        return None
+    models = " and ".join(found.named)
+    change = f"change {', '.join(found.pins)} to {provider.model} in {found.held_in}"
+    return Check(
+        "model",
+        False,
+        f"its settings.json is a link to {found.held_in}, which still names {models}, retired "
+        f"by Kimi on {RETIRED_ON}: rlx does not write what a link points to",
+        change,  # words, no command: asq's Doctor says them as they are
+    )
+
+
 def doctor_row(account: ClaudeAccount, *, fetch: UsageFetch | None) -> DoctorRow | None:
     """The doctor's row of a Kimi-backed ``account`` (:func:`checks`), ``None`` for any other.
     Offline (``fetch`` ``None``) it says the network checks are ``--live``'s."""
@@ -1328,14 +1368,16 @@ def doctor_row(account: ClaudeAccount, *, fetch: UsageFetch | None) -> DoctorRow
     if provider is None:
         return None
     found = checks(provider, fetch=fetch, slot=account.slot)
+    linked = retired_link(account, provider)
+    if linked is not None:
+        found.append(linked)
     said = "; ".join(f"{check.name} {'✓' if check.ok else '✗'} {check.detail}" for check in found)
     ok = all(check.ok for check in found)
     if fetch is None and ok:
         said += "; endpoint, key and model: checked with --live"
     head = f"slot {account.slot} · {LABEL} {provider.region} · {provider.model}: "
-    pinned = provider_core.retired_pin(account)
-    if pinned is not None:
-        said += f"; {retired_said(pinned, now=provider.model)}, and its next launch records it"
+    for model in retired_kept(account, provider):
+        said += f"; {retired_said(model, now=provider.model)}, and its next launch records it"
     first = next((check for check in found if not check.ok and check.fix), None)
     fix, ui_fix = (first.fix, first.ui_fix) if first is not None else (None, None)
     return DoctorRow(f"kimi-slot-{account.slot}", ok, head + said, fix, ui_fix)

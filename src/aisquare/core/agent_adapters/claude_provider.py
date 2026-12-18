@@ -56,7 +56,7 @@ import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PureWindowsPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -139,6 +139,8 @@ EFFORT_VAR: Final = "CLAUDE_CODE_EFFORT_LEVEL"
 EFFORT: Final = "high"
 WINDOW_VARS: tuple[str, ...] = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_CONTEXT_TOKENS")
 KEY_HELPER: Final = "apiKeyHelper"
+SETTINGS_NAME: Final = "settings.json"
+"""A slot's own settings file, in its home (``core.claude_sharing.SETTINGS_FILE``)."""
 
 BOARD_COMMANDS: tuple[str, ...] = (
     "task add",
@@ -386,7 +388,7 @@ class Provider:
     where the file names none, so one a person set there holds through every later launch and
     re-key; ``None`` writes none (Kimi's, whose effort is pinned). It pins nothing: ``/effort``
     and a launch's ``--effort`` still change it (Ergo's: :data:`ERGO_EFFORT`)."""
-    retired: Mapping[str, str] = MappingProxyType({})
+    retired: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     """Ids the provider has retired, each to the one that runs in its place (Kimi's
     :data:`RETIRED_MODELS`): a marker naming one reads as its replacement (:func:`provider_of`),
     and the marker's next write records the replacement (:func:`update_marker`)."""
@@ -763,6 +765,44 @@ def retired_pins(settings: Mapping[str, Any], provider: SlotProvider) -> dict[st
         if isinstance(value, str) and isinstance(current, str) and current != value:
             found[name] = current
     return found
+
+
+@dataclass(frozen=True)
+class RetiredSettings:
+    """What a slot's ``settings.json`` still names that its provider retired
+    (:func:`retired_settings`)."""
+
+    path: Path
+    """The slot's own ``settings.json``."""
+    linked: Path | None
+    """Where it points when it is a link: a file that is not the slot's to write, so rlx says
+    where it is and leaves it (``core.claude_sharing``'s rule); ``None`` for a file of its
+    own."""
+    pins: Mapping[str, str]
+    """Each model variable naming a retired id (:func:`retired_pins`), with its replacement."""
+    named: tuple[str, ...]
+    """The retired ids those variables name, each once, as written."""
+
+    @property
+    def held_in(self) -> Path:
+        """The file that holds them: the link's target, else the slot's own."""
+        return self.path if self.linked is None else self.linked
+
+
+def retired_settings(account: ClaudeAccount, provider: SlotProvider) -> RetiredSettings | None:
+    """The model variables ``account``'s ``settings.json`` sets to an id ``provider``'s retired
+    (:func:`retired_pins`), read through a link as Claude Code reads it, and whether it is one
+    (what a launch rewrites, and what it and the Doctor name until then); ``None`` when it
+    names none, is missing, or does not read as a JSON object."""
+    path = account.config_dir / SETTINGS_NAME
+    settings = parsed_files.parsed_or(path, parsed_files.json_object, None)
+    pins = retired_pins(settings, provider) if settings is not None else {}
+    if settings is None or not pins:
+        return None
+    env = settings["env"]
+    named = tuple(dict.fromkeys(str(env[name]).strip() for name in pins))
+    linked = Path(os.path.realpath(path)) if path.is_symlink() else None
+    return RetiredSettings(path, linked, MappingProxyType(pins), named)
 
 
 def _record_current(data: dict[str, Any]) -> None:
