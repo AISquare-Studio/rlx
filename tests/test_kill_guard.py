@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -427,7 +428,24 @@ NEWLY_READ = [
     "bash -euo pipefail -c 'pkill x'",
     "bash -euxo pipefail -c 'for p in $(pgrep x); do kill $p; done'",
     "bash -Oeo extglob pipefail -c 'pkill x'",
+    "bash -eou pipefail -c 'pkill x'",
+    "sh -oeu pipefail -c 'pkill x'",
+    "bash -oe pipefail -c 'pkill x'",
+    "bash -Oe extglob -c 'pkill x'",
+    "bash -oc pipefail 'pkill x'",
+    "printf 'pkill x' | bash -oe pipefail",
     "zsh -oerrexit -c 'pkill x'",
+    "ksh -oerrexit -c 'pkill x'",
+    "ksh -onoclobber -c 'pkill x'",
+    "ksh -o -c 'pkill x'",
+    "ksh -o -c pkill",
+    "ksh -e 'pkill x'",
+    "zsh -O -c 'pkill x'",
+    "echo pkill x | bash +s a",
+    "ksh +s 'pkill x'",
+    "echo pkill x | dash -cs ls",
+    "echo pkill x | zsh -onocorrect",
+    "echo pkill x | ksh -oerrexit -s a",
     "bash -C -c 'pkill x'",
     "bash -euo pipefail <<'EOF'\npkill x\nEOF",
     "bash -euo pipefail -s a b <<< 'pkill x'",
@@ -590,6 +608,73 @@ def test_no_command_here_makes_the_guard_fail() -> None:
     """A fault refuses the command, so one in a table of refused commands would pass unseen."""
     commands = [*REFUSED, *NEWLY_READ, *ALLOWED, *EVERYDAY, *_repo_scripts().values()]
     assert [each for each in commands if "guard failed" in (refusal(each) or "")] == []
+
+
+#: Ways to hand a shell a script (``@``) among its options: each ``o`` of a cluster with a word
+#: of its own, or with its name attached. A shell takes some and turns the others down.
+CLUSTERS = [
+    "-euo errexit -c @",
+    "-eou errexit -c @",
+    "-oeu errexit -c @",
+    "-oe errexit -c @",
+    "-ueo errexit -c @",
+    "-oo errexit nounset -c @",
+    "-euo pipefail -c @",
+    "-oe pipefail -c @",
+    "-Oe extglob -c @",
+    "-Oeo extglob errexit -c @",
+    "-oc errexit @",
+    "-co errexit @",
+    "-eoc errexit @",
+    "-c -o errexit @",
+    "-oerrexit -c @",
+    "-oerrexit -ec @",
+    "-uoerrexit -c @",
+    "-onoclobber -c @",
+    "+oe errexit -c @",
+    "-ec -- @",
+    "-eo -c @",
+    "-O -c @",
+    "-e @",
+]
+PIPED = [
+    "+s a",
+    "-cs true",
+    "-euo errexit",
+    "-oe errexit",
+    "-oerrexit",
+    "-onocorrect",
+    "-os errexit a",
+    "-oerrexit -s a",
+]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shells, run for what they do")
+@pytest.mark.parametrize("shell", ["bash", "sh", "dash", "zsh", "ksh"])
+def test_a_script_a_real_shell_runs_is_one_the_guard_reads(shell: str, tmp_path: Path) -> None:
+    """Shells do not agree on an option cluster, so each is asked: it runs an ``echo`` through
+    every form, and the guard must read the script in each form that ran."""
+    found = shutil.which(shell, path=os.defpath)
+    if found is None:
+        pytest.skip(f"no {shell} here")
+    ran: list[str] = []
+    for form, piped in [*((form, False) for form in CLUSTERS), *((form, True) for form in PIPED)]:
+        done = subprocess.run(
+            [found, *("echo it ran" if word == "@" else word for word in form.split())],
+            input="echo it ran\n" if piped else "",
+            capture_output=True,
+            text=True,
+            timeout=30,
+            cwd=tmp_path,
+            env={"PATH": os.defpath, "HOME": str(tmp_path)},
+        )
+        if "it ran" not in done.stdout:
+            continue
+        ran.append(form)
+        options = form.replace("@", "'pkill x'")
+        line = f"echo pkill x | {shell} {options}" if piped else f"{shell} {options}"
+        assert refusal(line) is not None, line
+    assert len(ran) > 5, (shell, ran)
 
 
 def _repo_scripts() -> dict[str, str]:

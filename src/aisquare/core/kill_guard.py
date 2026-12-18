@@ -77,6 +77,9 @@ _PID_PICKERS = frozenset(
 _SHELLS = frozenset(
     {"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash", "fish", "csh", "tcsh", "rbash"}
 )
+#: The shells that take what follows an ``o`` in its cluster as the option's name
+#: (``-oerrexit``), and the next word only after an ``o`` that ends it; the others never do.
+_NAME_ATTACHED = frozenset({"zsh", "ksh", "mksh", "yash"})
 #: Words a shell reads as its own grammar before a command, never as the command.
 _RESERVED = frozenset(
     {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until"}
@@ -1827,8 +1830,8 @@ def _shell_options(
 ) -> tuple[_Word | None, bool, bool, list[_Word]]:
     """The shell ``name``'s arguments read: the script it runs with ``-c`` (``--command``),
     whether it reads its script from its input (``-s``), whether it runs none of it (``-n``),
-    and its operands. Each ``o`` (``O``) of a cluster takes a word of its own (``-euo
-    pipefail``), except zsh's with its name attached (``-oerrexit``)."""
+    and its operands. Each ``o`` (``O``) of a cluster takes a word of its own wherever it stands
+    (``-euo pipefail``, ``-oeu pipefail``), but for the shells of :data:`_NAME_ATTACHED`."""
     commanded = from_input = checks = False
     at = 0
     while at < len(args):
@@ -1855,14 +1858,22 @@ def _shell_options(
         at += 1
         for index, letter in enumerate(text[1:], start=1):
             if letter in "oO":
-                if name == "zsh" and index + 1 < len(text):
-                    break
+                if name in _NAME_ATTACHED:
+                    if letter == "O":  # no more than an option of its own here
+                        continue
+                    if index + 1 < len(text):
+                        break
+                    following = args[at].text[:1] if at < len(args) else ""
+                    if name != "zsh" and following in ("-", "+"):  # ksh's with no name
+                        continue
                 at += 1
             commanded = commanded or letter == "c"
-            from_input = from_input or letter == "s"
+            if letter == "s" and (text[0] == "-" or name not in _NAME_ATTACHED):
+                from_input = True
             checks = checks or (text[0] == "-" and letter == "n")
     if commanded:
-        return (args[at] if at < len(args) else None), False, checks, list(args[at + 1 :])
+        script = args[at] if at < len(args) else None
+        return script, from_input, checks, list(args[at + 1 :])
     return None, from_input, checks, list(args[at:])
 
 
@@ -1885,12 +1896,15 @@ def _shell(
         if operands[1:] or line.fed:  # `sh -c '… "$1"' name argument`
             _called_with(line, _SCRIPT_OF_A_SHELL, operands[1:])
         _script_word(script, line, depth=depth, within=_SCRIPT_OF_A_SHELL)
-        return
+        if not from_input:
+            return  # and with -s too, dash then runs its input
     if checks:  # `bash -n`: it reads the script and runs none of it
         return
     if operands and not from_input:
         if _is_process(operands[0]) or _from_input(operands[0].text):
             raise _unreadable("a script a command prints into a shell")
+        if name == "ksh" and re.search(r"\s", operands[0].text):  # no file: run as a command
+            _script_word(operands[0], line, depth=depth)
         return
     for feed in feeds:  # `bash <<EOF`, `sh -s <<< "…"`: the script is its input
         _verdict(feed, line, depth=depth + 1)
