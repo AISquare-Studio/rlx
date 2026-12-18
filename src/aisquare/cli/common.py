@@ -1318,6 +1318,7 @@ def fail(
     hint: str | None = None,
     detail: str | None = None,
     exit_code: int = 1,
+    mark: str = "✗",
 ) -> NoReturn:
     """Report a runtime error and exit.
 
@@ -1335,6 +1336,9 @@ def fail(
     only people who will ever see it are reading ``--json``. Caught by
     ``coder3`` while implementing a message whose whole purpose was to stop an
     operator looking at the wrong directory.
+
+    ``mark`` starts the human line: ``·`` for a run that did not do what was asked though
+    nothing went wrong (an upgrade whose release PyPI does not serve yet).
     """
     if get_state().json_output:
         payload = {"error": error}
@@ -1352,7 +1356,7 @@ def fail(
         # one actionable token in the sentence, gone. Every other fail message
         # interpolates user-controlled text (paths, refs, role names, config
         # values), so this was a class of silent mangling, not one bad string.
-        stderr_console().print(f"✗ {message}", markup=False)
+        stderr_console().print(f"{mark} {message}", markup=False)
     raise typer.Exit(exit_code)
 
 

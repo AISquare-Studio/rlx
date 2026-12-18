@@ -56,6 +56,7 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli import fleet as fleet_cli
 from aisquare.cli.ui import icons
+from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_action import PAUSE, RESTART, ConfirmActionScreen, ask_first
 from aisquare.cli.ui.sidebar import (
@@ -767,6 +768,9 @@ def shown_pane(status: FleetAgentStatus) -> str | None:
 
 
 RESTART_WORKER = "agent-restart"
+RESTART_VIA = "rlx app: Restart"
+"""Where a person's *Restart* or *Resume* came from, its view's header or its ⋯ menu, as
+``admission.jsonl`` logs a *Spawn anyway* over auto admission's hold of it (AD1)."""
 PAUSE_WORKER = "agent-pause"
 MOVE = "move"
 """The header's and the ⋯ menu's *Move* (:meth:`AgentView.act`)."""
@@ -885,11 +889,20 @@ def start_restart(
     size: tuple[int, int] | None = None,
     *,
     group: str = RESTART_WORKER,
+    press: fleet_service.PersonsPress | None = None,
 ) -> Worker[Any]:
-    """Restart (or resume) ``agent`` on a thread worker of ``node``, pinned to its row."""
+    """Restart (or resume) ``agent`` on a thread worker of ``node``, pinned to its row: a
+    person's press (``fleet.PersonsPress``, AD1), so auto admission reads the machine afresh
+    and says a hold in a person's words (:func:`said_held_restart` offers *Spawn anyway*).
+    ``press``: that choice, else the plain press."""
+    pressed = press if press is not None else fleet_service.PersonsPress(via=RESTART_VIA)
     return node.run_worker(
         lambda: fleet_service.restart(
-            fleet_service.project_of(agent), agent.label, size=size, agent_id=agent.id
+            fleet_service.project_of(agent),
+            agent.label,
+            size=size,
+            agent_id=agent.id,
+            press=pressed,
         ),
         name=RESTART_WORKER,
         group=group,
@@ -897,6 +910,22 @@ def start_restart(
         thread=True,
         exit_on_error=False,
     )
+
+
+def said_held_restart(
+    app: App[Any],
+    agent: FleetAgent,
+    error: BaseException | None,
+    press_again: Callable[[fleet_service.PersonsPress], object],
+) -> bool:
+    """Whether ``error``, a restart's, was auto admission's hold of the person's press (AD1):
+    then said in a person's words with *Spawn anyway* (``busy_hold.offer_spawn_anyway``), which
+    calls ``press_again`` with that choice, never as the agents' text in a red toast."""
+    if not isinstance(error, fleet_service.BusyHeld):
+        return False
+    left = f"Nothing was started: {agent.label} is as it was."  # a Restart, or a Resume of one done
+    offer_spawn_anyway(app, error, left, RESTART_VIA, press_again)
+    return True
 
 
 def said_paused(node: Widget | App[Any], agent: FleetAgent, event: Worker.StateChanged) -> None:
@@ -1398,12 +1427,14 @@ class AgentView(Vertical):
         start_pause(self, agent)
         self._paint_actions()
 
-    def _start_restart(self, agent: FleetAgent) -> None:
+    def _start_restart(
+        self, agent: FleetAgent, *, press: fleet_service.PersonsPress | None = None
+    ) -> None:
         if self._busy():
             return
         width, height = self.pane.content_size
         size = (width, height) if width > 0 and height > 0 else None
-        start_restart(self, agent, size)
+        start_restart(self, agent, size, press=press)
         self._paint_actions()
 
     def _busy(self) -> bool:
@@ -1435,12 +1466,19 @@ class AgentView(Vertical):
         elif event.worker.name == PAUSE_WORKER:
             said_paused(self, self.status.agent, event)
         elif event.state is WorkerState.ERROR:
-            self.notify(
-                f"could not restart {label}: {event.worker.error}",
-                severity="error",
-                timeout=8,
-                markup=False,
-            )
+            agent = self.status.agent
+            if not said_held_restart(
+                self.app,
+                agent,
+                event.worker.error,
+                lambda press: self._start_restart(agent, press=press),
+            ):
+                self.notify(
+                    f"could not restart {label}: {event.worker.error}",
+                    severity="error",
+                    timeout=8,
+                    markup=False,
+                )
         else:
             receipt = event.worker.result
             if isinstance(receipt, fleet_service.RestartReceipt):

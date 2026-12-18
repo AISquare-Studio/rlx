@@ -115,6 +115,16 @@ disabled, so a role whose default IS a worktree is sent ``worktree=False``
 rather than a ``None`` the service would refuse; and the manager's label is
 always ``manager``, so the Label field is locked for that role.
 
+**When the machine is busy** (AD1): every press of *Spawn* is a person's
+(``fleet.PersonsPress``), so auto admission reads the machine afresh at the press, never a
+hold an earlier spawn left. Held, the dialog says so in two plain lines (what is going on,
+what another agent would do) with the numbers in a dim line under them, and offers *Spawn
+anyway* beside *Spawn* and *Cancel*. *Spawn* again checks again: still busy, the same words
+with the new numbers; calm, it spawns. *Spawn anyway* starts the agent over that hold and no
+other refusal, and the fleet logs it as the person's choice. It lives in the app alone, here
+and beside a hold of the app's other spawn buttons (an agent's *Restart*, the two *Adopt*s:
+``busy_hold``): nothing an agent can reach (a command, a flag, a setting) asks for it.
+
 The spawn runs in a thread worker (tmux, git and the first-prompt wait take
 seconds) with ``exit_on_error=False``, the Manager tab's pattern: a
 ``FleetError`` is the service's answer and lands in the status line while the
@@ -218,6 +228,9 @@ from aisquare.services.project import display_name
 SPAWN_WORKER = "spawn-agent"
 """The worker that runs the spawn. Not ``spawn-manager`` — that is the Manager
 tab's, and a worker's state change bubbles up to the app past both."""
+PRESSED_VIA = "rlx app: Spawn dialog"
+"""Where a press of this dialog's Spawn or *Spawn anyway* came from, as ``admission.jsonl``
+logs an override (``fleet.PersonsPress.via``)."""
 
 ACCOUNTS_WORKER = "spawn-accounts"
 """The worker that reads every agent's accounts, so the dialog opens before they are read."""
@@ -616,6 +629,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
     SpawnDialog #spawn-how > RadioButton { width: auto; }
     SpawnDialog #spawn-fresh { margin-left: 2; }
     SpawnDialog #spawn-status { height: auto; padding: 0 0 0 0; }
+    SpawnDialog #spawn-busy-details { height: auto; color: $text-muted; }
     SpawnDialog #spawn-buttons { height: auto; align-horizontal: right; padding-bottom: 1; }
     SpawnDialog #spawn-buttons Button { margin-left: 2; }
     """
@@ -769,6 +783,12 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         self._answer: tuple[Worker[Any], WorkerState] | None = None
         """A spawn's answer that found another screen on top of this one, kept until this
         dialog is the active screen again (review of #240, finding 5)."""
+        self._held: fleet_service.BusyHeld | None = None
+        """The hold the status line says (AD1), until a press, or a change of what the next
+        press would do, takes it and *Spawn anyway* away."""
+        self._pressed_as: tuple[object, ...] | None = None
+        """What the last press asked (:meth:`_what_a_press_does`), as the form said it then: a
+        hold is shown only beside a form that still says it (AD1)."""
         self._sources, self._sources_unavailable = (
             ([], None) if self._captain else self._read_sources()
         )
@@ -1256,7 +1276,16 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             # Docked: the form scrolls between the header and these, which never leave sight.
             with Vertical(id="spawn-footer"):
                 yield Static(id="spawn-status")
+                yield Static(id="spawn-busy-details")
                 with Horizontal(id="spawn-buttons"):
+                    # Shown on auto admission's hold of this dialog's press alone (AD1), for
+                    # what the form said when it was held; asks first to take over, as Spawn.
+                    yield ConfirmButton(
+                        "Spawn anyway",
+                        armed_label="Take over? click again",
+                        asks=False,
+                        id="spawn-anyway",
+                    )
                     # Asks in place only to take over (:meth:`_apply_handoff`).
                     yield ConfirmButton(
                         "Spawn",
@@ -1275,6 +1304,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         # Empty, a note is no row: the folded form is sized to what it shows.
         self._note("#spawn-account-note", None)
         self._note("#spawn-status", None)
+        self._show_busy(None)
         if not self._captain:
             self.query_one("#spawn-how-row").display = False
             self._note("#spawn-how-note", None)
@@ -1398,6 +1428,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         self.query_one("#spawn-submit", Button).disabled = (
             self._spawning or not ok or self._picking()
         )
+        self.query_one("#spawn-anyway", Button).disabled = (
+            self._spawning or not ok or self._picking()
+        )
         return ok
 
     def _open_advanced(self) -> None:
@@ -1462,6 +1495,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             self._validate()
             return
         old, self._role = self._role, role
+        self._show_busy(None)  # the hold said was the last role's press (AD1)
         old_defaults, new_defaults = self._defaults(old), self._defaults(role)
         self._relabel(old)
         switch = self.query_one("#spawn-worktree", Switch)
@@ -1917,6 +1951,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         self.project = project
         self._git = fleet_service.is_git_project(project.root)
         self.query_one("#spawn-header", Static).update(self._header())
+        self._show_busy(None)  # the hold said was the last project's
         self._manager_live = self._read_manager_live()
         self._offer_roles()  # the manager's prompt: "already running" here, or not
         if self._manager_live:
@@ -2127,6 +2162,13 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         submit = self.query_one("#spawn-submit", ConfirmButton)
         submit.disarm()  # armed for what the form said before
         submit.asks = take_over
+        # The hold said was another press's (another teammate, Fork or Take over): Spawn anyway
+        # beside a Take over it never held took the teammate over with no ask (AD1, tester's
+        # early note). And it asks first to take over, whatever was held.
+        self._show_busy(None)
+        anyway = self.query_one("#spawn-anyway", ConfirmButton)
+        anyway.disarm()
+        anyway.asks = take_over
         if label.disabled and not self._label_fixed():
             label.value = self._prefill  # a take-over's lock, never the user's typing
         if source is None:
@@ -2168,6 +2210,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             prompt.disabled = True
             submit.label = "Take over"
             submit.armed_label = Text.assemble("Stop ", agent.label, "? click again")
+            anyway.armed_label = submit.armed_label
             note = (
                 f"{agent.label} is stopped when Take over is pressed a second time (the first "
                 "asks), and the new agent takes over its claims, its task and its tree, "
@@ -2529,18 +2572,31 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
 
     @on(Button.Pressed, "#spawn-submit")
     def _submit(self) -> None:
+        self._spawn_pressed(anyway=False)
+
+    @on(Button.Pressed, "#spawn-anyway")
+    def _spawn_anyway(self) -> None:
+        """*Spawn anyway* (AD1): the person's choice over auto admission's hold, and only
+        that; every other refusal still answers. Shown only once a press was held."""
+        self._spawn_pressed(anyway=True)
+
+    def _spawn_pressed(self, *, anyway: bool) -> None:
+        """A person's press: the spawn (or the hand-off) with this press's fresh check
+        (``fleet.PersonsPress``), over auto admission's hold with ``anyway``."""
         if self._spawning or not self._validate():
             return
+        press = fleet_service.PersonsPress(anyway=anyway, via=PRESSED_VIA)
+        self._pressed_as = self._what_a_press_does()
         if self._source is not None:
             # A take-over's Take over asked in place first: this is the press that confirmed.
-            self._hand_off(self._source.agent.label, self.handoff_kwargs())
+            self._hand_off(self._source.agent.label, {**self.handoff_kwargs(), "press": press})
             return
         project, role, kwargs = self.project, self._role, self.spawn_kwargs()
         self._set_spawning(True)
         self.run_worker(
             (lambda: start_captain(kwargs))
             if self._captain
-            else (lambda: fleet_service.spawn(project, role, **kwargs)),
+            else (lambda: fleet_service.spawn(project, role, **kwargs, press=press)),
             name=SPAWN_WORKER,
             group=SPAWN_WORKER,
             thread=True,
@@ -2561,6 +2617,8 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
     def _set_spawning(self, running: bool) -> None:
         self._spawning = running
         self.query_one("#spawn-cancel", Button).disabled = running
+        if running:
+            self._show_busy(None)  # this press checks again: its own answer says what it found
         if self._choices:
             self.query_one("#spawn-project", Select).disabled = running
         self._lock_other_screens()
@@ -2609,7 +2667,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             self._refused(f"the spawn answered without a receipt ({type(receipt).__name__})")
         elif state is WorkerState.ERROR:
             error = worker.error
-            if isinstance(error, fleet_service.FleetError):
+            if isinstance(error, fleet_service.BusyHeld):
+                self._show_hold(error)
+            elif isinstance(error, fleet_service.FleetError):
                 self._refused(str(error))
             else:
                 self._refused(f"{type(error).__name__}: {error}")
@@ -2640,6 +2700,49 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         self._set_spawning(False)
         # A Text, not a markup string: the reason can carry a path with [brackets].
         self._note("#spawn-status", reason, style="bold red")
+
+    def _show_hold(self, held: fleet_service.BusyHeld) -> None:
+        """Auto admission held this press (AD1): two plain lines, not a red wall; the numbers
+        dim under them; and *Spawn anyway* beside *Spawn*, which checks again when pressed.
+
+        Only beside the form that was pressed: Role and Continue from stay editable while the
+        check runs, and a hold of a coder's spawn shown beside a tester, or beside a Fork,
+        offered *Spawn anyway* for what was never held (review of AD1, round 2). Changed
+        since, it says so, and the next press checks what the form says now."""
+        self._set_spawning(False)
+        if self._what_a_press_does() != self._pressed_as:
+            self._note(
+                "#spawn-status",
+                "The form changed while it was checked: press again to check it as it is.",
+                style="dim",
+            )
+            return
+        self._show_busy(held)
+
+    def _what_a_press_does(self) -> tuple[object, ...]:
+        """What a press of Spawn (or Spawn anyway) would ask, as far as auto admission's hold
+        goes: the project, the role, the teammate continued from, Fork or Take over, and the
+        agent it crosses onto."""
+        source = self._source.agent.id if self._source is not None else None
+        return (self.project.id, self._role, source, self._take_over(), self._crossing_onto())
+
+    def _show_busy(self, held: fleet_service.BusyHeld | None) -> None:
+        """Say ``held`` in the status line, its numbers dim under it, and offer *Spawn anyway*;
+        ``None`` hides all three (a new press; another project, teammate, Fork or Take over, or
+        role; the dialog opening), the status line only if it says a hold."""
+        anyway = self.query_one("#spawn-anyway", ConfirmButton)
+        anyway.display = held is not None
+        if held is None:
+            anyway.disarm()
+        self._note("#spawn-busy-details", held.details if held else None, style="dim")
+        was, self._held = self._held, held
+        if held is None:
+            if was is not None:
+                self._note("#spawn-status", None)
+            return
+        status = self.query_one("#spawn-status", Static)
+        status.update(Text.assemble((held.headline, "bold"), "\n", held.consequence))
+        status.display = True
 
     def _default_changed(self, worker: Worker[Any], state: WorkerState) -> None:
         """Label the no-account option with the pick read for the project, role and model still

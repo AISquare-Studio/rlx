@@ -31,7 +31,7 @@ from typing import IO, Any
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import credentials as credentials_store
-from aisquare.core import harness, paths, selfcli
+from aisquare.core import harness, paths, regular_files, selfcli
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import DEFAULT_AGENT, adapters, get_adapter
 from aisquare.core.agent_adapters.types import AgentAdapter, LastingInstall
@@ -57,7 +57,7 @@ from aisquare.core.tmux import (
     asking_server,
     server_may_run,
 )
-from aisquare.core.version import DISTRIBUTION, __version__
+from aisquare.core.version import DISTRIBUTION, __version__, release_name
 from aisquare.core.workspace import project_id_for
 from aisquare.models import ProjectInfo, SetupReport
 from aisquare.services import agents as agents_service
@@ -391,10 +391,14 @@ class InvalidVersion(ValueError):
 class UpgradeRefused(RuntimeError):
     """This install is not one ``aisquare upgrade`` runs; ``command`` is the one that does."""
 
-    def __init__(self, reason: str, command: str) -> None:
+    def __init__(self, reason: str, command: str, *, stopping: Any = None) -> None:
         super().__init__(reason)
         self.reason = reason
         self.command = command
+        self.stopping = stopping
+        """The rlx service (its ``instances.Instance``) this run asked to stop and gave up
+        waiting for: it may end any moment now, and :func:`service_back_after_refusal` starts
+        it again. ``None`` when none was left stopping."""
 
 
 @dataclass(frozen=True)
@@ -770,6 +774,9 @@ class UpgradeReport:
     tray_problem: str | None = None
     """Why the ``tray`` extra was not added, in a run that moved the home all the same with
     the release kept (:func:`_moves_the_home_anyway`); ``None`` otherwise."""
+    behind: bool = False
+    """Whether :attr:`problem` is only that PyPI's index had not caught up with a release
+    minutes old when the wait for it ended (:func:`_wait_for_pypi`): nothing failed here."""
 
     @property
     def installed(self) -> bool:
@@ -1220,6 +1227,12 @@ def lacks_refresh_hooks(release: str) -> bool:
     return install_route.is_newer(FIRST_REFRESH_HOOKS, release) is True
 
 
+def lacks_watch_restart(release: str) -> bool:
+    """Whether ``release`` predates ``watch --restart`` (:data:`FIRST_WATCH_RESTART`), where it
+    is no such option: a watcher is restarted there with ``--stop``, then ``--detach``."""
+    return install_route.is_newer(FIRST_WATCH_RESTART, release) is True
+
+
 def lacks_the_service(release: str) -> bool:
     """Whether ``release`` predates ``rlx service`` (:data:`FIRST_SERVICE`): its login item
     would run ``service run --at-login`` there, exit 2 on "No such command", and be started
@@ -1641,7 +1654,7 @@ def settings_unreadable(directory: Path, agent: str = HOOK_AGENT) -> str | None:
     # agent_core's one notion of it, a symlink loop included, so this reader and the
     # doctor agree that such a directory is gone (review of #257).
     try:
-        raw = settings.read_bytes()
+        raw = regular_files.read_regular(settings)
     except OSError as exc:
         if agent_core.nothing_there(exc):
             return None
@@ -1713,25 +1726,181 @@ def hooks_stuck(
     return binaries, error
 
 
+PYPI_LAG_TRIES = 5
+PYPI_LAG_SECONDS = 8.0
+"""How often, and how many seconds apart, an upgrade asks again for a release minutes old
+(:func:`_wait_for_pypi`): install.sh's ``PYPI_LAG_TRIES`` and ``PYPI_LAG_SECONDS``, held equal by
+the tests."""
+
+
+def _lag_sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _pypi_may_trail(
+    plan: UpgradePlan, ran: install_route.InstallRoute, version: str | None
+) -> bool:
+    """Whether uv's success at ``version`` may be PyPI's index trailing its JSON: the run was
+    for the latest release, PyPI named one newer than what uv installed, and no setting only
+    uv's own receipt records (:func:`_newly_recorded`) explains it. Not below the release that
+    ran, which is a failure whatever the index has (:func:`_verify`)."""
+    latest = plan.latest_version
+    return (
+        plan.target is None
+        and not plan.tray_only
+        and version is not None
+        and latest is not None
+        and install_route.is_newer(latest, version) is True
+        and install_route.is_newer(plan.current, version) is not True
+        and not _newly_recorded(plan, ran)
+    )
+
+
+@dataclass(frozen=True)
+class _Waited:
+    """What :func:`_wait_for_pypi` left: the receipt, version and problem of uv's last run, and
+    ``behind``, why the release is still not here when PyPI has not caught up, in words."""
+
+    ran: install_route.InstallRoute
+    version: str | None
+    problem: str | None
+    behind: str | None = None
+
+
+def _wait_for_pypi(
+    plan: UpgradePlan, first: _Waited, *, install: Callable[[], int], say: Callable[[str], None]
+) -> _Waited:
+    """Run the upgrade again once PyPI's index has the release its JSON named, for up to about a
+    minute (install.sh's ``wait_for_pypi``).
+
+    In the minutes after a release PyPI's JSON names it while the index uv installs from still
+    serves only the one before: uv then succeeds at that one, and the upgrade ended in "the
+    upgrade did not take effect". The index is asked first (``install_route.index_serves``) and
+    uv run again only where it has the release, or does not answer: each run replaces the
+    install, and a hook an agent fires meanwhile is lost. So uv gets one run at an index that
+    has the release: when it succeeds there and still does not move, that is no lag, waiting
+    mends nothing, and its problem stands with that said. Ctrl-C ends the wait, never the
+    upgrade: what it stopped is started again and it says where things stand."""
+    latest, now = plan.latest_version or "", first
+    trailing = f"PyPI is still catching up with {latest}, which came out moments ago"
+    unsure = f"uv could not get {latest} from PyPI yet, which may still be catching up with it"
+    behind = unsure
+    say(
+        f"uv installed {first.version}, not {latest}: PyPI may still be catching up with a "
+        "release this new. Trying again for up to a minute"
+    )
+    for _ in range(PYPI_LAG_TRIES):
+        try:
+            _lag_sleep(PYPI_LAG_SECONDS)
+            serves = install_route.index_serves(latest)
+        except KeyboardInterrupt:
+            break
+        if serves is False:
+            behind = trailing
+            continue
+        failed = install() != 0
+        ran = _as_recorded(plan.route)
+        version, problem = _verify(plan, ran)
+        now = _Waited(ran, version, problem)
+        if not _pypi_may_trail(plan, ran, version):
+            return now
+        if serves and not failed:
+            has_it = f"{problem}, although PyPI's index has {latest}" if problem else None
+            return replace(now, problem=has_it)
+        behind = unsure
+    return replace(now, behind=behind)
+
+
+def service_back_after_refusal(
+    plan: UpgradePlan, service: Any, *, say: Callable[[str], None]
+) -> str:
+    """The rlx service after an upgrade that gave up waiting for it to stop
+    (:attr:`UpgradeRefused.stopping`): it took the quit request, so it ends once it is done, and
+    nothing else starts it again where it does not start at login. Waited for a little longer,
+    then started again on the release that runs, as nothing was installed; what to say of it.
+    Ctrl-C ends this wait too, and what it leaves stopped is said as when the wait runs out."""
+    from aisquare.core import instances
+    from aisquare.services import service_host
+
+    name = f"the {service_host.SERVICE}"
+    say(f"waiting for {name} to finish, to start it again")
+    try:
+        gone = instances.wait_gone(service, SERVICE_BACK_WAIT_SECONDS)
+    except KeyboardInterrupt:
+        gone = False
+    if not gone:
+        return f"{name} (pid {service.pid}) was asked to stop and has not finished" + (
+            prog.shell_advice(f"; once it has, start it again: {prog.words('service', 'start')}")
+        )
+    return _start_the_service_again(service_host, plan, plan.current)
+
+
+SERVICE_BACK_WAIT_SECONDS = 30.0
+"""How long :func:`service_back_after_refusal` waits, past the stop's own wait."""
+
+
+def _watcher_left(watch: ModuleType, version: str | None) -> str | None:
+    """That the fleet's watcher, started before the upgrade, keeps the release it started with,
+    and how to restart it; ``None`` when none runs or it runs ``version`` already, as one the
+    home's move started again does. Never raises."""
+    if version is None:
+        return None
+    try:
+        found = watch.watch_status()
+        old = found.left_on(version)
+    except Exception:
+        return None
+    if old is None:
+        return None
+    # The release now installed runs the command, and a move back may be to one without it.
+    return f"the fleet watcher (pid {found.pid}) still runs {old}" + prog.shell_advice(
+        f"; restart it on {release_name(version)}: `{prog.words('watch', '--stop')}`, then "
+        f"`{prog.words('watch', '--detach')}`"
+        if lacks_watch_restart(version)
+        else f"; restart it on {release_name(version)}: `{prog.words('watch', '--restart')}`"
+    )
+
+
 def upgrade(
-    plan: UpgradePlan, *, to_stderr: bool = False, progress: Callable[[str], None] | None = None
+    plan: UpgradePlan,
+    *,
+    to_stderr: bool = False,
+    progress: Callable[[str], None] | None = None,
+    waiting: Callable[[str], None] | None = None,
+    noting: Callable[[str], None] | None = None,
 ) -> UpgradeReport:
     """Run the plan: install, confirm the version in a NEW process, refresh the hooks.
 
     ``to_stderr`` sends the installer's output to stderr, for ``--json``. ``progress`` is
     handed each step the home's move says as the new install's mover makes it (0.10.2.1): what
     it pauses and resumes, as a move with nothing to install says them (:func:`move_home_here`).
-    Nothing after the installer imports anything (see the module docstring);
-    the version check and the hook refresh are the new install's own
-    processes. A hook site that fails is reported and the rest still run.
+    ``waiting`` is handed what the run waits for, as it starts to: PyPI's index, over a release
+    minutes old (:func:`_wait_for_pypi`). ``noting`` is handed the one note a run ended by
+    Ctrl-C has, with no report to carry it: whether the rlx service runs again. Nothing after
+    the installer imports anything (see the module docstring); the version check and the hook
+    refresh are the new install's own processes. A hook site that fails is reported and the
+    rest still run.
     """
     if plan.reason is not None:
         raise UpgradeRefused(plan.reason, plan.command)
     unkept = _keep_the_numbers(plan)
     # Before the installer: nothing is imported after.
-    from aisquare.services import app_entry, service_host, service_login
+    from aisquare.services import app_entry, service_host, service_login, watch
 
+    say = waiting or (lambda _line: None)
     service_ran = _stop_the_service(plan.command)
+
+    def install() -> int:
+        try:
+            return install_route.run_installer(plan.argv, env=plan.env, to_stderr=to_stderr)
+        except KeyboardInterrupt:
+            # Ctrl-C in uv's run ends the upgrade, not the service it stopped.
+            if service_ran:
+                back = _start_the_service_again(service_host, plan, None)
+                if noting is not None:
+                    noting(back)
+            raise
+
     # One that did not run is started after too when it starts at login, as the next login
     # would start it, so the tray shows now and not only from that login (SV1). Read before the
     # installer, as everything this process reads of the service is.
@@ -1741,8 +1910,9 @@ def upgrade(
     # Into a release with no service, its login item goes first: there it would run a command
     # that release does not have at every login, and nothing there could take it away (M1).
     item_said, taken = _no_login_item_for(service_login, plan.target or plan.latest_version)
-    code = install_route.run_installer(plan.argv, env=plan.env, to_stderr=to_stderr)
+    code = install()
     tray_problem: str | None = None
+    behind: str | None = None
     if code != 0:
         # Asked too: uv resolves before it replaces anything (measured, uv 0.12.19), so a
         # run it could not resolve, as under a cutoff that excludes even the release that
@@ -1769,6 +1939,14 @@ def upgrade(
         version, problem = kept, None
     else:
         version, problem = _verify(plan, ran)
+        if _pypi_may_trail(plan, ran, version):
+            waited = _wait_for_pypi(plan, _Waited(ran, version, problem), install=install, say=say)
+            ran, version, problem, behind = (
+                waited.ran,
+                waited.version,
+                waited.problem,
+                waited.behind,
+            )
         if problem is not None and _moves_the_home_anyway(plan, version):
             # uv said yes and its receipt still lacks the extra: the same, the release kept.
             tray_problem, problem = problem, None
@@ -1793,7 +1971,14 @@ def upgrade(
             service_host, plan, version, ran=service_ran, at_login=at_login, by_default=by_default
         )
         said = tuple(note for note in (item_said, entry_said, service_said) if note)
-        return UpgradeReport(plan, exit_code=code, version=version, problem=problem, notes=said)
+        return UpgradeReport(
+            plan,
+            exit_code=code,
+            version=version,
+            problem=behind or problem,
+            notes=said,
+            behind=behind is not None,
+        )
     home = None
     if plan.home_move is not None and not plan.backwards:
         # The new install moves the home after it said its version, while the service is still
@@ -1823,7 +2008,10 @@ def upgrade(
     pypis = plan.latest is not None and plan.latest.cutoff is None
     unseen = _newly_recorded(plan, ran)
     now = f" — its uv settings now record: {', '.join(unseen)}" if unseen else ""
-    if plan.target is None and version is not None and moved_elsewhere and (pypis or unseen):
+    if behind is not None:
+        # Moved, but not all the way: a release between the two, with the latest on its way.
+        notes.append(f"{behind}. Run the same upgrade again in a minute to get it")
+    elif plan.target is None and version is not None and moved_elsewhere and (pypis or unseen):
         # Not why: "your package index served" named an index that had served the newer one,
         # and "newest" was false where a setting picks (`resolution = "lowest"`).
         python = plan.latest.for_python if plan.latest is not None else None
@@ -1839,6 +2027,8 @@ def upgrade(
         )
     if unkept is not None:
         notes.append(unkept)
+    if (watcher := _watcher_left(watch, version)) is not None:
+        notes.append(watcher)  # the last line, as it names what is left to do
     if version is not None and lacks_refresh_hooks(version):
         # A move back to a release before `agents refresh-hooks`: the plan left every site,
         # each saying so with its remedy.
@@ -1937,7 +2127,11 @@ def _stop_the_service(command: str) -> bool:
     try:
         return service_host.stop_service()
     except service_host.ServiceError as exc:
-        raise UpgradeRefused(f"{exc}: the upgrade replaces nothing under it", command) from exc
+        raise UpgradeRefused(
+            f"{exc}: the upgrade replaces nothing under it",
+            command,
+            stopping=exc.service if isinstance(exc, service_host.StillStopping) else None,
+        ) from exc
 
 
 def _start_as_set(
@@ -2143,6 +2337,8 @@ FIRST_ACCOUNT_RANK = "0.10.0"
 #: The first release with ``rlx service`` (S1) and its login item (S2): a release before it
 #: has no command for the item to run, and none to take it away.
 FIRST_SERVICE = "0.10.2.dev0"
+#: The first release with ``rlx watch --restart`` (FU1).
+FIRST_WATCH_RESTART = "0.10.6.dev0"
 #: The first release with rlx's app entry (AE1): a move back to one before it takes it away.
 FIRST_APP_ENTRY = "0.10.3.dev0"
 
@@ -2351,6 +2547,9 @@ class UninstallPlan:
     """Another program's ``rlx`` or ``relax`` where uv put this tool's own
     (``install_route.taken_commands``): ``uv tool uninstall`` would delete it with the
     package, so one refuses the run (:func:`taken_refusal`)."""
+    key_rules: tuple[Path, ...] = ()
+    """The settings files outside the home that a purge takes rlx's rules about an Amazon Ergo
+    key out of (``services.key_denies``): the key goes with the home."""
     statuslines: tuple[Path, ...] = ()
     """The config directories whose ``statusLine`` aisquare set (``accounts statusline``,
     #287): removed with the hooks, a wrapped one put back as the user had it, so no status
@@ -2640,6 +2839,8 @@ class UninstallReport:
     app_entry_left: tuple[tuple[Path, str], ...] = ()
     """Each entry file that could not be taken, and why: said as a note, and it fails nothing
     (the entry stays rlx's, so the next run takes it; RR1's MINOR 1)."""
+    key_rules_taken: tuple[Path, ...] = ()
+    """Those of the plan's :attr:`UninstallPlan.key_rules` the rules were taken out of."""
     notes: tuple[str, ...] = ()
 
     @property
@@ -2931,7 +3132,7 @@ def _siblings_hiding_hooks(adapter: AgentAdapter) -> list[Path]:
     found: list[Path] = []
     for directory in _siblings(adapter):
         try:
-            raw = (directory / adapter.settings_name).read_bytes()
+            raw = regular_files.read_regular(directory / adapter.settings_name)
         except OSError:
             continue
         if lenient_hook_commands(lenient_text(raw)):
@@ -3476,6 +3677,7 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
         hooks=tuple(hooks),
         unreadable=tuple(unreadable),
         statuslines=tuple(statuslines),
+        key_rules=_key_rules_outside(home) if purge else (),
         app_entry=entry_files,
         mcp=mcp,
         package_argv=tuple(install_route.remove_argv(route)),
@@ -3511,6 +3713,17 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
     )
 
 
+def _key_rules_outside(home: Path) -> tuple[Path, ...]:
+    """The settings files outside ``home`` that hold rlx's rules about a key inside it."""
+    from aisquare.services import key_denies
+
+    try:
+        found = key_denies.files_with(*key_denies.every_guard())
+    except Exception:  # what a purge would also do is never what stops an uninstall
+        return ()
+    return tuple(path for path in found if not _inside(path, home))
+
+
 def _stop_the_service_for_good(*, every: bool = True) -> None:
     """Stop the rlx service before the uninstall removes what it runs (#32), and take its
     login item away (#33), or the OS would start a program that is gone at every login: with
@@ -3542,6 +3755,16 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
     if refusal is not None:
         raise refusal
     _stop_the_service_for_good(every=plan.machine_wide)
+    key_rules_taken: tuple[Path, ...] = ()
+    if plan.purges:
+        # The keys go with the home, so the rules that guard them leave the person's own
+        # settings too, before the hooks: a file rlx made is deleted only once it is empty.
+        # A home that stays keeps its keys, and their rules.
+        from aisquare.services import key_denies
+
+        with contextlib.suppress(Exception):  # one left names a file that is gone: harmless
+            taken_out = key_denies.take_denies_back(*key_denies.every_guard())
+            key_rules_taken = tuple(path for path in taken_out if path in plan.key_rules)
     removals: list[HookRemoval] = []
     trust_notes: list[tuple[Path, str]] = []
     for site in plan.hooks:
@@ -3653,6 +3876,7 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
         app_entry_record_error=record_left,
         app_entry_removed=entry_removed,
         app_entry_left=entry_left,
+        key_rules_taken=key_rules_taken,
         notes=(
             *_entry_left_note(entry_left, package_goes=package_goes),
             *_uninstall_notes(plan, removals, purged=purged, answers_deleted=answers_deleted),

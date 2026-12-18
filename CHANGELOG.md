@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`rlx watch --restart` restarts the fleet's watcher in one step.** The Doctor's *Restart
+  the watcher* does the same. It used to offer a stop and a start as two buttons, and the
+  second was gone once you pressed the first.
+
+### Changed
+
+- **`rlx upgrade 0.10.4` works,** as `rlx upgrade --version 0.10.4` does.
+
 ### Fixed
 
 - **Agents no longer take Claude Code's suggested next prompt for words you typed and did
@@ -42,6 +52,67 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pick saved with one is read as `k3.1-pro` when rlx loads it: the Doctor names it until its
   next save writes `k3.1-pro`. When Kimi refuses one of them in a session started before the
   change, the board's line says to pick `k3.1-pro`.
+- **Every Claude Code account here now keeps Claude Code's file tools off your Amazon Ergo key,**
+  your plain `claude` included, not the Ergo account alone. rlx adds the rule to each account's
+  `settings.json` when you add an Ergo account or replace its key, and whenever it launches
+  Claude Code, so accounts you have already get it too. Your own rules stay as they are, and
+  removing the Ergo account takes rlx's out again.
+- **Removing an Amazon Ergo account is refused while any Claude Code session runs on it,** not
+  only the fleet's agents, as their next request would fail. End them first, or add `--force`.
+- **When an Amazon Ergo account's bridge is stuck, rlx says how to get it back:** end the
+  account's Claude Code sessions, then start again, and rlx starts a new bridge. It used to say
+  only to try again.
+- **An update's fixes to the Amazon Ergo bridge reach an account once its sessions end,** as rlx
+  never replaces a bridge under a running session. [Amazon Ergo](docs/amazon-ergo.md) now says
+  so: after updating, stop the account's agents and start them again.
+- **`rlx accounts list` names a Kimi Code account Kimi Code (beta), as the rest of rlx does,**
+  not Kimi (beta). The lines that name a Kimi Code or Amazon Ergo account carry the kind's
+  beta mark too: the line an add ends with, in `rlx accounts add` and on the Accounts page,
+  and the lines that say the account is out of automatic selection (under the accounts list,
+  at the end of `rlx accounts add`, and where a launch with no other account to take says so).
+- **The Accounts page names an Amazon Ergo account Amazon Ergo,** as the add menu does, until
+  you give it a name of your own, and so do an agent's header, the board and *Move to*. They
+  used to show the words "Amazon Bedrock key" there.
+- **`rlx accounts add --help` names its options plainly,** without the double backquotes it
+  printed around them.
+- **The Doctor says what a full Amazon Ergo bridge cost.** Claude Code retries a connection the
+  bridge turned away for only a few seconds, so a turn sent then may have stopped with a
+  capacity error; sending it again goes on. The Doctor used to say the 503 was simply retried.
+- **`rlx fleet capacity` says how many of the agents it counts sit on a tmux server that is not
+  running,** and that `rlx fleet reap --all --server-down` records them. They still count, as
+  they do for a spawn; it used to list them as live without a word, while `rlx fleet stop --all`
+  read them as lost. An agent whose tmux server only lost its socket file may still be running,
+  and is not among them.
+- **An Amazon Ergo account's bridge keeps running when rlx's own check of it fails on your
+  machine's side,** such as a firewall refusing a connection to it or the network saying it is
+  down. Such a failure used to end a healthy bridge and cut the turn it was answering.
+- **rlx writes down that it asked for a GitHub star before the ask shows,** and shows it only
+  once that is written. It used to write it down just after, so an rlx closed as the card
+  came up asked again the next time it opened, and one that could not write it asked every
+  time it opened instead of resting 8 days.
+- **The board's select mode (`v`) opens at the Stream's newest line every time.** Now and
+  then it opened at the oldest, most often on a busy machine.
+- **Settings ▸ Experimental scrolls to App settings' Experimental section once the tab is laid
+  out.** Now and then it scrolled before, found nothing to scroll to, and opened at the top of
+  *Agent settings* instead, most often with *Advanced* open.
+- **A suspended agent's bar stays up while its pane makes room for it.** The bar and its
+  *Resume* take rows from the agent's pane, and until tmux resized the window the pane showed
+  only its lower rows, without Claude Code's suspended line: the bar could vanish for half a
+  second as it came up, or keep blinking where rlx polls the pane, and a *Resume* pressed
+  while it was gone did nothing.
+- **After an update that failed, the next press of *Restart & update* works.** Where rlx's
+  service does not start at login, that press ended with no word of why, and left the service
+  and its menu bar icon off. When an update is refused because the service will not stop, rlx
+  now says so before it opens again, and starts the service again once it has. An update that
+  fails, or that you stop with Ctrl-C, also says whether the service runs again.
+- **`rlx upgrade` and the app's Update, run in the minutes after a release, wait for PyPI**
+  instead of ending in "the upgrade did not take effect". rlx says what it waits for and
+  tries again for up to about a minute, as the install script does. If PyPI's index is still
+  behind, it says so, leaves you on the version you have, and asks you to try again in a
+  minute.
+- **rlx says when the fleet's watcher still runs the release from before an update.** The
+  upgrade's last line, the app's note after *Restart & update* and the Doctor each name it and
+  how to restart it. A watcher keeps the release it started with until then.
 
 ## [0.10.5] - 2026-12-15
 
