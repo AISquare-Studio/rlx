@@ -437,6 +437,10 @@ def test_the_add_says_a_plan_without_kimi_code_and_never_asks_for_a_new_key(
         kimi_slots.add(KEY)
 
     assert not isinstance(caught.value, kimi_slots.KeyRejected)
+    # A refused plan is a Kimi error and an accounts error, as rc's NoKimiCode(KimiError) was:
+    # a caller that catches either never misses it (tester-eg2, seq 11890, mutant K958d).
+    assert issubclass(kimi_slots.NoKimiCode, kimi_slots.KimiError)
+    assert issubclass(kimi_slots.NoKimiCode, service.AccountsError)
     said = str(caught.value)
     assert said.startswith(f"{claude_kimi.PLAN_REFUSED} (api.kimi.ai)"), said
     assert f'Kimi said "{PLAN_WORDS}"' in said, said
@@ -542,7 +546,7 @@ def test_the_add_goes_on_as_before_whatever_me_would_say_and_asks_kimi_only_for_
     key_file.write_text(KEY + "\n")
     result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
     assert result.exit_code == 0, result.output
-    assert f"Kimi account {account.slot}" in result.output, result.output
+    assert f"Kimi Code (beta) account {account.slot}" in result.output, result.output
     for unsaid in ("Free", "Ultra", "Made-up Workspace", "Kimi Code access", "plan"):
         assert unsaid not in result.output, (unsaid, result.output)
     assert [a.slot for a in core.managed_accounts()] == [account.slot]

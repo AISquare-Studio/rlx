@@ -9795,6 +9795,40 @@ def live_ids(store: ContextStore) -> frozenset[str]:
     return frozenset(agent.id for agent in _counted_agents(store))
 
 
+def counted_on_stopped_servers() -> int:
+    """How many of the agents ``fleet capacity`` counts live (:func:`_counted_agents`, every
+    project's, the count admission makes too) ``fleet reap --all --server-down`` would record:
+    each on a tmux server tmux itself says is not running
+    (:meth:`~aisquare.core.tmux.TmuxServer.server_absent`, asked once a server, at the socket
+    each row's launch record names), and whose agent the one rule says cannot be running
+    (:func:`~aisquare.core.tmux.server_may_run` is ``None``: a stale socket file with nothing
+    behind it, another boot), as :func:`_hold_on_absent_server` asks it for that word. A
+    ``kill-server``, a crash, a reboot.
+
+    They still count. One count, the store's rows (review r36 of #113, finding 5), and a server
+    that does not answer is no evidence a listing ends a row by (#138). A row on a server that
+    lost its socket file is not one of them: that server may run on, its agent with it, and
+    ``reap`` holds the row (reviewer-fu2, round 1, 3). ``fleet capacity`` says how many and
+    names the word that records them; ``--all``, as the count is every project's. 0 where tmux
+    cannot be asked: ``server_absent`` answers False for a question it could not put, the
+    promise ``reap``'s belt there says not to wrap again (reviewer-fu2, round 2, NIT 9). One
+    :class:`~aisquare.core.tmux.SocketReads` for the call, so rows on one server ask it once."""
+    config = settings()
+    with store_session() as store:
+        rows = _counted_agents(store)
+    absent: dict[_Address, bool] = {}
+    reads = tmux_core.SocketReads()
+    stopped = 0
+    for placed in _placed_only(_resolve_all(rows, config)):
+        address = placed.pane.address
+        if address not in absent:  # False for every question it could not put: never raises
+            absent[address] = _server_at(address, config).server_absent()
+        # `reap --server-down`'s own question of the row: held unless it cannot be running.
+        if absent[address] and _unreached(placed, reads=reads) is None:
+            stopped += 1
+    return stopped
+
+
 def live_after(counted: Collection[str], many: ManyAgents) -> int:
     """How many of ``counted`` (:func:`live_ids`, read before ``many`` was listed) are still
     live once the listing has ended the rows whose pane died: what ``fleet capacity`` says

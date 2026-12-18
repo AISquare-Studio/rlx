@@ -23,6 +23,8 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.cli.ui.views.app_settings import parse_max_agents
 from aisquare.core import load, memory, paths
+from aisquare.core import program as prog
+from aisquare.core import tmux as tmux_core
 from aisquare.core.config import AppConfig, FleetSettings, WatchSettings, load_config, save_config
 from aisquare.core.ids import new_agent_id
 from aisquare.core.orchestrator import team_project
@@ -1253,6 +1255,89 @@ def test_a_busy_machine_under_a_burst_hold_is_refused_for_the_signal_it_reads(
     log = paths.aisquare_home() / "fleet" / "admission.jsonl"
     lines = [json.loads(row) for row in log.read_text(encoding="utf-8").splitlines()]
     assert [line["kind"] for line in lines] == ["burst", "busy"]
+
+
+def test_fleet_capacity_says_how_many_it_counts_sit_on_a_server_that_is_not_running(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    tmp_path: Path,
+    machine: Machine,
+    now: list[datetime],
+    runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fleet's tmux server killed: its agents still count, as admission counts them (one
+    count, the store's, review r36 of #113), and ``fleet capacity`` now says how many sit on a
+    server tmux says is not running, and the word that records them. It read them live as if
+    nothing had happened, while ``fleet stop --all`` read them lost (RP3c tester, seq 12455).
+
+    The rows it names are the rows ``reap --server-down`` records: a row on a server that only
+    lost its socket file may still be running, and ``reap`` holds it, so the line leaves it out
+    (reviewer-fu2, round 1, 3). The count is every project's, so the word is ``--all``'s: plain
+    ``reap --server-down`` records only the current project's (round 1, 2). Once it records
+    them, neither the count nor the line is left."""
+    # This boot, for every row and the question: a row with no boot to compare reads as one
+    # from before the boot (the clock here is fixed in the past), which nothing holds.
+    monkeypatch.setattr(tmux_core, "boot_id", lambda: "b00t-1")
+    other = _second_project(tmp_path)
+    _three(project)
+    _coder(other)
+
+    def agents() -> list[str]:
+        lines = runner.invoke(app, ["fleet", "capacity"]).stdout.splitlines()
+        at = next(i for i, line in enumerate(lines) if line.startswith("agents:"))
+        return lines[at : at + 2]
+
+    calm = agents()
+    assert calm[0].startswith("agents:   4 live (") and "not running" not in calm[1], calm
+    # The socket file taken from under a server that may run on: tmux says no server, and
+    # `reap --server-down` holds every row, so none is said to be on a stopped server.
+    tmux.running = False
+    tmux.socket_file = False
+    held = agents()
+    assert held[0] == calm[0] and "not running" not in held[1], held
+    assert fleet_service.counted_on_stopped_servers() == 0
+    kept = fleet_service.reap(None, server_down=True)  # every project's: it holds them all
+    assert len(kept.held) == 4 and kept.lost == [], kept
+    assert held == agents(), "held rows stay live, and still are not said"
+    # `kill-server`: its stale socket file, nothing behind it. The rows cannot be running.
+    tmux.socket_file = True
+    said = agents()
+    assert said == [
+        calm[0],
+        f"  4 of them on a tmux server that is not running, counted until "
+        f"{prog.words('fleet', 'reap', '--all', '--server-down')} records them",
+    ], said
+    counted = fleet_service.capacity().live
+    assert sorted(counted.values()) == [1, 3], f"counted as admission counts: {counted}"
+    # What the count costs: one question to tmux and one look at the socket for the four rows
+    # on one server, never one a row (reviewer-fu2, round 2, MINOR 8).
+    asked: list[str] = []
+
+    def counting(name: str) -> Any:
+        real = getattr(FakeTmux, name)
+
+        def count(self: FakeTmux, *args: Any, **kwargs: Any) -> Any:
+            asked.append(name)
+            return real(self, *args, **kwargs)
+
+        return count
+
+    with monkeypatch.context() as spied:
+        spied.setattr(FakeTmux, "server_absent", counting("server_absent"))
+        spied.setattr(FakeTmux, "listener", counting("listener"))
+        assert fleet_service.counted_on_stopped_servers() == 4
+    assert sorted(asked) == ["listener", "server_absent"], asked
+    # A tmux that cannot be asked is no evidence of a stopped server: none is said to be on one.
+    tmux.installed = False
+    assert fleet_service.counted_on_stopped_servers() == 0
+    tmux.installed = True
+    reaped = runner.invoke(app, ["fleet", "reap", "--all", "--server-down"])
+    assert reaped.exit_code == 0, reaped.output
+    assert "4 lost" in reaped.output, reaped.output
+    after = agents()
+    assert after[0].startswith("agents:   0 live (") and "not running" not in after[1], after
 
 
 def test_fleet_capacity_and_the_doctor_say_the_burst(
