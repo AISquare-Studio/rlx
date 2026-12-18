@@ -785,6 +785,7 @@ def _writes(text: str, into: str = "cat > run.sh <<'EOF'") -> str:
         + "chmod +x run.sh && ./run.sh",
         _writes("sleep 295 &\npkill -9 -f 'sleep 295'", "cat > $S/z.sh <<'EOF'") + "bash $S/z.sh",
         "printf 'pkill -f x\\n' > s.sh; sh s.sh",
+        "printf '#!/bin/sh\\nset -e\\npkill x\\n' > s.sh; chmod +x s.sh && ./s.sh",
         "echo 'pkill -f x' > s.sh && source s.sh",
         "echo pkill x > s.sh; . ./s.sh",
         "echo '#!/bin/sh' > s.sh; echo 'pkill x' >> s.sh; echo 'echo done' >> s.sh; ./s.sh",
@@ -804,6 +805,8 @@ def _writes(text: str, into: str = "cat > run.sh <<'EOF'") -> str:
         _writes("#!/usr/bin/env -S bash -e\npkill x") + "./run.sh",
         _writes("echo 'pkill x' > in.sh\nsh in.sh") + "./run.sh",
         "go() { sh run.sh; }; echo 'pkill x' > run.sh; go",
+        "K=pkill; cat > run.sh <<EOF\n$K -f x\nEOF\n./run.sh",
+        "echo 'pkill x' > b.sh; echo 'sh b.sh' > a.sh; sh a.sh",
         "for i in 1 2; do echo 'pkill x' > $i.sh; sh $i.sh; done",
     ],
 )
@@ -828,6 +831,7 @@ def test_a_script_the_line_writes_and_runs_is_read(line: str) -> None:
         _writes('echo "$@" >> log; pkill x', "cat > bin/make <<'EOF'") + "PATH=$PWD/bin:$PATH make",
         # what a script cannot spell out is no reason to refuse it: it is not read for that
         _writes('eval "$(./setup)"\nsource <(./more)\n$RUNNER "$x"\nkill -- -"$g"') + "./run.sh",
+        _writes("echo " + "$(echo " * 50 + "x" + ")" * 50) + "./run.sh",
         # the safe way, with a listing beside it, in the script or in the line
         _writes('P=$1\nps -o args= -p "$P" | grep -q mine && kill "$P"\nps aux | grep -c x')
         + "./run.sh 4321",
@@ -838,6 +842,8 @@ def test_a_script_the_line_writes_and_runs_is_read(line: str) -> None:
         # one that runs itself again, or another the same line writes
         _writes('[ "$1" = again ] || exec ./run.sh again') + "./run.sh",
         "echo 'sh b.sh' > a.sh; echo 'sh a.sh' > b.sh; sh a.sh",
+        "".join(f"echo 'sh a.sh; sh b.sh; sh c.sh; sh d.sh' > {name}.sh; " for name in "abcd")
+        + "sh a.sh",
     ],
 )
 def test_a_written_script_is_refused_for_what_it_surely_stops_alone(line: str) -> None:
