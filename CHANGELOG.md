@@ -15,6 +15,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pick saved with one is read as `k3.1-pro` when rlx loads it: the Doctor names it until its
   next save writes `k3.1-pro`. When Kimi refuses one of them in a session started before the
   change, the board's line says to pick `k3.1-pro`.
+- **rlx writes down that it asked for a GitHub star before the ask shows,** and shows it only
+  once that is written. It used to write it down just after, so an rlx closed as the card
+  came up asked again the next time it opened, and one that could not write it asked every
+  time it opened instead of resting 8 days.
+- **The board's select mode (`v`) opens at the Stream's newest line every time.** Now and
+  then it opened at the oldest, most often on a busy machine.
+- **Settings ▸ Experimental lands on App settings' Experimental section every time.** Now and
+  then it opened at the top of *Agent settings* instead, most often with *Advanced* open.
 
 ## [0.10.5] - 2026-12-15
 
