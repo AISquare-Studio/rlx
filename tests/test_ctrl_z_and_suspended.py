@@ -666,9 +666,21 @@ def test_the_line_quoted_on_screen_shows_no_bar_and_enter_reaches_the_agent(
 def test_claude_codes_own_suspended_screen_gets_the_bar_and_resume_continues_it(
     fake: FakeTmux, tmp_path: Path, signals: list[tuple[int, int]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The fleet's real case: no process stopped, the agent waits for its SIGCONT."""
+    """The fleet's real case: no process stopped, the agent waits for its SIGCONT.
+
+    The resumed screen comes up as the SIGCONT is sent, by the signaller's stand-in, as the
+    real signal brings it back. The test put it up just before its press: on a slow runner the
+    pane read it before the press was handled, the bar went, Resume found nothing suspended,
+    and the test waited out its 3 s (ci.yml 50256136328 and 50314217939)."""
     monkeypatch.setattr(SuspendedBar, "reader", staticmethod(lambda: PS.replace(" T\n", " S\n")))
     fake.panes["%1"] = FakePane(screen=list(SUSPENDED_SCREEN))
+
+    def continued(pid: int, sig: int) -> None:  # the SIGCONT brings Claude Code's prompt back
+        signals.append((pid, sig))
+        if sig == SIGCONT:
+            fake.panes["%1"].screen = list(RESUMED_SCREEN)
+
+    monkeypatch.setattr(SuspendedBar, "signaller", staticmethod(continued))
 
     async def drive() -> tuple[bool, str, bool]:
         app = ViewHost(fake.server(tmp_path), _status())
@@ -678,7 +690,6 @@ def test_claude_codes_own_suspended_screen_gets_the_bar_and_resume_continues_it(
             await wait_until(pilot, lambda: _resumable(bar))
             waited = view.pane.waits_to_continue
             words = str(bar.query_one(".suspended-words").render())
-            fake.panes["%1"].screen = list(RESUMED_SCREEN)  # as the SIGCONT brings it back
             _resume_button(bar).press()
             await wait_until(pilot, lambda: bar.resumed is not None and not bar.display)
             return waited, words, view.pane.suspended
