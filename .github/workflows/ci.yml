@@ -649,8 +649,8 @@ jobs:
           python -m tests.run_codex_native --version ${{ matrix.codex }} --no-skips
 
   kimi:
-    # Kimi Code CLI, rlx's third agent family, in beta (#110): the release its hooks, flags and
-    # dialogs were read on (tests/run_kimi_native.py's KIMI_VERSIONS). Its model is the
+    # Kimi Code CLI, rlx's third agent family, experimental (#110): the release its hooks, flags
+    # and dialogs were read on (tests/run_kimi_native.py's KIMI_VERSIONS). Its model is the
     # suite's loopback stub with a fake key: no login, no spend. Moving the pin is a row here
     # and one in KIMI_VERSIONS.
     name: Kimi Code native integration (${{ matrix.kimi }})
