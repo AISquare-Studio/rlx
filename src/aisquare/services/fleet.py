@@ -9662,7 +9662,8 @@ def _admit_by_burst(
             return seats
     if retry is None:
         return seats
-    signal = _burst_signal(burst, minutes)
+    recent = [ident for at, ident in admits if now - window < at <= now + window]
+    signal = _burst_signal(len(recent), burst, minutes)
     if press is not None and press.anyway:
         return _spawned_anyway(
             project, press, "burst", live=live, signal=signal, config=config, notes=notes
@@ -9674,7 +9675,6 @@ def _admit_by_burst(
     except Exception:  # a hold that cannot be written still refuses, unremembered
         hold = fresh
     if press is not None:
-        recent = [ident for at, ident in admits if now - window < at <= now + window]
         raise _burst_for_a_person(
             _name(project), live, floor, recent, _counted_ids_of(project.id), minutes
         )
@@ -9732,7 +9732,7 @@ def _verify_burst(
                 "project": stored.project_id,
                 "live": len(order) - 1,
                 "busy_floor": seats.floor,
-                "signal": _burst_signal(seats.burst, seats.hold_minutes),
+                "signal": _burst_signal(len(admits), seats.burst, seats.hold_minutes),
                 "kind": "burst",
             }
     else:
@@ -9740,7 +9740,7 @@ def _verify_burst(
     store.end_fleet_agent(stored.id, ended_by="stopped")  # backed out on purpose
     running = [agent.id for agent in _counted_agents(store, stored.project_id)]
     live = len(running)
-    signal = _burst_signal(seats.burst, seats.hold_minutes)
+    signal = _burst_signal(len(admits), seats.burst, seats.hold_minutes)
     until = min(retry, now + HELD_SPAWN_WAIT)
     fresh = Hold(stored.project_id, now, until, signal, seats.project_name, burst=True)
     hold = _hold_project(store, fresh, live=live, floor=seats.floor)
@@ -9755,7 +9755,7 @@ def _verify_burst(
         )
     raise CapacityRefused(
         "capacity_busy",
-        f"that would be {seats.burst + 1} agents started above busy_floor = {seats.floor} "
+        f"that would be {len(admits) + 1} agents started above busy_floor = {seats.floor} "
         f"in the last {span_said(seats.hold_minutes)} (busy_burst = {seats.burst}) — another "
         f"spawn took the burst's last seat while this one was starting; "
         f"{_retry_soon(hold, now)}",
@@ -9821,11 +9821,13 @@ def _busy_burst(config: FleetSettings) -> int:
     return max(config.busy_burst, 0)
 
 
-def _burst_signal(burst: int, minutes: float) -> str:
-    """A burst hold's signal, as ``fleet capacity`` and the watcher say it."""
+def _burst_signal(started: int, burst: int, minutes: float) -> str:
+    """A burst hold's signal, as ``fleet capacity`` and the watcher say it: the agents
+    ``started`` in the window, counted (AD1: a *Spawn anyway* past a full burst made it 3
+    while this said the setting, 2), and the setting."""
     return (
-        f"burst: {burst} agents started above busy_floor in the last {span_said(minutes)}, "
-        f"busy_burst = {burst}"
+        f"burst: {_agents_said(started)} started above busy_floor in the last "
+        f"{span_said(minutes)}, busy_burst = {burst}"
     )
 
 
@@ -20120,6 +20122,10 @@ class BulkReceipt:
     dead: bool = False
     """Whether the agent had no process when the plan was read (:attr:`BulkRow.dead`): a
     restart started it again rather than handing a running one over (#38)."""
+    held: BusyHeld | None = None
+    """A person's restart (:func:`bulk`'s ``press``) held by auto admission (AD1): its words,
+    for the app to say plainly, with *Spawn anyway*. The outcome stays ``failed``, as the CLI
+    and ``--json`` have it; ``why`` is the person's words."""
 
     @property
     def release_failed(self) -> str | None:
@@ -20553,9 +20559,16 @@ def bulk(
     shown: BulkPlan | None = None,
     on_receipt: Callable[[BulkReceipt], None] | None = None,
     projects: Sequence[ProjectInfo] | None = None,
+    press: PersonsPress | None = None,
 ) -> BulkReport:
     """Restart or stop every running agent in every project: ``fleet restart|stop --all``,
     and Settings ▸ Fleet in asq. A restart brings back every agent that died too (#38).
+
+    ``press`` is a person's (Settings ▸ Fleet's *Restart all…*, AD1), given to each restart:
+    each start reads the machine afresh, and one auto admission holds is that agent's
+    receipt, ``failed`` with the hold in a person's words (:attr:`BulkReceipt.held`), which
+    the app says plainly with *Spawn anyway*. ``None`` at a shell (``fleet restart --all``):
+    the agents' path, 15 s at most.
 
     Plans first (:func:`bulk_plan`), then acts on each row in turn, pinned to its id
     (``agent_id``) as the agent view's buttons are: a label the row gave up meanwhile names
@@ -20657,7 +20670,9 @@ def bulk(
                     for status in now.dead_teams.get(row.project.id, ())
                     if status.agent.id not in back
                 ]
-                receipt = _bulk_one(action, row, spawned_by=acting_session or "user", team=team)
+                receipt = _bulk_one(
+                    action, row, spawned_by=acting_session or "user", team=team, press=press
+                )
             receipts.append(receipt)
             where = f"after {named}"
             if on_receipt is not None:
@@ -20817,8 +20832,10 @@ def _bulk_one(
     *,
     spawned_by: str,
     team: Sequence[FleetAgentStatus] = (),
+    press: PersonsPress | None = None,
 ) -> BulkReceipt:
-    """One row's stop or restart, as its receipt whatever happened.
+    """One row's stop or restart, as its receipt whatever happened; a restart with ``press``,
+    a person's (AD1), held by auto admission is its receipt with the hold (``held``).
 
     The row is looked at again just before it is acted on (:func:`_bulk_still_running`): a
     stop of six agents takes up to half a minute, and one that ended in that time was
@@ -20861,6 +20878,7 @@ def _bulk_one(
                 spawned_by=spawned_by,
                 before_stop=still_to_restart,
                 team=team,
+                press=press,
             )
     except EndedMeanwhile:
         # This turn's exit command took the agent down, and another writer (a `fleet stop`,
@@ -20878,6 +20896,8 @@ def _bulk_one(
         # started again meanwhile (#38). Nothing was done to any of them.
         why = ALREADY_EXITED if action in ("stop", "pause") else str(exc)
         return BulkReceipt(project, agent, "skipped", why, dead=dead)
+    except BusyHeld as held:  # a person's restart, held (AD1): said plainly by the app
+        return BulkReceipt(project, agent, "failed", str(held), dead=dead, held=held)
     except FleetError as exc:
         return BulkReceipt(project, agent, "failed", str(exc), dead=dead)
     except Exception as exc:  # one agent's failure is its receipt, never the rest's

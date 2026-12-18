@@ -591,6 +591,8 @@ def agent_toast(node: Widget | App[Any], receipt: fleet_service.BulkReceipt, act
     never, unless the user went there meanwhile.
     """
     result = receipt.result
+    if receipt.held is not None:
+        return  # a person's restart, held (AD1): said plainly once the run is done
     if receipt.outcome == "failed":
         node.notify(
             f"could not {action} {named(receipt)}: {receipt.why}",
@@ -615,11 +617,13 @@ def report_toast(node: Widget | App[Any], event: Worker.StateChanged, action: st
     set refuses it before any agent is touched)."""
     report = event.worker.result
     if event.state is WorkerState.SUCCESS and isinstance(report, fleet_service.BulkReport):
-        failed = bool(report.of("failed") or report.unread)
+        # The held restarts (AD1) are no failure of the run's: said plainly, never in red.
+        shown = said(report)
+        failed = bool(shown.of("failed") or shown.unread)
         node.notify(
             summary_text(report),
-            severity="error" if failed else ("information" if report.ok else "warning"),
-            timeout=12 if not report.ok or said(report).of("skipped") else 6,
+            severity="error" if failed else ("information" if shown.ok else "warning"),
+            timeout=12 if not shown.ok or shown.of("skipped") or held_restarts(report) else 6,
             markup=False,
         )
     elif event.state is WorkerState.ERROR:
@@ -634,22 +638,41 @@ def report_toast(node: Widget | App[Any], event: Worker.StateChanged, action: st
 def said(report: fleet_service.BulkReport) -> fleet_service.BulkReport:
     """``report`` without the agents the person unticked in the pick-list: leaving them was
     their choice, so they are neither counted as skipped nor listed (0.10.2: the toast listed
-    each one as skipped, with the reason that it was not picked)."""
+    each one as skipped, with the reason that it was not picked). Nor the restarts auto
+    admission held (AD1): those are said apart, in a person's words (:func:`not_started_said`)."""
     return replace(
         report,
         receipts=tuple(
             receipt
             for receipt in report.receipts
             if not (receipt.outcome == "skipped" and receipt.why == fleet_service.NOT_CHOSEN)
+            and receipt.held is None
         ),
     )
+
+
+def held_restarts(report: fleet_service.BulkReport) -> list[fleet_service.BulkReceipt]:
+    """The restarts of a person's *Restart all…* auto admission held (AD1), in order."""
+    return [receipt for receipt in report.receipts if receipt.held is not None]
+
+
+def not_started_said(receipts: Sequence[fleet_service.BulkReceipt]) -> str:
+    """Which agents were not started, by name: ``Not started: coder-4 (alpha) and coder-5
+    (alpha).``"""
+    names = [named(receipt) for receipt in receipts]
+    listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+    return f"Not started: {listed}."
 
 
 def summary_text(report: fleet_service.BulkReport) -> str:
     """``restarted 4 · skipped 1 · failed 0``, then who was skipped and who failed, and why.
     An agent the person unticked is not in it (:func:`said`)."""
+    not_started = held_restarts(report)
     report = said(report)
     parts = [report.summary()]
+    first = not_started[0].held if not_started else None
+    if first is not None:
+        parts.append(f"{first.headline} {not_started_said(not_started)}")
     if report.signals:
         word = "projects paused" if report.action == "pause" else "projects no longer paused"
         parts.append(f"{word}: " + ", ".join(project_name(project) for project in report.signals))

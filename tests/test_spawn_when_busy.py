@@ -387,6 +387,7 @@ PERSONS_BUTTONS = {
     "cli/ui/views/agent.py",  # an agent's Restart and Resume, its header's and its menu's
     "cli/ui/adopt_picker.py",  # Accounts, Adopt a conversation
     "cli/ui/views/tmux_page.py",  # Settings, tmux, Adopt
+    "cli/ui/views/settings_hub.py",  # Settings, Fleet, Restart all
 }
 """The modules a person's press is built in: the app's own buttons, and nothing else."""
 ANYWAY_BUTTONS = {"cli/ui/spawn.py", "cli/ui/busy_hold.py"}
@@ -848,6 +849,25 @@ def test_a_spawn_anyway_start_counts_in_the_burst_the_agents_meet_next(
     now[0] = NOW + timedelta(minutes=2)
     with pytest.raises(fleet_service.CapacityRefused, match="burst of spawns"):
         _coder(project)
+
+
+def test_the_agents_burst_text_counts_the_agents_started_not_the_setting(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+) -> None:
+    """Tester's round 2 NIT 2: a Spawn anyway past a full burst made three new agents in the
+    window, and the next agent read "burst: 2 agents started", the setting's 2."""
+    for _ in range(5):
+        _coder(project)  # three below the floor, then the burst's two
+    fleet_service.spawn(project, "coder", worktree=False, press=_press(anyway=True))
+    with pytest.raises(fleet_service.CapacityRefused) as held:
+        _coder(project)
+    assert "burst: 3 agents started above busy_floor in the last 5 min, busy_burst = 2" in str(
+        held.value
+    ), str(held.value)
 
 
 def test_a_burst_held_press_counts_the_new_agents_that_still_run_not_the_setting(
