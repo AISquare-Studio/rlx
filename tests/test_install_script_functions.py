@@ -40,6 +40,7 @@ from aisquare.core import agents as agent_core
 from aisquare.core import paths
 from aisquare.core.store import store_session
 from aisquare.services import diagnostics
+from tests.real_tools import real_tool
 
 # `install.sh` is a POSIX shell script and every test here drives it through
 # `sh`, `pty.fork` and `os.execve`. None of that exists on Windows, and `pty`
@@ -164,7 +165,7 @@ def base_path(tmp_path: Path) -> str:
         "readlink",
         "sh",
     ):
-        found = shutil.which(tool)
+        found = real_tool(tool)
         if found and not (real / tool).exists():
             (real / tool).symlink_to(found)
     return str(real)
