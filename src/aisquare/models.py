@@ -2394,8 +2394,9 @@ class FleetAgent(BaseModel):
     branch: str | None = None
     """The branch its worktree was on, as git said at spawn, at stop, and at reap before
     the tree went: where a restart or switch makes a gone tree again
-    (``services.fleet._remake_worktree``). ``None`` for an agent with no worktree, one on
-    a detached HEAD, or a row spawned before 0.8.1."""
+    (``services.fleet._remake_worktree``), with the commit it was left on
+    (``services.fleet.LEFT_ON``). ``None`` for an agent with no worktree, one that was never
+    on a branch, or a row spawned before 0.8.1."""
     board: str | None = None
     """The id of the board its sessions read, as its spawn gave it: the hub's under
     ``AISQUARE_TEAM_HUB``, else its project's principal checkout's

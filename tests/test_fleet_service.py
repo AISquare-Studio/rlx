@@ -14623,8 +14623,10 @@ _LIFECYCLE: dict[str, tuple[str | None, str]] = {
     "tree and branch there": (None, "tip"),
     "tree deleted by hand": (None, "tip"),
     "pushed, reaped: branch kept": (None, "tip"),
-    "merged, reaped: branch deleted": ("and so is its branch", "tip"),
-    "tree and branch deleted by hand": ("and so is its branch", "main"),
+    "merged, reaped: branch deleted": (None, "tip"),
+    "tree and branch deleted by hand": (None, "main"),
+    "merged, reaped before 0.10.6: branch deleted": ("and so is its branch", "tip"),
+    "tree and branch deleted by hand, its commit gone too": ("and so is its branch", "main"),
 }
 
 
@@ -14640,8 +14642,9 @@ def test_a_worktree_and_its_branch_over_their_lifecycle(
 ) -> None:
     """Review of #259, rounds 13 to 15: one rule for an agent's tree and its branch. A
     tree that is gone is made again on the branch its row recorded (deleted by hand, or
-    reaped with the branch kept), and a restart is refused only when that branch is gone,
-    saying so — not blaming ``fleet reap``, which deletes a branch only once main holds it.
+    reaped with the branch kept), cut again at the commit it was left on where the branch is
+    gone (FU6: reap deletes one main holds, and with it went every way back), and a restart is
+    refused only when neither is there, saying so — not blaming ``fleet reap``.
     A spawn for the task asks for the same branch and carries on from it. Refused, nothing
     is written: the 💤 row stays as it was, no tree is made at its path, and the repo's
     git config is untouched (round 15 left a note behind for a branch that was gone)."""
@@ -14655,13 +14658,19 @@ def test_a_worktree_and_its_branch_over_their_lifecycle(
     if case == "pushed, reaped: branch kept":
         _git("push", "-q", "origin", f"{branch}:feat/integration", cwd=project.root)
         assert fleet_service.reap(project).branches_kept == [(project.root, branch)]
-    elif case == "merged, reaped: branch deleted":
+    elif case.startswith("merged, reaped"):
         _git("merge", "-q", "--ff-only", branch, cwd=project.root)
         assert fleet_service.reap(project).branches_deleted == [(project.root, branch)]
     elif case != "tree and branch there":
         shutil.rmtree(coder.cwd)
-        if case == "tree and branch deleted by hand":
+        if case.startswith("tree and branch deleted by hand"):
             _git("update-ref", "-d", f"refs/heads/{branch}", cwd=project.root)
+    with store_session() as store:
+        if "before 0.10.6" in case:
+            store.delete_meta(f"{fleet_service.LEFT_ON}{coder.id}")
+        elif "its commit gone too" in case:
+            left = json.dumps({"commit": "0" * 39 + "1", "detached": False})
+            store.set_meta(f"{fleet_service.LEFT_ON}{coder.id}", left)
     refusal, spawned_on = _LIFECYCLE[case]
 
     if then == "spawn":
@@ -14691,6 +14700,8 @@ def test_a_worktree_and_its_branch_over_their_lifecycle(
     assert _git("rev-parse", "HEAD", cwd=coder.cwd) == tip, "every commit is there"
     assert receipt.started.branch == branch, "the replacement's row records it too"
     remade = f"its worktree {coder.cwd} was gone — made it again on its branch {branch}"
+    if case in ("merged, reaped: branch deleted", "tree and branch deleted by hand"):
+        remade += f", cut again at {tip[:12]}"
     assert (remade in receipt.notes) == (case != "tree and branch there"), receipt.notes
 
 
@@ -14776,6 +14787,108 @@ def test_a_restart_makes_a_gone_tree_again_on_the_branch_its_row_recorded(
     assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=coder.cwd) == branch
     assert _git("rev-parse", "HEAD", cwd=coder.cwd) == tip, "its own commits"
     assert f"made it again on its branch {branch}" in " ".join(receipt.notes), receipt.notes
+
+
+def _looks_at(project: ProjectInfo, tree: Path, name: str = "pr") -> str:
+    """The commit of a pull request on ``origin``, on no branch here, that ``tree`` checks out
+    detached, as a reviewer or a tester does: the commit."""
+    _git("checkout", "-q", "-b", name, "main", cwd=project.root)
+    _commit(project.root, f"{name}.txt")
+    commit = _git("rev-parse", "HEAD", cwd=project.root)
+    _git("push", "-q", "origin", name, cwd=project.root)
+    _git("checkout", "-q", "main", cwd=project.root)
+    _git("branch", "-q", "-D", name, cwd=project.root)
+    _git("checkout", "-q", "--detach", commit, cwd=tree)
+    return commit
+
+
+@pytest.mark.parametrize("ended", ["stopped", "exited"])
+@pytest.mark.parametrize("branch_is", ["merged, so reaped too", "out in another tree"])
+def test_a_reviewer_on_a_detached_head_comes_back_on_its_commit(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    tmp_path: Path,
+    branch_is: str,
+    ended: str,
+) -> None:
+    """The fleet of 2026-12-13: the trees of ended reviewers were freed, each on the commit of
+    the pull request it was reading, with the branches they were spawned on, which held
+    nothing; ``fleet restart`` then refused them, and their sessions were lost. The commit is
+    recorded before the tree goes, and the tree is made again there, as often as it goes."""
+    _remote(project, tmp_path)
+    reviewer = fleet_service.spawn(project, "reviewer", label="reviewer-x", worktree=True).agent
+    branch = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=reviewer.cwd)
+    commit = _looks_at(project, reviewer.cwd)
+    if branch_is == "out in another tree":
+        _git("branch", "-f", branch, commit, cwd=project.root)
+        _git("worktree", "add", "-q", str(tmp_path / "w"), branch, cwd=project.root)
+    for _ in range(2):
+        if ended == "stopped":
+            fleet_service.stop(project, "reviewer-x", force=True)
+        else:
+            tmux.die(reviewer.pane_id, 0)
+        assert fleet_service.reap(project).worktrees_removed == [reviewer.cwd]
+        there = _git("branch", "--list", branch, cwd=project.root)
+        assert bool(there) == (branch_is == "out in another tree"), "the premise"
+
+        receipt = fleet_service.restart(project, "reviewer-x")
+
+        reviewer = receipt.started
+        assert _git("rev-parse", "HEAD", cwd=reviewer.cwd) == commit
+        assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=reviewer.cwd) == "HEAD", "detached"
+        said = f"made it again on the commit it was on, {commit[:12]} (a detached HEAD)"
+        assert said in " ".join(receipt.notes), receipt.notes
+
+
+def test_a_tree_gone_mid_rebase_comes_back_on_its_branch(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """Its HEAD is the rebase's, not a commit the agent chose: its branch holds its work."""
+    coder = fleet_service.spawn(project, "coder", label="coder-x").agent
+    branch = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=coder.cwd)
+    for name in ("one.txt", "two.txt"):
+        _commit(coder.cwd, name)
+    tip = _git("rev-parse", "HEAD", cwd=coder.cwd)
+    _commit(project.root, "main.txt")
+    with suppress(subprocess.CalledProcessError):  # it stops after its first commit
+        _git("rebase", "-q", "--exec", "exit 1", "main", cwd=coder.cwd)
+    assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=coder.cwd) == "HEAD", "the premise"
+    fleet_service.stop(project, "coder-x", force=True)
+    shutil.rmtree(coder.cwd)
+    _git("worktree", "prune", cwd=project.root)
+
+    fleet_service.restart(project, "coder-x")
+
+    assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=coder.cwd) == branch
+    assert _git("rev-parse", "HEAD", cwd=coder.cwd) == tip
+
+
+@pytest.mark.parametrize("resumed", [True, False], ids=["resumed", "fresh"])
+def test_an_agent_whose_tree_was_made_again_is_told_what_is_not_in_it(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path, resumed: bool
+) -> None:
+    """A coder restarted after tidy had freed its tree ran its tests for want of the ``.venv``
+    it had made there, with nothing said. Its first message says so; one whose tree is there
+    reads what it always did."""
+    coder = fleet_service.spawn(project, "coder", label="coder-x").agent
+    if resumed:
+        transcript = tmp_path / f"{coder.session_id}.jsonl"
+        transcript.write_text('{"type":"user"}\n', encoding="utf-8")
+        _with_transcript(coder, transcript)
+    fleet_service.stop(project, "coder-x", force=True)
+    first = fleet_service.restart(project, "coder-x")
+    assert first.resumed is resumed, "the premise"
+    [said] = _first_lines(tmux, first.started.pane_id)
+    assert fleet_service.REMADE_SAID not in said
+    fleet_service.stop(project, "coder-x", force=True)
+    shutil.rmtree(coder.cwd)
+
+    again = fleet_service.restart(project, "coder-x")
+
+    [said] = _first_lines(tmux, again.started.pane_id)
+    assert said.endswith(fleet_service.REMADE_SAID)
+    assert again.resumed is resumed and ("\n" in said) is not resumed, "one line when resumed"
 
 
 @pytest.mark.parametrize("where", ["the main checkout", "another tree"])

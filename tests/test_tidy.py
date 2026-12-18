@@ -278,6 +278,45 @@ def test_live_paused_running_and_recent_sessions_are_untouched_and_an_ended_one_
     assert (ended / "scratchpad" / "notes.md").is_file(), "evidence stays for 7 days"
 
 
+# --- 1b. an ended agent's tree, and the agent brought back ------------------------------------
+
+
+@pytest.mark.parametrize("on", ["a detached HEAD", "its branch"])
+def test_a_stopped_agents_unpushed_commit_keeps_its_tree_and_pushed_it_comes_back(
+    tmp_path: Path,
+    tmux: fleet_suite.FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    on: str,
+) -> None:
+    """Tidy never drops a commit that is nowhere else, whatever the tree is on. Pushed, the tree
+    goes, and the agent restarts on the commit it was on: a reviewer's or a tester's could not,
+    with no branch on its row."""
+    fleet_suite._remote(project, tmp_path)
+    agent = fleet_service.spawn(project, "reviewer", label="reviewer-x", worktree=True).agent
+    if on == "a detached HEAD":
+        _git("checkout", "-q", "--detach", cwd=agent.cwd)
+    fleet_suite._commit(agent.cwd, "probe.txt")
+    commit = _git("rev-parse", "HEAD", cwd=agent.cwd)
+    was_on = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=agent.cwd)
+    fleet_service.stop(project, "reviewer-x", force=True)
+
+    made = planned(tmp_path)
+    tidy.apply(made)
+
+    assert (agent.cwd / "probe.txt").is_file()
+    assert [kept.why for kept in made.kept if kept.path == agent.cwd] == [UNPUSHED]
+
+    _git("push", "-q", "origin", "HEAD:refs/heads/feat/x", cwd=agent.cwd)
+    tidy.apply(planned(tmp_path))
+    assert not agent.cwd.exists()
+
+    fleet_service.restart(project, "reviewer-x")
+
+    assert _git("rev-parse", "HEAD", cwd=agent.cwd) == commit
+    assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=agent.cwd) == was_on
+
+
 # --- 2 and 3. checkouts in an ended session ---------------------------------------------------
 
 
