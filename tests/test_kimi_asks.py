@@ -1703,8 +1703,10 @@ def test_a_session_that_never_recorded_never_ask_is_still_asked_about(tmp_path: 
     """The other way holds as it did: Always Ask, then Ask When Needed, then Always Ask again
     is marked, and a Never Ask added after them refuses (it only asks less)."""
     home = _home(tmp_path, "manual", "yolo", "manual")
+    assert kimi_asks.session_modes(home, SESSION) == {"main": "manual"}
     _marked(kimi_asks.decide(_payload("git push -f origin main"), home))
     _journal(home, _mode_line("auto"))
+    assert kimi_asks.session_modes(home, SESSION) == {"main": "auto"}
     _refused(kimi_asks.decide(_payload("git push -f origin main"), home))
 
 
