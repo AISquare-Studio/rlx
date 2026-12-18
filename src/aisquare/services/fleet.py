@@ -18410,11 +18410,16 @@ def restart(
         with contextlib.suppress(Exception), store_session() as store:
             store.mark_fleet_agent_stopped(agent.id)
             _forget_park(store, agent.id)
+    from aisquare.services import revive
+
     started = (
         "woken (it had finished and was stopped)"
         if parked
         else "resumed after a pause"
         if paused
+        # PK1: rlx's own, after a signal from outside rlx: the board says who restarted it.
+        else "brought back by rlx (a signal from outside rlx ended it)"
+        if spawned_by == revive.ACTOR
         else "restarted"
     )
     # The suppression is entered FIRST, as in `switch`: a store that cannot be opened

@@ -33,7 +33,7 @@ from typing import Any, TypeVar
 
 import pytest
 
-from aisquare.core import agents, personas, selfcli
+from aisquare.core import agents, kill_guard, personas, selfcli
 from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.agent_adapters.claude_code import (
     KILL_GUARD_MATCHER,
@@ -1085,6 +1085,75 @@ def test_real_claude_code_launch_with_a_model_pin_extra_args_and_a_persona(nativ
     session = native.until(lambda: native.session(receipt.agent.session_id), 20, "the session")
     assert session.persona == "skeptic"
     assert session.model == "claude-sonnet-4-5"
+
+
+def _claude_pid(native: Native, pane: str) -> int:
+    """The pid of the pane's Claude Code process."""
+    for pid in native.pane_pids(pane):
+        args = subprocess.run(
+            ["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True, text=True
+        ).stdout.split()
+        if args and Path(args[0]).name in ("claude", "claude.exe"):
+            return pid
+    raise AssertionError(f"no claude process in pane {pane}")
+
+
+def _group_below(root: int) -> tuple[int, bool]:
+    """``root``'s process group, and whether every process in it runs below ``root`` (or is
+    it): a group the agent may kill whole."""
+    table = subprocess.run(
+        ["ps", "-A", "-o", "pid=,ppid=,pgid="], capture_output=True, text=True, check=True
+    ).stdout
+    rows = [tuple(int(part) for part in line.split()) for line in table.splitlines()]
+    parents = {pid: ppid for pid, ppid, _ in rows}
+    group = next(pgid for pid, _, pgid in rows if pid == root)
+
+    def below(pid: int) -> bool:
+        seen: set[int] = set()
+        while pid > 1 and pid not in seen:
+            if pid == root:
+                return True
+            seen.add(pid)
+            pid = parents.get(pid, 0)
+        return False
+
+    return group, all(below(pid) for pid, _, pgid in rows if pgid == group)
+
+
+@options(allow=("Bash(kill:*)",))
+def test_real_claude_code_runs_rlxs_kill_guard_before_a_shell_command(native: Native) -> None:
+    """PK1: the hook in the launch's own settings runs before Claude Code's Bash tool. A kill
+    by pattern never reaches the program (a stand-in here, which would leave a mark), and the
+    reason reaches the model and the transcript. A kill of a group of the agent's own
+    processes is let through: the agent's pid reaches the hook."""
+    stand_in = native.outside / "bin" / "pkill"
+    stand_in.parent.mkdir()
+    ran = native.outside / "the-stand-in-ran"
+    stand_in.write_text(f"#!/bin/sh\ntouch {ran}\n", encoding="utf-8")
+    stand_in.chmod(0o755)
+    receipt = native.spawn(prompt=f"guarded [[bash sh -c '{stand_in} -f native-fixture-none']]")
+    pane = receipt.agent.pane_id
+    [result] = until_result(native, "guarded").tool_results
+    assert kill_guard.SAFE_WAY in result, result
+    assert "rlx refused pkill" in result, result
+    assert not ran.exists(), "the stand-in never ran"
+    session = native.until(lambda: native.session(receipt.agent.session_id), 20, "the session")
+    transcript = Path(str(session.transcript_path))
+    native.until(
+        lambda: transcript.exists() and kill_guard.SAFE_WAY in transcript.read_text("utf-8"),
+        20,
+        "the reason in the transcript",
+        pane,
+    )
+
+    native.ready(pane)
+    group, own = _group_below(_claude_pid(native, pane))
+    native.type(pane, f"own-group [[bash kill -0 -- -{group}]]")
+    [result] = until_result(native, "own-group").tool_results
+    if own:
+        assert kill_guard.SAFE_WAY not in result, result
+    else:  # a launch that leaves a process above Claude Code in its group: not its to kill
+        assert kill_guard.SAFE_WAY in result, result
 
 
 @options(allow=("Bash(printenv)",))

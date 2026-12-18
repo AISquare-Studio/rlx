@@ -329,22 +329,51 @@ def revive_flags(
         if not _killed_row(status):
             continue
         row = status.agent
-        mark = store_marks.get(row.id)
-        if mark is not None and mark.state == "left":
-            flags[row.id] = "killed_again"
-            continue
-        ended = row.ended_at
-        if on_hold or ended is None or heads.get(row.label, row.id) != row.id:
-            continue
-        if mark is None:
-            pending = now - ended <= PENDING_FOR
-        elif mark.state == "taking":
-            pending = now - mark.at <= TAKE_STALE
-        else:
-            pending = mark.state == "held" and now - ended <= HELD_FOR
-        if pending:
-            flags[row.id] = "reviving"
+        head = heads.get(row.label, row.id) == row.id
+        flag = _flag_of(row, store_marks.get(row.id), now, head=head, on_hold=on_hold)
+        if flag is not None:
+            flags[row.id] = flag
     return flags
+
+
+def _flag_of(
+    row: FleetAgent, mark: Mark | None, now: datetime, *, head: bool, on_hold: bool
+) -> Literal["reviving", "killed_again"] | None:
+    """What :func:`revive_flags` says of one killed row: ``head`` when it is its label's newest
+    row, ``on_hold`` when a hold is in force."""
+    if mark is not None and mark.state == "left":
+        return "killed_again"
+    ended = row.ended_at
+    if on_hold or ended is None or not head:
+        return None
+    if mark is None:
+        pending = now - ended <= PENDING_FOR
+    elif mark.state == "taking":
+        pending = now - mark.at <= TAKE_STALE
+    else:
+        pending = mark.state == "held" and now - ended <= HELD_FOR
+    return "reviving" if pending else None
+
+
+def flagged_in(store: ContextStore, project_id: str, now: datetime) -> bool:
+    """Whether a listing of ``project_id`` would flag a row (:func:`revive_flags`): one rlx is
+    bringing back, or one left for the person. A reader that lists only projects with a live
+    row (the needs scan) lists this one too: an incident that ends every agent leaves none
+    live, and their rows must still say ``reviving``, never crashed."""
+    marks = revive_marks(store)
+    on_hold = revive_held(store, now) is not None
+    for row in store.fleet_label_heads():
+        if (
+            row.project_id != project_id
+            or row.ended_at is None
+            or row.ended_by != "died"
+            or row.paused_at is not None
+            or not killed_by_signal(row.exit_status)
+        ):
+            continue
+        if _flag_of(row, marks.get(row.id), now, head=True, on_hold=on_hold) is not None:
+            return True
+    return False
 
 
 # --- the look -----------------------------------------------------------------------------------

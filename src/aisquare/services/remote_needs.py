@@ -3785,8 +3785,15 @@ def live_needs_sources() -> NeedsSources:
             return store.fleet_agents_ended_since(project_id, since)
 
     def needs_rows_live(project_id: str) -> bool:
+        """Whether the scan lists ``project_id``'s agents: one is live, or rlx is bringing
+        back one a signal from outside ended (PK1, ``revive.flagged_in``), whose row the
+        listing says is ``reviving``, never crashed."""
+        from aisquare.services import revive
+
         with store_session() as store:
-            return bool(store.fleet_agents(project_id, live_only=True))
+            if store.fleet_agents(project_id, live_only=True):
+                return True
+            return revive.flagged_in(store, project_id, datetime.now(UTC))
 
     def needs_board_events(project_id: str, limit: int) -> list[TeamEvent]:
         with store_session() as store:

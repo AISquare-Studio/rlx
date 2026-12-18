@@ -23,7 +23,7 @@ from aisquare.core import tmux as tmux_module
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
-from aisquare.services import needs, revive, service_host, tray
+from aisquare.services import needs, remote_needs, revive, service_host, tray
 from aisquare.services import team as team_service
 from tests import test_fleet_auto_admission as admission_suite
 from tests import test_fleet_service as fleet_suite
@@ -135,13 +135,59 @@ def test_three_agents_killed_by_sigterm_come_back_once_resuming_their_sessions(
         live = store.fleet_agents(project.id, live_only=True)
     assert {row.spawned_by for row in live} == {revive.ACTOR}
     said = f"3 agents were killed at {_clock(killed_at)}; rlx brought them back."
-    assert said in _events(project, "restarted")
+    lines = _events(project, "restarted")
+    assert said in lines
+    own = [line for line in lines if line != said]
+    assert len(own) == 3 and all(
+        "brought back by rlx (a signal from outside rlx ended it)" in line for line in own
+    ), own
     notice = revive.current_notice(killed_at + timedelta(seconds=21))
     assert notice is not None and notice.in_words(now=killed_at) == said
 
     # Once: a later look finds nothing to do.
     assert _at(now, killed_at + timedelta(minutes=1)).revived == []
     assert len(tmux.spawned) == started + 3
+
+
+def test_a_fleet_killed_whole_is_listed_for_the_needs_scan_and_pushes_nothing(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The incident's case: every agent killed at once leaves no live row, and the needs scan
+    lists only projects with one. Its rows still read ``reviving`` there (``revive.flagged_in``),
+    so the person's phone gets no crash for each while rlx brings them back."""
+    agents = [_transcribed(project, tmp_path) for _ in range(2)]
+    _kill(tmux, project, *agents)
+    sources = remote_needs.live_needs_sources()
+    with store_session() as store:
+        assert not store.fleet_agents(project.id, live_only=True)
+        assert revive.flagged_in(store, project.id, NOW + timedelta(seconds=5))
+        assert not revive.flagged_in(store, project.id, NOW + revive.PENDING_FOR * 2)
+    monkeypatch.setattr(remote_needs, "datetime", _Frozen)
+    _Frozen.at = NOW + timedelta(seconds=5)
+    assert sources.has_live_agents(project.id)
+    kinds = [
+        item.kind for item in remote_needs.scan_needs_you(sources, now=_Frozen.at, dismissed=())
+    ]
+    assert "crashed" not in kinds and "fleet_down" not in kinds, kinds
+
+    _Frozen.at = NOW + revive.PENDING_FOR * 2  # rlx did not act in time: the person's again
+    assert not sources.has_live_agents(project.id)
+
+
+class _Frozen(datetime):
+    """``datetime`` with ``now`` held at :attr:`at`: the needs source's clock."""
+
+    at: datetime = NOW
+
+    @classmethod
+    def now(cls, tz: Any = None) -> _Frozen:
+        return cls.fromisoformat(cls.at.isoformat())
 
 
 @pytest.mark.parametrize("status", [SIGKILL, SIGHUP, 130, 131])
@@ -235,6 +281,33 @@ def test_a_paused_project_or_a_done_task_keeps_its_agent_down(
         store.set_task_status(task.id, "done")
     _kill(tmux, project, finished)
     assert _at(now, NOW + timedelta(seconds=20)).revived == [], "its work is done"
+
+
+def test_a_paused_project_keeps_its_killed_agent_down_until_it_resumes(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    """The owner's pause holds every start, rlx's own as well: nothing comes back while it is
+    on, and nothing is marked, so a resume inside the window brings the agent back."""
+    agent = _transcribed(project, tmp_path)
+    fleet_service.pause(project)
+    assert fleet_service.is_paused(project)
+    started = len(tmux.spawned)
+    _kill(tmux, project, agent)
+
+    assert _at(now, NOW + timedelta(seconds=20)).revived == []
+    assert _at(now, NOW + timedelta(seconds=40)).revived == []
+    assert len(tmux.spawned) == started and _live_labels(project) == []
+    with store_session() as store:
+        assert agent.id not in revive.revive_marks(store), "unmarked: the pause's, no refusal"
+
+    fleet_service.resume(project)
+    assert _at(now, NOW + timedelta(seconds=60)).back == 1
+    assert _live_labels(project) == [agent.label]
 
 
 def _on_the_board(
