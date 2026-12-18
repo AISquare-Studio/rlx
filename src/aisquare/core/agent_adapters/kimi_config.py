@@ -389,17 +389,28 @@ def _marked(key: str, value: Any) -> str:
 def without_defaults(text: str, defaults: Mapping[str, Any]) -> str:
     """``text`` (a TOML file of Kimi Code's) without each of ``defaults``' lines that a launch
     wrote (:func:`with_defaults`) and that still reads as it wrote it, marked and before the
-    first table: a line the operator wrote, or changed, is theirs and stays. ``ValueError``
+    first table, with the blank line it put before that table: a line the operator wrote, or
+    changed, is theirs and stays. ``ValueError``
     for a file that is no TOML, or one whose settings that would change otherwise."""
     data = _loads(text)
     crlf = "\r\n" in text
     lines = text.replace("\r\n", "\n").splitlines(keepends=True)
     end = next((n for n, line in enumerate(lines) if _ANY_HEADER.match(line)), len(lines))
     ours = {_marked(key, value).strip(): key for key, value in defaults.items()}
-    taken = {ours[line.strip()] for line in lines[:end] if line.strip() in ours}
-    if not taken:
+    dropped = {n for n, line in enumerate(lines[:end]) if line.strip() in ours}
+    if not dropped:
         return text
-    body = "".join(line for n, line in enumerate(lines) if n >= end or line.strip() not in ours)
+    taken = {ours[lines[n].strip()] for n in dropped}
+    # The blank line with_defaults put between its lines and the first table goes with them.
+    dropped |= {
+        n
+        for n in range(1, end)
+        if n - 1 in dropped
+        and not lines[n].strip()
+        and (n + 1 in dropped or n + 1 == end)
+        and end < len(lines)
+    }
+    body = "".join(line for n, line in enumerate(lines) if n not in dropped)
     if crlf:
         body = body.replace("\n", "\r\n")
     if _loads(body) != {key: value for key, value in data.items() if key not in taken}:

@@ -163,16 +163,18 @@ def test_disconnect_takes_back_the_launch_settings_and_leaves_the_operators_file
     assert (home / "tui.toml").read_text(encoding="utf-8") == '# mine\ntheme = "dark"\n'
 
 
-def test_disconnect_removes_the_config_connect_made_with_the_launch_settings_in_it(
+def test_disconnect_leaves_nothing_of_rlxs_in_a_config_connect_made_and_a_launch_wrote_to(
     tmp_path: Path,
 ) -> None:
+    """Connect made the files and a launch wrote its settings in: a disconnect leaves them
+    as one with no launch leaves them, holding nothing at all."""
     home = tmp_path / "k"
     home.mkdir()
     assert agents.install_hooks("kimi", home)
     _launch(home, tmp_path)
     assert agents.remove_hooks("kimi", home)
-    assert not (home / "config.toml").exists()
-    assert tomllib.loads((home / "tui.toml").read_text(encoding="utf-8")) == {}
+    for name in ("config.toml", "tui.toml"):
+        assert (home / name).read_text(encoding="utf-8").strip() == "", name
 
 
 def test_disconnect_keeps_a_launch_setting_the_operator_set_or_changed(tmp_path: Path) -> None:

@@ -871,8 +871,7 @@ def remove_hooks(name: str, config_dir: Path | None = None) -> bool:
         return False
     adapter = _adapter(name)
     if adapter is not None and adapter.hooks_file is not None:
-        # Its launch settings first, so a hooks file connect made that holds nothing else of
-        # theirs then is removed as one that held only the hooks is.
+        # Its launch settings first: what is read below is then the hooks and the operator's.
         adapter.hooks_file.take_back(spec.settings_path)
     try:
         settings = settings_for_write(spec.settings_path, strict=hooks_shape_strict(name))
