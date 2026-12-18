@@ -9,20 +9,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **`rlx accounts list` names a Kimi Code account Kimi Code (beta), as the rest of rlx does,**
-  not Kimi (beta). The lines that say a Kimi Code or Amazon Ergo account is out of automatic
-  selection carry the kind's beta mark too: under the accounts list, at the end of
-  `rlx accounts add`, and where a launch with no other account to take says so.
+  not Kimi (beta). The lines that name a Kimi Code or Amazon Ergo account carry the kind's
+  beta mark too: the line an add ends with, in `rlx accounts add` and on the Accounts page,
+  and the lines that say the account is out of automatic selection (under the accounts list,
+  at the end of `rlx accounts add`, and where a launch with no other account to take says so).
 - **The Accounts page names an Amazon Ergo account Amazon Ergo,** as the add menu does, until
-  you give it a name of your own. It used to show the Amazon Bedrock key it signs in with.
+  you give it a name of your own, and so do an agent's header, the board and *Move to*. They
+  used to show the words "Amazon Bedrock key" there.
 - **`rlx accounts add --help` names its options plainly,** without the double backquotes it
   printed around them.
 - **The Doctor says what a full Amazon Ergo bridge cost.** Claude Code retries a connection the
   bridge turned away for only a few seconds, so a turn sent then may have stopped with a
   capacity error; sending it again goes on. The Doctor used to say the 503 was simply retried.
 - **`rlx fleet capacity` says how many of the agents it counts sit on a tmux server that is not
-  running,** and that `rlx fleet reap --server-down` records them. They still count, as they do
-  for a spawn; it used to list them as live without a word, while `rlx fleet stop --all` read
-  them as lost.
+  running,** and that `rlx fleet reap --all --server-down` records them. They still count, as
+  they do for a spawn; it used to list them as live without a word, while `rlx fleet stop --all`
+  read them as lost. An agent whose tmux server only lost its socket file may still be running,
+  and is not among them.
 - **An Amazon Ergo account's bridge keeps running when rlx's own check of it fails on your
   machine's side,** such as a firewall refusing a connection to it or the network saying it is
   down. Such a failure used to end a healthy bridge and cut the turn it was answering.

@@ -1020,12 +1020,27 @@ def display_name(account: ClaudeAccount, identity: ClaudeIdentity | None) -> str
     keep :func:`slot_labels`: an agent names an account by it in its own commands
     (``--to "account 3"``), and an email in the injected text would put a person's address
     in every agent's prompt. ``identity`` is the account's signed-in identity
-    (``ClaudeAccountStatus.identity``, or ``core.identity``)."""
+    (``ClaudeAccountStatus.identity``, or ``core.identity``).
+
+    A provider's slot with no alias is named by its kind, as the add menu names it, where its
+    login's words do not say the kind: ``Amazon Ergo``, never ``Amazon Bedrock key``, the
+    key it signs in with (RP3c tester, seq 12455; the Accounts page, the agent header, the
+    board and *Move to* alike, reviewer-fu2's NIT 5). ``Kimi Code key`` says it already."""
     if account.alias:
         return account.alias
     if identity is not None and identity.email:
-        return identity.email
+        return _kind_of_login(identity.email) or identity.email
     return core.label(account)
+
+
+def _kind_of_login(words: str) -> str | None:
+    """The kind of provider whose slots read as ``words`` where an email would be
+    (``Provider.identity``), when those words do not name it: ``Amazon Ergo`` for
+    ``Amazon Bedrock key``; ``None`` for ``Kimi Code key`` and for an email."""
+    for row in claude_provider.PROVIDERS.values():
+        if row.identity == words and row.label not in words:
+            return row.label
+    return None
 
 
 def display_labels(statuses: Iterable[ClaudeAccountStatus] | None = None) -> dict[int, str]:

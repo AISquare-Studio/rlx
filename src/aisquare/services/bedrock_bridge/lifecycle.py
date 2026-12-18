@@ -286,6 +286,8 @@ BRIDGE_SIDE: Final[frozenset[int]] = frozenset(
             "EPIPE",
             "ESHUTDOWN",
             "ETIMEDOUT",
+            "EINVAL",
+            "EPROTOTYPE",
             "WSAECONNREFUSED",
             "WSAECONNRESET",
             "WSAECONNABORTED",
@@ -297,8 +299,10 @@ BRIDGE_SIDE: Final[frozenset[int]] = frozenset(
 )
 """The errors that are the listener's own answer, or its silence: nothing accepted the
 connection, it was reset, aborted or broken under the call (one the deadline cut off among
-them), or it timed out (the ``WSA`` ones as Windows says them). Every other error of a call of
-rlx's is rlx's own side (:func:`_own_side`)."""
+them), or it timed out (the ``WSA`` ones as Windows says them). ``EINVAL`` and ``EPROTOTYPE``
+are a reset as macOS says it, to a call on a socket the listener has just reset (measured by
+reviewer-fu2: 410 of 12000 calls to a listener that resets every connection raised EINVAL).
+Every other error of a call of rlx's is rlx's own side (:func:`_own_side`)."""
 
 
 def _own_side(exc: OSError) -> bool:

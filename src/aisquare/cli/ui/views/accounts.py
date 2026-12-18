@@ -906,16 +906,15 @@ def name_text(status: ClaudeAccountStatus) -> Text:
     that line too, dim, after ``disabled`` where both are said: the word the add menu's
     ``(beta)`` says, where a mark after the name would be cut.
 
-    A provider's slot with no alias is named by its kind, as the add menu names it, where its
-    login's words do not say the kind: ``Amazon Ergo``, never ``Amazon Bedrock key`` (the key
-    it signs in with, RP3c tester, seq 12455); ``Kimi Code key`` says it already."""
+    A provider's slot with no alias is named by its kind, as ``display_name`` names it for
+    every surface: ``Amazon Ergo``, never ``Amazon Bedrock key`` (the key it signs in with,
+    RP3c tester, seq 12455); ``Kimi Code key`` says it already."""
     account = status.account
+    text = Text(
+        accounts_service.display_name(account, status.identity),
+        style="dim cyan" if account.disabled else "cyan",
+    )
     email = status.identity.email if status.identity is not None else None
-    name = accounts_service.display_name(account, status.identity)
-    provider = status.provider
-    if not account.alias and email and provider is not None and provider.label not in email:
-        name = provider.label
-    text = Text(name, style="dim cyan" if account.disabled else "cyan")
     if account.alias and email:
         text.append(f" {email}", style="dim")
     under = [DISABLED_WORD] if account.disabled else []

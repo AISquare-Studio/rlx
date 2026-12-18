@@ -1089,7 +1089,8 @@ def test_accounts_add_kimi_names_the_new_slot(
     result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
     assert result.exit_code == 0, result.output
     (account,) = core.managed_accounts()
-    assert f"Added Kimi account {account.slot}" in result.output
+    # the kind as the add menu names it, its beta mark on it (reviewer-fu2, round 1, NIT 6)
+    assert f"Added Kimi Code (beta) account {account.slot}" in result.output, result.output
     assert FAKE_KEY not in result.output and FAKE_KEY[-8:] not in result.output
 
     result = CliRunner().invoke(

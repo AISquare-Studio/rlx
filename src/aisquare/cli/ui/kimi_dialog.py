@@ -148,12 +148,14 @@ def failure_words(error: BaseException | None) -> str:
 
 
 def added_words(added: kimi_slots.KimiAdded) -> str:
-    """The Accounts page's line once the box answered."""
+    """The Accounts page's line once the box answered: ``✓ added Kimi Code (beta) account 8
+    (global · k3.1-pro)``, the kind as the add menu names it, its beta mark on it."""
     status = added.status
     provider = status.provider
     where = f" ({provider.region} · {provider.model})" if provider is not None else ""
+    kind = provider.shown if provider is not None else provider_core.KIMI_ROW.shown
     did = "replaced the key of" if added.refreshed else "added"
-    line = f"✓ {did} Kimi account {status.account.slot}{where}"
+    line = f"✓ {did} {kind} account {status.account.slot}{where}"
     if not status.hooks_installed:
         line += " — rlx's hooks did not install into it"
     if not claude_kimi.auto_selectable(status.account):

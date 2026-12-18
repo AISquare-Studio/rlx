@@ -1588,13 +1588,15 @@ def _add_kimi(
         fail(str(exc), error="not_found", ref=slot)
     except (kimi_slots.KimiError, OSError) as exc:
         fail(str(exc), error="kimi_failed")
-    _say_added(added, kind="Kimi")
+    _say_added(added, row=claude_provider.KIMI_ROW)
 
 
-def _say_added(added: Any, *, kind: str) -> None:
-    """What an add of a key account (``kind``: ``Kimi``, ``Ergo``) says: ``--json``'s object,
-    or the line naming the slot and where it runs, its notes, its hooks, how to open it, and
-    how to opt it into automatic selection."""
+def _say_added(added: Any, *, row: claude_provider.Provider) -> None:
+    """What an add of a key account (``row``: Kimi Code's, Amazon Ergo's) says: ``--json``'s
+    object, or the line naming the slot and where it runs, its notes, its hooks, how to open
+    it, and how to opt it into automatic selection. The kind is named as the add menu names
+    it, a beta one's mark on it (``Added Kimi Code (beta) account 4``), as the line under it
+    names it (:func:`~aisquare.core.agent_adapters.claude_kimi.opt_in_hint`)."""
     console = stderr_console()
     status = added.status
     account = status.account
@@ -1620,6 +1622,7 @@ def _say_added(added: Any, *, kind: str) -> None:
         else ""
     )
     did = "Replaced the key of" if added.refreshed else "Added"
+    kind = provider.shown if provider is not None else row.shown
     console.print(Text.assemble(("✓ ", "green"), f"{did} {kind} account {account.slot} ({where})"))
     if status.detail:
         console.print(status.detail, markup=False, style="yellow")
@@ -1687,7 +1690,7 @@ def _add_ergo(
         fail(str(exc), error="ergo_failed")
     except (ergo_slots.ErgoError, OSError) as exc:
         fail(str(exc), error="ergo_failed")
-    _say_added(added, kind="Ergo")
+    _say_added(added, row=claude_provider.ERGO_ROW)
 
 
 @app.command("remove", context_settings=SLOT_ARGS)

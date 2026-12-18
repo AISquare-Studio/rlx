@@ -1898,9 +1898,10 @@ def capacity() -> None:
     out.print(f"agents:   {report.live_total} live ({budget}; max_agents_total)", markup=False)
     # Counted all the same (the count admission makes), and said: a dead server's agents
     # read live here while `fleet stop --all` reads them lost (RP3c tester, seq 12455).
+    # Every project's, as the count is: `--all` (reviewer-fu2, round 1, 2).
     stopped = fleet_service.counted_on_stopped_servers() if report.live_total else 0
     if stopped:
-        reap = prog.words("fleet", "reap", "--server-down")
+        reap = prog.words("fleet", "reap", "--all", "--server-down")
         out.print(
             f"  {stopped} of them on a tmux server that is not running, counted until "
             f"{reap} records them",

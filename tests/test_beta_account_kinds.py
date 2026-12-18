@@ -325,6 +325,31 @@ def test_an_unaliased_ergo_row_on_the_accounts_page_is_named_amazon_ergo() -> No
     assert name_text(_unsigned(_ergo(7))).plain == "account 7\nbeta"
 
 
+def test_every_surface_names_an_unaliased_ergo_account_as_the_accounts_page_does() -> None:
+    """``display_name`` and ``display_labels`` name an unaliased Ergo account ``Amazon Ergo``,
+    as the Accounts page does: the agent header and the board read ``display_labels``, *Move
+    to* reads ``display_name``, and they said ``Amazon Bedrock key`` while the page said
+    ``Amazon Ergo`` (reviewer-fu2, round 1, NIT 5)."""
+    statuses = [
+        _ergo(5),
+        _ergo(6, alias="aws"),
+        _kimi(4),
+        _status(1, "me@example.com"),
+        _unsigned(_ergo(7)),
+    ]
+    assert accounts_service.display_labels(statuses) == {
+        5: "Amazon Ergo",
+        6: "aws",
+        4: "Kimi Code key",
+        1: "me@example.com",
+        7: "account 7",
+    }
+    ergo = statuses[0]
+    assert accounts_service.display_name(ergo.account, ergo.identity) == "Amazon Ergo"
+    by_key = accounts_service.display_labels_by_account(statuses)
+    assert by_key[accounts_service.account_key(ergo.account)] == "Amazon Ergo"
+
+
 def test_accounts_add_help_opens_kimi_and_ergo_with_their_beta_mark(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

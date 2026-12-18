@@ -522,7 +522,8 @@ def test_accounts_add_ergo_names_the_new_slot_and_never_the_key(
     )
     assert result.exit_code == 0, result.output
     (account,) = core.managed_accounts()
-    assert f"Added Ergo account {account.slot}" in result.output
+    # the kind as the add menu names it, its beta mark on it (reviewer-fu2, round 1, NIT 6)
+    assert f"Added Amazon Ergo (beta) account {account.slot}" in result.output, result.output
     assert ERGO_KEY not in result.output and ERGO_KEY[-8:] not in result.output
     assert bedrock.checked == [("us-east-2", US_ID, 0)]
 

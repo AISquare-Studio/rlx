@@ -1553,8 +1553,23 @@ def test_a_windows_refusal_reset_or_timeout_is_still_no_answer(
         BrokenPipeError(errno.EPIPE, "broken pipe"),
         OSError(errno.ESHUTDOWN, "cut off"),
         http.client.RemoteDisconnected("hung up"),
+        # A reset as macOS says it, to a call on a socket the listener just reset
+        # (reviewer-fu2, round 1, 1): read as rlx's side, a resetting bridge was kept.
+        OSError(errno.EINVAL, "Invalid argument"),
+        OSError(errno.EPROTOTYPE, "Protocol wrong type for socket"),
     ],
-    ids=["refused", "timeout", "etimedout", "reset", "aborted", "pipe", "shutdown", "hung-up"],
+    ids=[
+        "refused",
+        "timeout",
+        "etimedout",
+        "reset",
+        "aborted",
+        "pipe",
+        "shutdown",
+        "hung-up",
+        "einval",
+        "eprototype",
+    ],
 )
 def test_a_refused_or_timed_out_call_is_still_no_answer(
     monkeypatch: pytest.MonkeyPatch, error: OSError

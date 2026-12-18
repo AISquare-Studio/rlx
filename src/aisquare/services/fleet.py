@@ -9797,20 +9797,26 @@ def live_ids(store: ContextStore) -> frozenset[str]:
 
 def counted_on_stopped_servers() -> int:
     """How many of the agents ``fleet capacity`` counts live (:func:`_counted_agents`, every
-    project's, the count admission makes too) sit on a tmux server tmux itself says is not
-    running (:meth:`~aisquare.core.tmux.TmuxServer.server_absent`, asked once a server, at the
-    socket each row's launch record names): a ``kill-server``, a crash, a swept ``/tmp``.
+    project's, the count admission makes too) ``fleet reap --all --server-down`` would record:
+    each on a tmux server tmux itself says is not running
+    (:meth:`~aisquare.core.tmux.TmuxServer.server_absent`, asked once a server, at the socket
+    each row's launch record names), and whose agent the one rule says cannot be running
+    (:func:`~aisquare.core.tmux.server_may_run` is ``None``: a stale socket file with nothing
+    behind it, another boot), as :func:`_hold_on_absent_server` asks it for that word. A
+    ``kill-server``, a crash, a reboot.
 
     They still count. One count, the store's rows (review r36 of #113, finding 5), and a server
-    that does not answer is no evidence a listing ends a row by (#138): a server that lost its
-    socket file runs on, its agents with it. ``fleet capacity`` says how many and names the
-    operator's word, ``fleet reap --server-down``, which records the rows whose agent cannot be
-    running (:func:`~aisquare.core.tmux.server_may_run`) and says why it holds the rest. 0 where
-    tmux cannot be asked: a question that could not be put is no evidence of absence."""
+    that does not answer is no evidence a listing ends a row by (#138). A row on a server that
+    lost its socket file is not one of them: that server may run on, its agent with it, and
+    ``reap`` holds the row (reviewer-fu2, round 1, 3). ``fleet capacity`` says how many and
+    names the word that records them; ``--all``, as the count is every project's. 0 where tmux
+    cannot be asked: a question that could not be put is no evidence of absence. One
+    :class:`~aisquare.core.tmux.SocketReads` for the call, so rows on one server ask it once."""
     config = settings()
     with store_session() as store:
         rows = _counted_agents(store)
     absent: dict[_Address, bool] = {}
+    reads = tmux_core.SocketReads()
     stopped = 0
     for placed in _placed_only(_resolve_all(rows, config)):
         address = placed.pane.address
@@ -9819,7 +9825,9 @@ def counted_on_stopped_servers() -> int:
                 absent[address] = _server_at(address, config).server_absent()
             except TmuxError:  # no evidence either way, as `reap` reads it
                 absent[address] = False
-        stopped += absent[address]
+        # `reap --server-down`'s own question of the row: held unless it cannot be running.
+        if absent[address] and _unreached(placed, reads=reads) is None:
+            stopped += 1
     return stopped
 
 
