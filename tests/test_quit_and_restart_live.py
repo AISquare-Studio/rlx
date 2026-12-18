@@ -40,8 +40,8 @@ from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import agent_marks, come_back, quit_choices
 from aisquare.services import fleet as fleet_service
 from tests import fakebin, toast_log
-from tests.test_fleet_pause_resume import _project
-from tests.test_fleet_service import _board_session, _with_transcript
+from tests.test_fleet_pause_resume import _claim, _project, _task
+from tests.test_fleet_service import _add_task, _board_session, _with_transcript
 from tests.ui_workers import settle_page, settle_until
 
 pytestmark = [
@@ -656,7 +656,11 @@ def test_an_agent_started_as_the_sessions_are_closed_is_kept(
 ) -> None:
     """Resumed from its own page, where no lock keeps it off, after the stop has read who runs.
     Just before its session is closed, its window goes with it: ended as stopped and on no list,
-    the agent was lost for good. Just after, it runs on: the stop looks again, and stops it."""
+    the agent was lost for good. Just after, it runs on: the stop looks again, and stops it.
+    Either way each is on the task it was on: it comes back to it."""
+    tasks = [_add_task(team.projects[i // 2], f"work {i}") for i in (1, 2)]
+    for i, task in zip((1, 2), tasks, strict=True):
+        _claim(team.agents[i], task)
     run = "quit_choices.stop_agents()" if what == "stop" else "quit_choices.restart_agents()"
     code = f"WHEN = {when!r}\n{IN_THE_SHUTDOWN}done = {run}\nprint('done', flush=True)\n"
     stop = _child(code)
@@ -674,6 +678,8 @@ def test_an_agent_started_as_the_sessions_are_closed_is_kept(
         assert len(_paused()) == 4 and quit_choices.server_pid() is None
         assert len(_the_next_start().resumed) == 4
     _everyone_is_up_once_and_at_home(team)
+    held = [(_task(task).status, _task(task).claimed_by) for task in tasks]
+    assert held == [("doing", agent.session_id) for agent in team.agents[1:3]]
 
 
 def test_a_row_written_after_the_stop_has_looked_is_kept(team: Team) -> None:

@@ -110,6 +110,8 @@ STARTS_WITHIN = 10.0
 a second or two, and one refused in a process that runs on never writes it."""
 LATE_LOOKS = 3
 """How often a stop looks again for agents started meanwhile, each look stopping those it finds."""
+ANOTHER_STARTS_WITHIN = 3.0
+"""How long the return waits for another's start of an agent it could not start itself."""
 
 _sleep = time.sleep
 _monotonic = time.monotonic
@@ -185,6 +187,24 @@ def _one_at_a_time(*, wait: float = 0.0) -> Iterator[None]:
         yield
     finally:
         os.close(held)
+
+
+def another_works() -> bool:
+    """Whether a stop, restart or return of every agent runs now, in any process: the menu bar's,
+    say, for an open app to say why a pane went. Asked of their lock, and nothing is kept."""
+    try:
+        held = locking.open_lock_file(paths.quit_choices_lock_path(), create=False)
+    except OSError:
+        return False
+    try:
+        locking.acquire(held, wait_s=0, shared=True)
+    except TimeoutError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(held)
+    return False
 
 
 # --- the list of who comes back ------------------------------------------------------------------
@@ -402,7 +422,13 @@ class Stopped:
 
     @property
     def count(self) -> int:
-        return len(self.paused) + len(self.stopped)
+        """How many agents stopped: one resumed partway and stopped again has two rows here."""
+        return len({(agent.project_id, agent.label) for agent in (*self.paused, *self.stopped)})
+
+    def fail(self, who: str, why: str) -> None:
+        """One line of :attr:`failed`, said once however often the stop looks again."""
+        if (who, why) not in self.failed:
+            self.failed.append((who, why))
 
     def lines(self) -> list[str]:
         """What it did, in a few lines, for the terminal and the toasts."""
@@ -508,36 +534,15 @@ def _stop_all(on_step: Step | None) -> Stopped:
         if not kept.ended:  # a stop was killed on it, and is over: this turn is ours
             with contextlib.suppress(Exception):  # it is stopped with the rest all the same
                 _mend_a_cut_off_stop(kept)
-    rows: list[fleet_service.BulkRow] = []
-    try:
-        rows = [row for row in fleet_service.bulk_plan("pause").rows if _stops(row)]
-    except Exception as exc:  # the shutdown below still takes down what it finds
-        result.failed.append(("the fleet", f"could not be read: {exc}"))
-    _say(on_step, 0, len(rows))
     not_paused: dict[str, tuple[str, str]] = {}
-    for row in rows:
-        agent, project, state = row.agent, row.project, _state_of(row)
-        _list(result, agent, state)
-        try:
-            receipt = fleet_service.pause_agent(
-                project, agent.label, agent_id=agent.id, actor=ACTOR
-            )
-        except fleet_service.NoSuchAgent:
-            _strike(agent.id)  # it ended meanwhile: nothing ran to stop
-            continue
-        except Exception as exc:  # the shutdown below stops it the plain way
-            not_paused[agent.id] = (_who(agent, project), str(exc) or type(exc).__name__)
-            _list(result, agent, state, paused=False)
-            continue
-        result.paused.append(receipt.agent)
-        _say(on_step, result.count, len(rows))
-    # The paused agents' rows are ended, so the shutdown leaves them; it stops what still runs.
-    inside = _shutdown(result, not_paused)
-    for _ in range(LATE_LOOKS):
+    asked: set[str] = set()
+    for _ in range(1 + LATE_LOOKS):  # again for an agent started meanwhile, from its own page, …
+        _pause_who_runs(result, not_paused, asked, on_step)
+        # The paused agents' rows are ended, so the shutdown leaves them; it stops what still runs.
+        inside = _shutdown(result, not_paused)
         if inside or not _started_meanwhile(result, began):
             break
-        inside = _shutdown(result, not_paused)
-    _say(on_step, result.count, len(rows))
+    _say(on_step, result.count, result.count + len(result.left))
     result.failed += list(not_paused.values())
     if inside:
         result.server = ServerEnd("left", detail="this rlx runs in it")
@@ -546,6 +551,46 @@ def _stop_all(on_step: Step | None) -> Stopped:
     result.recorded = _waiting_or_none(result)
     _hold_the_revives(ending=True)
     return result
+
+
+def _pause_who_runs(
+    result: Stopped, not_paused: dict[str, tuple[str, str]], asked: set[str], step: Step | None
+) -> None:
+    """Pause every agent that runs, and then those that started while it did (*Resume* on an
+    agent's own page), each row asked once (``asked``). One that would not
+    pause is in ``not_paused``, for the shutdown after this to stop."""
+    for _ in range(1 + LATE_LOOKS):
+        rows: list[fleet_service.BulkRow] = []
+        try:
+            found = fleet_service.bulk_plan("pause").rows
+            rows = [row for row in found if _stops(row) and row.agent.id not in asked]
+        except Exception as exc:  # the shutdown still takes down what it finds
+            result.fail("the fleet", f"could not be read: {exc}")
+        if not rows:
+            return
+        done = {(agent.project_id, agent.label) for agent in (*result.paused, *result.stopped)}
+        total = len(done | {(row.agent.project_id, row.agent.label) for row in rows})
+        _say(step, result.count, total)
+        for row in rows:
+            asked.add(row.agent.id)
+            _pause_one(row, result, not_paused)
+            _say(step, result.count, total)
+
+
+def _pause_one(
+    row: fleet_service.BulkRow, result: Stopped, not_paused: dict[str, tuple[str, str]]
+) -> None:
+    agent, project, state = row.agent, row.project, _state_of(row)
+    _list(result, agent, state)
+    try:
+        receipt = fleet_service.pause_agent(project, agent.label, agent_id=agent.id, actor=ACTOR)
+    except fleet_service.NoSuchAgent:
+        _strike(agent.id)  # it ended meanwhile: nothing ran to stop
+    except Exception as exc:  # the shutdown stops it the plain way
+        not_paused[agent.id] = (_who(agent, project), str(exc) or type(exc).__name__)
+        _list(result, agent, state, paused=False)
+    else:
+        result.paused.append(receipt.agent)
 
 
 def _started_meanwhile(result: Stopped, began: datetime) -> bool:
@@ -570,7 +615,7 @@ def _waiting_or_none(result: Stopped) -> tuple[Kept, ...]:
     try:
         return waiting()
     except Exception as exc:
-        result.failed.append(("the list of who comes back", f"could not be read: {exc}"))
+        result.fail("the list of who comes back", f"could not be read: {exc}")
         return ()
 
 
@@ -601,7 +646,7 @@ def _list(result: Stopped, agent: FleetAgent, state: str, *, paused: bool = True
     try:
         come_back.write_down(_kept(agent, paused=paused, state=state))
     except Exception as exc:
-        result.failed.append((_who(agent), f"not on the list of who comes back: {exc}"))
+        result.fail(_who(agent), f"not on the list of who comes back: {exc}")
 
 
 def _strike(agent_id: str) -> None:
@@ -610,10 +655,10 @@ def _strike(agent_id: str) -> None:
 
 
 def _as_paused(agent: FleetAgent) -> bool:
-    """Record ``agent``, which this module's shutdown stopped, as paused, so that a *Resume
-    agents* finds it while it waits to come back, and no reap takes its tree."""
-    with contextlib.suppress(Exception), store_session() as store:
-        return store.mark_fleet_agent_paused(agent.id, over_a_stop=True) is not None
+    """Record ``agent``, which this module's shutdown stopped, as paused, its claims kept, so
+    that a *Resume agents* finds it while it waits to come back, and no reap takes its tree."""
+    with contextlib.suppress(Exception):
+        return fleet_service.pause_over_a_stop(agent) is not None
     return False
 
 
@@ -635,14 +680,14 @@ def _shutdown(result: Stopped, not_paused: dict[str, tuple[str, str]]) -> bool:
     rlx runs in a window of that very server: its agents are paused all the same, and the server
     runs on."""
     try:
-        report = fleet_service.shutdown(None, actor=ACTOR, keep_pauses=True)
+        report = fleet_service.shutdown(None, actor=ACTOR, coming_back=True)
     except fleet_service.InsideTheFleet:
         return True
     except fleet_service.FleetInterrupted as exc:
         report = exc.report
-        result.failed.append(("the shutdown", str(exc)))
+        result.fail("the shutdown", str(exc))
     except Exception as exc:
-        result.failed.append(("the shutdown", str(exc) or type(exc).__name__))
+        result.fail("the shutdown", str(exc) or type(exc).__name__)
         return False
     paused = {agent.id for agent in result.paused}
     for agent in (*report.stopped, *(row.agent for row in report.recorded)):
@@ -659,9 +704,7 @@ def _shutdown(result: Stopped, not_paused: dict[str, tuple[str, str]]) -> bool:
         result.left.append((_who(row.agent), reason))
         _strike(row.agent.id)
     for session in report.sessions_failed:
-        line = f"session {session}", "tmux would not take it down"
-        if line not in result.failed:
-            result.failed.append(line)
+        result.fail(f"session {session}", "tmux would not take it down")
     return False
 
 
@@ -768,14 +811,36 @@ def _bring_one_back(want: Kept, result: BroughtBack) -> bool:
             verb="resume" if row.paused_at is not None else "restart",
             team=(),
         )
-    except fleet_service.NoSuchAgent as exc:
-        result.left.append((who, str(exc)))
-        return False
     except Exception as exc:  # one agent's refusal is its line, never the rest's
+        if _runs_by_now(want):
+            result.running.append(who)
+            return False
+        if isinstance(exc, fleet_service.NoSuchAgent):
+            result.left.append((who, str(exc)))
+            return False
         result.failed.append((who, str(exc) or type(exc).__name__))
         return True
     (result.resumed if receipt.resumed else result.fresh).append(who)
     return False
+
+
+def _runs_by_now(want: Kept) -> bool:
+    """Whether the agent this could not start runs all the same: another start of it won, a
+    person's *Resume* on its own page. That start may be a moment from its row
+    (``fleet.starts_under_way``), so it is waited for, briefly. Said as killed, or as still
+    paused, it read as lost while it worked (board 13341)."""
+    deadline = _monotonic() + ANOTHER_STARTS_WITHIN
+    while True:
+        with contextlib.suppress(Exception):
+            with store_session() as store:
+                row = store.get_fleet_agent(want.agent_id)
+                label = want.label if row is None else row.label
+                live = store.fleet_agent_by_label(want.project_id, label, live_only=True)
+            if live is not None:
+                return fleet_service.status_of(live).state in fleet_service.PROCESS_STATES
+        if _monotonic() >= deadline or not fleet_service.starts_under_way(want.at, by_others=True):
+            return False
+        _sleep(_POLL)
 
 
 def _kept_who(want: Kept) -> str:

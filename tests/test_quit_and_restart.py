@@ -45,7 +45,7 @@ import typer
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import login_session, orchestrator, paths, spawn
+from aisquare.core import launch_seal, login_session, orchestrator, paths, spawn
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.core.workspace import project_id_for
@@ -83,6 +83,7 @@ from tests.test_fleet_service import (
     FakeTmux,
     _add_task,
     _board_session,
+    _events,
     _settings,
     _with_transcript,
     claude_on_path,  # noqa: F401 — a fixture pytest finds by name
@@ -404,6 +405,175 @@ def test_one_the_pause_fails_on_is_stopped_by_the_shutdown_and_resume_agents_fin
     assert [receipt.outcome for receipt in report.receipts] == ["done"] * 5
     back = _newest(crew.fleet.alpha, crew.reviewer.label)
     assert back.session_id == crew.reviewer.session_id and quit_choices.waiting() == ()
+    assert _is_on(crew.review, back), "it comes back, so the board never offered its task"
+
+
+def _is_on(task: TeamTask, agent: FleetAgent, *, for_days: int = 0) -> bool:
+    """Whether ``task`` is in progress, on ``agent``'s session, its claim good ``for_days`` more:
+    a paused agent's outlives any wait."""
+    now, until = _task(task), datetime.now(tz=UTC) + timedelta(days=for_days)
+    held = now.status == "doing" and now.claimed_by == agent.session_id
+    return held and now.claim_expires_at is not None and now.claim_expires_at > until
+
+
+@pytest.mark.parametrize("choice", ["stop", "restart"])
+@pytest.mark.parametrize(
+    "when", ["during the pauses", "before its session is closed", "after it", "every time"]
+)
+def test_an_agent_resumed_during_a_stop_keeps_its_task_and_counts_once(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch, when: str, choice: str
+) -> None:
+    """*Resume* on a reviewer's own page, partway through: it is stopped again and comes back to
+    its session. The stop's later looks released its claim, so the board offered its task to
+    others while it worked on it, and it read as two agents (board 13296, 13341)."""
+    pause, close = fleet_service.pause_agent, fleet_service._kill_fleet_sessions
+    resumed: list[str] = []
+
+    def resume(at: str) -> None:
+        waits = _newest(crew.fleet.alpha, crew.reviewer.label)
+        if waits.paused_at is None or at in resumed or when not in (at, "every time"):
+            return
+        resumed.append(at)
+        fleet_service.restart(
+            crew.fleet.alpha, waits.label, agent_id=waits.id, spawned_by="user", verb="resume"
+        )
+
+    def paused(*args: Any, **kwargs: Any) -> Any:
+        receipt = pause(*args, **kwargs)
+        resume("during the pauses")
+        return receipt
+
+    def closed(*args: Any, **kwargs: Any) -> None:
+        resume("before its session is closed")
+        close(*args, **kwargs)
+        resume("after it")
+
+    monkeypatch.setattr(fleet_service, "pause_agent", paused)
+    monkeypatch.setattr(fleet_service, "_kill_fleet_sessions", closed)
+    monkeypatch.setattr(quit_choices, "server_pid", lambda srv=None: None)
+
+    if choice == "stop":
+        stopped = quit_choices.stop_agents()
+        waits = _newest(crew.fleet.alpha, crew.reviewer.label)
+        assert waits.paused_at is not None and _is_on(crew.review, waits, for_days=1000)
+        assert len(stopped.recorded) == 5
+        quit_choices.bring_back_waiting()
+    else:
+        stopped = quit_choices.restart_agents().stopped
+
+    assert len(resumed) == (3 if when == "every time" else 1), "the premise"
+    exits = _events(crew.fleet.alpha, "agent_exited")
+    assert exits == [], "nothing finished: no manager is woken for it"
+    assert stopped.count == 5 and stopped.failed == [] and stopped.left == []
+    assert stopped.lines()[0] == "stopped 5 agents in 2 projects"
+    back = _newest(crew.fleet.alpha, crew.reviewer.label)
+    assert back.ended_at is None and back.session_id == crew.reviewer.session_id
+    assert _is_on(crew.review, back)
+
+
+def test_a_plain_shutdown_still_hands_the_tasks_back(crew: Crew) -> None:
+    """``rlx fleet shutdown`` is no quit of rlx's: nobody comes back, and the tasks are free."""
+    fleet_service.shutdown(None)
+
+    assert _task(crew.review).status == "todo" and _task(crew.review).claimed_by is None
+
+
+def test_a_shutdown_that_fails_every_time_is_said_once(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop looks again for agents started meanwhile, and here finds them each time."""
+    looks: list[int] = []
+
+    def fails(*args: Any, **kwargs: Any) -> Any:
+        looks.append(1)
+        raise RuntimeError("no disk")
+
+    monkeypatch.setattr(fleet_service, "pause_agent", fails)
+    monkeypatch.setattr(fleet_service, "shutdown", fails)
+
+    stopped = quit_choices.stop_agents()
+
+    assert len(looks) > 5 + 1, "the premise: the shutdown ran more than once"
+    assert stopped.failed.count(("the shutdown", "no disk")) == 1
+    assert sum("the shutdown" in line for line in stopped.lines()) == 1
+
+
+@pytest.mark.parametrize("refusal", [fleet_service.NoSuchAgent, fleet_service.FleetError])
+@pytest.mark.parametrize("row", ["written", "a moment away"])
+def test_an_agent_another_start_brought_back_is_said_to_run(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch, refusal: type[Exception], row: str
+) -> None:
+    """Two starts of one agent collide, a person's *Resume* and the return: one wins, and the
+    return is refused. It said of an agent that ran that its window was killed, or that it
+    stayed paused (board 13341)."""
+    quit_choices.stop_agents()
+    restart = fleet_service.restart
+    late: list[Any] = []
+
+    def beaten(project: ProjectInfo, label: str, **kwargs: Any) -> Any:  # noqa: F811
+        if kwargs["agent_id"] != crew.reviewer.id:
+            return restart(project, label, **kwargs)
+        theirs = {**kwargs, "spawned_by": "user"}
+        if row == "written":
+            restart(project, label, **theirs)
+        else:
+            late.append(lambda: restart(project, label, **theirs))
+        raise refusal(f"{label} was stopped meanwhile — its replacement's window was killed")
+
+    def under_way(since: datetime, **kwargs: Any) -> bool:
+        if not late:
+            return False
+        late.pop()()  # its row lands while the return waits for it
+        return True
+
+    monkeypatch.setattr(fleet_service, "restart", beaten)
+    monkeypatch.setattr(fleet_service, "starts_under_way", under_way)
+
+    brought = quit_choices.bring_back_waiting()
+
+    assert brought is not None
+    assert brought.running == [f"{crew.reviewer.label} (alpha)"]
+    assert (
+        brought.left == [] and brought.failed == [] and brought.lines() == ["brought back 4 agents"]
+    )
+    assert quit_choices.waiting() == ()
+
+
+def test_an_agent_no_start_brought_back_is_still_said_not_to_be(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quit_choices.stop_agents()
+
+    def refused(*args: Any, **kwargs: Any) -> Any:
+        raise fleet_service.FleetError("the Mac is low on memory")
+
+    monkeypatch.setattr(fleet_service, "restart", refused)
+
+    brought = quit_choices.bring_back_waiting()
+
+    assert brought is not None and len(brought.failed) == 5 and brought.running == []
+    assert len(quit_choices.waiting()) == 5
+
+
+def test_a_start_of_this_process_is_not_waited_for_as_another_s(crew: Crew) -> None:
+    """The return's own refused start leaves a record with no row, and this process runs on."""
+    began = datetime.now(tz=UTC) - timedelta(minutes=1)
+    record = launch_seal.read(crew.reviewer.id)
+    assert isinstance(record, launch_seal.LaunchRecord)
+    mine = record.model_copy(update={"id": "agt_refused", "starter": launch_seal.this_process()})
+    assert launch_seal.write(mine) is None
+
+    assert fleet_service.starts_under_way(began)
+    assert not fleet_service.starts_under_way(began, by_others=True)
+
+
+def test_another_process_s_stop_is_seen_and_nothing_is_kept(crew: Crew) -> None:
+    """For an open app to say why a pane went (``TerminalPane``)."""
+    assert not quit_choices.another_works()
+    with quit_choices._one_at_a_time():
+        assert quit_choices.another_works()
+    assert not quit_choices.another_works()
+    assert quit_choices.stop_agents().count == 5, "the question holds no lock"
 
 
 def test_the_captain_waits_and_comes_back_as_the_rest_do(

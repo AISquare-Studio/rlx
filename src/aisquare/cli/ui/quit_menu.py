@@ -347,6 +347,12 @@ def busy(app: App[Any]) -> str | None:
     return next((words[w.name] for w in app.workers if w.name in words and not w.is_finished), None)
 
 
+def another_works() -> bool:
+    """Whether a stop, restart or return of every agent runs in any process, for a pane it
+    closes to say so (``quit_choices.another_works``)."""
+    return quit_choices.another_works()
+
+
 def open_menu(app: App[Any], quit_now: Callable[[], Any]) -> None:
     """``Q``: the menu, then what was chosen. ``quit_now`` is the shell's own quit (``q``)."""
 

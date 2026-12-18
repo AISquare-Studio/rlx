@@ -723,6 +723,9 @@ class ShutdownReport:
     that the rest of the fleet was left as it was. Rows before it are ended and
     their claims released, committed row by row, so the report is owed even
     then — it travels on :class:`FleetInterrupted` (round 5)."""
+    keeps_claims: bool = False
+    """The agents it ends come back (``shutdown``'s ``coming_back``), so no claim of theirs is
+    released: offered to the board, the task of an agent that returns to it went to another."""
     late_scan_failed: str | None = None
     """Why the final re-read of live rows did not happen (a store that refused).
     A scan that did not run cannot vouch for anything, so every project in the
@@ -13984,6 +13987,7 @@ def _stop_row(
     reason: str | None = None,
     ended_by: EndedBy = "stopped",
     paused: bool = False,
+    keep_claims: bool = False,
 ) -> StopReceipt:
     """``/exit`` the agent in ``agent``'s pane, wait ``grace`` seconds, then kill its window.
 
@@ -14040,6 +14044,9 @@ def _stop_row(
     dialog's key), and takes the mark back once the row is ended or the stop raised
     (:func:`_mark_stopping`): a listing between the ``/exit`` and the end leaves the row to
     this stop, and the needs model rings for nothing.
+
+    ``keep_claims`` leaves the session's claims on it: rlx's own quit, which brings the agent
+    back (``shutdown``'s ``coming_back``).
 
     ``nudge=False`` is a RESTART's, as for :func:`_end_dead_rows`: the exit is
     still announced, but the manager is not woken for an agent that is coming
@@ -14289,11 +14296,12 @@ def _stop_row(
                     # bring back (#38; #274 delta review 2, m2).
                     if ended_by == "stopped":
                         current = store.mark_fleet_agent_stopped(current.id)
-                    return StopReceipt(
-                        current,
-                        *_release_or_say(store, current, why="agent stopped"),
-                        dismissed=dismissed,
+                    given = (
+                        ([], None)
+                        if keep_claims
+                        else _release_or_say(store, current, why="agent stopped")
                     )
+                    return StopReceipt(current, *given, dismissed=dismissed)
                 if current is not None and exited_here and handover:
                     # A hand-over's row is one no listing ends while its mark holds
                     # (`_handed_over`), so with the mark holding, whoever ended it meanwhile
@@ -14323,7 +14331,8 @@ def _stop_row(
             release_failed: str | None = None
             wakes = False
             if not handover:
-                released, release_failed = _release_or_say(store, ended, why="agent stopped")
+                if not keep_claims:
+                    released, release_failed = _release_or_say(store, ended, why="agent stopped")
                 wakes = _emit_exit(
                     store, ended, actor=actor, force=force, released=len(released), reason=reason
                 ) and not _managers_own(store, ended, actor)
@@ -15321,6 +15330,8 @@ def _release_in(store: ContextStore, agent: FleetAgent, report: ShutdownReport) 
     the release, not the report — and is NAMED in it (``release_failures``),
     where a ``suppress(Exception)`` used to leave the stuck claim unmentioned.
     """
+    if report.keeps_claims:
+        return
     released, failed = _release_or_say(store, agent, why="fleet shutdown")
     _count_release(report, agent, released, failed)
 
@@ -15545,6 +15556,7 @@ def _shutdown_row(
             placement=placement,
             beside=beside,
             actor=actor,
+            keep_claims=report.keeps_claims,
         )
     except NoSuchAgent as exc:
         _row_that_went_away(agent, str(exc), report)
@@ -16096,12 +16108,13 @@ def shutdown(
     grace: float = 5.0,
     forget: bool = False,
     actor: str | None = None,
-    keep_pauses: bool = False,
+    coming_back: bool = False,
 ) -> ShutdownReport:
     """Stop this project's live agents (every project's with ``project=None``). ``actor`` is
-    who asked, on each ``agent_exited`` (:func:`stop`'s). ``keep_pauses`` leaves every
-    ``fleet-paused`` signal as it is: for rlx's own quit, whose agents come back
-    (``services.quit_choices``), so a project the owner paused is still paused when they do.
+    who asked, on each ``agent_exited`` (:func:`stop`'s). ``coming_back`` is rlx's own
+    quit, whose agents come back (``services.quit_choices``): every ``fleet-paused`` signal and
+    every claim stays as it is, so a project the owner paused is still paused when they do, and
+    each is on its task still.
 
     The one place a row may be ended without tmux confirming its pane died. Every
     other path — ``stop``, ``reap`` — refuses that: a server that cannot be reached
@@ -16155,7 +16168,7 @@ def shutdown(
     tmux (round 28 of #257).
     """
     config = settings()
-    report = ShutdownReport()
+    report = ShutdownReport(keeps_claims=coming_back)
     # Where the run is, for the one sentence an interrupt owes: every
     # KeyboardInterrupt inside this function — before the first row, during a
     # row's stop, in the kill phase, the late scan or the pause pass — raises
@@ -16195,7 +16208,7 @@ def shutdown(
             )
             phase = "during the final scan for rows spawned during the shutdown"
             _record_late_rows(project, handled, report, config, snapshot=targets)
-            if not keep_pauses:
+            if not coming_back:
                 phase = "while reconciling the fleet-paused signals"
                 _clear_pause([current for current, _ in targets], report)
 
@@ -17839,14 +17852,18 @@ def end_cut_off_starts(agent: FleetAgent, since: datetime) -> int:
     return closed
 
 
-def starts_under_way(since: datetime) -> bool:
+def starts_under_way(since: datetime, *, by_others: bool = False) -> bool:
     """Whether any start recorded ``since`` has yet to write its row, its process running: what
     rlx's own quit (``services.quit_choices``) waits out, as a row written after its last look
     would name a window it closed, and the agent be on no list. A start refused in a process
-    that runs on reads so too, so the caller bounds its wait."""
+    that runs on reads so too, so the caller bounds its wait. ``by_others`` leaves out those of
+    this very process."""
     with suppress(sqlite3.Error, OSError):
         running = [
-            one for one in launch_seal.written_since(since) if not launch_seal.starter_gone(one)
+            one
+            for one in launch_seal.written_since(since)
+            if not launch_seal.starter_gone(one)
+            and not (by_others and one.starter is not None and one.starter.pid == os.getpid())
         ]
         if running:
             with store_session() as store:
@@ -19749,6 +19766,22 @@ def pause_agent(
                     actor=actor,
                 )
     return replace(receipt, agent=ended)
+
+
+def pause_over_a_stop(agent: FleetAgent) -> FleetAgent | None:
+    """Record ``agent``, which rlx's own quit has stopped through its shutdown, as paused
+    (``services.quit_choices``): as :func:`pause_agent` leaves one, so a *Resume agents* finds
+    it, no reap takes its tree, and its claims, which that shutdown kept (``coming_back``), are
+    leased to it for as long as it waits. ``None`` when its row had not ended."""
+    with store_session() as store:
+        ended = store.mark_fleet_agent_paused(agent.id, over_a_stop=True)
+        if ended is not None and ended.session_id is not None:
+            with suppress(sqlite3.Error):  # the board's courtesy; the row is paused either way
+                session = store.get_session(ended.session_id)
+                if session is not None and session.ended_at is None:
+                    store.end_session(ended.session_id, release_claims=False)
+                store.renew_leases(ended.session_id, _now() + PAUSED_LEASE)
+    return ended
 
 
 # --- every agent at once: ``fleet restart|stop --all``, ``fleet pause|resume`` and Settings ▸ Fleet

@@ -449,6 +449,30 @@ def test_q_waits_for_a_stop_of_every_agent(calls: Calls, monkeypatch: pytest.Mon
     assert any("the restart of every agent is still running" in line for line in told)
 
 
+@pytest.mark.parametrize("label", ["manager", None])
+def test_a_pane_another_process_s_stop_closes_says_so_in_plain_words(
+    calls: Calls, label: str | None
+) -> None:
+    """The menu bar's restart, with the app open: ``%17: (pane gone)`` told nobody anything."""
+
+    async def go(pilot: Pilot[None]) -> list[str]:
+        app = pilot.app
+        told = toast_log.record(app)
+        pane = TerminalPane()
+        await app.mount(pane)
+        pane.pane_id, pane.label = "%17", label
+        with quit_choices._one_at_a_time():  # the menu bar's, in its own process
+            pane._fail(PANE_GONE)
+        return told
+
+    told, _app = drive(go)
+    who = label or "This agent"
+    assert told == [
+        f"{who} stopped: rlx is stopping or restarting every agent, from the menu bar or "
+        "another window."
+    ]
+
+
 @pytest.mark.parametrize("held", [quit_menu.STOP_WORKER, quit_menu.RESTART_WORKER, None])
 def test_a_pane_the_stop_of_every_agent_closes_says_nothing_over_its_progress(
     calls: Calls, held: str | None
