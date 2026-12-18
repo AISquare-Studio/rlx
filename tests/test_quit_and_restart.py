@@ -50,6 +50,7 @@ from aisquare.core.workspace import project_id_for
 from aisquare.models import FleetAgent, ProjectInfo, TeamTask
 from aisquare.services import (
     agent_marks,
+    app_entry,
     board_words,
     come_back,
     quit_choices,
@@ -901,6 +902,9 @@ def test_the_menu_bar_asks_the_app_s_question_with_its_counts() -> None:
     assert stop.detail.endswith(quit_words.SERVICE_STAYS_OFF)
     assert "service stays off until you start it" in stop.detail
     assert "service" not in restart.detail, "a restart leaves it running"
+    # From here the old server's environment is carried over: no promise of a fresh one.
+    assert "with the environment it had. For a fresh one, restart them in rlx" in restart.detail
+    assert "with a fresh environment" in quit_words.RESTART_DETAIL, "the app's own"
 
 
 def test_on_linux_each_asks_in_a_submenu_with_its_count() -> None:
@@ -1176,6 +1180,47 @@ def test_the_menu_bar_s_quit_and_stop_stops_every_agent_then_the_service(
     assert handed == [["service", "stop"]]
 
 
+@pytest.mark.parametrize(
+    ("state", "said"),
+    [
+        ("left", "rlx's tmux server keeps running: it holds sessions rlx did not stop (mine)."),
+        ("unknown", "rlx's tmux server could not be asked (no answer)."),
+        ("ended", None),
+    ],
+)
+def test_the_menu_bar_says_the_old_server_runs_on(
+    handed: list[list[str]], monkeypatch: pytest.MonkeyPatch, state: Any, said: str | None
+) -> None:
+    """As the app does. After a restart, on its menu: nothing of that server is new. After a
+    quit, on the desktop: this menu goes with the service, which a session of the person's is
+    no reason to keep."""
+    server = quit_choices.ServerEnd(
+        state,
+        sessions=("mine",) if state == "left" else (),
+        detail="no answer" if state == "unknown" else None,
+    )
+    stopped = quit_choices.Stopped(server=server)
+    restarted = quit_choices.Restarted(stopped, quit_choices.BroughtBack())
+    monkeypatch.setattr(quit_choices, "stop_agents", lambda **_: stopped)
+    monkeypatch.setattr(quit_choices, "restart_agents", lambda **_: restarted)
+    shown: list[tuple[str, str, int]] = []
+
+    def on_the_desktop(text: str, *, title: str) -> bool:
+        shown.append((title, text, len(handed)))
+        return True
+
+    monkeypatch.setattr(app_entry, "say_on_the_desktop", on_the_desktop)
+    menu = _tray(["coder-1 (a)"], 1)
+
+    menu.act(RESTART_AGENTS_NOW)
+    assert menu.error == (None if said is None else f"Restart agents: {said}")
+    assert shown == [] and handed == []
+
+    menu.act(QUIT_AND_STOP_NOW)
+    assert handed == [["service", "stop"]] and menu.error is None
+    assert shown == ([] if said is None else [("The agents stopped, and rlx quit", said, 1)])
+
+
 def test_the_menu_bar_says_an_agent_the_restart_could_not_bring_back(
     handed: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1381,6 +1426,18 @@ def test_the_menu_bar_s_process_is_a_person_s_whoever_ran_the_service() -> None:
     assert agent_marks.agent_marks_in(env) == () and env["AISQUARE_HOME"] == "/a/home"
     persons = {"PATH": "/usr/bin", "AISQUARE_ROLE": "coder", "ANYTHING": "theirs"}
     assert agent_marks.persons_env(persons) == persons, "a person's shell is handed on as it is"
+
+
+def test_the_service_is_in_no_pane_whoever_s_shell_started_it() -> None:
+    """``TMUX`` outlives the pane it was set in: kept, it told the shutdown that the menu bar
+    ran inside the very server it was to end (review of #985)."""
+    from aisquare.services import service_login
+
+    pane = {"TMUX": "/private/tmp/tmux-501/asq,12,0", "TMUX_PANE": "%3"}
+
+    for shell in (_agent_s_shell(), {"PATH": "/usr/bin"}):
+        assert {"TMUX", "TMUX_PANE"}.isdisjoint(agent_marks.persons_env({**shell, **pane}))
+        assert {"TMUX", "TMUX_PANE"}.isdisjoint(service_login.service_env({**shell, **pane}))
 
 
 def _every_command(command: Any, path: tuple[str, ...] = ()) -> Iterator[tuple[Any, Any]]:

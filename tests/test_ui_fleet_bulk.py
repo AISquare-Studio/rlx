@@ -25,12 +25,18 @@ from textual.geometry import Offset
 from textual.pilot import Pilot
 from textual.widgets import Button, Static
 
-from aisquare.cli.ui import icons, sidebar
+from aisquare.cli.ui import icons, quit_menu, sidebar
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.sidebar import SettingsRow, SettingsSelected
 from aisquare.cli.ui.views.agent import AgentView
-from aisquare.cli.ui.views.fleet_bulk import BULK_WORKER, TITLE, ConfirmBulk, PickRow
+from aisquare.cli.ui.views.fleet_bulk import (
+    BULK_WORKER,
+    TITLE,
+    BulkAsked,
+    ConfirmBulk,
+    PickRow,
+)
 from aisquare.cli.ui.views.settings_hub import SettingsHubView
 from aisquare.core import tmux as tmux_core
 from aisquare.core.store import store_session
@@ -747,6 +753,53 @@ def test_a_quit_is_refused_while_the_run_goes_on_and_quits_once_it_ended(acted: 
         "a restart, stop, pause or resume of many agents is still running — quit when it ends"
     ]
     assert quit_after == 0
+
+
+@pytest.mark.parametrize("door", ["settings", "a card"])
+@pytest.mark.parametrize("worker", list(quit_menu.WORKER_WORDS))
+def test_no_action_on_many_starts_beside_the_quit_menus_work(
+    acted: Acted, worker: str, door: str
+) -> None:
+    """*Restart all…*, *Stop all…*, *Pause…* and *Resume…* beside the stop or restart of every
+    agent, or the start's return of those the last quit stopped: refused with what runs, as
+    those are refused beside these. Asked before the dialog, and again on its confirm: that
+    work may have started while it was up."""
+
+    async def go(pilot: Pilot[None]) -> tuple[bool, list[str], list[str]]:
+        app = _app(pilot)
+        told = toast_log.record(app)
+        gate = threading.Event()
+
+        def work() -> None:
+            app.run_worker(
+                lambda: gate.wait(10), name=worker, group=worker, thread=True, exit_on_error=False
+            )
+
+        async def ask(action: Any) -> None:
+            if door == "settings":
+                app.query_one(f"#fleet-{action}-all", Button).press()
+            else:
+                app.post_message(BulkAsked(action, "prj_a"))
+            await settle_page(app, group="nothing-runs-here")
+
+        await ask("pause")
+        dialog = app.screen
+        assert isinstance(dialog, ConfirmBulk), "the premise: it opens with nothing running"
+        work()
+        _confirm(dialog).press()
+        await settle_page(app, group="nothing-runs-here")
+        confirmed = [w.name for w in app.workers if w.name == BULK_WORKER]
+        for action in ("pause", "resume") if door == "a card" else ("restart", "stop"):
+            await ask(action)
+        opened = isinstance(app.screen, ConfirmBulk)
+        gate.set()
+        await settle(app)
+        return opened, confirmed, told
+
+    opened, confirmed, told = drive(go)
+    assert not opened and confirmed == [] and acted.calls == []
+    line = f"{quit_menu.WORKER_WORDS[worker]} is still running — wait for that first"
+    assert [t for t in told if "still running" in t] == [line] * 3
 
 
 def test_a_restart_of_all_is_told_per_agent_and_never_moves_the_view(acted: Acted) -> None:

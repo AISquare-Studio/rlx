@@ -998,6 +998,13 @@ class PlacedPane:
         (:func:`_dismissed`). Raises ``TmuxError`` as the tmux call does."""
         self.server().send_keys(self.pane_id, key)
 
+    def start_command(self) -> str:
+        """The command tmux started in it (``#{pane_start_command}``). Raises ``TmuxError`` as
+        the tmux call does."""
+        return self.server().run(
+            "display-message", "-p", "-t", self.pane_id, "#{pane_start_command}"
+        )
+
     def erase(self, typed: str) -> None:
         """Take back ``typed``, read unsent in the agent's input box, one Backspace for each
         character (:func:`undo_a_cut_off_stop`). Raises ``TmuxError`` as the tmux call does."""
@@ -7159,6 +7166,7 @@ def spawn(
             spec=launch_spec,
             session=session,
             label=picked,
+            starter=launch_seal.this_process(),
         )
         unrecorded = launch_seal.write(launch_record)
         if unrecorded is not None:
@@ -17805,32 +17813,54 @@ def end_cut_off_starts(agent: FleetAgent, since: datetime) -> int:
     of it, resuming the same session, on no list, and the next start made the project a second
     tmux session beside it.
 
-    Known by the launch record the start wrote before its window: one written ``since``, for
-    this project and label, with no row in the store. Its window is the one whose command names
-    that record's id or session; never a live row's. Never raises."""
-    cut_off: list[launch_seal.LaunchRecord] = []
+    A start is cut off when the launch record it wrote before its window, since ``since`` and
+    for this project and label, has no row in the store and the process that ran it is gone
+    (``launch_seal.starter_gone``). While that process runs the start is under way, a person's
+    *Resume* say, and is left alone: its window closed, its row would name a dead one. Asked
+    before the row is looked for, so a start that ends well in between is not taken for one cut
+    off. Never raises."""
     closed = 0
     with suppress(sqlite3.Error, TmuxError, OSError):
-        with store_session() as store:
-            cut_off = [
-                record
-                for record in launch_seal.written_since(since)
-                if (record.project_id, record.label) == (agent.project_id, agent.label)
-                and store.get_fleet_agent(record.id) is None
-            ]
-            held = {row.pane_id for row in store.live_fleet_agents()} if cut_off else set()
+        cut_off = [
+            record
+            for record in launch_seal.written_since(since)
+            if (record.project_id, record.label) == (agent.project_id, agent.label)
+            and launch_seal.starter_gone(record)
+        ]
         if not cut_off:
             return 0
-        named = {record.id for record in cut_off}
-        named |= {record.session.id for record in cut_off if record.session is not None}
-        srv = server()
-        listed = srv.run("list-panes", "-a", "-F", f"#{{pane_id}}{_SEP}#{{pane_start_command}}")
-        for line in listed.splitlines():
-            pane_id, _, command = line.partition(_SEP)
-            if pane_id not in held and any(name in command for name in named):
-                srv.kill_window(pane_id)
-                closed += 1
+        with store_session() as store:
+            cut_off = [one for one in cut_off if store.get_fleet_agent(one.id) is None]
+            live = {row.pane_id for row in store.live_fleet_agents()} if cut_off else set()
+        for pane in _windows_of(cut_off, live) if cut_off else []:
+            pane.kill()
+            closed += 1
     return closed
+
+
+def _windows_of(
+    cut_off: Sequence[launch_seal.LaunchRecord], live: Collection[str]
+) -> list[PlacedPane]:
+    """The windows the ``cut_off`` starts left on today's server: each in an ``asq-`` session,
+    the fleet's own (:func:`_swept_sessions`), named with the start's label, its command naming
+    the id of its record or of its session. Never a window in a session a person opened there,
+    nor a row's in ``live``."""
+    config = settings()
+    labels = {record.label for record in cut_off}
+    named = {record.id for record in cut_off}
+    named |= {record.session.id for record in cut_off if record.session is not None}
+    found: list[PlacedPane] = []
+    for address in _shutdown_sockets([], config):
+        for session in _swept_sessions(_server_at(address, config), address, config, skip=()):
+            for window in session.panes():
+                if window.name not in labels or window.pane_id in live:
+                    continue
+                pane = PlacedPane(
+                    session.address, window.pane_id, _now(), config, window.server_started
+                )
+                if any(name in pane.start_command() for name in named):
+                    found.append(pane)
+    return found
 
 
 def _exit_left_typed(agent: FleetAgent, rows: Sequence[str]) -> str:

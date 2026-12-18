@@ -3,9 +3,10 @@
 *Quit rlx* closes rlx and leaves the agents working, as it always did. *Quit rlx and stop
 agents* stops every agent rlx runs and ends its tmux server; the next time rlx opens, each one
 comes back with its session resumed, as after a reboot. *Restart agents* does both at once,
-on a new tmux server whose environment is taken from now (``services.quit_choices``).
+on a new tmux server: its environment is taken from now in the app, and from the old server in
+the menu bar (``services.quit_choices``).
 
-Both halves say the same thing, so the question each asks before it acts is built here: in
+Both halves ask the same thing, so the question each asks before it acts is built here: in
 the app (``cli.ui.quit_menu``) and in the menu bar's process (``services.tray``), which must
 not load the fleet (``tests/test_tray_imports.py``). Nothing here imports more than the
 product's name.
@@ -20,7 +21,6 @@ QUIT_AND_STOP = f"Quit {PRODUCT_NAME} and stop agents"
 RESTART_AGENTS = "Restart agents"
 
 QUIT_ABOUT = "The agents keep working."
-QUIT_AND_STOP_ABOUT = f"They stop now and come back, resumed, the next time {PRODUCT_NAME} opens."
 RESTART_AGENTS_ABOUT = "They stop and come back, resumed, on a new tmux server."
 
 STOP_AND_QUIT_BUTTON = f"Stop agents and quit {PRODUCT_NAME}"
@@ -96,6 +96,11 @@ def next_open(*, over_ssh: bool = False) -> str:
     return f"the next time {PRODUCT_NAME} opens{where}"
 
 
+def quit_and_stop_about(*, over_ssh: bool = False) -> str:
+    """What *Quit rlx and stop agents* does, under it in the app's menu."""
+    return f"They stop now and come back, resumed, {next_open(over_ssh=over_ssh)}."
+
+
 def stop_detail(*, over_ssh: bool = False) -> str:
     """What *Quit rlx and stop agents*'s confirm says under its question."""
     return (
@@ -114,3 +119,11 @@ RESTART_DETAIL = (
     "Each one stops and comes back with its session resumed, on a new tmux server with a "
     "fresh environment. An agent in the middle of a turn loses only that turn."
 )
+"""What *Restart agents*'s confirm says under its question in the app."""
+MENU_BAR_RESTART_DETAIL = (
+    "Each one stops and comes back with its session resumed, on a new tmux server with the "
+    f"environment it had. For a fresh one, restart them in {PRODUCT_NAME} itself. An agent in "
+    "the middle of a turn loses only that turn."
+)
+"""The same from the menu bar, whose restart carries the old server's environment over
+(``quit_choices.restart_agents``): a person restarting to drop a stale proxy does it in the app."""

@@ -265,7 +265,8 @@ in rlx's blue. Its menu:
 
   While either one runs, the menu says how far it is (*3 of 8 agents stopped*), and *Restart rlx*,
   *Quit rlx…* and these two are greyed until it's done. Only one runs at a time, whether the app or
-  the menu bar started it.
+  the menu bar started it. While the app runs one, its *Restart all…*, *Stop all…*, *Pause…* and
+  *Resume…* don't start either.
 
   An agent stays on the list of who comes back until it is back. If one can't start (the Mac is low
   on memory, or the agent limit is reached) or rlx is closed partway, it stays paused with its work,
@@ -276,7 +277,9 @@ in rlx's blue. Its menu:
   The app has the same three choices: press `Q` from the sidebar (or *Quit…* in the command
   palette). `q` still quits at once, leaving the agents working. Either way, only rlx's own
   agents and its own tmux server are stopped. A tmux server that still holds a session rlx did
-  not start keeps running, and rlx says so.
+  not start keeps running, and rlx says so: in the app, on the menu bar's menu after *Restart
+  agents…*, and on your desktop after its *Quit rlx and stop agents…*. Agents that come back on that
+  server have its old environment.
 
   Over SSH on a Mac, *Restart agents* is greyed: agents started from an SSH login can't read the
   Keychain, so none would come back. *Quit rlx and stop agents* works there, and the agents come
@@ -285,7 +288,7 @@ in rlx's blue. Its menu:
   Both are for people. No rlx command runs them, so an agent cannot ask for them from its
   shell, and inside an agent (any process carrying the marks rlx or the agent puts on it) they
   are refused with nothing stopped. The service itself is always yours: started from an agent's
-  shell, it drops that agent's marks, so the menu bar works for you.
+  shell, it drops that agent's marks and the tmux pane it was in, so the menu bar works for you.
 - Two lines say how many agents are running and how many accounts have room.
 
 **Opening rlx with a double-click.** On Linux, activating the icon opens rlx (a double-click, or

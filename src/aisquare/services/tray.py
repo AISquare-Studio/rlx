@@ -237,7 +237,8 @@ class Question:
 
 def question_for(action: str, summary: Summary) -> Question:
     """The question ``action`` (one of :data:`ASKS`) asks, as ``summary`` counts the agents:
-    the same line the app's *Quit…* menu asks (``services.quit_words``)."""
+    the same line the app's *Quit…* menu asks (``services.quit_words``), and under it what it
+    does from here, where a restart's environment is the old server's."""
     agents, projects = summary.count, summary.projects or 0
     if action == QUIT_AND_STOP:
         return Question(
@@ -248,7 +249,7 @@ def question_for(action: str, summary: Summary) -> Question:
     if action == RESTART_AGENTS:
         return Question(
             quit_words.restart_question(*summary.to_restart),
-            quit_words.RESTART_DETAIL,
+            quit_words.MENU_BAR_RESTART_DETAIL,
             quit_words.RESTART_BUTTON,
         )
     title, detail = quit_question(summary.agents, summary.count)
@@ -527,6 +528,10 @@ def _said(trouble: Sequence[tuple[str, str]]) -> str:
     return "; ".join(f"{who}: {why}" for who, why in trouble)
 
 
+def _sentence(said: str) -> str:
+    return f"{said.removesuffix('.')}."
+
+
 @dataclass
 class Tray:
     """What a backend draws and calls: the menu as it opens, and each row's action. The
@@ -709,8 +714,10 @@ class Tray:
         stop, in this process, then the service stopped as *Quit rlx* stops it, this tray with
         it. The service runs on, and the menu's next line says why, when it was refused
         (``quit_choices.Refused``, nothing stopped) or an agent could not be stopped: quitting
-        then would leave that agent running with nobody told."""
-        from aisquare.services import quit_choices  # the fleet: loaded once a person asks
+        then would leave that agent running with nobody told. A tmux server that runs on with a
+        session of the person's is no reason to stay; it is said on the desktop, as this menu
+        goes with the service."""
+        from aisquare.services import app_entry, quit_choices  # the fleet: once a person asks
 
         try:
             stopped = quit_choices.stop_agents(on_step=self._heard)
@@ -729,12 +736,17 @@ class Tray:
             _spawn_rlx(list(COMMANDS[QUIT_NOW]))
         except (OSError, ValueError) as exc:
             self.error = f"The agents stopped, but {PRODUCT_NAME} could not quit: {exc}"
+            return
+        if stopped.server.stays:
+            title = f"The agents stopped, and {PRODUCT_NAME} quit"
+            app_entry.say_on_the_desktop(_sentence(stopped.server.said()), title=title)
 
     def restart_agents(self) -> None:
         """*Restart agents*, said yes to: ``quit_choices.restart_agents``, the app's own, in
         this process. The menu's next line says why it was refused (``quit_choices.Refused``,
         nothing stopped), or which agents were not stopped or not brought back, and that those
-        are kept."""
+        are kept; and that the old tmux server runs on, when it does: the agents are on it
+        again, and nothing of it is new."""
         from aisquare.services import quit_choices  # the fleet: loaded once a person asks
 
         try:
@@ -749,8 +761,14 @@ class Tray:
             return
         stopped, brought = restarted.stopped, restarted.brought
         trouble = [*stopped.failed, *stopped.left, *brought.failed]
-        kept = f". {quit_words.try_again(len(brought.failed))}" if brought.failed else ""
-        self.error = f"{quit_words.RESTART_AGENTS}: {_said(trouble)}{kept}" if trouble else None
+        said = []
+        if trouble:
+            said.append(_sentence(_said(trouble)))
+        if brought.failed:
+            said.append(quit_words.try_again(len(brought.failed)))
+        if stopped.server.stays:
+            said.append(_sentence(stopped.server.said()))
+        self.error = f"{quit_words.RESTART_AGENTS}: {' '.join(said)}" if said else None
 
     def act(self, action: str) -> None:
         """Do what a row's ``action`` names; what went wrong is the menu's next line."""

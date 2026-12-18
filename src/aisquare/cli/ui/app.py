@@ -224,7 +224,7 @@ from aisquare.cli.ui.views.fleet_bulk import (
     ConfirmBulk,
     agent_toast,
     applicable,
-    bulk_running,
+    may_not_start,
     report_toast,
 )
 from aisquare.cli.ui.views.project import ProjectView
@@ -4236,23 +4236,18 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         (:class:`ConfirmBulk`, which reads that project's agents), then ``fleet pause`` or
         ``fleet resume`` of the project on what it showed, off the UI thread, a toast per agent
         as it is done and one that sums it up — Settings ▸ Fleet's, for one project. Never
-        beside another restart, stop, pause or resume of many agents (``bulk_running``)."""
+        beside another restart, stop, pause or resume of many agents, the *Quit…* menu's
+        included (``fleet_bulk.may_not_start``)."""
         project = self.snapshot.project(event.project_id) if self.snapshot else None
         if project is None:
             self.notify("that project is no longer listed", severity="warning", timeout=4)
             return
-        if bulk_running(self):
-            self.notify(
-                "agents are being restarted, stopped, paused or resumed — wait for that first",
-                severity="warning",
-                timeout=5,
-                markup=False,
-            )
+        if may_not_start(self):
             return
         action, target = event.action, project
 
         def confirmed(plan: fleet_service.BulkPlan | None) -> None:
-            if plan is None or not plan.acts or bulk_running(self):
+            if plan is None or not plan.acts or may_not_start(self):
                 return
 
             def tell(receipt: fleet_service.BulkReceipt) -> None:

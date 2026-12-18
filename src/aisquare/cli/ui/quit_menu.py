@@ -52,7 +52,7 @@ RESTART_AGENTS = "restart-agents"
 
 CHOICES: tuple[tuple[str, str, str], ...] = (
     (QUIT, quit_words.QUIT, quit_words.QUIT_ABOUT),
-    (QUIT_AND_STOP, quit_words.QUIT_AND_STOP, quit_words.QUIT_AND_STOP_ABOUT),
+    (QUIT_AND_STOP, quit_words.QUIT_AND_STOP, quit_words.quit_and_stop_about()),
     (RESTART_AGENTS, quit_words.RESTART_AGENTS, quit_words.RESTART_AGENTS_ABOUT),
 )
 """Each choice's id, its words and what it does, in the menu's order."""
@@ -189,6 +189,10 @@ class QuitMenu(ModalScreen[QuitChoice | None]):
             options.disable_option(QUIT_AND_STOP)
             options.disable_option(RESTART_AGENTS)
         elif self.plan.no_restart is not None:
+            options.replace_option_prompt(
+                QUIT_AND_STOP,
+                _option(quit_words.QUIT_AND_STOP, quit_words.quit_and_stop_about(over_ssh=True)),
+            )
             options.replace_option_prompt(
                 RESTART_AGENTS, _option(quit_words.RESTART_AGENTS, self.plan.no_restart)
             )
@@ -335,7 +339,8 @@ def _progress_over(app: App[Any]) -> None:
 def busy(app: App[Any]) -> str | None:
     """What would run beside a stop or restart of every agent, in a toast's words, else
     ``None``: one of the menu's own, or Settings ▸ Fleet's restart, stop, pause or resume of
-    many agents (``fleet_bulk.BULK_WORKER``)."""
+    many agents (``fleet_bulk.BULK_WORKER``). Those hold off for these in turn
+    (``fleet_bulk.may_not_start``)."""
     from aisquare.cli.ui.views.fleet_bulk import BULK_WORKER
 
     words = {**WORKER_WORDS, BULK_WORKER: "a restart, stop, pause or resume of many agents"}

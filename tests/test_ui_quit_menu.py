@@ -300,12 +300,12 @@ def test_over_ssh_restart_agents_alone_is_greyed_with_the_reason_and_refused(
     monkeypatch.setattr(login_session, "remote_session", lambda: True)
     calls.plan = quit_choices.Plan(running=_agents(), no_restart=quit_choices.no_restart_line())
 
-    async def go(pilot: Pilot[None]) -> tuple[list[bool], str, str, list[str]]:
+    async def go(pilot: Pilot[None]) -> tuple[list[bool], list[str], str, list[str]]:
         told = toast_log.record(pilot.app)
         menu = await _open(pilot)
         options = menu.query_one(OptionList)
         disabled = [options.get_option_at_index(i).disabled for i in range(3)]
-        about = str(options.get_option(quit_menu.RESTART_AGENTS).prompt)
+        about = [str(options.get_option_at_index(i).prompt) for i in (1, 2)]
         await _choose(pilot, menu, quit_menu.QUIT_AND_STOP)
         detail = shown(menu.query_one("#quit-detail", Static))
         await pilot.press("escape")
@@ -317,7 +317,11 @@ def test_over_ssh_restart_agents_alone_is_greyed_with_the_reason_and_refused(
 
     (disabled, about, detail, told), _app = drive(go)
     assert disabled == [False, False, True]
-    assert about == f"Restart agents\n{quit_words.RESTART_OVER_SSH}"
+    assert about == [
+        "Quit rlx and stop agents\nThey stop now and come back, resumed, the next time rlx opens "
+        "on the Mac itself, not over SSH.",
+        f"Restart agents\n{quit_words.RESTART_OVER_SSH}",
+    ]
     assert "the next time rlx opens on the Mac itself, not over SSH" in detail
     assert told == [quit_words.RESTART_OVER_SSH] and calls.restarts == 0
 

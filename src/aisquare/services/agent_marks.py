@@ -3,7 +3,8 @@ an agent's (QR1).
 
 *Quit rlx and stop agents* and *Restart agents* are for people, so they refuse in a process
 that carries one (``services.quit_choices``). The service is a person's whoever's shell started
-it, so it starts with none of them (:func:`persons_env`): its menu bar is clicked by the person.
+it, so it starts with none of them (:func:`persons_env`), and in no pane of tmux: its menu bar
+is clicked by the person.
 """
 
 from __future__ import annotations
@@ -49,12 +50,21 @@ def agent_marks_in(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
     return tuple(name for name in every_mark() if source.get(name, "").strip())
 
 
+PANE_VARS = ("TMUX", "TMUX_PANE")
+"""What tmux sets in a pane: the server it is on, and which pane it is."""
+
+
 def persons_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
     """``env`` (this process's) as the service runs in it: as it is from a person's shell, and
     from an agent's, what rlx hands a tmux server it starts there
     (``core.spawn.tmux_client_env``: no seat, no agent's home, the ``TMPDIR`` from before its
-    launch) without the marks left. An agent that starts the service is no agent's menu bar."""
-    source = dict(os.environ if env is None else env)
+    launch) without the marks left. An agent that starts the service is no agent's menu bar.
+
+    Never :data:`PANE_VARS`, whoever's shell it was: the service outlives the pane it was
+    started from and is in none. Kept, they told ``fleet.shutdown`` it ran inside rlx's own
+    tmux server, so the menu bar's *Restart agents* never got a new one (review of #985)."""
+    here = os.environ if env is None else env
+    source = {name: value for name, value in here.items() if name not in PANE_VARS}
     if not agent_marks_in(source):
         return source
     return {

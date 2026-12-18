@@ -19,13 +19,14 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
+from aisquare.core import launch_seal
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError
 from aisquare.models import FleetAgent, ProjectInfo
@@ -208,15 +209,17 @@ def team(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Team]:
         fleet_service.server().kill_server()
 
 
-def _child(code: str) -> subprocess.Popen[str]:
-    """rlx in a process of its own, as a person's: the app's, or the menu bar's."""
+def _child(code: str, *args: str, shell: Mapping[str, str] | None = None) -> subprocess.Popen[str]:
+    """rlx in a process of its own, as a person's: the app's, or the menu bar's, whose service
+    a shell with ``shell``'s variables too started."""
     place = os.environ["TMUX_TMPDIR"]
     return subprocess.Popen(
-        [sys.executable, "-c", PRELUDE + code, place],
+        [sys.executable, "-c", PRELUDE + code, place, *args],
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        env=agent_marks.persons_env(),
+        env=agent_marks.persons_env({**os.environ, **(shell or {})}),
     )
 
 
@@ -340,3 +343,157 @@ def test_two_restarts_from_two_processes_lose_nobody(team: Team) -> None:
     ), (said, err)
     assert first.returncode == 0 and out.strip().endswith("4 of 4 agents back"), (out, first_err)
     _everyone_is_up_once_and_at_home(team)
+
+
+A_RESUME_HELD_BEFORE_ITS_ROW = """
+from aisquare.core import launch_seal
+from aisquare.core.store import store_session
+placed = launch_seal.placed
+def held(agent_id, window):
+    print(window.pane_id, flush=True)  # its window is open and its agent starts; no row yet
+    sys.stdin.readline()
+    return placed(agent_id, window)
+launch_seal.placed = held
+with store_session() as store:
+    row = store.get_fleet_agent(sys.argv[2])
+fleet.restart(fleet.project_of(row), row.label, agent_id=row.id, spawned_by="user", verb="resume")
+"""
+"""A person's *Resume* of one paused agent, from an rlx of their own: it waits for a line before
+it records where its window is and writes its row."""
+
+
+def _a_resume_under_way(agent: FleetAgent) -> tuple[subprocess.Popen[str], str]:
+    """A person's *Resume* of ``agent``, held between its window and its row, and the window."""
+    child = _child(A_RESUME_HELD_BEFORE_ITS_ROW, agent.id)
+    assert child.stdout is not None
+    pane = child.stdout.readline().strip()
+    assert pane.startswith("%"), (pane, child.communicate(timeout=60))
+    return child, pane
+
+
+def _row(agent_id: str) -> FleetAgent:
+    with store_session() as store:
+        row = store.get_fleet_agent(agent_id)
+    assert row is not None
+    return row
+
+
+def _runs(pane: str) -> bool:
+    facts = fleet_service.server().pane_facts(pane)
+    return facts is not None and not facts.dead
+
+
+def test_a_start_under_way_keeps_its_window(team: Team) -> None:
+    """A person's *Resume* of an agent the start is about to bring back. Until it writes its
+    row it looks just like a start that was cut off, and its window was closed under it: the
+    row then named a dead window, and the agent was on no list (review of #985, round 2)."""
+    quit_choices.stop_agents()
+    agent = _row(team.agents[0].id)
+    since = next(k.at for k in quit_choices.waiting() if k.agent_id == agent.id)
+    child, pane = _a_resume_under_way(agent)
+
+    closed = fleet_service.end_cut_off_starts(agent, since)
+
+    assert closed == 0 and _runs(pane), "its window survives"
+    out, err = child.communicate("go on\n", timeout=120)
+    assert child.returncode == 0, (out, err)
+    assert _runs(pane) and agent.id not in {k.agent_id for k in quit_choices.waiting()}
+    assert len(_the_next_start().resumed) == 3
+    _everyone_is_up_once_and_at_home(team)
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["a project's first", "its last"])
+def test_a_resume_beside_the_next_start_loses_nobody(team: Team, which: int) -> None:
+    """The same, through the whole return: one of the two starts wins, the other is refused and
+    closes the window it opened itself, and each agent runs once."""
+    quit_choices.stop_agents()
+    child, pane = _a_resume_under_way(_row(team.agents[which].id))
+
+    _the_next_start()
+
+    assert _runs(pane), "the person's start is still under way"
+    _out, err = child.communicate("go on\n", timeout=120)
+    assert child.returncode == 1 and "its replacement's window was killed" in err, err
+    _everyone_is_up_once_and_at_home(team)
+
+
+def test_a_start_that_ends_as_it_is_asked_about_keeps_its_window(
+    team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its process writes the row and is gone: gone with a row is a start that ended well, so
+    the process is asked about before the row is looked for, never after."""
+    quit_choices.stop_agents()
+    agent = _row(team.agents[0].id)
+    since = next(k.at for k in quit_choices.waiting() if k.agent_id == agent.id)
+    child, pane = _a_resume_under_way(agent)
+    gone = launch_seal.starter_gone
+
+    def ends_now(record: launch_seal.LaunchRecord) -> bool:
+        assert not gone(record), "the premise: it runs"
+        child.communicate("go on\n", timeout=120)
+        assert gone(record)
+        return True
+
+    monkeypatch.setattr(launch_seal, "starter_gone", ends_now)
+
+    assert fleet_service.end_cut_off_starts(agent, since) == 0
+    assert child.returncode == 0 and _runs(pane)
+
+
+def test_only_the_window_a_cut_off_start_left_is_closed(team: Team) -> None:
+    """On rlx's server beside it, each with the same session in its command: a live row's window
+    of that very label, and two a person opened, one in a session of their own under the
+    agent's name and one by hand in the project's. All three run on."""
+    srv = fleet_service.server()
+    quit_choices.stop_agents()
+    agent = _row(team.agents[0].id)
+    since = next(k.at for k in quit_choices.waiting() if k.agent_id == agent.id)
+    child, left = _a_resume_under_way(agent)
+    child.kill()
+    child.communicate(timeout=60)
+    assert _runs(left), "the premise: it runs on, on no list"
+    back = fleet_service.restart(
+        fleet_service.project_of(agent), agent.label, agent_id=agent.id, verb="resume"
+    ).started
+    theirs = ["--", "sh", "-c", f"sleep 600; : claude --resume {agent.session_id}"]
+    srv.run("new-session", "-d", "-s", "mine", "-n", agent.label, *theirs)
+    home = srv.run("display-message", "-p", "-t", back.pane_id, "#{session_name}").strip()
+    srv.run("new-window", "-d", "-t", f"{home}:", "-n", "by-hand", *theirs)
+    listed = srv.run("list-panes", "-a", "-F", "#{pane_id} #{pane_start_command}").splitlines()
+    named = [line.split()[0] for line in listed if str(agent.session_id) in line]
+    assert len(named) == 4 and {left, back.pane_id} <= set(named), "the premise: each names it"
+
+    assert fleet_service.end_cut_off_starts(agent, since) == 1
+
+    assert not _runs(left)
+    assert all(_runs(pane) for pane in named if pane != left)
+
+
+@pytest.mark.parametrize("stays", [False, True], ids=["alone", "beside a person's session"])
+def test_a_menu_bar_started_from_a_pane_of_rlx_s_own_gets_a_new_server(
+    team: Team, stays: bool
+) -> None:
+    """``rlx service start`` typed in an agent's pane, or an agent's doing: the service kept
+    ``TMUX``, so the shutdown read its menu bar as a window of the very server it was to end.
+    Nothing was taken down, and *Restart agents* gave nobody a new server."""
+    srv = fleet_service.server()
+    if stays:
+        srv.run("new-session", "-d", "-s", "mine", "--", "sleep", "600")
+    old = quit_choices.server_pid()
+    pane = {"TMUX": f"{srv.socket_path()},{old},0", "TMUX_PANE": team.agents[0].pane_id}
+
+    child = _child(
+        "done = quit_choices.restart_agents(carry_environment=True)\n"
+        "print(done.new_server, done.stopped.server.said())\n",
+        shell=pane,
+    )
+    out, err = child.communicate(timeout=120)
+
+    if stays:
+        assert out.strip() == (
+            "False rlx's tmux server keeps running: it holds sessions rlx did not stop (mine)"
+        ), (out, err)
+        assert quit_choices.server_pid() == old
+    else:
+        assert out.strip() == "True rlx's tmux server ended", (out, err)
+        _everyone_is_up_once_and_at_home(team)

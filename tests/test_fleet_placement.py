@@ -79,10 +79,6 @@ MADE: dict[str, dict[str, str]] = {
             "before a switch or the automatic hand-over stops its agent (0.9.2's #20, "
             "`_refuse_a_server_start_from_ssh`; review r36 of #113, finding 1); nothing named"
         ),
-        "end_cut_off_starts": (
-            "today's socket, where a start of rlx's own restart opens its window, so where one "
-            "that was cut off left it (QR1)"
-        ),
     },
     "services/diagnostics.py": {
         "_check_tmux": "the default socket: is tmux installed, which version",
@@ -131,13 +127,6 @@ ACTS: dict[str, dict[str, str]] = {
         "_kill_unrecorded": (
             "kills the window this spawn's own `spawn_window` just made, by the pane tmux "
             "answered, when its place or its row could not be recorded"
-        ),
-        "end_cut_off_starts": (
-            "`list-panes -a`, then kills a window that answer listed: one whose command names "
-            "the id or session of a launch record written since the stop, for the label about to "
-            "start again, whose start was cut off before it wrote its row. The store only ever "
-            "spares a window by naming it (a live row's pane), and is asked whether that record "
-            "has a row (QR1)"
         ),
         "_activity_times": "`list-panes -a`: every pane of a server, no pane or session named",
         "_server_at": "`.at(path)`: an `_Address`'s path, minted from a record (MINTS)",
@@ -261,6 +250,10 @@ MINTS: dict[tuple[str, str], str | None] = {
     ("_indexed_sessions", "PlacedSession"): "place.session_id",
     ("_legacy_panes", "PlacedPane"): "place.pane_id",
     ("_recordless_pane", "PlacedPane"): "window.pane_id",
+    # The window of a start that was cut off before its row (QR1): listed by tmux in an `asq-`
+    # session of today's server, its command naming a launch record whose starting process is
+    # gone (`launch_seal.starter_gone`). The store only ever spares one.
+    ("_windows_of", "PlacedPane"): "window.pane_id",
     ("PlacedPane.holding_session", "PlacedSession"): "session_id",
     ("_listed_session", "PlacedSession"): "name",
     ("_address", "_Address"): None,

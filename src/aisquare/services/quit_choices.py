@@ -310,6 +310,11 @@ class ServerEnd:
         """Whether no server of rlx's runs now: the next agent starts a new one."""
         return self.state in ("ended", "none")
 
+    @property
+    def stays(self) -> bool:
+        """Whether it runs on after the stop, or may: what a person is told (:meth:`said`)."""
+        return self.state in ("left", "unknown")
+
     def said(self) -> str:
         if self.state == "ended":
             return "rlx's tmux server ended"
