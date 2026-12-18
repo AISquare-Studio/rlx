@@ -36,6 +36,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An Amazon Ergo account's bridge keeps running when rlx's own check of it fails on your
   machine's side,** such as a firewall refusing a connection to it or the network saying it is
   down. Such a failure used to end a healthy bridge and cut the turn it was answering.
+- **An agent whose worktree `rlx tidy` or `rlx fleet reap` freed restarts where it left off,**
+  on the commit it was on. A reviewer or tester that had checked out a commit was refused,
+  and so was an agent whose branch went with its worktree because it held nothing new. Its
+  first message says what is not in the new worktree: what git ignores, such as a virtual
+  environment.
+- **A finished agent that was woken and has no task frees its seat again** once it has had its
+  turn and has nothing left to read or run. One note to a role can wake several, and each kept
+  its seat until it wrote a new result. A task added for a role no longer keeps an idle coder
+  whose own task is in review from being stopped.
+- **Usage keeps the plan an account had when a moved agent's turn ran on it.** A later plan
+  change, or a login that could not be read, used to change a day already counted and, with
+  usage sharing on, send it again. A session you resume by hand after a fresh hand-over counts
+  under its own account, not the replacement's, and the Accounts block says why its sessions
+  can add up to more than the total.
+- **The Doctor and the board also name a server an ended agent left running when it renames
+  itself,** as Next.js's does.
+- **On Windows, removing an unfinished persona copy never follows a junction put in its place
+  meanwhile,** and indexing a project whose packages are linked to each other with junctions
+  no longer goes round them.
 
 ## [0.10.5] - 2026-12-15
 

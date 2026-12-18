@@ -6138,9 +6138,9 @@ def spawn(
     names, never put on the branch today's task and codename would name; gone, it is
     made again on ``own_branch``, the branch the replaced row recorded it on, or the commit
     it was left on, ``own_left`` (:func:`_worktree_for`). ``board_and_hub`` is such a
-    replacement's too: the board it reads and records in turn, and the hub its window is given to resolve it, as
-    :func:`_board_and_hub` answered before the replaced agent was stopped; the task is
-    looked up there. A new agent reads the board this process gives it
+    replacement's too: the board it reads and records in turn, and the hub its window is
+    given to resolve it, as :func:`_board_and_hub` answered before the replaced agent was
+    stopped; the task is looked up there. A new agent reads the board this process gives it
     (:func:`_spawn_board_and_hub`): the board under the hub this process honours, or
     under ``hub`` when the caller names one, ``""`` for none. ``session`` is what the
     replaced agent's record holds of the session a replacement resumes, carried into the
@@ -19641,8 +19641,8 @@ def _fork_point(
     it was on no branch (:data:`LEFT_ON`), else the tip of the branch its row recorded (review
     of #240, R1-F7: an exited source whose worktree was removed gave ``None``, and the fork was
     cut at the checkout's HEAD while it resumed a conversation about commits it lacked).
-    Neither there, the fork starts at the checkout's HEAD, and its receipt says so. ``tree`` is the source's as its launch record names it
-    (#113), never the row's column."""
+    Neither there, the fork starts at the checkout's HEAD, and its receipt says so. ``tree``
+    is the source's as its launch record names it (#113), never the row's column."""
     head = _head_of(tree) if tree.is_dir() else None
     if head is not None:
         return head
