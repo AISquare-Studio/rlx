@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from rich.table import Table
 from rich.text import Text
 
@@ -94,6 +96,19 @@ def emit_usage_stats(stats: UsageStats) -> None:
             "not in the cost"
         )
     console.print(Text(f"\n{_prices_dated(stats)}", style="dim"))
+
+
+def emit_compressed_note(sessions: Mapping[str, int]) -> None:
+    """One dim line an agent for its sessions that are in no figure because it keeps them
+    compressed (``usage_stats.compressed_in``); nothing where there is none."""
+    for agent, count in sessions.items():
+        what = (
+            f"1 older {agent} session is stored compressed by {agent} and isn't counted"
+            if count == 1
+            else f"{count:,} older {agent} sessions are stored compressed by {agent} "
+            "and aren't counted"
+        )
+        stdout_console().print(Text(what, style="dim"))
 
 
 def _prices_dated(stats: UsageStats) -> str:

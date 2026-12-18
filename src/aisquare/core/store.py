@@ -1962,6 +1962,7 @@ class ContextStore(Protocol):
     ) -> list[UsageTurnRow]: ...
     def session_runs(self, session_id: str | None = None) -> dict[str, SessionRuns]: ...
     def usage_transcripts(self) -> dict[str, str]: ...
+    def usage_files_read(self, names: Collection[str]) -> set[str]: ...
     def fleet_activity(
         self, since: datetime, until: datetime
     ) -> tuple[list[tuple[datetime, str, str | None]], list[tuple[datetime, str | None]]]: ...
@@ -4959,6 +4960,21 @@ class SqliteStore:
             "WHERE transcript_path IS NOT NULL"
         ).fetchall()
         return {row["transcript_path"]: row["session_id"] for row in rows}
+
+    def usage_files_read(self, names: Collection[str]) -> set[str]:
+        """Which of the transcript file ``names`` a session row was counted from: the files its
+        scan state has read (``usage_tally.Tally.offsets``), its subagents' among them, and its
+        own transcript's. By name, as a home may be reached by another path since."""
+        wanted = set(names)
+        read: set[str] = set()
+        if not wanted:
+            return read
+        for row in self._conn.execute("SELECT transcript_path, state FROM usage_session"):
+            files = [row["transcript_path"]] if row["transcript_path"] else []
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                files += json.loads(row["state"])["offsets"]
+            read |= wanted.intersection(Path(file).name for file in files)
+        return read
 
     def unattributed_usage(self, limit: int = 5_000) -> list[SessionUsage]:
         """Sessions whose repository was never noted (recorded before it was), or whose account

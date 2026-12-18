@@ -249,6 +249,19 @@ _TOOLS_OFF = (
     "-c",
     'web_search="disabled"',
 )
+#: The first release rlx gives ``--disable hooks``: Codex ends on a feature it does not know, and
+#: up to 0.128.0 this one was ``codex_hooks`` (its ``features/src/lib.rs``; ``hooks`` at 0.129.0,
+#: whose pre-releases are left out).
+_HOOKS_FEATURE_FROM = (0, 130, 0)
+
+
+def _release(version: str | None) -> tuple[int, ...]:
+    """``version``'s three numbers (``0.177.4``, ``0.178.0-alpha.1``), ``()`` for one that is not
+    known, which is before every release."""
+    found = re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
+    return tuple(map(int, found.groups())) if found is not None else ()
+
+
 #: A ``-c`` key splits on every dot, so an MCP server's name in one is a bare TOML key.
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 #: aisquare's Codex plugin (``plugins/codex``), by the name ``codex plugin add
@@ -631,6 +644,8 @@ def input_text(lines: Sequence[str]) -> str | None:
         (index for index in range(len(under) - 1, -1, -1) if _STATUS_ROW.match(under[index])), None
     )
     if status is not None:
+        if any(row.lstrip().startswith(_CHEVRON) for row in under[status:]):
+            return None  # a view is drawn past it: this composer is not the last one drawn
         under = under[:status]  # what Codex draws past its status row is not the composer's
     if any(not row.startswith("  ") and not _RULE.fullmatch(row.strip()) for row in under):
         return None
@@ -661,6 +676,50 @@ _SCROLLED = re.compile(r"\s*[\u2191\u2193]$")
 #: right-aligned ``100% context left`` alone), and a dialog's key hint can have its shape
 #: (``enter continue · esc use session ·``): the dialog guard asks for our text either way.
 _STATUS_ROW = re.compile(r"^  [^\s\u00b7]+(?: [^\s\u00b7]+)? \u00b7 \S")
+
+
+def view_on_screen(rows: Sequence[str]) -> bool:
+    """Whether the last chevron (U+203A) on ``rows``, Codex's visible screen, is a view's and not
+    its composer's (``AgentScreen.view_on_screen``): a view of Codex's own is drawn where the
+    composer was, whatever the pane's size.
+
+    Codex draws its composer's chevron at the margin, the text after it (``chat_composer.rs``).
+    A view draws one too, on the option it has chosen (``1. Yes, proceed (y)``, at the margin;
+    a question's options two in) or before an input of its own, indented (a question's notes,
+    ``Add notes``; a freeform question's). How many rows its options and its key hint wrap onto,
+    and which of them a short pane cuts, depends on the pane (``tests/codex_views.py`` lays them
+    out as Codex does); the last chevron does not. The first row the composer shows of a scrolled
+    text can start ``7. `` as well, and a row of that text under it with a chevron, as a message
+    that quotes a prompt has: Codex marks that first row (:data:`_SCROLLED`).
+
+    A draft that starts ``1. `` has this shape too, as does one whole on the screen that quotes a
+    prompt, so the dialog guard asks it only of what is not our own text
+    (``services.captain.screen.typing_refused``)."""
+    last = next((at for at in _from_the_end(rows) if rows[at].lstrip().startswith(_CHEVRON)), None)
+    if last is None:
+        return False
+    if rows[last].startswith(_CHEVRON):
+        chosen = _CHOSEN.match(rows[last]) is not None
+        return chosen and _SCROLLED.search(rows[last].rstrip()) is None
+    return not _in_a_scrolled_composer(rows, last)
+
+
+def _from_the_end(rows: Sequence[str]) -> range:
+    return range(len(rows) - 1, -1, -1)
+
+
+def _in_a_scrolled_composer(rows: Sequence[str], at: int) -> bool:
+    """Whether the indented row ``at`` is one of the text Codex's composer holds, scrolled: the
+    chevron row at the margin above it carries Codex's mark (:data:`_SCROLLED`), and the composer
+    does not end between them, at a row at the margin (a rule, a message's first) or at the last
+    status row on the screen, which a row of the text can look like."""
+    own = next((i for i in range(at - 1, -1, -1) if rows[i].startswith(_CHEVRON)), None)
+    if own is None or _SCROLLED.search(rows[own].rstrip()) is None:
+        return False
+    if any(row.strip() and not row.startswith("  ") for row in rows[own + 1 : at]):
+        return False
+    status = next((i for i in _from_the_end(rows) if _STATUS_ROW.match(rows[i])), None)
+    return status is None or not own < status < at
 
 
 def working_on_screen(rows: Sequence[str]) -> bool:
@@ -762,6 +821,11 @@ _APPROVE_KEY = "y"
 #: at a row's start. A title a narrow pane wraps keeps them; one cut off the top has none,
 #: and then there is no yes.
 _APPROVAL_TITLE = re.compile(r"\s*Would you like to (?:run|send|make)\b")
+#: The title of its network host's view, the one other approval view that draws options of
+#: :data:`_RUN_SEND_EDIT_OPTION` (a permissions grant's and a form's are all their own), whose
+#: approve key answers something else: at a row's start, as Codex draws a title, the rows a
+#: narrow pane wraps it onto joined. With it on the screen there is no yes (CC3).
+_NETWORK_TITLE = re.compile(r"Do you want to approve network access\b")
 #: Every option Codex draws on those views, its key dropped (:data:`_SHORTCUT`): a command's
 #: and a terminal's (exec_options, approval_overlay.rs:859-941 at rust-v0.167.0, with no
 #: network host) and an edit's (patch_options, :1042-1060). A view showing any other option (a
@@ -821,13 +885,17 @@ def _approval_yes(rows: Sequence[str], region: Sequence[str]) -> str | None:
     from :func:`_dialog`): Codex's approve key (:data:`_APPROVE_KEY`), or ``None``.
 
     Only on a view read whole from its title down: the topmost row that opens an approval
-    view's title (:data:`_APPROVAL_TITLE`), and under it exactly one chosen row and exactly
-    one ``1.`` row; its options a whole 1..n run (:func:`_approval_options`), each one Codex
-    draws on such a view (:data:`_RUN_SEND_EDIT_OPTION`); its first plain one-time Yes
-    (:func:`_one_call_yes`) drawn with the approve key's hint, ``(y)``, and no other option
-    with it. Anything else is no yes, and the person answers it."""
+    view's title (:data:`_APPROVAL_TITLE`), no network view's title on the screen
+    (:data:`_NETWORK_TITLE`), and under it exactly one chosen row and exactly one ``1.`` row;
+    its options a whole 1..n run (:func:`_approval_options`), each one Codex draws on such a
+    view (:data:`_RUN_SEND_EDIT_OPTION`); its first plain one-time Yes (:func:`_one_call_yes`)
+    drawn with the approve key's hint, ``(y)``, and no other option with it. Anything else is
+    no yes, and the person answers it."""
     title = next((at for at, row in enumerate(rows) if _APPROVAL_TITLE.match(row)), None)
-    if title is None:
+    if title is None or any(
+        _NETWORK_TITLE.match(" ".join(" ".join(rows[at : at + 4]).split()))
+        for at in range(len(rows))
+    ):
         return None
     below = rows[title:]
     if sum(1 for row in below if _CHOSEN.match(row)) != 1:
@@ -1053,6 +1121,7 @@ class CodexAdapter:
         dialog_on_screen=dialog_on_screen,
         screen_prompt=screen_prompt,
         input_on_screen=input_text,
+        view_on_screen=view_on_screen,
     )
     capabilities = AgentCapabilities(
         approves_for_me=True,
@@ -2218,15 +2287,24 @@ class CodexAdapter:
         return ["-c", f"developer_instructions={_toml_string(value)}"]
 
     def headless_call(
-        self, schema: Path, out: Path, model: str | None, *, home: Path, cwd: Path
+        self,
+        schema: Path,
+        out: Path,
+        model: str | None,
+        *,
+        home: Path,
+        cwd: Path,
+        version: str | None = None,
     ) -> list[str] | None:
-        """``exec --ephemeral --skip-git-repo-check --sandbox read-only -c features.hooks=false
+        """``exec --ephemeral --skip-git-repo-check --sandbox read-only <no hooks>
         <no tools> --output-schema <schema> -o <out> [-m <model>] -``, measured on 0.162.1
         with a loopback provider: the request carries the schema as its strict
         ``json_schema`` text format, ``out`` holds the final JSON, no rollout is written, and
         ``-`` reads the prompt from stdin. ``features.hooks=false`` because the hooks a
         manager slot trusted fire under ``exec`` (``--ignore-user-config`` does not stop
-        them), and with it none did.
+        them), and with it none did: as ``--disable hooks``, which Codex makes the same setting
+        of, where ``version`` has a feature of that name (:data:`_HOOKS_FEATURE_FROM`), else as
+        the ``-c`` that Codex deprecated in 0.175.0.
 
         No tools, as Claude Code's ``--tools ""`` call has none: its stdin frames an
         untrusted source (review r17 of #113, finding 4). Every tool feature is off and web
@@ -2244,8 +2322,11 @@ class CodexAdapter:
             "--skip-git-repo-check",
             "--sandbox",
             "read-only",
-            "-c",
-            "features.hooks=false",
+            *(
+                ["--disable", "hooks"]
+                if _release(version) >= _HOOKS_FEATURE_FROM
+                else ["-c", "features.hooks=false"]
+            ),
             *_TOOLS_OFF,
             *_servers_off(_mcp_servers(home, [], cwd)),
             "--output-schema",

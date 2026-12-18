@@ -4605,7 +4605,14 @@ def test_real_codex_takes_every_config_key_rlx_passes_it_without_a_word(tmp_path
     key, reads every config layer and builds the whole config, and starts no model, server or
     turn. A refusal, or a line on stderr about ``-c`` or naming one of the keys, fails here,
     naming the key and the place. ``tests/test_codex_config_keys.py`` pins the same keys
-    against Codex 0.177.4's list without a Codex."""
+    against Codex 0.177.4's list without a Codex.
+
+    And from 0.175.0 a made-up key must be refused there and named (CX3): the day
+    ``features list`` stops checking ``-c`` keys, every real one would pass it unread.
+
+    The features the headless call switches off with ``--disable`` for this very version,
+    ``hooks`` among them, are asked the same way, as one whose name Codex does not know stops it
+    too: each must be listed, and off, and a made-up one refused and named."""
     binary = shutil.which("codex")
     assert binary, "AISQUARE_TEST_CODEX requires an installed Codex"
     home = config_keys.codex_home(tmp_path)
@@ -4614,16 +4621,47 @@ def test_real_codex_takes_every_config_key_rlx_passes_it_without_a_word(tmp_path
     env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENAI_", "CODEX_"))}
     env["CODEX_HOME"] = str(home)
     passed = config_keys.emitted(home, workspace, tmp_path)
+    empty = {site for site, values in passed.items() if not values}
+    assert empty == {"codex.CodexAdapter.settings_layer"}, f"nothing to ask Codex of: {empty}"
     failures = []
+
+    def ask(values: list[str], flag: str = "-c") -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [binary, *(arg for value in values for arg in (flag, value)), "features", "list"],
+            cwd=workspace, env=env, capture_output=True, text=True, timeout=120,
+            stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+
     try:
+        version = subprocess.run(
+            [binary, "--version"], env=env, capture_output=True, text=True, timeout=60,
+            stdin=subprocess.DEVNULL,
+        ).stdout.strip()  # fmt: skip
+        if config_keys.refuses_unknown(version):
+            refused = ask([f"{config_keys.MADE_UP}=1"])
+            why = config_keys.unproven(refused.returncode, refused.stderr)
+            assert why is None, f"{version}: {why}. The keys below are no longer checked here"
+        headless = get_adapter("codex").headless_call(
+            tmp_path / "answer.schema.json", tmp_path / "answer.json", None,
+            home=home, cwd=workspace, version=version.rpartition(" ")[2],
+        )  # fmt: skip
+        features = config_keys.features_off(headless or ())
+        assert "hooks" in features, f"{version}: the headless call disables {features}"
+        refused = ask([config_keys.MADE_UP], "--disable")
+        why = config_keys.unproven(
+            refused.returncode, refused.stderr, f"--disable {config_keys.MADE_UP}"
+        )
+        assert why is None, f"{version}: {why}. The features below are no longer checked here"
+        off = ask(features, "--disable")
+        on = config_keys.left_on(off.stdout, features)
+        assert off.returncode == 0 and not on, (
+            f"{version}, given --disable {', '.join(features)}: exit {off.returncode}, not listed "
+            f"as off: {on}, stderr {off.stderr.strip()!r}"
+        )
         for site, values in passed.items():
             if not values:
                 continue
-            done = subprocess.run(
-                [binary, *(arg for value in values for arg in ("-c", value)), "features", "list"],
-                cwd=workspace, env=env, capture_output=True, text=True, timeout=120,
-                stdin=subprocess.DEVNULL,
-            )  # fmt: skip
+            done = ask(values)
             if (
                 done.returncode == 0
                 and done.stdout.strip()

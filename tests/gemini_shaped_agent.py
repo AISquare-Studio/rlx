@@ -440,6 +440,9 @@ class GeminiShapedTranscript:
         """None listed: its chats are kept per project hash (``tmp/<hash>/chats``), unmeasured."""
         return iter(())
 
+    def compressed(self, home: Path) -> Iterator[Path]:
+        return iter(())  # unmeasured, as ``conversations``
+
     def opening(self, file: Path) -> tuple[str | None, str | None]:
         """The first ``user`` record's ``content``; its log names no folder."""
         for record in head_records(file):
@@ -1160,7 +1163,14 @@ class GeminiShapedAdapter:
         return SkillDirs((home / "skills",), project)
 
     def headless_call(
-        self, schema: Path, out: Path, model: str | None, *, home: Path, cwd: Path
+        self,
+        schema: Path,
+        out: Path,
+        model: str | None,
+        *,
+        home: Path,
+        cwd: Path,
+        version: str | None = None,
     ) -> list[str] | None:
         return None  # no schema for its -p answer: the engine ladder goes on
 

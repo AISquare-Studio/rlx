@@ -283,6 +283,12 @@ def holds(composer: str | None, text: str) -> bool:
     return shown == ours or (len(shown) >= min(len(ours), 40) and shown in ours)
 
 
+def holds_whole(composer: str | None, text: str) -> bool:
+    """Whether the input box (``composer``) shows all of ``text`` and nothing else, the whitespace
+    out as :func:`holds` compares: never a part of it, and no chip for it."""
+    return bool(composer) and _squashed(composer or "") == _squashed(text)
+
+
 def _squashed(text: str) -> str:
     return "".join(text.split())
 

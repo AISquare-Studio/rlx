@@ -707,3 +707,107 @@ def test_a_row_that_names_no_agent_is_shared_as_the_default_agent_s_never_as_nul
     assert not usage_stats.shared_usage(None), "a NULL is the default agent's, not shared"
     assert shown == claude_alone, "the Claude Code row is shared by its own attribution"
     assert {name for day in shown for name in day["models"]} == {MODEL}, "no 'other' model"
+
+
+# --- rollouts Codex keeps compressed (CX2) ------------------------------------------------------
+
+THIRD = "01a16fa4-0000-7000-8000-000000000003"
+
+
+def _compressed(rollout: Path) -> Path:
+    """``rollout`` as Codex leaves one it compressed: ``<name>.jsonl.zst`` in its place, whose
+    content no reader here opens."""
+    packed = rollout.with_name(f"{rollout.name}.zst")
+    packed.write_bytes(b"\x28\xb5\x2f\xfd" + b"\0" * 16)
+    rollout.unlink()
+    return packed
+
+
+def _metrics(*args: str) -> str:
+    flags, words = ([args[0]], args[1:]) if args[0] == "--json" else ([], args)
+    done = CliRunner().invoke(app, [*flags, "metrics", *words])
+    assert done.exit_code == 0, done.output
+    return " ".join(done.output.split())
+
+
+def test_sessions_codex_keeps_compressed_are_said_under_the_figures(
+    machine: Machine, codex_home: Path
+) -> None:
+    """Codex's ``local_thread_store_compression`` (off by default through 0.177.4) rewrites a
+    rollout idle for a week as ``.jsonl.zst``, which rlx does not read: a home that holds some
+    says how many sessions its figures leave out, in ``metrics backfill`` and ``metrics stats``,
+    each home's once (a shared ``sessions`` folder is one), and their JSON by the agent's
+    name."""
+    managed = core.create_account("codex")
+    alpha = machine.repo("alpha")
+    counted = _rollout(codex_home, alpha, THREAD)
+    _compressed(_rollout(codex_home, alpha, OTHER))
+    _compressed(_rollout(managed.config_dir, machine.repo("beta"), THIRD))
+    said = "2 older Codex sessions are stored compressed by Codex and aren't counted"
+
+    assert said in _metrics("backfill")
+    assert said in _metrics("stats", "--range", "lifetime", "--no-sweep")
+    report = json.loads(_metrics("--json", "backfill"))
+    stats = UsageStats.model_validate(
+        json.loads(_metrics("--json", "stats", "--range", "lifetime", "--no-sweep"))
+    )
+    assert report["compressed_sessions"] == stats.compressed_sessions == {"Codex": 2}
+    assert said in _metrics("stats", "--range", "30d", "--no-sweep")
+    for shorter in ("today", "7d"):  # Codex compresses no session used in the last week
+        assert "compressed" not in _metrics("stats", "--range", shorter, "--no-sweep")
+    assert stats.tokens.total == _tokens(counted), "and the one it reads is counted as before"
+
+
+def test_a_machine_with_nothing_but_compressed_sessions_says_so_too(
+    machine: Machine, codex_home: Path
+) -> None:
+    _compressed(_rollout(codex_home, machine.repo("alpha"), THREAD))
+    said = "1 older Codex session is stored compressed by Codex and isn't counted"
+    text = _metrics("stats", "--range", "lifetime")
+    assert "No usage recorded" in text and said in text
+
+
+def test_a_session_counted_before_codex_compressed_it_is_not_said_to_be_left_out(
+    machine: Machine, codex_home: Path
+) -> None:
+    """Its row keeps what it spent, so the note would be wrong; nor is one that Codex wrote back
+    plain beside its compressed copy, which is read there, by the next sweep where none has yet.
+    And a home with none says nothing."""
+    alpha = machine.repo("alpha")
+    first = _rollout(codex_home, alpha, THREAD)
+    assert "compressed" not in _metrics("backfill")
+    spent = _tokens(first)
+    _compressed(first)
+    other = _rollout(codex_home, alpha, OTHER)
+    other.with_name(f"{other.name}.zst").write_bytes(b"")
+
+    assert "compressed" not in _metrics("stats", "--no-sweep")
+    text = _metrics("backfill")
+    stats = UsageStats.model_validate(
+        json.loads(_metrics("--json", "stats", "--range", "lifetime", "--no-sweep"))
+    )
+
+    assert "compressed" not in text, text
+    assert stats.compressed_sessions == {}
+    assert stats.tokens.total == spent + _tokens(other)
+
+
+def test_a_reviewers_rollout_counted_under_its_session_is_not_said_to_be_left_out(
+    machine: Machine, codex_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A subagent's rollout has no row of its own: its session's scan state names the file it read
+    (``store.usage_files_read``)."""
+    alpha = machine.repo("alpha")
+    _rollout(codex_home, alpha, THREAD)
+    reviewer = _rollout(codex_home, alpha, OTHER)
+    own = re.sub(r'("response_id": *")', r"\1reviewer-", reviewer.read_text(encoding="utf-8"))
+    reviewer.write_text(own, encoding="utf-8")  # its own requests, as a reviewer's are
+    reader = CODEX.transcript_reader
+    assert reader is not None
+    parents = {reviewer: THREAD}
+    monkeypatch.setattr(type(reader), "parent_session", lambda self, file: parents.get(file))
+    report = json.loads(_metrics("--json", "backfill"))
+    assert (report["sessions_new"], report["sessions_updated"]) == (1, 1), "the premise: one row"
+    _compressed(reviewer)
+
+    assert json.loads(_metrics("--json", "backfill"))["compressed_sessions"] == {}
