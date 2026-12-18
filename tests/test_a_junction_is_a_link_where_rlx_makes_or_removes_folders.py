@@ -22,7 +22,7 @@ import os
 import stat
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,7 +30,7 @@ from typing import Any
 
 import pytest
 
-from aisquare.core import cachedir, paths
+from aisquare.core import cachedir, code_index, ignore, paths, source_revision
 from aisquare.core import claude_sharing as sharing
 from aisquare.services import home_migration, personas, remote_server, tidy
 from tests.test_the_marker_walk_never_asks_the_disk_of_rlx_s_own_home import (
@@ -338,6 +338,120 @@ def test_the_staging_folders_removal_takes_a_junction_and_leaves_where_it_leads(
         assert _modes(outside, outside / "inner", keep) == before, "nothing it led to changed"
     finally:
         keep.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+class _Listed:
+    """``os.scandir``'s answer, read whole: used in a ``with`` block, or by ``next``, as
+    ``os.walk`` uses it."""
+
+    def __init__(self, entries: list[os.DirEntry[str]]) -> None:
+        self._entries = iter(entries)
+
+    def __enter__(self) -> _Listed:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def __iter__(self) -> _Listed:
+        return self
+
+    def __next__(self) -> os.DirEntry[str]:
+        return next(self._entries)
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize("swapped", ["the folder itself", "the folder it is in", "the copy whole"])
+@pytest.mark.parametrize(
+    "when", ["before its names are read", "once they are read", "with one of its files gone"]
+)
+def test_a_folder_swapped_for_a_junction_mid_removal_is_never_gone_through(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str, swapped: str
+) -> None:
+    """JF3: a folder of the staging copy, looked at and found to be one, then swapped for a
+    junction while the removal is at it. Its names are another folder's by then, or name
+    another folder's files: the walk deleted what they named where the junction leads. Each
+    entry's folder is asked again before the entry goes, so nothing there is touched, and the
+    junction itself is removed."""
+    top, outside, aside = tmp_path / "staged", tmp_path / "outside", tmp_path / "aside"
+    victim = {
+        "the folder itself": top / "sub" / "deep",
+        "the folder it is in": top / "sub",
+        "the copy whole": top,
+    }[swapped]
+    at = top / "sub" / "deep"  # the folder the removal is at
+    theirs = outside / at.relative_to(victim)
+    for folder, text in ((at, "the copy's"), (theirs, "mine")):
+        folder.mkdir(parents=True)
+        for name in ("a.txt", "b.txt", "c.txt"):
+            (folder / name).write_text(text, encoding="utf-8")
+    (theirs / "theirs.txt").write_text("mine", encoding="utf-8")
+    real_scandir, real_listdir, real_unlink = os.scandir, os.listdir, os.unlink
+    ends = contextlib.ExitStack()
+
+    def swap() -> None:
+        if not aside.exists():
+            victim.rename(aside)
+            ends.enter_context(_a_junction(kind, victim, outside, monkeypatch))
+
+    def read(real: Callable[[Any], Any]) -> Callable[..., Any]:
+        def listing(path: Any = ".") -> Any:
+            here = isinstance(path, (str, Path)) and Path(path).name == at.name
+            if here and when == "before its names are read":
+                swap()
+            found = list(real(path))
+            if here and when == "once they are read":
+                swap()
+            return found if real is real_listdir else _Listed(found)
+
+        return listing
+
+    def unlink(path: Any, *args: Any, **kwargs: Any) -> None:
+        real_unlink(path, *args, **kwargs)
+        if when == "with one of its files gone" and Path(path).parent.name == at.name:
+            swap()
+
+    monkeypatch.setattr(personas, "_BY_DESCRIPTOR", False)  # Windows' way, on every OS
+    with ends, monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", read(real_scandir))
+        patch.setattr(os, "listdir", read(real_listdir))
+        patch.setattr(os, "unlink", unlink)
+        left = personas._clear_away(top)
+
+    assert aside.is_dir(), "the premise: it was swapped"
+    kept = {each.name: each.read_text(encoding="utf-8") for each in theirs.iterdir()}
+    assert kept == dict.fromkeys(("a.txt", "b.txt", "c.txt", "theirs.txt"), "mine")
+    assert left == [] and not os.path.lexists(top), "the junction went, and the copy with it"
+
+
+@pytest.mark.parametrize("walk", ["index", "ignore", "source", "cache"])
+def test_a_walk_that_only_reads_goes_into_no_junction(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, walk: str
+) -> None:
+    """A workspace links its packages with junctions on Windows, often in a circle: the walks
+    that list a checkout, look for repositories in one, fingerprint one and size the cache went
+    round it until the path was too long (JF3). A symbolic link was never gone into."""
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    (root / "packages" / "one").mkdir(parents=True)
+    (root / "packages" / "one" / "own.txt").write_text("12345", encoding="utf-8")
+    (outside / "inner" / ".git").mkdir(parents=True)
+    (outside / "theirs.txt").write_text("not counted", encoding="utf-8")
+    around, away = root / "packages" / "one" / "all", root / "packages" / "away"
+
+    with _junctions(kind, monkeypatch, (around, root / "packages"), (away, outside)):
+        if walk == "index":
+            assert code_index._walk_files(root) == ["packages/one/own.txt"]
+        elif walk == "ignore":
+            assert ignore.nested_repos(root) == []
+        elif walk == "source":
+            assert sorted(source_revision._walk(root)) == sorted(
+                [around, away, root / "packages" / "one" / "own.txt"]
+            ), "each junction itself, as a link is, and nothing where it leads"
+        else:
+            monkeypatch.setattr(paths, "cache_dir", lambda: root)
+            assert home_migration.cache_size() == 5
 
 
 def test_what_is_left_of_a_staging_folder_names_a_junction_never_what_it_leads_to(

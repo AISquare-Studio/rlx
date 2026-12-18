@@ -38,7 +38,7 @@ import os
 import stat
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypeVar
@@ -548,6 +548,22 @@ def lists_a_link_or_junction(entry: os.DirEntry[str]) -> bool:
     it: ``DirEntry.is_symlink`` says a junction is none, so a walk that left out what it says
     went into one (JF2). Read as :func:`lists_a_folder_of_its_own` reads it."""
     return entry.is_symlink() or _lists_a_junction(entry)
+
+
+def own_folders(folder: str | Path, names: Iterable[str]) -> list[str]:
+    """The folders ``os.walk`` lists in ``folder`` (``names``) that it may go into: none that is a
+    link. ``followlinks=False`` goes into no symbolic link, but into a Windows junction, which
+    ``islink`` says is none. A workspace's packages are linked by junctions there, often in a
+    circle, and a walk that followed them went round until the path was too long (JF3)."""
+    kept = []
+    for name in names:
+        try:
+            linked = is_link_or_junction(os.lstat(os.path.join(folder, name)))
+        except OSError:
+            linked = False  # the walk finds out for itself
+        if not linked:
+            kept.append(name)
+    return kept
 
 
 def _lists_a_junction(entry: os.DirEntry[str]) -> bool:
