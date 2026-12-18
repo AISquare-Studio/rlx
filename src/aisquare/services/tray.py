@@ -53,7 +53,7 @@ import sys
 import threading
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -65,6 +65,8 @@ from aisquare.services.service_tray import (
     EXIT_NOT_HERE,
     NO_TRAY_EXITS,
     SHOWN_FILE,
+    Counted,
+    running_agents,
 )
 
 if TYPE_CHECKING:
@@ -560,6 +562,10 @@ class Tray:
     config: Path | None = None
     """The ``config.toml`` the service reads (``--config``), which :meth:`follow_config` reads:
     ``None``, the look and the terminal stay as passed."""
+    count_now: Callable[[], Counted] | None = None
+    """Counts the agents as a question is asked (``service_tray.running_agents``), where the
+    service's status is up to half a minute old; ``None``, that status alone. On macOS not the
+    menu's lines, which open with no look at tmux."""
     error: str | None = field(default=None)
 
     def say_shown(self, up: bool) -> None:
@@ -600,11 +606,33 @@ class Tray:
         return True
 
     def summary(self) -> Summary:
+        """What the menu says as it opens. On Linux it holds the questions, so it counts then."""
+        said = self._said()
+        return said if self.platform == "darwin" else self._counted(said)
+
+    def _said(self) -> Summary:
         try:
             return summary_of(self._read())
         except Exception:  # an unreadable status is a menu that says so, never a dead tray
             _log.warning("the tray could not read the service's status", exc_info=True)
             return Summary(running=False)
+
+    def _counted(self, summary: Summary) -> Summary:
+        """``summary`` with the agents counted now, for a question to ask."""
+        if self.count_now is None:
+            return summary
+        try:
+            now = self.count_now()
+        except Exception:  # the service's last count, then
+            _log.warning("the tray could not count the running agents", exc_info=True)
+            return summary
+        return replace(
+            summary,
+            agents=tuple(now.agents),
+            running_count=len(now.agents),
+            projects=now.projects,
+            restarts=now.to_restart,
+        )
 
     def _read(self) -> Mapping[str, Any] | None:
         if self.read_status is not None:
@@ -654,7 +682,7 @@ class Tray:
 
     def question_for(self, action: str) -> Question:
         """What macOS's alert asks before ``action``'s yes (:data:`ASKS`), counted now."""
-        return question_for(action, self.summary())
+        return question_for(action, self._counted(self._said()))
 
     def _work_on(self, saying: str, work: Callable[[], None]) -> None:
         """Run ``work``, a stop or a restart of every agent, off the menu's thread. ``saying``
@@ -710,7 +738,8 @@ class Tray:
         from aisquare.services import quit_choices  # the fleet: loaded once a person asks
 
         try:
-            restarted = quit_choices.restart_agents(on_step=self._heard)
+            # This process's own environment is the service's, and bare: the agents keep theirs.
+            restarted = quit_choices.restart_agents(on_step=self._heard, carry_environment=True)
         except quit_choices.Refused as exc:
             self.error = str(exc)
             return
@@ -720,7 +749,7 @@ class Tray:
             return
         stopped, brought = restarted.stopped, restarted.brought
         trouble = [*stopped.failed, *stopped.left, *brought.failed]
-        kept = f". {quit_words.try_again(brought.listed)}" if brought.listed else ""
+        kept = f". {quit_words.try_again(len(brought.failed))}" if brought.failed else ""
         self.error = f"{quit_words.RESTART_AGENTS}: {_said(trouble)}{kept}" if trouble else None
 
     def act(self, action: str) -> None:
@@ -843,6 +872,7 @@ def run_tray(
         carry=tuple(carry),
         look=look_of(icon, colour),
         config=config,
+        count_now=running_agents,
     )
     if shown.service_gone():  # the service ended while the OS's half loaded: nothing to show
         _log.info("no tray: the service that started it has ended")

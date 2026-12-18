@@ -16082,9 +16082,12 @@ def shutdown(
     grace: float = 5.0,
     forget: bool = False,
     actor: str | None = None,
+    keep_pauses: bool = False,
 ) -> ShutdownReport:
     """Stop this project's live agents (every project's with ``project=None``). ``actor`` is
-    who asked, on each ``agent_exited`` (:func:`stop`'s).
+    who asked, on each ``agent_exited`` (:func:`stop`'s). ``keep_pauses`` leaves every
+    ``fleet-paused`` signal as it is: for rlx's own quit, whose agents come back
+    (``services.quit_choices``), so a project the owner paused is still paused when they do.
 
     The one place a row may be ended without tmux confirming its pane died. Every
     other path — ``stop``, ``reap`` — refuses that: a server that cannot be reached
@@ -16178,8 +16181,9 @@ def shutdown(
             )
             phase = "during the final scan for rows spawned during the shutdown"
             _record_late_rows(project, handled, report, config, snapshot=targets)
-            phase = "while reconciling the fleet-paused signals"
-            _clear_pause([current for current, _ in targets], report)
+            if not keep_pauses:
+                phase = "while reconciling the fleet-paused signals"
+                _clear_pause([current for current, _ in targets], report)
 
         try:
             for current, placements in targets:
@@ -17762,6 +17766,80 @@ def _within(path: Path, root: Path) -> bool:
     compares two directories."""
     inside, top = _resolved_or_spelled(path), _resolved_or_spelled(root)
     return inside == top or top in inside.parents
+
+
+def undo_a_cut_off_stop(agent: FleetAgent, state: str) -> None:
+    """Take back what a stop that was cut off left on ``agent``, for rlx's own quit of every
+    agent, killed between its steps (``services.quit_choices``, which knows the stop was its
+    own and is over).
+
+    The hand-over mark on its session (:func:`_mark_handing_over`), which refuses the next
+    stop and restart for :data:`HANDOVER_GRACE`: the session reads ``state`` again, its own
+    from before. And the exit command, typed with its Enter never sent
+    (:meth:`PlacedPane.type_line`): the next stop typed a second one behind it
+    (``/exit/exit``), which exits nothing, and a person's own Enter would have ended the
+    agent. Erased only when the box holds that command and nothing else. Never raises."""
+    if agent.session_id is not None:
+        with suppress(sqlite3.Error), store_session() as store:
+            store.unmark_handover(agent.session_id, state)
+    placement = resolve_place(agent)
+    if not isinstance(placement, Placed):
+        return
+    with suppress(TmuxError, OSError):
+        if not _its_agent(placement.agent, placement.pane.facts()):
+            return
+        left = _exit_left_typed(placement.agent, placement.pane.captured())
+        if left:
+            placement.pane.server().send_keys(placement.pane.pane_id, *["BSpace"] * len(left))
+
+
+def end_cut_off_starts(agent: FleetAgent, since: datetime) -> int:
+    """Close each window a start of ``agent`` left when it was cut off after it opened the
+    window and before it wrote the row; how many. For rlx's own quit and restart of every agent
+    (``services.quit_choices``), about to start ``agent`` again: that window runs a second copy
+    of it, resuming the same session, on no list, and the next start made the project a second
+    tmux session beside it.
+
+    Known by the launch record the start wrote before its window: one written ``since``, for
+    this project and label, with no row in the store. Its window is the one whose command names
+    that record's id or session; never a live row's. Never raises."""
+    cut_off: list[launch_seal.LaunchRecord] = []
+    closed = 0
+    with suppress(sqlite3.Error, TmuxError, OSError):
+        with store_session() as store:
+            cut_off = [
+                record
+                for record in launch_seal.written_since(since)
+                if (record.project_id, record.label) == (agent.project_id, agent.label)
+                and store.get_fleet_agent(record.id) is None
+            ]
+            held = {row.pane_id for row in store.live_fleet_agents()} if cut_off else set()
+        if not cut_off:
+            return 0
+        named = {record.id for record in cut_off}
+        named |= {record.session.id for record in cut_off if record.session is not None}
+        srv = server()
+        listed = srv.run("list-panes", "-a", "-F", f"#{{pane_id}}{_SEP}#{{pane_start_command}}")
+        for line in listed.splitlines():
+            pane_id, _, command = line.partition(_SEP)
+            if pane_id not in held and any(name in command for name in named):
+                srv.kill_window(pane_id)
+                closed += 1
+    return closed
+
+
+def _exit_left_typed(agent: FleetAgent, rows: Sequence[str]) -> str:
+    """The exit command as it sits unsent in ``agent``'s input box on the screen ``rows``, once
+    or more, or ``""``: read by the agent's own reader (``AgentScreen.input_on_screen``), else
+    off a prompt line that holds nothing else, as the menu of commands a typed ``/`` opens
+    under the box can hide its edge from that reader."""
+    command = exit_command_for(agent)
+    adapter = recorded_adapter(agent.agent)
+    reader = screen_of(adapter).input_on_screen if adapter is not None else None
+    boxes = [reader(rows)] if reader is not None else []
+    prompt = re.compile(rf"^\s*[❯›>]\s*((?:{re.escape(command)})+)\s*$")  # noqa: RUF001
+    boxes += [found[1] for row in claude_screen.strip_escapes(rows) if (found := prompt.match(row))]
+    return next((box for box in boxes if box and not box.replace(command, "")), "")
 
 
 def exit_command_for(agent: FleetAgent) -> str:

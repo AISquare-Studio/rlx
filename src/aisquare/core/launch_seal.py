@@ -424,6 +424,25 @@ def recorded_windows() -> list[tuple[str, WindowPlace]]:
     return found
 
 
+def written_since(when: datetime) -> list[LaunchRecord]:
+    """Every launch a spawn recorded since ``when`` (:func:`write`, before it opens the window):
+    one whose row is not in the store was cut off before it wrote it. By each file's own time,
+    so only the late ones are read; one that cannot be read is left out. Never raises."""
+    found: list[LaunchRecord] = []
+    with suppress(OSError):
+        for entry in seals_dir().iterdir():
+            if _RECORD_FILE.fullmatch(entry.name) is None:
+                continue
+            with suppress(OSError, UnicodeDecodeError, ValidationError):
+                if entry.stat().st_mtime >= when.timestamp():
+                    body = entry.read_text(encoding="utf-8")
+                    found.append(LaunchRecord.model_validate_json(body))
+    return found
+
+
+_RECORD_FILE = re.compile(r"[0-9a-f]{64}\.json")
+
+
 def recorded(agent_id: str) -> bool:
     """Whether a spawn wrote a record for the row ``agent_id`` (readable or not)."""
     return _path(agent_id).exists()

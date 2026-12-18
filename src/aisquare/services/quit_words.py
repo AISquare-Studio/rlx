@@ -49,9 +49,10 @@ ALREADY_WORKING = (
 
 def try_again(agents: int) -> str:
     """After who did not come back: what brings ``agents`` of them back."""
-    kept, them = ("It is", "it") if agents == 1 else ("They are", "them")
+    stays, them = ("It stays", "it") if agents == 1 else ("They stay", "them")
     return (
-        f"{kept} kept: Resume agents starts {them} again, and so does {PRODUCT_NAME}'s next start."
+        f"{stays} paused: Resume agents starts {them} again, and so does {PRODUCT_NAME}'s next "
+        "start."
     )
 
 

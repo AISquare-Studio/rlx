@@ -20,18 +20,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from aisquare.core.store import ContextStore, store_session
 
 PREFIX = "quit:comes-back:"
 """The store meta key of an agent on the list is this and its fleet row's id."""
-
-KEEPS = timedelta(days=7)
-"""How long the next start brings an agent back unasked: a Restart all's own reach for a dead
-agent (``fleet.DEAD_RESTART_WITHIN``), so a quit before a long weekend is covered and one weeks
-old is not. The mark outlives it: a *Resume agents* brings the agent back however old it is."""
 
 
 @dataclass(frozen=True)
@@ -47,20 +42,26 @@ class Kept:
     comes back only while that pause holds. ``False`` for one the shutdown stops."""
     ended: bool = True
     """Whether its row has ended: a stop cut off before the agent's turn left it running."""
+    state: str = "waiting"
+    """What its session said it was doing before the stop: what it is doing still when that stop
+    was cut off (``fleet.undo_a_cut_off_stop``)."""
+    at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    """When its stop began: any start of it since is one to bring it back."""
 
 
 def key(agent_id: str) -> str:
     return f"{PREFIX}{agent_id}"
 
 
-def write_down(kept: Kept, now: datetime | None = None) -> None:
+def write_down(kept: Kept) -> None:
     """Put ``kept`` on the list, over what it said of the same agent."""
     said = {
-        "at": (now or datetime.now(UTC)).isoformat(),
+        "at": kept.at.isoformat(),
         "project": kept.project_id,
         "label": kept.label,
         "role": kept.role,
         "paused": kept.paused,
+        "state": kept.state,
     }
     with store_session() as store:
         store.set_meta(key(kept.agent_id), json.dumps(said))
@@ -72,6 +73,15 @@ def strike(store: ContextStore, agent_ids: Iterable[str]) -> None:
         store.delete_meta(key(agent_id))
 
 
+def sweep() -> None:
+    """Drop each mark that is history: its row is gone, or its label was started again by
+    something that was cut off before it could strike the mark (:func:`waiting` reads neither)."""
+    with store_session() as store:
+        marked = listed_ids(store)
+        if marked:
+            strike(store, marked - {row.id for row in store.fleet_label_heads()})
+
+
 def on_the_list(store: ContextStore, agent_id: str) -> bool:
     return store.get_meta(key(agent_id)) is not None
 
@@ -81,10 +91,10 @@ def listed_ids(store: ContextStore) -> frozenset[str]:
     return frozenset(name.removeprefix(PREFIX) for name in store.list_meta(PREFIX))
 
 
-def waiting(now: datetime | None = None) -> tuple[Kept, ...]:
-    """The agents on the list that the next start brings back. Left out: one older than
-    :data:`KEEPS`, one whose mark does not read, and one whose label was started again since,
-    so that its row is history (``store.fleet_label_heads``)."""
+def waiting() -> tuple[Kept, ...]:
+    """The agents on the list: what the next start brings back, however long ago the quit was,
+    as it said it would. Left out: one whose mark does not read, and one whose label was
+    started again since, so that its row is history (``store.fleet_label_heads``)."""
     with store_session() as store:
         marks = store.list_meta(PREFIX)
         if not marks:
@@ -96,15 +106,15 @@ def waiting(now: datetime | None = None) -> tuple[Kept, ...]:
         row = rows.get(agent_id)
         try:
             said = json.loads(raw)
+            paused, state = said["paused"] is not False, str(said["state"])
             at = datetime.fromisoformat(str(said["at"]))
-            paused = said["paused"] is not False
         except (ValueError, KeyError, TypeError):
             continue
-        if row is None or at.tzinfo is None or (now or datetime.now(UTC)) - at > KEEPS:
-            continue
-        found.append(
-            Kept(agent_id, row.project_id, row.label, row.role, paused, row.ended_at is not None)
-        )
+        if row is not None:
+            ended = row.ended_at is not None
+            found.append(
+                Kept(agent_id, row.project_id, row.label, row.role, paused, ended, state, at)
+            )
     return tuple(found)
 
 

@@ -405,13 +405,19 @@ class Counted(NamedTuple):
     earlier quit stopped that are not back yet."""
 
 
-def _running_agents() -> Counted:
+def running_agents() -> Counted:
     """The running agents, and who a restart brings back beside them."""
+    from aisquare.core import paths
     from aisquare.services import come_back, lifecycle
 
     live, roots = lifecycle.running_fleet_tally()
     stopped = come_back.waiting_roots()
-    return Counted(list(live), len(set(roots)), (len(live) + len(stopped), len({*roots, *stopped})))
+    home = {str(paths.aisquare_home().resolve())}  # the captain's, none of the person's projects
+    return Counted(
+        list(live),
+        len(set(roots) - home),
+        (len(live) + len(stopped), len({*roots, *stopped} - home)),
+    )
 
 
 class TrayPart:
@@ -426,7 +432,7 @@ class TrayPart:
         *,
         why_not: Callable[[Callable[[], Mapping[str, str]]], str | None] = _why_not_in,
         spawn: Callable[[Sequence[str], Mapping[str, str]], subprocess.Popen[bytes]] | None = None,
-        agents: Callable[[], list[str] | Counted] = _running_agents,
+        agents: Callable[[], list[str] | Counted] = running_agents,
         settings: Callable[[], tuple[bool, str, str, str]] = tray_settings,
         session: Callable[[], dict[str, str]] = session_env,
         host_here: Callable[[Mapping[str, str]], bool | None] = _host_here,
