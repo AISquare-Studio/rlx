@@ -178,16 +178,16 @@ def _is_to(event: TeamEvent, label: str, roles: Collection[str]) -> bool:
     keeps an idle agent (:func:`finished`) and what wakes a parked one (:class:`_Ears`).
     Anything to its label; to its role, what ``note --to`` writes, of every kind
     (``team.NOTE_KINDS``): counted as a plain note alone, a question to the role was left
-    unread by the agent it stopped, and woke no one. A task added for the role is the manager's
-    to hand out (:func:`_queued` asks what its own cycle would take), even where the first
-    agent of a role is labelled as the role is: it kept every coder in review, and woke every
-    parked agent of the role."""
+    unread by the agent it stopped, and woke no one. A task added for its own label is for it.
+    One added for the role is the manager's to hand out (:func:`_queued` asks what its own cycle
+    would take), also where an agent is labelled as its role is and the two read the same: it
+    kept every coder in review, and woke every parked agent of the role."""
     from aisquare.services.team import NOTE_KINDS  # lazy: team imports fleet
 
     to = (event.to_role or "").strip().lower()
-    return event.kind != "task_added" and (
-        to == label or (to in roles and event.kind in NOTE_KINDS)
-    )
+    if to in roles:
+        return event.kind in NOTE_KINDS or (to == label and event.kind != "task_added")
+    return to == label
 
 
 def _first_past(

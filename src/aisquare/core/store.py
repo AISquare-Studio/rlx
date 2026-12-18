@@ -6935,15 +6935,19 @@ class SqliteStore:
         :meth:`_bound_fleet_agent` reads it, and moves into the column.
 
         The session it leaves is recorded as the row's (:data:`FLEET_HELD`), for the board
-        to name it as the agent once no row is recorded against it (#140).
+        to name it as the agent once no row is recorded against it (#140). One a fresh
+        hand-over goes BACK to, resumed in its own pane, it runs from now on: its spec stops
+        saying that it never did (``LaunchSpec.took_over``, :meth:`session_runs`).
         """
+        took = f'"took_over":"{session_id}"' if previous != session_id else ""
         try:
             cursor = self._conn.execute(
-                "UPDATE fleet_agent SET session_id = ? "
+                "UPDATE fleet_agent SET session_id = ?, "
+                "launch_spec = replace(launch_spec, ?, '\"took_over\":null') "
                 "WHERE id = ? AND ended_at IS NULL AND COALESCE(session_id, "
                 "(SELECT value FROM team_meta WHERE key = 'fleet-session:' || fleet_agent.id)) "
                 "IS ?",
-                (session_id, agent_id, previous),
+                (session_id, took, agent_id, previous),
             )
             if cursor.rowcount != 1:
                 self._rollback()

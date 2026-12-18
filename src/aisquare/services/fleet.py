@@ -3175,7 +3175,7 @@ def _in_its_recorded_tree(placement: Placement) -> FleetAgent:
 
 LEFT_ON = "fleet-left:"
 """The prefix of the store meta key that holds, by row id, the commit an agent's worktree was
-left on: ``{"commit", "detached"}`` (:func:`_record_the_branch`)."""
+left on: ``{"commit", "detached", "mid_way"}`` (:func:`_record_the_branch`)."""
 _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
@@ -3186,6 +3186,8 @@ class LeftOn:
     commit: str
     detached: bool
     """On no branch: a reviewer or a tester that checked out the commit it was to look at."""
+    mid_way: bool = False
+    """In the middle of a rebase or a bisect, which put it there: its branch comes first."""
 
 
 def _record_the_branch(store: ContextStore, agent: FleetAgent) -> None:
@@ -3197,8 +3199,11 @@ def _record_the_branch(store: ContextStore, agent: FleetAgent) -> None:
 
     A detached HEAD leaves the branch: written over with none, the restart of its gone tree
     was refused while its branch still held the agent's commits (review of #259, round 16).
-    Its commit is where the agent was, unless the tree is mid-rebase or mid-bisect: the
-    branch is, then."""
+    Its commit is where the agent was; mid-rebase or mid-bisect the branch is, while there is
+    one (:attr:`LeftOn.mid_way`).
+
+    A stop asks this between the kill and the row's end, so nothing here may fail it: a git
+    that does not answer in time, or a store that refuses the commit, costs the record alone."""
     if not agent.worktree:
         return
     try:
@@ -3207,12 +3212,16 @@ def _record_the_branch(store: ContextStore, agent: FleetAgent) -> None:
         return
     if branch is not None and branch != agent.branch:
         store.record_fleet_agent_branch(agent.id, branch)
-    commit = _head_of(agent.cwd)
-    if commit is None or (branch is None and _mid_way(agent.cwd)):
-        store.delete_meta(f"{LEFT_ON}{agent.id}")
+    try:
+        commit = _head_of(agent.cwd)
+        mid_way = branch is None and _mid_way(agent.cwd)
+    except (FleetError, OSError):
         return
-    left = {"commit": commit, "detached": branch is None}
-    store.set_meta(f"{LEFT_ON}{agent.id}", json.dumps(left))
+    if commit is None:
+        return
+    left = {"commit": commit, "detached": branch is None, "mid_way": mid_way}
+    with suppress(sqlite3.Error):
+        store.set_meta(f"{LEFT_ON}{agent.id}", json.dumps(left))
 
 
 def _mid_way(tree: Path) -> bool:
@@ -3232,7 +3241,7 @@ def _left_on(store: ContextStore, agent: FleetAgent) -> LeftOn | None:
         left = json.loads(store.get_meta(f"{LEFT_ON}{agent.id}") or "null")
         commit = left["commit"]
         if isinstance(commit, str) and _COMMIT.fullmatch(commit):
-            return LeftOn(commit, left["detached"] is True)
+            return LeftOn(commit, left["detached"] is True, left.get("mid_way") is True)
     except (ValueError, TypeError, KeyError):
         pass
     return None
@@ -3268,7 +3277,8 @@ def _where_a_gone_tree_was(
     its work, and with it went the way back of every reviewer and tester that had made no
     commit: the branch is cut again at the commit the agent was on. One on a detached HEAD is
     put back on its commit, but where that is its branch's own tip and no other tree has the
-    branch out.
+    branch out. One in the middle of a rebase or a bisect goes to its branch, and to the commit
+    it was on once the branch is gone.
 
     Raises :class:`FleetError`, saying what it found, when neither the branch nor the commit is
     there, or another tree has the branch out: carried on in a new tree, the agent would work
@@ -3282,12 +3292,14 @@ def _where_a_gone_tree_was(
         left = None
     there = branch is not None and _branch_exists(root, branch)
     holder = _holder_of(root, own, branch) if there and branch is not None else None
-    if left is not None and left.detached:
+    if left is not None and left.detached and not left.mid_way:
         if branch is None or not there or holder is not None:
             return _Again(commit=left.commit)
         tip = _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
         on_it = tip.stdout.strip() == left.commit
         return _Again(branch=branch) if on_it else _Again(commit=left.commit)
+    if left is not None and left.detached and not there:
+        return _Again(commit=left.commit)
     if branch is None:
         raise FleetError(
             f"its worktree {own} is gone, and its row records no branch it was on (a "
@@ -11839,8 +11851,9 @@ value is the park's JSON, ``{"at", "reason", "tasks"}``. Read with the row's pau
 auto-parked while it is paused (:func:`_paused_row`) and marked, and the mark of a row that is
 no longer paused (resumed, stopped, reaped) says nothing."""
 AUTO_WOKEN = "autostop-woken:"
-"""The prefix of the store meta key that marks a row a wake of a parked agent started, by row
-id: the agent had handed its work off before this row (``services.autostop.finished``)."""
+"""The prefix of the store meta key that marks a row a wake of a parked agent started, and each
+row that replaces one, by row id: the agent had handed its work off before this row
+(``services.autostop.finished``)."""
 DONE_DETAIL = "done · wakes when told"
 """What ``fleet ls`` and the sidebar say of an auto-parked agent (AS1)."""
 DONE_CLOSED_DETAIL = "done"
@@ -17651,6 +17664,11 @@ def _respawn(
         effort=effort,
         picks=False,  # a replacement is no new choice of the owner's (3386)
     )
+    # A woken agent's replacement is one still (`autostop.finished`): its result is from before
+    # the wake, and unmarked, a restart or a switch of it kept its seat for good again.
+    with contextlib.suppress(Exception), store_session() as store:
+        if store.get_meta(f"{AUTO_WOKEN}{agent.id}") is not None:
+            store.set_meta(f"{AUTO_WOKEN}{receipt.agent.id}", agent.id)
     # Said once the replacement is up, for what it really took from the record: a
     # recorded binary that has left the PATH was replaced by today's resolution, which
     # the spawn's own note names, and "the binary is the recorded one" beside it said
@@ -19640,18 +19658,22 @@ def _fork_point(
     """Where a fork's branch is cut: the commit its source's tree is on, or was left on where
     it was on no branch (:data:`LEFT_ON`), else the tip of the branch its row recorded (review
     of #240, R1-F7: an exited source whose worktree was removed gave ``None``, and the fork was
-    cut at the checkout's HEAD while it resumed a conversation about commits it lacked).
-    Neither there, the fork starts at the checkout's HEAD, and its receipt says so. ``tree``
+    cut at the checkout's HEAD while it resumed a conversation about commits it lacked), else
+    the commit it was left on, its branch gone. None of them there, the fork starts at the
+    checkout's HEAD, and its receipt says so. ``tree``
     is the source's as its launch record names it (#113), never the row's column."""
     head = _head_of(tree) if tree.is_dir() else None
     if head is not None:
         return head
     left = _left_on_record(source)
-    if left is not None and left.detached and _has_commit(project.root, left.commit):
-        notes.append(
-            f"{source.label}'s worktree is gone — the fork is cut at the commit it was on, "
-            f"{left.commit[:12]}"
-        )
+    if left is not None and not _has_commit(project.root, left.commit):
+        left = None
+    at_its_commit = (
+        f"{source.label}'s worktree is gone — the fork is cut at the commit it was on, "
+        f"{left.commit[:12] if left is not None else ''}"
+    )
+    if left is not None and left.detached and not left.mid_way:
+        notes.append(at_its_commit)
         return left.commit
     if source.branch is not None:
         done = _git(
@@ -19666,6 +19688,9 @@ def _fork_point(
                 f"{source.label}'s worktree is gone — the fork is cut at its branch {source.branch}"
             )
             return done.stdout.strip()
+    if left is not None:
+        notes.append(at_its_commit)
+        return left.commit
     notes.append(
         f"{source.label}'s worktree and branch are gone — the fork starts at "
         f"{project.root.name}'s HEAD, without any commit {source.label} made there"

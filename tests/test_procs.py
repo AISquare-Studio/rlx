@@ -317,6 +317,8 @@ def test_each_argument_and_each_variable_is_read_apart() -> None:
     }, "the kernel's own words after the variables are none of them"
     hidden = procs.parse_procargs(_procargs([b"/bin/sleep", b"20"], []))
     assert hidden == procs.Invocation(("/bin/sleep", "20"), {})
+    none = _procargs([b"/opt/tool", b"x"], [], b"\0\0ptr_munge=\0main_stack=\0")
+    assert procs.parse_procargs(none) == procs.Invocation(("/opt/tool", "x"), {}), "nor then"
     assert procs.parse_procargs(None) is None and procs.parse_procargs(b"\1") is None
 
 

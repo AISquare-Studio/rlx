@@ -504,6 +504,37 @@ def test_a_restart_by_hand_is_no_wake(
     assert _verdict(again).blocked == "it has written no result since it was spawned"
 
 
+def test_the_bound_goes_on_to_what_replaces_a_woken_agent(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """Restarted, its result is from before the wake still, and it kept its seat for good again.
+    Not before a turn of its own, as after the wake."""
+    row, _ = _woken_reviewers(project, tmux, tmp_path)
+    for _ in range(2):
+        row = fleet_service.restart(project, row.label).started
+        _at_rest(row, tmux)
+        assert _verdict(row).blocked == "it has written no result since it was spawned"
+        _turn(row, tmux)
+        assert _verdict(row).finished
+
+
+def test_a_task_added_for_its_own_label_keeps_and_wakes_it(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """Named by its label, the task is for it and no other, as one for its role is not."""
+    coder, _ = _coder_in_review(project, tmux)
+    coder = fleet_service.relabel(project, coder.label, "coder-fu6").agent
+    _resumable(coder, tmp_path)
+    assert _verdict(coder).finished, "the control"
+    team_service.add_task("yours, coder-fu6", role="coder-fu6", cwd=project.root)
+    assert (_verdict(coder).blocked or "").startswith("a task_added addressed to it is unread")
+
+    _read_up(coder)
+    _park(project, coder)
+    team_service.add_task("and this one", role="coder-fu6", cwd=project.root)
+    assert [woken.agent.id for woken in autostop.wake_waiting()] == [coder.id]
+
+
 @pytest.mark.parametrize("label", [None, "coder"], ids=["its-own-label", "labelled-as-its-role"])
 def test_a_task_added_for_its_role_neither_keeps_nor_wakes_a_coder_in_review(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path, label: str | None

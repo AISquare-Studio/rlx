@@ -390,6 +390,23 @@ def test_a_fresh_hand_over_takes_none_of_the_session_it_took_over(
     assert _by_slot() == ({2: (1, each), 3: (1, each)} if its_own_began else {2: (2, 2 * each)})
 
 
+def test_a_fresh_hand_over_that_goes_back_to_the_old_session_runs_it(machine: Machine) -> None:
+    """``/resume`` of it in the replacement's own pane: from then on it runs there."""
+    alpha = machine.repo("alpha")
+    machine.account(3)
+    _ran(2, _at(8))
+    fresh = _ran(3, _at(9), took_over=SESSION)
+    with store_session() as store:
+        assert store.adopt_fleet_agent_session(fresh, SESSION, OTHER, _at(10))
+        assert store.adopt_fleet_agent_session(fresh, OTHER, SESSION, _at(10))
+        row = store.get_fleet_agent(fresh)
+    assert row is not None and row.launch_spec == LaunchSpec(binary="claude")
+    machine.session(2, alpha, SESSION, *_turn(_at(9, 30), "a", alpha, 1_000))
+    usage_stats.sweep(now=NOW, tz=IST)
+
+    assert _by_slot() == {3: (1, tokens(cache_read=1_000))}
+
+
 def test_runs_answer_before_the_first_and_for_one_that_chose_no_account() -> None:
     runs = SessionRuns([SessionRun(_at(10), 3), SessionRun(_at(9), None), SessionRun(_at(8), 2)])
 

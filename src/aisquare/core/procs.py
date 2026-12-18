@@ -123,8 +123,10 @@ def parse_procargs(data: bytes | None) -> Invocation | None:
     path, _, _ = data[4:].partition(b"\0")
     # by the fill's own length: stripping the NULs would take an empty first argument's too
     words = data[4 + len(path) + 8 - len(path) % 8 :].split(b"\0")
-    environ = list(itertools.dropwhile(lambda word: not word, words[count:]))
-    return _invocation(words[:count], environ[: environ.index(b"")] if b"" in environ else environ)
+    rest = itertools.dropwhile(lambda word: not word, words[count:])
+    # The first of the kernel's own words is what follows where there is no variable at all.
+    environ = itertools.takewhile(lambda word: word and not word.startswith(b"ptr_munge="), rest)
+    return _invocation(words[:count], list(environ))
 
 
 def _invocation(argv: list[bytes], environ: list[bytes]) -> Invocation:
