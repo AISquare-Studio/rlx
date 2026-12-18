@@ -126,9 +126,9 @@ DOCUMENTED = (
     "docs/kimi-code.md",
     # Amazon Ergo accounts (EG2): adding the account, its Region and profile, opting it in.
     "docs/amazon-ergo.md",
-    # The Kimi Code CLI beta guide for a Kimi Business seat (task #3 on humble-weasel): the
-    # install, the checks, connecting rlx and spawning a Kimi agent are steps a reader types.
-    "docs/kimi-code-beta.md",
+    # The Kimi Code CLI guide for a Kimi Business seat, experimental (task #3 on humble-weasel):
+    # the install, the checks, connecting rlx and spawning a Kimi agent are steps a reader types.
+    "docs/kimi-code-experimental.md",
 )
 
 #: Directories the staleness sweep never enters. Everything else under the repo
@@ -839,14 +839,14 @@ CENSUS = {
     # Amazon Ergo accounts (EG2), measured 2026-12-13 on the day the page was written: four
     # fenced commands (`accounts add --ergo` three ways, `accounts enable`) and no other mention.
     "docs/amazon-ergo.md": (4, 0),
-    # The Kimi Code CLI beta guide (task #3 on humble-weasel), measured 2026-12-14 on the day
+    # The Kimi Code CLI guide (task #3 on humble-weasel), measured 2026-12-14 on the day
     # it was written: six fenced commands (`doctor` after the install; `agents connect kimi`,
     # `agents status kimi`, `doctor`; `fleet spawn --agent kimi`, `fleet ls`) and two classified
     # mentions (the `uv tool install` line's `aisquare-cli` and its git URL). Re-measured
     # 2026-12-15 at (7, 0) when KM1 merged it for release: its install from the branch gave way
     # to the experimental switch, so no mention is left to classify, and `config set
     # experimental.kimi`, there since the switch, is the seventh command.
-    "docs/kimi-code-beta.md": (7, 0),
+    "docs/kimi-code-experimental.md": (7, 0),
 }
 
 

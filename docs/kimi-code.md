@@ -11,7 +11,7 @@ work nobody watches, choose that one: see [Kimi Code (native)](#kimi-code-native
 
 A Kimi Business seat works both ways: a key made in the Business workspace's console runs
 Claude Code on Kimi (this page), and Kimi's own sign-in runs Kimi Code CLI.
-[Kimi Code CLI agents on a Kimi Business seat](kimi-code-beta.md) walks through the
+[Kimi Code CLI agents on a Kimi Business seat](kimi-code-experimental.md) walks through the
 install, the sign-in and workspace steps, a one-minute check that the seat works, and the
 spawn.
 
