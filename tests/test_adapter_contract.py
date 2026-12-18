@@ -1545,6 +1545,7 @@ def _hands_off(
         fakebin.executable_fake(bin_dir, name, windows="echo fake\nset /p line=", posix="read line")
     fakebin.prepend_to_path(bin_dir, monkeypatch)
     tmux = FakeTmux()
+    tmux.draws_box = tmux.box_at_once = True  # Claude Code at its idle box: a stop types /exit
     clock = FakeClock()
     monkeypatch.setattr(fleet_service, "server", lambda config=None: tmux)
     monkeypatch.setattr(fleet_service, "_sleep", clock.sleep)

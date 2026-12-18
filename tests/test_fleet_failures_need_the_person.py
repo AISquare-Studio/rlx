@@ -557,6 +557,7 @@ def test_the_fleet_s_read_says_a_lost_pane_and_a_crash_and_not_a_finished_worker
     a process that died with status 1 (``remain-on-exit`` keeps its window: 💤), and one that
     finished with 0. The first two need the person; the last does not, nor does an agent
     ``fleet stop`` ended."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     fleet_service.spawn(project, "manager")
     lost, crashed, finished, stopped = (_coder(project) for _ in range(4))
     assert _needs_of(project) == []
@@ -710,6 +711,7 @@ def test_a_listing_between_a_stop_s_kill_and_its_end_is_no_need(
     bell (review of #769, MAJOR 1). The stop marks the session first, as a pause and a
     restart do, so the listing leaves the row to it; the mark is taken back once the row is
     ended. ``fleet stop`` by hand, auto-stop's, and the one that empties a server."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     if stopped != "the last agent on its server":
         manager = fleet_service.spawn(project, "manager").agent
         _on_the_board(project, manager, now)

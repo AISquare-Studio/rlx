@@ -2555,6 +2555,7 @@ def test_a_replacement_whose_first_line_is_at_its_prompt_is_not_said_to_be_untyp
     its hand-off prompt was NOT typed" on the receipt and the board's ``restarted`` line,
     and the page added "Tell it what to do". The Tell went in beside the first copy, both
     submitted as one message."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = _coder(project)
     _with_transcript(agent, tmp_path / "missing.jsonl")  # named, not on disk: a fresh start
     original_spawn, original_paste, original_keys = tmux.spawn_window, tmux.paste, tmux.send_keys
@@ -2963,6 +2964,7 @@ def test_a_restart_and_a_switch_start_what_the_agent_runs_now(
     """The recorded launch said opus at xhigh; a ``/model`` since moved the agent. A restart,
     and then a switch, start what it runs now, never the launch-time pick (#338 replayed
     ``LaunchSpec.model`` and undid the owner's change)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=10, personal=10)
     agent = fleet_service.spawn(
         project,
@@ -3060,6 +3062,7 @@ def test_a_restart_and_a_switch_keep_what_an_agent_with_no_pick_ran(
     """Manager decision (seq 3428, a): a restart, a switch, a hand-over and a fork keep what
     the agent was actually running, the account default it started on included, on any
     account it moves to; and none of them writes the pick (3386)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=10, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     transcript = _on_disk(agent, tmp_path)
@@ -3369,6 +3372,7 @@ def test_a_hand_over_starts_what_the_agent_runs_now_and_leaves_the_pick(
 ) -> None:
     """Review of #441 (7): the automatic hand-over at a usage limit replays the agent as a
     switch does, on what it runs now, and the pick is the owner's as before (3386)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(
         project, "coder", worktree=False, account="2", agent_args=["--model", "opus"]
@@ -3913,6 +3917,7 @@ def test_a_saved_model_after_a_switch_whose_kickoff_was_escaped_is_what_a_restar
     claude-haiku-5-5`` while the session ran 4.5: the switched row's session start named
     slot 2's path, which never exists, and its first Stop rebound the board session's file
     from that moment, unread. It reads it from 0 by the row's own stamp."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=10, personal=10)
     model_memory.remember(model="claude-haiku-5-5", effort="medium")
     agent = fleet_service.spawn(project, "tester", worktree=False, account="2").agent
@@ -4107,6 +4112,7 @@ def test_a_command_typed_after_the_last_turn_is_kept_by_a_replay_before_any_turn
     ``fleet restart tester-s`` before any turn: the restart ran ``--model claude-haiku-4-5``
     and the pick stayed claude-haiku-4-5, as only a Stop read the transcript. A replay reads
     what the row's transcript holds since then first."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=10, personal=10)
     model_memory.remember(model="claude-haiku-4-5", effort="low")
     agent = fleet_service.spawn(
@@ -4445,6 +4451,7 @@ def test_a_bindings_literal_separator_never_takes_a_replays_resume(
     Claude Code 2.1.318 reads it as prompt text: the agent started fresh, its conversation
     lost. Every flag of ours goes in front of the binding's `--` (`ordered_argv`), through
     the window's own `aisquare launch`; the binding's text stays after it."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     from importlib import import_module
 
     from aisquare.core.config import RoleLaunchProfile, load_config, save_config
@@ -4889,6 +4896,7 @@ def test_the_automatic_hand_over_lists_nothing_a_forget_left_captured(
     """Review of #168, round 2: the usage-limit hand-over starts its replacement through
     ``spawn``, which onboarded the project — listed with no action of anyone's, against
     #139's "only deliberate actions list a project". A switch by hand still does."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
@@ -6499,6 +6507,7 @@ def test_stop_accepts_a_dead_pane_whose_status_never_lands(
     """tmux 3.4 sometimes never exposes a dead pane's status: stop() waits the
     one-second window, then ends the row honestly with no exit status — it must
     not sit out the whole grace for a status that will never land."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     tmux.status_lag = 10**9
     agent = _coder(project)
     ended = fleet_service.stop(project, "coder-1", grace=15.0).agent
@@ -6594,6 +6603,7 @@ def test_stop_leaves_the_row_live_when_the_window_kill_was_refused_and_the_pane_
     :func:`_verify_gone` now, like every other tmux failure in this call, and only
     a pane that reads dead or gone ends the row.
     """
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = _coder(project)
     tmux.honours_exit = False  # the agent ignores /exit, so the kill is what must decide
     tmux.refuse_kills = True
@@ -7055,6 +7065,7 @@ def test_every_window_at_the_fleet_socket_asks_what_must_hold_before_a_server_st
     apart = Path("/elsewhere/tmux-1000/asq-test")
     elsewhere = tmux.per_path[apart] = FakeTmux()
     elsewhere.started = tmux.started
+    elsewhere.draws_box = elsewhere.box_at_once = True  # at its idle box: its stop types /exit
     window = elsewhere.spawn_window("asq-x", name="coder-1", cwd=project.root, command=["c"])
     elsewhere.set_command(window.pane_id, "claude")
     spawned = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
@@ -7219,6 +7230,7 @@ def test_a_stop_and_a_restart_read_the_servers_start_in_the_answer_that_names_th
     `pane_facts`, though tmux says when its server started in the answer that names the
     pane (`#{start_time}`: `PaneFacts.server_started`, and now `WindowInfo.server_started`).
     Both read it there, and still judge a pane on another server the same way."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     monkeypatch.setattr(tmux_core, "boot_id", lambda: "b00t-1")
     tmux.started = datetime(2026, 10, 13, 9, 0, 7, tzinfo=UTC)
     coder = _coder(project)
@@ -7323,10 +7335,14 @@ def test_a_forget_plan_says_a_row_another_server_answers_for_is_recorded_lost_as
     server's pane id, and `--json`'s `lost` left it out, while the run recorded it lost
     without stopping anything. Round 29 of #257 fixed the same mismatch for silent
     sockets. The plan and the run now read one verdict per row, with or without the word."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     monkeypatch.setattr(tmux_core, "boot_id", lambda: "b00t-1")
     tmux.started = datetime(2026, 10, 13, 9, 0, 7, tzinfo=UTC)
     held = _coder(project)
     newcomer = FakeTmux()  # took the socket: its %1 is another agent's
+    newcomer.draws_box = newcomer.box_at_once = (
+        True  # its agent at its idle box: a stop types /exit
+    )
     newcomer.started = tmux.started + timedelta(minutes=5)
     newcomer.spawn_window("asq-elsewhere", name="coder-9", cwd=project.root, command=["c"])
     monkeypatch.setattr(fleet_service, "server", lambda config=None: newcomer)
@@ -7370,11 +7386,15 @@ def test_a_row_left_live_as_held_spares_no_session_on_the_server_that_took_its_s
     project's `asq-<codename>` session on that server up, listed in `sessions_left_up`,
     with every window in it and the server itself, though the held agent does not run
     there: the spare is for a pane `_verify_gone` saw alive. A held row spares nothing."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     monkeypatch.setattr(tmux_core, "boot_id", lambda: "b00t-1")
     tmux.started = datetime(2026, 10, 13, 9, 0, 7, tzinfo=UTC)
     held = _coder(project)
     session = f"asq-{_codename(project)}"
     newcomer = FakeTmux()  # took the socket
+    newcomer.draws_box = newcomer.box_at_once = (
+        True  # its agent at its idle box: a stop types /exit
+    )
     newcomer.started = tmux.started + timedelta(minutes=5)
     monkeypatch.setattr(fleet_service, "server", lambda config=None: newcomer)
     own = _coder(project)  # this project's, on the newcomer: in its session there
@@ -8362,6 +8382,7 @@ def hubbed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> _Hubbed:
+    tmux.draws_box = tmux.box_at_once = True  # each at its idle box: a stop types /exit there
     hub_root = tmp_path / "hub"
     hub_root.mkdir()
     with store_session() as store:
@@ -9151,6 +9172,7 @@ def test_a_080_agent_of_a_sub_folder_project_with_its_own_board_is_replaced_on_i
     refused the task ("belongs to another project's board"), the agent left down. The
     session registered on it says the board was read: the replacement reads it, under the
     hub that gives it, and takes the task."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     below = _project_below(project)
     monkeypatch.setenv("AISQUARE_TEAM_HUB", str(below.root))
@@ -9178,6 +9200,7 @@ def test_a_080_agent_whose_session_never_registered_keeps_the_board_of_its_task(
     project's board, and round 26 read such a board as a default, from the checkout. But
     0.8.0 spawned for a task only on the board it gave the agent: a task on the project's own
     board says that board was read, and the replacement keeps it, and the task."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     below = _project_below(project)
     monkeypatch.setenv("AISQUARE_TEAM_HUB", str(below.root))
     task = _add_task(below, "api's own task")
@@ -9657,6 +9680,7 @@ def test_a_080_agent_spawned_under_a_hub_forgotten_since_is_replaced_on_that_hub
     task on H it was refused ("belongs to another project's board"), and without one the
     replacement read P's checkout board, off the board its manager reads. H's tasks and
     events are kept and the agent reads it, as Remote reads it since round 30, 2/8."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     (tmp_path / "hub").mkdir()
     with store_session() as store:
@@ -11356,6 +11380,7 @@ def test_a_stopped_agents_row_is_not_resurrected_by_a_late_hook(
 ) -> None:
     """The hook runs in another process from ``fleet stop``; a whole-row write
     from a stale snapshot brought a stopped agent back to life (review)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     mine = _task(project, "some task")
     agent, first = _spawned(project, "coder", mine.id, tmux, monkeypatch)
     fleet_service.stop(project, agent.label)
@@ -11857,6 +11882,7 @@ def test_shutdown_counts_an_agent_that_exited_on_its_own_as_stopped(
     LEFT LIVE is false in every part — the row IS ended, nothing needs stopping —
     and would make a clean shutdown exit 1; recording it lost would drop the exit
     status the row already has."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = _coder(project)
     real_row = fleet_service._shutdown_row
 
@@ -16676,6 +16702,7 @@ def test_a_rewritten_row_is_stopped_where_its_launch_record_places_it(
     window. r6, finding 4: refused instead, one ``UPDATE`` of its own row made a sandboxed
     agent one nothing could stop. It is stopped where its record places it, the user's
     pane untouched, and the board says what was rewritten."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     from aisquare.services import hooks
 
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
@@ -16974,6 +17001,7 @@ def test_a_scoped_shutdown_never_kills_the_session_that_took_a_renamed_projects_
     the ended rows' records too, and once another project took the old codename and
     spawned, a scoped ``shutdown`` of the first killed the second's session and its agents.
     A session is taken down by tmux's own id, only where a LIVE row's record names it."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     other = _other_project(tmp_path)
     _coder(project)
     fleet_service.shutdown(project)
@@ -17147,6 +17175,7 @@ def test_shutdown_and_spawn_read_no_record_of_a_row_long_ended(
     """Review r7 of #113, finding 10: ``shutdown`` (plan and run), a spawn's reconcile and the
     💤 tidy-up read the launch record of every row the project ever had, and rows are never
     deleted. Each reads the live rows' and those ended within the 💤 window's day, once."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     gone = _coder(project, label="coder-old")
     fleet_service.stop(project, gone.label)
     with store_session() as store:
@@ -17239,6 +17268,7 @@ def test_a_restart_of_a_row_from_before_launch_records_says_why_it_starts_fresh(
     spawned with, and the census record holds no session of its own (its board row's is the
     one it resumes, ``fleet._with_legacy_session``). A recorded row whose agent never
     reached a hook keeps that reason."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     legacy, recorded = _coder(project), _coder(project)
     for agent in (legacy, recorded):
         tmux.set_command(agent.pane_id, "claude")
@@ -17494,6 +17524,7 @@ def test_a_rollback_round_trip_leaves_the_agents_092_restarted_manageable(
     that agent read lost, and a restart of its label picked the old row this aisquare had
     recorded, on that row's account. The new row is the label's, and is restarted, resumed
     as 0.9.2 resumes it."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     first = _coder(project)
     fleet_service.stop(project, first.label)  # 0.9.2's restart stops it first
     again = _as_092(_coder(project, label=first.label))  # and spawns it again, unrecorded
@@ -17608,6 +17639,7 @@ def test_a_dead_092_agent_beside_a_stopped_older_one_stays_listed_after_092_rena
     rename 0.9.2 made while rolled back was never found, and the agent that died was lost
     after one read, its restart leaving its dead window. Every placed census row's pane is
     looked for, in the server's one answer for every session (``fleet._census_windows``)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     older, agent = _coder(project), _coder(project)
     _before_records()
     fleet_service.list_agents(project)  # the census, under the session's name then
@@ -17669,6 +17701,7 @@ def test_a_092_agents_first_restart_or_switch_resumes_its_transcript(
     (`claude --resume <transcript>`, 0.9.2's `_respawn`). Its census record holds the
     session its board row names, as 0.9.2's hooks recorded it (`fleet._with_legacy_session`),
     so it resumes, as 0.9.2 did, and keeps its session id."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _before_records()  # spawned by 0.9.2
@@ -17716,6 +17749,7 @@ def test_the_doctor_offers_a_restart_only_for_an_exited_agent_the_restart_resume
     fresh. It asks the restart's own question (`fleet.restart_resumes`), of the record as
     the fleet's next read holds it, and writes nothing: a 0.9.2 agent the census has not
     taken yet is offered, and one whose record is lost is not."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     legacy, lost = _coder(project), _coder(project)
     for agent in (legacy, lost):
         fleet_service.stop(project, agent.label)
@@ -17889,6 +17923,7 @@ def test_an_ended_row_with_no_record_lists_exited_not_lost(
     """Review r8 of #113, finding 8: every ended row with no record listed as "lost — not
     placed", so `fleet ls --all` showed a fleet's whole history lost. Ended, it reads
     exited; nothing is asked of where its row points."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = _coder(project)
     fleet_service.stop(project, agent.label)
     _unrecorded(agent)
@@ -18497,7 +18532,19 @@ def test_spawn_and_stop_on_a_real_tmux_server(
     Readiness is read off the SCREEN here, not off ``pane_current_command``: the
     fake agent is a ``#!/bin/sh`` script, which tmux reports as ``sh`` — the one
     shape the heuristic deliberately never trusts.
+
+    The fake agent draws Claude Code's idle input box under its line, as Claude Code does at
+    rest: a stop types its ``/exit`` only where it finds one, and holds anywhere else (GS1).
     """
+    rule = "\u2500" * 40
+    boxed = tmp_path / "boxed-bin"
+    fakebin.executable_fake(
+        boxed,
+        "claude",
+        windows=f'echo fake claude: "%*"\necho {rule}\necho \u276f\necho {rule}\nset /p line=',
+        posix=f'echo "fake claude: $*"\nprintf \'%s\\n\' "{rule}" "\u276f " "{rule}"\nread line',
+    )
+    fakebin.prepend_to_path(boxed, monkeypatch)
     monkeypatch.setattr(fleet_service, "_sleep", time.sleep)
     monkeypatch.setattr(fleet_service, "_monotonic", time.monotonic)
     monkeypatch.chdir(tmp_path)  # the -vv server logs land in the server's cwd
@@ -18856,6 +18903,7 @@ def test_a_move_before_the_limit_says_so_and_picks_from_the_cache_the_hook_just_
     ``switched`` line gives the reason, ``(before limit)``; the resumed agent is told it moved
     before its limit, not "after before limit"; and the pick reads the candidates from the
     cache the hook read them into, so the move sends the endpoint nothing of its own."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     from aisquare.services import claude_accounts as accounts_service
     from tests.test_usage_aware_accounts import _payload, _Usage
 
@@ -18921,6 +18969,7 @@ def test_only_an_account_named_at_the_spawn_pins_the_agent_and_its_replacements_
     """``LaunchSpec.account_pinned`` (F2 of #400): ``--account`` pins, a pick does not. A
     restart and a switch name the row's slot or the target's to the resolver, a ``--account``
     of sorts, which must neither pin an agent nobody pinned nor unpin one somebody did."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=10, personal=20)
     _settings(monkeypatch, max_agents_per_project=8)  # two agents, then three forks
     named = fleet_service.spawn(project, "coder", worktree=False, account="3").agent
@@ -19024,6 +19073,7 @@ def test_a_switch_picks_by_headroom_before_the_binding_and_the_automatic_one_ref
     inside ``choose(spread=True)``, so a bound role moved to its bound account however full;
     and with every account over the line the least-bad answer bounced an agent between two
     exhausted accounts for the whole window."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     from aisquare.services import settings as settings_service
 
     _third_slot_with_usage(monkeypatch, work=95, personal=99, third=10)
@@ -19063,6 +19113,7 @@ def test_a_switch_picks_by_headroom_before_the_binding_and_the_automatic_one_ref
 def test_a_manual_switch_falls_back_to_the_ladder_when_no_usage_can_be_read(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     from aisquare.services import claude_accounts as accounts_service
     from tests.test_usage_aware_accounts import _Usage
 
@@ -19152,6 +19203,7 @@ def test_an_automatic_hand_over_from_a_managed_slot_reads_and_launches_the_plain
     window nearly empty (a weekly limit), slot 1 was picked, and the window got
     ``--account 1`` with the slot's variables still set: the limited agent relaunched on
     its limited account. Either way the slot's reading was recorded as slot 1's."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     from aisquare.core import claude_accounts as accounts_core
     from aisquare.services import claude_accounts as accounts_service
     from tests.test_claude_accounts import _sign_in
@@ -19286,6 +19338,7 @@ def test_a_hand_overs_mark_does_not_outlive_the_stop_it_was_set_for(
     ``switching`` through every later prompt: no ``limited`` recorded, no hand-over, no bell.
     The mark's one reader is the old process's ``SessionEnd``, which has run by the time
     ``stop`` returns (or never will), so ``switch`` takes the mark back there."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     sid = agent.session_id or ""
@@ -19345,6 +19398,7 @@ def test_a_hand_overs_mark_that_could_not_be_taken_back_is_said_on_the_receipt(
     ``switching`` with nothing on the receipt to say so — and a replacement whose start hook
     failed open too stayed there through every prompt (review of the #205 fold, round 3).
     The move still stands; the receipt says what was left behind."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     sid = agent.session_id or ""
@@ -19374,6 +19428,7 @@ def test_switch_starts_fresh_with_a_hand_off_prompt_when_asked_or_when_there_is_
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     with store_session() as store:
         task, _created = store.upsert_task(
@@ -19446,6 +19501,7 @@ def test_a_hand_over_stop_releases_nothing_and_announces_nothing(
     and REPORTS a release the store refused rather than raising it (review of the
     fold), and it gained ``handover`` for ``switch``. A hand-over's receipt names no
     release — the claims wait for the replacement — and no exit goes out for it."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     parked_task = _task(project, "parked across the hand-over")
 
@@ -19484,6 +19540,7 @@ def test_a_fresh_switch_hands_the_claims_to_the_replacement_and_announces_no_exi
     ``_take_over`` is the only thing that retires the old presence. With every leg
     exiting in the grace, the old session's own hook ended it and a ``_take_over`` that
     retired nothing passed (review of #205, fifth round)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     task = _task(project, "keep it across the move")
     agent = fleet_service.spawn(
@@ -19551,6 +19608,7 @@ def test_a_fresh_switch_whose_claims_cannot_be_moved_leaves_them_with_the_row(
     That state includes the ended presence. The old session was retired only AFTER the
     move, so a refused move left it live as ``switching`` — a killed agent fires no
     ``SessionEnd`` — until the prune (review of #205, fifth round)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     task = _task(project, "moved by the start hook instead")
     agent = fleet_service.spawn(
@@ -19607,6 +19665,7 @@ def test_a_fresh_switch_whose_old_presence_cannot_be_retired_still_moves_the_cla
     the retirement, so the session WAS ended under a note saying it was not (review of
     the #205 fold, A1 and A3). The note and the store must agree, and the note's advice
     must be what a prune does (A2)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     task = _task(project, "moved though the presence stayed")
     agent = fleet_service.spawn(
@@ -19680,6 +19739,7 @@ def test_a_switch_whose_courtesy_event_cannot_be_written_still_reports_the_move(
     FIRST, so a store that could not be opened for the ``switched`` line raised out of a
     switch that had already moved the agent — ``fleet switch`` printed an error and the
     automatic path said "the limited agent was not moved" (review of #205, fourth round)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
@@ -19714,6 +19774,7 @@ def test_a_switch_whose_courtesy_event_cannot_be_written_still_reports_the_move(
 def test_switch_refuses_without_headroom_the_same_account_or_a_dead_label(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=99)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
@@ -19792,6 +19853,7 @@ def test_a_switch_leaves_the_plain_slot_an_agent_with_no_slot_runs_on(
     Read off the launch record's slot alone, it was none, so the plain slot was no account
     to leave: ``fleet switch`` "moved" the agent onto the slot it was on, ``--to 1`` stopped
     and restarted it there with rc 0, and ``--json`` said ``from_slot: null``."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = _a_plain_agent_with_no_slot(project, monkeypatch, tmp_path, slot_2_at=10)
     spawned = len(tmux.spawned)
 
@@ -19823,6 +19885,7 @@ def test_a_switch_of_an_agent_with_no_slot_says_from_slot_1_in_json(
 ) -> None:
     """Gate F2 of #113 (#123), 3c: ``--json``'s ``from_slot`` is the plain slot 1 for an
     agent whose row names none, as 0.9.2 said, never ``null``."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = _a_plain_agent_with_no_slot(project, monkeypatch, tmp_path, slot_2_at=10)
 
     moved = runner.invoke(
@@ -19844,6 +19907,7 @@ def test_a_fork_of_an_agent_with_no_slot_runs_on_the_plain_slot_it_forks_from(
     the plain slot 1 for an agent with no slot on the plain claude). Read off the record's
     slot alone, it asked the ladder, so a role binding set since put the fork on account 2,
     while a restart of the same agent keeps the plain slot ([0.10.0]: it keeps its own home)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     from aisquare.services import settings as settings_service
 
     agent = _a_plain_agent_with_no_slot(project, monkeypatch, tmp_path, slot_2_at=10)
@@ -19870,6 +19934,7 @@ def test_the_automatic_hand_over_never_hands_an_agent_with_no_slot_back_to_the_p
     default) asks the switch's own target, so a limited agent with no slot on the plain
     claude is moved off slot 1, onto slot 2 when it has room, and otherwise stays parked:
     never handed back to the plain slot it is leaving, though that slot reads 5 % used."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = _a_plain_agent_with_no_slot(project, monkeypatch, tmp_path, slot_2_at=slot_2_at)
 
     if slot_2_at < 85:
@@ -19890,6 +19955,7 @@ def test_fleet_switch_command_reports_the_move_and_its_json(
     monkeypatch: pytest.MonkeyPatch,
     runner: CliRunner,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
@@ -19945,6 +20011,7 @@ def test_restart_and_switch_say_in_their_headline_that_the_first_line_was_not_ty
     the side/ff-fleet fold). The headline is the board's words, and ``--json`` carries
     ``prompt_typed``, those words (``how``) and the note on why (``failures``), which the
     phone says them from (sweep 5 of #243)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, tmp_path / "missing.jsonl")  # named, not on disk: a fresh start
@@ -20420,6 +20487,7 @@ def test_stop_on_an_exited_row_removes_the_lingering_window_and_the_row_leaves_t
 def test_fleet_restart_command_reports_the_restart_and_its_json(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, runner: CliRunner, tmp_path: Path
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = fleet_service.spawn(project, "manager").agent
     transcript = tmp_path / "manager.jsonl"
     transcript.write_text("{}\n", encoding="utf-8")
@@ -20454,6 +20522,7 @@ def test_a_reused_pane_id_never_makes_an_ended_row_present_nor_kills_a_live_wind
     three ended rows and the running manager all at %0). An ended row's window is
     a DEAD pane under its id; a live pane under that id is another agent's — never
     listed as the row's, never killed for it."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     old = _coder(project, label="coder-old")
     fleet_service.stop(project, "coder-old")  # its window is gone with it
     tmux._counter = 0  # the server restarted: numbering begins again…
@@ -20547,6 +20616,7 @@ def test_a_reused_pane_id_never_lets_stop_or_spawn_take_another_agents_last_scre
     last screen for the old row's — and ``stop`` reported success. Both now go by
     the listing's rule (``_lingering_windows``): a dead pane is the window of a live
     row naming it, else of the LATEST row to end under it."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     old = _coder(project, label="coder-old")
     fleet_service.stop(project, "coder-old")
     tmux._counter = 0  # the server restarted: numbering begins again
@@ -20722,6 +20792,7 @@ def test_a_fresh_switch_still_tells_the_replacement_it_moved_to_another_account(
 ) -> None:
     """The hand-off prompt became shared with ``restart`` and lost the one fact a fresh
     switched agent cannot read off the board: that it now runs under another account."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)  # nothing to resume: a hand-off prompt
@@ -20748,6 +20819,7 @@ def test_a_manual_switch_with_no_reason_is_not_said_as_a_usage_limit(
 ) -> None:
     """SMOKE5 of #113: a ``fleet switch`` the operator ran told the replacement "it stopped on
     a usage limit", which it had not. It says the operator moved it."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
@@ -20853,6 +20925,7 @@ def test_a_switchs_last_check_comes_after_its_own_refusals_and_before_anything_i
     agent the switch then would not move, for a ``to`` that named no account (sweep of
     #243, round 4). It is asked after them, once, before the session is marked or
     ``/exit`` typed, and a check that refuses leaves the agent as it was."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
@@ -20889,6 +20962,7 @@ def test_a_restarts_last_check_comes_after_its_own_refusals_and_before_anything_
     whose Escape answers a prompt "No". It is asked after the restart's own refusals, a
     task closed meanwhile here, and before ``/exit`` is typed. A check that refuses leaves
     the running agent as it was, and one that passes is asked once."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     task = _add_task(project, "Ship auth")
     closed = _coder(project, label="coder-closed", task_id=task.id)
     with store_session() as store:
@@ -21184,6 +21258,7 @@ def test_restart_hands_off_the_session_s_own_entries_on_a_busy_board(
     its entries the way ``switch`` read them before #205's third round: the project's
     last sixty, filtered down to the session — on a busy board all of them another
     agent's, and the prompt lost "the previous session's last board entries"."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     task = _add_task(project, "Ship auth")
     agent = _coder(project, task_id=task.id)
     tmux.typed.clear()  # its first prompt, read-and-claim (#32, D2): not counted here
@@ -21222,6 +21297,7 @@ def test_a_hand_off_quotes_the_sessions_entries_and_never_the_humans_bells(
     last board entries: - attention: Codex needs user input - attention: …", its newest
     five all bells. Bells and notices are the human board's (``HUMAN_BOARD_KINDS``),
     never an agent's context, and the session's own work is quoted past them."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = _coder(project)
     _with_transcript(agent, tmp_path / "missing.jsonl")  # named, not on disk
     with store_session() as store:
@@ -21404,6 +21480,7 @@ def test_restart_hands_over_a_running_agent_whose_server_will_not_say_when_it_st
     as ``fleet stop`` stops it, its task back in the pool and its exit announced, the
     replacement started with no hand-over. A start that cannot be read judges nothing:
     the pane answered alive, so the agent is handed over."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     mine = _task(project, "the task this coder is for")
     agent, first = _spawned(project, "coder", mine.id, tmux, monkeypatch)
     team_service.hook_session_start(first, project.root, "startup")
@@ -21444,6 +21521,7 @@ def test_a_resumed_replacement_that_dies_before_its_first_hook_is_ended_like_any
     manager`` refused with "already has a manager", the #138 trap. The mark guards only
     a row older than it now, and only for ``HANDOVER_GRACE``: the old row of a switch
     killed on the way is ended like any dead row once that has passed."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     manager = fleet_service.spawn(project, "manager", account="2").agent
     transcript = tmp_path / f"{manager.session_id}.jsonl"
@@ -22021,6 +22099,7 @@ def test_a_resumed_restart_is_told_in_one_line_to_carry_on(
     holding its task's claim the while — and a resumed manager, ``working`` from its
     start hook with no turn to end, was refused the board's nudges while that row
     stayed fresh."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     mine = _task(project, "the task this coder is for")
     agent, first = _spawned(project, "coder", mine.id, tmux, monkeypatch)
     team_service.hook_session_start(first, project.root, "startup")
@@ -22064,6 +22143,7 @@ def test_a_restart_s_mark_does_not_outlive_the_stop_it_was_set_for(
     failed open left the agent ``switching`` through every later prompt: no ``limited``
     recorded, no hand-over, no bell. The mark's one reader is the old process's
     ``SessionEnd``, which has run by the time ``stop`` returns, or never will."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     mine = _task(project, "the task this coder is for")
     agent, first = _spawned(project, "coder", mine.id, tmux, monkeypatch)
     team_service.hook_session_start(first, project.root, "startup")
@@ -22122,6 +22202,7 @@ def test_the_auto_mode_board_line_s_own_way_out_brings_the_agent_back_off_auto(
     agent in ``auto``, refused as before — the loop the review of #164 (round 1) left
     this guard for. The restart's own flag is what reaches the agent, and its launch
     spec records it: the next restart keeps it without being told again."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent, first = _spawned(project, "coder", None, tmux, monkeypatch)
     assert _flag(_command(tmux), "--permission-mode") == "auto"  # the built-in default
     refusal = {
@@ -22512,6 +22593,7 @@ def test_a_restart_refuses_a_permission_mode_claude_code_does_not_take_before_st
     typo stopped the running agent for a replacement Claude Code refuses to start, and
     the replacement's spec recorded it, so every later restart, switch and automatic
     hand-over replayed it. It is refused first; the agent keeps running, on its spec."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = _coder(project)
     spawned = len(tmux.spawned)
 
@@ -23473,6 +23555,7 @@ def test_a_replacement_keeps_its_agents_worktree_as_it_stands(
     holding uncommitted work was refused AFTER the agent had been stopped (lost, its
     claims released), and a clean one was moved to a branch the agent never worked
     on. The replacement is the same agent carrying on, in its tree as it stands."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     task = _add_task(project, "Wire the auth flow")
     coder = fleet_service.spawn(project, "coder", task_id=task.id, account="2").agent
@@ -23508,6 +23591,7 @@ def test_a_switch_whose_task_closes_during_the_stop_starts_the_replacement_witho
     ``spawn`` refused it — "task … is dropped" — with the agent already stopped, and
     nothing started. The replacement comes from the row the stop ended, as ``restart``'s
     does, and its hand-off prompt no longer sets it on the closed task."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     task = _add_task(project, "Ship auth")
     agent = fleet_service.spawn(
@@ -23638,6 +23722,7 @@ def test_a_replacement_whose_prompt_poll_tmux_will_not_answer_keeps_the_claims(
     woken for a second worker, and the TmuxError went on to the caller (a traceback on
     the CLI; the automatic worker died without a note). The poll is a note now, like
     the paste it guards, and the hand-over completes."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     transcript = tmp_path / f"{agent.session_id}.jsonl"
@@ -23685,6 +23770,7 @@ def test_the_automatic_hand_over_puts_what_its_switch_did_not_do_on_the_board(
     alone. A fresh replacement too slow to come up for its multi-line hand-off prompt
     sat idle at an empty prompt while the board said it "started fresh with a hand-off
     prompt". The line now says what reached the pane, and the notes go on the board."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     from aisquare.services import hooks as hooks_service
 
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
@@ -23721,6 +23807,7 @@ def test_a_clean_automatic_hand_over_puts_no_note_beside_switched(
     feed, account advice the other agents read included. Only what the switch could
     not do goes on the board; a clean one is ``switched`` alone. The receipt still
     carries every note for the CLI, which is the control."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     from aisquare.services import hooks as hooks_service
 
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
@@ -23914,6 +24001,7 @@ def test_the_hand_off_picker_lists_this_projects_open_teammates_and_no_other(
     Open is a row that has not ended and whose window is still there: running, waiting,
     asking, or exited with the dead window tmux keeps. A lost row (its window gone), an
     ended one and another project's are nobody to hand off from."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     running = _coder(project)
     exited = _coder(project)
     lost = _coder(project)
@@ -24085,6 +24173,7 @@ def test_restart_as_another_role_keeps_the_label_the_task_and_the_claims(
     hand-over; the replacement runs under its label and task, as the new role, with no
     persona. Resumed, it keeps the session id and with it the claims; fresh, the claims
     move onto its new id with the row, never through the pool."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _claude_windows(tmux, monkeypatch)
     task = _add_task(project, "Ship auth")
     source = _coder(project, task_id=task.id)
@@ -24106,6 +24195,7 @@ def test_restart_as_another_role_keeps_the_label_the_task_and_the_claims(
 def test_restart_on_another_account_starts_the_replacement_there(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=10, personal=10)
     source = fleet_service.spawn(project, "coder", worktree=False, account="1").agent
 
@@ -24138,6 +24228,7 @@ def test_a_take_over_whose_replacement_cannot_start_gives_the_claims_back(
 ) -> None:
     """The source is stopped as a hand-over, so its claims wait for the replacement; a
     replacement that then fails to start must give them back, never leave them parked."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     task = _add_task(project, "Ship auth")
     source = _coder(project, task_id=task.id)
     old = source.session_id or ""
@@ -24184,6 +24275,7 @@ def test_a_take_over_on_this_shells_account_runs_where_a_plain_spawn_runs(
     """The same through Take over, which is the teammate's restart."""
     # Slot 3's five hours busier: the balanced pick (#35) sends a plain spawn to slot 2
     # whatever the live agents, rank 1's reserve for the person included.
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=10, personal=75)
     # Slot 3: since 0.8.1 a plain spawn here lands on slot 2, the first one signed in.
     source = fleet_service.spawn(project, "coder", worktree=False, account="3").agent
@@ -25007,6 +25099,7 @@ def test_a_restart_of_a_running_agent_at_low_memory_replaces_it_rather_than_losi
     """Review of #323 (major): the replacement was admitted AFTER the stop, so below
     min_free_mb the agent was stopped and its replacement refused. A live 1:1
     replacement frees its own seat and memory as it starts: it is not a new spawn."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _settings(monkeypatch, min_free_mb=2048)
     agent = _coder(project)
     _memory(monkeypatch, 1500)
@@ -25035,6 +25128,7 @@ def test_a_switch_at_low_memory_moves_the_agent_rather_than_losing_it(
     project: ProjectInfo,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _settings(monkeypatch, min_free_mb=2048)
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
@@ -25078,6 +25172,7 @@ def test_a_switch_after_a_cross_account_resume_resumes_the_real_transcript(
     """P0-W3b: the resumed session's SessionStart reports a transcript under the NEW account
     that Claude Code never creates (measured by P0-W0 on 2.1.309 and 2.1.223). Stored, it left
     the row naming no file, and the agent's next switch started fresh, its session lost."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     real = tmp_path / "accounts" / "2" / "projects" / "-repo" / f"{agent.session_id}.jsonl"
@@ -25140,6 +25235,7 @@ def test_a_limit_with_on_limit_switch_moves_the_agent_once_and_wakes_no_manager(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
 
     agent, nudges = _limit_handed_over_inline(project, monkeypatch, tmp_path)
@@ -25174,6 +25270,7 @@ def test_force_moves_a_fresh_replacement_again(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _third_slot_with_usage(monkeypatch, work=95, personal=10, third=20)
     agent, _nudges = _limit_handed_over_inline(project, monkeypatch, tmp_path)
     [moved] = fleet_service.list_agents(project)

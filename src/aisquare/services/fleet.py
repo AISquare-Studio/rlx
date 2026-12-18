@@ -367,12 +367,13 @@ class EndedMeanwhile(NoSuchAgent):
 class ExitHeld(FleetError):
     """A stop typed no exit command into the agent's pane, and killed nothing, because its
     input box holds what the exit command would join or run (:func:`_exit_held`): a draft, or
-    Claude Code's shell mode, at any height. Its message says what and the way on ("send or
-    clear it, then try again": the stop, the pause, the restart or the switch that held); the
-    row stays live. Every stop that is not ``--force`` holds so, the owner's
-    and the automatic ones (pause, restart, a hand-over, ``shutdown``) alike: the owner's
-    unsent words are never typed over, and no window is killed in place of the exit while
-    they stand (GS1's review, round 3)."""
+    Claude Code's shell mode, at any height; or rlx cannot read where it would go, no input box
+    found on its screen. Its message says what and the way on ("send or clear it, then try
+    again": the stop, the pause, the restart or the switch that held; ``--force`` where rlx
+    cannot read the box); the row stays live. Every stop that is not ``--force`` holds so, the
+    owner's and the automatic ones (pause, restart, a hand-over, ``shutdown``) alike: the
+    owner's unsent words are never typed over, and no window is killed in place of the exit
+    while they may stand (GS1's review, rounds 3 and 5)."""
 
 
 class FleetInterrupted(FleetError):
@@ -14224,7 +14225,7 @@ def _stop_row(
                     if dismissed is not None:
                         window = _window()  # a dialog whose key quits the agent left it dead
                 if killed is None and dismissed is None and place is not None:
-                    killed = _no_box_to_exit(pane, place)
+                    killed = _dialog_to_exit(pane, place)
             if (
                 not force
                 and killed is None
@@ -14418,16 +14419,17 @@ def _exit_withheld(pane: PlacedPane, agent: FleetAgent) -> str | None:
     )
 
 
-def _no_box_to_exit(pane: PlacedPane, agent: FleetAgent) -> str | None:
+def _dialog_to_exit(pane: PlacedPane, agent: FleetAgent) -> str | None:
     """Why :func:`_stop_row` types no exit command into ``agent``'s pane and kills its window
     instead, as ``--force`` does, or ``None`` to type it: Claude Code's screen shows no input box
-    (``captain.screen.input_unsafe``), so rlx cannot tell where ``/exit`` and its Enter would
-    go. Typed there, they went into whatever showed: a draft the box reader could not find, its
-    shell mode, a dialog (GS1's review, round 4). The window is killed with no key pressed, and
-    the receipt says so: the agent's ``SessionEnd`` hook does not run, so the note it leaves on
-    the board may be missing. Asked of an agent whose screen says where typed words go
-    (``AgentScreen.unsafe_on_screen``, Claude Code's) alone: another's dialogs are read by
-    :func:`_exit_withheld`. A screen tmux cannot read is no such evidence. Never raises."""
+    but a dialog or menu a reader names (``captain.screen.typing_refused``: a permission prompt,
+    a question, a picker), where ``/exit`` and its Enter would answer it (GS1's review, round 4).
+    The window is killed with no key pressed, and the receipt names what showed: the agent's
+    ``SessionEnd`` hook does not run, so the note it leaves on the board may be missing. No box
+    and nothing named is held before this (:func:`_exit_held`). Asked of an agent whose screen
+    says where typed words go (``AgentScreen.unsafe_on_screen``, Claude Code's) alone: another's
+    dialogs are read by :func:`_exit_withheld`. A screen tmux cannot read is no such evidence.
+    Never raises."""
     from aisquare.core.claude_screen import NO_BOX_REFUSED
 
     if recorded_adapter(agent.agent) is None:
@@ -14438,9 +14440,12 @@ def _no_box_to_exit(pane: PlacedPane, agent: FleetAgent) -> str | None:
         return None
     if pane_screen.input_unsafe(agent, rows) != NO_BOX_REFUSED:
         return None
+    named = pane_screen.typing_refused(agent, rows)
+    if named is None:
+        return None
     return (
-        "its exit command could not be typed: rlx found no input box on its screen to type it "
-        "into, so its window was killed without one, and its session-end note may be missing"
+        f"its exit command could not be typed: its screen shows {named}, not its input box, so "
+        "its window was killed without one, and its session-end note may be missing"
     )
 
 
@@ -14455,19 +14460,37 @@ def _exit_held(pane: PlacedPane, agent: FleetAgent) -> str | None:
     text (its own suggestion and hints are no text): the exit joined that draft, and its Enter
     sent both. Killing the window instead would lose the draft, so nothing is done; the owner
     sends or clears it and tries again, or, where rlx cannot tell that text from Claude Code's own
-    (``captain.screen.UNSURE_HELD``), stops it with ``--force``. Where no box is found nothing is
-    held:
-    :func:`_no_box_to_exit` kills the window. Nor is a screen tmux cannot read any evidence.
-    Never raises."""
+    (``captain.screen.UNSURE_HELD``), stops it with ``--force``. No box found on its screen and
+    no dialog or menu named there either (``unnamed_no_box``: a screen no reader here knows, the
+    transcript view) is held the same way, ``--force`` named: typed there, ``/exit`` and its
+    Enter went into whatever showed; and a window killed in its place took with it a draft the box
+    reader could not find (a session name too long for the pane, a draft quoting a menu: GS1's
+    review, round 5). A plain stop never kills a window it cannot read; at a dialog a reader
+    names, :func:`_dialog_to_exit` kills it. A background agent's view open is held too, its box
+    that agent's. Nor is a screen tmux cannot read any evidence. Never raises."""
     if recorded_adapter(agent.agent) is None:
         return None
     try:
         rows = pane.captured()
     except TmuxError:
         return None
-    held = pane_screen.input_held(agent, rows)
+    from aisquare.core.claude_screen import AGENT_VIEW_REFUSED, NO_BOX_REFUSED
+
+    held = pane_screen.input_held(agent, rows, unnamed_no_box=True)
     if held is None:
         return None
+    if held == AGENT_VIEW_REFUSED:
+        return (
+            f"{agent.label} was not stopped: {held}. Pick main in the agent list under its input "
+            "box, then try again; nothing was typed or killed"
+        )
+    if held == NO_BOX_REFUSED:
+        return (
+            f"rlx cannot find {agent.label}'s input box on its screen, so it cannot tell where "
+            "its exit command would go; look at its pane, then try again"
+            + prog.shell_advice(", or stop it with --force")
+            + ". Nothing was typed or killed"
+        )
     if held == pane_screen.DRAFT_HELD:
         return (
             f"{agent.label} has unsent text in its input box; send or clear it, then try "

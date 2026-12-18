@@ -131,6 +131,7 @@ def tmux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeTmux:
 
 @pytest.fixture
 def fleet(tmux: FakeTmux, tmp_path: Path) -> Fleet:
+    tmux.draws_box = tmux.box_at_once = True  # each at its idle box: a stop types /exit there
     alpha, beta = _project(tmp_path, "alpha"), _project(tmp_path, "beta")
     agents: dict[str, FleetAgent] = {}
     tasks: dict[str, TeamTask] = {}
@@ -170,7 +171,6 @@ def _states(project: ProjectInfo) -> dict[str, str]:
 def test_pause_of_a_project_exits_its_agents_keeps_their_claims_and_sets_its_signal(
     fleet: Fleet, tmux: FakeTmux
 ) -> None:
-    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder_key = _coder_label(fleet, "alpha")
     coder = fleet.agents[coder_key]
 

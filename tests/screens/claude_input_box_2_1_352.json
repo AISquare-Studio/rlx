@@ -1,5 +1,77 @@
 {
 "captures": {
+"agentview-dark/agent-view": [
+"\u001b[38;5;37m────────────────\u001b[38;5;16m\u001b[48;5;37m probe agent 0 \u001b[38;5;37m\u001b[49m─",
+"\u001b[39m❯ \u001b[2mMessage @general-purpose…\u001b[0m",
+"\u001b[38;5;37m────────────────",
+"\u001b[39m  \u001b[38;5;248m↑/↓ to select · ctrl+x ctrl+k to stop all agents\u001b[39m",
+"  \u001b[38;5;248m◯ main\u001b[39m",
+"\u001b[38;5;153m❯\u001b[39m \u001b[1m\u001b[38;5;153m⏺ general-purpose\u001b[0m  \u001b[1m\u001b[38;5;153mprobe agent 0\u001b[0m    \u001b[1m15s\u001b[0m",
+"  \u001b[38;5;248m◯ general-purpose\u001b[39m  \u001b[38;5;248mprobe agent 1\u001b[39m    \u001b[38;5;248m15s\u001b[39m"
+],
+"agentview-dark/agent-view-cleared": [
+"\u001b[38;5;37m────────────────\u001b[38;5;16m\u001b[48;5;37m probe agent 0 \u001b[38;5;37m\u001b[49m─",
+"\u001b[39m❯ \u001b[7mM\u001b[0;2message @general-purpose…\u001b[0m",
+"\u001b[38;5;37m────────────────",
+"\u001b[39m  \u001b[38;5;147m⏵⏵ accept edits on\u001b[38;5;248m (shift+tab to cycle) · esc to stop · ↓ to manage\u001b[39m",
+"  \u001b[38;5;248m◯ main\u001b[39m",
+"  \u001b[1m⏺ general-purpose\u001b[0m  \u001b[1mprobe agent 0\u001b[0m    \u001b[1m17s\u001b[0m",
+"  \u001b[38;5;248m◯ general-purpose\u001b[39m  \u001b[38;5;248mprobe agent 1\u001b[39m    \u001b[38;5;248m17s\u001b[39m"
+],
+"agentview-dark/agent-view-left": [
+"\u001b[38;5;37m────────────────\u001b[38;5;16m\u001b[48;5;37m probe agent 0 \u001b[38;5;37m\u001b[49m─",
+"\u001b[39m❯ \u001b[7mM\u001b[0;2message @general-purpose…\u001b[0m",
+"\u001b[38;5;37m────────────────",
+"\u001b[39m  \u001b[38;5;147m⏵⏵ accept edits on\u001b[38;5;248m (shift+tab to cycle) · ↓ to manage\u001b[39m",
+"  \u001b[38;5;248m◯ main\u001b[39m",
+"  \u001b[1m\u001b[38;5;211m⏺ \u001b[39mgeneral-purpose\u001b[0m  \u001b[1mprobe agent 0\u001b[0m    \u001b[1mstopped · 17s\u001b[0m",
+"  \u001b[38;5;248m◯ general-purpose\u001b[39m  \u001b[38;5;248mprobe agent 1\u001b[39m    \u001b[38;5;248m19s\u001b[39m"
+],
+"agentview-dark/agent-view-typed": [
+"\u001b[38;5;37m────────────────\u001b[38;5;16m\u001b[48;5;37m probe agent 0 \u001b[38;5;37m\u001b[49m─",
+"\u001b[39m❯ my draft for the agent\u001b[7m \u001b[0m",
+"\u001b[38;5;37m────────────────",
+"\u001b[39m  \u001b[38;5;147m⏵⏵ accept edits on\u001b[38;5;248m (shift+tab to cycle) · esc to stop\u001b[39m",
+"  \u001b[38;5;248m◯ main\u001b[39m",
+"  \u001b[1m⏺ general-purpose\u001b[0m  \u001b[1mprobe agent 0\u001b[0m    \u001b[1m16s\u001b[0m",
+"  \u001b[38;5;248m◯ general-purpose\u001b[39m  \u001b[38;5;248mprobe agent 1\u001b[39m    \u001b[38;5;248m16s\u001b[39m"
+],
+"agentview-light/agent-view": [
+"\u001b[38;5;25m────────────────\u001b[38;5;231m\u001b[48;5;25m probe agent 0 \u001b[38;5;25m\u001b[49m─",
+"\u001b[39m❯ \u001b[38;5;240mMessage @general-purpose…\u001b[39m",
+"\u001b[38;5;25m────────────────",
+"\u001b[39m  \u001b[38;5;240m↑/↓ to select · ctrl+x ctrl+k to stop all agents\u001b[39m",
+"  \u001b[38;5;240m◯ main\u001b[39m",
+"\u001b[38;5;63m❯\u001b[39m \u001b[1m\u001b[38;5;63m⏺ general-purpose\u001b[0m  \u001b[1m\u001b[38;5;63mprobe agent 0\u001b[0m    \u001b[1m15s\u001b[0m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m15s\u001b[39m"
+],
+"agentview-light/agent-view-cleared": [
+"\u001b[38;5;25m────────────────\u001b[38;5;231m\u001b[48;5;25m probe agent 0 \u001b[38;5;25m\u001b[49m─",
+"\u001b[39m❯ \u001b[7mM\u001b[0m\u001b[38;5;240message @general-purpose…\u001b[39m",
+"\u001b[38;5;25m────────────────",
+"\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle) · esc to stop · ↓ to manage\u001b[39m",
+"  \u001b[38;5;240m◯ main\u001b[39m",
+"  \u001b[1m⏺ general-purpose\u001b[0m  \u001b[1mprobe agent 0\u001b[0m    \u001b[1m17s\u001b[0m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m17s\u001b[39m"
+],
+"agentview-light/agent-view-left": [
+"\u001b[38;5;25m────────────────\u001b[38;5;231m\u001b[48;5;25m probe agent 0 \u001b[38;5;25m\u001b[49m─",
+"\u001b[39m❯ \u001b[7mM\u001b[0m\u001b[38;5;240message @general-purpose…\u001b[39m",
+"\u001b[38;5;25m────────────────",
+"\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle) · ↓ to manage\u001b[39m",
+"  \u001b[38;5;240m◯ main\u001b[39m",
+"  \u001b[1m\u001b[38;5;125m⏺ \u001b[39mgeneral-purpose\u001b[0m  \u001b[1mprobe agent 0\u001b[0m    \u001b[1mstopped · 17s\u001b[0m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m19s\u001b[39m"
+],
+"agentview-light/agent-view-typed": [
+"\u001b[38;5;25m────────────────\u001b[38;5;231m\u001b[48;5;25m probe agent 0 \u001b[38;5;25m\u001b[49m─",
+"\u001b[39m❯ my draft for the agent\u001b[7m \u001b[0m",
+"\u001b[38;5;25m────────────────",
+"\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle) · esc to stop\u001b[39m",
+"  \u001b[38;5;240m◯ main\u001b[39m",
+"  \u001b[1m⏺ general-purpose\u001b[0m  \u001b[1mprobe agent 0\u001b[0m    \u001b[1m16s\u001b[0m",
+"  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m16s\u001b[39m"
+],
 "autotheme-dark/bang": [
 "\u001b[38;5;244m──────────────── gs1probe ─",
 "\u001b[38;5;211m! \u001b[39mls\u001b[7m \u001b[0m",
@@ -335,6 +407,12 @@
 "\u001b[38;5;245m────────────────",
 "\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
 ],
+"crlf-dark/chip-crlf": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ [Pasted text #1 +8 lines]\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248mpaste again to expand\u001b[39m"
+],
 "custom-clash256/cmd": [
 "\u001b[38;5;244m──────────────── gs1probe ─",
 "\u001b[39m❯ \u001b[38;5;153m/compact\u001b[7m\u001b[39m \u001b[0m",
@@ -665,6 +743,32 @@
 "\u001b[38;2;136;136;136m────────────────",
 "\u001b[39m  \u001b[38;2;255;193;7m⏵⏵ auto mode on\u001b[38;2;168;168;168m (shift+tab to cycle)\u001b[39m"
 ],
+"dashdraft-dark/dash-end": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ my own draft ─\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"dashdraft-dark/dash-menu": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ why does this end in a dash ─",
+"  ❯ 1. Yes\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"dashdraft-light/dash-end": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ my own draft ─\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"dashdraft-light/dash-menu": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ why does this end in a dash ─",
+"  ❯ 1. Yes\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
 "dialogs-dark/ask": [
 "\u001b[38;5;231m⏺\u001b[39m Here it is.",
 "  ---",
@@ -861,6 +965,114 @@
 "\u001b[39m❯ \u001b[7mu\u001b[0m\u001b[38;5;216ml\u001b[38;5;222mt\u001b[38;5;151mr\u001b[38;5;146mat\u001b[38;5;182mh\u001b[38;5;210mi\u001b[38;5;216mn\u001b[38;5;222mk\u001b[39m",
 "\u001b[38;5;244m────────────────",
 "\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;147m (shift+tab to cycle)\u001b[39m"
+],
+"keyword2-clash147/ultracode-twice": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[38;5;147multracode\u001b[39m \u001b[38;5;147multracode\u001b[7m\u001b[39m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;147m (shift+tab to cycle)\u001b[39m"
+],
+"keyword2-clash147/ultracode-twice-home": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mu\u001b[0m\u001b[38;5;147mltracode\u001b[39m \u001b[38;5;147multracode\u001b[39m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;147m (shift+tab to cycle)\u001b[39m"
+],
+"label30-dark/name-fresh": [
+"\u001b[38;5;244m──── coder-suggested-prompts ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"how do I log an error?\"",
+"\u001b[0m\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m · ← for a…\u001b[39m"
+],
+"label30-dark/name-shell": [
+"\u001b[38;5;244m──── coder-suggested-prompts ─",
+"\u001b[38;5;211m! \u001b[39mecho owner-shell-draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"label30-dark/name-suggest": [
+"\u001b[38;5;244m──── coder-suggested-prompts ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR onc…",
+"\u001b[0m\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[39m"
+],
+"label30-dark/name-typed": [
+"\u001b[38;5;244m──── coder-suggested-prompts ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[39m"
+],
+"label30-light/name-fresh": [
+"\u001b[38;5;245m──── coder-suggested-prompts ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0m\u001b[38;5;240mry \"fix lint errors\"\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m · ← for a…\u001b[39m"
+],
+"label30-light/name-shell": [
+"\u001b[38;5;245m──── coder-suggested-prompts ─",
+"\u001b[38;5;163m! \u001b[39mecho owner-shell-draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;163m! for shell mode\u001b[39m"
+],
+"label30-light/name-suggest": [
+"\u001b[38;5;245m──── coder-suggested-prompts ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR onc…",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[39m"
+],
+"label30-light/name-typed": [
+"\u001b[38;5;245m──── coder-suggested-prompts ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[39m"
+],
+"label33-dark/name-fresh": [
+"\u001b[38;5;244m────── tester-bridge-lifecycle1 ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"refactor <filepath>\"\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m · ← for agen…\u001b[39m"
+],
+"label33-dark/name-shell": [
+"\u001b[38;5;244m────── tester-bridge-lifecycle1 ─",
+"\u001b[38;5;211m! \u001b[39mecho owner-shell-draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"label33-dark/name-suggest": [
+"\u001b[38;5;244m────── tester-bridge-lifecycle1 ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once t…",
+"\u001b[0m\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[39m"
+],
+"label33-dark/name-typed": [
+"\u001b[38;5;244m────── tester-bridge-lifecycle1 ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[39m"
+],
+"label33-light/name-fresh": [
+"\u001b[38;5;245m────── tester-bridge-lifecycle1 ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0m\u001b[38;5;240mry \"edit <filepath> to…\"\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m · ← for agen…\u001b[39m"
+],
+"label33-light/name-shell": [
+"\u001b[38;5;245m────── tester-bridge-lifecycle1 ─",
+"\u001b[38;5;163m! \u001b[39mecho owner-shell-draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;163m! for shell mode\u001b[39m"
+],
+"label33-light/name-suggest": [
+"\u001b[38;5;245m────── tester-bridge-lifecycle1 ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once t…",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[39m"
+],
+"label33-light/name-typed": [
+"\u001b[38;5;245m────── tester-bridge-lifecycle1 ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[39m"
 ],
 "light-ansi-true/fresh": [
 "\u001b[37m──────────────── gs1probe ─",
@@ -1516,6 +1728,162 @@
 "\u001b[38;5;244m────────────────",
 "\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
 ],
+"menudraft-dark/menu-first": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯  ❯ 1. Yes",
+"    2. No",
+"  which one is it\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"menudraft-dark/menu-quoted": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ why does it ask this",
+"   ❯ 1. Yes",
+"    2. No\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"menudraft-light/menu-first": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯  ❯ 1. Yes",
+"    2. No",
+"  which one is it\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"menudraft-light/menu-quoted": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ why does it ask this",
+"   ❯ 1. Yes",
+"    2. No\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"menutyped-dark/menu-shell": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[38;5;211m! \u001b[39mecho owner ran",
+"  ❯ 1. Yes\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"menutyped-dark/menu-typed": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ why does rlx read this as a menu:",
+"  ❯ 1. Yes\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"menutyped-light/menu-shell": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[38;5;163m! \u001b[39mecho owner ran",
+"  ❯ 1. Yes\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;163m! for shell mode\u001b[39m"
+],
+"menutyped-light/menu-typed": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ why does rlx read this as a menu:",
+"  ❯ 1. Yes\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"name49-dark/name-fresh": [
+"\u001b[38;5;244m── reviewer bridge lifecycle windows round five ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"refactor <filepath>\"\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle) · ← for…\u001b[39m"
+],
+"name49-dark/name-shell": [
+"\u001b[38;5;244m── reviewer bridge lifecycle windows round five ─",
+"\u001b[38;5;211m! \u001b[39mecho owner-shell-draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"name49-dark/name-suggest": [
+"\u001b[38;5;244m── reviewer bridge lifecycle windows round five ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"name49-dark/name-typed": [
+"\u001b[38;5;244m── reviewer bridge lifecycle windows round five ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"name49-light/name-fresh": [
+"\u001b[38;5;245m── reviewer bridge lifecycle windows round five ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0m\u001b[38;5;240mry \"refactor <filepath>\"\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle) · ← for…\u001b[39m"
+],
+"name49-light/name-shell": [
+"\u001b[38;5;245m── reviewer bridge lifecycle windows round five ─",
+"\u001b[38;5;163m! \u001b[39mecho owner-shell-draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;163m! for shell mode\u001b[39m"
+],
+"name49-light/name-suggest": [
+"\u001b[38;5;245m── reviewer bridge lifecycle windows round five ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"name49-light/name-typed": [
+"\u001b[38;5;245m── reviewer bridge lifecycle windows round five ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"name49cut-dark/name-fresh": [
+"\u001b[38;5;244m a name that is much longer than the pane allo… ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"fix typecheck errors\"\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle) · ← for…\u001b[39m"
+],
+"name49cut-dark/name-shell": [
+"\u001b[38;5;244m a name that is much longer than the pane allo… ─",
+"\u001b[38;5;211m! \u001b[39mecho owner-shell-draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"name49cut-dark/name-suggest": [
+"\u001b[38;5;244m a name that is much longer than the pane allo… ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"name49cut-dark/name-typed": [
+"\u001b[38;5;244m a name that is much longer than the pane allo… ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"name49cut-light/name-fresh": [
+"\u001b[38;5;245m a name that is much longer than the pane allo… ─",
+"\u001b[39m❯ \u001b[7mT\u001b[0m\u001b[38;5;240mry \"how does <filepath> work?\"\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle) · ← for…\u001b[39m"
+],
+"name49cut-light/name-shell": [
+"\u001b[38;5;245m a name that is much longer than the pane allo… ─",
+"\u001b[38;5;163m! \u001b[39mecho owner-shell-draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;163m! for shell mode\u001b[39m"
+],
+"name49cut-light/name-suggest": [
+"\u001b[38;5;245m a name that is much longer than the pane allo… ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"name49cut-light/name-typed": [
+"\u001b[38;5;245m a name that is much longer than the pane allo… ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
 "narrow30-dark/narrow-fresh": [
 "\u001b[38;5;244m──────────────── gs1probe ─",
 "\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"fix lint errors\"\u001b[0m",
@@ -1708,6 +2076,54 @@
 "\u001b[38;5;245m────────────────",
 "\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
 ],
+"rename120-dark/name-fresh": [
+"\u001b[38;5;244m──────────────── fix the suggested prompts that claude code draws in its empty input box so rlx never reads them ─",
+"\u001b[39m❯ \u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle) · ← for agents\u001b[39m"
+],
+"rename120-dark/name-shell": [
+"\u001b[38;5;244m──────────────── fix the suggested prompts that claude code draws in its empty input box so rlx never reads them ─",
+"\u001b[38;5;211m! \u001b[39mecho owner-shell-draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"rename120-dark/name-suggest": [
+"\u001b[38;5;244m──────────────── fix the suggested prompts that claude code draws in its empty input box so rlx never reads them ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"rename120-dark/name-typed": [
+"\u001b[38;5;244m──────────────── fix the suggested prompts that claude code draws in its empty input box so rlx never reads them ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"rename120-light/name-fresh": [
+"\u001b[38;5;245m──────────────── fix the suggested prompts that claude code draws in its empty input box so rlx never reads them ─",
+"\u001b[39m❯ \u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle) · ← for agents\u001b[39m"
+],
+"rename120-light/name-shell": [
+"\u001b[38;5;245m──────────────── fix the suggested prompts that claude code draws in its empty input box so rlx never reads them ─",
+"\u001b[38;5;163m! \u001b[39mecho owner-shell-draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;163m! for shell mode\u001b[39m"
+],
+"rename120-light/name-suggest": [
+"\u001b[38;5;245m──────────────── fix the suggested prompts that claude code draws in its empty input box so rlx never reads them ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"rename120-light/name-typed": [
+"\u001b[38;5;245m──────────────── fix the suggested prompts that claude code draws in its empty input box so rlx never reads them ─",
+"\u001b[39m❯ my own draft\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
 "rulestatus-dark/rule-bang": [
 "\u001b[38;5;244m──────────────── gs1probe ─",
 "\u001b[38;5;211m! \u001b[7m\u001b[39m \u001b[0m",
@@ -1779,6 +2195,30 @@
 "\u001b[39m  \u001b[38;5;240m────────────────\u001b[39m",
 "  \u001b[38;5;240mmy branch: main\u001b[39m",
 "  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"short10-dark/chip-one": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ [Pasted text #1 +1 line]\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248mpaste again to expand\u001b[39m"
+],
+"short10-light/chip-one": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ [Pasted text #1 +1 line]\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;240mpaste again to expand\u001b[39m"
+],
+"short11-dark/chip-two": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ [Pasted text #1 +2 lines]\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;248mpaste again to expand\u001b[39m"
+],
+"short11-light/chip-two": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ [Pasted text #1 +2 lines]\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;240mpaste again to expand\u001b[39m"
 ],
 "small9-dark/small-fresh": [
 "\u001b[38;5;244m──────────────── gs1probe ─",
@@ -2165,9 +2605,23 @@
 "  word126 word127 word128 word129",
 "\u001b[38;5;244m────────────────",
 "\u001b[39m  \u001b[38;5;211m! for shell mode\u001b[39m"
+],
+"transcript-dark/transcript": [
+"\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231mhello\u001b[39m",
+"\u001b[49m    \u001b[38;5;248m12:24 PM\u001b[39m \u001b[38;5;248mclaude-opus-5-5\u001b[39m",
+"\u001b[38;5;231m⏺\u001b[39m probe heard you",
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mCogitated for 0s · done 12:24 PM\u001b[39m",
+"\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231mhello again\u001b[39m",
+"\u001b[49m    \u001b[38;5;248m12:24 PM\u001b[39m \u001b[38;5;248mclaude-opus-5-5\u001b[39m",
+"\u001b[38;5;231m⏺\u001b[39m probe heard you",
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mCogitated for 0s · done 12:24 PM\u001b[39m",
+"\u001b[2m────────────────",
+"\u001b[0m  \u001b[38;5;248mShowing detailed transcript · ctrl+o to toggle · ? for shortcuts\u001b[39m    \u001b[38;5;248mverbose"
 ]
 },
 "same_as": {
+"agentview-dark/agents-picked": "list-dark/list-down2",
+"agentview-light/agents-picked": "list-light/list-down2",
 "custom-clash256/suggest-cmd": "custom-clash256/cmd",
 "custom-clashhex/cmd": "custom-clash256/cmd",
 "custom-clashhex/cmd-arg": "custom-clash256/cmd-arg",

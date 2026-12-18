@@ -254,32 +254,43 @@ def test_a_stop_or_switch_by_hand_at_the_dialog_still_presses_nothing(
     assert codex.agent.pane_id in tmux.killed
 
 
-@pytest.mark.parametrize("at_a_dialog", [False, True], ids=["at its box", "at a dialog"])
+@pytest.mark.parametrize("showing", ["box", "dialog", "nothing named"])
 def test_a_claude_code_hand_over_types_its_exit_only_at_its_box(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    at_a_dialog: bool,
+    showing: str,
 ) -> None:
     """Control: Claude Code has no dismiss key, so its automatic hand-over never presses one.
-    At its input box it types ``/exit`` and its Enter, as before. At a dialog, which draws no
-    box, it types nothing: GS1 (round 5) kills a window whose box it cannot find, and the
-    hand-over goes on."""
+    At its input box it types ``/exit`` and its Enter, as before. At a dialog a reader names,
+    which draws no box, it types nothing: the window is killed (GS1, round 5), and the
+    hand-over goes on. Where it finds no box and no dialog is named, it types nothing and kills
+    nothing (the manager's ruling on round 5: a plain stop never kills a window it cannot read):
+    the hand-over is held, saying why, and the agent is left as it was."""
     tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, tmp_path / "missing.jsonl")
-    if at_a_dialog:
+    if showing == "nothing named":
+        tmux.screens[agent.pane_id] = ["\u23fa done", "", "working on it"]
+        with pytest.raises(fleet_service.ExitHeld, match="cannot find coder-1's input box"):
+            fleet_service.switch(project, agent.label, reason="session limit", automatic=True)
+        assert [text for pane_id, _, text in tmux.typed if pane_id == agent.pane_id] == []
+        assert agent.pane_id not in tmux.killed
+        assert not _events(project, "switched")
+        assert [row.agent.id for row in fleet_service.list_agents(project)] == [agent.id]
+        return
+    if showing == "dialog":
         tmux.screens[agent.pane_id] = ["  Do you want to proceed?", " \u276f 1. Yes", "   2. No"]
 
     receipt = fleet_service.switch(project, agent.label, reason="session limit", automatic=True)
 
     assert receipt.to_slot == 3
     typed = [(kind, text) for pane_id, kind, text in tmux.typed if pane_id == agent.pane_id]
-    assert typed == ([] if at_a_dialog else [("literal", "/exit"), ("key", "Enter")])
-    if at_a_dialog:  # killed with nothing typed (at its box, the grace runs out first here)
+    assert typed == ([] if showing == "dialog" else [("literal", "/exit"), ("key", "Enter")])
+    if showing == "dialog":  # killed with nothing typed (at its box, the grace runs out first)
         assert agent.pane_id in tmux.killed
     assert not any("stopped with" in note for note in receipt.notes)
     assert _events(project, "switched")

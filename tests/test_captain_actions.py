@@ -2084,6 +2084,7 @@ def test_press_sends_exactly_the_named_key(
     key: str, sent: str, alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet
 ) -> None:
     fleet_rec.states["coder-1"] = "attention"
+    fleet_rec.panes["%1"].screen = list(shots.INPUT_BOX)  # its Enter goes to its box (GS1)
     result = ok(actions.press("alpha", "coder-1", key))
     assert fleet_rec.panes["%1"].keys == [(sent,)]
     assert (result["key"], result["state"]) == (key, "attention")
@@ -2649,14 +2650,27 @@ def test_the_captains_enter_over_every_capture(
     """Every screen Claude Code 2.1.352 was captured at (GS1's review, round 4), set by what it
     shows (``test_suggested_prompts.shows``): the captain's Enter is refused only where an
     Enter would run the box as a shell command, its shell mode at any height or a mark out
-    of sight; anywhere else it is pressed, a dialog's answer or the owner's own draft sent (at
-    a dialog this fake pane does not close, the captain then says the key did not answer it)."""
+    of sight, where no box is found and no dialog named (round 5's review: the transcript
+    view), and with a background agent's view open; anywhere else it is pressed, a dialog's
+    answer or the owner's own draft sent (at a dialog this fake pane does not close, the captain
+    then says the key did not answer it)."""
     pane = fleet_rec.panes["%1"]
     pane.screen = list(_TALL[key])
     kind = shows(key)
     if kind in ("shell", "hidden"):
         message = refused(lambda: actions.press("alpha", "coder-1", "enter"))
         assert ", and Enter would run it — nothing pressed" in message, message
+        assert pane.keys == []
+        return
+    if kind == "view" or (kind == "none" and not key.startswith("dialogs-")):
+        # No box and no dialog named (the transcript view), or a background agent's view open:
+        # the Enter would not go to the session's own box.
+        message = refused(lambda: actions.press("alpha", "coder-1", "enter"))
+        assert message.startswith(
+            "refused: coder-1: "
+            + (screen_reader.AGENT_VIEW_REFUSED if kind == "view" else screen_reader.NO_BOX_REFUSED)
+            + " — nothing pressed; only the owner presses Enter there, in its pane"
+        ), message
         assert pane.keys == []
         return
     if kind == "none":
@@ -3005,7 +3019,7 @@ def test_act_runs_a_config_defined_sequence_in_order_with_its_placeholders(
         'description = "say something, then read the pane"\n'
         'steps = ["tell {text}", "press enter", "read_pane 2"]\n'
     )
-    fleet_rec.panes["%1"].screen = ["one", "two", "three"]
+    fleet_rec.panes["%1"].screen = ["one", "two", "three", *shots.INPUT_BOX]  # at its box (GS1)
     result = ok(
         actions.act(
             "nudge_and_look", {"project": "alpha", "label": "coder-1", "text": "keep going"}
@@ -3015,7 +3029,7 @@ def test_act_runs_a_config_defined_sequence_in_order_with_its_placeholders(
     assert fleet_rec.calls[0][1]["text"] == "keep going"
     assert fleet_rec.panes["%1"].keys == [("Enter",)]
     assert [s["step"] for s in result["steps"]] == ["tell keep going", "press enter", "read_pane 2"]
-    assert result["steps"][2]["result"]["lines"] == ["two", "three"]
+    assert result["steps"][2]["result"]["lines"] == shots.INPUT_BOX[-2:]
 
 
 def test_act_refuses_an_unknown_primitive_by_name_before_any_step_runs(
@@ -3050,6 +3064,7 @@ def test_a_config_action_wins_over_a_bundled_one_of_the_same_name(
     alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet
 ) -> None:
     write_config('[captain.actions.approve_prompt]\nsteps = ["press enter"]\n')
+    fleet_rec.panes["%1"].screen = list(shots.INPUT_BOX)  # its Enter goes to its box (GS1)
     ok(actions.act("approve_prompt", {"project": "alpha", "label": "coder-1"}))
     assert fleet_rec.panes["%1"].keys == [("Enter",)]
 

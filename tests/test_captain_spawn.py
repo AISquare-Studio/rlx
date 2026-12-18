@@ -525,6 +525,7 @@ def test_a_restart_keeps_the_captain_in_its_brain_folder(
     tmux: FakeTmux,
     claude_on_path: Path,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     first = brain.start().agent
     home = captain_state.home_project()
     receipt = fleet_service.restart(home, "captain")

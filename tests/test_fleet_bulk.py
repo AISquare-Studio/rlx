@@ -79,6 +79,7 @@ def tmux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeTmux:
 
 @pytest.fixture
 def fleet(tmux: FakeTmux, tmp_path: Path) -> Fleet:
+    tmux.draws_box = tmux.box_at_once = True  # each at its idle box: a stop types /exit there
     alpha, beta = _project(tmp_path, "alpha"), _project(tmp_path, "beta")
     agents: dict[str, FleetAgent] = {}
     for project, name in ((alpha, "alpha"), (beta, "beta")):
@@ -233,7 +234,6 @@ def test_an_agent_this_run_sent_exit_to_and_another_command_ended_failed_not_ski
     the one the hand-over's stop raises after its ``/exit`` too, when another writer (an
     operator's ``fleet stop``) ended the row in the grace. The run had taken the agent
     down and started no replacement, and said it had left it alone."""
-    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = fleet.agents["alpha/coder-1"]
     _board_session(coder, "working")  # on the board, so the hand-over marks it
     real_keys = tmux.send_keys
@@ -649,9 +649,8 @@ def test_nothing_running_is_an_empty_plan_and_a_clean_report(
 
 
 def test_stop_all_managers_from_the_command_line_stops_both_managers(
-    fleet: Fleet, runner: CliRunner, tmux: FakeTmux
+    fleet: Fleet, runner: CliRunner
 ) -> None:
-    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     result = runner.invoke(app, ["fleet", "stop", "--all", "--managers"])
 
     assert result.exit_code == 0, result.output

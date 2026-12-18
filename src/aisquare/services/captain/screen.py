@@ -135,7 +135,12 @@ def input_unsafe(agent: FleetAgent, lines: Sequence[str]) -> str | None:
 
 
 def input_held(
-    agent: FleetAgent, lines: Sequence[str], *, draft: bool = True, no_box: bool = False
+    agent: FleetAgent,
+    lines: Sequence[str],
+    *,
+    draft: bool = True,
+    no_box: bool = False,
+    unnamed_no_box: bool = False,
 ) -> str | None:
     """What ``agent``'s own input on its pane (``lines``, as captured) holds that a keystroke, an
     Enter or an exit command would join or run, in plain words, or ``None`` (GS1's review, round
@@ -144,11 +149,14 @@ def input_held(
     (``AgentScreen.input_on_screen``: its own suggestion and hints are no text): :data:`UNSURE_HELD`
     where the reader could not tell that text from Claude Code's own (``PaneText.unread``: no hint
     under the box to learn its hint colour from, in a light theme, or text in that colour read
-    as typed), :data:`DRAFT_HELD` where it could. No box found is
+    as typed), :data:`DRAFT_HELD` where it could. No box found (``NO_BOX_REFUSED``) is
     none of these unless ``no_box`` asks for it: a dialog of its own draws none, and what reads
-    dialogs reads it (:func:`typing_refused`); its stop kills a window whose box it cannot find
-    (``fleet._no_box_to_exit``). Its stop, Remote's send-keys with ``dialog_guard`` and its
-    prompt, and the captain's Enter ask it.
+    dialogs reads it (:func:`typing_refused`). With ``unnamed_no_box`` it is held where nothing
+    on the screen is named either, no dialog or menu :func:`typing_refused` knows: there rlx
+    cannot read where an exit command or an Enter would go (a draft under a top row it does not
+    know, the transcript view ``ctrl+o`` opens; GS1's review, round 5). Its stop and the
+    captain's Enter ask so: a plain stop never kills a window it cannot read. Remote's send-keys
+    with ``dialog_guard`` and its prompt ask with ``no_box``.
 
     Asked only of an agent whose screen says where typed words go
     (``AgentScreen.unsafe_on_screen``, Claude Code's), whose box reader tells a draft from a
@@ -163,6 +171,8 @@ def input_held(
         return None
     unsafe = screen.unsafe_on_screen(lines)
     if unsafe is not None and (no_box or unsafe != NO_BOX_REFUSED):
+        return unsafe
+    if unsafe is not None and unnamed_no_box and typing_refused(agent, lines) is None:
         return unsafe
     read = screen.input_on_screen if unsafe is None else None
     if not draft or read is None or not (read(lines) or "").strip():

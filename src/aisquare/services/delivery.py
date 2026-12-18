@@ -85,13 +85,9 @@ _PASTE_CHIP = re.compile(r"^\[Pasted text #\d+(?: \+(\d+) lines?)?\]")
 """What Claude Code draws in the box for a long paste, in place of its text: ``#N`` counts the
 session's pastes, ``+N lines`` the paste's line breaks, said where it has any (measured on
 2.1.352, GS1: ``[Pasted text #6 +5 lines]`` for six lines, ``+3 lines`` for ``a\nb\nc\n``,
-``[Pasted text #1]`` for 801 characters on one line)."""
-_CHIP_OVER = 800
-"""Claude Code folds a paste longer than this into its chip (:data:`_PASTE_CHIP`), counted in
-UTF-16 units as its strings are: 800 characters on one line are drawn, 801 folded (2.1.352)."""
-_CHIP_BREAKS = 3
-"""And one with this many line breaks or more, whatever its length: four short lines (three
-breaks) are folded, three are drawn (2.1.352)."""
+``[Pasted text #1]`` for 801 characters on one line). Which pastes it folds depends on the
+pane: over 800 characters, or of three line breaks or more, in a pane of 12 rows or more; two
+breaks at 11 rows, one at 10 and at 9 (measured, GS1's review, round 5)."""
 _FOLDED_PASTE = re.compile(r"\[Pasted Content (\d+) chars\](?: #\d+)?")
 """What Codex draws in its composer for a paste of more than 1000 characters, in place of its
 text: ``[Pasted Content N chars]``, ``N`` the paste's characters, `` #2`` on for a second
@@ -278,9 +274,16 @@ class Delivered:
 def holds(composer: str | None, text: str) -> bool:
     """Whether the input box (``composer``, :func:`screen.input_text`) holds ``text`` as it
     was pasted and nothing else: all of it, a part of it a wrapped box shows, Claude Code's
-    chip for a long paste where ``text`` is one (:func:`_folded`, its line breaks this
-    text's), or Codex's (:data:`_FOLDED_PASTE`, its count this text's). A box a
-    human cleared, or typed into, holds something else, and is never pressed again.
+    chip for a paste alone in the box, its line breaks this text's, or Codex's
+    (:data:`_FOLDED_PASTE`, its count this text's). A box a human cleared, or typed into, holds
+    something else, and is never pressed again.
+
+    A chip is ``text`` whatever its length: Claude Code folds shorter pastes in a short pane
+    (:data:`_PASTE_CHIP`), and a three-line tell read as no chip of ours at 11 rows was
+    refused as a draft, its chip left in the box to block every tell and stop after it (GS1's
+    review, round 5). Asked so only once the text is pasted: before a paste, a chip is the
+    owner's, and :func:`draft_guard` refuses it first. Claude Code counts a CRLF as two line
+    breaks (five lines so pasted said ``+8 lines``; measured).
 
     Compared with the whitespace out, as the box can show it neither way: its rows are read
     joined with a space, and Claude Code wraps a word that is wider than its box inside the
@@ -293,7 +296,7 @@ def holds(composer: str | None, text: str) -> bool:
     chip = _PASTE_CHIP.match(composer)
     if chip is not None:
         alone = not composer[chip.end() :].strip()
-        return alone and _folded(text) and int(chip[1] or 0) == text.count("\n")
+        return alone and int(chip[1] or 0) == text.count("\n") + text.count("\r")
     folded = _FOLDED_PASTE.fullmatch(composer.strip())
     if folded is not None:
         return int(folded[1]) == len(text)
@@ -303,15 +306,6 @@ def holds(composer: str | None, text: str) -> bool:
 
 def _squashed(text: str) -> str:
     return "".join(text.split())
-
-
-def _folded(text: str) -> bool:
-    """Whether Claude Code draws ``text`` pasted as its chip (:data:`_PASTE_CHIP`): longer than
-    :data:`_CHIP_OVER`, or of :data:`_CHIP_BREAKS` line breaks or more. A chip in the box is
-    ``text`` only where ``text`` would be one, with as many line breaks: any chip read as rlx's
-    own, the owner's long paste unsent was taken for the text a delivery had pasted, and its
-    Enter sent it (GS1's review, round 4: a tell's guard read it so, and pressed it)."""
-    return len(text.encode("utf-16-le")) // 2 > _CHIP_OVER or text.count("\n") >= _CHIP_BREAKS
 
 
 def _box(server: TmuxServer, pane_id: str) -> list[str] | None:

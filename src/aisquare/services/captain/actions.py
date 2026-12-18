@@ -951,12 +951,17 @@ def _press(target: ProjectInfo, label: str, key: str) -> Outcome:
         sent = KEYS[key]
     if sent == "Enter" and before is None:
         # Never at Claude Code's shell mode, where the Enter runs what its box holds as a shell
-        # command (GS1's review, round 3): the owner's to press, in its pane.
-        held = screen.input_held(agent, lines, draft=False)
+        # command (GS1's review, round 3), nor where it finds no box and no dialog it can name
+        # (round 5's review: a draft under a top row it did not know, the transcript view): the
+        # owner's to press, in its pane.
+        from aisquare.core.claude_screen import AGENT_VIEW_REFUSED, NO_BOX_REFUSED
+
+        held = screen.input_held(agent, lines, draft=False, unnamed_no_box=True)
         if held is not None:
+            ran = "" if held in (NO_BOX_REFUSED, AGENT_VIEW_REFUSED) else ", and Enter would run it"
             raise Refused(
-                f"{label}: {held}, and Enter would run it — nothing pressed; only the owner "
-                "presses Enter there, in its pane"
+                f"{label}: {held}{ran} — nothing pressed; only the owner presses Enter there, in "
+                "its pane"
             )
     srv.send_keys(agent.pane_id, sent)
     data: dict[str, Any] = {

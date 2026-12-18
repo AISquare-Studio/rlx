@@ -7,6 +7,7 @@ A reader of Claude Code's screen only: a writer into any agent asks the pane's o
 """
 
 from aisquare.core.agent_adapters.claude_screen import ACCOUNT_PROMPT_SAID as ACCOUNT_PROMPT_SAID
+from aisquare.core.agent_adapters.claude_screen import AGENT_VIEW_REFUSED as AGENT_VIEW_REFUSED
 from aisquare.core.agent_adapters.claude_screen import BACKGROUND_WORK as BACKGROUND_WORK
 from aisquare.core.agent_adapters.claude_screen import BOX_BODY_LINES as BOX_BODY_LINES
 from aisquare.core.agent_adapters.claude_screen import FOOTER_LINES as FOOTER_LINES

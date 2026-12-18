@@ -73,6 +73,16 @@ Read as no rule, each was no box: a rule of one word alone read a renamed sessio
 a recalled message's as none, and rlx typed into them (GS1's review, round 4). So the words
 are not read: the box is found by its shape (:func:`_rule_pairs`, :func:`_box_bounds`).
 The possessive run keeps a long row that is no rule from being tried each way it splits."""
+NAMED_TOP = re.compile(r"\S [─━]++\s*$")
+"""The top rule of the input box with a name too long for :data:`RULE`: Claude Code gives the
+name the room its dashes had, so a long one leaves few in front (``── reviewer bridge lifecycle
+windows round five ─`` at 49 columns) and a longer one none, cut short (`` a name that is much
+longer than the pane allo… ─``; measured on 2.1.352, GS1's review, round 5). Read as no rule, its
+box was none at 33 columns with a label of 24 characters, at 30 with one of 23, at 49 with a name
+of 39 and at 120 after a long ``/rename``; and a stop killed the window with the owner's draft in
+it. So a row that ends in a word, a space and rule characters, whatever the name before them, is
+taken as the top rule, searched, right above the box's first row, its mark in the first column,
+over the box's whole bottom rule (:func:`_rule_pairs`)."""
 SCROLLED = re.compile(r"[\u2191\u2193] \d+ more")
 """What a rule of a scrolled input box says (:data:`RULE`)."""
 INPUT_LINE = re.compile(r"^\s*" + PROMPT_MARK)
@@ -105,6 +115,14 @@ MARK_REFUSED = (
     "typed words would do there"
 )
 """The same for a mark no reader here knows (:func:`box_unsafe`)."""
+AGENT_VIEW_REFUSED = (
+    "its pane shows one of its background agents (Message @…), where typed words would go to "
+    "that agent instead"
+)
+"""Why nothing is typed into Claude Code's input box while a background agent's view is open
+(:data:`AGENT_LIST`'s head drawn ``◯ main``): a tell went to the background agent, and said it
+was typed into the agent's pane (GS1's review, round 5; rc did the same). The owner picks main in
+the list under the box (Down, then Enter on ``main``) to go back."""
 HIDDEN_MARK_REFUSED = (
     "its input box holds more rows than it shows, and the mark that starts it is scrolled out "
     "of sight, so rlx cannot tell whether an Enter would run its text as a shell command"
@@ -290,7 +308,7 @@ comment monitor``, each with its plural), and a shell's was seen on a live foote
 Read under the input box alone (:func:`background_tasks`): the transcript above it says ``Ran 1
 shell command`` of work that ended."""
 
-AGENT_LIST = re.compile(r"^(?:\s*|" + PROMPT_MARK + r" )\u23fa main\s*$")
+AGENT_LIST = re.compile(r"^(?:\s*|" + PROMPT_MARK + r" )([\u23fa\u25ef]) main\s*$")
 """The head of the list of background agents Claude Code 2.1.352 draws under its input box,
 past its mode row: ``⏺ main`` (the session itself), then one row per agent, ``◯ general-purpose
 <its description> <how long>``, with no count said anywhere (measured with two and three, GS1's
@@ -300,7 +318,14 @@ Down from the box selects the list: the selected row is drawn with :data:`PROMPT
 its indent stood (the mark, then ``⏺ main``; a row lower, the mark, then ``◯ general-purpose
 …``), and the mode row gives way to the list's own keys (``↑/↓ to select``). Unread, the
 selected head counted no agent, and an agent whose two agents ran read as idle (round 4's
-review)."""
+review).
+
+Enter on an agent's row opens that agent's view: the head is drawn ``◯ main`` then, the agent
+shown ``⏺``, and the input box is that agent's (``Message @general-purpose…``, its name in the
+top rule; measured, GS1's review, round 5). Read as ``⏺ main`` alone, the running agents counted
+none there, and an agent kept busy by them read as idle (:func:`background_tasks`); what is
+typed there goes to the background agent (:data:`AGENT_VIEW_REFUSED`). Esc in that view
+interrupts the agent shown, not the view."""
 
 TAIL_LINES = 14
 """How many non-blank lines at the bottom are read: the box takes about five, a dialog about
@@ -408,13 +433,17 @@ def box_idle(lines: Sequence[str]) -> bool:
     Real Claude Code keeps its box drawn DURING a turn, so the box alone is not enough.
     Idle means no live spinner sits just above it and nothing at the box says 'esc to
     interrupt'. A fresh claude draws its idle box before its first Stop hook, so the
-    fleet still reads it working: this is the screen's word for that window.
+    fleet still reads it working: this is the screen's word for that window. A background
+    agent's view open is not idle either (:func:`agent_view`): its box is that agent's, and the
+    session stays at work until someone goes back to main, as rc read it (GS1's review, round 5).
     """
     rows = tail(lines)
     bounds = _box_bounds(rows)
     if bounds is None:
         return False
     top, bottom = bounds
+    if _viewing(rows[bottom + 1 :]):
+        return False
     above = rows[max(0, top - SPINNER_LINES) : top]
     if any(WORKING.search(row) for row in (*above, *rows[bottom + 1 :])):
         return False
@@ -431,7 +460,8 @@ def _rule_pairs(rows: Sequence[str]) -> list[tuple[int, int]]:
     """The pairs of rules among ``rows`` that may frame Claude Code's input box, top and bottom,
     the lowest first: two rules in the screen's first column (:func:`_at_margin`) with none
     between them there. One indented between them is a row of the box (a typed draft wraps
-    indented).
+    indented). A top rule whose name left it too few dashes to read as one (:data:`NAMED_TOP`)
+    is taken right above a row that starts with a mark in the first column: the box's first.
 
     Claude Code draws its box's rules there, and indents every row it draws under the box by
     two columns, a custom status line's included: a status line that printed a rule (``──…``,
@@ -442,11 +472,16 @@ def _rule_pairs(rows: Sequence[str]) -> list[tuple[int, int]]:
     so the mark the box reader asks for in the first column under the top rule is never a
     dialog's. It draws a dialog in the box's place, the box gone (a permission prompt, a
     question, the ``/model`` picker, measured): no pair with a dialog's highlighted option
-    anywhere under its top rule (:data:`CHOSEN`), between its rules or under them, is the
-    box's, however box-like its rows.
+    (:data:`CHOSEN`) under its bottom rule is the box's, however box-like its rows. One between
+    its rules is a row of a draft that quotes a menu (``why does it ask this``, then
+    ``❯ 1. Yes``) where the box's first row starts with its prompt's mark or its shell mode's in
+    the first column: read as a dialog's, that box was none, and a stop killed the window with
+    the draft in it (GS1's review, round 5). Under any other first row (a menu drawn under a
+    rule, ``● Done.`` over its options) it is a dialog's, as before.
 
     A screen with no rule in its first column at all, as drawn by hand, gives its last two
-    rules alone, wherever they start (round 4's rule)."""  # noqa: RUF002
+    rules alone, wherever they start, and none with a highlighted option anywhere under the top
+    one: there nothing in the first column tells a box from a menu (round 4's rule)."""  # noqa: RUF002
     end = len(rows)
     while end and not rows[end - 1].strip():
         end -= 1
@@ -455,8 +490,17 @@ def _rule_pairs(rows: Sequence[str]) -> list[tuple[int, int]]:
     if not any(_at_margin(rows[at]) for at in rules):
         last = rules[-2:] if len(rules) > 1 and rules[-2] > chosen else []
         return [(last[0], last[1])] if last else []
-    margin = [at for at in rules if _at_margin(rows[at])]
-    return [(above, below) for above, below in pairwise(margin) if above > chosen][::-1]
+    named = {
+        at
+        for at in range(end - 1)
+        if NAMED_TOP.search(rows[at]) and _at_margin(rows[at + 1]) and _ANY_MARK.match(rows[at + 1])
+    }
+    margin = sorted({at for at in rules if _at_margin(rows[at])} | named)
+    return [
+        (above, below)
+        for above, below in pairwise(margin)
+        if below > chosen and (above > chosen or rows[above + 1][:1] in (PROMPT_MARK, SHELL_MARK))
+    ][::-1]
 
 
 def _box_bounds(rows: Sequence[str], first: re.Pattern[str] = INPUT_LINE) -> tuple[int, int] | None:
@@ -501,6 +545,22 @@ def background_tasks(lines: Sequence[str]) -> list[str] | None:
     if listed:
         found.append(f"{listed} background agent{'s' if listed > 1 else ''}")
     return found
+
+
+def agent_view(lines: Sequence[str]) -> bool:
+    """Whether one of Claude Code's background agents is shown in its pane (``lines`` as
+    captured), its input box that agent's: the head of the agent list under the box drawn
+    ``◯ main`` (:data:`AGENT_LIST`)."""
+    rows = tail(lines)
+    bounds = _box_bounds(rows)
+    return bounds is not None and _viewing(rows[bounds[1] + 1 :])
+
+
+def _viewing(footer: Sequence[str]) -> bool:
+    """Whether the rows under Claude Code's input box (``footer``) list its agents with the
+    head drawn ``◯ main``: a background agent's view is open (:data:`AGENT_LIST`)."""
+    heads = (AGENT_LIST.match(row) for row in footer)
+    return any(head is not None and head.group(1) == "\u25ef" for head in heads)
 
 
 def composer_text(lines: Sequence[str]) -> str | None:
@@ -598,11 +658,12 @@ def box_unsafe(lines: Sequence[str]) -> str | None:
 
     fleet tell typed into an owner's ``!`` draft, and Claude Code ran the draft and the tell
     joined as one shell command (GS1's tester, measured on 2.1.352): the box read as none, and
-    no box read as no draft. Asked of a pane known to run Claude Code alone: another agent's
-    screen has no box of Claude Code's, and would read as none."""
+    no box read as no draft. A background agent's view open (:data:`AGENT_VIEW_REFUSED`) is no
+    place for them either: its box is that agent's. Asked of a pane known to run Claude Code
+    alone: another agent's screen has no box of Claude Code's, and would read as none."""
     mark = box_mark(lines)
     if mark == PROMPT_MARK:
-        return None
+        return AGENT_VIEW_REFUSED if agent_view(lines) else None
     if mark is None:
         return NO_BOX_REFUSED
     if not mark:
@@ -916,9 +977,12 @@ def _read_box(lines: Sequence[str], box: _Box) -> tuple[list[_Split], frozenset[
     at rest, as in every capture of it: the cursor on the box's first cell, one reverse-video
     cell in the default colour, and every run after it in the box dim or in a hint colour; and,
     where any of them is in a hint colour and not dim, none of them a keyword Claude Code
-    colours as it is typed (:data:`KEYWORDS`): ``ultracode`` typed and at Home in a theme whose
-    hint colour is its colour (round 3). A word is no keyword for being one word: a one-word
-    suggestion, ``commit`` in the light theme's hint colour, is Claude Code's (round 4).
+    colours as it is typed (:data:`KEYWORDS`), anywhere in them, the blanks out: ``ultracode``
+    typed and at Home in a theme whose hint colour is its colour (round 3), and ``ultracode
+    ultracode``, which read as one word that is none when the blank run between them was left
+    out (round 5's review), as a keyword a row's end splits would. A word is no keyword for being
+    one word: a one-word suggestion, ``commit`` in the light theme's hint colour, is Claude
+    Code's (round 4).
     Anywhere else a run in a hint colour is typed (``hint_coloured``, and
     :data:`HINT_TYPED_SAID` says so), and so is anything uncertain: read as a draft, nothing
     types over it.
@@ -953,8 +1017,9 @@ def _read_box(lines: Sequence[str], box: _Box) -> tuple[list[_Split], frozenset[
         and all(not run.reverse and (run.dim or run.colour in known) for run in solid[1:])
     )
     if at_rest and not all(run.dim for run in solid[1:]):
-        words = "".join(run.text for run in solid).split()
-        at_rest = not any(word.lower() in KEYWORDS for word in words)
+        squashed = "".join("".join(run.text for run in runs) for _, _, runs in rows)
+        squashed = "".join(squashed.split()).lower()
+        at_rest = not any(keyword in squashed for keyword in KEYWORDS)
     split: list[_Split] = []
     for mark, plain, runs in rows:
         own = [run.dim or (at_rest and run.colour in known) for run in runs]
