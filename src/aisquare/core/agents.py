@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from aisquare.core import atomic, paths, selfcli
+from aisquare.core import atomic, locking, paths, selfcli
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import adapters, get_adapter, registered
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
@@ -1799,20 +1799,54 @@ def record_made(path: Path, made: bool = True) -> None:
         _record_made(path, made)
 
 
-def _record_made(path: Path, made: bool) -> None:
-    """Record (or forget) that aisquare made the hook file ``path``. Raises ``OSError``."""
-    registry = _registry()
+def _made_after(registry: dict[str, Any], path: Path, made: bool) -> list[str] | None:
+    """``registry``'s list of made files with ``path`` recorded (or forgotten), or ``None``
+    where that changes nothing."""
     was = _hook_files_made(registry)
     kept = [item for item in was if item != str(path)] + ([str(path)] if made else [])
-    if kept == was:
-        return
+    return None if kept == was else kept
+
+
+def _record_made(path: Path, made: bool) -> None:
+    """Record (or forget) that aisquare made the hook file ``path``. Raises ``OSError``
+    (``TimeoutError`` where another writer holds the registry past its wait)."""
+    if _made_after(_registry(), path, made) is None:
+        return  # nothing to write: the home is left as it is, no lock file made in it
+    with _registry_held():
+        registry = _registry()
+        kept = _made_after(registry, path, made)
+        if kept is None:
+            return
+        # The rest of the registry as it was read: only this list changes.
+        if kept:
+            registry[_MADE_KEY] = kept
+        else:
+            registry.pop(_MADE_KEY, None)
+        _save_registry(registry)
+
+
+#: How long a write of the agent registry waits for another's (a connect, a disconnect, a
+#: launch recording a file it made) before it gives up.
+_REGISTRY_WAIT_S = 5.0
+
+
+@contextmanager
+def _registry_held() -> Iterator[None]:
+    """Hold the registry's lock (``agents.json.lock`` beside it) for one read-modify-write of
+    it. Launches record the files they make there (:func:`record_made`), and two at the same
+    moment, or one beside a connect, each read the registry and wrote it back: the later
+    write dropped the earlier's change, and a read of a file half written read nothing, so
+    the connections went (review of round 4, item 7). Raises ``OSError``."""
     paths.ensure_home()
-    # The rest of the registry as it was read: only this list changes.
-    if kept:
-        registry[_MADE_KEY] = kept
-    else:
-        registry.pop(_MADE_KEY, None)
-    paths.agents_registry_path().write_text(json.dumps(registry, indent=2) + "\n", encoding="utf-8")
+    registry = paths.agents_registry_path()
+    with locking.holding(registry.with_name(f"{registry.name}.lock"), wait_s=_REGISTRY_WAIT_S):
+        yield
+
+
+def _save_registry(body: dict[str, Any]) -> None:
+    """``body`` over the agent registry by rename: no reader sees it half written."""
+    with atomic.replacement(paths.agents_registry_path()) as pending:
+        pending.publish(json.dumps(body, indent=2) + "\n")
 
 
 def _write_registry(names: set[str], sites: dict[str, list[Path]], made: list[str]) -> None:
@@ -1827,7 +1861,7 @@ def _write_registry(names: set[str], sites: dict[str, list[Path]], made: list[st
     }
     if made:
         body[_MADE_KEY] = made
-    paths.agents_registry_path().write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+    _save_registry(body)
 
 
 def _connected_set(registry: dict[str, Any] | None = None) -> set[str]:
@@ -1866,24 +1900,23 @@ def set_connected(name: str, connected: bool, config_dir: Path | None = None) ->
     disconnecting removes only the targeted one, and the agent stops counting
     as connected once its last site is gone.
     """
-    paths.ensure_home()
-    registry = _registry()
-    names = _connected_set(registry)
-    sites = {agent: connected_dirs(agent, registry) for agent in {*names, name}}
-
     spec = _spec(name, config_dir)
     target = _hook_dir(spec) if spec is not None else None
-    current = sites.get(name, [])
-    if connected:
-        if target is not None and target not in current:
-            current.append(target)
-        names.add(name)
-    else:
-        current = [path for path in current if path != target]
-        if not current:
-            names.discard(name)
-    sites[name] = current
-    _write_registry(names, sites, _hook_files_made(registry))
+    with _registry_held():
+        registry = _registry()
+        names = _connected_set(registry)
+        sites = {agent: connected_dirs(agent, registry) for agent in {*names, name}}
+        current = sites.get(name, [])
+        if connected:
+            if target is not None and target not in current:
+                current.append(target)
+            names.add(name)
+        else:
+            current = [path for path in current if path != target]
+            if not current:
+                names.discard(name)
+        sites[name] = current
+        _write_registry(names, sites, _hook_files_made(registry))
 
 
 #: What ``Path.exists`` reads as "nothing there" (pathlib's ignored errnos and Windows
