@@ -183,6 +183,33 @@ def test_removing_the_account_takes_its_rules_out_everywhere_and_no_others(
     assert _settings(plain) == {"model": "opus"}  # as it was before the first add
 
 
+def test_an_add_that_fails_after_writing_them_takes_them_out_again(
+    fake_home: Path,
+    bridge: Bridge,  # noqa: F811
+    anthropic: ClaudeAccount,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    installed = SimpleNamespace(installed=True)
+    monkeypatch.setattr(service, "install", lambda agent: installed)
+    seen: list[list[str]] = []
+
+    def fails(account: ClaudeAccount) -> None:
+        seen.append(_deny(anthropic))
+        raise RuntimeError("the sign-in could not be completed")
+
+    monkeypatch.setattr(service, "complete_sign_in", fails)
+
+    def write(account: ClaudeAccount, onboard: bool) -> tuple[str, ...]:
+        return provider_slots.write_slot(
+            account, ERGO_KEY, provider=provider.ERGO, region="us-west-2", model=GLOBAL_ID
+        )
+
+    with pytest.raises(RuntimeError):
+        provider_slots.make(None, write)
+    assert len(seen) == 1 and len(seen[0]) > 1  # they were there when it failed
+    assert _deny(anthropic) == ["Bash(rm:*)"]
+
+
 def test_a_plain_claude_with_no_folder_gets_none(
     fake_home: Path,
     bridge: Bridge,  # noqa: F811

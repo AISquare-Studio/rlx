@@ -173,7 +173,8 @@ def make(
 
 def _forget_provider(account: ClaudeAccount) -> None:
     """What a new slot that failed holds of its provider, let go before the slot is discarded:
-    its bridge stopped and forgotten (a bridged provider's: Ergo's), then its key file deleted.
+    its bridge stopped and forgotten (a bridged provider's: Ergo's), then its key file deleted,
+    and the rules that guarded it taken out of the other accounts (``services.key_denies``).
     The discard's ``rmtree`` ignores errors, so on Windows a file the bridge still held open
     could have kept the folder, the key in it (EG2 review, nit 13). Best effort, whatever goes
     wrong here: the key file is still deleted when the bridge's forget fails, the slot is still
@@ -192,6 +193,10 @@ def _forget_provider(account: ClaudeAccount) -> None:
             provider_bridge.forget(account)
     with contextlib.suppress(Exception):
         provider_core.forget_key(account)
+    with contextlib.suppress(Exception):  # the rules other accounts were given for that key
+        from aisquare.services import key_denies
+
+        key_denies.take_back(key_denies.rules_for(account))
 
 
 def write_slot(
