@@ -84,27 +84,27 @@ def keep_denied() -> Kept:
     plain = core.default_account()
     managed = core.managed_accounts()
     guarded = {each.slot: found for each in managed if (found := rules_for(each))}
-    rules = _once(rule for found in guarded.values() for rule in found)
+    rules = _each_once(rule for found in guarded.values() for rule in found)
     if not rules:
         return Kept()
 
-    def recorded(path: Path, made: Sequence[str]) -> None:
+    def note_given(path: Path, made: Sequence[str]) -> None:
         _record_given([each for each in managed if each.slot in guarded], path, made)
 
     written: list[ClaudeAccount] = []
     left: list[Left] = []
-    own = [each for each in managed if not _is_link(each)]
+    own = [each for each in managed if not _settings_linked(each)]
     for account in (plain, *own):
         if not os.path.isdir(account.config_dir):
             continue  # no Claude Code has run there: no folder is made for it
         try:
-            if _give_rules(sharing.settings_path(account), rules, recorded):
+            if _give_rules(sharing.settings_path(account), rules, note_given):
                 written.append(account)
         except _TROUBLE as exc:
             left.append(Left(account, _trouble(exc)))
     plain_why = next((each.why for each in left if each.account is plain), None)
     for account in managed:  # read last: a link may lead to a file written above
-        if not _is_link(account):
+        if not _settings_linked(account):
             continue
         shared = sharing.settings_state(account, sharing.settings_path(plain)) == "shared"
         try:
@@ -134,7 +134,7 @@ def guard_of(account: ClaudeAccount) -> Guard:
     if not rules:
         return Guard()
     record = _record_of(account)
-    return Guard(tuple(_once((*rules, *record.rules))), record.files)
+    return Guard(tuple(_each_once((*rules, *record.rules))), record.files)
 
 
 def every_guard() -> list[Guard]:
@@ -167,7 +167,7 @@ def files_with(*guards: Guard) -> list[Path]:
     gone = {rule for guard in guards for rule in guard.rules}
     if not gone:
         return []
-    linked = {os.path.abspath(sharing.settings_path(a)) for a in _managed_links()}
+    linked = {sharing.settings_path(account) for account in _managed_links()}
     places = [
         sharing.settings_path(core.default_account()),
         *(sharing.settings_path(account) for account in core.managed_accounts()),
@@ -177,7 +177,7 @@ def files_with(*guards: Guard) -> list[Path]:
     found: list[Path] = []
     for path in places:
         real = os.path.realpath(path)
-        if os.path.abspath(path) in linked or real in seen or not os.path.isfile(path):
+        if path in linked or real in seen or not os.path.isfile(path):
             continue
         seen.add(real)
         with contextlib.suppress(*_TROUBLE):
@@ -229,12 +229,12 @@ def _trouble(exc: BaseException) -> str:
 
 
 def _give_rules(
-    path: Path, rules: Sequence[str], recorded: Callable[[Path, Sequence[str]], None]
+    path: Path, rules: Sequence[str], note_given: Callable[[Path, Sequence[str]], None]
 ) -> bool:
-    """``path`` made to deny ``rules``, and whether that wrote it; ``recorded`` hears what rlx
+    """``path`` made to deny ``rules``, and whether that wrote it; ``note_given`` hears what rlx
     makes there first, so a record is never short of what a file holds."""
 
-    def given(settings: Settings) -> Settings | None:
+    def with_rules_given(settings: Settings) -> Settings | None:
         denied = claude_provider.with_denied(settings, rules)
         if not set(rules) <= set(_denied(denied)):
             raise sharing.SharingError("its permissions are not rules Claude Code reads")
@@ -247,16 +247,16 @@ def _give_rules(
             made.append("permissions")
         if "deny" not in settings.get("permissions", {}):
             made.append("deny")
-        recorded(path, made)
+        note_given(path, made)
         return denied
 
-    return _rewritten(path, given)
+    return _rewritten(path, with_rules_given)
 
 
 def _take_rules(path: Path, gone: set[str], made: set[str]) -> None:
     """The rules in ``gone`` out of ``path``, and what rlx ``made`` there and is empty now."""
 
-    def without(settings: Settings) -> Settings | None:
+    def with_rules_gone(settings: Settings) -> Settings | None:
         if not gone & set(_denied(settings)):
             return None
         permissions = dict(settings["permissions"])
@@ -268,7 +268,7 @@ def _take_rules(path: Path, gone: set[str], made: set[str]) -> None:
             return {**settings, "permissions": permissions}
         return {name: value for name, value in settings.items() if name != "permissions"}
 
-    if not _rewritten(path, without) or FILE not in made:
+    if not _rewritten(path, with_rules_gone) or FILE not in made:
         return
     if agents.settings_for_write(path):
         agents.note_settings_file_made(path)
@@ -276,23 +276,23 @@ def _take_rules(path: Path, gone: set[str], made: set[str]) -> None:
         path.unlink()
 
 
-def _rewritten(path: Path, edit: Callable[[Settings], Settings | None]) -> bool:
-    """``edit`` made to the settings in ``path`` (``None``: nothing to write), and whether that
+def _rewritten(path: Path, deny_edit: Callable[[Settings], Settings | None]) -> bool:
+    """``deny_edit`` made to the settings in ``path`` (``None``: nothing to write), and whether that
     wrote it. The file is read again just before it is replaced, and worked on afresh where
     another program wrote it meanwhile; one that keeps changing is left for the next launch."""
     for _ in range(TRIES):
         before = _bytes_of(path)
-        edited = edit(agents.settings_for_write(path))
+        edited = deny_edit(agents.settings_for_write(path))
         if edited is None:
             return False
-        body = _laid_out(agents.settings_text(edited, allow_nan=False), edited, before)
+        body = _as_laid_out(agents.settings_text(edited, allow_nan=False), edited, before)
         if _bytes_of(path) == before:
             agents.write_settings_text(path, body)
             return True
     raise sharing.SharingError("another program kept writing it")
 
 
-def _laid_out(text: str, settings: Settings, before: bytes | None) -> str | bytes:
+def _as_laid_out(text: str, settings: Settings, before: bytes | None) -> str | bytes:
     """``text`` (``settings``, as rlx writes a new file) laid out as the person's file was:
     its indent, its line ends and its last line break, or all on one line."""
     if before is None or not before.strip():
@@ -327,15 +327,15 @@ def _denied(settings: Mapping[str, Any]) -> list[str]:
     return [rule for rule in deny if isinstance(rule, str)] if isinstance(deny, list) else []
 
 
-def _is_link(account: ClaudeAccount) -> bool:
+def _settings_linked(account: ClaudeAccount) -> bool:
     return os.path.islink(sharing.settings_path(account))
 
 
 def _managed_links() -> list[ClaudeAccount]:
-    return [account for account in core.managed_accounts() if _is_link(account)]
+    return [account for account in core.managed_accounts() if _settings_linked(account)]
 
 
-def _once(rules: Iterable[str]) -> list[str]:
+def _each_once(rules: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(rules))
 
 
@@ -372,9 +372,9 @@ def _record_given(guarded: Sequence[ClaudeAccount], path: Path, made: Sequence[s
     files: dict[str, list[str]] = {str(path): list(made)}
     for record in records.values():
         for name, parts in record.files.items():
-            files[name] = _once((*files.get(name, ()), *parts))
+            files[name] = _each_once((*files.get(name, ()), *parts))
     for account in guarded:
-        rules = _once((*records[account.slot].rules, *rules_for(account)))
+        rules = _each_once((*records[account.slot].rules, *rules_for(account)))
         body = json.dumps({"rules": rules, "files": files}, indent=2) + "\n"
         with contextlib.suppress(OSError, ValueError):
             atomic.write_replacing(account.config_dir / RECORD, body)

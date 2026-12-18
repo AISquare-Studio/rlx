@@ -185,8 +185,11 @@ def forget_under(root: Path, keep: Collection[Path]) -> None:
 
 def json_object(path: Path, text: str) -> dict[str, Any]:
     """The JSON object ``text``, the file at ``path``'s, holds: a parser's first step.
-    ``ValueError`` when it holds none."""
-    loaded: Any = json.loads(text)
+    ``ValueError`` when it holds none, or one nested past what Python reads."""
+    try:
+        loaded: Any = json.loads(text)
+    except RecursionError:
+        raise ValueError(f"{path} is nested deeper than rlx reads") from None
     if not isinstance(loaded, dict):
         raise ValueError(f"{path} holds no JSON object")
     return loaded
