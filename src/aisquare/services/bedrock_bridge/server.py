@@ -10,7 +10,8 @@ in :data:`API_KEY_HEADER` or ``Authorization: Bearer``, as Claude Code sends its
   inside the bridge is still answered (a 500, or an error event in a stream that began).
 - ``POST /v1/messages/count_tokens``: 404, which Claude Code takes as a gateway without
   one and counts with its own estimate (Bedrock counts no tokens for Ergo).
-- ``HEAD`` (Claude Code's warming probe, ``/api/hello``): 200, empty, no token needed.
+- ``HEAD`` (Claude Code's warming probe, ``/api/hello``): 200, empty, no token needed; a
+  403 under a Host name that is not loopback's, as on every route.
 - ``GET /_bridge/proof?nonce=<hex>``: no token needed, and none given: the HMAC of the nonce,
   this port and this pid under the slot's token (:func:`proof`), which ``lifecycle`` checks
   before it sends the token to a port, so a program that took the slot's port never gets it.
@@ -999,7 +1000,16 @@ class Handler(BaseHTTPRequestHandler):
     # -- routes -------------------------------------------------------------------------
 
     def do_HEAD(self) -> None:
+        """Claude Code's warm-up (``HEAD`` to its base URL, ``Host: 127.0.0.1:<port>``): a bare
+        200, asked without the token as it is sent. Under any other Host name it is refused
+        as every route is, with no body."""
         self._fresh()
+        if not self._local_host():
+            self.close_connection = True
+            self.send_response(403)
+            self.send_header("content-length", "0")
+            self.end_headers()
+            return
         self.send_response(200)
         self.send_header("content-length", "0")
         self.end_headers()

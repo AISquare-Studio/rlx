@@ -433,11 +433,21 @@ def limit_reset(window: str, *, now: datetime) -> datetime | None:
 _OTHER_REGION = re.compile(r"scoped to a valid region", re.IGNORECASE)
 _NOT_FOUND = re.compile(r"ResourceNotFoundException", re.IGNORECASE)
 
-IAM_ACTIONS: Final = "bedrock:InvokeModelWithResponseStream and bedrock:CallWithBearerToken"
-"""What a Bedrock API key's IAM user needs for Ergo through the bridge: its streamed call
-(ConverseStream is authorised as ``InvokeModelWithResponseStream``) and the use of an API key
-itself (``CallWithBearerToken``, the action AWS names in the usual API-key 403). EG1's Doctor
-names the same two (``bedrock_bridge.converse.IAM``); the add says them where it says IAM."""
+IAM_ACTIONS: Final = (
+    "bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream, bedrock:CallWithBearerToken"
+)
+"""What a Bedrock API key's IAM user needs for Ergo through the bridge, each action named, no
+wildcard: its streamed call (ConverseStream is authorised as ``InvokeModelWithResponseStream``),
+its call without a stream (Converse, authorised as ``InvokeModel``: Claude Code asks for one
+when a stream fails) and the use of an API key itself (``CallWithBearerToken``, the action AWS
+names in the usual API-key 403). EG1's Doctor names the same three
+(``bedrock_bridge.converse.IAM``); the add says them where it says IAM."""
+
+KEY_ADVICE: Final = f"Give the key an expiry and only these: {IAM_ACTIONS}."
+"""The one line the add says about the key itself (``accounts add --ergo``'s help and the add
+box): the key is long-term and sits in the slot's folder, so it is best made to call Ergo
+alone and to run out. In the box it takes two rows, as the line before it did, breaking after
+the first action (the box's text is 69 columns at 80x24, and the second row is 68)."""
 
 SHORT_TERM_PREFIX: Final = "bedrock-api-key-"
 """How a short-term Bedrock API key starts (one minted from an AWS session, valid 12 hours at

@@ -21,7 +21,7 @@ again.
   works, it is new, and it may change. Choose *Amazon Ergo* from the ▾ beside the Accounts
   page's add button, or run `rlx accounts add --ergo`. You need an AWS account with Bedrock
   access to Ergo in an AWS Region, and an Amazon Bedrock API key made in that Region, a
-  long-term one from the Bedrock console, whose IAM user may call
+  long-term one from the Bedrock console, whose IAM user may call `bedrock:InvokeModel`,
   `bedrock:InvokeModelWithResponseStream` and `bedrock:CallWithBearerToken`. The app asks for
   the key, its Region and the inference profile; the command asks for the key and takes the
   other two as `--region` and `--model`. The Region is `us-west-2` unless you name another,

@@ -13,8 +13,11 @@ reads as it did.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import sys
 from datetime import UTC, datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from typing import Any
 
@@ -34,6 +37,7 @@ from aisquare.services import (
     provider_slots,
 )
 from aisquare.services import claude_accounts as service
+from aisquare.services.bedrock_bridge import slot_files
 from tests.fsperms import can_symlink
 from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     FakeTmux,
@@ -123,6 +127,29 @@ def _kimi_slot() -> Any:
 def _settings(account: ClaudeAccount) -> dict[str, Any]:
     loaded: dict[str, Any] = json.loads(sharing.settings_path(account).read_text())
     return loaded
+
+
+def _absolute(path: Path) -> str:
+    """``path`` as a Claude Code permission rule names an absolute path, by hand: ``//`` and
+    its POSIX form, a Windows drive as ``/c``."""
+    posix = path.as_posix()
+    if sys.platform == "win32":
+        drive, _, rest = posix.partition(":")
+        posix = f"/{drive.lower()}{rest}"
+    return "/" + posix
+
+
+def _file_rules(config_dir: Path) -> list[str]:
+    """The file-tool denies of an Ergo slot in ``config_dir``: its key file and its bridge's
+    folder, as the folder is spelled and, where a link is on the way, as it really is."""
+    rules: list[str] = []
+    for each in (config_dir, Path(os.path.realpath(config_dir))):
+        key = _absolute(each / provider.ERGO_KEY_FILE)
+        bridged = _absolute(slot_files.folder(each))
+        for rule in (f"Read({key})", f"Edit({key})", f"Read({bridged}/**)"):
+            if rule not in rules:
+                rules.append(rule)
+    return rules
 
 
 # --------------------------------------------------------------------- the table
@@ -236,7 +263,7 @@ def test_an_ergo_slots_settings_are_its_bridges_and_deny_web_search(
     assert settings["env"]["CLAUDE_CODE_API_KEY_HELPER_TTL_MS"] == "60000"
     assert "bedrock-runtime" not in json.dumps(settings)  # Claude Code talks to the bridge
     assert ERGO_KEY not in json.dumps(settings)  # the key is the bridge's to read
-    assert settings["permissions"]["deny"] == ["WebSearch"]
+    assert settings["permissions"]["deny"] == ["WebSearch", *_file_rules(account.config_dir)]
     assert set(provider.board_rules()) <= set(settings["permissions"]["allow"])
     (slot,) = bridge.ensured
     assert (slot.region, slot.profile) == ("us-west-2", GLOBAL_ID)
@@ -255,15 +282,97 @@ def test_a_bridged_providers_settings_are_refused_without_its_bridge(
 
 
 def test_a_deny_of_its_own_is_kept_beside_web_search(fake_home: Path, bridge: Bridge) -> None:
-    found = provider.provider_of(_slot())
+    account = _slot()
+    found = provider.provider_of(account)
     assert found is not None
     merged = provider.apply_settings(
         {"permissions": {"deny": ["Bash(rm:*)"]}, "hooks": {"Stop": []}},
         found,
         bridge=Bridge().settings_for(None, SimpleNamespace(base_url=BRIDGE_URL)),
     )
-    assert merged["permissions"]["deny"] == ["Bash(rm:*)", "WebSearch"]
+    assert merged["permissions"]["deny"] == [
+        "Bash(rm:*)",
+        "WebSearch",
+        *_file_rules(account.config_dir),
+    ]
     assert merged["hooks"] == {"Stop": []}
+
+
+def test_an_ergo_slot_denies_agents_file_tools_on_its_key_and_its_bridges_folder(
+    fake_home: Path, bridge: Bridge
+) -> None:
+    """The key is long-term and the bridge alone reads it: the slot's settings deny Claude
+    Code's file tools on the key file and on the bridge's folder (its token, config and log),
+    by absolute paths (``//``: a single ``/`` would anchor at the settings file's folder). A
+    Kimi slot's settings gain none of it."""
+    account = _slot()
+    deny = _settings(account)["permissions"]["deny"]
+    key = account.config_dir / provider.ERGO_KEY_FILE
+    assert key.is_file()
+    assert f"Read({_absolute(key)})" in deny and f"Edit({_absolute(key)})" in deny
+    assert f"Read({_absolute(slot_files.folder(account.config_dir))}/**)" in deny
+    assert all(rule.startswith(("WebSearch", "Read(//", "Edit(//")) for rule in deny), deny
+    kimi = _settings(_kimi_slot())
+    assert "deny" not in kimi.get("permissions", {}), kimi
+
+
+def test_a_re_key_writes_the_file_tool_denies_again_and_keeps_the_slots_own(
+    fake_home: Path, bridge: Bridge
+) -> None:
+    """A slot whose denies are gone (made before them, or edited by hand) has them again at a
+    re-key, its own rules kept."""
+    account = _slot()
+    target = sharing.settings_path(account)
+    settings = _settings(account)
+    settings["permissions"]["deny"] = ["Bash(rm:*)"]
+    target.write_text(json.dumps(settings), encoding="utf-8")
+    provider_slots.write_slot(
+        account, ERGO_KEY, provider=provider.ERGO, region="us-east-1", model=GLOBAL_ID
+    )  # re-keyed in place
+    deny = _settings(account)["permissions"]["deny"]
+    assert deny == ["Bash(rm:*)", "WebSearch", *_file_rules(account.config_dir)]
+
+
+def test_a_moved_home_gets_the_file_tool_denies_for_its_new_place_at_the_next_launch(
+    fake_home: Path, bridge: Bridge, tmp_path: Path
+) -> None:
+    """After a home move the slot's folder is elsewhere: the launch's bridge step writes the
+    denies for the new place. The old place's stay: a deny is never dropped, and the old home
+    stays a link to the new one for a release."""
+    account = _slot()
+    before = _file_rules(account.config_dir)
+    moved_to = tmp_path / "moved-home" / account.config_dir.name
+    moved_to.parent.mkdir()
+    shutil.move(str(account.config_dir), str(moved_to))
+    moved = account.model_copy(update={"config_dir": moved_to})
+    routed = account_provider.of_account(moved)
+    assert routed is not None and routed.provider.key_path.parent == moved_to
+    account_provider.keep_bridge(routed)
+    deny = _settings(moved)["permissions"]["deny"]
+    assert deny == ["WebSearch", *before, *_file_rules(moved_to)]
+
+
+def test_a_rule_names_an_absolute_path_as_claude_code_reads_one() -> None:
+    """``//`` then the POSIX path; a Windows drive as Claude Code normalizes it; what a rule's
+    gitignore-style match reads as a pattern escaped, so the path is matched as spelled."""
+    assert provider.rule_path(PurePosixPath("/Users/a/s/k.key")) == "//Users/a/s/k.key"
+    assert provider.rule_path(PureWindowsPath(r"C:\Users\a\s\k.key")) == "//c/Users/a/s/k.key"
+    assert provider.rule_path(PurePosixPath("/h/a[1]/b*?")) == "//h/a\\[1]/b\\*\\?"
+
+
+@pytest.mark.skipif(not can_symlink(), reason="this machine makes no symbolic links")
+def test_a_slot_reached_through_a_link_denies_both_spellings(
+    fake_home: Path, bridge: Bridge, tmp_path: Path
+) -> None:
+    account = _slot()
+    link = tmp_path / "linked-slot"
+    link.symlink_to(account.config_dir, target_is_directory=True)
+    found = provider.provider_of(account.model_copy(update={"config_dir": link}))
+    assert found is not None
+    rules = provider.denied_rules(found)
+    for each in (link, Path(os.path.realpath(link))):
+        assert f"Read({_absolute(each / provider.ERGO_KEY_FILE)})" in rules, rules
+        assert f"Read({_absolute(slot_files.folder(each))}/**)" in rules, rules
 
 
 # --------------------------------------------------------------------- launch
@@ -361,12 +470,14 @@ def test_ergos_slot_settings_deny_web_search_and_leave_what_claude_code_cannot_r
     """``permissions.deny`` gains WebSearch where it lacks it (only Anthropic's API runs it),
     once; a ``permissions`` or ``deny`` Claude Code would not read is left as it is. A marker
     for a Region no Bedrock host has is refused at its making."""
-    spec = provider.ERGO_ROW
-    denied = provider._denying({"permissions": {"deny": ["Bash(rm:*)"]}}, spec)
-    assert denied["permissions"]["deny"] == ["Bash(rm:*)", "WebSearch"]
-    assert provider._denying(denied, spec) is denied
+    found = provider.provider_of(_slot())
+    assert found is not None
+    rules = provider.denied_rules(found)
+    denied = provider._denying({"permissions": {"deny": ["Bash(rm:*)"]}}, rules)
+    assert denied["permissions"]["deny"] == ["Bash(rm:*)", *rules]
+    assert provider._denying(denied, rules) is denied
     for unreadable in ({"permissions": "all"}, {"permissions": {"deny": "WebSearch"}}):
-        assert provider._denying(unreadable, spec) is unreadable
+        assert provider._denying(unreadable, rules) is unreadable
     with pytest.raises(KeyError):
         provider.marker_record("not a region", GLOBAL_ID, provider=provider.ERGO)
 

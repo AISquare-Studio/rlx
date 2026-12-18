@@ -9,10 +9,10 @@ Claude Code files and never in rlx's home, so the bridge of a slot goes where it
   the inference profile and the path of the slot's Bedrock key file. Never the key itself,
   and no endpoint: where the key goes is the region's Bedrock endpoint alone
   (``upstream.endpoint_in_use``).
-- ``token``: the random local token Claude Code sends (0600). Made once per slot and kept
-  across the bridge's restarts on the slot's port, so a running Claude Code keeps working when
-  its bridge comes back; a bridge that had to take a new port gets a new one
-  (:func:`renewed_token`); :func:`forget` deletes it with the slot.
+- ``token``: the random local token Claude Code sends (0600). Made new at every bridge start
+  (:func:`renewed_token`), so one another program saw is never the slot's again; a running
+  Claude Code gets one 401 from the new bridge, runs its key helper again and goes on.
+  :func:`forget` deletes it with the slot.
 - ``state.json``: what the running bridge says about itself (pid, port, when it started, the
   last error Bedrock answered with, redacted). The port is the one the next bridge of the
   slot binds again, so the base URL written into the slot's settings stays right.
