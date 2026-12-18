@@ -774,6 +774,104 @@ def test_a_name_joined_to_itself_stays_short_to_read(grown: str) -> None:
     assert time.process_time() - started < 7 * kill_guard._SECONDS / 2
 
 
+def _writes(text: str, into: str = "cat > run.sh <<'EOF'") -> str:
+    return f"{into}\n{text}\nEOF\n"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        _writes('#!/bin/bash\n./browser &\npkill -f "data-dir=$W/p"')
+        + "chmod +x run.sh && ./run.sh",
+        _writes("sleep 295 &\npkill -9 -f 'sleep 295'", "cat > $S/z.sh <<'EOF'") + "bash $S/z.sh",
+        "printf 'pkill -f x\\n' > s.sh; sh s.sh",
+        "echo 'pkill -f x' > s.sh && source s.sh",
+        "echo pkill x > s.sh; . ./s.sh",
+        "echo '#!/bin/sh' > s.sh; echo 'pkill x' >> s.sh; echo 'echo done' >> s.sh; ./s.sh",
+        _writes("pkill x", "cat <<'EOF' > /tmp/a/run.sh")
+        + "cd /tmp/a; nohup ./run.sh > log 2>&1 &",
+        _writes("pkill x", "tee run.sh <<'EOF'") + "timeout 9 bash -x run.sh",
+        "echo 'pkill x' | tee run.sh; sh run.sh",
+        'F=$(mktemp); cat > "$F" <<EOF\npkill x\nEOF\nzsh "$F"',
+        "F=/tmp/k.sh; echo 'pkill x' > $F; sh /tmp/k.sh",
+        _writes("K=pkill\nstop() { $K x; }\nstop") + "./run.sh",
+        _writes('for p in $(pgrep -f x); do kill "$p"; done') + "./run.sh",
+        _writes("pgrep -f x | xargs kill -9") + "./run.sh",
+        _writes("P=$(pgrep -f x | head -1)\nkill $(ps -o ppid= -p $P)") + "./run.sh",
+        _writes('kill "$1"') + "./run.sh $(pgrep x)",
+        _writes('"$@"') + "./run.sh env pkill x",
+        _writes('eval "$(./setup)"\n. <(./more)\npkill x') + "./run.sh",
+        _writes("#!/usr/bin/env -S bash -e\npkill x") + "./run.sh",
+        _writes("echo 'pkill x' > in.sh\nsh in.sh") + "./run.sh",
+        "go() { sh run.sh; }; echo 'pkill x' > run.sh; go",
+        "for i in 1 2; do echo 'pkill x' > $i.sh; sh $i.sh; done",
+    ],
+)
+def test_a_script_the_line_writes_and_runs_is_read(line: str) -> None:
+    """An agent spells a script out and runs it in one go: the line says what it does."""
+    why = refusal(line)
+    assert why is not None and "which this command writes and runs" in why
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        _writes('#!/bin/bash\nset -e\npython -m pytest -q "$@"') + "chmod +x run.sh && ./run.sh -x",
+        "printf 'make test\\n' > s.sh; sh s.sh; echo 'export A=1' > env.sh && source env.sh",
+        # written, and not run; run, and written by no line here; only checked; not a shell's
+        _writes("pkill x") + "chmod +x run.sh; cat run.sh; git add run.sh",
+        "bash run.sh; ./stop.sh; . ./env.sh",
+        _writes("pkill x") + "bash -n run.sh; shellcheck run.sh; sh other.sh",
+        _writes("#!/usr/bin/env python3\npkill = 4\nprint(pkill)") + "./run.sh; python3 run.sh",
+        "echo 'never pkill; ask' > notes.md; cat notes.md; echo 'pkill x' > /dev/null; sh null",
+        # a stand-in for a tool, found on the PATH and not run by its file's name
+        _writes('echo "$@" >> log; pkill x', "cat > bin/make <<'EOF'") + "PATH=$PWD/bin:$PATH make",
+        # what a script cannot spell out is no reason to refuse it: it is not read for that
+        _writes('eval "$(./setup)"\nsource <(./more)\n$RUNNER "$x"\nkill -- -"$g"') + "./run.sh",
+        # the safe way, with a listing beside it, in the script or in the line
+        _writes('P=$1\nps -o args= -p "$P" | grep -q mine && kill "$P"\nps aux | grep -c x')
+        + "./run.sh 4321",
+        _writes('P=$(./app --json | jq .pid)\npgrep -f app | wc -l\nkill -9 "$P"') + "./run.sh",
+        _writes("./s & A=$!\nB=$(pgrep -P $A)\nkill $A $B") + "./run.sh",
+        _writes('kill "$(cat s.pid)"') + "sh run.sh; pgrep -fl 'sleep 600'",
+        _writes("ps aux > all.txt; P=$(pgrep -f x)") + "sh run.sh; kill $(cat s.pid); kill $P",
+        # one that runs itself again, or another the same line writes
+        _writes('[ "$1" = again ] || exec ./run.sh again') + "./run.sh",
+        "echo 'sh b.sh' > a.sh; echo 'sh a.sh' > b.sh; sh a.sh",
+    ],
+)
+def test_a_written_script_is_refused_for_what_it_surely_stops_alone(line: str) -> None:
+    """Everyday work is a script written and run at once. It is a process of its own: what it
+    names and lists is not the line's, nor the line's its own."""
+    assert refusal(line) is None
+
+
+def test_a_long_script_is_written_and_run_in_good_time() -> None:
+    body = "\n".join(
+        f'step{i}() {{ echo "$1" > out{i}; cp a{i} b{i}; }}; step{i} x' for i in range(700)
+    )
+    line = _writes(body) + "./run.sh a; ./run.sh b; bash run.sh c; " * 20
+    started = time.process_time()
+    assert refusal(line) is None
+    assert refusal(line.replace("cp a699 b699", "pkill x")) is not None
+    assert time.process_time() - started < kill_guard._SECONDS
+
+
+@pytest.mark.parametrize("last", ["make", "pkill x"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        'set -- env "$@"; "$@" {}',
+        'a=(nohup); a+=(env "${{a[@]}}"); "${{a[@]}}" {}',
+        'f() {{ set -- nice "$@"; "$@"; }}; f {}',
+    ],
+)
+def test_a_prefix_put_before_a_list_of_its_own_is_read(line: str, last: str) -> None:
+    """``set -- env "$@"``: the list is made of itself, and the shell made it once."""
+    why = refusal(line.format(last))
+    assert (why is None) if last == "make" else (why is not None and "refused pkill" in why)
+
+
 def test_a_join_that_is_not_made_is_not_forgotten() -> None:
     """Of more expansions than a word is read with: what else it held is refused, not lost."""
     many = 'C="$x"; ' + 'C="$C$C"; ' * 12

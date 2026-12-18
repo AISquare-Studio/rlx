@@ -29,8 +29,10 @@ refuses what agents write all day, and some of what their own rules ask them to.
 A check, not a sandbox: a net for an agent's mistakes, not a wall against a person. Out of its
 sight, by design:
 
-- what a script's file, another interpreter (Python, Perl, ``make``), another machine, or another
-  program's own server runs, and what an alias stands for;
+- what a script's file runs, unless the same command line writes that file, from a heredoc or an
+  ``echo``, and then runs it: one written by an earlier command is not read;
+- what another interpreter (Python, Perl, ``make``), another machine, or another program's own
+  server runs, and what an alias stands for;
 - a shell's rarer short forms: zsh's condition with its command and no braces, a descriptor
   given by name, a parameter's flags that run its text, arithmetic that evaluates a name's;
 - pids a program copies to a file of its own choosing, and a program's name read from a file;
@@ -393,7 +395,7 @@ class _Command:
     feeds: list[_Feed] = field(default_factory=list)
     within: str = ""
     """The function of the line whose body it is in."""
-    writes: list[str] = field(default_factory=list)
+    writes: list[_Word] = field(default_factory=list)
     reads: list[str] = field(default_factory=list)
     """The files its output goes to (``> f``) and its input comes from (``< f``)."""
 
@@ -449,6 +451,15 @@ class _Line:
     spelling, any file may then hold them."""
     written: set[str] = field(default_factory=set)
     """The files it writes what only may be picked to (a loop's output): those alone may."""
+    scripts: dict[str, list[_Word]] = field(default_factory=dict)
+    """What it writes to each file and spells out, by the file's name: a script, where the line
+    runs that file (:func:`_runs_written`)."""
+    runs: dict[str, list[Sequence[_Word]]] = field(default_factory=dict)
+    """The arguments it runs each file with, by the file's name."""
+    scripts_read: set[str] = field(default_factory=set)
+    """The files it wrote that were read by now: once each is enough."""
+    of_a_file: bool = False
+    """Whether it is such a file's own text: refused for what it is sure to stop alone."""
     in_functions: list[tuple[list[_Command], bool]] = field(default_factory=list)
     """The pipelines in functions, and whether each runs a picker: what they write is looked at
     again once every call is read, which says what their arguments are."""
@@ -462,6 +473,8 @@ class _Line:
     """The words of each array it makes, by name; a function's ``"$@"``, by call."""
     resolved: dict[str, list[_Word] | None] = field(default_factory=dict)
     """What each name can be, its own names filled in, once worked out (``None``: being so)."""
+    running: frozenset[str] = frozenset()
+    """The names whose values the command being read is run from."""
     functions: set[str] = field(default_factory=set)
     """The functions it defines, and how many arguments each shifts away (:attr:`shifts`)."""
     shifts: dict[str, int] = field(default_factory=dict)
@@ -486,8 +499,16 @@ class _Spent(_Refused):
     reading wherever it is, also while it only gathers names."""
 
 
-def _stops(what: str) -> _Refused:
-    return _Refused(f"rlx refused {what}: it can stop other agents' processes. {SAFE_WAY}")
+class _Stopped(_Refused):
+    """Of a command that is sure to stop what it did not start, not of one that is not read."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(f"rlx refused {what}: it can stop other agents' processes. {SAFE_WAY}")
+        self.what = what
+
+
+def _stops(what: str) -> _Stopped:
+    return _Stopped(what)
 
 
 def _unreadable(what: str) -> _Refused:
@@ -524,28 +545,43 @@ def refusal(command: str, *, pid_env: str | None = None) -> str | None:
     :data:`SAFE_WAY`; ``None`` when it may. ``pid_env`` names the variable that holds the
     agent's own pid, the root of the process groups that are its own (:func:`_owns_group`)."""
     text = _HOLES.sub("\ufffd", command)
-    line = _Line(pid_env, gathering=True)
     _Clock.ends, _Clock.joins = time.process_time() + _SECONDS, _JOINED
     try:
-        _verdict(text, line, depth=0)
-        if line.functions:  # what each call gives a function, now that all it does is known
-            line.names, line.building, line.arrays, line.resolved = {}, {}, {}, {}
-            line.picks = []
-            _verdict(text, line, depth=0)
-            for pipeline, picked in line.in_functions:
-                _notes_writes(pipeline, line, picked=picked)
-        line.gathering = False
-        _verdict(text, line, depth=0)
+        _read_through(text, _Line(pid_env), depth=0)
     except _Refused as refused:
         return refused.said
     except Exception as fault:
         return _faulted(fault)
     finally:
         _Clock.ends = float("inf")
+    return None
+
+
+def _read_through(
+    text: str, line: _Line, *, depth: int, calls: Iterable[Sequence[_Word]] = ()
+) -> None:
+    """Read ``text`` into ``line``, which may know names by now: for the names it gives, once more
+    where it has functions, now that all they do is known, and then to judge it. ``calls``: the
+    arguments it is run with, each time."""
+    names, arrays, scripts = line.names, line.arrays, line.scripts
+    line.gathering = True
+    for again in (False, True):
+        if again and not line.functions:
+            break
+        line.names = {name: [*values] for name, values in names.items()}
+        line.arrays = {name: [*values] for name, values in arrays.items()}
+        line.scripts = {name: [*written] for name, written in scripts.items()}
+        line.building, line.resolved, line.runs, line.picks = {}, {}, {}, []
+        for args in calls:
+            _called_with(line, "", args)
+        _verdict(text, line, depth=depth)
+    for pipeline, picked in line.in_functions:
+        _notes_writes(pipeline, line, picked=picked)
+    line.gathering = False
+    _verdict(text, line, depth=depth)
     if line.picks and line.loose:
         pickers = ", ".join(dict.fromkeys(line.picks))
-        return _stops(f"a kill of processes that {pickers} chose").said
-    return None
+        raise _stops(f"a kill of processes that {pickers} chose")
 
 
 def _verdict(text: str, line: _Line, *, depth: int, within: str | None = None) -> None:
@@ -571,7 +607,8 @@ def _verdict(text: str, line: _Line, *, depth: int, within: str | None = None) -
                 try:
                     _judge(command, line, depth=depth, upstream=pipeline[:at])
                 except _Refused as refused:
-                    if not line.gathering or isinstance(refused, _Spent):
+                    sure = not line.of_a_file or isinstance(refused, _Stopped)
+                    if isinstance(refused, _Spent) or (sure and not line.gathering):
                         raise
             if line.gathering:
                 _notes_writes(pipeline, line, picked=len(line.picks) > picked)
@@ -665,7 +702,10 @@ class _ShellText:
                 if target == "herestring":
                     kept.feeds.append(_Feed(word=done))
                 elif target != "nowhere":
-                    (kept.writes if target == "write" else kept.reads).append(done.source())
+                    if target == "write":
+                        kept.writes.append(done)
+                    else:
+                        kept.reads.append(done.source())
                 target = None
                 return
             before = command_now().words
@@ -1595,6 +1635,8 @@ def _judge(command: _Command, line: _Line, *, depth: int, upstream: Sequence[_Co
         if len(words) > 2 and words[2].bare_is("in"):
             _gives_name(line, words[1].text, words[3:] or [_Word()])
         return
+    if line.gathering:
+        _notes_scripts(command, line, upstream)
     _runs(words, command.feeds, line, depth=depth, upstream=upstream)
 
 
@@ -1693,9 +1735,14 @@ def _runs(
     """Read the command ``words`` run into ``line``, as each command its first word can be."""
     if not words:
         return
-    ways = _command_words(words[0], line)
-    for way in ways:
-        _runs_one([*way, *words[1:]], feeds, line, depth=depth, upstream=upstream)
+    ways = _command_words(words[0], line, line.running)
+    running = line.running  # `set -- env "$@"; "$@" make`: the list in itself is not read again
+    line.running = running | {hole.name for hole in words[0].expansions()}
+    try:
+        for way in ways:
+            _runs_one([*way, *words[1:]], feeds, line, depth=depth, upstream=upstream)
+    finally:
+        line.running = running
     left = [way[1:] for way in ways if _may_be_nothing(words[0], way)]
     for after in [way for way in left if way] + [[]] * (not all(left)):
         _runs([*after, *words[1:]], feeds, line, depth=depth, upstream=upstream)
@@ -1732,8 +1779,10 @@ def _runs_one(
 
     if not words[0].quoted and words[0].text in _RESERVED:  # `coproc { …; }`, `time ! cmd`
         return rest(words[1:])
-    names = _programs(words[0])
     args = list(words[1:])
+    if "/" in words[0].text or words[0].expansions():  # not one found on the PATH
+        _runs_written(words[0], args, line, depth=depth, by="program")
+    names = _programs(words[0])
     if words[0].text in line.functions:
         _called_with(line, words[0].text, args)
     if names is None:
@@ -1754,7 +1803,8 @@ def _runs_one(
     ):
         raise _stops("fuser -k")
     elif name in _PID_PICKERS:
-        if not _asks_by_pid(name, args):
+        own_children = line.of_a_file and name == "pgrep" and [a.text for a in args[:-1]] == ["-P"]
+        if not own_children and not _asks_by_pid(name, args):
             line.picks.append(name)
     elif name in _SHELLS:
         _shell(name, args, feeds, line, depth=depth, upstream=upstream)
@@ -1764,6 +1814,8 @@ def _runs_one(
         args = _past_dashes(args)
         if any(_is_process(word) or _from_input(word.text) for word in args[:1]):
             raise _unreadable("a script sourced from a command's output")
+        for file in args[:1]:
+            _runs_written(file, (), line, depth=depth)
     elif name in _DECLARES:
         for word in args:
             _assigns(word, line)
@@ -2090,7 +2142,8 @@ def _shell(
     upstream: Sequence[_Command],
 ) -> None:
     """Read what a shell runs: its ``-c`` script, its heredoc, or the script a pipeline prints
-    into it. A script file is out of sight, as every program's code is."""
+    into it. A script file is out of sight, as every program's code is, but for one this line
+    writes (:func:`_runs_written`)."""
     before = _option_value(args, ("-C", "--init-command")) if name == "fish" else None
     if before is not None:  # run before anything
         _script_word(before, line, depth=depth)
@@ -2113,6 +2166,7 @@ def _shell(
             raise _unreadable("a script a command prints into a shell")
         if name == "ksh" and re.search(r"\s", operands[0].text):  # no file: run as a command
             _script_word(operands[0], line, depth=depth)
+        _runs_written(operands[0], operands[1:], line, depth=depth)
         return
     for feed in feeds:  # `bash <<EOF`, `sh -s <<< "…"`: the script is its input
         _script_word(feed.as_word(), line, depth=depth)
@@ -2131,20 +2185,107 @@ def _runs_input(upstream: Sequence[_Command], line: _Line, *, depth: int) -> Non
 
 def _piped_text(upstream: Sequence[_Command]) -> list[_Word] | None:
     """What a pipeline's commands print, where its last one spells it out and reads nothing from
-    the others: an ``echo`` or ``printf`` of words, or a ``cat`` of a heredoc. ``None`` for
-    anything else."""
-    words = _past_grammar(upstream[-1].words) if upstream else []
+    the others (:func:`_printed_by`). ``None`` for anything else."""
+    said = _printed_by(upstream[-1]) if upstream else None
+    if said is None or (not upstream[-1].feeds and any(word.expansions() for word in said)):
+        return None
+    return said
+
+
+def _printed_by(command: _Command) -> list[_Word] | None:
+    """What ``command`` prints, where the line says: an ``echo`` or ``printf`` of words, or a
+    ``cat`` of a heredoc."""
+    words = _past_grammar(command.words)
     if not words:
         return None
     program, *args = words
     name = _program(program.text)
-    if name == "cat" and not args and upstream[-1].feeds:
-        return [feed.as_word() for feed in upstream[-1].feeds]
-    if name not in ("echo", "printf") or any(word.expansions() for word in args):
+    if name == "cat" and not args and command.feeds:
+        return [feed.as_word() for feed in command.feeds]
+    if name not in ("echo", "printf"):
         return None
-    said = [word.text.replace("\\n", "\n") for word in args if word.text not in ("-n", "-e", "-E")]
-    said = said if name == "printf" else [" ".join(said)]
-    return [_Word(text, quoted=True, bare=[False] * len(text)) for text in said]
+    said = [word for word in args if word.text not in ("-n", "-e", "-E")]
+    if name == "echo":
+        said = [functools.reduce(_spaced, said, _Word(quoted=True))]
+    return [_lines_apart(word) for word in said]
+
+
+def _spaced(word: _Word, other: _Word) -> _Word:
+    return word.joined(_Word(" ", quoted=True, bare=[False])).joined(other)
+
+
+def _lines_apart(word: _Word) -> _Word:
+    """``word`` with each ``\\n`` it spells the end of a line, all of it quoted."""
+    text = word.text.replace("\\n", "\n")
+    return _Word(text, quoted=True, bare=[False] * len(text), holes=word.holes)
+
+
+def _notes_scripts(command: _Command, line: _Line, upstream: Sequence[_Command]) -> None:
+    """Keep what ``command`` writes to a file and the line spells out, should it run the file: a
+    heredoc's text, or what an ``echo`` or ``printf`` says (``cat > run.sh <<EOF``, ``tee``)."""
+    words, files = _past_grammar(command.words), list(command.writes)
+    if words and words[0].text == "tee":
+        files += [word for word in words[1:] if not word.text.startswith("-")]
+        said = [feed.as_word() for feed in command.feeds]
+        said = said or (_printed_by(upstream[-1]) if upstream else None) or []
+    else:
+        said = (_printed_by(command) if files else None) or []
+    for file in files if said else ():
+        for name in _file_names(file, line):
+            line.scripts.setdefault(name, []).extend(said)
+
+
+def _file_names(file: _Word, line: _Line) -> set[str]:
+    """The names, without their folders, of the files ``file`` can be."""
+    if file.source() in _NO_FILES:
+        return set()
+    try:
+        ways = _filled(file, line)
+    except _TooMany:
+        ways = [file]
+    return {way.source().rsplit("/", 1)[-1] for way in ways} - {""}
+
+
+def _runs_written(
+    file: _Word, args: Sequence[_Word], line: _Line, *, depth: int, by: str | None = None
+) -> None:
+    """Read the file a command runs, where this line writes it: an agent spells a script out and
+    runs it in one go. ``by``: ``program`` for one run by its own name, whose first line says
+    what reads it. It is read on its own, as the process it is: it knows the line's names and its
+    arguments, and the line nothing of it. It is refused for what it is sure to stop, and not for
+    what cannot be read in it. A file an earlier command wrote is out of sight."""
+    for name in _file_names(file, line):
+        if line.gathering:
+            line.runs.setdefault(name, []).append(args)
+            continue
+        written = line.scripts.get(name)
+        if not written or name in line.scripts_read:
+            continue
+        if by == "program" and not _is_shell_script(written[0]):
+            continue
+        line.scripts_read.add(name)
+        own = _Line(line.pid_env, names=line.names, arrays=line.arrays, scripts=line.scripts)
+        own.picking, own.scripts_read, own.of_a_file = line.picking, line.scripts_read, True
+        text = "\n".join(each.source() for each in written)
+        try:
+            _read_through(text, own, depth=depth + 1, calls=line.runs.get(name, ()))
+        except _Stopped as refused:
+            raise _stops(f"{refused.what} in {name}, which this command writes and runs") from None
+        except _Spent:
+            raise
+        except _Refused:  # not read to its end, as a file is out of sight
+            continue
+
+
+def _is_shell_script(text: _Word) -> bool:
+    """Whether a shell runs the file that starts with ``text``: its ``#!`` line names one, or it
+    has none."""
+    found = re.match(r"#!\s*(\S+)(?:[ \t]+(?:-S[ \t]+)?(\S+))?", text.text)
+    if found is None:
+        return not text.text.startswith("#!")
+    name = _program(found.group(1))
+    name = _program(found.group(2) or "") if name == "env" else name
+    return name in _SHELLS or _HOLES.search(name) is not None
 
 
 def _su(args: Sequence[_Word], line: _Line, *, depth: int) -> bool:
@@ -2296,7 +2437,20 @@ def _kill_target(word: _Word, line: _Line) -> None:
         ):
             continue
         elif holes[0].kind != _PARAM or len(line.names.get(holes[0].name, ())) < 2:
-            line.loose = True  # but for `P="$P $!"`, whose other values are each read too
+            _aims_loosely(target, line)  # but for `P="$P $!"`, whose other values are read too
+
+
+def _aims_loosely(target: _Word, line: _Line) -> None:
+    """Note a kill of a ``target`` the line does not spell out. In a file it writes, only one that
+    goes back to a picker (:func:`_behind`), or may: the pid it was handed, or asked another
+    program for, is no search."""
+    if line.of_a_file:
+        behind = list(_behind([target], line))
+        if any(hole.body in line.picking for hole in behind):
+            raise _stops("a kill of processes a search chose")
+        if not any(hole.kind in (_UNREAD, _GROWN) for hole in behind):
+            return
+    line.loose = True
 
 
 def _notes_writes(pipeline: Sequence[_Command], line: _Line, *, picked: bool) -> None:
@@ -2304,7 +2458,7 @@ def _notes_writes(pipeline: Sequence[_Command], line: _Line, *, picked: bool) ->
     goes back to one (:func:`_behind`). Where a picker has run by now and its output cannot be
     told (a block's, a function's, what a ``read`` was given, a file's that may hold them), the
     files it writes are the only ones that may."""
-    files = {name for command in pipeline for name in command.writes}
+    files = {file.source() for command in pipeline for file in command.writes}
     for command in pipeline:
         words = _past_grammar(command.words)
         files |= {word.source() for word in words[1:] if words[0].text == "tee"}
