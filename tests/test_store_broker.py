@@ -94,21 +94,25 @@ def _broker(tmp_path: Path) -> store_broker.Broker:
 
 
 def test_the_whitelist_holds_every_board_call_the_role_protocols_teach() -> None:
-    """Every ``aisquare …`` a role's cycle tells an agent to run (``core.harness``) runs
+    """Every ``rlx …`` a role's cycle tells an agent to run (``core.harness``) runs
     through its broker, but what chooses or runs something outside the sandbox, which the
     broker never runs for one: a fleet operation, a launch, a hook (the agent's own run
     outside its sandbox, and a nested agent's in it bind nothing)."""
     source = (ROOT / "src" / "aisquare" / "core" / "harness.py").read_text(encoding="utf-8")
-    taught = set(re.findall(r"`aisquare ([^`]+)`", source))
-    assert taught, "the role cycles name their commands"
+    # As the source writes them: the word is ``program.word``'s, filled in when a line is said.
+    taught = set(re.findall(r"`\{rlx\} ([^`]+)`", source))
+    verbs = {" ".join(command.split()[:2]) for command in taught}
+    assert {"task next", "task review", "task reopen", "team standby", "watch --detach"} <= verbs, (
+        "the role cycles name their commands"
+    )
     for command in taught:
         named = store_broker.command_path(command.split())
         assert not isinstance(named, str), command
         path, _ = named
-        if path[0] in ("fleet", "launch", "hook"):
+        if store_broker.fleet_operation(path):
             assert store_broker.vet(command.split()) is not None, command
             continue
-        assert path in store_broker.WHITELIST, f"aisquare {command} is not brokered"
+        assert path in store_broker.WHITELIST, f"rlx {command} is not brokered"
 
 
 def test_the_whitelist_is_the_one_the_docs_list() -> None:
@@ -2418,7 +2422,7 @@ def test_a_usage_line_under_python_m_names_the_program_aisquare() -> None:
     )  # fmt: skip
     # Plain text however the runner styles it (CI forces colour: the escapes split the line).
     said = re.sub(r"\x1b\[[0-9;]*m", "", done.stdout + done.stderr)
-    assert "Usage: aisquare task" in said and "python -m" not in said, said
+    assert "Usage: rlx task" in said and "python -m" not in said, said
 
 
 # --- GATE #113 at 303042b0 ----------------------------------------------------------------

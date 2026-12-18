@@ -127,7 +127,7 @@ def test_without_the_stubs_it_is_the_same_section_the_ops_return(runner: CliRunn
     assert result.exit_code == 0, result.output
     assert rows == [check.model_dump(mode="json") for check in ops.checks()]
     assert [row["name"] for row in rows] == ["explainability"]
-    assert "aisquare explainability enable" in rows[0]["detail"]
+    assert "rlx explainability enable" in rows[0]["detail"]
 
 
 def test_the_group_lists_it(runner: CliRunner) -> None:

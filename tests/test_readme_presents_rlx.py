@@ -32,20 +32,20 @@ Seven rules, each a callable the controls below reach with known input (CONTRIBU
   line, whatever the fence's language, and every inline code span, each split at ``&&``,
   ``||``, ``;`` and ``|``, with a console prompt (``$``, ``%``, ``>``), ``VAR=value``s,
   ``exec``, ``sudo``, ``uvx [--from PKG]`` and ``uv run`` read past: another of the four names
-  run with a word after it is named, unless what it runs is the AISquare integration, which
-  stays ``aisquare …``. ``python -m`` is not read past: the module is ``aisquare`` whatever
-  the command is called, and ``python -m rlx`` does not exist.
-- ``_integration_renamed`` — the AISquare integration's commands are never run as ``rlx``,
-  ``relax`` or ``asq``: ``rlx login`` is named wherever a line says it, in code or prose.
+  run with a word after it is named. ``python -m`` is not read past: the module is
+  ``aisquare`` whatever the command is called, and ``python -m rlx`` does not exist.
+- ``_integration_by_an_old_name`` — the AISquare integration's commands are ``rlx …`` too (the
+  owner, 2026-12-18; until then they kept ``aisquare``): ``aisquare login`` is named wherever a
+  line says it, in code or prose. AISquare stays the account's and the integration's name.
 - ``_aliases_unnamed`` — that one line exists: `` `relax` ``, `` `asq` `` and `` `aisquare` ``.
 
 SECURITY.md, which the README links, is held to the three rules that fit an inventory whose
 technical content must stay exact: no "cli", commands written ``rlx …``, and the AISquare
-integration written ``aisquare …``, as what ``aisquare login`` stores and sends is.
+integration's written so too, as ``rlx login`` is.
 
 Each rule must also still SEE something in the real pages, so a rule gone blind cannot pass
 by finding nothing: the title, ``rlx`` commands on both pages, the alias line, and
-SECURITY.md's ``aisquare login``. ``_integration_renamed`` also reads every other page
+SECURITY.md's ``rlx login``. ``_integration_by_an_old_name`` also reads every other page
 whose product wording this train changed (``RENAMED_PAGES``).
 """
 
@@ -102,13 +102,12 @@ _BANNED = (
     ("beta, which the owner dropped from marketing copy", re.compile(r"\bbeta\b", re.IGNORECASE)),
 )
 
-#: What the AISquare integration's commands run, after the program's name: they keep
-#: `aisquare`, the AISquare product's name, under every name the program has.
+#: What the AISquare integration's commands run, after the program's name.
 _INTEGRATION = (
     r"(?:(?:login|logout|whoami|auth|explainability|connectors)\b|init\b[^`|;&]*--api-key\b)"
 )
-#: The integration run under one of the product's other names, anywhere on a line.
-_INTEGRATION_RENAMED = re.compile(r"(?<![\w/-])(?:rlx|relax|asq)\s+" + _INTEGRATION)
+#: The integration run by another name than `rlx`, anywhere on a line.
+_INTEGRATION_BY_AN_OLD_NAME = re.compile(r"(?<![\w/-])(?:aisquare|relax|asq)\s+" + _INTEGRATION)
 
 _FENCE = re.compile(r"^\s*```+\s*([A-Za-z0-9_-]*)\s*$")
 _INLINE = re.compile(r"(`+)(.+?)\1")
@@ -123,8 +122,8 @@ _LAUNCHER = (
 )
 #: The other three names, run with a word after them: a command not written as `rlx …`.
 _OTHER_NAME_RUN = re.compile(_LAUNCHER + r"(?:aisquare|asq|relax)\s+[\w-]")
-#: The AISquare integration as it is written: `aisquare login`, and so on.
-_INTEGRATION_KEPT = re.compile(_LAUNCHER + r"aisquare\s+" + _INTEGRATION)
+#: The AISquare integration as it is written: `rlx login`, and so on.
+_INTEGRATION_WRITTEN = re.compile(_LAUNCHER + r"rlx\s+" + _INTEGRATION)
 _RLX_RUN = re.compile(_LAUNCHER + r"rlx\s+[\w-]")
 
 
@@ -206,20 +205,22 @@ def _commands_not_written_rlx(markdown: str) -> list[str]:
     return [
         f"line {number}: {segment!r}"
         for number, segment in _segments(markdown)
-        if _OTHER_NAME_RUN.match(segment) and not _INTEGRATION_KEPT.match(segment)
+        if _OTHER_NAME_RUN.match(segment)
     ]
 
 
-def _integration_renamed(markdown: str) -> list[str]:
+def _integration_by_an_old_name(markdown: str) -> list[str]:
     return [
         f"line {number}: {line.strip()!r}"
         for number, line in enumerate(markdown.splitlines(), start=1)
-        if _INTEGRATION_RENAMED.search(_KEPT_NAMES.sub("", line))
+        if _INTEGRATION_BY_AN_OLD_NAME.search(_KEPT_NAMES.sub("", line))
     ]
 
 
-def _integration_kept(markdown: str) -> list[str]:
-    return [segment for _number, segment in _segments(markdown) if _INTEGRATION_KEPT.match(segment)]
+def _integration_written(markdown: str) -> list[str]:
+    return [
+        segment for _number, segment in _segments(markdown) if _INTEGRATION_WRITTEN.match(segment)
+    ]
 
 
 def _rlx_commands(markdown: str) -> list[str]:
@@ -363,7 +364,7 @@ def test_the_readme_says_nothing_the_ruling_took_out() -> None:
 
 
 def _security_problems(text: str) -> list[str]:
-    return _says_cli(text) + _commands_not_written_rlx(text) + _integration_renamed(text)
+    return _says_cli(text) + _commands_not_written_rlx(text) + _integration_by_an_old_name(text)
 
 
 def test_every_readme_command_is_written_rlx() -> None:
@@ -380,26 +381,26 @@ def test_the_readme_names_the_other_commands_once_each() -> None:
     assert not _aliases_unnamed(_readme())
 
 
-def test_security_md_says_rlx_not_cli_and_keeps_the_aisquare_integration() -> None:
+def test_security_md_says_rlx_not_cli_and_writes_the_aisquare_sign_in_rlx_too() -> None:
     text = SECURITY.read_text(encoding="utf-8")
     assert "rlx --version" in _rlx_commands(text), "SECURITY.md's commands went unseen"
-    kept = _integration_kept(text)
-    assert {"aisquare login", "aisquare init --api-key"} <= set(kept), (
-        f"SECURITY.md's AISquare sign-in went unseen, or was renamed: {kept}"
+    written = _integration_written(text)
+    assert {"rlx login", "rlx init --api-key"} <= set(written), (
+        f"SECURITY.md's AISquare sign-in went unseen, or was renamed: {written}"
     )
     offending = _security_problems(text)
     assert not offending, "SECURITY.md:\n  " + "\n  ".join(offending)
 
 
-def test_no_page_runs_the_aisquare_integration_under_another_name() -> None:
+def test_no_page_runs_the_aisquare_integration_by_an_old_name() -> None:
     offending = [
         f"{page}: {found}"
         for page in RENAMED_PAGES
-        for found in _integration_renamed((REPO / page).read_text(encoding="utf-8"))
+        for found in _integration_by_an_old_name((REPO / page).read_text(encoding="utf-8"))
     ]
     assert not offending, (
-        "the AISquare integration keeps its name (the owner, 2026-11-16); write it "
-        "`aisquare …`:\n  " + "\n  ".join(offending)
+        "the AISquare integration's commands are rlx's too (the owner, 2026-12-18); write them "
+        "`rlx …`:\n  " + "\n  ".join(offending)
     )
 
 
@@ -474,15 +475,15 @@ def test_each_banned_shape_is_caught_and_plain_words_are_not() -> None:
         "Plans with only a weekly limit count too.",
         "Sign in several accounts per agent.",
         "Opt-in, anonymous daily counts of how rlx is used.",
-        "Sign in to your AISquare account with `aisquare login`.",
+        "Sign in to your AISquare account with `rlx login`.",
         "An alphabet, a betamax tape.",
     )
     for line in innocent:
         assert not _banned(line), line
 
 
-def test_the_aisquare_integration_renamed_is_caught_and_kept_is_not() -> None:
-    renamed = (
+def test_the_aisquare_integration_by_an_old_name_is_caught_and_by_rlx_is_not() -> None:
+    shapes = (
         "Sign in with `{name} login`.",
         "`{name} logout` signs out.",
         "{name} whoami",
@@ -493,43 +494,39 @@ def test_the_aisquare_integration_renamed_is_caught_and_kept_is_not() -> None:
         "`{name} init --api-key KEY`",
         "`{name} init --local --api-key KEY`",
     )
-    for shape in renamed:
-        for name in ("rlx", "relax", "asq"):
+    for shape in shapes:
+        for name in ("aisquare", "relax", "asq"):
             line = shape.format(name=name)
-            assert _integration_renamed(line) == [f"line 1: {line!r}"], line
+            assert _integration_by_an_old_name(line) == [f"line 1: {line!r}"], line
             assert _security_problems(line), line
-        kept = shape.format(name="aisquare")
-        assert _integration_renamed(kept) == [], kept
-        assert _commands_not_written_rlx(kept) == [], kept
-        assert _security_problems(kept) == [], kept
+        written = shape.format(name="rlx")
+        assert _integration_by_an_old_name(written) == [], written
+        assert _commands_not_written_rlx(written) == [], written
+        assert _security_problems(written) == [], written
     for innocent in (
         "rlx init --local --agent claude-code",
         "`rlx serve` on a non-loopback address",
         "an SSH login can't start it",
         "the asq logins",
-        "~/.aisquare/rlx login",
+        "your AISquare login",
+        "~/.rlx/aisquare login",
     ):
-        assert _integration_renamed(innocent) == [], innocent
+        assert _integration_by_an_old_name(innocent) == [], innocent
 
 
-def test_security_md_s_own_sign_in_lines_pass_as_kept_and_fail_renamed() -> None:
-    kept = (
-        "- `credentials` (from `aisquare login`, `aisquare init --api-key` and\n"
+def test_security_md_s_own_sign_in_lines_pass_as_rlx_and_fail_by_an_old_name() -> None:
+    written = (
+        "- `credentials` (from `rlx login`, `rlx init --api-key` and\n"
         "  `rlx serve`) are restricted to your user.\n"
-        "- **Signing in.** After `aisquare login`, which sends this machine's hostname,\n"
-        "  rlx calls the AISquare API with your session. Note that `aisquare explainability"
+        "- **Signing in.** After `rlx login`, which sends this machine's hostname,\n"
+        "  rlx calls the AISquare API with your session. Note that `rlx explainability"
         " doctor --fix\n  --target <name>` turns Explainability on.\n"
     )
-    assert _security_problems(kept) == []
-    assert _integration_kept(kept) == [
-        "aisquare login",
-        "aisquare init --api-key",
-        "aisquare login",
-    ]
-    for name in ("rlx", "relax", "asq"):
-        renamed = kept.replace("aisquare login", f"{name} login", 1)
-        assert _security_problems(renamed), name
-    assert _security_problems(kept.replace("aisquare explainability", "rlx explainability"))
+    assert _security_problems(written) == []
+    assert _integration_written(written) == ["rlx login", "rlx init --api-key", "rlx login"]
+    for name in ("aisquare", "relax", "asq"):
+        assert _security_problems(written.replace("rlx login", f"{name} login", 1)), name
+    assert _security_problems(written.replace("rlx explainability", "aisquare explainability"))
 
 
 #: Each shape a command can be written in, with another of the names at its head.

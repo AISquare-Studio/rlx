@@ -999,7 +999,7 @@ def test_no_remediation_for_a_projects_deployment_makes_it_the_machines_target(
     doctor = {check.name: check for check in ops.checks(project_id=project.id)}
     key_row = " ".join((doctor["explainability config"].fix or "").split())
     assert "$EXPLAINABILITY_STG_API_KEY" in key_row
-    assert f"aisquare explainability key set --project {project.id} --from-env <VAR>" in key_row
+    assert f"rlx explainability key set --project {project.id} --from-env <VAR>" in key_row
     assert "enable --target" not in key_row
 
     target = ops.resolve_target(load_config().explainability, None, project_id=project.id)
@@ -1689,8 +1689,7 @@ def test_the_live_rows_name_the_check_they_are_part_of_when_they_say_re_run(
     monkeypatch.setenv("EXPLAINABILITY_LOCAL_API_KEY", "AIS_machine_local_key")
     machine = {check.name: check for check in ops.checks(target_name="local", live=True)}
     assert machine["explainability ingest"].fix == (
-        "Fix the gateway row above, then re-run: "
-        "aisquare explainability doctor --live --target local"
+        "Fix the gateway row above, then re-run: rlx explainability doctor --live --target local"
     ), "without --project, none is named"
 
 

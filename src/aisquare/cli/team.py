@@ -1470,7 +1470,7 @@ def show(
 ) -> None:
     """Print one board event in full: what a one-line update points at.
 
-    Agents read each board event as one short line ending in ``aisquare team show <seq>``
+    Agents read each board event as one short line ending in ``rlx team show <seq>``
     when there is more; this prints the rest: who wrote it, who caused it, the task, the
     addressee, its details and the whole text.
     """

@@ -114,7 +114,8 @@ ALLOWED: dict[str, str] = {
         "agent: what asq's ui receiver answers the captain with; asq's own spawn of the captain"
         " wraps it"
     ),
-    "core/harness.py::<module>": "agent: the role cycle and start pack an agent reads",
+    "core/harness.py::_lane_rule": "agent: the role cycle an agent reads",
+    "core/harness.py::role_cycle": "agent: the role cycle an agent reads",
     "core/harness.py::_role_cycle_core": "agent: the role cycle an agent reads",
     "core/harness.py::_ui_start": "agent: the start pack an agent reads",
     "core/harness.py::_verify_start": "agent: the start pack an agent reads",
@@ -145,7 +146,7 @@ ALLOWED: dict[str, str] = {
         "data: returns the restart's command line; spawn_note wraps it"
     ),
     "services/briefs.py::_command_of": "data: the command a report ran, shown as what ran",
-    "services/briefs.py::<module>": "agent: the pointer in the session start's requirements",
+    "services/briefs.py::_more": "agent: the pointer in the session start's requirements",
     "services/briefs.py::_pass_refusals": (
         "agent: why a report cannot back a pass, in `brief evidence`'s refusal to the agent"
     ),
@@ -160,7 +161,7 @@ ALLOWED: dict[str, str] = {
     "services/captain/__main__.py::main": (
         "cli: `python -m aisquare.services.captain`'s own help and its stderr"
     ),
-    "services/captain/actions.py::<module>": (
+    "services/captain/actions.py::reply_line": (
         "agent: how the manager answers the captain, appended to its question"
     ),
     "services/captain/actions.py::_no_owners_dialog": (
@@ -199,9 +200,9 @@ ALLOWED: dict[str, str] = {
     "services/context.py::_to_markdown": (
         "data: the context export's heading: aisquare's context (a noun), not a command"
     ),
-    "services/destinations.py::<module>": (
-        "doctor-fix: REVOKE_RETRY, the revocation row's fix and the CLI's hint; revoke_retry() "
-        "says it where asq may show it"
+    "services/destinations.py::shell_revoke_retry": (
+        "doctor-fix: the revocation row's fix and the CLI's hint; revoke_retry() says it where "
+        "asq may show it"
     ),
     "services/ci_doctor.py::_check_ci_descriptor": (
         "doctor-fix: the descriptor row's fix, set before its row; asq says its ui_fix"
@@ -254,10 +255,13 @@ ALLOWED: dict[str, str] = {
     "services/explainability.py::<module>": (
         "data: the extra's install line (INSTALL_HINT and its kin); where shown, its users wrap it"
     ),
-    "services/explainability_ops.py::<module>": (
-        "doctor-fix: the explainability doctor's shared fixes (_PROXY_FIX, RESET_COMMAND); asq "
-        "shows a fix only when it names no command"
-    ),
+    **{
+        f"services/explainability_ops.py::{name}": (
+            "doctor-fix: the explainability doctor's shared fixes; asq shows a fix only when it "
+            "names no command"
+        )
+        for name in ("_proxy_destination_fix", "_proxy_fix", "reset_command")
+    },
     "services/explainability_ops.py::_check_config": "doctor-fix: the config row's fix",
     "services/explainability_ops.py::_check_outbox": "doctor-fix: the spool row's fix",
     "services/explainability_ops.py::_rerun_live": "data: returns the command line",
@@ -389,6 +393,9 @@ ALLOWED: dict[str, str] = {
         "data: its install lines, which only each remedy's shell side names; the app's and the "
         "phone's say rlx's installer (#86, round 3)"
     ),
+    "services/mcp_server.py::_ensure_virtual_session": (
+        "agent: the MCP tool's refusal, read by the agent that called it"
+    ),
     "services/store_broker.py::ask": "agent: the broker's refusal, read by the sandboxed agent",
     "services/store_broker.py::sandbox_environment": (
         "agent: the broker's refusal, read by the sandboxed agent"
@@ -411,6 +418,10 @@ ALLOWED: dict[str, str] = {
         "(cli/watch.py)"
     ),
     "services/team.py::short_line": "agent: an agent's one-line view of an event",
+    "services/watch.py::event_text": (
+        "agent: a stored board event its manager runs; asq's board and the phone say it in "
+        "rlx's words (board_words)"
+    ),
 }
 """``path::qualname`` → why a command spelt there is not a person's to type in asq."""
 
@@ -726,7 +737,7 @@ SHELL = {
     "gate unlock <code>",
     "the captain's row in a pause": "the captain — `rlx captain` runs it",
     "an unconfirmed board write": "write evt_1 was not confirmed on board api — not reporting "
-    "success; check `aisquare log` before retrying",
+    "success; check `rlx log` before retrying",
     "a fresh replacement's move": "'coder-1' was moved 3 min ago by the usage-limit "
     "hand-over; `--force` moves it again",
     "power saver turned from an agent's shell": "power saver is the owner's switch, and only "
@@ -936,7 +947,7 @@ def test_asq_s_explainability_page_shows_a_probe_fix_only_when_it_names_no_comma
     from aisquare.services import explainability_ops as ops
 
     for remediation, shown in (
-        ("Point it at a deployment: aisquare explainability enable --proxy-url <url>", False),
+        ("Point it at a deployment: rlx explainability enable --proxy-url <url>", False),
         ("Start the SDK's claude_code proxy", True),
     ):
         state = ops.ProxyState(summary="down", severity=CheckStatus.warn, remediation=remediation)

@@ -19534,7 +19534,7 @@ def _fork_prompt(
             f"You are a fork of {source.label}: you have its conversation up to now, but you run "
             "in your own worktree on your own branch with no claims, and "
             f"{source.label} keeps working in its own tree, so never touch that tree or its "
-            "task. Re-read `aisquare board` and `git status` here, then say what you will "
+            f"task. Re-read `{prog.word()} board` and `git status` here, then say what you will "
             "take on."
         )
     lines = [
@@ -19548,7 +19548,7 @@ def _fork_prompt(
         lines.append(f"{source.label}'s last board entries:")
         lines.extend(f"- {event.kind}: {event.text}" for event in tail)
     lines.append(
-        "Start by reading `aisquare board`, then `git status` and `git log --oneline -5` in "
+        f"Start by reading `{prog.word()} board`, then `git status` and `git log --oneline -5` in "
         "your own worktree, and say what you will take on."
     )
     return "\n".join(lines)
@@ -19740,18 +19740,18 @@ def _restart_prompt(agent: FleetAgent, *, woken: bool = False) -> str:
     if woken:
         return (
             f"You are {agent.label}, woken with your session: you had finished and were "
-            "stopped. Re-read `aisquare board` and `git status`, act on whatever is addressed "
-            "to you, then carry on."
+            f"stopped. Re-read `{prog.word()} board` and `git status`, act on whatever is "
+            "addressed to you, then carry on."
         )
     if _paused_row(agent):
         # `fleet resume`: the owner paused it, and nothing of its work went anywhere.
         return (
             f"You are {agent.label}, resumed after `fleet pause` with your session, claims and "
-            "worktree as you left them: re-read `aisquare board` and `git status`, then "
+            f"worktree as you left them: re-read `{prog.word()} board` and `git status`, then "
             "continue exactly where you left off without redoing work that is already committed."
         )
     return (
-        f"You are {agent.label}, restarted and resumed mid-session: re-read `aisquare board` "
+        f"You are {agent.label}, restarted and resumed mid-session: re-read `{prog.word()} board` "
         "and `git status`, then continue exactly where you left off without redoing work "
         "that is already committed."
     )
@@ -19777,7 +19777,7 @@ def _resume_prompt(agent: FleetAgent, reason: str | None, *, automatic: bool = T
     noun = claude_accounts_core.agent_noun(agent.agent)
     return (
         f"You are {agent.label}, moved to another {noun} account {why} and resumed "
-        "mid-task: re-read `aisquare board` and `git status`, then continue exactly where "
+        f"mid-task: re-read `{prog.word()} board` and `git status`, then continue exactly where "
         "you left off without redoing work that is already committed."
     )
 
@@ -19836,8 +19836,8 @@ def _handoff_prompt(
         lines.append("The previous session's last board entries:")
         lines.extend(f"- {event.kind}: {event.text}" for event in tail)
     lines.append(
-        "Start by reading `aisquare board`"
-        + (f" and `aisquare task show {task.id}`" if task is not None else "")
+        f"Start by reading `{prog.word()} board`"
+        + (f" and `{prog.word()} task show {task.id}`" if task is not None else "")
         + ", then `git status` and `git log --oneline -5` in this directory; continue from "
         "where the previous session left off and do not redo work that is already committed."
     )
