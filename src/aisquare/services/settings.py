@@ -490,7 +490,10 @@ def what_it_changes(key: str, stored: str) -> str | None:
     (#268); ``redaction.level`` off sends a pasted key with the text it was pasted into,
     everywhere the level governs: shipping, the CI experiment and a hand-over's brief to
     another agent (SH2: it was set in silence, and said only by a doctor row nobody had a
-    reason to read). ``None`` for every other key."""
+    reason to read); ``fleet.busy_hold_minutes``, whatever it is set to, no longer makes an
+    agent wait longer than 15 s on a busy machine (AD1): it sets how long a burst of new
+    agents counts, so nobody sets 5 minutes to hold agents for 5. ``None`` for every other
+    key."""
     if key == "capture.enabled" and stored == "false":
         return (
             "Prompts are no longer stored or spooled; turn metrics (no text), teammate "
@@ -501,6 +504,21 @@ def what_it_changes(key: str, stored: str) -> str | None:
 
         return (
             f"{redaction_off_said(RedactionLevel.off)} What is kept on this machine is unchanged."
+        )
+    if key == "fleet.busy_hold_minutes":
+        from aisquare.services.fleet import span_said
+
+        minutes = float(stored)
+        if minutes <= 0:
+            return (
+                "Agents held while the machine is busy may try again at once, and each try "
+                "reads the machine again; with 0, no burst of new agents is counted, so the "
+                "burst guard is off."
+            )
+        return (
+            "Agents held while the machine is busy still wait 15 s at most; this sets how long "
+            f"a burst of new agents counts ({span_said(minutes)}), and can make a hold shorter, "
+            "never longer."
         )
     return None
 

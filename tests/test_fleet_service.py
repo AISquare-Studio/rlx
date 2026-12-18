@@ -23945,6 +23945,7 @@ def test_take_over_is_the_sources_restart_with_the_dialogs_changes(
             "spawned_by": "user",
             "agent_id": source.id,
             "to_agent": None,  # its own agent: no hand-off across agents (task #15)
+            "press": None,  # no person's press in the Spawn dialog: an agent's path (AD1)
         }
     ]
     assert (receipt.mode, receipt.resumed, receipt.stopped) == ("take_over", True, source)

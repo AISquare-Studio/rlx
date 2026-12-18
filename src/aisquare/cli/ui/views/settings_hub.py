@@ -21,7 +21,9 @@ project, and *Pause all…* and *Resume all…*, ``fleet pause --all`` and ``fle
 (``views.fleet_bulk``). Each asks first, in a dialog that lists who. The action then runs off
 the UI thread, with a toast per agent as it is done and one that sums it up. Every button is
 greyed while it runs. Each of the four is a ``GuardedButton`` (``click_guard``): a click
-that reaches it before the page is painted under the pointer opens nothing.
+that reaches it before the page is painted under the pointer opens nothing. *Restart all…* is
+a person's spawn button (AD1): each restart reads the machine afresh, and the ones a busy
+machine held are said once, plainly, with *Spawn anyway* for them (``busy_hold``).
 
 Only what is so is drawn under a link: what the newest doctor run found, under *Doctor*.
 
@@ -32,6 +34,7 @@ tabs (#41). Remote is one page of its own now; the Captain box ends App settings
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 from typing import ClassVar
 
 from rich.text import Text
@@ -44,6 +47,7 @@ from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui import icons
+from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.settings_kit import (
     ButtonRow,
@@ -69,11 +73,17 @@ from aisquare.cli.ui.views.fleet_bulk import (
     ConfirmBulk,
     agent_toast,
     bulk_running,
+    held_restarts,
+    not_started_said,
     report_toast,
 )
 from aisquare.core import experimental
 from aisquare.core.claude_accounts import account_agents_named
 from aisquare.services import fleet as fleet_service
+
+FLEET_VIA = "rlx app: Settings, Fleet, Restart all"
+"""Where a person's *Restart all…* came from, as ``admission.jsonl`` logs a *Spawn anyway*
+over auto admission's hold of one of its restarts (AD1)."""
 
 
 def links() -> tuple[tuple[str, str, str], ...]:
@@ -194,6 +204,9 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
         super().__init__(id=id)
         self._action: fleet_service.BulkAction = "restart"
         """What the Fleet worker running (or last run) does: its error toast's verb."""
+        self._plan: fleet_service.BulkPlan | None = None
+        """The plan the Fleet worker running (or last run) acts on: its held restarts' rows,
+        for *Spawn anyway* (AD1)."""
 
     def on_mount(self) -> None:
         self._paint_fleet()
@@ -292,12 +305,18 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
 
         def confirmed(plan: fleet_service.BulkPlan | None) -> None:
             if plan is not None and plan.acts:
-                self._run_bulk(plan)
+                # Restart all is a person's spawn button (AD1): each start reads the machine
+                # afresh, and a hold is said plainly, with Spawn anyway (_bulk_done).
+                press = fleet_service.PersonsPress(via=FLEET_VIA) if action == "restart" else None
+                self._run_bulk(plan, press)
 
         self.app.push_screen(ConfirmBulk(action), confirmed)
 
-    def _run_bulk(self, plan: fleet_service.BulkPlan) -> None:
-        """``fleet_service.bulk`` on the plan the dialog showed, off the UI thread.
+    def _run_bulk(
+        self, plan: fleet_service.BulkPlan, press: fleet_service.PersonsPress | None = None
+    ) -> None:
+        """``fleet_service.bulk`` on the plan the dialog showed, off the UI thread, with the
+        person's ``press`` for a restart (AD1).
 
         Each receipt comes back onto the UI thread as it is made (:meth:`_agent_done`). A
         toast that cannot be shown (asq quitting) costs the toast, never the agents after
@@ -305,6 +324,7 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
         """
         app, action = self.app, plan.action
         self._action = action
+        self._plan = plan
 
         def tell(receipt: fleet_service.BulkReceipt) -> None:
             with contextlib.suppress(Exception):
@@ -312,7 +332,7 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
 
         self.run_worker(
             lambda: fleet_service.bulk(
-                action, managers_only=plan.managers_only, shown=plan, on_receipt=tell
+                action, managers_only=plan.managers_only, shown=plan, on_receipt=tell, press=press
             ),
             name=BULK_WORKER,
             group=BULK_WORKER,
@@ -332,3 +352,32 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
         refresh = getattr(self.app, "refresh_data", None)
         if callable(refresh):
             refresh()
+        report = event.worker.result
+        if event.state is WorkerState.SUCCESS and isinstance(report, fleet_service.BulkReport):
+            self._offer_held(report)
+
+    def _offer_held(self, report: fleet_service.BulkReport) -> None:
+        """The restarts auto admission held (AD1), said once as the agent's own *Restart* says
+        one (``busy_hold``): the first hold's words, which agents were not started, and *Spawn
+        anyway*, which restarts those alone as the person's choice."""
+        not_started, plan = held_restarts(report), self._plan
+        first = not_started[0].held if not_started else None
+        if first is None or plan is None:
+            return
+        ids = {receipt.agent.id for receipt in not_started}
+        only = replace(plan, rows=tuple(row for row in plan.rows if row.agent.id in ids))
+
+        def _restart_held_anyway(press: fleet_service.PersonsPress) -> None:
+            if self.bulk_running:
+                self.notify(
+                    "agents are being restarted, stopped, paused or resumed — wait for that first",
+                    severity="warning",
+                    timeout=5,
+                    markup=False,
+                )
+                return
+            self._run_bulk(only, press)
+
+        offer_spawn_anyway(
+            self.app, first, not_started_said(not_started), FLEET_VIA, _restart_held_anyway
+        )

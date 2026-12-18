@@ -206,6 +206,7 @@ from aisquare.cli.ui.views.agent import (
     pausable,
     pause_question,
     restart_question,
+    said_held_restart,
     said_paused,
     start_pause,
     start_restart,
@@ -4189,16 +4190,18 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             )
             ask_first(self, restart_box, lambda: self._menu_start(agent, RESTART))
 
-    def _menu_start(self, agent: FleetAgent, kind: str) -> None:
+    def _menu_start(
+        self, agent: FleetAgent, kind: str, *, press: fleet_service.PersonsPress | None = None
+    ) -> None:
         """One pause or restart of ``agent`` at a time from its menu: a second press while the
-        first runs does nothing."""
+        first runs does nothing. ``press``: a *Spawn anyway* over the hold of a restart (AD1)."""
         if agent.id in {row.id for row in self._menu_actions.values()}:
             return
         group = f"agent-menu-{agent.id}"
         worker = (
             start_pause(self, agent, group=group)
             if kind == AGENT_PAUSE
-            else start_restart(self, agent, group=group)
+            else start_restart(self, agent, group=group, press=press)
         )
         self._menu_actions[worker] = agent
 
@@ -4226,12 +4229,18 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if event.worker.name == PAUSE_WORKER:
             said_paused(self, agent, event)
         elif event.state is WorkerState.ERROR:
-            self.notify(
-                f"could not restart {agent.label}: {event.worker.error}",
-                severity="error",
-                timeout=8,
-                markup=False,
-            )
+            if not said_held_restart(
+                self,
+                agent,
+                event.worker.error,
+                lambda press: self._menu_start(agent, RESTART, press=press),
+            ):
+                self.notify(
+                    f"could not restart {agent.label}: {event.worker.error}",
+                    severity="error",
+                    timeout=8,
+                    markup=False,
+                )
         elif isinstance(event.worker.result, fleet_service.RestartReceipt):
             self.post_message(AgentRestarted(event.worker.result))
         self.refresh_data()

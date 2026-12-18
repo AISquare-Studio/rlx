@@ -73,6 +73,7 @@ from aisquare.cli.ui.spawn import (
     INTENT_CHOICES,
     LABEL_RULE,
     NO_TASK,
+    PRESSED_VIA,
     ROLE_DEFAULT,
     AgentKey,
     PickTargetRequested,
@@ -259,8 +260,10 @@ UNTOUCHED: Kwargs = {
     "remote_control": None,
     "model": None,
     "effort": None,
+    "press": fleet_service.PersonsPress(via=PRESSED_VIA),
 }
-"""What a Spawn press sends for a form nobody changed: the role's default everywhere."""
+"""What a Spawn press sends for a form nobody changed: the role's default everywhere, and
+the press itself, a person's (AD1: the fresh check, no *Spawn anyway*)."""
 
 
 def overview(*slots: tuple[int, str | None]) -> AccountsOverview:
@@ -837,6 +840,7 @@ def test_spawn_sends_exactly_the_chosen_values_with_the_agent_args_shlex_split(
                 "remote_control": None,
                 "model": None,  # untouched: the typed --model is this spawn's
                 "effort": "max",
+                "press": fleet_service.PersonsPress(via=PRESSED_VIA),
             },
         )
     ]
@@ -2270,9 +2274,11 @@ NO_CHANGE: Kwargs = {
     "label": None,
     "prompt": None,
     "to_agent": None,
+    "press": fleet_service.PersonsPress(via=PRESSED_VIA),
 }
 """What a hand-off sends for a form that shows the teammate's own: its role, account, persona
-and agent. Its ``agent_id``, the row the form shows, is sent as well, and is each test's own."""
+and agent, and the press (AD1). Its ``agent_id``, the row the form shows, is sent as well, and
+is each test's own."""
 
 
 def test_the_hand_off_field_lists_the_open_teammates_and_none_is_todays_spawn(

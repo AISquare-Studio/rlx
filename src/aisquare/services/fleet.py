@@ -352,6 +352,45 @@ class CapacityRefused(FleetError):
         self.retry_at = retry_at
 
 
+@dataclass(frozen=True)
+class PersonsPress:
+    """A person's own press of a spawn button in rlx's app (AD1): what auto admission asks of
+    it differs from an agent's spawn in two ways.
+
+    The machine is read afresh at the press, never answered by a hold's earlier reading, and
+    a hold is said in a person's words (:class:`BusyHeld`), with no retry time: pressing again
+    is the retry. ``anyway`` is *Spawn anyway*, the person's choice to start the agent over
+    auto admission's hold, and over that hold alone: every other refusal (the hard caps the
+    person set, the memory floor, an account that cannot run, a role or project refusal)
+    still refuses. Each override is a line in ``admission.jsonl`` (``spawn_anyway``) naming
+    ``via`` and the numbers at the press.
+
+    Built by the app's own spawn buttons alone: the Spawn dialog (*Spawn*, *Continue from*), an
+    agent's *Restart* and *Resume*, and the two *Adopt*s (Accounts, Settings ▸ tmux); with
+    ``anyway``, by a *Spawn anyway* button alone (the dialog's, ``cli.ui.busy_hold``'s). No
+    command, flag, variable, setting, board command or ``fleet tell`` makes one, so no agent
+    can (``tests/test_spawn_when_busy.py`` scans the source and the CLI for it)."""
+
+    anyway: bool = False
+    via: str = "rlx app"
+    """Where the person pressed it, as the log names it."""
+
+
+class BusyHeld(CapacityRefused):
+    """Auto admission held a person's press (:class:`PersonsPress`), in a person's words: the
+    message is ``headline`` and ``consequence``; ``details`` holds the numbers, for a dim line
+    under them. ``capacity_busy``, with no ``retry_at``: a person presses again, and the press
+    reads the machine afresh. The app offers *Spawn anyway* on this refusal alone."""
+
+    def __init__(self, headline: str, consequence: str, details: str, *, kind: str) -> None:
+        super().__init__("capacity_busy", f"{headline} {consequence}")
+        self.headline = headline
+        self.consequence = consequence
+        self.details = details
+        self.kind = kind
+        """``busy`` (the machine read busy) or ``burst`` (agents just started, the load lags)."""
+
+
 class _LostToARelabel(FleetError):
     """A worktree spawn's label went, while it started, to an agent working in another tree
     (:func:`relabel`): the tree the spawn made is nobody's, and :func:`spawn` removes it."""
@@ -5932,6 +5971,7 @@ def spawn(
     effort: str | None = None,
     running: model_memory.Running | None = None,
     picks: bool = True,
+    press: PersonsPress | None = None,
 ) -> SpawnReceipt:
     """Start an agent for ``project`` in the fleet's tmux server and record it.
 
@@ -6004,6 +6044,9 @@ def spawn(
     project, and an unknown role — each with the reason in the message. Auto admission never
     holds the manager or the captain, nor a paused agent's resume (``auto_admit=False``): it
     brings back what the pause stopped, as the hard floors ``admit`` names still ask.
+    ``press`` is a person's press in the app (:class:`PersonsPress`, AD1): auto admission reads
+    the machine afresh for it and holds it in a person's words (:class:`BusyHeld`), or, with
+    *Spawn anyway*, starts it over that hold alone.
 
     The window runs ``python -P -m aisquare launch <role> …`` (§3.4; ``-P`` is
     :func:`aisquare.core.selfcli.argv_for`'s guard against a project's own
@@ -6514,38 +6557,16 @@ def spawn(
                 f"the home already has a captain ({captain.id}) — one per home"
                 + prog.shell_advice(f"; `{prog.word()} captain` attaches to it")
             )
-    cap = config.max_agents_per_project
-    # The agents the project runs, as the row's settlement (`_verify_cap`, `_verify_burst`),
-    # a hold's wake and `fleet capacity` count them: one count, read once the dead rows above
-    # are ended (review r36 of #113, finding 5).
-    with store_session() as store:
-        counted = len(_counted_agents(store, project.id))
-    if isinstance(cap, int) and counted >= cap:
-        raise CapacityRefused(
-            "capacity_project",
-            f"{_name(project)} already runs {counted} agents "
-            f"(max_agents_per_project = {cap}) — stop one, or raise the limit in [fleet]",
-        )
-    _refuse_by_group(project, spawned_by, admit=admit)
-    # The machine's own limits (#283), after the project's: the fleet-wide budget and
-    # the memory floor. Before the store opens below and before any window.
-    # ``admit`` is False for a live 1:1 replacement (a restart of a running agent, a
-    # switch: `_respawn(takes_over=True)`): its own seat and memory are freed as it
-    # starts, and refused after the stop, the agent was lost (review of #323).
-    seats = _Seats(cap if isinstance(cap, int) else None)
-    if admit and not experimental.captain_role(role):
-        notes.extend(_admit_or_make_room(config))
-        # Power saver's hold and auto admission, after the hard floors above: they refuse
-        # below its floor too. Never the manager's: it runs the others, and held, a project
-        # had nobody left to retry what auto held, nor to come back after a resume. Nor a
-        # paused agent's resume (`auto_admit`): it brings back what the pause stopped, no new
-        # agent (review of RC092-MI, round 2, M1). Power saver's holds an agent's spawn at
-        # any count, in either mode (PS1).
-        if auto_admit and role != "manager":
-            _admit_by_power_saver(project, counted, spawned_by, config, notes)
-        # By the fixed cap's count above, the one count (`_counted_agents`).
-        if not isinstance(cap, int) and auto_admit and role != "manager":
-            seats = _admit_by_load(project, counted, config, notes)
+    seats = _admission(
+        project,
+        role,
+        config,
+        spawned_by=spawned_by,
+        admit=admit,
+        auto_admit=auto_admit,
+        press=press,
+        notes=notes,
+    )
     # Before the store opens: with no hub, `_board_for` runs git (review of #259, round 29,
     # 5/8), and the refusals above need neither.
     board, hub = (
@@ -8855,7 +8876,12 @@ def _write_row(
             _verify_cap(store, stored, cap)
             _verify_budget(store, stored, total)
             _verify_group_cap(store, stored)
-            _verify_burst(store, stored, cap)
+            raced = _verify_burst(store, stored, cap)
+            anyway = cap.anyway if cap.anyway is not None else raced
+            if anyway is not None:  # the person's override, once its agent is recorded
+                _log_admission(
+                    "spawn_anyway", {**anyway, "agent": stored.id, "label": stored.label}
+                )
             return stored
     raise FleetError(f"could not record {agent.label!r}: every label tried was taken")
 
@@ -8931,6 +8957,100 @@ def _relabel(
     return agent.model_copy(update={"label": relabel})
 
 
+def _admission(
+    project: ProjectInfo,
+    role: str,
+    config: FleetSettings,
+    *,
+    spawned_by: str,
+    admit: bool,
+    auto_admit: bool,
+    press: PersonsPress | None,
+    notes: list[str],
+) -> _Seats:
+    """What :func:`spawn` asks before it starts anything, once its role's own refusals (one
+    manager, one captain) are past: the project's fixed cap, its group's, the machine's limits,
+    power saver and auto admission. The seats the row is settled against, or a refusal; nothing
+    is started, and no admit recorded."""
+    cap = config.max_agents_per_project
+    # The agents the project runs, as the row's settlement (`_verify_cap`, `_verify_burst`),
+    # a hold's wake and `fleet capacity` count them: one count, read once the dead rows above
+    # are ended (review r36 of #113, finding 5).
+    with store_session() as store:
+        counted = len(_counted_agents(store, project.id))
+    if isinstance(cap, int) and counted >= cap:
+        raise CapacityRefused(
+            "capacity_project",
+            f"{_name(project)} already runs {counted} agents "
+            f"(max_agents_per_project = {cap}) — stop one, or raise the limit in [fleet]",
+        )
+    _refuse_by_group(project, spawned_by, admit=admit)
+    # The machine's own limits (#283), after the project's: the fleet-wide budget and
+    # the memory floor. Before the store opens below and before any window.
+    # ``admit`` is False for a live 1:1 replacement (a restart of a running agent, a
+    # switch: `_respawn(takes_over=True)`): its own seat and memory are freed as it
+    # starts, and refused after the stop, the agent was lost (review of #323).
+    seats = _Seats(cap if isinstance(cap, int) else None)
+    if admit and not experimental.captain_role(role):
+        notes.extend(_admit_or_make_room(config))
+        # Power saver's hold and auto admission, after the hard floors above: they refuse
+        # below its floor too. Never the manager's: it runs the others, and held, a project
+        # had nobody left to retry what auto held, nor to come back after a resume. Nor a
+        # paused agent's resume (`auto_admit`): it brings back what the pause stopped, no new
+        # agent (review of RC092-MI, round 2, M1). Power saver's holds an agent's spawn at
+        # any count, in either mode (PS1).
+        if auto_admit and role != "manager":
+            _admit_by_power_saver(project, counted, spawned_by, config, notes)
+        # By the fixed cap's count above, the one count (`_counted_agents`).
+        if not isinstance(cap, int) and auto_admit and role != "manager":
+            seats = _admit_by_load(project, counted, config, notes, press=press)
+    return seats
+
+
+def _end_dead_panes_of(project: ProjectInfo, config: FleetSettings) -> None:
+    """``project``'s live rows whose pane has died, ended as :func:`spawn` ends them before its
+    checks (#138), for :func:`ask_admission`: a row whose agent is gone counted toward the cap
+    there, and refused a spawn that spawn itself then started (review of AD1, round 2). A
+    store or server that cannot be read ends nothing: spawn reads again."""
+    try:
+        with store_session() as store:
+            rows = store.fleet_agents(project.id, live_only=True)
+        if rows:
+            live = _resolve_all(rows, config)
+            _end_dead_rows(live, _observe_sockets(live), best_effort=True)
+    except Exception:  # its own read: spawn's, after the quit, is the one that counts
+        return
+
+
+def ask_admission(
+    project: ProjectInfo, role: str = "coder", *, press: PersonsPress | None = None
+) -> list[str]:
+    """Whether a spawn of ``role`` into ``project`` would be admitted now, asked before
+    something is given up for it (AD1: Settings ▸ tmux's *Adopt* asks before it quits the agent
+    in a pane, so a hold leaves that agent running, not stopped and not adopted). Each refusal
+    :func:`spawn` makes there (:func:`_admission`), raised as it raises it, with ``press`` a
+    person's (:class:`PersonsPress`): its notes when admitted. Its rows are read as spawn reads
+    them, a row whose pane has died ended first (:func:`_end_dead_panes_of`), so it never
+    refuses where spawn would start. Nothing is started, but it is spawn's admission all the
+    same: a hold it meets is written and logged (``admission.jsonl``), and with
+    ``auto_stop_finished`` on it may stop the project's finished workers, as spawn would. The
+    spawn that follows asks again."""
+    notes: list[str] = []
+    config = settings()
+    _end_dead_panes_of(project, config)
+    _admission(
+        project,
+        role,
+        config,
+        spawned_by="user",
+        admit=True,
+        auto_admit=True,
+        press=press,
+        notes=notes,
+    )
+    return notes
+
+
 @dataclass(frozen=True)
 class _Seats:
     """The live rows a spawn's project may hold once its own is written (:func:`_verify_cap`):
@@ -8939,7 +9059,12 @@ class _Seats:
     ``project_name`` are the hold a busy back-out writes, as a held spawn writes one.
     ``burst``: a spawn on a calm machine in auto mode is settled against ``busy_burst`` once
     its row is written (:func:`_verify_burst`), with ``floor`` the project's; ``0`` settles
-    none."""
+    none. ``anyway``: a person's *Spawn anyway* over auto admission's hold (AD1), the line
+    ``admission.jsonl`` gets once the row is written; such a row is never backed out by
+    auto admission, and its admit is still recorded in the burst (``burst``, ``floor``).
+    ``press``: the person's press the seats were read for (AD1), so a back-out says it in a
+    person's words, and *Spawn anyway* is never backed out by the burst; ``reading``: the busy
+    signal the press read, for those words."""
 
     cap: int | None
     busy: str | None = None
@@ -8947,6 +9072,9 @@ class _Seats:
     project_name: str = ""
     burst: int = 0
     floor: int = 0
+    anyway: Mapping[str, object] | None = None
+    press: PersonsPress | None = None
+    reading: load_core.Signal | None = None
 
 
 def _verify_cap(store: ContextStore, stored: FleetAgent, seats: _Seats) -> None:
@@ -8979,18 +9107,21 @@ def _verify_cap(store: ContextStore, stored: FleetAgent, seats: _Seats) -> None:
             Hold(
                 stored.project_id,
                 now,
-                now + timedelta(minutes=seats.hold_minutes),
+                now + _busy_hold(seats.hold_minutes),
                 seats.busy,
                 seats.project_name,
             ),
             live=len(live) - 1,
             floor=cap,
         )
+        if seats.press is not None and seats.reading is not None:
+            # A person's press, raced to the floor's last seat: said as its hold is (AD1).
+            raise _busy_for_a_person(seats.project_name, len(live) - 1, cap, seats.reading)
         raise CapacityRefused(
             "capacity_busy",
             f"that would be {len(live)} live agents while the machine is busy ({hold.signal}; "
             f"busy_floor = {cap}) — another spawn took the last seat while this one was "
-            f"starting; {_retry(hold, now)}",
+            f"starting; {_retry_soon(hold, now)}",
             retry_at=hold.until,
         )
     raise FleetError(
@@ -9259,7 +9390,13 @@ class Hold:
         machine's clock cannot show (``9999-12-31T23:59:59-12:00``: its local time is past
         the calendar, and the refusal's retry crashed). Each such is a tampered or damaged
         store, and read as no hold: one far in the future would otherwise hold the project
-        for good."""
+        for good.
+
+        A hold ends at most :data:`HELD_SPAWN_WAIT` after it began (AD1), however far off the
+        store says: one a build before it wrote for minutes is read as ending then, so no
+        agent is told to wait longer, nor answered by an older reading. Nor further off than
+        that from now: with the clock set back since the hold began, it began "in the
+        future", and its retry was that far out (review of AD1, finding 3)."""
         try:
             said = json.loads(text)
             held_at = datetime.fromisoformat(said["held_at"])
@@ -9281,6 +9418,7 @@ class Hold:
         except (OverflowError, ValueError, OSError):
             return None
         name = name if isinstance(name, str) else ""
+        until = min(until, held_at + HELD_SPAWN_WAIT, _now() + HELD_SPAWN_WAIT)
         return cls(project_id, held_at, until, signal, name, burst=burst, saver=saver)
 
 
@@ -9356,7 +9494,7 @@ def _admit_by_power_saver(
         )
         return
     now = _now()
-    until = now + timedelta(minutes=_hold_minutes(config))
+    until = now + _busy_hold(_hold_minutes(config))
     fresh = Hold(project.id, now, until, signal.said(), _name(project), saver=True)
     try:
         with store_session() as store:
@@ -9367,25 +9505,34 @@ def _admit_by_power_saver(
         "capacity_busy",
         f"{_name(project)} is held, nothing started: power saver is on and rlx is over the "
         f"owner's limit — {signal.said()}; a spawn an agent asks for waits while it is, "
-        f"whatever the count; {_retry(hold, now)}",
+        f"whatever the count; {_retry_soon(hold, now)}",
         retry_at=hold.until,
     )
 
 
 def _admit_by_load(
-    project: ProjectInfo, live: int, config: FleetSettings, notes: list[str]
+    project: ProjectInfo,
+    live: int,
+    config: FleetSettings,
+    notes: list[str],
+    *,
+    press: PersonsPress | None = None,
 ) -> _Seats:
     """Auto admission (``max_agents_per_project = "auto"``) of one spawn into ``project``,
     which runs ``live`` agents (the one count, :func:`_counted_agents`, which the burst's
     settlement and a hold's wake read too): the seats its row is settled against, or a hold.
 
-    The machine reads busy by the project's hold while one is in force, without a probe;
-    else by the probes (:func:`core.load.read`). Not busy: admitted, any hold forgotten.
-    Busy, with the project below ``busy_floor``: admitted, the row settled against the
-    floor. Busy at the floor: with ``auto_stop_finished``, the project's finished workers
-    are stopped and the count read again (P2-W1b); still at it, the project is held for
-    ``busy_hold_minutes`` and the spawn refused (``capacity_busy``) at once: a held spawn
-    never waits. Each new hold is a line in ``admission.jsonl``.
+    The machine reads busy by the project's hold while one is in force, without a probe, and
+    never by a reading older than :data:`HELD_SPAWN_WAIT` (AD1); else by the probes
+    (:func:`core.load.read`). A person's press (``press``) is always read afresh. Not busy:
+    admitted, any hold forgotten. Busy, with the project below ``busy_floor``: admitted, the
+    row settled against the floor. Busy at the floor: with ``auto_stop_finished``, the
+    project's finished workers are stopped and the count read again (P2-W1b); still at it,
+    the project is held for ``busy_hold_minutes``, at most :data:`HELD_SPAWN_WAIT`, and the
+    spawn refused (``capacity_busy``) at once: a held spawn never waits. Each new hold is a
+    line in ``admission.jsonl``. A person's press is refused in a person's words
+    (:class:`BusyHeld`); with *Spawn anyway* it is started instead, unsettled, and the
+    override logged (:func:`_spawned_anyway`).
 
     Not busy, at the floor or above it: :func:`_admit_by_burst`, since the load average
     moves minutes after a burst of spawns does.
@@ -9394,13 +9541,14 @@ def _admit_by_load(
     hold = _hold_of(project.id)
     if hold is not None and hold.saver:
         hold = None  # power saver's own: read and released by its check alone
-    if hold is not None and now < hold.until and not hold.burst:
+    signal: load_core.Signal | None = None
+    if press is None and hold is not None and _answers(hold, now):
         busy: str | None = hold.signal
     else:
         signal = load_core.read(busy_thresholds(config)).busy
         busy = signal.said() if signal is not None else None
     if busy is None:
-        seats = _admit_by_burst(project, live, config, notes, now)
+        seats = _admit_by_burst(project, live, config, notes, now, press=press)
         if hold is not None:
             release_hold(project.id, hold.held_at)
         return seats
@@ -9413,21 +9561,161 @@ def _admit_by_load(
             f"{floor} agents a project always gets" + prog.shell_advice(" (busy_floor)")
             # The setting's key at a shell; the app toasts the note (tester #5701 on #86).
         )
+        if press is not None and press.anyway:
+            return _Seats(None, press=press)  # the person's choice: no settlement backs it out
         return _Seats(
-            floor, busy=busy, hold_minutes=_hold_minutes(config), project_name=_name(project)
+            floor,
+            busy=busy,
+            hold_minutes=_hold_minutes(config),
+            project_name=_name(project),
+            press=press,
+            reading=signal,
         )
-    if hold is None or now >= hold.until or hold.burst:
+    if press is not None and press.anyway:
+        return _spawned_anyway(
+            project, press, "busy", live=live, signal=busy, config=config, notes=notes
+        )
+    if hold is None or not _answers(hold, now):
         # A burst hold in force is not this refusal's: the probes read busy, and it names
         # what they read, under a busy hold of its own (review of #485, round 2).
-        until = now + timedelta(minutes=_hold_minutes(config))
+        until = now + _busy_hold(_hold_minutes(config))
         fresh = Hold(project.id, now, until, busy, _name(project))
         try:
             with store_session() as store:
                 hold = _hold_project(store, fresh, live=live, floor=floor)
         except Exception:  # a hold that cannot be written still refuses, unremembered
             hold = fresh
+    if press is not None and signal is not None:
+        raise _busy_for_a_person(_name(project), live, floor, signal)
     raise CapacityRefused(
         "capacity_busy", _held(project, live, floor, hold, now), retry_at=hold.until
+    )
+
+
+_HOLD_SKEW = timedelta(seconds=1)
+"""How much "later" a hold another spawn wrote may have begun and still be the one in force
+(:func:`_hold_project`): two spawns racing into one hold read their clocks milliseconds
+apart, and the second replaced the first's, with a second ``capacity_busy`` line. Begun
+later than this, it is a clock set back, and replaced."""
+
+HELD_SPAWN_WAIT = timedelta(seconds=15)
+"""The longest an agent's held spawn waits (AD1): a busy, burst or power saver hold lasts at
+most this long, so the reading a retry is answered by is never older, and its retry never
+further out. Five minutes of ``busy_hold_minutes`` held the owner's own press, with no way
+past it. A burst retry is answered by its admits read again (:func:`_admit_by_burst`): the
+guard still admits ``busy_burst`` per window, and holds the next for 15 s at a time."""
+
+
+def _busy_hold(minutes: float) -> timedelta:
+    """How long a busy (or power saver) hold lasts: ``busy_hold_minutes``, at most
+    :data:`HELD_SPAWN_WAIT`."""
+    return min(timedelta(minutes=minutes), HELD_SPAWN_WAIT)
+
+
+def _answers(hold: Hold, now: datetime) -> bool:
+    """Whether a busy ``hold`` answers a retry without a probe: in force, and its reading at
+    most :data:`HELD_SPAWN_WAIT` old, whatever ``until`` a store written before AD1 holds. A
+    reading taken "after" now (the clock set back since) is of no known age, and answers none:
+    the probes do."""
+    return not hold.burst and hold.held_at <= now < min(hold.until, hold.held_at + HELD_SPAWN_WAIT)
+
+
+def _spawned_anyway(
+    project: ProjectInfo,
+    press: PersonsPress,
+    kind: str,
+    *,
+    live: int,
+    signal: str,
+    config: FleetSettings,
+    notes: list[str],
+) -> _Seats:
+    """*Spawn anyway* over auto admission's hold: never backed out by auto admission, and the
+    line ``admission.jsonl`` gets once the agent's row is written (:func:`_write_row`), saying
+    it was a person's choice, where, and the numbers at the press; the receipt says so too. A
+    spawn some later refusal stops logs nothing: nothing was overridden into being. Its start
+    is recorded in the burst all the same (:func:`_verify_burst`), so the agents' spawns after
+    it count it, as the load will once it shows (review of AD1, finding 4)."""
+    floor = _busy_floor(config)
+    notes.append(
+        f"started anyway, as you chose: {_name(project)} already ran {_agents_said(live)} and "
+        + ("the machine was busy" if kind == "busy" else "its last ones had only just started")
+    )
+    return _Seats(
+        None,
+        hold_minutes=_hold_minutes(config),
+        project_name=_name(project),
+        burst=_busy_burst(config),
+        floor=floor,
+        anyway={
+            "who": "person",
+            "via": press.via,
+            "project": project.id,
+            "live": live,
+            "busy_floor": floor,
+            "signal": signal,
+            "kind": kind,
+        },
+        press=press,
+    )
+
+
+_BUSY_HEADLINES = {
+    "memory pressure": "This computer is short on memory right now",
+    "thermal": "This computer is running hot right now",
+}
+"""A busy signal (:attr:`core.load.Signal.name`) in a person's words; any other is busy."""
+
+
+def _agents_said(count: int) -> str:
+    """``1 agent``, ``3 agents``."""
+    return f"{count} agent" if count == 1 else f"{count} agents"
+
+
+def _busy_for_a_person(name: str, live: int, floor: int, signal: load_core.Signal) -> BusyHeld:
+    """A person's press into the project ``name`` held by a busy machine (AD1): what is going
+    on, what another agent would do, and the numbers for a dim line; no setting's name, no
+    clock time, no retry."""
+    said = _BUSY_HEADLINES.get(signal.name, "This computer is busy right now")
+    value = signal.value.split(" (load5 ")[0]  # the per-CPU figure; an agent's keeps the sum
+    at = signal.threshold.removeprefix(">= ")
+    # A level busy from itself (memory pressure warn, thermal heavy) says it once: "warn,
+    # busy from warn" said the value twice (AD1, tester's early note).
+    reading = value if value.split(" (")[0] == at else f"{value}, busy from {at}"
+    return BusyHeld(
+        f"{said}, and {name} already has {_agents_said(live)} running.",
+        "Another agent may slow everything down.",
+        f"{signal.name} {reading} · {live} running · the first {floor} always start",
+        kind="busy",
+    )
+
+
+def _burst_for_a_person(
+    name: str,
+    live: int,
+    floor: int,
+    recent: Sequence[str],
+    running: Collection[str],
+    minutes: float,
+) -> BusyHeld:
+    """A person's press into the project ``name`` held by the burst guard (AD1): how many of its
+    agents just started (``recent``, the admits in the last ``busy_hold_minutes``, counted
+    among the ``running`` ones: a count, never the setting), and why one more now is a risk the
+    load cannot show yet."""
+    started = len(recent)
+    still = sum(1 for ident in recent if ident in running)
+    just = (
+        f"{still} of them only just started"
+        if still
+        else f"{_agents_said(started)} {'was' if started == 1 else 'were'} started there only "
+        "just now"
+    )
+    return BusyHeld(
+        f"{name} already has {_agents_said(live)} running, and {just}.",
+        "The load takes a few minutes to show them: another agent now may slow everything down.",
+        f"{started} started in the last {span_said(minutes)} past the first {floor} · "
+        f"{live} running",
+        kind="burst",
     )
 
 
@@ -9440,7 +9728,13 @@ _BURST_TRIES = 20
 
 
 def _admit_by_burst(
-    project: ProjectInfo, live: int, config: FleetSettings, notes: list[str], now: datetime
+    project: ProjectInfo,
+    live: int,
+    config: FleetSettings,
+    notes: list[str],
+    now: datetime,
+    *,
+    press: PersonsPress | None = None,
 ) -> _Seats:
     """Auto admission's guard on a calm machine: a project at or above ``busy_floor`` is
     admitted at most ``busy_burst`` new agents per ``busy_hold_minutes`` (``0`` turns it off).
@@ -9456,36 +9750,57 @@ def _admit_by_burst(
     project's finished workers are stopped, and a project they take below the floor is
     admitted; else the project is held, as a busy machine holds it (``capacity_busy``, a hold
     with its retry, the watcher's wake), until the oldest admit that fills the burst is
-    ``busy_hold_minutes`` old, before anything is started."""
+    ``busy_hold_minutes`` old, before anything is started. An agent's retry is due at most
+    :data:`HELD_SPAWN_WAIT` out (AD1), and is answered by the admits read again then, as
+    every burst retry is. A person's press (``press``) is held in a person's words
+    (:class:`BusyHeld`), or with *Spawn anyway* started, unsettled and logged."""
     floor, burst = _busy_floor(config), _busy_burst(config)
     if burst <= 0:
         return _Seats(None)
     minutes = _hold_minutes(config)
     seats = _Seats(
-        None, hold_minutes=minutes, project_name=_name(project), burst=burst, floor=floor
+        None,
+        hold_minutes=minutes,
+        project_name=_name(project),
+        burst=burst,
+        floor=floor,
+        press=press,
     )
     if live < floor:
         return seats
     window = timedelta(minutes=minutes)
-    retry = _burst_retry(_burst_admits_of(project.id), burst, window, now)
+    admits = _burst_admits_of(project.id)
+    retry = _burst_retry(admits, burst, window, now)
     if retry is not None and config.auto_stop_finished:
         live = _after_stopping_finished(project, live, notes)
         if live < floor:
             return seats
     if retry is None:
         return seats
-    fresh = Hold(project.id, now, retry, _burst_signal(burst, minutes), _name(project), True)
+    recent = [ident for at, ident in admits if now - window < at <= now + window]
+    signal = _burst_signal(len(recent), burst, minutes)
+    if press is not None and press.anyway:
+        return _spawned_anyway(
+            project, press, "burst", live=live, signal=signal, config=config, notes=notes
+        )
+    fresh = Hold(project.id, now, min(retry, now + HELD_SPAWN_WAIT), signal, _name(project), True)
     try:
         with store_session() as store:
             hold = _hold_project(store, fresh, live=live, floor=floor)
     except Exception:  # a hold that cannot be written still refuses, unremembered
         hold = fresh
+    if press is not None:
+        raise _burst_for_a_person(
+            _name(project), live, floor, recent, _counted_ids_of(project.id), minutes
+        )
     raise CapacityRefused(
         "capacity_busy", _burst_held(project, live, floor, hold, now), retry_at=hold.until
     )
 
 
-def _verify_burst(store: ContextStore, stored: FleetAgent, seats: _Seats) -> None:
+def _verify_burst(
+    store: ContextStore, stored: FleetAgent, seats: _Seats
+) -> Mapping[str, object] | None:
     """Settle ``stored`` against ``busy_burst`` once it is written (:func:`_admit_by_burst`):
     by its place among the project's agents as the one count has them
     (:func:`_counted_agents`), in the order they were written
@@ -9500,12 +9815,19 @@ def _verify_burst(store: ContextStore, stored: FleetAgent, seats: _Seats) -> Non
     dropped on the way: of N parallel spawns past the floor, the first to append win the seats
     left and the rest find none, so 10 started at once into an empty project leave the floor
     plus the burst. A backed-out row is held as a refused spawn is. A ledger that cannot be
-    written admits, unrecorded: a spawn is never failed by its own bookkeeping."""
+    written admits, unrecorded: a spawn is never failed by its own bookkeeping.
+
+    A person's press (AD1) backed out is said in a person's words (:class:`BusyHeld`). *Spawn
+    anyway* is never backed out: its admit is recorded past a full burst, so the agents' spawns
+    after it count it. One that found the burst full only here, another spawn having taken
+    its last seat meanwhile, overrode it all the same: what ``admission.jsonl`` is to log for
+    it, returned; else ``None``."""
     if seats.burst <= 0:
-        return
+        return None
     order = [agent.id for agent in _counted_agents(store, stored.project_id)]
     if stored.id not in order or order.index(stored.id) < seats.floor:
-        return
+        return None
+    anyway = seats.press is not None and seats.press.anyway
     key = _BUSY_BURST_KEY + stored.project_id
     window = timedelta(minutes=seats.hold_minutes)
     for _ in range(_BURST_TRIES):
@@ -9513,23 +9835,45 @@ def _verify_burst(store: ContextStore, stored: FleetAgent, seats: _Seats) -> Non
         now = _now()
         admits = [a for a in _burst_admits(text) if now - window < a[0] <= now + window]
         retry = _burst_retry(admits, seats.burst, window, now)
-        if retry is not None:
+        if retry is not None and not anyway:
             break
         written = [[at.isoformat(), ident] for at, ident in [*admits, (now, stored.id)]]
         if store.replace_ui_state(key, text, json.dumps(written)):
-            return
+            if retry is None or seats.anyway is not None or seats.press is None:
+                return None  # admitted; or an override admission saw, logged by its seats
+            return {
+                "who": "person",
+                "via": seats.press.via,
+                "project": stored.project_id,
+                "live": len(order) - 1,
+                "busy_floor": seats.floor,
+                "signal": _burst_signal(len(admits), seats.burst, seats.hold_minutes),
+                "kind": "burst",
+            }
     else:
-        return
+        return None
     store.end_fleet_agent(stored.id, ended_by="stopped")  # backed out on purpose
-    live = len(_counted_agents(store, stored.project_id))
-    signal = _burst_signal(seats.burst, seats.hold_minutes)
-    fresh = Hold(stored.project_id, now, retry, signal, seats.project_name, burst=True)
+    running = [agent.id for agent in _counted_agents(store, stored.project_id)]
+    live = len(running)
+    signal = _burst_signal(len(admits), seats.burst, seats.hold_minutes)
+    until = min(retry, now + HELD_SPAWN_WAIT)
+    fresh = Hold(stored.project_id, now, until, signal, seats.project_name, burst=True)
     hold = _hold_project(store, fresh, live=live, floor=seats.floor)
+    if seats.press is not None:
+        raise _burst_for_a_person(
+            seats.project_name,
+            live,
+            seats.floor,
+            [ident for _at, ident in admits],
+            frozenset(running),
+            seats.hold_minutes,
+        )
     raise CapacityRefused(
         "capacity_busy",
-        f"that would be {seats.burst + 1} agents started above busy_floor = {seats.floor} "
+        f"that would be {len(admits) + 1} agents started above busy_floor = {seats.floor} "
         f"in the last {span_said(seats.hold_minutes)} (busy_burst = {seats.burst}) — another "
-        f"spawn took the burst's last seat while this one was starting; {_retry(hold, now)}",
+        f"spawn took the burst's last seat while this one was starting; "
+        f"{_retry_soon(hold, now)}",
         retry_at=hold.until,
     )
 
@@ -9562,6 +9906,16 @@ def _burst_admits_of(project_id: str) -> list[tuple[datetime, str]]:
         return []
 
 
+def _counted_ids_of(project_id: str) -> frozenset[str]:
+    """The ids of ``project_id``'s agents as the one count has them (:func:`_counted_agents`):
+    which of a burst's admits still run. None when the store cannot be read."""
+    try:
+        with store_session() as store:
+            return frozenset(agent.id for agent in _counted_agents(store, project_id))
+    except Exception:
+        return frozenset()
+
+
 def _burst_retry(
     admits: Sequence[tuple[datetime, str]], burst: int, window: timedelta, now: datetime
 ) -> datetime | None:
@@ -9582,21 +9936,23 @@ def _busy_burst(config: FleetSettings) -> int:
     return max(config.busy_burst, 0)
 
 
-def _burst_signal(burst: int, minutes: float) -> str:
-    """A burst hold's signal, as ``fleet capacity`` and the watcher say it."""
+def _burst_signal(started: int, burst: int, minutes: float) -> str:
+    """A burst hold's signal, as ``fleet capacity`` and the watcher say it: the agents
+    ``started`` in the window, counted (AD1: a *Spawn anyway* past a full burst made it 3
+    while this said the setting, 2), and the setting."""
     return (
-        f"burst: {burst} agents started above busy_floor in the last {span_said(minutes)}, "
-        f"busy_burst = {burst}"
+        f"burst: {_agents_said(started)} started above busy_floor in the last "
+        f"{span_said(minutes)}, busy_burst = {burst}"
     )
 
 
 def _burst_held(project: ProjectInfo, live: int, floor: int, hold: Hold, now: datetime) -> str:
-    """A burst hold's refusal: the admits, the floor, and the earliest retry."""
+    """A burst hold's refusal, as an agent reads it (AD1): the admits, the floor, and the
+    retry, said once and at most :data:`HELD_SPAWN_WAIT` out; no setting to edit."""
     return (
         f"{_name(project)} is held, nothing started: it runs {live} live agents "
         f"(busy_floor = {floor}) and the machine is calm, but {hold.signal} — the load "
-        f"average moves minutes behind a burst of spawns; {_retry(hold, now)}; "
-        "busy_burst = 0 in [fleet] turns the guard off"
+        f"average moves minutes behind a burst of spawns; {_retry_soon(hold, now)}"
     )
 
 
@@ -9607,7 +9963,13 @@ def _hold_project(store: ContextStore, fresh: Hold, *, live: int, floor: int) ->
     wakes the manager when it frees up."""
     text = store.get_meta(_BUSY_HOLD_META + fresh.project_id)
     kept = Hold.from_meta(fresh.project_id, text) if text else None
-    if kept is not None and kept.kind == fresh.kind and fresh.held_at < kept.until:
+    if (
+        kept is not None
+        and kept.kind == fresh.kind
+        and kept.held_at - _HOLD_SKEW
+        <= fresh.held_at
+        < kept.until  # one begun "later" than a race's skew (a clock set back): replaced
+    ):
         return kept
     store.set_meta(_BUSY_HOLD_META + fresh.project_id, fresh.as_meta())
     _log_admission(
@@ -9658,22 +10020,30 @@ def _after_stopping_finished(project: ProjectInfo, live: int, notes: list[str]) 
 
 
 def _held(project: ProjectInfo, live: int, floor: int, hold: Hold, now: datetime) -> str:
-    """A hold's refusal: the signal, its value and threshold, and the earliest retry."""
+    """A hold's refusal, as an agent reads it (AD1): short and factual, the signal with its
+    value and threshold, how old the reading is, and the retry, said once; no setting to
+    edit (a person's press is held in a person's words instead, :class:`BusyHeld`)."""
     ago = int((now - hold.held_at).total_seconds())
     read = f", read {left_said(ago)} ago" if ago > 0 else ""
     return (
         f"{_name(project)} is held, nothing started: it runs {live} live agents "
         f"(busy_floor = {floor}) and the machine is busy — {hold.signal}{read}; "
-        f"{_retry(hold, now)}; a number for max_agents_per_project in [fleet] turns auto "
-        "admission off"
+        f"{_retry_soon(hold, now)}"
     )
 
 
 def span_said(minutes: float) -> str:
     """A hold or a burst's window (``busy_hold_minutes``) as a person reads it: ``15 s`` under
     a minute, as the default's 0.25 is (0.10.5), and ``5 min`` from a minute up, as it read
-    before: never ``0.25 min``."""
-    return f"{minutes * 60:g} s" if minutes < 1 else f"{minutes:g} min"
+    before: never ``0.25 min``. Rounded as a person says it (AD1): whole seconds, at least
+    ``1 s`` (``0.0001`` read ``0.006 s``), and minutes to a tenth (``2.3 min``); ``0 s`` for
+    ``0``, which a caller that means "off" says itself."""
+    seconds = minutes * 60
+    if seconds <= 0:
+        return "0 s"
+    if seconds < 59.5:
+        return f"{max(round(seconds), 1)} s"
+    return f"{round(minutes, 1):g} min"
 
 
 def left_said(seconds: int) -> str:
@@ -9694,16 +10064,11 @@ def retry_said(until: datetime, now: datetime | None = None) -> str:
     return claude_accounts_core.format_reset(until, now=moment)
 
 
-def _retry(hold: Hold, now: datetime) -> str:
-    """``retry at <time> or later (in 4m 59s); while `aisquare watch` runs, …``: a hold's
-    retry, read by whoever was refused: the owner, or the project's manager, which auto
-    admission never holds (review of RC092-MI, round 2, M1), so the one it names is never
-    the one it refused."""
-    left = max(int((hold.until - now).total_seconds()), 0)
-    at = hold.until.astimezone().isoformat(timespec="seconds")
-    return f"retry at {at} or later (in {left_said(left)})" + prog.shell_advice(
-        f"; while `{prog.word()} watch` runs, it wakes this project's manager when a seat frees up"
-    )
+def _retry_soon(hold: Hold, now: datetime) -> str:
+    """``retry in 15 s``: a hold's retry, at most :data:`HELD_SPAWN_WAIT` out, said once (AD1);
+    the exact time is the refusal's ``retry_at`` (``--json``'s ``hint``)."""
+    left = max(math.ceil((hold.until - now).total_seconds()), 0)
+    return f"retry in {left_said(left)}"
 
 
 @dataclass(frozen=True)
@@ -9881,6 +10246,40 @@ def live_ids(store: ContextStore) -> frozenset[str]:
     """The agents live across the fleet, the captain excluded, read in the caller's ``store``
     session: as many as ``live_total`` of ``aisquare fleet capacity``."""
     return frozenset(agent.id for agent in _counted_agents(store))
+
+
+def counted_on_stopped_servers() -> int:
+    """How many of the agents ``fleet capacity`` counts live (:func:`_counted_agents`, every
+    project's, the count admission makes too) ``fleet reap --all --server-down`` would record:
+    each on a tmux server tmux itself says is not running
+    (:meth:`~aisquare.core.tmux.TmuxServer.server_absent`, asked once a server, at the socket
+    each row's launch record names), and whose agent the one rule says cannot be running
+    (:func:`~aisquare.core.tmux.server_may_run` is ``None``: a stale socket file with nothing
+    behind it, another boot), as :func:`_hold_on_absent_server` asks it for that word. A
+    ``kill-server``, a crash, a reboot.
+
+    They still count. One count, the store's rows (review r36 of #113, finding 5), and a server
+    that does not answer is no evidence a listing ends a row by (#138). A row on a server that
+    lost its socket file is not one of them: that server may run on, its agent with it, and
+    ``reap`` holds the row (reviewer-fu2, round 1, 3). ``fleet capacity`` says how many and
+    names the word that records them; ``--all``, as the count is every project's. 0 where tmux
+    cannot be asked: ``server_absent`` answers False for a question it could not put, the
+    promise ``reap``'s belt there says not to wrap again (reviewer-fu2, round 2, NIT 9). One
+    :class:`~aisquare.core.tmux.SocketReads` for the call, so rows on one server ask it once."""
+    config = settings()
+    with store_session() as store:
+        rows = _counted_agents(store)
+    absent: dict[_Address, bool] = {}
+    reads = tmux_core.SocketReads()
+    stopped = 0
+    for placed in _placed_only(_resolve_all(rows, config)):
+        address = placed.pane.address
+        if address not in absent:  # False for every question it could not put: never raises
+            absent[address] = _server_at(address, config).server_absent()
+        # `reap --server-down`'s own question of the row: held unless it cannot be running.
+        if absent[address] and _unreached(placed, reads=reads) is None:
+            stopped += 1
+    return stopped
 
 
 def live_after(counted: Collection[str], many: ManyAgents) -> int:
@@ -17114,8 +17513,12 @@ def _respawn(
     effort: str | None = None,
     admit: bool | None = None,
     auto_admit: bool = True,
+    press: PersonsPress | None = None,
 ) -> tuple[SpawnReceipt, bool, list[str]]:
     """Start ``agent`` again — same label, role, task and worktree — resuming when it can.
+
+    ``press`` is a person's in the app (:class:`PersonsPress`): the replacement's admission
+    reads the machine afresh, as :func:`spawn`'s does for it.
 
     ``model`` and ``effort`` are a restart's own (``fleet restart … --model``): the
     replacement's, over what the agent ran; never the pick.
@@ -17275,6 +17678,7 @@ def _respawn(
         # A hand-over replaces a running agent 1:1: admitted as the agent it replaces.
         admit=not takes_over if admit is None else admit,
         auto_admit=auto_admit,
+        press=press,
         # Its own first line, never a kickoff: the resume line and the hand-off prompt
         # both name the task already.
         kickoff=False,
@@ -18133,8 +18537,13 @@ def restart(
     effort: str | None = None,
     verb: str = "restart",
     first_line: str | None = None,
+    press: PersonsPress | None = None,
 ) -> RestartReceipt:
     """Start an agent again under its own label — the **Restart** of #138.
+
+    ``press`` is a person's in the app (:class:`PersonsPress`, AD1): an agent's own *Restart*
+    or *Resume* (its view's header, its ⋯ menu), or the Spawn dialog's *Take over* of an exited
+    teammate, whose start auto admission may hold; ``None`` at a shell (``fleet restart``).
 
     ``first_line`` is a resumed replacement's first message in place of the one a restart
     types (:func:`_restart_prompt`): the home's move resumes each agent it paused with its
@@ -18570,6 +18979,7 @@ def restart(
             # load may hold it, and the message waits on the board.
             admit=True if paused else None,
             auto_admit=parked or not paused,
+            press=press,
             permission_mode=permission_mode,
             role=role,
             persona=persona,
@@ -18889,8 +19299,12 @@ def hand_off(
     spawned_by: str = "user",
     agent_id: str | None = None,
     to_agent: str | None = None,
+    press: PersonsPress | None = None,
 ) -> HandoffReceipt:
     """Start an agent from teammate ``source``: the Spawn dialog's *Continue from*.
+
+    ``press`` is the dialog's (:class:`PersonsPress`, AD1): the started agent's admission
+    reads the machine afresh, and *Spawn anyway* starts it over auto admission's hold.
 
     **Fork**, the default, touches nothing of the source: no mark, no stop, no claim, and
     neither its row, its window, its tree nor its branch. The new agent takes a label that
@@ -18956,6 +19370,7 @@ def hand_off(
             spawned_by=spawned_by,
             agent_id=agent.id,
             to_agent=to_agent,
+            press=press,
         )
         started = SpawnReceipt(
             agent=restarted.started,
@@ -19069,6 +19484,7 @@ def hand_off(
         kickoff=False,  # its own first line names the source and the task
         running=running,  # the model and effort its source runs now
         picks=False,  # a fork is no new choice of the owner's (3386)
+        press=press,
     )
     resumed = resume is not None
     how = (
@@ -20016,6 +20432,10 @@ class BulkReceipt:
     dead: bool = False
     """Whether the agent had no process when the plan was read (:attr:`BulkRow.dead`): a
     restart started it again rather than handing a running one over (#38)."""
+    held: BusyHeld | None = None
+    """A person's restart (:func:`bulk`'s ``press``) held by auto admission (AD1): its words,
+    for the app to say plainly, with *Spawn anyway*. The outcome stays ``failed``, as the CLI
+    and ``--json`` have it; ``why`` is the person's words."""
 
     @property
     def release_failed(self) -> str | None:
@@ -20449,9 +20869,16 @@ def bulk(
     shown: BulkPlan | None = None,
     on_receipt: Callable[[BulkReceipt], None] | None = None,
     projects: Sequence[ProjectInfo] | None = None,
+    press: PersonsPress | None = None,
 ) -> BulkReport:
     """Restart or stop every running agent in every project: ``fleet restart|stop --all``,
     and Settings ▸ Fleet in asq. A restart brings back every agent that died too (#38).
+
+    ``press`` is a person's (Settings ▸ Fleet's *Restart all…*, AD1), given to each restart:
+    each start reads the machine afresh, and one auto admission holds is that agent's
+    receipt, ``failed`` with the hold in a person's words (:attr:`BulkReceipt.held`), which
+    the app says plainly with *Spawn anyway*. ``None`` at a shell (``fleet restart --all``):
+    the agents' path, 15 s at most.
 
     Plans first (:func:`bulk_plan`), then acts on each row in turn, pinned to its id
     (``agent_id``) as the agent view's buttons are: a label the row gave up meanwhile names
@@ -20553,7 +20980,9 @@ def bulk(
                     for status in now.dead_teams.get(row.project.id, ())
                     if status.agent.id not in back
                 ]
-                receipt = _bulk_one(action, row, spawned_by=acting_session or "user", team=team)
+                receipt = _bulk_one(
+                    action, row, spawned_by=acting_session or "user", team=team, press=press
+                )
             receipts.append(receipt)
             where = f"after {named}"
             if on_receipt is not None:
@@ -20713,8 +21142,10 @@ def _bulk_one(
     *,
     spawned_by: str,
     team: Sequence[FleetAgentStatus] = (),
+    press: PersonsPress | None = None,
 ) -> BulkReceipt:
-    """One row's stop or restart, as its receipt whatever happened.
+    """One row's stop or restart, as its receipt whatever happened; a restart with ``press``,
+    a person's (AD1), held by auto admission is its receipt with the hold (``held``).
 
     The row is looked at again just before it is acted on (:func:`_bulk_still_running`): a
     stop of six agents takes up to half a minute, and one that ended in that time was
@@ -20757,6 +21188,7 @@ def _bulk_one(
                 spawned_by=spawned_by,
                 before_stop=still_to_restart,
                 team=team,
+                press=press,
             )
     except EndedMeanwhile:
         # This turn's exit command took the agent down, and another writer (a `fleet stop`,
@@ -20774,6 +21206,8 @@ def _bulk_one(
         # started again meanwhile (#38). Nothing was done to any of them.
         why = ALREADY_EXITED if action in ("stop", "pause") else str(exc)
         return BulkReceipt(project, agent, "skipped", why, dead=dead)
+    except BusyHeld as held:  # a person's restart, held (AD1): said plainly by the app
+        return BulkReceipt(project, agent, "failed", str(held), dead=dead, held=held)
     except FleetError as exc:
         return BulkReceipt(project, agent, "failed", str(exc), dead=dead)
     except Exception as exc:  # one agent's failure is its receipt, never the rest's
