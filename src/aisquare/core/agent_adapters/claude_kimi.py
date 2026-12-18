@@ -43,7 +43,10 @@ under 100 %: ``services.claude_accounts``).
 it does not know silently falls back to another model without thinking, and K3.1 Pro refuses a
 request with thinking off. rlx's own choices speak in Claude Code's tiers (``opus``, ``sonnet``,
 a ladder's rung), which Kimi's own Claude Code setup pins to the slot's model, and map so; a full
-Anthropic id is a specific model this slot cannot run, and is refused with a plain message.
+Anthropic id is a specific model this slot cannot run, and is refused with a plain message. An id
+Kimi retired (:data:`RETIRED`: K3's, on 2026-12-18) runs the id Kimi names in its place, and the
+launch says so (:func:`retired_said`); an error of Kimi's that refuses one names the fix
+(:func:`retired_fix`).
 
 **Cost** (:data:`INCLUDED`). Requests on a Kimi Code key are billed as "Membership subscription
 (quota included)" (Kimi Code FAQ, https://www.kimi.com/code/docs/en/faq.html, read 2026-12-02),
@@ -60,7 +63,7 @@ import json
 import re
 import stat
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
@@ -824,13 +827,21 @@ KIMI_IDS: tuple[str, ...] = (
     "k3.1-pro",
     "k3.1-pro[1m]",
     "k3.1-pro-highspeed",
-    "k3",
-    "k3-256k",
     "kimi-for-coding",
     "kimi-for-coding-highspeed",
 )
 """Kimi Code's model ids for third-party tools (https://www.kimi.com/code/docs/en/kimi-code/
-models.html, 2026-12), ``k3.1-pro[1m]`` being Claude Code's spelling of K3.1 Pro at 1M context."""
+models.html, 2026-12), ``k3.1-pro[1m]`` being Claude Code's spelling of K3.1 Pro at 1M context.
+Never K3's (:data:`RETIRED`), which Kimi retired on 2026-12-18."""
+
+RETIRED: Mapping[str, str] = provider_core.RETIRED_MODELS
+"""Kimi Code ids Kimi has retired, each to the id that runs in its place: ``k3`` and
+``k3-256k`` to ``k3.1-pro`` (``claude_provider.RETIRED_MODELS``, Kimi's notice at
+:data:`RETIRED_SOURCE`). Still Kimi's by their spelling (:func:`is_kimi_model`), so a session
+that ran on one reads and prices as before."""
+
+RETIRED_ON: Final = provider_core.RETIRED_ON
+RETIRED_SOURCE: Final = provider_core.RETIRED_SOURCE
 
 THINKING_ONLY: frozenset[str] = frozenset({"k3.1-pro", "k3.1-pro[1m]", "k3.1-pro-highspeed"})
 """K3.1 Pro answers only with thinking on: a request with it off is rejected."""
@@ -865,7 +876,71 @@ def is_kimi_model(model: str | None) -> bool:
     if not model or not model.strip():
         return False
     lowered = _SUFFIX.sub("", model.strip().lower().removeprefix(_CLI_PREFIX))
-    return lowered in KIMI_IDS or bool(_KIMI_FAMILY.match(lowered))
+    return lowered in KIMI_IDS or lowered in RETIRED or bool(_KIMI_FAMILY.match(lowered))
+
+
+def replacement(model: str | None) -> str | None:
+    """The id that runs in place of ``model`` when Kimi has retired it (:data:`RETIRED`),
+    spelled as ``model`` was: any case, the CLI's ``kimi-code/`` prefix and a context suffix
+    kept (``k3[1m]`` is ``k3.1-pro[1m]``, Claude Code's 1M spelling of each); ``None`` for
+    any other model."""
+    if model is None or not model.strip():
+        return None
+    text = model.strip()
+    lowered = text.lower()
+    prefix = _CLI_PREFIX if lowered.startswith(_CLI_PREFIX) else ""
+    bare = lowered.removeprefix(prefix)
+    suffix = _SUFFIX.search(bare)
+    size = suffix.group(0) if suffix is not None else ""
+    found = RETIRED.get(bare.removesuffix(size)) if size else RETIRED.get(bare)
+    if found is None:
+        return None
+    return f"{text[: len(prefix)]}{found}{size}"
+
+
+_RETIRED_NAMED = re.compile(
+    r"(?<![\w.-])(?P<model>"
+    + "|".join(re.escape(m) for m in sorted(RETIRED, key=len, reverse=True))
+    + r")(?:\[[^\]]*\])?(?![\w-]|\.\w)",
+    re.IGNORECASE,
+)
+"""A retired id (:data:`RETIRED`) named as a word in an error's text: ``k3``, ``kimi-code/k3``,
+``k3-256k``, never ``k3.1-pro`` nor the Open Platform's ``kimi-k3``."""
+
+_NO_SUCH_MODEL = re.compile(
+    r"does not exist|not found|not_found|retired|deprecated|no longer|offline|unknown model"
+    r"|invalid model",
+    re.IGNORECASE,
+)
+"""How Kimi says it will not serve a model id: its error reference's 400 "Your model id does
+not exist" and 404 "Not found the model … or Permission denied" (https://www.kimi.com/code/
+docs/en/kimi-code/error-reference.html, read 2026-12-17), and a retirement's own words."""
+
+
+def retired_fix(text: str | None) -> str | None:
+    """The fix rlx adds to an error of Kimi's that refuses a model it retired (:data:`RETIRED`):
+    ``text`` names one and says it does not exist, is not found or is retired
+    (:data:`_NO_SUCH_MODEL`). Names the id to pick, and that rlx's own next launch runs it
+    already; ``None`` for any other text."""
+    if not text or _NO_SUCH_MODEL.search(text) is None:
+        return None
+    named = list(dict.fromkeys(m.group("model").lower() for m in _RETIRED_NAMED.finditer(text)))
+    if not named:
+        return None
+    runs = list(dict.fromkeys(RETIRED[model] for model in named))
+    return (
+        f"{' and '.join(named)} {'were' if len(named) > 1 else 'was'} retired by Kimi on "
+        f"{RETIRED_ON}: pick {' or '.join(runs)} (/model {runs[0]} in the session); a restart "
+        f"runs {runs[0]} already"
+    )
+
+
+def retired_said(model: str, *, now: str | None = None) -> str:
+    """``k3 was retired by Kimi on 2026-12-18: k3.1-pro runs in its place``: what rlx says
+    wherever it runs the replacement of a retired ``model`` (:func:`replacement`), ``now``
+    the id it runs (the replacement unless given)."""
+    runs = now or replacement(model) or provider_core.DEFAULT_MODEL
+    return f"{model} was retired by Kimi on {RETIRED_ON}: {runs} runs in its place"
 
 
 EFFORTS: Mapping[str, str] = {
@@ -901,11 +976,16 @@ def model_for(requested: str | None, provider: SlotProvider, *, slot: int | None
     as pinned. 1M context is a property of the slot (``accounts add --kimi --model``; Kimi:
     Pro plans and up), and the slot's settings cap its window at the pin's, so a ``[1m]`` tier
     never upgrades a slot pinned at 256K, nor does ``k3.1-pro[1m]`` named outright: both are
-    the pin. Any other Kimi id (or the CLI's ``kimi-code/<id>``): itself. Anything else, a full
-    Anthropic id first among them: :class:`ModelRefused`, never sent."""
+    the pin. Any other Kimi id (or the CLI's ``kimi-code/<id>``): itself. One Kimi retired
+    (:data:`RETIRED`: ``k3``, ``k3-256k``): its replacement, as that maps, so a role, a pick
+    or a ladder that still names one keeps working. Anything else, a full Anthropic id first
+    among them: :class:`ModelRefused`, never sent."""
     if requested is None or not requested.strip():
         return provider.model
     text = requested.strip()
+    newer = replacement(text)
+    if newer is not None:
+        return model_for(newer, provider, slot=slot)
     lowered = text.lower().removeprefix(_CLI_PREFIX)
     if lowered == LONG_CONTEXT_MODEL and provider.model != LONG_CONTEXT_MODEL:
         return provider.model
@@ -989,13 +1069,49 @@ def launch_argv(
     ``MAX_THINKING_TOKENS=0`` is dropped for a thinking-only model (:func:`thinking_kept`).
     Asked by the one provider rewrite every launch path calls
     (``services.account_provider.on_provider``), keyed on the slot the launch runs on."""
-    out, chosen = map_launch_args(args, provider, slot=slot)
+    named = retired_in(args)
+    out, chosen = map_launch_args(current_args(args), provider, slot=slot)
     dropped = thinking_kept(env, chosen.model)
     notes = (
+        *(retired_said(model, now=model_for(model, provider, slot=slot)) for model in named),
         *chosen.notes,
         *(f"{name} dropped: {chosen.model} answers only with thinking on" for name in dropped),
     )
     return out, notes
+
+
+def _named_models(args: Sequence[str]) -> list[tuple[int, str, str]]:
+    """Each model ``args`` name with ``--model`` or ``--fallback-model`` (comma-separated, each
+    apart), as ``(index of its value, the value's prefix, the value)``."""
+    from aisquare.core.agent_adapters.types import option_occurrences
+
+    found: list[tuple[int, str, str]] = []
+    for flag in (MODEL_FLAG, FALLBACK_FLAG):
+        found.extend(
+            (item.value_index, item.prefix, item.value)
+            for item in option_occurrences(list(args), flag)
+        )
+    return found
+
+
+def retired_in(args: Sequence[str]) -> list[str]:
+    """The models ``args`` name (``--model``, ``--fallback-model``) that Kimi retired
+    (:func:`replacement`), each once, as written."""
+    named = (part.strip() for _, _, value in _named_models(args) for part in value.split(","))
+    return list(dict.fromkeys(part for part in named if replacement(part) is not None))
+
+
+def current_args(args: Sequence[str]) -> list[str]:
+    """``args`` with every model a ``--model`` or ``--fallback-model`` names that Kimi retired
+    replaced by the id that runs in its place (:func:`replacement`), everything else as
+    given: what a launch runs, and what a saved setting's next write records."""
+    out = list(args)
+    for index, prefix, value in _named_models(args):
+        parts = value.split(",")
+        current = ",".join(replacement(part) or part for part in parts)
+        if current != value:
+            out[index] = prefix + current
+    return out
 
 
 def refusal(account: ClaudeAccount, models: list[str | None]) -> str | None:
@@ -1210,6 +1326,9 @@ def doctor_row(account: ClaudeAccount, *, fetch: UsageFetch | None) -> DoctorRow
     if fetch is None and ok:
         said += "; endpoint, key and model: checked with --live"
     head = f"slot {account.slot} · {LABEL} {provider.region} · {provider.model}: "
+    pinned = provider_core.retired_pin(account)
+    if pinned is not None:
+        said += f"; {retired_said(pinned, now=provider.model)}, and its next launch records it"
     first = next((check for check in found if not check.ok and check.fix), None)
     fix, ui_fix = (first.fix, first.ui_fix) if first is not None else (None, None)
     return DoctorRow(f"kimi-slot-{account.slot}", ok, head + said, fix, ui_fix)
@@ -1237,6 +1356,7 @@ __all__ = [
     "KIMI_IDS",
     "NOT_REPORTED",
     "REKEY_FIX",
+    "RETIRED",
     "Check",
     "LaunchModel",
     "ModelRefused",
