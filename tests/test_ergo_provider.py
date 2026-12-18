@@ -308,7 +308,7 @@ def test_an_ergo_slot_denies_agents_file_tools_on_its_key_and_its_bridges_folder
     """The key is long-term and the bridge alone reads it: the slot's settings deny Claude
     Code's file tools on the key file and on the bridge's folder (its token, config and log),
     by absolute paths (``//``: a single ``/`` would anchor at the settings file's folder). A
-    Kimi slot's settings gain none of it."""
+    Kimi slot's settings guard the same files, and keep its web search (test_key_denies.py)."""
     account = _slot()
     deny = _settings(account)["permissions"]["deny"]
     key = account.config_dir / provider.ERGO_KEY_FILE
@@ -317,7 +317,7 @@ def test_an_ergo_slot_denies_agents_file_tools_on_its_key_and_its_bridges_folder
     assert f"Read({_absolute(slot_files.folder(account.config_dir))}/**)" in deny
     assert all(rule.startswith(("WebSearch", "Read(//", "Edit(//")) for rule in deny), deny
     kimi = _settings(_kimi_slot())
-    assert "deny" not in kimi.get("permissions", {}), kimi
+    assert kimi["permissions"]["deny"] == _file_rules(account.config_dir), kimi
 
 
 def test_a_re_key_writes_the_file_tool_denies_again_and_keeps_the_slots_own(
@@ -477,11 +477,11 @@ def test_ergos_slot_settings_deny_web_search_and_leave_what_claude_code_cannot_r
     found = provider.provider_of(_slot())
     assert found is not None
     rules = provider.denied_rules(found)
-    denied = provider._denying({"permissions": {"deny": ["Bash(rm:*)"]}}, rules)
+    denied = provider.with_denied({"permissions": {"deny": ["Bash(rm:*)"]}}, rules)
     assert denied["permissions"]["deny"] == ["Bash(rm:*)", *rules]
-    assert provider._denying(denied, rules) is denied
+    assert provider.with_denied(denied, rules) is denied
     for unreadable in ({"permissions": "all"}, {"permissions": {"deny": "WebSearch"}}):
-        assert provider._denying(unreadable, rules) is unreadable
+        assert provider.with_denied(unreadable, rules) is unreadable
     with pytest.raises(KeyError):
         provider.marker_record("not a region", GLOBAL_ID, provider=provider.ERGO)
 

@@ -7208,6 +7208,9 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     # had no login".
     provider = claude_provider.provider_of(account)
     signed_by = f"a {provider.label} key account" if provider is not None else None
+    from aisquare.services import key_denies
+
+    guarding = key_denies.rules_for(account)  # named by its folder, which is leaving
     if provider is not None and provider.spec.bridged:
         # Its bridge stops and its token goes before the key file and the directory do.
         from aisquare.services import provider_bridge
@@ -7216,6 +7219,8 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     if claude_provider.forget_key(account) and notes is not None and provider is not None:
         notes.append(_key_deleted(provider))
     moved = core.remove_account(account)
+    with contextlib.suppress(Exception):  # a rule left names a file that is gone: harmless
+        key_denies.take_back(guarding)
     # After the rename, never before: the number is free again the moment the
     # directory moves, and a default or alias left behind would be inherited by
     # whatever `add` puts in that slot next.

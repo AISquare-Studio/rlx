@@ -52,6 +52,11 @@ within 12 hours.
 Adding again replaces the key of the Ergo account you have, in place. With more than one, name
 it with `--slot`, or add another with `--new`. A row's **Replace key** does the same in the app.
 
+rlx keeps the key in a file only you can read, and only the bridge uses it. Claude Code's file
+tools are told to leave it alone, on this account and on every other Claude Code account rlx knows,
+your plain `claude` included: rlx adds that rule to each one's `settings.json` when you add the
+account and whenever it launches Claude Code, and takes it out when you remove the account.
+
 ## What the account runs
 
 Every model a launch names (`opus`, `sonnet`, a full id) runs as Ergo's inference profile: Ergo
@@ -91,7 +96,18 @@ between two Ergo accounts on different Regions or profiles.
 the account's bridge has started, the bridge has a row of its own: running or stopped, its port,
 and the last error Bedrock answered with.
 
+## After an rlx update
+
+A bridge that is running is never replaced while a Claude Code session of its account runs, so an
+update's bridge fixes reach an account only after its sessions end: stop its agents, quit any
+other Claude Code on it, and the next one rlx starts there gets the new bridge.
+
+If the bridge stops answering while sessions run, the same steps bring it back: end the account's
+sessions, then start again.
+
 ## Removing it
 
-`rlx accounts remove <slot>` stops the account's bridge and deletes its key file. The key itself
-stays valid in the Bedrock console until you revoke it there.
+`rlx accounts remove <slot>` stops the account's bridge and deletes its key file. While agents or
+other Claude Code sessions run on the account it is refused, as their next request would fail: end
+them first, or add `--force`. The key itself stays valid in the Bedrock console until you revoke it
+there.

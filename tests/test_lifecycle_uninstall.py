@@ -26,7 +26,7 @@ from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import instances, paths
 from aisquare.core import tmux as tmux_core
-from aisquare.core.agent_adapters import claude_installs, get_adapter
+from aisquare.core.agent_adapters import claude_installs, claude_provider, get_adapter
 from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
 from aisquare.core.orchestrator import team_project
 from aisquare.core.store import store_session
@@ -38,7 +38,7 @@ from aisquare.core.tmux import (
     socket_answer,
 )
 from aisquare.models import FleetAgent
-from aisquare.services import install_route, lifecycle
+from aisquare.services import install_route, key_denies, lifecycle, provider_slots
 from aisquare.services.install_route import Facts
 from tests.asq_elsewhere import asq_running
 from tests.fsperms import can_deny_reads, can_symlink
@@ -1505,6 +1505,42 @@ def test_purge_deletes_the_home_and_never_follows_a_link_inside_it(
     assert (claude / "projects" / "transcript.jsonl").read_text("utf-8") == "precious\n"
     assert _settings(claude)["hooks"] == {"Stop": [FOREIGN]}
     assert world.events[-1][0] == "package"
+
+
+@pytest.mark.parametrize("purge", [True, False], ids=["purge", "home_kept"])
+def test_a_purge_takes_the_rules_that_guard_a_deleted_key_out_of_the_plain_claude(
+    tool: Tool,
+    world: World,
+    default_home: None,
+    runner: CliRunner,
+    user_home: Path,
+    isolated_agent_home: Path,
+    tmp_path: Path,
+    purge: bool,
+) -> None:
+    """The key goes with the home, so what rlx wrote into the person's own settings to guard
+    it goes too, their own rule kept; a home that stays keeps its key, and the rules."""
+    _initialised(runner, tmp_path)
+    claude = _hooked(isolated_agent_home / ".claude", tool.script)
+    own = _settings(claude) | {"permissions": {"deny": ["Bash(rm:*)"]}}
+    (claude / "settings.json").write_text(json.dumps(own), encoding="utf-8")
+    account = accounts_core.create_account(accounts_core.AGENT)
+    record = claude_provider.marker_record(
+        "us-west-2", "global.amazon.ergo-1.0", provider=claude_provider.ERGO
+    )
+    claude_provider.update_marker(
+        account, lambda data: provider_slots._record(data, record), load=provider_slots.json_object
+    )
+    rules = key_denies.rules_for(account)
+    assert rules and key_denies.keep_denied().written
+    assert _settings(claude)["permissions"]["deny"] == ["Bash(rm:*)", *rules]
+
+    result = runner.invoke(app, ["uninstall", "--yes", *(["--purge"] if purge else [])])
+
+    assert result.exit_code == 0, result.output
+    kept = [] if purge else rules
+    assert _settings(claude)["permissions"]["deny"] == ["Bash(rm:*)", *kept]
+    assert _settings(claude)["hooks"] == {"Stop": [FOREIGN]}
 
 
 def test_a_purge_the_guard_refuses_changes_nothing(

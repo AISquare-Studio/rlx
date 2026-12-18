@@ -1039,7 +1039,7 @@ def apply_settings(
     from aisquare.core.claude_sharing import with_allowed
 
     allowed = with_allowed(merged, board_rules(), retired=retired_board_rules())
-    return _denying(allowed, denied_rules(provider))
+    return with_denied(allowed, denied_rules(provider))
 
 
 def denied_rules(provider: SlotProvider) -> list[str]:
@@ -1048,7 +1048,18 @@ def denied_rules(provider: SlotProvider) -> list[str]:
     the slot's directory is, and again as it really is (links resolved) where the two differ.
     Written at the add, at a re-key and at every launch, so a home moved since has them for
     its new place."""
-    if not provider.spec.denied:
+    return _rules_filled(provider, provider.spec.denied)
+
+
+def file_rules(provider: SlotProvider) -> list[str]:
+    """Those of :func:`denied_rules` that name the slot's own files (its key, its bridge's
+    folder), and no tool it has none of: the ones every other Claude Code account here denies
+    too (``services.key_denies``)."""
+    return _rules_filled(provider, [each for each in provider.spec.denied if "{" in each])
+
+
+def _rules_filled(provider: SlotProvider, templates: Sequence[str]) -> list[str]:
+    if not templates:
         return []
     key = provider.key_path.absolute()
     places = [(key, key.parent)]
@@ -1056,7 +1067,7 @@ def denied_rules(provider: SlotProvider) -> list[str]:
     if real not in places:
         places.append(real)
     rules: list[str] = []
-    for template in provider.spec.denied:
+    for template in templates:
         for file, slot in places:
             rule = template.format(key=rule_path(file), slot=rule_path(slot))
             if rule not in rules:
@@ -1079,7 +1090,7 @@ def rule_path(path: PurePath) -> str:
     return "/" + _RULE_GLOB.sub(r"\\\1", posix)
 
 
-def _denying(settings: dict[str, Any], rules: Sequence[str]) -> dict[str, Any]:
+def with_denied(settings: dict[str, Any], rules: Sequence[str]) -> dict[str, Any]:
     """``settings`` with ``rules`` in its ``permissions.deny`` where it lacks them, its other
     rules kept, one naming a place the slot had before (a home moved) among them: a deny is
     never dropped, and the old home stays a link to the new for a release. A ``permissions``

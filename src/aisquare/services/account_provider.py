@@ -224,7 +224,10 @@ def on_provider(
       (:func:`allow_board`), whatever ``[accounts] share_settings`` says: a spawn, restart,
       resume or switch onto a slot made before the add wrote them otherwise waited for a person
       at its first ``aisquare board`` (board #31421); and its key helper reading the key where
-      its key file is now, which a home moved or copied since the add left naming the old place.
+      its key file is now, which a home moved or copied since the add left naming the old place;
+    - on every slot, Claude Code's file tools kept off each Amazon Ergo key there is, on every
+      account (``services.key_denies``): accounts made before the key, or before rlx did this,
+      have the rules from here on.
 
     An agent no provider backs is left as it is."""
     if not claude_provider.hosts(agent):
@@ -236,6 +239,10 @@ def on_provider(
         notes.append(scrub_note(routed, dropped, label=label))
     if routed is not None:
         notes.extend(allow_board(routed))
+    from aisquare.services import key_denies
+
+    home = env.get(accounts_core.kind(agent).home_env, "").strip()
+    notes.extend(key_denies.launch_notes(home or None))
     if routed is None or not argv:
         return OnProvider(list(argv), tuple(notes))
     out, off_auto = off_server_checks(argv, routed)

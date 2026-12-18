@@ -3542,6 +3542,14 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
     if refusal is not None:
         raise refusal
     _stop_the_service_for_good(every=plan.machine_wide)
+    if plan.purges:
+        # The keys go with the home, so the rules that guard them leave the person's own
+        # settings too, before the hooks: a file rlx made is deleted only once it is empty.
+        # A home that stays keeps its keys, and their rules.
+        from aisquare.services import key_denies
+
+        with contextlib.suppress(Exception):  # one left names a file that is gone: harmless
+            key_denies.take_back(key_denies.all_rules())
     removals: list[HookRemoval] = []
     trust_notes: list[tuple[Path, str]] = []
     for site in plan.hooks:

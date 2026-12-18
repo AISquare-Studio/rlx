@@ -208,8 +208,10 @@ def write_slot(
     the plain claude's permissions merged in, and, for a new slot (``onboard``), its first-run
     answers. The key first: a slot whose marker names a provider always has its key. A bridged
     provider's settings are its running bridge's (``services.provider_bridge.bridge_settings``;
-    ``provider_bridge.BridgeDown`` when it would not start). What could not be done beside it,
-    in words (the permissions not merged: the slot is made all the same)."""
+    ``provider_bridge.BridgeDown`` when it would not start). Then every account here keeps
+    Claude Code's file tools off each key there is to guard (``services.key_denies``). What was
+    done on other accounts, and what could not be done beside it, in words (the permissions not
+    merged: the slot is made all the same)."""
     record = provider_core.marker_record(region, model, provider=provider)
     key_path = account.config_dir / record["key_file"]
     provider_core.write_key(key_path, key)
@@ -227,7 +229,12 @@ def write_slot(
         settings.unlink()  # never write the key helper through a link into another file
     merged = provider_core.apply_settings(json_object(settings), found, bridge=bridge)
     atomic.write_replacing(settings, provider_core.dump(merged), keep_mode=False)
-    notes = _merge_plain_permissions(account)
+    from aisquare.services import key_denies
+
+    notes = (
+        *_merge_plain_permissions(account),
+        *key_denies.added_note(key_denies.keep_denied(), but=account),
+    )
     if onboard:
         first = core.claude_json_path(account)
         answers = {**json_object(first), **ONBOARDED}
