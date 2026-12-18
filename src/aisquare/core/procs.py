@@ -27,6 +27,7 @@ Linux and Windows are read from their documented interfaces and run by CI's legs
 
 from __future__ import annotations
 
+import itertools
 import os
 import subprocess
 import sys
@@ -110,15 +111,19 @@ def invocation(pid: int) -> Invocation | None:
 
 
 def parse_procargs(data: bytes | None) -> Invocation | None:
-    """macOS's ``KERN_PROCARGS2``: the count of arguments, the program's path, then each
-    argument and each variable, all ended by a NUL; an empty one ends the variables, and the
-    kernel's own words for the process follow."""
+    """macOS's ``KERN_PROCARGS2``: the count of arguments, the program's path filled with NULs to
+    whole 8-byte words, then each argument and each variable, all ended by a NUL; an empty one
+    ends the variables, and the kernel's own words for the process follow.
+
+    A program that renames itself (``process.title`` in Node) writes the name over its arguments
+    and NULs over the rest of them, so the empty words before the first variable end nothing."""
     if not data or len(data) < 4:
         return None
     count = int.from_bytes(data[:4], sys.byteorder)
-    _path, _, rest = data[4:].partition(b"\0")
-    words = rest.lstrip(b"\0").split(b"\0")
-    environ = words[count:]
+    path, _, _ = data[4:].partition(b"\0")
+    # by the fill's own length: stripping the NULs would take an empty first argument's too
+    words = data[4 + len(path) + 8 - len(path) % 8 :].split(b"\0")
+    environ = list(itertools.dropwhile(lambda word: not word, words[count:]))
     return _invocation(words[:count], environ[: environ.index(b"")] if b"" in environ else environ)
 
 
