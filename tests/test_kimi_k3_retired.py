@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -261,6 +262,61 @@ def test_a_launch_on_such_a_slot_records_the_replacement_and_says_so_once() -> N
     assert account_provider.keep_current_model(routed) == []  # said once
 
 
+def test_every_launch_seam_records_the_replacement_on_such_a_slot() -> None:
+    """Through ``on_provider``, which ``rlx launch``, ``accounts run`` and a spawn all call,
+    to ``allow_board`` and ``keep_current_model``: no ``--model`` asked, the slot's own pins."""
+    account = _kimi_slot("km2-seam", model="k3-256k")
+    _settings_of(account).write_text(
+        json.dumps({"env": dict.fromkeys(claude_provider.MODEL_VARS, "k3-256k")}), encoding="utf-8"
+    )
+    env = {"CLAUDE_CONFIG_DIR": str(account.config_dir)}
+    routed = account_provider.in_env(env, "claude-code")
+    assert routed is not None
+
+    done = account_provider.on_provider(["claude"], env, routed, agent="claude-code")
+
+    assert [note for note in done.notes if "was retired" in note] == [
+        f"{routed.name}: k3-256k was retired by Kimi on 2026-12-18: k3.1-pro runs in its place; "
+        "the slot records it now"
+    ]
+    assert _marker_model(account) == "k3.1-pro"
+    env_pins = json.loads(_settings_of(account).read_text(encoding="utf-8"))["env"]
+    assert {env_pins[name] for name in claude_provider.MODEL_VARS} == {"k3.1-pro"}
+    again = account_provider.on_provider(["claude"], env, routed, agent="claude-code")
+    assert not any("retired" in note for note in again.notes)  # once
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="a folder's mode does not stop its owner writing on Windows, nor root anywhere",
+)
+def test_a_slot_that_cannot_be_written_says_so_and_still_runs_the_replacement() -> None:
+    """The reviewer's probe on 997 (board seq 13028): the slot's folder read-only."""
+    account = _kimi_slot("km2-ro", model="k3")
+    env = {"CLAUDE_CONFIG_DIR": str(account.config_dir)}
+    routed = account_provider.in_env(env, "claude-code")
+    assert routed is not None and routed.provider.model == "k3.1-pro"
+    account.config_dir.chmod(0o500)
+    try:
+        done = account_provider.on_provider(
+            ["claude", "--model", "opus"], env, routed, agent="claude-code"
+        )
+    finally:
+        account.config_dir.chmod(0o700)
+    said = [note for note in done.notes if "retired" in note]
+    assert len(said) == 1, done.notes
+    assert said[0].startswith(f"{routed.name} still names a model Kimi retired, not rewritten (")
+    assert said[0].endswith(
+        "): the session runs k3.1-pro, and a subagent pinned to the old id may fail"
+    )
+    assert done.argv[-2:] == ["--model", "k3.1-pro"]  # the launch goes on, on the replacement
+    assert claude_provider.retired_pin(account) == "k3"  # nothing was written
+    again = claude_provider.provider_of(account)
+    assert again is not None and again.model == "k3.1-pro"
+    row = claude_kimi.doctor_row(account, fetch=None)
+    assert row is not None and RETIRED_NOTE in row.detail  # the Doctor still names it
+
+
 def test_a_launch_on_such_a_slot_with_model_k3_says_it_once() -> None:
     account = _kimi_slot("km2-twice", model="k3")
     env = {"CLAUDE_CONFIG_DIR": str(account.config_dir)}
@@ -403,15 +459,21 @@ def test_a_config_naming_a_retired_id_reads_the_replacement_and_its_next_save_wr
 # --------------------------------------------------------------------------- the Doctor
 
 
+def _retired_row() -> Any:
+    """The Doctor's "retired models" row, as ``rlx doctor`` and asq's Doctor ask for every row
+    (``diagnostics.doctor``), or ``None``."""
+    return next((row for row in diagnostics.doctor() if row.name == "retired models"), None)
+
+
 def test_the_doctor_says_where_a_retired_id_is_still_named_until_each_is_written() -> None:
-    assert diagnostics._check_retired_models() is None  # the control: nothing names one
+    assert _retired_row() is None  # the control: nothing names one
     target = paths.config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text('[fleet.roles.coder]\nextra_args = ["--model", "k3"]\n', encoding="utf-8")
     with store_session() as store:
         store.set_ui_state("fleet-model", "k3")
 
-    row = diagnostics._check_retired_models()
+    row = _retired_row()
 
     assert row is not None and row.notice and row.status.value == "ok"
     assert row.detail == (
@@ -420,7 +482,7 @@ def test_the_doctor_says_where_a_retired_id_is_still_named_until_each_is_written
     )
     config_core.save_config(config_core.load_config())
     model_memory.remember(effort="high")
-    assert diagnostics._check_retired_models() is None
+    assert _retired_row() is None
 
 
 # --------------------------------------------------------------------------- Kimi's refusal
@@ -444,6 +506,14 @@ def test_the_doctor_says_where_a_retired_id_is_still_named_until_each_is_written
         (claude_code_says("k3.1-pro"), None),
         (claude_code_says("claude-opus-5-5"), None),
         (kimi_400("k3.1-pro"), None),
+        # A typo is no retired id, however Kimi's hint after it is worded (reviewer, 13028).
+        (kimi_400("k3.1-prro"), None),
+        (
+            "API Error: 400 Your model id does not exist, recognized as k3.1-prro. Please use "
+            "`k3`.",
+            None,
+        ),
+        ("API Error: 400 Your model id does not exist, recognized as `k3-256k`.", FIX_K3_256K),
         ("Not found the model k3.1-pro or Permission denied", None),
         ("Not found the model kimi-k3 or Permission denied", None),
         ("Your current subscription does not have access to k3", None),

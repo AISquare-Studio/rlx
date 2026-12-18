@@ -8,15 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A Kimi Code account no longer asks Kimi for K3, which Kimi retired on 2026-12-18.**
-  rlx stopped offering `k3` and `k3-256k`, and whatever still names one now runs `k3.1-pro`,
-  the model [Kimi's notice](https://www.kimi.com/code/docs/en/kimi-code/models.html) names in
-  their place. A `--model k3` you type, and an account set to one, say so when they
-  launch, and the account records `k3.1-pro` then. A role, a team profile or a Spawn pick
-  saved with one is read as `k3.1-pro` when rlx loads it: the Doctor names it until its next
-  save writes `k3.1-pro`. When an account's settings.json is a link, rlx leaves the linked
-  file alone and says which file to change. When Kimi refuses one of them in a session
-  started before the change, the board's line says to pick `k3.1-pro`.
+- **A Kimi Code account no longer asks Kimi for K3, which Kimi retired on 2026-12-18.** rlx
+  stopped offering `k3` and `k3-256k`, and whatever still names one now runs `k3.1-pro`, the
+  model [Kimi's notice](https://www.kimi.com/code/docs/en/kimi-code/models.html) names in their
+  place. A `--model k3` you type says so when it launches. A role, a team profile or a Spawn
+  pick saved with one is read as `k3.1-pro` when rlx loads it: the Doctor names it until its
+  next save writes `k3.1-pro`. When Kimi refuses one of them in a session started before the
+  change, the board's line says to pick `k3.1-pro`.
 
 ## [0.10.5] - 2026-12-15
 

@@ -932,17 +932,26 @@ _SUGGESTED = re.compile(
 model id as `k3`" whatever was asked (its error reference, read 2026-12-18), so that ``k3`` is
 no model of the turn's."""
 
+_RECOGNIZED = re.compile(
+    r"\brecognized as\s+`?(?P<model>[\w./\[\]-]+?)`?(?=[\s.,;:)`]*(?:\s|$))", re.I
+)
+"""The id Kimi's 400 says the request asked for ("Your model id does not exist, recognized as
+k3-256k."): where it is given, it alone is the turn's model, so a typo (``k3.1-prro``) is never
+read as the ``k3`` its hint names, however that hint is worded."""
+
 
 def retired_fix(text: str | None) -> str | None:
     """The fix rlx adds to an error that refuses a model Kimi retired (:data:`RETIRED`):
     ``text`` names one and says, in Claude Code's words or Kimi's, that it may not exist, does
     not exist, is not found or is retired (:data:`_NO_SUCH_MODEL`). Names the id to pick, and
     that rlx's own next launch runs it already; ``None`` for any other text. Only the ids the
-    turn asked for are named: one the error suggests in their place is not (:data:`_SUGGESTED`).
+    turn asked for are named: the one Kimi's 400 says it recognized, where it says
+    (:data:`_RECOGNIZED`), and never one an error suggests in their place (:data:`_SUGGESTED`).
     """
     if not text or _NO_SUCH_MODEL.search(text) is None:
         return None
-    asked = _SUGGESTED.sub(" ", text)
+    recognized = _RECOGNIZED.search(text)
+    asked = recognized.group("model") if recognized is not None else _SUGGESTED.sub(" ", text)
     named = list(dict.fromkeys(m.group("model").lower() for m in _RETIRED_NAMED.finditer(asked)))
     if not named:
         return None
