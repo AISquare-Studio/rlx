@@ -17087,6 +17087,10 @@ def switch(
             raise FleetError(
                 f"the captain keeps its agent on a hand-over — {label!r} was not stopped"
             )
+        if paths.in_your_week(Path(record.cwd)):  # held by its own agent's arguments
+            raise FleetError(
+                f"Your week's agent keeps its agent on a hand-over — {label!r} was not stopped"
+            )
         _refuse_a_cross_agent_start(
             project,
             record,
@@ -19188,7 +19192,7 @@ def _crossing_to(record: launch_seal.LaunchRecord, to_agent: str | None, label: 
     """The agent a take-over or a fork of ``record``'s row starts on when it is another than
     the record's (``to_agent``, the Spawn dialog's Agent), as its adapter names it; ``None``
     for the record's own. Refused for an agent this install does not know, and for the
-    captain, which keeps its agent."""
+    captain and Your week's agent, which keep theirs."""
     if to_agent is None:
         return None
     try:
@@ -19199,6 +19203,10 @@ def _crossing_to(record: launch_seal.LaunchRecord, to_agent: str | None, label: 
         return None
     if experimental.captain_role(record.role):
         raise FleetError(f"the captain keeps its agent — {label!r} was not touched")
+    if paths.in_your_week(Path(record.cwd)):
+        # Held to two commands and one file by its launch's own arguments, which are its
+        # agent's and go to no other (``AgentAdapter.confined_args``).
+        raise FleetError(f"Your week's agent keeps its agent — {label!r} was not touched")
     return onto
 
 
