@@ -204,7 +204,7 @@ def typing_refused(agent: FleetAgent, lines: Sequence[str], typed: str | None = 
         if screen.drawn(rows):
             return None
         read = screen.input_on_screen
-        if read is not None and _its_own_input(read, lines, typed):
+        if read is not None and _its_own_input(read, lines, typed, chip=screen.paste_chip):
             return None
         asked = screen.screen_prompt(rows) if screen.screen_prompt is not None else None
         if asked is not None:
@@ -213,7 +213,11 @@ def typing_refused(agent: FleetAgent, lines: Sequence[str], typed: str | None = 
 
 
 def _its_own_input(
-    read: Callable[[Sequence[str]], str | None], lines: Sequence[str], typed: str | None
+    read: Callable[[Sequence[str]], str | None],
+    lines: Sequence[str],
+    typed: str | None,
+    *,
+    chip: re.Pattern[str] | None = None,
 ) -> bool:
     """Whether the agent's input, as ``read`` reads it off ``lines``, is its own and no dialog:
     read empty, or, given ``typed``, holding that text and nothing else (``delivery.holds``).
@@ -222,11 +226,15 @@ def _its_own_input(
     draft in some modes (``Plan mode (⇧tab to cycle)``, its vim mode, ``IDE context``, ``tab to
     queue message`` while a turn runs), and 0.166.0 a right-aligned ``100% context left`` in
     place of its status row; read with them, our own text was held back (review of #940, round
-    4; CI's real 0.164.0 and 0.166.0 right after a ``/clear``, round 5)."""
+    4; CI's real 0.164.0 and 0.166.0 right after a ``/clear``, round 5). ``chip``: the agent's
+    own chip for a long paste where it draws one of its own (``AgentScreen.paste_chip``: Kimi
+    Code's), beside Claude Code's and Codex's, which ``holds`` reads by itself."""
     for drop in range(INPUT_HINT_ROWS + 1):
         held = read(_without_last(lines, drop))
         if held == "" or (typed is not None and holds(held, typed)):
             return True
+        if typed is not None and chip is not None and holds(held, typed, chip=chip):
+            return True  # the agent's own chip for a long paste (Kimi Code's `[paste #1 …]`)
     return False
 
 

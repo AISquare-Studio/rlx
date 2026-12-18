@@ -82,6 +82,8 @@ from aisquare.core.agent_adapters import (
     adapters,
     get_adapter,
     recorded_adapter,
+    requested_adapter,
+    switch_environment,
 )
 from aisquare.core.agent_adapters.native_models import configured as configured_models
 from aisquare.core.agent_adapters.types import (
@@ -505,6 +507,7 @@ def type_then_enter(
     label: str,
     *,
     press: str,
+    agent: str | None,
     done: str = "typed into its pane at its prompt",
     what: str = "the text",
     origin: str | None = None,
@@ -516,15 +519,18 @@ def type_then_enter(
     of its own, as Codex takes keys that arrive in one burst for a paste and keeps the Enter
     in it as text (:meth:`PlacedPane.type_line`). The fleet's own text goes through
     :meth:`PlacedPane.deliver_typed`, without its control characters. ``origin`` leaves the
-    marker its turn is recorded by (``core.prompt_origin``). ``dialog`` reads the screen right
-    before the Enter (``services.captain.screen.typing_refused``, TL1): a dialog that came up as
-    the text went in, and no Enter is pressed (``TellResult.dialog``)."""
+    marker its turn is recorded by (``core.prompt_origin``). ``agent`` is the pane's, as its
+    launch record says: a line it takes as its own command is refused
+    (``delivery.TypedCommand``), nothing typed. ``dialog`` reads the screen right before the
+    Enter (``services.captain.screen.typing_refused``, TL1): a dialog that came up as the text
+    went in, and no Enter is pressed (``TellResult.dialog``)."""
     return delivery.type_then_enter(
         server,
         pane_id,
         text,
         label,
         press=press,
+        agent=agent,
         done=done,
         what=what,
         gap=_KEY_GAP,
@@ -1027,6 +1033,7 @@ class PlacedPane:
         press: str,
         acked: Callable[[], bool] | None,
         reads_box: bool,
+        agent: str | None,
         done: str = "typed into its pane at its prompt",
         what: str = "the text",
         guard: float | None = None,
@@ -1036,13 +1043,16 @@ class PlacedPane:
         gap: float = _KEY_GAP,
         ours: tuple[str, ...] = (),
         dialog: delivery.DialogRead | None,
+        ack_grace: float = 0.0,
     ) -> delivery.Delivered:
         """``delivery.deliver_typed`` into this pane, the one door's acknowledged way: ``text``
         without its control characters (:func:`_typeable`), its Enter ``gap`` after the text is
         in, a key of its own: :data:`_KEY_GAP` unless the caller knows the agent takes a
         quicker one (:func:`_enter_gap`). ``origin`` leaves the marker the turn it starts is
-        recorded by (``core.prompt_origin``), whichever agent runs here. ``ours``, the other
-        words the same delivery was typed as, sent and not typed again when left in the box.
+        recorded by (``core.prompt_origin``), whichever agent runs here, and ``agent`` is that
+        agent as its launch record says: a line it takes as its own command is refused
+        (``delivery.TypedCommand``), nothing typed. ``ours``, the other words the same
+        delivery was typed as, sent and not typed again when left in the box.
 
         ``dialog``, which every caller names (:func:`_dialog_reader`: the pane's own agent's
         ``typing_refused``), is asked right before the paste: a dialog on the screen and
@@ -1059,6 +1069,7 @@ class PlacedPane:
             reads_box=reads_box,
             sleep=_sleep,
             monotonic=_monotonic,
+            agent=agent,
             done=done,
             what=what,
             guard=guard,
@@ -1068,9 +1079,10 @@ class PlacedPane:
             origin=origin,
             ours=tuple(_typeable(one) for one in ours),
             dialog=dialog,
+            ack_grace=ack_grace,
         )
 
-    def type_line(self, text: str, *, command: bool = False) -> None:
+    def type_line(self, text: str, *, agent: str | None, command: bool = False) -> None:
         """Type ``text`` at the agent's prompt and submit it: how the fleet types every line.
 
         The text goes in as one bracketed paste, a line break in it part of the message — a
@@ -1083,10 +1095,10 @@ class PlacedPane:
         """
         srv = self.server()
         text = _typeable(text)
-        if command:
+        if command:  # its agent's own exit command (`exit_command_for`), keyed as typed
             srv.send_literal(self.pane_id, text)
         else:
-            srv.paste(self.pane_id, text)
+            delivery.paste(srv, self.pane_id, text, agent=agent)
         _sleep(_KEY_GAP)
         srv.send_keys(self.pane_id, "Enter")
 
@@ -6350,7 +6362,12 @@ def spawn(
         # Another agent's `[agents.models.<agent>]`, validated and in its own words, with no
         # `AISQUARE_MODEL_<ROLE>` (`_configured`); none for an agent with AISquare's ladders,
         # whose flags `_model_choice` worked out (#441).
-        model_resolution = agent_launch.launch_model_for(selected, role, arguments, env_pins=False)
+        # The home is its account's, chosen below: the model rlx starts it on in place of
+        # its own default is asked of that home there (`agent_launch.default_in_home`).
+        model_resolution = agent_launch.launch_model_for(
+            selected, role, arguments, env_pins=False, any_home=True
+        )
+        replays_default = False
         if spec is None and model_resolution is not None:
             # An agent that keeps its own models: the pick, this spawn's or its last, through
             # its own model slot (SCOPE #113 091, item 2).
@@ -6367,6 +6384,9 @@ def spawn(
             }
             if recorded:
                 model_resolution = model_resolution.model_copy(update=recorded)
+            # No model recorded and none this restart names: the replay starts the agent on
+            # the model rlx starts it on in place of its own default, as its spawn did.
+            replays_default = "model" not in recorded
         # Arguments that name a model are the caller's: a caller who chose the model chose
         # the effort too, and the ladder adds neither (#129 b).
         model_args = (
@@ -6584,9 +6604,17 @@ def spawn(
             )
         refuse_if_taken()
 
+    # Its first message, typed into an agent that takes a line opening so as a command of
+    # its own (Kimi Code's `/`, `!`): refused before anything is made, as a tell's is. A
+    # task's kickoff opens with our own words.
+    if not (task_id is not None and kickoff):
+        refused = delivery.typed_command(selected.adapter.id, prompt)
+        if refused is not None:
+            raise FleetError(f"its first message is not typed: {refused}")
     # The agent's own flags, refused (a sandbox for Claude Code, a Claude mode for Codex,
     # an intent the agent cannot express) before a worktree or a codename is made for a
     # spawn that cannot start.
+    permission_env: dict[str, str] = {}
     native, native_mode = permission_flags(
         selected.adapter,
         role,
@@ -6597,6 +6625,7 @@ def spawn(
         approval_policy=approval_policy,
         native=arguments.argv,
         notes=notes,
+        env=permission_env,
     )
     # Where the session's own id goes (`identity.inject_args`, below): before the label's
     # flags, where main's launch put it (`--session-id <id> --name <label>`), so Claude Code's
@@ -6634,6 +6663,7 @@ def spawn(
                 pick=selected.pick,
                 family=family,
                 task_id=resolved_task_id,  # its tier: a task another one --needs is high (#35)
+                model=models.runs.model,  # a Kimi model runs on a Kimi account (decision 105)
             )
         except claude_accounts_service.NoSuchAccount as exc:
             message = str(exc)
@@ -6655,6 +6685,34 @@ def spawn(
             prog.shell_advice("--account selects an account", app="an Account was chosen")
             + f", and {selected.adapter.label} has no account slots"
         )
+    # The model is the one rlx starts the agent on in place of its own default
+    # (`AgentAdapter.default_model`): nobody's pick, no pin, nothing a spawn recorded.
+    starts_on_default = (
+        model_resolution is not None
+        and model_resolution.source == "default"
+        and arguments.model is None
+        and (models.why.model == "default" if spec is None else replays_default)
+    )
+    if model_resolution is not None and starts_on_default:
+        # The model rlx starts the agent on in place of its own default, asked again of the
+        # home its window runs under now that its account is chosen: one that home cannot run
+        # (Kimi Code refuses a model its config.toml does not list) is left out, and the
+        # agent starts on its own default, which the receipt says. A replay asks too: a
+        # restart is in its spawn's home, and a hand-over on a quota is in another account's.
+        runs_in = choice.account.config_dir if choice.account is not None else selected.config_dir
+        in_home = agent_launch.default_in_home(selected, model_resolution, runs_in)
+        if in_home is not model_resolution:
+            model_resolution = in_home
+            notes.append(model_resolution.notes[-1])
+            try:
+                model_args = agent_launch.resolved_model_args(selected, model_resolution, arguments)
+            except ValueError as exc:
+                raise FleetError(str(exc)) from exc
+            models = replace(
+                models,
+                runs=model_memory.Pick(None, models.runs.effort),
+                why=model_memory.Pick(None, models.why.effort),
+            )
     if choice.account is not None:
         # A model the account's provider cannot run (an Anthropic id on a Kimi-backed or an
         # Amazon Ergo slot) is refused now, before a window that would only say so in its
@@ -6713,19 +6771,28 @@ def spawn(
             home,
             _window_path(config, selected.profile.env),
         )
+    starts_in = (
+        claude_accounts_core.agent_config_dir(choice.account)
+        if choice.account is not None
+        else selected.config_dir
+    )
+    # Its intent's asking, for an agent whose home names the mode a launch with no mode flag
+    # runs in: set so in a slot aisquare made, refused in a home of the user's (#110 reopen).
+    _asks_as_its_intent_says(selected.adapter, starts_in, [*native, *arguments.argv], notes)
+    if resume is not None and not resume.fork and selected.adapter.home_mode is not None:
+        # A resumed session that keeps the mode it last ran in, its intent's flags none: said
+        # on the receipt, the mode named where it can be read (the #110 reopen's known limit).
+        kept = selected.adapter.home_mode.resume_note(
+            starts_in,
+            [*native, *arguments.argv],
+            resume.native_session_id or resume.session_id,
+        )
+        if kept is not None:
+            notes.append(kept)
     # Its hooks where its window starts, for an agent whose hooks are its home's alone:
     # installed now in a slot aisquare made where they are not, a home of the user's refused
     # (started with none, its session never reached the board: SMOKE12 O1, r37 of #113).
-    _hooks_installed_first(
-        selected.adapter,
-        (
-            claude_accounts_core.agent_config_dir(choice.account)
-            if choice.account is not None
-            else selected.config_dir
-        ),
-        cwd or project.root,
-        notes,
-    )
+    _hooks_installed_first(selected.adapter, starts_in, cwd or project.root, notes)
     # The spawn goes ahead: the codename names its tmux session and its branch. A
     # directory with no live row, never seen or forgotten, is captured for it
     # (`ensure_codename`), not listed, and a worktree or a window that then cannot
@@ -6864,6 +6931,13 @@ def spawn(
     # name it (AW1). Every window, not only a move's: a resume on the slot a session was
     # moved to is asked again, as that slot never records itself as the session's owner.
     env.update(selected.adapter.account_move_env())
+    # What its permission sets in its environment, where it has no flag for it
+    # (`PermissionArgs.env`: a read-only Kimi Code agent's, which its hook reads).
+    env.update(permission_env)
+    # An experimental agent's switch as THIS process has it, when it has it: set for one
+    # shell only, the window's own `launch` read the tmux server's and the config, and
+    # refused the agent this spawn had just allowed (`experimental.kimi_environment`).
+    env.update(switch_environment(selected.adapter))
     if experimental.captain_role(role):
         flags += _the_captains_environment(project)
         # The launcher activates a board BEFORE it hands the agent its `-e` pairs,
@@ -7113,9 +7187,11 @@ def spawn(
             # What was added beside the arguments, where they named none: what a restart
             # starts. The owner's pick or a replay's keep for an agent with ladders
             # (``models``); another agent's pin (``model_resolution``). (An agent's own
-            # default reads "" there: nothing recorded.)
+            # default reads "" there: nothing recorded. Nor is the model rlx starts it on in
+            # place of that default, ``starts_on_default``: a replay asks the home it runs
+            # under then, which a hand-over on a quota changes.)
             model=(
-                model_resolution.model or None
+                (None if starts_on_default else model_resolution.model or None)
                 if model_resolution is not None and arguments.model is None
                 else models.added.model
             ),
@@ -7386,6 +7462,7 @@ def spawn(
                 agent_id=stored.id,
                 guard=config.draft_quiet_seconds,
                 done=done,
+                resumed=resume is not None and not resume.fork,
             )
         if typed == "unsent":
             _first_prompt_unsent(stored, "its first message is still in its input box")
@@ -7421,11 +7498,13 @@ def permission_flags(
     approval_policy: str | None = None,
     native: Sequence[str] = (),
     notes: list[str] | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[list[str], str | None]:
     """The permission flags (and the label's) a spawn of ``role`` passes ``adapter``'s agent,
     with the value its launch spec records (``LaunchSpec.permission_mode``), and in ``notes``
     what the receipt says of them (``PermissionArgs.notes``: an ``auto`` run as ``ask`` by
-    an agent with no reviewer of its own).
+    an agent with no reviewer of its own), and in ``env`` what they set in the agent's
+    environment (``PermissionArgs.env``).
 
     One permission for every agent — the role's ``permission``, or ``WRITE:APPROVALS``
     as this spawn's (or a replayed) ``permission_mode`` — is the adapter's to map
@@ -7434,6 +7513,10 @@ def permission_flags(
     ``approval_policy``, take the agent's own path (``AgentAdapter.fleet_args``) with the
     role's agent-specific settings, as they always did. Raises :class:`FleetError` for
     what the agent refuses. ``spawn`` and the Settings page's launch line both ask this.
+
+    Where nothing names a permission, an agent with an intent of its own for the role
+    (``AgentAdapter.default_intent``: Kimi Code's Never Ask) runs that, mapped as a chosen
+    one is and recorded as none: a restart runs the agent's own of that day.
     """
     intent = _permission_intent(
         role,
@@ -7441,6 +7524,9 @@ def permission_flags(
         permission_mode,
         native_given=sandbox is not None or approval_policy is not None,
     )
+    written = intent is not None
+    if intent is None and not permission_mode and sandbox is None and approval_policy is None:
+        intent = adapter.default_intent(role)
     if intent is not None:
         try:
             granted = adapter.permission_args(intent, role, native)
@@ -7449,8 +7535,10 @@ def permission_flags(
         flags = [*granted.args, *adapter.label_args(label).args]
         if notes is not None:
             notes.extend(granted.notes)
+        if env is not None:
+            env.update(granted.env)
         # Recorded as written, so a restart maps it again for whichever agent it starts.
-        return flags, str(intent)
+        return flags, str(intent) if written else None
     mode = role_config.permission_mode if permission_mode is None else permission_mode
     # The role config's modes are in the legacy (Claude Code's) vocabulary; another agent
     # takes only an explicit one, in its own (a replay's "" is "none recorded": its default).
@@ -8345,7 +8433,7 @@ def _file_login_agents() -> str:
     refusal: what an SSH login may start the fleet's server with. ``""`` when none is."""
     names = [
         claude_accounts_core.agent_label(agent)
-        for agent in claude_accounts_core.account_agents()
+        for agent in claude_accounts_core.offered_agents()
         if _keychain_login(agent) is False
     ]
     return " or ".join(f"a {name} agent" for name in names)
@@ -10536,6 +10624,7 @@ def _type_prompt(
     agent_id: str | None = None,
     guard: float | None = None,
     done: list[str] | None = None,
+    resumed: bool = False,
 ) -> tuple[Typed, bool | None]:
     """Wait (bounded) for the agent to come up, then type the prompt: the typed way of
     :mod:`services.delivery`, for an agent whose command line does not take it
@@ -10550,7 +10639,9 @@ def _type_prompt(
     foreground process is up long before, at its folder-trust dialog, which an Enter
     answers ``No, exit``. Only where the board can see that start: it is on, and the
     launch names the session (``--continue`` does not, nor a wrapper the board does not
-    join), or the wait for it never ends (review r4 of #113, finding 4).
+    join), or the wait for it never ends (review r4 of #113, finding 4). So is an agent
+    whose start fires so only for a session it resumes (``capabilities.
+    resumes_at_its_prompt``: Kimi Code), where the launch resumes one (``resumed``).
 
     Otherwise ready means the pane's foreground process is no longer our launcher (or it
     has produced scrollback), and no dialog of the agent's before its start is on its
@@ -10585,6 +10676,9 @@ def _type_prompt(
     draft (``guard``, ``[fleet] draft_quiet_seconds``). A key pressed so is said in
     ``done``, not ``notes``: it is what made the prompt go in, not why it did not.
 
+    Nor a prompt that opens with a command of the agent's own (:func:`_a_typed_command`):
+    not typed, and the note says why.
+
     Never raises: it runs after the row is recorded, and ``restart`` and
     ``switch`` read a raise out of ``spawn`` as "no replacement started" — they
     gave the claims parked for a replacement that was up back to the pool,
@@ -10614,10 +10708,18 @@ def _type_prompt(
     agent, pane = placement.agent, placement.pane
     to = (project, agent.label)
     adapter = recorded_adapter(agent.agent)
-    box = _input_box_of(adapter)
+    refused = delivery.typed_command(agent.agent, prompt)
+    if refused is not None:
+        notes.append(f"the prompt was NOT typed: {refused}")
+        return "no", None
+    box = _input_box_of(adapter, kickoff=True)
+    who = adapter.label if adapter is not None else "the agent"
     if (
         adapter is not None
-        and adapter.capabilities.starts_at_its_prompt
+        and (
+            adapter.capabilities.starts_at_its_prompt
+            or (resumed and adapter.capabilities.resumes_at_its_prompt)
+        )
         and orchestrator.team_enabled()
         and session_id is not None
     ):
@@ -10681,7 +10783,9 @@ def _type_prompt(
             return "no", None
         # Past the trust question and the Security notes: each is drawn where the box would
         # be, and the box comes only once it is answered.
-        if box is not None and not _at_input_box(pane, box, notes, done, folder=folder, to=to):
+        if box is not None and not _at_input_box(
+            pane, box, notes, done, folder=folder, to=to, who=who
+        ):
             return "no", None
     elif "\n" in prompt:
         notes.append(
@@ -10695,7 +10799,7 @@ def _type_prompt(
         if not _past_trust_prompt(pane, notes, folder=folder, to=to, wait=False):
             return "no", None
         if box is not None and not _at_input_box(
-            pane, box, notes, done, folder=folder, to=to, wait=False
+            pane, box, notes, done, folder=folder, to=to, wait=False, who=who
         ):
             return "no", None
         notes.append(
@@ -10707,6 +10811,7 @@ def _type_prompt(
         notes,
         done,
         to=to,
+        runs=agent.agent,
         reads_box=box is not None,
         agent_id=agent_id,
         guard=guard,
@@ -10715,15 +10820,39 @@ def _type_prompt(
     )
 
 
-def _input_box_of(adapter: AgentAdapter | None) -> AgentScreen | None:
+@contextlib.contextmanager
+def _typed_command_noted(notes: list[str]) -> Iterator[list[str]]:
+    """A prompt the one typing step refused (``delivery.TypedCommand``: a line its agent takes
+    as its own command, as typed), noted as :func:`_type_prompt` notes one it refused first;
+    the list it yields holds the refusal, empty when none."""
+    refused: list[str] = []
+    try:
+        yield refused
+    except delivery.TypedCommand as exc:
+        refused.append(str(exc))
+        notes.append(f"the prompt was NOT typed: {exc}")
+
+
+def _input_box_of(adapter: AgentAdapter | None, *, kickoff: bool = False) -> AgentScreen | None:
     """The screen a spawn's prompt waits on and is read back off (:func:`_at_input_box`,
     ``delivery.deliver_typed``; #32), or ``None``: an agent whose screen reads its own box ready
     (``AgentScreen.ready_on_screen``), Claude Code's input box. An agent that declares none
-    (Codex) is typed into as before, once its process runs."""
+    (Codex) is typed into as before, once its process runs. With ``kickoff`` (a spawn's first
+    prompt alone, :func:`_type_prompt`), also an agent whose screen reads what sits in its box
+    (``AgentScreen.composer_on_screen``): Kimi Code's, whose kickoff typed as its process
+    started was lost under load (#117); its tells and nudges are typed as before."""
     if adapter is None:
         return None
     screen = screen_of(adapter)
-    return screen if screen.ready_on_screen is not None else None
+    if screen.ready_on_screen is not None:
+        return screen
+    return screen if kickoff and screen.composer_on_screen is not None else None
+
+
+KICKOFF_RE_PRESS: tuple[float, ...] = (5.0,)
+"""The wait before the one Enter pressed again into a first prompt read back off an agent's
+own box (``AgentScreen.composer_on_screen``: Kimi Code's), only while it provably still holds
+it; past it and ``delivery.LAST_WAIT`` the prompt is said to be still in the box (#117)."""
 
 
 def _typed_prompt(
@@ -10733,6 +10862,7 @@ def _typed_prompt(
     done: list[str] | None = None,
     *,
     to: tuple[ProjectInfo, str],
+    runs: str | None,
     reads_box: bool = False,
     agent_id: str | None = None,
     guard: float | None = None,
@@ -10746,20 +10876,31 @@ def _typed_prompt(
     checked in the box and whose Enter is pressed again while the box provably holds it.
     ``dialog``: the agent's dialog guard (:func:`_dialog_reader`), asked right before the
     paste: a dialog up then, and the prompt is not typed, the note saying what is open (TL1)."""
+    adapter = recorded_adapter(runs)
+    own_box = reads_box and screen_of(adapter).composer_on_screen is not None
     # One store connection for the whole acknowledgement wait (`delivery.acked_reader`).
-    with store_session() as store:
+    with store_session() as store, _typed_command_noted(notes) as refused:
         delivered = pane.deliver_typed(
             prompt,
             "the agent",
             press="press Enter in its pane",
             acked=delivery.acked_reader(store, agent_id) if agent_id and reads_box else None,
             reads_box=reads_box,
+            agent=runs,
             what="the prompt",
             guard=guard,
             origin=prompt_origin.SPAWN,
             gap=gap,
             dialog=dialog,
+            # An agent whose box is read by its own screen gets ONE more Enter, then is said
+            # plainly to hold it (#117); Claude Code's schedule is delivery.RE_PRESS's.
+            re_press=KICKOFF_RE_PRESS if own_box else delivery.RE_PRESS,
+            # Its first prompt makes its session: two hooks before the acknowledgement, which a
+            # loaded machine keeps waiting past the box letting go of it (#117).
+            ack_grace=delivery.LAST_WAIT if own_box else 0.0,
         )
+    if refused:
+        return "no", None
     if delivered.dialog is not None and delivered.in_box:
         notes.append(
             f"the prompt was NOT sent: its pane shows {delivered.dialog}, which came up as it "
@@ -10795,9 +10936,8 @@ def _typed_prompt(
     if told.typed != "yes" or delivered.acked is False:
         notes.append(f"the prompt: {told.how}")
     if told.typed == "yes" and delivered.presses > 1 and done is not None:
-        done.append(
-            "the prompt sat in Claude Code's input box after its Enter — pressed Enter again"
-        )
+        who = adapter.label if adapter is not None else "the agent"
+        done.append(f"the prompt sat in {who}'s input box after its Enter — pressed Enter again")
     return told.typed, delivered.acked
 
 
@@ -10864,9 +11004,12 @@ def _at_input_box(
     folder: Path | None = None,
     to: tuple[ProjectInfo, str],
     wait: bool = True,
+    who: str = "Claude Code",
 ) -> bool:
     """Whether Claude Code is at its input box, with no dialog over it, ready for the prompt:
     waited for (bounded). The one wait for the box a typed prompt is given (P0-W0, #32 L3).
+    So is Kimi Code at its empty prompt (``screen``'s :meth:`AgentScreen.ready`, #117), whose
+    first prompt waits there too; ``who`` is the agent the note past the wait names.
 
     On the way, Claude Code's first-run Security notes screen ("Press Enter to continue")
     is pressed past, up to :data:`_SECURITY_PRESSES` times: typed there, the prompt was
@@ -10931,7 +11074,7 @@ def _at_input_box(
                 return False
             if wait:
                 notes.append(
-                    f"Claude Code did not draw its input box within {PROMPT_TIMEOUT:.0f} s "
+                    f"{who} did not draw its input box within {PROMPT_TIMEOUT:.0f} s "
                     "— prompt typed anyway"
                 )
             return True
@@ -11131,12 +11274,18 @@ def _type_at_its_start(
         return "no", None
     if box is not None and not _at_input_box(pane, box, notes, done, folder=folder, to=to):
         return "no", None
+    if box is None:
+        # A start that fires before its input is read (Kimi Code's resumed one, at launch,
+        # while it still draws the conversation back): its UI's moment, as every box-less
+        # agent's (`_PROMPT_SETTLE`), or the keys are lost (2.9.0).
+        _sleep(_PROMPT_SETTLE)
     return _typed_prompt(
         pane,
         prompt,
         notes,
         done,
         to=to,
+        runs=agent.agent,
         reads_box=box is not None,
         agent_id=agent_id,
         guard=guard,
@@ -11185,20 +11334,26 @@ def _started_by_its_hook(record: launch_seal.LaunchRecord) -> bool:
     return record.session is not None and record.session.started_at is not None
 
 
+#: A chooser's cursor, drawn before the row it has chosen (Kimi Code's is U+276F).
+_CHOSEN = "\u276f\u25b6"
+
+
 def _at_a_start_dialog(pane: PlacedPane, adapter: AgentAdapter | None) -> bool:
     """Whether the screen of ``pane`` shows a dialog its agent puts up before its start,
     where an Enter answers it for the human (``AgentScreen.start_dialog_mark``): the
     dialog's own row, its last line on the screen, starts with the mark, in any case (Claude
     Code's ``Enter to confirm · Esc to cancel``, which 2.1.341 writes ``enter to confirm · esc
-    to cancel``: read case-sensitively, the dialog went unseen, CC1). Not the phrase anywhere
-    on the screen: the agent's own output shows it as soon as it opens a file or a
-    conversation that does — this repository's tests and docs, a ``--continue`` — and every
-    ``tell`` became a note, a spawn's prompt held back (review r5 of #113, finding 8). Or its
-    own reader's ``trust`` prompt (``AgentScreen.screen_prompt``), whose last line may be
-    another: Claude Code 2.1.326, on a pane too short for its question about an ``--add-dir``
-    folder, cuts the question off and names the folder under the mark (R19), where the start
-    waited out :data:`START_TIMEOUT` and its note did not say how past it. A screen tmux will
-    not give shows none; never raises."""
+    to cancel``: read case-sensitively, the dialog went unseen, CC1), chosen or not
+    (:data:`_CHOSEN`): Kimi Code's forced upgrade ends on its ``Skip for this run`` row, its
+    cursor before it when Skip is the one choice it offers or a person moved there (S2 on
+    #855). Not the phrase anywhere on the screen: the agent's own output shows it as soon as
+    it opens a file or a conversation that does — this repository's tests and docs, a
+    ``--continue`` — and every ``tell`` became a note, a spawn's prompt held back (review r5
+    of #113, finding 8). Or its own reader's ``trust`` prompt (``AgentScreen.screen_prompt``),
+    whose last line may be another: Claude Code 2.1.326, on a pane too short for its question
+    about an ``--add-dir`` folder, cuts the question off and names the folder under the mark
+    (R19), where the start waited out :data:`START_TIMEOUT` and its note did not say how past
+    it. A screen tmux will not give shows none; never raises."""
     reader = screen_of(adapter) if adapter is not None else None
     mark = reader.start_dialog_mark if reader is not None else None
     if reader is None or not mark:
@@ -11208,7 +11363,7 @@ def _at_a_start_dialog(pane: PlacedPane, adapter: AgentAdapter | None) -> bool:
     except TmuxError:
         return False
     last = next((row.strip() for row in reversed(screen) if row.strip()), "")
-    if last.casefold().startswith(mark.casefold()):
+    if last.lstrip(_CHOSEN).lstrip().casefold().startswith(mark.casefold()):
         return True
     asked = reader.screen_prompt(screen) if reader.screen_prompt is not None else None
     return asked is not None and asked.shape == "trust"
@@ -12441,6 +12596,10 @@ def tell(
     with store_session() as store:
         # Its record read once (r6, 11).
         row, record = _live_row(store, project, label, agent_id=agent_id)
+    recorded = record.agent if isinstance(record, launch_seal.LaunchRecord) else row.agent
+    refused = delivery.typed_command(recorded, text)
+    if refused is not None:
+        raise FleetError(f"not told to {label}: {refused}")
     placement = resolve_place(row, record)
     why = placement.why if isinstance(placement, Unplaced) else placement.rewritten
     if not isinstance(placement, Placed) or why is not None:
@@ -12569,24 +12728,28 @@ def tell(
             return TellResult("no", noted(_at_a_dialog(shown, adapter, project), agent))
         # One store connection for the acknowledgement wait (`delivery.prompted_since`).
         with store_session() as store:
-            done = pane.deliver_typed(
-                text,
-                label,
-                press="press Enter in its pane",
-                # A session no hook reported will send no `UserPromptSubmit` either: its box
-                # letting go of the text is the screen's word that it was sent (TL1).
-                acked=(
-                    delivery.prompted_since(store, agent.session_id, _now())
-                    if agent.session_id is not None and not unreported
-                    else None
-                ),
-                reads_box=_input_box_of(adapter) is not None,
-                done="typed into its pane (it was waiting)",
-                guard=settings().draft_quiet_seconds,
-                origin=prompt_origin.TELL,
-                gap=_enter_gap(adapter),
-                dialog=_dialog_reader(agent),
-            )
+            try:
+                done = pane.deliver_typed(
+                    text,
+                    label,
+                    press="press Enter in its pane",
+                    # A session no hook reported will send no `UserPromptSubmit` either: its
+                    # box letting go of the text is the screen's word that it was sent (TL1).
+                    acked=(
+                        delivery.prompted_since(store, agent.session_id, _now())
+                        if agent.session_id is not None and not unreported
+                        else None
+                    ),
+                    reads_box=_input_box_of(adapter) is not None,
+                    agent=recorded,
+                    done="typed into its pane (it was waiting)",
+                    guard=settings().draft_quiet_seconds,
+                    origin=prompt_origin.TELL,
+                    gap=_enter_gap(adapter),
+                    dialog=_dialog_reader(agent),
+                )
+            except delivery.TypedCommand as exc:  # the text as typed, its controls gone
+                raise FleetError(f"not told to {label}: {exc}") from exc
         if done.dialog is not None:
             # A dialog came up between the look above and the paste, and nothing was typed; or
             # as the text went in (`in_box`), and no Enter followed it (TL1).
@@ -13145,12 +13308,14 @@ class _ModelChoice:
         ]
 
 
-SPAWN_SOURCES = ("picked", "native", "configured", "remembered", "recorded", "running")
+SPAWN_SOURCES = ("picked", "native", "configured", "remembered", "default", "recorded", "running")
 """The words :func:`_model_choice` says each of a spawn's model and effort came from: this
 spawn's pick (the Spawn dialog's fields, ``fleet restart … --model``), its arguments (the
 role's, its binding's, its own: ``native`` as ``team harness`` says of a flag), its
-``[agents.models.<agent>]`` (``configured``), the owner's last pick (``remembered``); for a
-replay, what its spawn recorded, or what the agent runs now."""
+``[agents.models.<agent>]`` (``configured``), the user's last pick (``remembered``), the
+model rlx starts the agent on in place of its own default (``default``:
+``AgentAdapter.default_model``, Kimi Code's K3.1 Pro); for a replay, what its spawn recorded,
+or what the agent runs now."""
 
 
 def _model_choice(
@@ -13220,7 +13385,7 @@ def _model_choice(
         )
         kept = model_memory.remembered(agent=kind.id)
         passed = kind.native_choice([*harness.binding_args(role), *role_args, *extra])
-        own, why = _own_runs(passed, chose, _configured(kind, role), kept)
+        own, why = _own_runs(passed, chose, _configured(kind, role), kept, kind.default_model())
         return _ModelChoice(role_args, extra, model_memory.Pick(), own, chose, kept, why)
     bound = harness.binding_args(role)
     # The owner's last pick names a model of the agent's own, so only a binary whose name
@@ -13363,13 +13528,15 @@ def _own_runs(
     picked: model_memory.Pick,
     pinned: model_memory.Pick,
     kept: model_memory.Pick,
+    default: str | None = None,
 ) -> tuple[model_memory.Pick, model_memory.Pick]:
     """What a new spawn of an agent that keeps its own models runs (:func:`_model_choice`'s
     ``runs``), each of the model and the effort on its own, as its argv passes it, and which
     rung decided each (its ``why``, :data:`SPAWN_SOURCES`): what its native arguments name
     (``named``: the binding's, the role's, the spawn's), else this spawn's pick, else
-    ``[agents.models.<agent>]`` (``pinned``), else its last pick (``kept``), else its own
-    default (``None``). A cleared field (``""``) is no pick, and forgets the last: the pin
+    ``[agents.models.<agent>]`` (``pinned``), else its last pick (``kept``), else the model
+    rlx starts it on (``default``, ``AgentAdapter.default_model``), else its own default
+    (``None``). A cleared field (``""``) is no pick, and forgets the last: the pin
     runs, else its default. :func:`_own_pick` and ``agent_launch.resolved_model_args`` give
     its argv the same order. Native arguments that name the model take the effort too (#129
     b): the argv then passes no other effort, so none is said (#43 reopen, tester-43 (3))."""
@@ -13386,10 +13553,17 @@ def _own_runs(
             if value:
                 return str(value), source
         last = getattr(kept, name) if chose is None else None
-        return last, "remembered" if last else None
+        if last or name != "model" or not default:
+            return last, "remembered" if last else None
+        return default, "default"
 
     (model, model_why), (effort, effort_why) = one("model"), one("effort")
     return model_memory.Pick(model, effort), model_memory.Pick(model_why, effort_why)
+
+
+_UNDER_THE_LAST_PICK = frozenset({"native-default", "default"})
+"""A resolution's sources the user's last pick replaces (:func:`_own_pick`): nothing named,
+or only the model rlx starts the agent on."""
 
 
 def _own_pick(resolution: harness.ModelResolution, models: _ModelChoice) -> harness.ModelResolution:
@@ -13400,13 +13574,14 @@ def _own_pick(resolution: harness.ModelResolution, models: _ModelChoice) -> harn
     over its own last pick (``models.kept``), as Claude Code's are (#441). A cleared field
     (``""``) is no pick: the pins run, else its default. What its native arguments name wins
     over all of it (``agent_launch.resolved_model_args``). :func:`_own_runs` is the same order,
-    for the answer the Spawn dialog reads (:func:`spawn_runs`)."""
+    for the answer the Spawn dialog reads (:func:`spawn_runs`). The last pick is over the
+    model rlx starts the agent on, too (``default``, ``AgentAdapter.default_model``)."""
     update: dict[str, str] = {}
     for name, source in (("model", "source"), ("effort", "effort_source")):
         chose, kept = getattr(models.picked, name), getattr(models.kept, name)
         if chose:
             update[name], update[source] = chose, "picked"
-        elif chose is None and kept and getattr(resolution, source) == "native-default":
+        elif chose is None and kept and getattr(resolution, source) in _UNDER_THE_LAST_PICK:
             update[name], update[source] = kept, "remembered"
     return resolution.model_copy(update=update) if update else resolution
 
@@ -13649,6 +13824,10 @@ def role_agent(
       no usage (``measure=False``), so it never crosses for an account's room.
     - With none named, the accounts rung weighs the family :func:`ladder_family` says (#277),
       and may cross (f163791d).
+    - A Kimi model, which two agents claim, has its own rung (``agent_adapters.model_runner``,
+      decision 105): Claude Code on an enabled Kimi-backed slot first; Kimi Code CLI
+      (experimental) where the default agent is it or only a slot of its own is enabled;
+      ``ValueError`` naming both ways to add one where neither is, and where Codex is named.
     A ``replay`` names its agent and asks no rung of these. What the Spawn dialog's Agent field
     names (``(role's: …)``) and its label reads (:func:`launch_default`): asked another way,
     the field named Claude Code while the spawn ran Codex. Raises ``ValueError`` as
@@ -13663,6 +13842,7 @@ def role_agent(
         measure=named is None,
         family=None if replay else _rung_family(role, agent_args, model, effort, config),
         model_agent=agent_launch.model_owner(named),
+        named_model=named,
     )
 
 
@@ -13711,6 +13891,7 @@ def launch_default(
         family=claude_accounts_service.session_family(kind.id, runs.model),
         agent=kind.id,
         pick=pick,
+        model=runs.model,
     )
 
 
@@ -14186,7 +14367,7 @@ def _stop_row(
                 and window is not None
                 and not window.dead
             ):
-                pane.type_line(exit_command_for(place), command=True)
+                pane.type_line(exit_command_for(place), agent=place.agent, command=True)
                 exited_here = True
                 deadline = _monotonic() + grace
                 dead_seen: float | None = None
@@ -16768,7 +16949,7 @@ def _handover_target(
 
     if agent is not None:
         try:
-            whose = get_adapter(agent).id
+            whose = requested_adapter(agent).id
         except ValueError as exc:
             raise FleetError(str(exc)) from exc
         return among(to, whose, strict=automatic), whose
@@ -16877,8 +17058,10 @@ def _refuse_a_cross_agent_start(
             + prog.shell_advice("change the role's binding", app=IN_THE_PRESET)
             + "; nothing was stopped"
         )
-    if selected.adapter.capabilities.sandboxes_tools:
+    flags: list[str] = []
+    if selected.adapter.capabilities.sandboxes_tools or selected.adapter.home_mode is not None:
         flags, _ = permission_flags(selected.adapter, runs_as, label, role_settings(runs_as))
+    if selected.adapter.capabilities.sandboxes_tools:
         _refuse_an_install_the_sandbox_writes(
             [selected.binary.binary, *flags],
             Path(record.cwd),
@@ -16886,12 +17069,12 @@ def _refuse_a_cross_agent_start(
             home or selected.config_dir,
             _window_path(None, selected.profile.env),
         )
+    starts_in = _config_dir_in(selected.adapter, home) if home is not None else selected.config_dir
+    _asks_as_its_intent_says(
+        selected.adapter, starts_in, flags, notes, nothing="nothing was stopped"
+    )
     _hooks_installed_first(
-        selected.adapter,
-        _config_dir_in(selected.adapter, home) if home is not None else selected.config_dir,
-        Path(record.cwd),
-        notes,
-        nothing="nothing was stopped",
+        selected.adapter, starts_in, Path(record.cwd), notes, nothing="nothing was stopped"
     )
     _refuse_an_env_file_it_cannot_read(runs_as)
     tree = Path(record.cwd)
@@ -17266,6 +17449,53 @@ def _config_dir_in(adapter: AgentAdapter, home: Path) -> Path:
     return adapter.accounts.config_dir(home) if adapter.accounts is not None else home
 
 
+def _asks_as_its_intent_says(
+    adapter: AgentAdapter,
+    home: Path,
+    argv: Sequence[str],
+    notes: list[str] | None,
+    *,
+    nothing: str = "nothing was started",
+) -> None:
+    """A launch with ``argv`` in ``home`` never run looser than its intent asks, for an agent no
+    flag puts in a mode that asks (``AgentAdapter.home_mode``: Kimi Code starts in its home's
+    ``default_permission_mode``, which its own ``/yolo`` writes, when ``argv`` name no mode
+    of its own, as an ``ask`` intent's do). A home's setting that would is set to asking in a
+    slot aisquare made, with the note that says so, and refused in a home the user owns, which
+    aisquare does not write at a launch, naming the file and the setting; a machine's policy,
+    which no launch overrides, is refused wherever (the #110 reopen: an ``ask`` intent ran
+    with no question asked, in Never Ask). ``nothing`` says what was left as it was."""
+    keeper = adapter.home_mode
+    if keeper is None:
+        return
+    looser = keeper.looser(home, argv)
+    if looser is None:
+        return
+    where = f"{looser.path} sets {looser.setting}"
+    if not looser.pinnable:
+        raise FleetError(
+            f"{adapter.label} would run this launch without asking what its intent asks: "
+            f"{where}, its machine's policy, which overrides every home's and every flag of a "
+            f"launch — {nothing}; with {looser.asking} there it asks"
+        )
+    if claude_accounts_core.managed_slot(home, adapter.id) is None:
+        raise FleetError(
+            f"{adapter.label} would run this launch without asking what its intent asks: "
+            f"{where}, in a home of yours that rlx does not write at a launch, and "
+            f"{adapter.label} starts in that mode when no flag names one — {nothing}; with "
+            f"{looser.asking} there, or the line taken out, it asks"
+        )
+    try:
+        said = keeper.pin(home)
+    except (OSError, ValueError) as exc:
+        raise FleetError(
+            f"{adapter.label} would run this launch without asking what its intent asks: "
+            f"{where}, which could not be set to ask ({exc}) — {nothing}"
+        ) from exc
+    if notes is not None:
+        notes.append(said)
+
+
 def _hooks_installed_first(
     adapter: AgentAdapter,
     home: Path,
@@ -17494,6 +17724,20 @@ def _refuse_a_replay_spawn_refuses(project: ProjectInfo, agent: FleetAgent, role
         )
 
 
+def _recorded_launch_args(
+    adapter: AgentAdapter, record: launch_seal.LaunchRecord, permission_mode: str | None
+) -> list[str]:
+    """The agent's arguments as a replay's window's `launch` passes them: after the `--` of
+    the recorded command line (the extra ones, for a record from before there was one); with
+    a new permission mode, that mode's in place of the recorded ones."""
+    command = list(record.spec.command)
+    native = command[command.index("--") + 1 :] if "--" in command else list(record.spec.extra_args)
+    if permission_mode:
+        given = _replay_permission_args(adapter, record, record.label or "", permission_mode)
+        native = [*given, *record.spec.extra_args]
+    return native
+
+
 def _refuse_a_replay_that_cannot_start(
     project: ProjectInfo,
     record: launch_seal.LaunchRecord,
@@ -17579,19 +17823,9 @@ def _refuse_a_replay_that_cannot_start(
         except ValueError as exc:
             raise FleetError(f"{exc} — nothing was stopped") from exc
     account = home or (Path(record.account_home) if record.account_home else None)
+    asks = selected.adapter.capabilities.sandboxes_tools or selected.adapter.home_mode is not None
+    native = _recorded_launch_args(selected.adapter, record, permission_mode) if asks else []
     if selected.adapter.capabilities.sandboxes_tools:
-        # The agent's arguments as its window's `launch` passes them: after the `--` of
-        # the recorded command line (the extra ones, for a record from before there was one);
-        # with a new permission mode, that mode's in place of the recorded ones.
-        command = list(record.spec.command)
-        native = (
-            command[command.index("--") + 1 :] if "--" in command else list(record.spec.extra_args)
-        )
-        if permission_mode:
-            given = _replay_permission_args(
-                selected.adapter, record, record.label or "", permission_mode
-            )
-            native = [*given, *record.spec.extra_args]
         _refuse_an_install_the_sandbox_writes(
             [record.binary, *native],
             Path(record.cwd),
@@ -17599,12 +17833,14 @@ def _refuse_a_replay_that_cannot_start(
             account or selected.config_dir,
             _window_path(None, selected.profile.env),
         )
+    starts_in = (
+        _config_dir_in(selected.adapter, account) if account is not None else selected.config_dir
+    )
+    _asks_as_its_intent_says(
+        selected.adapter, starts_in, native, notes, nothing="nothing was stopped"
+    )
     _hooks_installed_first(
-        selected.adapter,
-        _config_dir_in(selected.adapter, account) if account is not None else selected.config_dir,
-        Path(record.cwd),
-        notes,
-        nothing="nothing was stopped",
+        selected.adapter, starts_in, Path(record.cwd), notes, nothing="nothing was stopped"
     )
     _refuse_an_env_file_it_cannot_read(record.role)
     tree = Path(record.cwd)
@@ -18081,6 +18317,13 @@ def restart(
         )
     try:
         _require_role(runs_as)
+        # Its first message, typed into an agent that takes a line opening so as a command of
+        # its own (Kimi Code's `/`, `!`): refused here, before anything is stopped, as the
+        # replacement's spawn would refuse it once the agent was gone (the #110 tester's
+        # should-fix 1, round 5).
+        refused = delivery.typed_command(onto or record.agent, first_line)
+        if refused is not None:
+            raise FleetError(f"its first message is not typed: {refused} — nothing was stopped")
         if onto is not None:
             if runs_as == record.role:
                 _refuse_a_replay_spawn_refuses(project, agent, record.role)
@@ -18139,13 +18382,19 @@ def restart(
             )
             if replays is not None and choice.account is not None:
                 # The account it restarts on, which a take-over's `account` may make another
-                # than the record's: its hooks there before anything is stopped (SMOKE12 O1).
+                # than the record's: its intent's asking there and its hooks, before anything
+                # is stopped (#110's reopen; SMOKE12 O1).
+                starts_in = claude_accounts_core.agent_config_dir(choice.account)
+                if replays.home_mode is not None:
+                    _asks_as_its_intent_says(
+                        replays,
+                        starts_in,
+                        _recorded_launch_args(replays, record, permission_mode),
+                        installed,
+                        nothing="nothing was stopped",
+                    )
                 _hooks_installed_first(
-                    replays,
-                    claude_accounts_core.agent_config_dir(choice.account),
-                    Path(record.cwd),
-                    installed,
-                    nothing="nothing was stopped",
+                    replays, starts_in, Path(record.cwd), installed, nothing="nothing was stopped"
                 )
         # The replacement's spawn opens its window where no server may listen: from SSH on
         # macOS it would refuse to start one there for an agent whose login is in the
@@ -18533,7 +18782,7 @@ def _crossing_to(record: launch_seal.LaunchRecord, to_agent: str | None, label: 
     if to_agent is None:
         return None
     try:
-        onto = get_adapter(to_agent).id
+        onto = requested_adapter(to_agent).id
     except ValueError as exc:
         raise FleetError(f"{exc} — nothing was done") from exc
     if not handoff.crosses(record, onto):
@@ -21957,6 +22206,7 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
                 press="press Enter in its pane",
                 acked=delivery.prompted_since(store, session.id, now),
                 reads_box=_input_box_of(recorded_adapter(manager.agent)) is not None,
+                agent=manager.agent,
                 what="the nudge",
                 guard=settings().draft_quiet_seconds,
                 re_press=_NUDGE_RE_PRESS,
@@ -22114,12 +22364,26 @@ def type_line(agent: FleetAgent, text: str, *, acked: Callable[[], bool]) -> del
     if not isinstance(placement, Placed):
         why = f"its pane is not placed ({placement.why})"
         return delivery.Delivered(TellResult("no", why), None, 0, refused=why)
+    refused = delivery.typed_command(placement.agent.agent, text)
+    if refused is not None:
+        return delivery.Delivered(TellResult("no", refused), None, 0, refused=refused)
+    try:
+        return _delivered_line(placement, agent.label, text, acked)
+    except delivery.TypedCommand as exc:
+        return delivery.Delivered(TellResult("no", str(exc)), None, 0, refused=str(exc))
+
+
+def _delivered_line(
+    placement: Placed, label: str, text: str, acked: Callable[[], bool]
+) -> delivery.Delivered:
+    """:func:`type_line`'s delivery, into the pane its record places."""
     return placement.pane.deliver_typed(
         text,
-        agent.label,
+        label,
         press="press Enter in its pane",
         acked=acked,
         reads_box=_input_box_of(recorded_adapter(placement.agent.agent)) is not None,
+        agent=placement.agent.agent,
         what="the line",
         guard=settings().draft_quiet_seconds,
         origin=prompt_origin.UPKEEP,

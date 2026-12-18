@@ -24,7 +24,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import atomic, paths
+from aisquare.core import atomic, experimental, paths
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core.agent_adapters import claude_provider as provider
@@ -1147,9 +1147,14 @@ def test_app_settings_preset_account_names_a_kimi_slot_by_its_kind_with_its_mark
     _installed(monkeypatch)  # Claude Code found by the test, not by PATH: Windows has no stand-in
     account = kimi_slots.add(FAKE_KEY).status.account
     plain = ClaudeAccount(slot=1, config_dir=fake_home / ".claude")
+    monkeypatch.setenv(experimental.KIMI_ENV, "0")  # as 0.10.5 ships
     shown = {value: label.plain for label, value in account_options([plain, account], None)}
     assert shown[str(account.slot)] == f"{account.slot} · Kimi Code (beta)"
     assert shown["1"] == "1 · not signed in"
+    # Beside native Kimi Code, by its key: "Kimi Code" is the agent's name then (KM1).
+    monkeypatch.setenv(experimental.KIMI_ENV, "1")
+    shown = {value: label.plain for label, value in account_options([plain, account], None)}
+    assert shown[str(account.slot)] == f"{account.slot} · Kimi Code key (beta)"
 
 
 def test_accounts_list_shows_the_provider(

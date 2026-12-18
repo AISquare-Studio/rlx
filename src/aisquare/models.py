@@ -324,6 +324,16 @@ class ClaudeAccountRecord(BaseModel):
     created_at: datetime
 
 
+class PlanRefusal(BaseModel):
+    """A login its agent's service will not serve on its plan or workspace
+    (``core.agent_adapters.types.SlotProfile.refused``: a Kimi Code CLI login whose workspace
+    has no Kimi Code): a few words for a cell, why, and the fix."""
+
+    short: str
+    why: str
+    fix: str
+
+
 class AccountProvider(BaseModel):
     """The model provider behind a Claude Code slot that is not Anthropic's: a Kimi Code-backed
     slot's, or an Amazon Ergo slot's (``core.agent_adapters.claude_provider``). Never the key,
@@ -374,8 +384,8 @@ class AccountProvider(BaseModel):
     @property
     def shown(self) -> str:
         """``Amazon Ergo (beta)``, ``Kimi Code (beta)``: the kind as the add menu names it, how a
-        picker names a slot of it (``claude_provider.Provider.shown``); its name for one the
-        table has no row for."""
+        picker names a slot of it (``claude_provider.Provider.shown``: ``Kimi Code key (beta)``
+        beside native Kimi Code); its name for one the table has no row for."""
         from aisquare.core.agent_adapters import claude_provider
 
         found = claude_provider.provider_row(self.name)
@@ -841,6 +851,13 @@ class HeadroomSummary(BaseModel):
     ``--json``, whose keys are numbers."""
     week_left_by_account: dict[tuple[str, int], float] = Field(default_factory=dict, exclude=True)
     """:attr:`week_left_by_slot` by agent and number, as :attr:`limit_by_account` is."""
+    stale: int = Field(default=0, exclude=True)
+    """How many of the :attr:`usable` accounts are counted on no live reading: signed in, their
+    token expired, which only their next session renews (a native Kimi Code account's; rlx
+    never renews one). Each counts in :attr:`usable`, and its last reading, however old, in
+    :attr:`percent_left`, which is then drawn as an old figure (``~58%``); the per-account
+    fields have live readings alone. Only in the summary the line under *Settings* is drawn
+    from (``read_fleet_headroom``), and not in ``--json``."""
 
 
 class StatuslineSession(BaseModel):
@@ -943,6 +960,13 @@ class ClaudeAccountStatus(BaseModel):
     Ergo slot); ``None`` for every other slot, which a dump leaves out: an account's JSON on a
     machine with no provider slot is 0.10.3's, byte for byte
     (``tests/test_shown_usage_is_each_accounts_own.py``)."""
+    workspace: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The workspace a Kimi Code CLI login is on (``Personal``, a Kimi Business workspace's
+    name: ``AgentAccounts.profile``), for display; ``None`` for every other slot and while
+    unread, which a dump leaves out."""
+    refused: PlanRefusal | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Why a Kimi Code CLI login's workspace has no Kimi Code, and the fix
+    (``SlotProfile.refused``); ``None`` otherwise, which a dump leaves out."""
 
 
 class ClaudeInstall(BaseModel):

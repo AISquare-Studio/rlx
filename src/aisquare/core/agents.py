@@ -29,11 +29,12 @@ from typing import Any
 
 from aisquare.core import atomic, paths, selfcli
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import adapters, get_adapter
+from aisquare.core.agent_adapters import adapters, get_adapter, registered
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.agent_adapters.types import (
     GENERIC_HOOK,
     AgentAdapter,
+    AgentHooksFile,
     AgentPlugin,
     HookPlace,
     HookSpec,
@@ -234,6 +235,11 @@ def _is_aisquare_program(token: str, names: frozenset[str] = _PROGRAM_NAMES) -> 
     return PureWindowsPath(token).stem.lower() in names
 
 
+def quote_hook_word(word: str) -> str:
+    """One word of a hook command, quoted for the shell that will run it (:func:`_quote`)."""
+    return _quote(word)
+
+
 def _quote(path: str) -> str:
     """Quote ``path`` for the shell that will run the hook.
 
@@ -326,6 +332,12 @@ def read_settings(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8")
     if not text.strip():
         return {}
+    codec = _hooks_file_of(path)
+    if codec is not None:
+        try:
+            return codec.read(text)
+        except ValueError as exc:
+            raise SettingsNotAnObjectError(f"can't read {path}: {exc}") from exc
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -442,7 +454,23 @@ def _write_settings(path: Path, settings: dict[str, Any]) -> None:
     differs, in its links, owner, group, device or Windows DACL.
 
     No change means no rewrite: Codex trust refers to the installed definition.
+
+    An agent's hooks file of its own format (``AgentAdapter.hooks_file``: Kimi Code's
+    ``config.toml``) is written by its codec, from the text it holds, which keeps what the
+    file held beside its hooks as it was.
     """
+    codec = _hooks_file_of(path)
+    if codec is not None:
+        try:
+            before = path.read_text(encoding="utf-8") if _regular_settings(path) else ""
+        except FileNotFoundError:
+            before = ""
+        try:
+            body = codec.write(before, settings)
+        except ValueError as exc:
+            raise AgentSettingsError(f"{path}: {exc}; existing settings preserved") from exc
+        write_settings_text(path, body.encode("utf-8"))
+        return
     text = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
     write_settings_text(path, text.encode("utf-8", errors="backslashreplace").decode("utf-8"))
 
@@ -586,6 +614,17 @@ def _regular_settings(path: Path) -> os.stat_result | None:
     if not stat.S_ISREG(info.st_mode):
         raise AgentSettingsError(f"{path} is not a regular file; existing settings preserved.")
     return info
+
+
+def _hooks_file_of(path: Path) -> AgentHooksFile | None:
+    """The codec of the agent whose hooks file ``path`` is, where that file is not JSON
+    (``AgentAdapter.hooks_file``: Kimi Code's ``config.toml``); ``None`` for a JSON one. Known
+    by its name: no other file the hook writers read is named as such an agent's is."""
+    for adapter in adapters():
+        codec = adapter.hooks_file
+        if codec is not None and path.name == adapter.settings_name:
+            return codec
+    return None
 
 
 def _adapter(name: str) -> AgentAdapter | None:
@@ -821,13 +860,19 @@ def remove_hooks(name: str, config_dir: Path | None = None) -> bool:
 
     A file :func:`install_hooks` made, where there was none, and that holds nothing once
     they are out is removed, not left as ``{}`` (SMOKE13, N2), whatever the agent: its hook
-    file is read by its ``settings_name``. One the user had, or one they wrote in since,
+    file is read by its ``settings_name``. An agent's hooks file of its own format takes back
+    what else of rlx's its home keeps first (``AgentHooksFile.take_back``: Kimi Code's
+    launch settings). One the user had, or one they wrote in since,
     keeps all of theirs; either way the record that aisquare made it goes, since what is left
     in it is theirs.
     """
     spec = _spec(name, config_dir)
     if spec is None or spec.settings_path is None:
         return False
+    adapter = _adapter(name)
+    if adapter is not None and adapter.hooks_file is not None:
+        # Its launch settings first: what is read below is then the hooks and the operator's.
+        adapter.hooks_file.take_back(spec.settings_path)
     try:
         settings = settings_for_write(spec.settings_path, strict=hooks_shape_strict(name))
     except (SettingsNotAnObjectError, UnicodeDecodeError) as exc:
@@ -1117,7 +1162,7 @@ def hook_timeout_shortfall(name: str, config_dir: Path | None = None) -> list[st
 
 
 #: Each agent's switch for every hook, as messages that name it without a file write it.
-HOOKS_OFF_SETTINGS = {adapter.id: adapter.hooks_off_setting for adapter in adapters()}
+HOOKS_OFF_SETTINGS = {adapter.id: adapter.hooks_off_setting for adapter in registered()}
 
 
 def hooks_switch(

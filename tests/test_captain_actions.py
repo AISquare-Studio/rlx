@@ -54,7 +54,7 @@ from aisquare.models import (
     TeamSession,
     TeamTask,
 )
-from aisquare.services import fleet, mcp_server
+from aisquare.services import delivery, fleet, mcp_server
 from aisquare.services import team as team_service
 from aisquare.services.captain import actions
 from aisquare.services.captain import queue as captain_queue
@@ -3644,3 +3644,30 @@ def test_wololo_refuses_an_agent_that_never_joined_the_board(
     assert refused(lambda: actions.wololo("alpha", "coder-3", new.id)).startswith(
         "refused: coder-3 has not joined the board"
     )
+
+
+@pytest.mark.parametrize("text", ["/auto", "\ufeff/auto", "\x01!touch f"])
+def test_a_paste_kimi_code_takes_as_its_own_command_is_refused_and_nothing_pasted(
+    alpha: ProjectInfo,
+    agents: dict[str, FleetAgent],
+    fleet_rec: Fleet,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+) -> None:
+    """#110's round-4 reopen: the captain pasted straight into tmux. Its paste takes
+    ``delivery.paste``, the one step every typed message takes, with the agent its launch
+    record places there: on a Kimi Code pane, whose screen is read (KB3), a line Kimi Code
+    takes as a command of its own is refused, and nothing is pasted (decision 110: a screen
+    reader does not make a typed ``/auto`` safe)."""
+    placed = fleet.placed_row
+    monkeypatch.setattr(
+        fleet, "placed_row", lambda row: placed(row).model_copy(update={"agent": "kimi"})
+    )
+    said = refused(lambda: actions.paste("alpha", "coder-1", text, submit=True))
+    opener = "!" if "!" in text else "/"
+    assert said == (
+        f"refused: coder-1: {delivery.typed_command('kimi', opener)} — nothing pasted "
+        "(action seq 1)"
+    ), said
+    assert "screen is not read" not in said, "Kimi Code's screen is read (KB3)"
+    assert fleet_rec.panes["%1"].typed == []

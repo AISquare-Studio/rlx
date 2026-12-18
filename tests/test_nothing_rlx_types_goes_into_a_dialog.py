@@ -356,6 +356,7 @@ def test_the_door_types_nothing_into_a_dialog_and_says_which(
         reads_box=True,
         sleep=lambda seconds: None,
         monotonic=lambda: 0.0,
+        agent=agent.agent,
         dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
     )
 
@@ -433,6 +434,7 @@ def test_an_input_box_gone_at_the_enter_gets_no_enter_either(
         reads_box=True,
         sleep=lambda seconds: None,
         monotonic=iter(range(1000)).__next__,
+        agent=agent.agent,
         dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
     )
 
@@ -475,6 +477,7 @@ def test_the_phones_paste_reads_the_screen_before_its_enter(
         "please rebase",
         agent.label,
         press="press Enter on the pad",
+        agent=agent.agent,
         sleep=lambda seconds: None,
         dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
     )
@@ -518,6 +521,7 @@ def test_a_spawns_prompt_whose_paste_meets_a_dialog_says_it_may_sit_unsent(
         "fix the build",
         notes,
         to=(project, agent.label),
+        runs=agent.agent,
         reads_box=True,
         dialog=fleet_service._dialog_reader(agent),
     )
@@ -645,6 +649,7 @@ def test_the_door_sends_our_text_from_codexs_composer(
         reads_box=False,
         sleep=lambda seconds: None,
         monotonic=lambda: 0.0,
+        agent=_row("codex").agent,
         dialog=fleet_service._dialog_reader(_row("codex")),
     )
 
@@ -763,6 +768,7 @@ def test_a_dialog_codex_drew_as_the_text_went_in_gets_no_enter(
         reads_box=False,
         sleep=lambda seconds: None,
         monotonic=lambda: 0.0,
+        agent=_row("codex").agent,
         dialog=fleet_service._dialog_reader(_row("codex")),
     )
 
@@ -790,6 +796,7 @@ def test_a_typed_first_prompt_at_a_dialog_codex_drew_types_nothing(
         reads_box=False,
         sleep=lambda seconds: None,
         monotonic=lambda: 0.0,
+        agent=_row("codex").agent,
         dialog=fleet_service._dialog_reader(_row("codex")),
     )
 
@@ -835,6 +842,7 @@ def test_our_text_is_sent_whatever_codexs_footer_names(
         reads_box=False,
         sleep=lambda seconds: None,
         monotonic=lambda: 0.0,
+        agent=_row("codex").agent,
         dialog=fleet_service._dialog_reader(_row("codex")),
     )
 
@@ -971,6 +979,7 @@ def _through_the_codex_door(
         reads_box=False,
         sleep=lambda seconds: None,
         monotonic=lambda: 0.0,
+        agent=_row("codex").agent,
         dialog=fleet_service._dialog_reader(_row("codex")),
     )
 
@@ -1394,6 +1403,7 @@ def test_a_re_press_reads_claude_codes_tall_box_holding_our_text_as_its_input(
         reads_box=True,
         sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
         monotonic=lambda: now[0],
+        agent=_row().agent,
         dialog=fleet_service._dialog_reader(_row()),
     )
 
@@ -1578,6 +1588,7 @@ def test_a_spawns_typed_prompt_is_not_typed_into_a_dialog_and_the_note_says_whic
         "fix the build",
         notes,
         to=(project, agent.label),
+        runs=agent.agent,
         reads_box=True,
         dialog=fleet_service._dialog_reader(agent),
     )

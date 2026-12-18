@@ -33,7 +33,7 @@ from aisquare.core import program as prog
 from aisquare.core import tmux as tmux_core
 from aisquare.core.agent_adapters import adapter_for_binary, adapters, get_adapter
 from aisquare.core.agent_adapters.mcp_servers import DEVTOOLS_COMMAND, DEVTOOLS_NAME
-from aisquare.core.agent_adapters.types import AgentAdapter, PluginInstall
+from aisquare.core.agent_adapters.types import AgentAdapter, PluginInstall, older_than_least
 from aisquare.core.config import RETIRED_SECTIONS, load_config, retired_models, retired_sections
 from aisquare.core.injection import load_last
 from aisquare.core.keys import EXTENDED_MINIMUM
@@ -1853,18 +1853,20 @@ def _agent_accounts_checks(agent: str) -> list[DoctorCheck]:
     """
     kind = claude_accounts_core.kind(agent)
     managed = claude_accounts_core.managed_accounts(agent)
+    refusals = _account_plan_checks(agent)
     if not managed:
         defaults = _account_default_checks(agent) if _arranges_an_agent_account(agent) else []
-        return [*defaults, *_account_limit_checks(agent)]
+        return [*refusals, *defaults, *_account_limit_checks(agent)]
     statuses = [claude_accounts_service.describe(account) for account in managed]
     parts = [
         f"{status.account.slot} {status.identity.email if status.identity else 'not signed in'}"
+        + _plan_said(status)
         for status in statuses
     ]
     detail = f"{len(statuses)} added beside the {kind.plain_label}: " + " · ".join(parts)
     unsigned = _unsigned_refs(statuses)
     name = f"{agent}-accounts"
-    rest = [*_account_default_checks(agent), *_account_limit_checks(agent)]
+    rest = [*refusals, *_account_default_checks(agent), *_account_limit_checks(agent)]
     if unsigned:
         sign_in = " ".join(("", *kind.sign_in_args()))
         return [
@@ -1877,6 +1879,40 @@ def _agent_accounts_checks(agent: str) -> list[DoctorCheck]:
             *rest,
         ]
     return [_ok(name, detail), *_optional(_accounts_sharing_check(agent, managed)), *rest]
+
+
+def _plan_said(status: ClaudeAccountStatus) -> str:
+    """`` (Ultra · Acme)``: a Kimi Code CLI login's plan and the workspace it is on, once read;
+    ``""`` for every other slot."""
+    if status.workspace is None:
+        return ""
+    return f" ({status.subscription or 'plan unread'} · {status.workspace})"
+
+
+def _account_plan_checks(agent: str) -> list[DoctorCheck]:
+    """A warning for each of ``agent``'s logins, its plain home's among them, that its service
+    will not serve on its plan or workspace (``SlotProfile.refused``: a Kimi Code CLI login whose
+    workspace has no Kimi Code, which no automatic choice takes), with the fix: the switch to
+    the Business workspace it lists, else the plan. Nothing for an agent that keeps no profile.
+    Reads the slots' files alone (what the last usage read, sign-in or refused session left)."""
+    if claude_accounts_core.kind(agent).profile is None:
+        return []
+    checks: list[DoctorCheck] = []
+    accounts = [a for a in claude_accounts_core.list_accounts() if a.agent == agent]
+    for status in claude_accounts_service.describe_all(accounts):
+        refused = status.refused
+        if refused is None:
+            continue
+        who = status.identity.email if status.identity else "not signed in"
+        checks.append(
+            _warn(
+                f"{agent}-account-{status.account.slot}-plan",
+                f"{status.label} ({who}){_plan_said(status)}: {refused.short} — {refused.why}; "
+                "no automatic choice takes it",
+                refused.fix,
+            )
+        )
+    return checks
 
 
 def _arranges_an_agent_account(agent: str) -> bool:
@@ -4698,20 +4734,26 @@ def _check_code_index(cwd: Path | None = None) -> DoctorCheck:
 
 
 def _experimental_check() -> DoctorCheck:
-    """``experimental: captain off, remote on``: both switches of Settings' *Experimental*
-    (#46), each with what decides it when that is not the config alone.
+    """``experimental: captain off, remote on``: the switches of Settings' *Experimental*
+    (#46), each with what decides it when that is not the config alone; and native Kimi Code's
+    (``core.experimental``, the config's alone), ``kimi on``, while it is on.
 
-    Ok either way: off is how each ships (``core.experimental``). While one is off, the row
-    says how to turn it on: by command at a shell, by Settings in rlx (R13).
+    Ok either way: off is how each ships. While the captain or Remote is off, the row says how
+    to turn it on: by command at a shell, by Settings in rlx (R13). Native Kimi Code off, the
+    row is 0.10.5's word for word (KM1): a person who never turned it on is told of it by the
+    release notes and its guide, not by the Doctor.
     """
     captain = experimental.captain_enabled()
     remote = experimental.remote_enabled()
+    kimi = experimental.kimi_enabled()
     detail = (
         f"captain {_switch_state(captain, experimental.captain_forced(), experimental.CAPTAIN_ENV)}"
         f", remote {_switch_state(remote, experimental.remote_forced(), experimental.REMOTE_ENV)}"
     )
     if remote and experimental.remote_forced() is None and _remote_undecided():
         detail += " (set up before it had a switch)"
+    if kimi:
+        detail += f", kimi {_switch_state(kimi, experimental.kimi_forced(), experimental.KIMI_ENV)}"
     if not (captain and remote):
         names = [name for name, on in (("captain", captain), ("remote", remote)) if not on]
         detail += prog.detail_advice(
@@ -5465,6 +5507,37 @@ def _found_here(adapter: AgentAdapter, detected: bool) -> bool:
         return True
 
 
+def _least_version_check(adapter: AgentAdapter) -> DoctorCheck | None:
+    """``<agent>-version``: an installed agent that names the oldest release AISquare drives
+    (``capabilities.least_version``, Kimi Code's 2.9.0) against the one on PATH, read from its
+    install's layout (``layout_version``; no process is started). An older one warns, with its
+    install route to upgrade, as tmux's floor does: AISquare reads its screens, hooks and
+    modes as that release draws and runs them. ``None`` for an agent with no floor or none on
+    PATH (its not-detected row says so)."""
+    least = adapter.capabilities.least_version
+    found = agent_core.on_path(adapter.id) if least is not None else None
+    if least is None or found is None:
+        return None
+    name = f"{adapter.id}-version"
+    version = adapter.layout_version(found)
+    if version is None:
+        return _ok(
+            name,
+            f"{adapter.label} at {found} — version not readable, so untested against the "
+            f"{least} minimum",
+        )
+    if older_than_least(adapter.capabilities, version):
+        return _warn(
+            name,
+            f"{adapter.label} {version} is too old — rlx drives {least} or newer; its "
+            "screens, hooks and permission modes may not be what rlx reads",
+            f"Upgrade it: {adapter.install_hint}",
+            ui_fix=f"Upgrade {adapter.label} as {adapter.install_page} says, then re-run the "
+            "checks",
+        )
+    return _ok(name, f"{adapter.label} {version} at {found} ({least} or newer)")
+
+
 @agent_core.inspection_snapshot()
 def _check_other_agents(cwd: Path | None = None) -> list[DoctorCheck]:
     from aisquare.core.agent_adapters import adapters
@@ -5484,6 +5557,9 @@ def _check_other_agents(cwd: Path | None = None) -> list[DoctorCheck]:
     for adapter in adapters():
         if adapter.capabilities.own_doctor_check:
             continue  # its own check includes detailed timeout/version checks
+        floor = _least_version_check(adapter)
+        if floor is not None:
+            checks.append(floor)
         info = agent_core.detect(adapter.id)
         sites = {site.config_dir: site for site in agent_core.hook_sites(adapter.id)}
         configured = selected is not None and selected.adapter.id == adapter.id

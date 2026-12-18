@@ -129,6 +129,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("hook", "notification"),
     ("hook", "codex"),
     ("hook", "event"),
+    ("hook", "kimi-asks"),
     *(
         ("team", command)
         for command in (
@@ -228,6 +229,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "settings",
             "statusline",
             "sessions",
+            "workspace",
         )
     ),
     *(
