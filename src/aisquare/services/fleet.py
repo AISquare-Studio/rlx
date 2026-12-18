@@ -9492,14 +9492,17 @@ def _busy_for_a_person(
     )
 
 
-def _burst_for_a_person(project: ProjectInfo, live: int, floor: int, burst: int) -> BusyHeld:
-    """A person's press held by the burst guard (AD1): the agents that just started, and why
-    one more now is a risk the load cannot show yet."""
+def _burst_for_a_person(
+    project: ProjectInfo, live: int, floor: int, burst: int, minutes: float
+) -> BusyHeld:
+    """A person's press held by the burst guard (AD1): the agents that just started (in the
+    last ``busy_hold_minutes``, :func:`span_said`), and why one more now is a risk the load
+    cannot show yet."""
     return BusyHeld(
         f"{_name(project)} already has {_agents(live)} running, and {burst} of them only "
         "just started.",
         "The load takes a few minutes to show them: another agent now may slow everything down.",
-        f"{burst} started in the last few minutes past the first {floor} · {live} running",
+        f"{burst} started in the last {span_said(minutes)} past the first {floor} · {live} running",
         kind="burst",
     )
 
@@ -9568,7 +9571,7 @@ def _admit_by_burst(
     except Exception:  # a hold that cannot be written still refuses, unremembered
         hold = fresh
     if press is not None:
-        raise _burst_for_a_person(project, live, floor, burst)
+        raise _burst_for_a_person(project, live, floor, burst, minutes)
     raise CapacityRefused(
         "capacity_busy", _burst_held(project, live, floor, hold, now), retry_at=hold.until
     )
@@ -9618,7 +9621,7 @@ def _verify_burst(store: ContextStore, stored: FleetAgent, seats: _Seats) -> Non
     raise CapacityRefused(
         "capacity_busy",
         f"that would be {seats.burst + 1} agents started above busy_floor = {seats.floor} "
-        f"in the last {seats.hold_minutes:g} min (busy_burst = {seats.burst}) — another "
+        f"in the last {span_said(seats.hold_minutes)} (busy_burst = {seats.burst}) — another "
         f"spawn took the burst's last seat while this one was starting; "
         f"{_retry_soon(hold, now)}",
         retry_at=hold.until,
@@ -9676,7 +9679,7 @@ def _busy_burst(config: FleetSettings) -> int:
 def _burst_signal(burst: int, minutes: float) -> str:
     """A burst hold's signal, as ``fleet capacity`` and the watcher say it."""
     return (
-        f"burst: {burst} agents started above busy_floor in the last {minutes:g} min, "
+        f"burst: {burst} agents started above busy_floor in the last {span_said(minutes)}, "
         f"busy_burst = {burst}"
     )
 
@@ -9753,7 +9756,7 @@ def _held(project: ProjectInfo, live: int, floor: int, hold: Hold, now: datetime
     value and threshold, how old the reading is, and the retry, said once; no setting to
     edit (a person's press is held in a person's words instead, :class:`BusyHeld`)."""
     ago = int((now - hold.held_at).total_seconds())
-    read = f", read {ago}s ago" if ago > 0 else ""
+    read = f", read {left_said(ago)} ago" if ago > 0 else ""
     return (
         f"{_name(project)} is held, nothing started: it runs {live} live agents "
         f"(busy_floor = {floor}) and the machine is busy — {hold.signal}{read}; "
@@ -9761,11 +9764,36 @@ def _held(project: ProjectInfo, live: int, floor: int, hold: Hold, now: datetime
     )
 
 
+def span_said(minutes: float) -> str:
+    """A hold or a burst's window (``busy_hold_minutes``) as a person reads it: ``15 s`` under
+    a minute, as the default's 0.25 is (0.10.5), and ``5 min`` from a minute up, as it read
+    before: never ``0.25 min``."""
+    return f"{minutes * 60:g} s" if minutes < 1 else f"{minutes:g} min"
+
+
+def left_said(seconds: int) -> str:
+    """How long until a hold lifts, or since it was read, in whole seconds: ``11 s`` under a
+    minute, never ``0m 11s``, and ``4m 59s`` from a minute up, as it read before."""
+    return f"{seconds} s" if seconds < 60 else f"{seconds // 60}m {seconds % 60:02d}s"
+
+
+def retry_said(until: datetime, now: datetime | None = None) -> str:
+    """When a hold lifts, as ``fleet capacity`` says it: ``in 15 s`` under a minute, where
+    ``core.format_reset`` (an account reset's words) would round it up to ``in 1m``; from a
+    minute up, its words (``in 4m``, ``in 3h 10m (18:00)``). ``now``: the fleet's clock when
+    ``None``."""
+    moment = now if now is not None else _now()
+    left = int((until - moment).total_seconds())
+    if 0 < left < 60:
+        return f"in {left} s"
+    return claude_accounts_core.format_reset(until, now=moment)
+
+
 def _retry_soon(hold: Hold, now: datetime) -> str:
-    """``retry in 15s``: a hold's retry, at most :data:`HELD_SPAWN_WAIT` out, said once; the
-    exact time is the refusal's ``retry_at`` (``--json``'s ``hint``)."""
+    """``retry in 15 s``: a hold's retry, at most :data:`HELD_SPAWN_WAIT` out, said once (AD1);
+    the exact time is the refusal's ``retry_at`` (``--json``'s ``hint``)."""
     left = max(math.ceil((hold.until - now).total_seconds()), 0)
-    return f"retry in {left}s"
+    return f"retry in {left_said(left)}"
 
 
 @dataclass(frozen=True)
@@ -9826,7 +9854,7 @@ def freed_holds(now: datetime | None = None) -> list[Freed]:
                 continue
             why = (
                 f"fewer than busy_burst = {_busy_burst(config)} agents started above "
-                f"busy_floor in the last {_hold_minutes(config):g} min"
+                f"busy_floor in the last {span_said(_hold_minutes(config))}"
                 if _busy_burst(config)
                 else "busy_burst = 0: the burst guard holds nothing now"
             )
@@ -10155,7 +10183,7 @@ def capacity() -> CapacityReport:
         else:
             reason = (  # words, not settings: the Doctor's row says it in the app (R13)
                 f"a spawn would be admitted, held in {', '.join(held)}: {burst} agents "
-                f"started in the last {minutes:g} min with {busy_floor} or more running, the "
+                f"started in the last {span_said(minutes)} with {busy_floor} or more running, the "
                 "most a project may start in that time"
             )
     elif report.auto and report.busy is not None:

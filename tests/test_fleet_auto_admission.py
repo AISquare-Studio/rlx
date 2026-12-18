@@ -42,8 +42,8 @@ from tests.test_fleet_service import (
     _ended_in_the_store,
     _git,
     _second_project,
-    _settings,
 )
+from tests.test_fleet_service import _settings as _fleet_settings
 
 tmux = fleet_suite.tmux
 clock = fleet_suite.clock
@@ -86,6 +86,31 @@ class Machine:
 
     def calm(self) -> None:
         self.load5, self.cpus, self.psi, self.pressure, self.thermal = 2.0, 14, None, "normal", 0
+
+
+HOLD_MINUTES = 5.0
+"""The hold this file times its retries by: a person's own ``busy_hold_minutes = 5``, the
+default until 0.10.5. The default since, 15 seconds, has its own tests
+(tests/test_busy_hold_default.py)."""
+
+
+@pytest.fixture(autouse=True)
+def five_minute_hold(request: pytest.FixtureRequest) -> None:
+    """Every test here that drives the machine (:func:`machine`) runs with
+    ``busy_hold_minutes = 5`` saved in the config, as a person's own setting, read through the
+    real settings read; :func:`_settings` gives it too, unless a test names its own. A test
+    of the settings alone reads the file as the person left it."""
+    if "machine" not in request.fixturenames:
+        return
+    config = load_config()
+    config.fleet.busy_hold_minutes = HOLD_MINUTES
+    save_config(config)
+
+
+def _settings(monkeypatch: pytest.MonkeyPatch, **overrides: object) -> FleetSettings:
+    """``tests/test_fleet_service.py``'s, with this file's :data:`HOLD_MINUTES` unless named."""
+    overrides.setdefault("busy_hold_minutes", HOLD_MINUTES)
+    return _fleet_settings(monkeypatch, **overrides)
 
 
 @pytest.fixture
@@ -133,7 +158,8 @@ def test_auto_is_the_default_and_parses_beside_old_ints(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         FleetSettings(max_agents_per_project="lots")
     defaults = FleetSettings()
-    assert (defaults.busy_floor, defaults.busy_hold_minutes, defaults.busy_burst) == (3, 5.0, 2)
+    # The hold is 15 s by default since 0.10.5 (it was 5 minutes): tests/test_busy_hold_default.py.
+    assert (defaults.busy_floor, defaults.busy_hold_minutes, defaults.busy_burst) == (3, 0.25, 2)
     assert (defaults.busy_load_per_cpu, defaults.busy_cpu_psi) == (1.0, 40.0)
     assert (defaults.busy_memory, defaults.busy_thermal) == ("warn", "heavy")
 
@@ -246,7 +272,7 @@ def test_on_the_owners_box_the_fourth_agent_is_held_naming_the_signal_and_the_re
     message = str(held.value)
     assert "is held, nothing started: it runs 3 live agents (busy_floor = 3)" in message
     assert message.endswith(
-        "cpu load 3.86 per CPU (load5 54.0 / 14), busy at >= 1 per CPU; retry in 15s"
+        "cpu load 3.86 per CPU (load5 54.0 / 14), busy at >= 1 per CPU; retry in 15 s"
     ), message
     assert message.count("retry") == 1 and "[fleet]" not in message, message
     assert len(tmux.spawned) == 3, "nothing started"
@@ -330,9 +356,11 @@ def test_a_retry_inside_the_hold_is_held_without_probing_and_after_it_probes(
     with pytest.raises(fleet_service.CapacityRefused):
         _coder(project)
     asked = machine.probes
-    machine.calm()  # the machine calms, but the hold stands for its 15 seconds (AD1)
+    machine.calm()  # the machine calms, but the hold stands: 15 s, not HOLD_MINUTES (AD1)
     now[0] = NOW + timedelta(seconds=10)
-    with pytest.raises(fleet_service.CapacityRefused, match=r"read 10s ago; retry in 5s$") as again:
+    with pytest.raises(
+        fleet_service.CapacityRefused, match=r"read 10 s ago; retry in 5 s$"
+    ) as again:
         _coder(project)
     assert again.value.retry_at == NOW + timedelta(seconds=15), "the same hold, not a new one"
     assert machine.probes == asked, "no probe inside the hold"
@@ -583,8 +611,8 @@ def test_a_hold_past_the_bounds_is_clamped_and_still_refuses(
     held_for: float,
 ) -> None:
     """The second guard, for a settings object changed without validation: clamped to a year
-    (``nan``: the default) and then to 15 s (AD1), the held spawn is the refusal it should
-    be, not an ``OverflowError``."""
+    (``nan``: the default, 15 s since 0.10.5) and then to 15 s (AD1), the held spawn is the
+    refusal it should be, not an ``OverflowError``."""
     config = _settings(monkeypatch)
     config.busy_hold_minutes = minutes  # an assignment pydantic does not validate
     machine.busy()
@@ -776,7 +804,7 @@ def test_a_spawn_that_races_past_the_floor_while_busy_backs_its_row_out(
     assert hold.until - hold.held_at == timedelta(seconds=15)
     assert hold.project_id == project.id and "cpu load 3.86 per CPU" in hold.signal
     assert hold.project_name == project_service.display_name(project)
-    assert str(raced.value).endswith("; retry in 15s"), str(raced.value)
+    assert str(raced.value).endswith("; retry in 15 s"), str(raced.value)
     monkeypatch.setattr(tmux, "spawn_window", original)
     asked = machine.probes
     with pytest.raises(fleet_service.CapacityRefused) as again:
@@ -1026,7 +1054,7 @@ def test_a_calm_machine_admits_busy_burst_past_the_floor_then_holds_the_next(
     message = str(held.value)
     assert "is held, nothing started: it runs 5 live agents (busy_floor = 3)" in message
     assert "burst: 2 agents started above busy_floor in the last 5 min, busy_burst = 2" in message
-    assert message.endswith("; retry in 15s") and "[fleet]" not in message, message
+    assert message.endswith("; retry in 15 s") and "[fleet]" not in message, message
     assert len(tmux.spawned) == 5, "nothing started"
     [hold] = fleet_service.holds()
     assert hold.burst and hold.until == held.value.retry_at and hold.signal.startswith("burst")

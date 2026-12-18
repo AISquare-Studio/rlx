@@ -39,12 +39,13 @@ from aisquare.cli.ui import spawn as spawn_ui
 from aisquare.cli.ui.spawn import SpawnDialog
 from aisquare.core import load, paths
 from aisquare.core import tmux as tmux_core
-from aisquare.core.config import FleetSettings
+from aisquare.core.config import FleetSettings, load_config
 from aisquare.core.store import store_session
 from aisquare.core.tmux import Completed
 from aisquare.models import ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
+from tests import test_fleet_auto_admission as admission_suite
 from tests import test_fleet_service as fleet_suite
 from tests.test_fleet_auto_admission import NOW, Machine
 from tests.test_fleet_service import FakeTmux, _coder, _settings
@@ -56,6 +57,10 @@ claude_on_path = fleet_suite.claude_on_path
 repo = fleet_suite.repo
 project = fleet_suite.project
 plain_project = fleet_suite.plain_project
+# A person's own busy_hold_minutes = 5 saved, as the admission file's tests run (0.10.5 made
+# the default 15 s): the burst guard's window is then 5 minutes, and AD1 still holds an
+# agent's spawn for 15 s at most. Autouse, for every test that drives the machine.
+five_minute_hold = admission_suite.five_minute_hold
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "aisquare"
 LOG = "admission.jsonl"
@@ -207,7 +212,7 @@ def test_a_press_held_by_the_burst_guard_is_said_plainly_too(
     name = project_service.display_name(project)
     assert said.headline == f"{name} already has 5 agents running, and 2 of them only just started."
     assert "busy_burst" not in str(said) and "retry" not in str(said)
-    assert "2 started in the last few minutes past the first 3" in said.details
+    assert "2 started in the last 5 min past the first 3" in said.details
 
 
 # --- Spawn anyway: the person's choice, over the hold alone ----------------------------------
@@ -412,21 +417,21 @@ def test_an_agents_held_spawn_reads_at_most_15_s_old_and_retries_at_most_15_s_ou
     machine: Machine,
     now: list[datetime],
 ) -> None:
-    """``busy_hold_minutes`` is 5 by default; an agent's held spawn is told to retry in 15 s,
-    is answered by the hold for at most 15 s, and then by the probes again."""
-    assert FleetSettings().busy_hold_minutes == 5.0
+    """With a person's ``busy_hold_minutes = 5`` saved, an agent's held spawn is still told to
+    retry in 15 s, is answered by the hold for at most 15 s, and then by the probes again."""
+    assert load_config().fleet.busy_hold_minutes == 5
     machine.busy()
     _at_the_floor(project)
     with pytest.raises(fleet_service.CapacityRefused) as held:
         _coder(project)
     assert held.value.retry_at is not None
     assert held.value.retry_at - NOW <= timedelta(seconds=15)
-    assert str(held.value).endswith("; retry in 15s"), str(held.value)
+    assert str(held.value).endswith("; retry in 15 s"), str(held.value)
     [hold] = fleet_service.holds()
     assert hold.until - hold.held_at <= timedelta(seconds=15)
     asked = machine.probes
     now[0] = NOW + timedelta(seconds=14)
-    with pytest.raises(fleet_service.CapacityRefused, match=r"read 14s ago; retry in 1s$"):
+    with pytest.raises(fleet_service.CapacityRefused, match=r"read 14 s ago; retry in 1 s$"):
         _coder(project)
     assert machine.probes == asked
     machine.calm()
@@ -481,7 +486,7 @@ def test_an_agents_spawn_held_by_the_burst_guard_retries_in_15_s_and_is_counted_
         _coder(project)
     message = str(held.value)
     assert held.value.retry_at == now[0] + timedelta(seconds=15)
-    assert message.endswith("burst of spawns; retry in 15s"), message
+    assert message.endswith("burst of spawns; retry in 15 s"), message
     assert "[fleet]" not in message and message.count("retry") == 1, message
     [hold] = fleet_service.holds()
     assert hold.burst and hold.until == now[0] + timedelta(seconds=15)

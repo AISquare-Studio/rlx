@@ -11,8 +11,12 @@ says so. A pid another program has now (a reboot, a crash) is the old bridge gon
 one rlx cannot tell with nothing on the bridge's port: nothing is ended, and no one is told to
 end a program. A bridge of an older rlx is replaced the same way once it has no request in
 flight; it refuses that stop itself if one came in meanwhile (or answers it as a full bridge),
-and is kept. A call of rlx's that fails on rlx's own side (no free port or file) says nothing
-about the bridge: it reads as a full bridge's answer, busy and never gone (:data:`OWN_SIDE`).
+and is kept. Neither happens while a Claude Code session of the slot runs
+(``server.sessions_running``): its requests go to the bridge's port, so rlx never frees that
+port under it. An older rlx's bridge is kept until the sessions end, and one that does not
+answer is left running, with a :class:`BridgeError` that says why. A call of rlx's that fails
+on rlx's own side (no free port or file) says nothing about the bridge: it reads as a full
+bridge's answer, busy and never gone (:data:`OWN_SIDE`).
 
 **Who starts it.** :func:`ensure_running`, which the provider calls at every launch onto an
 Ergo slot (the fleet's spawn, restart and switch, and a plain session rlx starts), before
@@ -201,7 +205,9 @@ def real(config_dir: Path) -> Path:
 def _ensure(config_dir: Path, config: slot_files.Config, *, wait_s: float) -> Running:
     """Under the slot's lock: the bridge its state names when it is ours, answers and is this
     rlx's (an older one is replaced once idle); else that one ended, then a new one started,
-    on the slot's port when it is free. A new port gets a new token."""
+    on the slot's port when it is free. A new token at every start. While a Claude Code session
+    of the slot runs (:func:`_sessions_on`), the bridge is neither asked to stop nor ended: an
+    older rlx's is kept, and one that does not answer is a :class:`BridgeError`."""
     config_dir = real(config_dir)
     try:
         place = slot_files.made_folder(config_dir)
@@ -217,6 +223,14 @@ def _ensure(config_dir: Path, config: slot_files.Config, *, wait_s: float) -> Ru
                     found = None
                 if found is not None and (found.get("version") == __version__ or _busy(found)):
                     return _running(config_dir, state.port, state.pid)
+                ours = found is not None or _bridge_of(state, config_dir) is True
+                if ours and _sessions_on(config_dir):  # never its port freed under them
+                    if found is not None:  # an older rlx's bridge: kept until they end
+                        return _running(config_dir, state.port, state.pid)
+                    raise BridgeError(
+                        "the slot's bridge is not answering, and rlx keeps it while the slot's "
+                        "Claude Code sessions run on it: try again in a moment, or once they end"
+                    )
                 asked = False
                 if found is not None:  # an older rlx's bridge, idle: asked to stop if still so
                     said = _post(state.port, token, STOP_PATH + "?if_idle=1")
@@ -235,6 +249,15 @@ def _ensure(config_dir: Path, config: slot_files.Config, *, wait_s: float) -> Ru
         raise BridgeError(
             f"the slot's bridge could not be started ({type(exc).__name__})"
         ) from None
+
+
+def _sessions_on(config_dir: Path) -> bool:
+    """Whether a Claude Code session of the slot runs now (``server.sessions_running``). Its
+    requests go to the port its settings named at its start, so rlx never frees that port
+    under it: another program could take it in the moment before a new bridge binds it."""
+    from aisquare.services.bedrock_bridge import server  # here, as in _proven: off rlx's start
+
+    return bool(server.sessions_running(config_dir))
 
 
 def _busy(found: dict[str, Any]) -> bool:
