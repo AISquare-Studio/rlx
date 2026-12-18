@@ -1311,6 +1311,28 @@ def test_fleet_capacity_says_how_many_it_counts_sit_on_a_server_that_is_not_runn
     ], said
     counted = fleet_service.capacity().live
     assert sorted(counted.values()) == [1, 3], f"counted as admission counts: {counted}"
+    # What the count costs: one question to tmux and one look at the socket for the four rows
+    # on one server, never one a row (reviewer-fu2, round 2, MINOR 8).
+    asked: list[str] = []
+
+    def counting(name: str) -> Any:
+        real = getattr(FakeTmux, name)
+
+        def count(self: FakeTmux, *args: Any, **kwargs: Any) -> Any:
+            asked.append(name)
+            return real(self, *args, **kwargs)
+
+        return count
+
+    with monkeypatch.context() as spied:
+        spied.setattr(FakeTmux, "server_absent", counting("server_absent"))
+        spied.setattr(FakeTmux, "listener", counting("listener"))
+        assert fleet_service.counted_on_stopped_servers() == 4
+    assert sorted(asked) == ["listener", "server_absent"], asked
+    # A tmux that cannot be asked is no evidence of a stopped server: none is said to be on one.
+    tmux.installed = False
+    assert fleet_service.counted_on_stopped_servers() == 0
+    tmux.installed = True
     reaped = runner.invoke(app, ["fleet", "reap", "--all", "--server-down"])
     assert reaped.exit_code == 0, reaped.output
     assert "4 lost" in reaped.output, reaped.output

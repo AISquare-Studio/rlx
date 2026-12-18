@@ -9810,7 +9810,8 @@ def counted_on_stopped_servers() -> int:
     lost its socket file is not one of them: that server may run on, its agent with it, and
     ``reap`` holds the row (reviewer-fu2, round 1, 3). ``fleet capacity`` says how many and
     names the word that records them; ``--all``, as the count is every project's. 0 where tmux
-    cannot be asked: a question that could not be put is no evidence of absence. One
+    cannot be asked: ``server_absent`` answers False for a question it could not put, the
+    promise ``reap``'s belt there says not to wrap again (reviewer-fu2, round 2, NIT 9). One
     :class:`~aisquare.core.tmux.SocketReads` for the call, so rows on one server ask it once."""
     config = settings()
     with store_session() as store:
@@ -9820,11 +9821,8 @@ def counted_on_stopped_servers() -> int:
     stopped = 0
     for placed in _placed_only(_resolve_all(rows, config)):
         address = placed.pane.address
-        if address not in absent:
-            try:
-                absent[address] = _server_at(address, config).server_absent()
-            except TmuxError:  # no evidence either way, as `reap` reads it
-                absent[address] = False
+        if address not in absent:  # False for every question it could not put: never raises
+            absent[address] = _server_at(address, config).server_absent()
         # `reap --server-down`'s own question of the row: held unless it cannot be running.
         if absent[address] and _unreached(placed, reads=reads) is None:
             stopped += 1
