@@ -636,7 +636,7 @@ and is refused them in Never Ask (`--auto`), the mode it starts in, where nobody
   `gh release delete --cleanup-tag`, `gh pr close --delete-branch` (or `-d`),
   `gh api -X DELETE` on a `git/refs/` path, or GraphQL's `deleteRef`;
 - merging a pull request: `gh pr merge`, `gh api -X PUT` on a `pulls/<n>/merge` path, or
-  GraphQL's `mergePullRequest` or `enablePullRequestAutoMerge`;
+  GraphQL's `mergePullRequest`, `enablePullRequestAutoMerge` or `enqueuePullRequest`;
 - deleting a whole repository: `gh repo delete`, `gh api -X DELETE repos/<owner>/<repo>`, or
   GraphQL's `deleteRepository`;
 - merging branches on the remote through the API: a POST to `repos/<owner>/<repo>/merges`
@@ -662,13 +662,17 @@ continued with a backslash, drops comments as a shell would, splits each command
 words, and reads every command in it: after `&&`, `;`, pipes and new lines; inside `if`,
 `while`, `until`, `for`, `case`, functions, `{ }` and `( )`; in `sh -c` and `bash -c`
 (whatever options come before or after the `-c`) and other shells' `-c` (`zsh`, `ksh`,
-`mksh`, `fish`, `csh`, `tcsh`, `nu`, `xonsh`), `eval`, `trap`, `$(…)` and backquotes, inside
-double quotes too; behind variable prefixes such as `GIT_SSH_COMMAND=…`, wrappers such as
-`env`, `sudo`, `setsid` or `flock`, the string `env -S` splits, `find -exec`, `script -c`,
-`su -c`, `npx -c`, `watch`, `hyperfine`, `nix-shell --run`, and `git -C <dir>`; in what git
-runs for `git submodule foreach`, `git rebase -x`, `git bisect run` and `git filter-branch`;
-in the command `ssh` runs on another machine and the one its `ProxyCommand` runs here, and
-what `tmux` types into a pane or runs; in PowerShell's `-Command` and cmd's `/c`; and behind
+`mksh`, `fish`, `csh`, `tcsh`, `nu`, `xonsh`), with options given together read as that
+shell reads them (bash, sh and dash take a word for each `o`, zsh and ksh the rest of the
+word, and another shell is read both ways); in `eval`, `trap`, `$(…)` and backquotes, inside
+double quotes too; behind variable prefixes, wrappers such as `env`, `sudo`, `setsid` or
+`flock`, the string `env -S` splits, `find -exec`, `script -c`, `su -c`, `npx -c`, `watch`,
+`hyperfine`, `nix-shell --run`, and `git -C <dir>`; in what git runs for
+`git submodule foreach`, `git rebase -x`, `git bisect run` and `git filter-branch`, and the
+commands git's settings name (`GIT_SSH_COMMAND`, `GIT_EDITOR`, `GIT_PAGER` and the like, set
+before a command or exported); in the command `ssh` runs on another machine and the one its
+`ProxyCommand` runs here (and `scp`'s, `sftp`'s and `rsync -e`'s), and what `tmux` types into
+a pane or runs; in PowerShell's `-Command` and cmd's `/c`; and behind
 a launcher it has no list for, such as `uv run git push -f` or `poetry run`, from the `git`,
 `gh` or `sh -c` among its words, with what a pipe or a here-document feeds the launcher
 (`docker exec -i c sh`, `uv run python -`, and `ssh host python3 -`). It reads short options
@@ -692,8 +696,10 @@ where it can't know, it asks (see below). When it finds one of the commands abov
   `config.toml` (a `[permission]` that writes `rules = [...]` inline can't take it), the
   hook refuses too, and the reason names what's missing.
 - Once a session has run in Never Ask, rlx reads it as Never Ask for the rest of that
-  session, even after a switch back to asking, which rlx can't be sure Kimi Code made.
-  Start a new session to be asked again.
+  session, even after a switch back to asking, which rlx can't be sure Kimi Code made, and
+  whatever another of the session's records says. Two records that give one agent two other
+  modes leave its mode unknown, which is refused as above. Start a new session to be asked
+  again.
 - The no-op line works in bash and sh, which is where Kimi Code runs Bash commands: bash or
   `/bin/sh`, and Git Bash on Windows. If `KIMI_SHELL_PATH` points Kimi Code at another
   program on Windows, the hook refuses these commands instead.
@@ -709,12 +715,16 @@ harmless command rather than let through one it can't read:
   `$CMD`, `eval $CMD`, `bash -c "$CMD"`, `eval "$(printf …)"`, `source <(…)`, `bash <(…)`, a
   shell fed by `xargs`. A program at a path under a variable, such as `"$VENV/bin/python"`,
   counts as that program, as `./bin/python` would;
-- `git $CMD` or `gh pr $ACTION`, `xargs` or `parallel` feeding `git` or `gh`, a script fed
-  to a shell on stdin, a GraphQL query read from a file, stdin or a variable (a JSON body is
-  read as GitHub decodes it, escapes and all), a `curl` config file (`-K`), and text it
-  can't split into words that names `git` or `gh`, or an HTTP client beside GitHub's API or
-  a write to a URL in a variable. An API path is read as GitHub routes it: percent-escapes
-  decoded, and `repositories/<id>` as the repository;
+- `git $CMD` or `gh pr $ACTION`, `xargs` or `parallel` feeding `git` or `gh`, a GraphQL
+  query read from a file, stdin or a variable (a JSON body is read as GitHub decodes it,
+  escapes and all), a `curl` config file (`-K`), and text it can't split into words that
+  names `git` or `gh`, or an HTTP client beside GitHub's API or a write to a URL in a
+  variable. An API path is read as GitHub routes it and curl sends it: percent-escapes
+  decoded, `.` and `..` taken out, and `repositories/<id>` as the repository;
+- a script fed to a shell or to another language on stdin (a pipe, `< <(…)`, `/dev/stdin`),
+  or written to a file and run in the same command, a `git config` value or a
+  `git clone -c` setting that runs a command, when the text names `git` and `push`, `gh`
+  and a merge or delete, or a write to GitHub's API;
 - a brace list in the words of a `git push`, a git setting or a `gh` command (outside the
   text of a field, a query, a body or a title), such as `git push origin {main,dev}`: read
   as the shell expands it, and asked about too;
@@ -729,7 +739,8 @@ harmless command rather than let through one it can't read:
 - an API request whose method is a variable, such as `gh api -X "$METHOD"`, on a path some
   method rewrites or deletes;
 - a `DELETE`, `PATCH`, `PUT` or `POST` (or a body) through `curl`, `wget` or `http` to a URL
-  in a variable, such as `curl -X DELETE "$API/git/refs/heads/main"`. Under Never Ask the
+  in a variable, such as `curl -X DELETE "$API/git/refs/heads/main"`, or through `curl` to a
+  URL it expands itself (a `{…}` set or a `[…]` range, without `-g`). Under Never Ask the
   refusal says to write the URL out;
 - a script nested more than six deep (`eval` in `eval` in …), whatever it holds; a command
   of more than 32,768 characters, which rlx doesn't read at all; and one that would take rlx
