@@ -11523,7 +11523,8 @@ class _Listing:
     revive_marks: Mapping[str, revive.Mark] = field(default_factory=dict)
     """Every killed row's revive mark, by row id (``services.revive``, PK1)."""
     revive_held: bool = False
-    """Whether a revive hold is in force (``revive.hold_revives``: a shutdown going on)."""
+    """Whether nothing of this project comes back now: a revive hold is in force
+    (``revive.hold_revives``: a shutdown going on), or the project is paused."""
 
 
 NOT_RESTARTED_WINDOW = timedelta(hours=1)
@@ -11644,18 +11645,38 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         _failed_turns(store, agents, {**by_id, **sessions}),
         _not_restarted(store, agents, _now()),
         _parked_rows(store, agents),
-        *_revive_reads(store),
+        *_revive_reads(store, current, agents),
     )
 
 
-def _revive_reads(store: ContextStore) -> tuple[dict[str, revive.Mark], bool]:
-    """What a listing flags its killed rows by (:func:`_with_revives`): the revive marks and
-    whether a hold is in force. A store that cannot say flags nothing: the rows raise the
-    needs they always did."""
+def _revive_reads(
+    store: ContextStore, project: ProjectInfo, agents: Sequence[FleetAgent]
+) -> tuple[dict[str, revive.Mark], bool]:
+    """What a listing flags its killed rows by (:func:`_with_revives`): the revive marks, and
+    whether nothing comes back now: a hold in force, or the project paused (the owner's pause
+    holds rlx's starts as well, so its killed rows read crashed, never ``reviving``). The pause
+    is read only for a listing with a killed row. A store that cannot say flags nothing: the
+    rows raise the needs they always did."""
     try:
-        return revive.revive_marks(store), revive.revive_held(store, _now()) is not None
+        marks = revive.revive_marks(store)
+        held = revive.revive_held(store, _now()) is not None
+        killed = any(
+            row.ended_by == "died" and revive.killed_by_signal(row.exit_status) for row in agents
+        )
+        return marks, held or (killed and _pause_holds_revives(store, project))
     except sqlite3.Error:
         return {}, False
+
+
+def _pause_holds_revives(store: ContextStore, project: ProjectInfo) -> bool:
+    """Whether ``project`` is paused, read in ``store`` as :func:`is_paused` reads it: a
+    board that cannot be read says not paused."""
+    if not orchestrator.team_enabled():
+        return False
+    try:
+        return bool(_pause_where_on(project, _team().board_signals_in(store)))
+    except Exception:
+        return False
 
 
 def _parked_rows(store: ContextStore, agents: Sequence[FleetAgent]) -> dict[str, str]:

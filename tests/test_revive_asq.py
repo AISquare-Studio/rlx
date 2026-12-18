@@ -137,13 +137,18 @@ def test_a_batch_is_said_once_and_one_from_before_asq_started_never(
         for _ in range(3):  # every frame reads it while it is news: said once
             app.refresh_data()
             await settle(app)
+        # The same batch, widened by a later look (a kill folded in): news of its own.
+        shown[0] = _notice(opened + timedelta(seconds=1), killed=4, back=4)
+        app.refresh_data()
+        await settle(app)
         shown[0] = _notice(opened + timedelta(seconds=2), notice_id="rvv_two", back=1, left=2)
         app.refresh_data()
         await settle(app)
 
     drive(go)
-    assert [severity for _, severity in said] == ["information", "warning"], said
+    assert [severity for _, severity in said] == ["information", "information", "warning"], said
     assert said[0][0].startswith("3 agents were killed at ") and said[0][0].endswith(
         "; rlx brought them back."
     ), said
-    assert "2 were killed again soon after and wait for you." in said[1][0], said
+    assert said[1][0].startswith("4 agents were killed at "), said
+    assert "2 were killed again soon after and wait for you." in said[2][0], said

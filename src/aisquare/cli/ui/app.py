@@ -1933,7 +1933,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._power_saver_worker: Worker[object] | None = None
         self._revive_worker: Worker[object] | None = None
         self._revive_said: set[str] = set()
-        """The batches of killed agents this asq has said (``FleetApp._say_revived``)."""
+        """The batches of killed agents this asq has said, each as what became of it
+        (``revive.Notice.said_as``, ``FleetApp._say_revived``)."""
         self._opened_at = datetime.now(UTC)
         """When this asq started: a batch from before it is not news to say."""
         """The headroom read in flight, or the last one; only one runs at a time."""
@@ -2247,9 +2248,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """A batch of killed agents rlx brought back, said once (PK1): ``9 agents were killed at
         11:01; rlx brought them back.`` Not one from before this asq started, which the person
         could not have missed here; one that leaves an agent for the person as a warning."""
-        if notice.id in self._revive_said or notice.at < self._opened_at:
+        if notice.said_as in self._revive_said or notice.at < self._opened_at:
             return
-        self._revive_said.add(notice.id)
+        self._revive_said.add(notice.said_as)
         whole = not notice.left and notice.back >= notice.killed
         severity: SeverityLevel = "information" if whole else "warning"
         self.notify(notice.in_words(), severity=severity, timeout=10, markup=False)

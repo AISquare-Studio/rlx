@@ -30,6 +30,7 @@ from aisquare.core.agent_adapters.claude_code import (
     KILL_GUARD_WITHHELD,
     ClaudeCodeAdapter,
 )
+from aisquare.core.agent_adapters.claude_shared import ClaudeSharedMemory
 from aisquare.core.config import FleetRoleSettings, FleetSettings, split_tool_list
 from aisquare.core.kill_guard import DENY_RULES, SAFE_WAY, decision, main, refusal
 from tests.test_kimi_fleet import _kimi, _launch, launched
@@ -546,3 +547,44 @@ def test_a_team_spawn_session_carries_both_layers() -> None:
     hooks = _settings_of(flags)["hooks"]["PreToolUse"]
     assert [entry["matcher"] for entry in hooks] == ["Bash|Monitor"]
     assert "aisquare.core.kill_guard" in hooks[0]["hooks"][0]["command"]
+
+
+def _outside_cmd_quotes(line: str) -> str:
+    """What cmd.exe reads outside quotes in ``line``: its quote state flips at every double
+    quote, a backslash before it or not (``\\"`` is the C runtime's escape, not cmd's)."""
+    outside: list[str] = []
+    quoted = False
+    for char in line:
+        if char == '"':
+            quoted = not quoted
+        elif not quoted:
+            outside.append(char)
+    return "".join(outside)
+
+
+@pytest.mark.parametrize("role", ["coder", "manager"])
+def test_the_launch_line_reaches_a_claude_cmd_shim_whole(role: str) -> None:
+    """On Windows, ``rlx launch`` runs Claude Code with ``subprocess``, which quotes the line
+    for a ``claude.cmd`` shim that cmd.exe then reads. The guard's matcher (``Bash|Monitor``)
+    once stood outside cmd's quotes there, cut the line at its ``|``, and the agent never
+    started: every cmd.exe special character is a JSON escape in the settings now, which
+    Claude Code parses as the same settings."""
+    policy = harness.tool_policy(role, binary="claude", args=[], fleet=FleetSettings())
+    memory = ClaudeSharedMemory().apply(policy.args, [], Path("/shared/memory"))
+    assert memory is not None
+    line = subprocess.list2cmdline(["claude.cmd", *memory])
+    assert not set(_outside_cmd_quotes(line)) & set("|&<>^%!"), line
+    settings = _settings_of(memory)
+    assert settings["hooks"] == ClaudeCodeAdapter().kill_guard_settings()["hooks"]
+    assert settings["hooks"]["PreToolUse"][0]["matcher"] == "Bash|Monitor"
+    assert settings["autoMemoryDirectory"] == str(Path("/shared/memory"))
+
+
+def test_a_launch_with_no_settings_of_its_own_gets_the_memory_alone_escaped_too() -> None:
+    """A launch whose policy carries no ``--settings`` (a wrapper binary's, whose policy is
+    withheld) gets the shared memory's own, written the same cmd.exe-safe way."""
+    shared = Path("/shared/50%|off")
+    memory = ClaudeSharedMemory().apply(["--model", "sonnet"], [], shared)
+    assert memory is not None and memory[:3] == ["--model", "sonnet", "--settings"]
+    assert not set(memory[3]) & set("|&<>^%!"), memory[3]
+    assert json.loads(memory[3]) == {"autoMemoryDirectory": str(shared)}

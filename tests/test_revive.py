@@ -10,12 +10,14 @@ one notice for the batch.
 
 from __future__ import annotations
 
+import signal
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from aisquare.cli import watch as watch_ui
 from aisquare.cli.ui import board as board_ui
 from aisquare.core import event_time
 from aisquare.core import store as store_module
@@ -33,6 +35,7 @@ from tests.test_fleet_service import (
     FakeTmux,
     _add_task,
     _become,
+    _board_events,
     _coder,
     _command,
     _events,
@@ -141,6 +144,12 @@ def test_three_agents_killed_by_sigterm_come_back_once_resuming_their_sessions(
     assert len(own) == 3 and all(
         "brought back by rlx (a signal from outside rlx ended it)" in line for line in own
     ), own
+    # Its author is rlx, never the owner, the agents' `cli` or asq's "you": nobody wrote it.
+    (batch,) = [event for event in _board_events(project, "restarted") if event.text == said]
+    assert team_service.event_line(batch, {}, names={}).startswith("rlx restarted: "), batch
+    assert team_service.event_line(batch, {}).startswith("rlx restarted: "), batch
+    assert watch_ui._who(batch, {}, {})[1] == "rlx"
+    assert revive.ACTOR in team_service.RLX_ACTORS
     notice = revive.current_notice(killed_at + timedelta(seconds=21))
     assert notice is not None and notice.in_words(now=killed_at) == said
 
@@ -190,7 +199,7 @@ class _Frozen(datetime):
         return cls.fromisoformat(cls.at.isoformat())
 
 
-@pytest.mark.parametrize("status", [SIGKILL, SIGHUP, 130, 131])
+@pytest.mark.parametrize("status", [SIGKILL, SIGHUP])
 def test_every_signal_one_process_ends_another_with_is_a_kill(
     tmux: FakeTmux,
     claude_on_path: Path,
@@ -205,7 +214,27 @@ def test_every_signal_one_process_ends_another_with_is_a_kill(
     assert _at(now, NOW + timedelta(seconds=20)).back == 1
 
 
-def test_a_sigkilled_pane_reads_137_from_tmux() -> None:
+@pytest.mark.parametrize("status", [130, 131])
+def test_a_signal_a_terminal_key_sends_may_be_the_persons_quit_and_stays_down(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    status: int,
+) -> None:
+    """SIGINT and SIGQUIT are what a terminal sends for Ctrl-C and Ctrl-\\ before Claude
+    Code's prompt takes the keyboard: a person's quit, which rlx never undoes."""
+    agent = _transcribed(project, tmp_path)
+    started = len(tmux.spawned)
+    _kill(tmux, project, agent, status=status)
+    assert _at(now, NOW + timedelta(seconds=20)).revived == []
+    assert len(tmux.spawned) == started
+    assert not revive.killed_by_signal(status)
+
+
+def test_a_sigkilled_pane_reads_137_from_tmux(monkeypatch: pytest.MonkeyPatch) -> None:
     """tmux leaves ``pane_dead_status`` empty for a process a signal ended, and says the signal
     in ``pane_dead_signal``: read as 128 plus it, as a shell says it."""
     assert tmux_module._dead_status("143:") == 143
@@ -213,6 +242,11 @@ def test_a_sigkilled_pane_reads_137_from_tmux() -> None:
     assert tmux_module._dead_status(":kill") == 137
     assert tmux_module._dead_status(":HUP") == 129
     assert tmux_module._dead_status(":SIGINT") == 130
+    # Windows' Python has no SIGKILL in `signal`: the POSIX names are read from rlx's own table.
+    monkeypatch.delattr(signal, "SIGKILL", raising=False)
+    monkeypatch.delattr(signal, "SIGHUP", raising=False)
+    assert tmux_module._dead_status(":kill") == 137
+    assert tmux_module._dead_status(":SIGHUP") == 129
     assert tmux_module._dead_status(":9") == 137, "a tmux that knows no name says the number"
     assert tmux_module._dead_status(":15") == 143
     assert tmux_module._dead_status(":nonsense") is None
@@ -302,10 +336,14 @@ def test_a_paused_project_keeps_its_killed_agent_down_until_it_resumes(
     assert _at(now, NOW + timedelta(seconds=20)).revived == []
     assert _at(now, NOW + timedelta(seconds=40)).revived == []
     assert len(tmux.spawned) == started and _live_labels(project) == []
+    # Its row says what is true: rlx is not bringing it back while the pause holds.
+    status = _statuses(project)[agent.id]
+    assert not status.reviving and needs.agent_need(status) is not None, status
     with store_session() as store:
         assert agent.id not in revive.revive_marks(store), "unmarked: the pause's, no refusal"
 
     fleet_service.resume(project)
+    assert _statuses(project)[agent.id].reviving, "resumed: rlx brings it back"
     assert _at(now, NOW + timedelta(seconds=60)).back == 1
     assert _live_labels(project) == [agent.label]
 
@@ -545,6 +583,79 @@ def test_a_batch_waits_for_the_burst_guard_and_comes_back_whole(
     assert (
         last.notice.in_words(now=NOW)
         == f"3 agents were killed at {_clock(NOW)}; rlx brought them back."
+    )
+    # Its comeback is news: a line of its own, dated by its death, and a toast of its own.
+    comeback = f"1 agent was killed at {_clock(NOW)}; rlx brought it back."
+    assert comeback in _events(project, "restarted")
+    assert last.notice.said_as != first.notice.said_as
+
+
+def test_a_retry_still_held_is_no_news_and_its_comeback_is(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    """A killed agent held for room is tried again each time its hold passes: a retry still
+    held writes no line and changes nothing asq says; the look that brings it back does."""
+    agent = _transcribed(project, tmp_path)
+    _kill(tmux, project, agent)
+    refusals = [0]
+
+    def busy(*args: Any, **kwargs: Any) -> Any:
+        refusals[0] += 1
+        raise fleet_service.CapacityRefused("capacity_busy", "the machine is busy")
+
+    def said() -> list[str]:
+        return sorted(line for line in _events(project, "restarted") if " killed " in line)
+
+    now[0] = NOW + timedelta(seconds=20)
+    held = revive.look_for_killed(now=now[0], restart=busy)
+    assert held.notice is not None and [one.outcome for one in held.revived] == ["held"]
+    lines = said()
+    assert lines == [f"1 agent was killed at {_clock(NOW)}; rlx brings it back as the machine "
+                     "has room."]  # fmt: skip
+
+    now[0] += revive.HELD_RETRY + timedelta(seconds=5)
+    again = revive.look_for_killed(now=now[0], restart=busy)
+    assert refusals == [2] and [one.outcome for one in again.revived] == ["held"]
+    assert said() == lines, "still held: no news"
+    assert again.notice is not None and again.notice.said_as == held.notice.said_as
+
+    now[0] += revive.HELD_RETRY + timedelta(seconds=5)
+    back = revive.look_for_killed(now=now[0])
+    assert back.back == 1 and back.notice is not None
+    assert said() == sorted([*lines, f"1 agent was killed at {_clock(NOW)}; rlx brought it back."])
+    assert back.notice.said_as != held.notice.said_as
+
+
+def test_a_kill_folded_into_an_earlier_batch_reads_its_own_time(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    early = [_transcribed(project, tmp_path) for _ in range(2)]
+    late = _transcribed(project, tmp_path)
+    _kill(tmux, project, *early)
+    first = _at(now, NOW + timedelta(seconds=20))
+    assert first.back == 2 and first.notice is not None
+
+    later = NOW + timedelta(seconds=90)
+    now[0] = later
+    _kill(tmux, project, late)
+    folded = _at(now, later + timedelta(seconds=20))
+    assert folded.back == 1 and folded.notice is not None
+    assert folded.notice.id == first.notice.id, "one batch"
+    assert folded.notice.in_words(now=later) == (
+        f"3 agents were killed between {_clock(NOW)} and {_clock(later)}; rlx brought them back."
+    )
+    assert f"1 agent was killed at {_clock(later)}; rlx brought it back." in _events(
+        project, "restarted"
     )
 
 

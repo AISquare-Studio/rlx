@@ -7,8 +7,8 @@ person noticed. This module does what the person did, for a death no stop explai
 **What comes back** (:func:`_candidate`): an agent whose row the fleet recorded as died
 (``ended_by`` ``died``, never ``stopped`` or paused: a ``fleet stop``, Stop all, a shutdown,
 auto-stop, a pause, a reap of a stopped row or a hand-over is rlx's or the person's own),
-with an exit status a signal from outside gives (:data:`KILLED_STATUSES`: SIGHUP, SIGINT,
-SIGQUIT, SIGKILL, SIGTERM, as 128 plus the signal), its window still standing on its tmux
+with an exit status a signal from outside gives (:data:`KILLED_STATUSES`: SIGHUP, SIGKILL,
+SIGTERM, as 128 plus the signal), its window still standing on its tmux
 server (the live listing's 💤 row: a logout, a reboot or a server that went down takes the
 windows with it, and nothing of that is brought back), still its label's newest row, its
 task open and its project not fleet-paused. Not before :data:`AFTER` has passed since its
@@ -62,13 +62,17 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-_SIGNALS = {"SIGHUP": 1, "SIGINT": 2, "SIGQUIT": 3, "SIGKILL": 9, "SIGTERM": 15}
-"""The signals one process sends another to end it, by their POSIX numbers (the same on macOS
-and Linux; never read from ``signal``, which has no SIGKILL on Windows)."""
+_SIGNALS = {"SIGHUP": 1, "SIGKILL": 9, "SIGTERM": 15}
+"""The signals only another process sends to end an agent, by their POSIX numbers (the same on
+macOS and Linux; never read from ``signal``, which has no SIGKILL on Windows). Not SIGINT or
+SIGQUIT: a terminal sends those for a person's Ctrl-C and Ctrl-\\ whenever it is not in raw
+mode (the moments before Claude Code's prompt takes the keyboard), so a 130 or 131 may be the
+person's quit. At its prompt, Claude Code ends with 0 for a double Ctrl-C and for ``/exit``
+(``tests/test_claude_native.py``)."""
 KILLED_STATUSES: frozenset[int] = frozenset(128 + number for number in _SIGNALS.values())
-"""The exit statuses an agent ended from outside dies with: ``129``, ``130``, ``131``, ``137``,
-``143``. A crash of its own (SIGSEGV, SIGABRT) or a failing exit is not one: it reads crashed,
-as it always did, and Restart is the person's."""
+"""The exit statuses an agent ended from outside dies with: ``129``, ``137`` and ``143``. A
+crash of its own (SIGSEGV, SIGABRT), a failing exit or a 130 is not one: it reads crashed, as
+it always did, and Restart is the person's."""
 
 AFTER = timedelta(seconds=15)
 """How long after its death an agent is brought back: what a logout or a shutdown takes to end
@@ -710,11 +714,19 @@ class Notice:
     labels: tuple[str, ...] = ()
     """Its agents, ``<project id>:<label>``: a later death of one of them is news of its own."""
     boards: tuple[str, ...] = ()
-    """The boards its line was written on: each said once."""
+    """The boards a line of it was written on."""
+    last_killed_at: datetime | None = None
+    """Its last death, when a later look widened it: the words then span the two."""
 
     @property
     def held(self) -> int:
         return len(self.held_rows)
+
+    @property
+    def said_as(self) -> str:
+        """What asq says it once by: the batch and what became of it. A later look that
+        brings a held agent back, or folds in a kill, is news; a retry still held is not."""
+        return f"{self.id}/{self.killed}/{self.back}/{self.held}/{self.left}"
 
     def in_words(self, *, now: datetime | None = None) -> str:
         """The batch in plain words (:func:`batch_said`)."""
@@ -733,6 +745,9 @@ class Notice:
                 "rows": list(self.rows),
                 "labels": list(self.labels),
                 "boards": list(self.boards),
+                "last_killed_at": (
+                    self.last_killed_at.isoformat() if self.last_killed_at is not None else None
+                ),
             }
         )
 
@@ -753,6 +768,11 @@ def _decode_notice(raw: str | None) -> Notice | None:
             rows=tuple(str(one) for one in data.get("rows", ())),
             labels=tuple(str(one) for one in data.get("labels", ())),
             boards=tuple(str(one) for one in data.get("boards", ())),
+            last_killed_at=(
+                datetime.fromisoformat(data["last_killed_at"])
+                if data.get("last_killed_at")
+                else None
+            ),
         )
     except (ValueError, KeyError, TypeError):
         return None
@@ -768,10 +788,13 @@ def batch_said(notice: Notice, *, now: datetime | None = None) -> str:
     has room.``; with some left, ``…; 2 were killed again soon after and wait for you.``"""
     count, back, held, left = notice.killed, notice.back, notice.held, notice.left
     when = event_time.stamp(notice.killed_at, now=now)
+    last = notice.last_killed_at
+    until = event_time.stamp(last, now=now) if last is not None else when
+    spanned = f"between {when} and {until}" if until != when else f"at {when}"
     if left >= count:
         them = ("it", "it waits") if count == 1 else ("them", "they wait")
         return (
-            f"{_agents(count)} killed again at {when}, soon after rlx brought {them[0]} back; "
+            f"{_agents(count)} killed again {spanned}, soon after rlx brought {them[0]} back; "
             f"{them[1]} for you."
         )
     one = count == 1
@@ -794,7 +817,7 @@ def batch_said(notice: Notice, *, now: datetime | None = None) -> str:
             else f"{left} were killed again soon after and wait"
         )
         tail = f"{tail.removesuffix('.')}; {again} for you."
-    return f"{_agents(count)} killed at {when}; {tail}"
+    return f"{_agents(count)} killed {spanned}; {tail}"
 
 
 _SAID: frozenset[str] = frozenset({"back", "held", "left"})
@@ -814,14 +837,22 @@ def _say_the_batch(revived: Sequence[Revived], now: datetime) -> Notice | None:
         return sum(1 for one in counted if one.outcome == outcome)
 
     first = min(one.row.ended_at or now for one in counted)
+    last = max(one.row.ended_at or now for one in counted)
     seen = {one.row.id for one in counted}
     labels = {_label_key(one.row) for one in counted}
     held = {one.row.id for one in counted if one.outcome == "held"}
     try:
         with store_session() as store:
             base = _decode_notice(store.get_meta(_NOTICE))
+            news: Sequence[Revived] = counted
             if base is not None and _widens(base, counted, first):
                 rows = {*base.rows, *seen}
+                # A retry still held for room is no news: its line was written when it was held.
+                news = [
+                    one
+                    for one in counted
+                    if not (one.outcome == "held" and one.row.id in base.held_rows)
+                ]
                 notice = Notice(
                     id=base.id,
                     at=now,
@@ -833,6 +864,7 @@ def _say_the_batch(revived: Sequence[Revived], now: datetime) -> Notice | None:
                     rows=tuple(sorted(rows)),
                     labels=tuple(sorted({*base.labels, *labels})),
                     boards=base.boards,
+                    last_killed_at=max(base.last_killed_at or base.killed_at, last),
                 )
             else:
                 notice = Notice(
@@ -845,8 +877,9 @@ def _say_the_batch(revived: Sequence[Revived], now: datetime) -> Notice | None:
                     held_rows=tuple(sorted(held)),
                     rows=tuple(sorted(seen)),
                     labels=tuple(sorted(labels)),
+                    last_killed_at=last,
                 )
-            notice = replace(notice, boards=_board_lines(store, notice, counted, now))
+            notice = replace(notice, boards=_board_lines(store, notice, news, now))
             store.set_meta(_NOTICE, notice.as_json())
             return notice
     except Exception:  # the courtesy, never the revive
@@ -868,9 +901,11 @@ def _widens(base: Notice, counted: Sequence[Revived], first: datetime) -> bool:
 def _board_lines(
     store: ContextStore, notice: Notice, revived: Sequence[Revived], now: datetime
 ) -> tuple[str, ...]:
-    """The batch's line on each board an agent of it was killed on that has not had it: that
-    board's share of the batch, in the board's ``restarted`` kind, by rlx. Each agent's own
-    restart says it came back beside (``fleet.restart``'s line). The boards said, now."""
+    """This look's news of the batch (``revived``) on each board an agent of it was killed on:
+    that board's share, dated by its own agents' deaths, in the board's ``restarted`` kind, by
+    rlx. A held agent that comes back later, or a kill a later look folds in, is a line of its
+    own then. Each agent's own restart says it came back beside (``fleet.restart``'s line).
+    Every board a line of the batch was written on, now."""
     from aisquare.services import fleet
 
     per_board: dict[str, list[Revived]] = {}
@@ -878,19 +913,20 @@ def _board_lines(
         per_board.setdefault(fleet._board_of_row(one.row), []).append(one)
     said_on = list(notice.boards)
     for board, ones in per_board.items():
-        if board in said_on:
-            continue
+        deaths = [one.row.ended_at or now for one in ones]
         share = Notice(
             id=notice.id,
             at=now,
-            killed_at=notice.killed_at,
+            killed_at=min(deaths),
+            last_killed_at=max(deaths),
             killed=len(ones),
             back=sum(1 for one in ones if one.outcome == "back"),
             left=sum(1 for one in ones if one.outcome == "left"),
             held_rows=tuple(one.row.id for one in ones if one.outcome == "held"),
         )
         fleet._team()._emit(store, board, "restarted", batch_said(share, now=now), actor=ACTOR)
-        said_on.append(board)
+        if board not in said_on:
+            said_on.append(board)
     return tuple(said_on)
 
 

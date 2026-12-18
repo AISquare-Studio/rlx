@@ -938,17 +938,37 @@ def _dead_status(value: str) -> int | None:
     return 128 + killed if killed is not None and killed > 0 else None
 
 
+_POSIX_SIGNALS = {
+    "HUP": 1,
+    "INT": 2,
+    "QUIT": 3,
+    "ILL": 4,
+    "TRAP": 5,
+    "ABRT": 6,
+    "KILL": 9,
+    "SEGV": 11,
+    "PIPE": 13,
+    "ALRM": 14,
+    "TERM": 15,
+}
+"""The signals whose numbers POSIX fixes, the same on macOS and Linux, by tmux's name for each:
+read from here, not ``signal``, which has no SIGKILL on Windows' Python."""
+
+
 def _signal_number(said: str) -> int | None:
     """``#{pane_dead_signal}`` as a number: tmux says the signal's name (``term`` on macOS's
-    tmux 3.8, from the system's own table), or its number where it knows no name. A name is
-    read in this machine's table, which is tmux's own (the server runs here)."""
+    tmux 3.8, from the system's own table), or its number where it knows no name. A name POSIX
+    numbers is read from :data:`_POSIX_SIGNALS`, any other in this machine's table, which is
+    tmux's own (the server runs here)."""
     said = said.strip()
     if not said:
         return None
     if said.isdigit():
         return int(said)
-    name = said.upper()
-    number = getattr(signal, name if name.startswith("SIG") else f"SIG{name}", None)
+    name = said.upper().removeprefix("SIG")
+    if name in _POSIX_SIGNALS:
+        return _POSIX_SIGNALS[name]
+    number = getattr(signal, f"SIG{name}", None)
     return int(number) if isinstance(number, int) else None
 
 

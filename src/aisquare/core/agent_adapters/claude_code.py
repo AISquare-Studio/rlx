@@ -22,7 +22,11 @@ from aisquare.core.agent_adapters.claude_screen import (
     raised_dialog,
     suspended_showing,
 )
-from aisquare.core.agent_adapters.claude_shared import SHARE_PARTS, ClaudeSharedMemory
+from aisquare.core.agent_adapters.claude_shared import (
+    SHARE_PARTS,
+    ClaudeSharedMemory,
+    settings_json,
+)
 from aisquare.core.agent_adapters.mcp_servers import ClaudeCodeMcp
 from aisquare.core.agent_adapters.types import (
     AgentCapabilities,
@@ -731,7 +735,7 @@ class ClaudeCodeAdapter:
             if listing == "names":
                 settings.update(json.loads(SKILL_NAMES_SETTINGS))
             settings.update(self.kill_guard_settings())
-            flags += ["--settings", json.dumps(settings)]
+            flags += ["--settings", settings_json(settings)]
         return harness.ToolPolicy(
             args=flags, notes=notes, denied=sorted(denied), skill_listing=listing, applied=True
         )

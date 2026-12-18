@@ -52,7 +52,7 @@ from aisquare.core.kill_guard import DENY_RULES
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import FleetAgent, ProjectInfo, TeamSession
-from aisquare.services import fleet, team
+from aisquare.services import fleet, revive, team
 from tests.conftest import _PRIVATE_FLEETS
 
 AGENT = "claude-code"
@@ -1118,6 +1118,33 @@ def _group_below(root: int) -> tuple[int, bool]:
         return False
 
     return group, all(below(pid) for pid, _, pgid in rows if pgid == group)
+
+
+@pytest.mark.parametrize("quit_with", ["ctrl-c twice", "/exit"])
+def test_a_person_quitting_real_claude_code_is_never_read_as_killed(
+    native: Native, quit_with: str
+) -> None:
+    """PK1: rlx brings back an agent a signal from outside ended, by its exit status. A person
+    quitting Claude Code at its prompt must never read as one: the status the fleet records
+    for the ways a person quits is not a killed one, so rlx leaves the agent down."""
+    receipt = native.spawn()
+    pane = receipt.agent.pane_id
+    native.ready(pane)
+    if quit_with == "/exit":
+        native.type(pane, "/exit")
+    else:
+        native.srv.send_keys(pane, "C-c")
+        time.sleep(0.5)
+        native.srv.send_keys(pane, "C-c")
+
+    def ended() -> FleetAgent | None:
+        fleet.list_agents(native.project)  # a listing records the death
+        row = native.row(receipt.agent.id)
+        return row if row.ended_at is not None else None
+
+    row = native.until(ended, 30, f"the agent's end after {quit_with}", pane)
+    print(f"PK1 evidence: {quit_with} -> exit_status={row.exit_status} ended_by={row.ended_by}")
+    assert not revive.killed_by_signal(row.exit_status), (quit_with, row.exit_status)
 
 
 @options(allow=("Bash(kill:*)",))
