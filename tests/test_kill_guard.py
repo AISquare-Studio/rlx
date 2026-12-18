@@ -349,6 +349,7 @@ EVERYDAY = [
     "pgrep -fl x 2>/dev/null; ps aux | grep x >/dev/null 2>&1; kill $(cat run.pid)",
     "( make ) > log; kill $(cat run.pid); ps aux | grep x; read P < <(cat a.pid); kill $P",
     "pgrep -fl x 2> errors.log; kill $(cat run.pid)",
+    "pgrep -fl x >&2; kill $(cat run.pid)",
     "f() { date; }; f; ( make ) > log; kill $(cat run.pid); ps aux | grep x",
     # nor does what a line writes of anything else make it one
     "P=80; lsof -i :$P; ./s & echo $! > s.pid; curl -s a:$P/up > up.json; kill $(cat s.pid)",
@@ -439,6 +440,8 @@ NEWLY_READ = [
     'CMD="ls\npkill x"; sh -c "set -e; $CMD"',
     'S="ls; pkill x"; bash <<< "$S"',
     'S="ls; pkill x"; bash <<EOF\n$S\nEOF',
+    'S="; pkill x"; bash <<EOF\nls $S\nEOF',
+    "f() { $1 <<EOF\n$2\nEOF\n}; f bash 'a; pkill x'",
     'S="ls; pkill x"; watch -n1 "$S"',
     'S="ls; pkill x"; su me -c "$S"',
     'S="ls; pkill x"; trap "$S" EXIT',
@@ -453,6 +456,11 @@ NEWLY_READ = [
     'K="kill"; K="$K -9"; $K -1',
     "T=-; T+=1; kill -9 $T",
     'if a; then R=echo; else R=sudo; fi; R+=" pkill"; R+=" x"; $R',
+    'if a; then R=nohup; else R=echo; fi; R+=" pkill x"; $R',
+    'R=echo; R="${R:-sudo} pkill x"; $R',
+    # a name read once, and given another value after
+    "A=ls; $A; A=pkill; $A x",
+    'a=(ls); bash -c "${a[*]}"; a=(pkill x); bash -c "${a[*]}"',
     'R="cd /tmp"; R+=" && pgrep x"; R+=" | xargs kill"; bash -c "$R"',
     'a=(sh -c); a+=("pkill x"); "${a[@]}"',
     # a shell's options end at a lone `-`, and `+n` undoes `-n`
@@ -464,6 +472,8 @@ NEWLY_READ = [
     "fish -C 'pkill x'",
     "fish --init-command 'pkill x' f.fish",
     "$SHELL -c 'pkill x'",
+    "$SHELL +oc errexit 'pkill x'",
+    "$SHELL -Oc 'pkill x'",
     # a shell by its own name for itself, and what a `-c` script is given as its `$0`
     "$0 -c 'pkill x'",
     "echo 'pkill x' | $0",
@@ -734,6 +744,9 @@ def test_many_values_are_read_one_by_one_when_together_they_are_too_many() -> No
     assert refusal(f'{sets}; S="ls; pkill x"; bash -c "echo {shown}; $S"') is not None
     assert refusal(f'{sets}; K=pkill; bash -c "echo {shown}; $K x"') is not None
     assert refusal(f'{sets}; S="&& pkill x"; bash -c "echo {shown} $S"') is not None
+    two = "; ".join(f"{name}={value}" for name in "abcdefghi" for value in (1, 2))
+    joined = "".join(f"${name}" for name in "abcdefghi")
+    assert refusal(f'{two}; D="{joined}"; $D x') is not None, "never read as nothing"
 
 
 def test_a_long_heredoc_beside_a_picker_is_only_what_its_file_holds() -> None:
