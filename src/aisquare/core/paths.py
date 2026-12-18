@@ -1080,6 +1080,33 @@ def star_state_path() -> Path:
     return aisquare_home() / "star.json"
 
 
+def share_dir() -> Path:
+    """*Your week*'s folder (``services.share``): when rlx may point it out (``share.json``), the
+    last picture copied, and the folder its own agent works in. Kept on this machine alone."""
+    return aisquare_home() / "share"
+
+
+YOUR_WEEK = "your-week"
+
+
+def your_week_dir() -> Path:
+    """Where the agent of *Make it your own* works: a project of its own, holding the figures it
+    was given and what it made (``services.share.maker``)."""
+    return share_dir() / YOUR_WEEK
+
+
+def in_your_week(cwd: Path | None) -> bool:
+    """Whether ``cwd`` is :func:`your_week_dir`: the session there is that agent's. Asked of every
+    folder a project is resolved for, so by its name first: the home's disk is asked of none
+    other."""
+    if cwd is None or cwd.name != YOUR_WEEK:
+        return False
+    try:
+        return cwd.resolve() == your_week_dir().resolve()
+    except (OSError, RuntimeError):
+        return False
+
+
 def remote_state_path() -> Path:
     """``remote.json`` — the Remote Control server's token, password, switches and devices."""
     return _in_layout(("remote", "remote.json"), ("remote.json",))

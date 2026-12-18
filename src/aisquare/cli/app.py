@@ -47,6 +47,7 @@ from aisquare.cli import instances as instances_cli
 from aisquare.cli import metrics as metrics_cli
 from aisquare.cli import outcomes as outcomes_cli
 from aisquare.cli import power_saver as power_saver_cli
+from aisquare.cli import share as share_cli
 from aisquare.cli import star as star_cli
 from aisquare.cli import tidy as tidy_cli
 from aisquare.cli.common import fail
@@ -400,6 +401,10 @@ app.command("move-home", hidden=True)(home.migrate_home)
 # The GitHub star ask's state (ST1), for testers and the owner's sandbox: hidden, as `service
 # install --if-undecided` is, since nobody needs it to use rlx.
 app.add_typer(star_cli.app, name="star", hidden=True)
+
+# What the agent of Your week's *Make it your own* runs (SHR1): hidden, as a person does it all in
+# the app.
+app.add_typer(share_cli.app, name="share", hidden=True)
 # Visible: unlike the roadmap groups above, every leaf here does something on a
 # stock machine — `enable` is the one command that turns tracing on, and the
 # rest report or wire it. A surface an operator has to be told exists is not an

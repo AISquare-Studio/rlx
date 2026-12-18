@@ -65,20 +65,31 @@ def is_headless(
     )
 
 
-def open_url(url: str, environ: Mapping[str, str] | None = None) -> bool:
-    """Try to open ``url``. ``True`` means a launch was attempted, not that it worked."""
+def open_url(
+    url: str,
+    environ: Mapping[str, str] | None = None,
+    *,
+    needs_terminal: bool = True,
+    wait: float = 0.0,
+) -> bool:
+    """Try to open ``url``. ``True`` means a launch was attempted, not that it worked.
+
+    ``needs_terminal=False`` for a page a person just asked for where this process's own output is
+    no terminal: *Your week*'s, opened by the agent they told to (``services.share.maker``). Every
+    other sign that they sit at another machine still holds. ``wait``: the seconds a command that
+    ends next gives the launch, which a process's end would otherwise take with it."""
     env = os.environ if environ is None else environ
     preferred = env.get("BROWSER")
     if preferred is not None:
         if preferred.strip() in PRINT_ONLY:
             return False
-        return _launch(url, preferred.strip())
-    if is_headless(env):
+        return _launch(url, preferred.strip(), wait)
+    if is_headless(env, stdout_isatty=None if needs_terminal else True):
         return False
-    return _launch(url, None)
+    return _launch(url, None, wait)
 
 
-def _launch(url: str, using: str | None) -> bool:
+def _launch(url: str, using: str | None, wait: float = 0.0) -> bool:
     import webbrowser
 
     try:
@@ -95,5 +106,8 @@ def _launch(url: str, using: str | None) -> bool:
         with contextlib.suppress(Exception):
             controller.open(url, new=2)
 
-    threading.Thread(target=_open, name="aisquare-open-browser", daemon=True).start()
+    opening = threading.Thread(target=_open, name="aisquare-open-browser", daemon=True)
+    opening.start()
+    if wait > 0:
+        opening.join(wait)
     return True
