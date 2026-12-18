@@ -52,9 +52,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   can add up to more than the total.
 - **The Doctor and the board also name a server an ended agent left running when it renames
   itself,** as Next.js's does.
-- **On Windows, removing an unfinished persona copy never follows a junction put in its place
-  meanwhile,** and indexing a project whose packages are linked to each other with junctions
-  no longer goes round them.
+- **On Windows, removing an unfinished persona copy looks at each folder again before it
+  deletes what is in it,** and indexing a project whose packages are linked to each other with
+  junctions no longer goes round them.
 
 ## [0.10.5] - 2026-12-15
 
