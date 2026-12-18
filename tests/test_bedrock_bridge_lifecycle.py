@@ -529,14 +529,38 @@ def test_a_busy_bridge_of_another_version_is_kept_until_idle() -> None:
 # 4: a bridge that never answers is ended, and its log's tail is in the error
 
 
+class _MovedClock:
+    """``lifecycle``'s ``time``: its monotonic clock moved on by :attr:`moved` seconds."""
+
+    moved = 0.0
+    sleep = staticmethod(time.sleep)
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.moved
+
+
 def test_a_bridge_that_never_answers_is_ended_and_its_log_tail_is_said(
     slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(lifecycle, "_health", lambda *args: None)
+    """The wait runs out once the bridge has said it listens: a stand-in health check that
+    never answers moves the start's clock past its wait then. A fixed 3 s wait counted the
+    bridge's own start in it, and a runner that took longer to start Python had nothing in
+    the log yet (windows-py3.12 2/10, run 50291381465: "its log is empty"). The wait is a
+    bound here, never what the test waits on."""
+    wait = 60.0
+    clock = _MovedClock()
+    monkeypatch.setattr(lifecycle, "time", clock)
+
+    def never_answers(config_dir: Path, *args: object) -> None:
+        if any("listening on 127.0.0.1:" in line for line in slot_files.log_tail(config_dir, 3)):
+            clock.moved = wait  # it listens, and never answers: the rest of the wait, gone
+
+    monkeypatch.setattr(lifecycle, "_health", never_answers)
     with pytest.raises(bedrock_bridge.BridgeError) as raised:
-        bedrock_bridge.ensure_running(slot, wait_s=3)
+        bedrock_bridge.ensure_running(slot, wait_s=wait)
     said = str(raised.value)
-    assert "did not answer within 3s; its log ends:" in said
+    assert clock.moved == wait, "the bridge said it listens before the wait ran out"
+    assert f"did not answer within {wait:.0f}s; its log ends:" in said
     assert "listening on 127.0.0.1:" in said
     state = slot_files.read_state(lifecycle.real(slot.config_dir))
     assert state is None or state.pid == 0 or not lifecycle.alive(state.pid)
