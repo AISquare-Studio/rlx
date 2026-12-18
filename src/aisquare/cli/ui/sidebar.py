@@ -400,6 +400,15 @@ class UsageStatsSelected(Message):
     """The Usage & stats page: what this machine's Claude Code sessions spent, by range."""
 
 
+class YourWeekSelected(Message):
+    """*Your week* (SHR1): what got done in it, or in a month, and a card of it. ``when`` is the
+    period it opens on (``views.your_week.WHEN``'s ids); ``None`` the one it was left on."""
+
+    def __init__(self, when: str | None = None) -> None:
+        super().__init__()
+        self.when = when
+
+
 class ResourcesSelected(Message):
     """The Agent resources page: what each live agent consumes, read again while it shows."""
 

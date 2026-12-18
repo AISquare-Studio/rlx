@@ -161,6 +161,32 @@ For testers, a hidden command shows and resets the state: `rlx star status` (wit
 object, including whether rlx may ask now and why not) and `rlx star reset` (`--now` also takes
 the first use 3 days back and lifts the 2 minutes, so the next good moment asks).
 
+## Your week, pointed out (SHR1)
+
+Like the star ask, never a need: no bell, no needs-you row or mark, no phone push, no tray badge.
+A small card in the corner says what got done in a week and has three answers: *See your week*,
+*Not now*, *Don't ask again*. It says nothing of sharing, which is a folded part of the page.
+
+It shows only at a milestone, found when the agents have come to rest or 2 minutes after rlx opened
+with none at work, and then at your next key or click, so never while you are away: the most
+agent-hours of any week (with 3 weeks before it to beat), a round number of agent-hours in all (100,
+250, 500…), a month just over, or your first full week. Each milestone is said once. And only when
+all of these hold: the setting is on; at least 30 days have passed since the last one, and 7 since
+the star ask; rlx first saw this home at least a week ago; silence mode and power saver are off;
+nothing needs you; no dialog is open. *Not now* rests it 30 days, a second in a row 180, and after a
+third rlx does not point it out again. No answer rests it 30 days and counts for nothing.
+
+The figures are read from this machine alone, and nothing is sent: what rlx knows of the answers
+stays in `share/share.json` in rlx's home. Opening the page (⚙ Settings ▸ Your week) counts your
+merged pull requests through `gh`.
+
+**The agent of *Make it your own*** is started by a click and opens nothing by itself: a page opens
+only in a turn you started by typing in its pane, with a message that tells it to and says nothing
+else (*post it on LinkedIn*), within 10 minutes. When it has made something, one toast says so.
+
+**Turning it off.** *Don't ask again* on the card, or App settings ▸ Display ▸ *Point out a week worth
+a look* (`[ui] offer_your_week`). The page stays in Settings.
+
 ## A pull request that adds a kind
 
 1. **Is it a need?** Did rlx itself fail, and must a person act? If an agent merely waits, or

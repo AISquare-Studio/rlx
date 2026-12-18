@@ -384,6 +384,13 @@ ALLOWED: dict[str, str] = {
     "services/remote_server.py::remote_install_hint": (
         "data: returns the install line; its callers wrap it"
     ),
+    "services/share/maker.py::first_message": (
+        "agent: Your week's agent's brief, the two commands it may run (SHR1)"
+    ),
+    "services/share/maker.py::_spawn": "data: the two commands that agent's launch allows it",
+    "services/share/maker.py::open_for_person": (
+        "agent: `share open`'s refusal, read by the agent that ran it"
+    ),
     "services/store_broker.py::<module>": (
         "agent: what each command a sandboxed agent's broker runs does, as the agent is told"
     ),

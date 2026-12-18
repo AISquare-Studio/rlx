@@ -305,6 +305,20 @@ def _aisquare_command(isolated: bool = False) -> str:
     return " ".join(_quote(part) for part in selfcli.argv_for([]))
 
 
+def held_command(agent: str, commands: Sequence[str], files: Sequence[Path]) -> str:
+    """The command line a confined session of ``agent``'s asks before each tool call
+    (``AgentAdapter.confined_args``): ``aisquare hook held``, told the ``commands`` and ``files``
+    it is held to. Where a shell can say so, a hook that cannot run at all refuses the call too
+    (2 is a hook's no; any other failure of one lets the call go on)."""
+    words = ["hook", "held", "--agent", agent]
+    for command in commands:
+        words += ["--command", command]
+    for file in files:
+        words += ["--file", file.as_posix()]
+    line = " ".join([_aisquare_command(), *(_quote(word) for word in words)])
+    return line if sys.platform == "win32" else f"{line} || exit 2"
+
+
 class AgentSettingsError(ValueError):
     """A native settings file cannot be safely inspected or changed."""
 

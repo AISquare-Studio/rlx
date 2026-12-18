@@ -242,6 +242,12 @@ class Stub(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _Messages)
         self.turns: list[Turn] = []
         self.side: list[dict[str, Any]] = []
+        self.scripted: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+        """The tool calls (each its name and its arguments), one after the other, that answer a
+        prompt saying these words, where a directive in the prompt would change what is being
+        tested: the words themselves."""
+        self.going: list[tuple[str, dict[str, Any]]] = []
+        """What is left of them in the turn being answered."""
         self.gate = threading.Semaphore(0)
         self.holding = threading.Event()
         self.lock = threading.Lock()
@@ -333,6 +339,13 @@ class _Messages(BaseHTTPRequestHandler):
         elif not found and not turn.tool_results and self.server.script is not None:
             found = DIRECTIVE.findall(self.server.script(turn) or "")
         verb, rest = found[-1] if found else ("", "")
+        if not turn.tool_results:
+            calls = (one for words, one in self.server.scripted.items() if words in turn.said)
+            self.server.going = list(next(calls, []))
+        if self.server.going:
+            tool_, arguments_ = self.server.going.pop(0)
+            self._reply(body, model, tool_reply(model, tool_, arguments_), "")
+            return
         if turn.tool_results and not found:
             self._reply(body, model, text_reply(model, DONE), DONE)
             return
@@ -811,6 +824,20 @@ def until_result(native: Native, words: str, seconds: float = 40) -> Turn:
         return next((turn for turn in later if turn.tool_results), None)
 
     return native.until(answered, seconds, f"the result of {words!r}")
+
+
+def until_results(native: Native, words: str, many: int, seconds: float = 60) -> list[str]:
+    """The results of the ``many`` calls (``Stub.scripted``) the prompt ``words`` was answered
+    with, in their order."""
+    asked = native.heard(words, seconds)
+
+    def answered() -> list[str] | None:
+        with native.stub.lock:
+            later = native.stub.turns[native.stub.turns.index(asked) + 1 :]
+        results = [result for turn in later for result in turn.tool_results]
+        return results[:many] if len(results) >= many else None
+
+    return native.until(answered, seconds, f"{many} results of {words!r}")
 
 
 # --- the folder-trust dialog ----------------------------------------------------------------

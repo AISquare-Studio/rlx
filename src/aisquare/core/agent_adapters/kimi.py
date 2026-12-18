@@ -783,6 +783,18 @@ class KimiAdapter:
         found = option_values(args, *_SESSION_FLAGS)
         return found[-1] if found else None
 
+    def confined_args(
+        self, commands: Sequence[str], *, files: Sequence[Path], ask: str
+    ) -> list[str] | None:
+        """``None``: no Kimi Code session is held to a few commands and files (never measured),
+        so *Your week*'s agent is not started on it, as on Codex."""
+        return None
+
+    def confined_reply(
+        self, payload: Mapping[str, Any], commands: Sequence[str], *, files: Sequence[Path]
+    ) -> str:
+        raise NotImplementedError("no Kimi Code session is confined")  # `hook held` refuses
+
     def queue_args(self, native_session_id: str, message: str) -> list[str] | None:
         return None
 

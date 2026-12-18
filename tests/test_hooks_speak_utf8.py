@@ -27,6 +27,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli import hook as hook_cli
 from aisquare.cli.app import app
+from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.store import store_session
 from aisquare.services import agent_events
 from aisquare.services import hooks as hooks_service
@@ -56,6 +57,7 @@ _ARGS: dict[str, list[str]] = {
     "before-limit": ["sid"],
     "auto-stop": ["sid", "--after", "0", "--token", "t"],
     "compact-check": ["sid", "--cursor", "0", "--token", "t"],
+    "held": ["--agent", "claude-code", "--command", "rlx share draft", "--file", "draft.json"],
     "kimi-asks": [],
 }
 #: The guards, which answer a tool call alone (``core.agent_adapters.kimi_asks``): a payload
@@ -94,6 +96,11 @@ def test_every_hook_subcommand_reads_and_writes_utf8_on_cp1252_pipes(
         raise RuntimeError(REFUSED)
 
     monkeypatch.setattr(agent_events, "handle", handle)
+    monkeypatch.setattr(  # ``held`` asks the adapter itself, and prints its refusal
+        ClaudeCodeAdapter,
+        "confined_reply",
+        lambda self, payload, _commands, *, files: handle(self, payload, files),
+    )
     for name in _DETACHED.values():
         monkeypatch.setattr(hooks_service, name, refuse)
     payload = {"session_id": "sid", "cwd": str(tmp_path), "prompt": PROMPT}

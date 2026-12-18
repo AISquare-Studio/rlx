@@ -1,6 +1,6 @@
 """The Settings hub: what *⚙ Settings* in the sidebar opens.
 
-Nine links, each a button, and what is behind it said in the page's panel at the bottom, for
+Ten links, each a button, and what is behind it said in the page's panel at the bottom, for
 the link under the mouse or the keyboard (SU2, ``settings_kit.HelpPanel``) — *App
 settings* (the machine-wide settings, ``views.app_settings``), *Remote control* (the one
 Remote page, which ``R`` opens too: ``views.remote``, Q17; only while Remote is on, #46),
@@ -9,7 +9,8 @@ section, Q18: one obvious way in, #41; the captain's and Remote's switches, #46)
 (the AISquare sign-in
 and every agent's accounts, ``views.accounts``), *Personas* (yours and the
 bundled ones, for every project: ``views.personas_tab`` with no project, R27), *Usage &
-stats* (what all your agents' sessions on this machine spent, ``views.usage_stats``), *Agent
+stats* (what all your agents' sessions on this machine spent, ``views.usage_stats``), *Your
+week* (what got done in it, or in a month, and a card to keep, ``views.your_week``), *Agent
 resources* (what each live agent consumes, ``views.resources``), *tmux* (every window on rlx's
 tmux server, ``views.tmux_page``) and *Doctor* (the checks, which opening it runs). A link posts
 the message the app routes (*Remote control* and *tmux* show their pages themselves); the pages
@@ -64,6 +65,7 @@ from aisquare.cli.ui.sidebar import (
     PersonasSelected,
     ResourcesSelected,
     UsageStatsSelected,
+    YourWeekSelected,
     doctor_badge,
 )
 from aisquare.cli.ui.views import tmux_page
@@ -113,6 +115,11 @@ def links() -> tuple[tuple[str, str, str], ...]:
             "usage-stats",
             "Usage & stats",
             "tokens, cost, repositories and accounts across all your agents' sessions",
+        ),
+        (
+            "your-week",
+            "Your week",
+            "what you got done with rlx this week or month, and a card of it to keep",
         ),
         (
             "resources",
@@ -241,6 +248,7 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
             "accounts": AccountsSelected(),
             "personas": PersonasSelected(),
             "usage-stats": UsageStatsSelected(),
+            "your-week": YourWeekSelected(),
             "resources": ResourcesSelected(),
             "doctor": DoctorSelected(None),
         }.get(stem)

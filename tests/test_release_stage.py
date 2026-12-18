@@ -111,6 +111,7 @@ HEAD_AGENT_HELPS = {
     "directory launches).",
     "captain since": "One agent's events and its pane tail.",
     "hook event": "The adapter that installed this hook.",
+    "hook held": "The confined session's agent.",  # new with Your week's agent
 }
 #: ``aisquare accounts add --help`` at 100 columns, each line's trailing padding aside: every
 #: line but ``--agent``'s, whose help is the one that names the agents.
@@ -306,8 +307,9 @@ def _agent_helps() -> dict[str, str]:
 
 
 #: Where ``--agent`` chooses a coding agent, its help lists them (SMOKE14, seq 11065), Codex
-#: with no mark since 0.10.1; ``captain since`` (a fleet agent's label) and ``hook event`` (the
-#: adapter a hook was installed by, which only a hook passes) choose none, and read as the head.
+#: with no mark since 0.10.1; ``captain since`` (a fleet agent's label), ``hook event`` (the
+#: adapter a hook was installed by) and ``hook held`` (a confined session's), which only a hook
+#: passes, choose none, and read as the head.
 #: Kimi Code follows them, marked: it ships experimental (KB1, #110; KM1).
 AGENTS = "claude-code, codex, kimi (experimental)"
 NOW_AGENT_HELPS = {
@@ -324,6 +326,7 @@ NOW_AGENT_HELPS = {
     "the one this directory launches).",
     "captain since": HEAD_AGENT_HELPS["captain since"],
     "hook event": HEAD_AGENT_HELPS["hook event"],
+    "hook held": HEAD_AGENT_HELPS["hook held"],
 }
 
 

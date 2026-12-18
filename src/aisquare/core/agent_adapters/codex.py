@@ -2120,6 +2120,16 @@ class CodexAdapter:
                 return None  # another subcommand, or a prompt
         return None
 
+    def confined_args(
+        self, commands: Sequence[str], *, files: Sequence[Path], ask: str
+    ) -> list[str] | None:
+        return None  # its sandbox bounds folders and the network, not which commands run
+
+    def confined_reply(
+        self, payload: Mapping[str, Any], commands: Sequence[str], *, files: Sequence[Path]
+    ) -> str:
+        raise NotImplementedError("no Codex session is confined")
+
     def queue_args(self, native_session_id: str, message: str) -> list[str] | None:
         """``codex queue --thread <id> --message=<text>``: measured on 0.162.1 against an
         interactive TUI session busy with a turn, the message ran as its next turn. The
