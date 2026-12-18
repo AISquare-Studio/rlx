@@ -647,7 +647,10 @@ def test_a_row_written_after_the_stop_has_looked_is_kept(team: Team) -> None:
     assert person.stdin is not None
 
     stop = _child("quit_choices.stop_agents()")
-    _until(lambda: not _runs(pane), "the stop closing the window")
+    _until(lambda: quit_choices.server_pid() is None, "the stop closing the window")
+    assert not _runs(pane)
+    with suppress(subprocess.TimeoutExpired):
+        stop.wait(timeout=2)  # long enough to end, for a stop that does not wait for the row
     person.stdin.write("go on\n")
     person.stdin.flush()
     out, err = stop.communicate(timeout=120)
