@@ -998,6 +998,11 @@ class PlacedPane:
         (:func:`_dismissed`). Raises ``TmuxError`` as the tmux call does."""
         self.server().send_keys(self.pane_id, key)
 
+    def erase(self, typed: str) -> None:
+        """Take back ``typed``, read unsent in the agent's input box, one Backspace for each
+        character (:func:`undo_a_cut_off_stop`). Raises ``TmuxError`` as the tmux call does."""
+        self.server().send_keys(self.pane_id, *["BSpace"] * len(typed))
+
     def name_window(self, name: str) -> None:
         """Name this pane's window ``name`` (:func:`relabel`). Raises ``TmuxError`` as the
         tmux call does."""
@@ -17790,7 +17795,7 @@ def undo_a_cut_off_stop(agent: FleetAgent, state: str) -> None:
             return
         left = _exit_left_typed(placement.agent, placement.pane.captured())
         if left:
-            placement.pane.server().send_keys(placement.pane.pane_id, *["BSpace"] * len(left))
+            placement.pane.erase(left)
 
 
 def end_cut_off_starts(agent: FleetAgent, since: datetime) -> int:
