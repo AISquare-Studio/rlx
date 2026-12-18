@@ -325,7 +325,20 @@ EVERYDAY = [
     'ids=""; make & ids="$ids $!"; make lint & ids="$ids $!"; ps aux | head; kill $ids',
     "pid=$(tmux display -p '#{pane_pid}'); ps $pid; ps -fp $pid; kill $pid",
     "run() { env -i $@ make; }; run $(cat settings)",
+    # a script a variable holds, and a name built up piece by piece, with nothing to refuse
+    'CMD="cd src && make test"; bash -c "$CMD"; bash <<< "$CMD"; $CMD',
+    'CMD=\'pkill x\'; echo "$CMD"; prog=$(sed -n 1p f); bash -c "$prog --help"',
+    'CMD=ls; CMD="$CMD -la"; eval "$CMD"; R="python -m pytest"; R+=" -q"; $R',
+    'PATH="$PATH:/opt/bin"; ARGS="${ARGS:+$ARGS }-q"; pytest $ARGS',
+    'ids=""; for i in 1 2; do make & ids="$ids $!"; done; ps aux | head; kill $ids',
+    'make & P=$!; bash -c "kill $P"; trap "kill -- -$P" EXIT',
+    "bash -n a.sh; bash - a.sh; while read -r l; do echo $l; done < <(git log)",
+    "case $f in +(a|b)|pkill) echo;; esac; ./ba*; tests/k* x",
     # a pid a file keeps is not picked, whatever else the line lists
+    "pgrep -fl x 2>/dev/null; ps aux | grep x >/dev/null 2>&1; kill $(cat run.pid)",
+    "( make ) > log; kill $(cat run.pid); ps aux | grep x; read P < <(cat a.pid); kill $P",
+    "pgrep -fl x 2> errors.log; kill $(cat run.pid)",
+    "f() { date; }; f; ( make ) > log; kill $(cat run.pid); ps aux | grep x",
     "P=$(cat run.pid); ps -o command= -p $P; kill $P; ps -axo pid=,command= | grep run.py",
     "kill $(cat server.pid); sleep 1; ps aux | grep server",
     "make & echo $! > make.pid; ps aux | head; kill $(head -1 make.pid | tr -d ' ')",
@@ -399,6 +412,45 @@ NEWLY_READ = [
     "f() { local X=-1; kill -9 $X; }; f",
     "read X <<< -1; kill -9 $X",
     "echo -1 | while read X; do kill -9 $X; done",
+    # a script a variable holds is a script, every command of it
+    'CMD="cd /tmp && pkill x"; bash -c "$CMD"',
+    "CMD='pgrep x | xargs kill'; bash -c \"$CMD\"",
+    "CMD='for p in $(pgrep x); do kill $p; done'; timeout 5 bash -lc \"$CMD\"",
+    'CMD="ls\npkill x"; sh -c "set -e; $CMD"',
+    'S="ls; pkill x"; bash <<< "$S"',
+    'S="ls; pkill x"; bash <<EOF\n$S\nEOF',
+    'S="ls; pkill x"; watch -n1 "$S"',
+    'S="ls; pkill x"; su me -c "$S"',
+    'S="ls; pkill x"; trap "$S" EXIT',
+    'S="ls; pkill x"; $S',
+    'for S in "ls; pkill x" make; do bash -c "$S"; done',
+    'S="; pkill x"; watch "ls $S"',
+    # a name built up piece by piece holds all of it
+    'R=nohup; R="$R pkill x"; bash -c "$R"',
+    'R="env A=1"; R+=" pkill x"; $R',
+    "P=pk; P+=i; P+=ll; $P x",
+    "P=pk; P=${P}ill; $P x",
+    'K=kill; K="$K -9"; $K -1',
+    "T=-; T+=1; kill -9 $T",
+    'if a; then R=echo; else R=sudo; fi; R+=" pkill"; R+=" x"; $R',
+    'R="cd /tmp"; R+=" && pgrep x"; R+=" | xargs kill"; bash -c "$R"',
+    'a=(sh -c); a+=("pkill x"); "${a[@]}"',
+    # a shell's options end at a lone `-`, and `+n` undoes `-n`
+    "bash -c - 'pkill x'",
+    "echo pkill x | bash -",
+    "echo pkill x | bash -n +n",
+    "bash < <(echo pkill x)",
+    "bash < <(cat commands)",
+    "fish -C 'pkill x'",
+    "fish --init-command 'pkill x' f.fish",
+    "$SHELL -c 'pkill x'",
+    "cat f | xargs -I{} sh -c '{} x'",
+    'echo "pkill x" | parallel',
+    # a group asked for two pids, or of what is no formatter; a pid asked for with others
+    "kill -- -$(ps -o pgid= -p $! -p 1)",
+    "kill -- -$(ps -o pgid= -p $! | xargs -n1 pgrep)",
+    "P=$(tmux display -p '#{pane_pid}'); lsof -p $P -i :80; kill $P",
+    "P=$(tmux display -p '#{pane_pid}'); ps ax $P; kill $P",
     # a variable glued to the name may be nothing, and then the name is all there is
     "${x}pkill x",
     "p${x}kill x",
@@ -423,6 +475,15 @@ NEWLY_READ = [
     "for p in $(pgrep x); do echo $p; done > p.txt; kill $(cat p.txt)",
     "(pgrep x) > p.txt; cat p.txt | xargs kill",
     "P=$(pgrep x); echo $P > p.txt; kill $(cat p.txt)",
+    "pgrep x > p; grep -v $$ p > q; kill $(cat q)",
+    "pgrep x > p; sort -o q p; kill $(cat q)",
+    "pgrep x > ./p; kill $(cat p)",
+    'F=p; pgrep x > "$F"; kill $(cat p)',
+    "pgrep x &> p; kill $(cat p)",
+    "X=$(pgrep x); cat > p <<EOF\n$X\nEOF\nkill $(cat p)",
+    'X=$(pgrep x); cat > p <<< "$X"; kill $(cat p)',
+    "kill $(head -1 < <(pgrep x))",
+    "read p < <(pgrep x); kill $p",
     "P=$(cat run.pid); P=$(pgrep x); kill $P",
     # a shell's script, whatever options stand before it
     "bash -euo pipefail -c 'pkill x'",
@@ -603,6 +664,32 @@ def test_a_long_command_is_read_whole() -> None:
     ):
         assert refusal(long) is None, long[:40]
         assert refusal(f"{long}\npkill x") is not None, long[:40]
+
+
+def test_many_values_are_read_one_by_one_when_together_they_are_too_many() -> None:
+    """Seven names of three values are 2,187 scripts: no reason to refuse a harmless one, and no
+    place for a kill to hide."""
+    names = "abcdefg"
+    sets = "; ".join(f"{name}={value}" for name in names for value in (1, 2, 3))
+    shown = " ".join(f"${name}" for name in names)
+    assert refusal(f'{sets}; D=${{D%/}}; bash -c "echo {shown}; ls $D"') is None
+    assert refusal(f'{sets}; S="ls; pkill x"; bash -c "echo {shown}; $S"') is not None
+    assert refusal(f'{sets}; K=pkill; bash -c "echo {shown}; $K x"') is not None
+    assert refusal(f'{sets}; S="&& pkill x"; bash -c "echo {shown} $S"') is not None
+
+
+def test_a_long_script_of_names_made_of_names_is_read_well_inside_the_limit() -> None:
+    """Each name is worked out once, by however many ways the others lead to it: an installed
+    script of functions that hand one another's options on once took the whole limit."""
+    functions = [
+        f'f{i}() {{ v{i}=ls; [ -z "$v{i - 1}" ] || v{i}=$v{i - 1}; [ -z "$v{i - 2}" ] || '
+        f'v{i}=$v{i - 2}; $v{i} "$1" | f{i - 1} "$@"; }}'
+        for i in range(2, 150)
+    ]
+    script = "\n".join(["v0=ls v1=ls", 'f1() { echo "$@"; }', *functions, "f149 a b"])
+    started = time.process_time()
+    assert refusal(script) is None
+    assert time.process_time() - started < kill_guard._SECONDS / 2
 
 
 def test_no_command_here_makes_the_guard_fail() -> None:
