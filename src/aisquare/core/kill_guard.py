@@ -44,6 +44,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
@@ -170,6 +171,12 @@ _GRAMMAR_WORDS = 16
 _NESTING = 40
 """How deep substitutions are read inside one another: past it, refused."""
 _BRACE_LIMIT = 64
+_SECONDS = 2.0
+"""The most processor time one command is read for, some ten times what the longest real ones
+take: past it, refused. The hook's own timeout would let the command run."""
+_PLAIN = re.compile(r"[^\\'\"`$<>#\s;|&()]+")
+_PLAIN_QUOTED = re.compile(r'[^\\"`$]+')
+"""Text with nothing in it for the shell to read, outside quotes and inside them."""
 _VALUES = 256
 """The most values a word with parameters is read as: past it, refused."""
 
@@ -225,6 +232,10 @@ class _Word:
     def joined(self, other: _Word) -> _Word:
         """This word and ``other`` after it, as one."""
         both = _Word(self.text, self.quoted or other.quoted, [*self.bare], [*self.holes])
+        if not _HOLES.search(other.text):
+            both.text += other.text
+            both.bare += other.bare
+            return both
         for at, char in enumerate(other.text):
             hole = other.hole_of(char)
             if hole is not None:
@@ -255,6 +266,16 @@ class _Word:
     def source(self) -> str:
         """This word as a script would spell it, for a shell it is handed to (``sh -c``)."""
         return _HOLES.sub(lambda found: _hole_source(self.hole_of(found.group())), self.text)
+
+
+class _Unkept(_Word):
+    """Where text is read only for what it runs: nothing of it is kept."""
+
+    def add_text(self, chars: str, *, quoted: bool) -> None:
+        return None
+
+    def add_hole(self, hole: _Hole, *, quoted: bool) -> None:
+        return None
 
 
 def _hole_source(hole: _Hole | None) -> str:
@@ -323,12 +344,24 @@ def _unreadable(what: str) -> _Refused:
     )
 
 
+class _Clock:
+    """The processor time left to read one command (:data:`_SECONDS`)."""
+
+    ends = float("inf")
+
+    @classmethod
+    def still_reading(cls) -> None:
+        if time.process_time() > cls.ends:
+            raise _unreadable("a command this long or this tangled")
+
+
 def refusal(command: str, *, pid_env: str | None = None) -> str | None:
     """Why ``command`` may not run in an agent's shell, in one line ending with
     :data:`SAFE_WAY`; ``None`` when it may. ``pid_env`` names the variable that holds the
     agent's own pid, the root of the process groups that are its own (:func:`_owns_group`)."""
     text = _HOLES.sub("\ufffd", command)
     line = _Line(pid_env, gathering=True)
+    _Clock.ends = time.process_time() + _SECONDS
     try:
         _verdict(text, line, depth=0)
         line.gathering = False
@@ -337,6 +370,8 @@ def refusal(command: str, *, pid_env: str | None = None) -> str | None:
         return refused.said
     except Exception:  # never in the agent's way for a fault of its own: open
         return None
+    finally:
+        _Clock.ends = float("inf")
     if line.picks and line.loose:
         pickers = ", ".join(dict.fromkeys(line.picks))
         return _stops(f"a kill of processes that {pickers} chose").said
@@ -457,6 +492,7 @@ class _ShellText:
                 script.pipelines.append([_Command()])
 
         while i < n:
+            _Clock.still_reading()
             char = text[i]
             nxt = text[i + 1] if i + 1 < n else ""
             if pattern and char in " \t\n|();&<>#":
@@ -576,8 +612,10 @@ class _ShellText:
                 target, i = _redirection(text, i)
                 continue
             word = word or _Word()
-            word.add_text(char, quoted=False)
-            i += 1
+            plain = _PLAIN.match(text, i)
+            run = plain.group() if plain is not None else char
+            word.add_text(run, quoted=False)
+            i += len(run)
         end_word()
         return script, None
 
@@ -615,6 +653,8 @@ class _ShellText:
         closes it is no such pair, which makes it a subshell's first parenthesis."""
         text, n, depth, i = self.text, len(self.text), 2, start
         while i < n:
+            if not i % 256:
+                _Clock.still_reading()
             if text[i] == "\\":
                 i += 2
                 continue
@@ -652,6 +692,7 @@ class _ShellText:
         text, n = self.text, len(self.text)
         held.quoted = True  # `""` is a word too
         while i < n:
+            _Clock.still_reading()
             char = text[i]
             if char == '"' and not whole:
                 return i + 1
@@ -668,8 +709,10 @@ class _ShellText:
             if after != i:
                 i = after
                 continue
-            held.add_text(char, quoted=True)
-            i += 1
+            plain = _PLAIN_QUOTED.match(text, i)
+            run = plain.group() if plain is not None else char
+            held.add_text(run, quoted=True)
+            i += len(run)
         return n
 
     def _backquoted(self, i: int, held: _Word, nested: list[str], *, quoted: bool) -> int:
@@ -718,6 +761,8 @@ class _ShellText:
         """The index past the ``}`` that closes the ``${`` before ``i``."""
         text, n = self.text, len(self.text)
         while i < n:
+            if not i % 256:
+                _Clock.still_reading()
             char = text[i]
             if char == "}":
                 return i + 1
@@ -727,7 +772,7 @@ class _ShellText:
                 close = text.find("'", i + 1)
                 i = n if close < 0 else close + 1
             elif char == '"':
-                i = self.read_quoted(i + 1, _Word(), [])
+                i = self.read_quoted(i + 1, _Unkept(), [])
             elif char == "`":
                 i = _backtick_end(text, i + 1) + 1
             elif text.startswith("$(", i):
@@ -747,11 +792,14 @@ class _ShellText:
             return _Hole("operator")
         name, index, operator, rest = found.groups()
         many = name in ("@", "*") or index in ("[@]", "[*]")
-        nested.extend(_quoted_bodies((index or "") + (rest or ""), self.nesting))
+        nested.extend(_quoted_bodies(index or "", self.nesting))
         if not operator or operator.endswith("?") or not rest:
+            nested.extend(_quoted_bodies(rest or "", self.nesting))
             return _Hole(_PARAM, name, many=many)
+        if self.nesting >= _NESTING:
+            raise _unreadable("substitutions nested deeper than it reads")
         default = _Word()
-        _ShellText(rest, self.nesting + 1).read_quoted(0, default, [], whole=True)
+        _ShellText(rest, self.nesting + 1).read_quoted(0, default, nested, whole=True)
         if rest[:1] == rest[-1:] and rest[:1] in ("'", '"') and len(rest) > 1:
             default = default.part(1, -1)
         # `${name:+word}` gives the word or nothing, never the name's value.
@@ -765,7 +813,7 @@ def _quoted_bodies(text: str, nesting: int) -> list[str]:
         raise _unreadable("substitutions nested deeper than it reads")
     nested: list[str] = []
     if "$" in text or "`" in text:
-        _ShellText(text, nesting + 1).read_quoted(0, _Word(), nested, whole=True)
+        _ShellText(text, nesting + 1).read_quoted(0, _Unkept(), nested, whole=True)
     return nested
 
 
@@ -942,9 +990,10 @@ def _filled(word: _Word, line: _Line, seen: frozenset[str] = frozenset()) -> lis
         elif hole is not None and hole.kind == _SUB and len(word.text) == 1:
             printed = _printed_words(hole.body) or []
             each = [one for name in printed for one in _filled(name, line, seen)] or each
-        ways = [way.joined(one) for way in ways for one in each]
-        if len(ways) > _VALUES:
+        _Clock.still_reading()
+        if len(ways) * len(each) > _VALUES:
             raise _unreadable("a word of that many values")
+        ways = [way.joined(one) for way in ways for one in each]
     return ways
 
 
@@ -1168,6 +1217,7 @@ def _runs_one(
     """Read one command into ``line``, through the wrapper in front of it when it has one."""
     if not words:
         return
+    _Clock.still_reading()
 
     def rest(after: Sequence[_Word]) -> None:
         _runs(after, feeds, line, depth=depth, upstream=upstream)

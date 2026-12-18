@@ -16,6 +16,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ from aisquare.core import harness, kill_guard
 from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.agent_adapters.claude_code import (
     KILL_GUARD_MATCHER,
+    KILL_GUARD_TIMEOUT_SECONDS,
     KILL_GUARD_WITHHELD,
     ClaudeCodeAdapter,
 )
@@ -428,6 +430,40 @@ def test_a_kill_is_found_wherever_the_grammar_puts_it(grammar: str) -> None:
     for command in ALLOWED:
         if command not in commented:
             assert refusal(grammar.replace("@", command)) is None, command
+
+
+@pytest.mark.parametrize(
+    "tangled",
+    [
+        "for w in nice nohup time setsid; do " + "$w " * 24 + "pkill x; done",
+        "(" * 20_000 + "pkill x",
+        "pkill x " + "${a:-" * 35 + "}" * 35,
+        "v0=1; " + "".join(f"v{i}=$v{i - 1}$v{i - 1}; " for i in range(1, 40)) + "kill -$v39 -1",
+    ],
+    ids=["a loop of wrappers", "open brackets", "nested defaults", "a chain of names"],
+)
+def test_a_command_too_tangled_to_read_in_time_is_refused(
+    tangled: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code runs a command whose hook timed out: the guard ends its own read first, and
+    refuses what it has not read."""
+    monkeypatch.setattr(kill_guard, "_SECONDS", 0.3)
+    started = time.process_time()
+    assert refusal(tangled) is not None
+    assert time.process_time() - started < KILL_GUARD_TIMEOUT_SECONDS / 2
+
+
+def test_a_long_command_is_read_whole() -> None:
+    """A megabyte of heredoc, one very long word, a thousand commands: long is not tangled."""
+    prose = "it's a line with `marks` and $x\n" * 30_000
+    for long in (
+        f"cat > f <<'EOF'\n{prose}EOF",
+        "cat > f <<EOF\n" + "a line of $x and $(date)\n" * 10_000 + "EOF",
+        "echo " + "a" * 1_000_000,
+        "echo a; " * 10_000,
+    ):
+        assert refusal(long) is None, long[:40]
+        assert refusal(f"{long}\npkill x") is not None, long[:40]
 
 
 def _repo_scripts() -> dict[str, str]:
