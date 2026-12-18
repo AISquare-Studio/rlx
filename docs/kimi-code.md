@@ -130,12 +130,17 @@ are "included in the Kimi plan", not priced.
 **Models and effort.** A Kimi account runs Kimi's models only. rlx's own model choices (a
 role's model, a model ladder's rung, the Spawn dialog, `--model`) speak in Claude Code's tiers
 (`opus`, `sonnet`, …), and every tier runs the slot's model. A Kimi model id (`k3.1-pro`,
-`k3.1-pro-highspeed`, `k3`, …) runs as itself. `k3.1-pro[1m]` runs only on a slot added with
-it: on a 256K slot it runs the slot's model. Anything else, a full Anthropic model id first,
-is refused before anything starts, with the ids the slot can run. Effort maps to K3.1 Pro's
-three levels, never below what you asked: `low` stays low, `medium` and `high` run high,
-`xhigh` and `max` run max. Thinking stays on, which K3.1 Pro requires: a shell's
-`MAX_THINKING_TOKENS=0` is left out of the launch, and the launch says so.
+`k3.1-pro-highspeed`, `kimi-for-coding`, …) runs as itself. `k3.1-pro[1m]` runs only on a slot
+added with it: on a 256K slot it runs the slot's model. Anything else, a full Anthropic model
+id first, is refused before anything starts, with the ids the slot can run. Kimi retired K3 and
+K3 256K (`k3`, `k3-256k`) on 2026-12-18 ([Kimi's
+notice](https://www.kimi.com/code/docs/en/kimi-code/models.html)): rlx no longer offers them,
+and whatever still names one runs `k3.1-pro` in its place. A `--model k3` you type says so when
+it launches. A role, a team profile or a Spawn pick saved with one is read as `k3.1-pro` when
+rlx loads it, so its launch has nothing to say: the Doctor names it until its next save writes
+`k3.1-pro`. Effort maps to K3.1 Pro's three levels, never below what you asked: `low` stays
+low, `medium` and `high` run high, `xhigh` and `max` run max. Thinking stays on, which K3.1 Pro
+requires: a shell's `MAX_THINKING_TOKENS=0` is left out of the launch, and the launch says so.
 
 ## Moving an agent between accounts
 
@@ -347,6 +352,15 @@ managers first)") until it is restarted, and a manager passes its contracts by p
 - **A model is refused.** "slot N runs on Kimi Code (k3.1-pro): '…' is not a Kimi model"
   means a full Anthropic model id reached a Kimi account: a role's model, a `--model` you
   typed, or a ladder. Use a tier (`opus`, `sonnet`) or a Kimi id.
+- **"There's an issue with the selected model (k3)".** That is how Claude Code shows Kimi's
+  "not found"; Kimi's own "model id does not exist" is read the same way. When the model is
+  `k3` or `k3-256k`, the board's line adds that Kimi retired it and to pick `k3.1-pro`: a
+  session started before the retirement still asks for it. `/model k3.1-pro` in the session
+  moves it, and a restart runs `k3.1-pro` already.
+- **"settings.json is a link to …, which still names k3".** rlx never set a Kimi account to
+  K3, but a file edited by hand can name it. rlx rewrites the account's own files at its next
+  launch, never a file a link points to: change the model settings named there to `k3.1-pro`.
+  Until then each launch and the Doctor name that file.
 
 ## Remove it
 
