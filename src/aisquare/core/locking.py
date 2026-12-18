@@ -53,9 +53,10 @@ if sys.platform == "win32":
         msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
     def lock_shared(fd: int) -> None:
-        """Take the lock beside others that share it, without blocking; raise ``OSError`` if it
-        is held exclusively. Windows' locks are exclusive, so there it is held alone."""
+        """Raise ``OSError`` if the lock is held exclusively. Windows' locks are all exclusive,
+        so one to share is only asked for and let go: it keeps no exclusive taker off."""
         lock_exclusive(fd)
+        unlock(fd)
 
     def unlock(fd: int) -> None:
         """Release the lock taken by :func:`lock_exclusive`."""
@@ -112,7 +113,7 @@ def open_lock_file(path: Path, *, mode: int = 0o644, create: bool = True) -> int
 def acquire(fd: int, *, wait_s: float, shared: bool = False) -> None:
     """Lock the open lock file ``fd`` exclusively, polling for at most ``wait_s``; the caller
     lets it go (:func:`unlock`, or closing ``fd``). ``shared``: beside others that share it, so
-    only an exclusive holder keeps it.
+    only an exclusive holder keeps it (:func:`lock_shared`, and what it cannot do on Windows).
 
     THE poll loop: only "held" (:data:`_HELD`) is retried, so a holder stalled inside its
     critical section costs a bounded wait, not a hang. Raises :class:`TimeoutError` when

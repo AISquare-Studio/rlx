@@ -20347,7 +20347,9 @@ def _beside_no_quit() -> Iterator[None]:
     the block, whichever process asks for one, and refuse the block (:class:`BesideAQuit`) while
     one runs: a *Resume agents* pressed, or ``fleet resume`` typed, during a *Restart agents*
     started again the agents it was stopping (board 13247). Their lock, shared, so two of these
-    run beside each other as they always did. A home that takes no lock refuses nobody."""
+    run beside each other as they always did. A home that takes no lock refuses nobody, and
+    Windows, where rlx runs no agents, has no shared one: the block is refused there, and keeps
+    nobody off."""
     held: int | None = None
     try:
         try:

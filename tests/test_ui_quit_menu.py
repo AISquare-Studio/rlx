@@ -22,6 +22,7 @@ from textual.widgets import Button, OptionList, Static
 from aisquare.cli.ui import quit_menu
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.quit_menu import QuitMenu, QuitProgress
+from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
 from aisquare.core import login_session
 from aisquare.models import FleetAgent
 from aisquare.services import quit_choices, quit_words
@@ -446,3 +447,28 @@ def test_q_waits_for_a_stop_of_every_agent(calls: Calls, monkeypatch: pytest.Mon
     (running, told), _app = drive(go)
     assert running, "q refused while the restart runs"
     assert any("the restart of every agent is still running" in line for line in told)
+
+
+@pytest.mark.parametrize("held", [quit_menu.STOP_WORKER, quit_menu.RESTART_WORKER, None])
+def test_a_pane_the_stop_of_every_agent_closes_says_nothing_over_its_progress(
+    calls: Calls, held: str | None
+) -> None:
+    """``%9: (pane gone)`` was the first thing read at 80x24, over the box that says how far the
+    stop is. With no stop running, a pane that goes is said as ever."""
+    gate = threading.Event()
+
+    async def go(pilot: Pilot[None]) -> tuple[list[str], str | None]:
+        app = pilot.app
+        told = toast_log.record(app)
+        pane = TerminalPane()
+        await app.mount(pane)
+        pane.pane_id = "%9"
+        if held is not None:
+            app.run_worker(lambda: gate.wait(10), name=held, group=held, thread=True)
+        pane._fail(PANE_GONE)
+        gate.set()
+        return [line for line in told if PANE_GONE in line], pane.notice
+
+    (told, notice), _app = drive(go)
+    assert notice == PANE_GONE, "its bottom row says so all the same"
+    assert told == ([] if held else [f"%9: {PANE_GONE}"])

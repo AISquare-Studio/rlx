@@ -2367,7 +2367,7 @@ class TerminalPane(Widget, can_focus=True):
             self.refresh()
         if toast and not self._reported_gone and self.pane_id is not None:
             self._reported_gone = True
-            if not (notice == PANE_GONE and self._replaced_by_restart()):
+            if not (notice == PANE_GONE and (self._replaced_by_restart() or self._quit_stops_it())):
                 self.notify(f"{self.pane_id}: {notice}", severity="warning", markup=False)
         return changed
 
@@ -2395,6 +2395,15 @@ class TerminalPane(Widget, can_focus=True):
             return True
         ask = getattr(self.app, "restarting_pane", None)
         return bool(callable(ask) and ask(self.server, self.pane_id))
+
+    def _quit_stops_it(self) -> bool:
+        """Whether the *Quit…* menu's stop or restart of every agent is running: the pane going
+        is its doing, and its progress box and its toast say how it goes. ``%9: (pane gone)``
+        over that box was the first thing read at 80x24 (board 13259)."""
+        from aisquare.cli.ui import quit_menu  # it loads the fleet's quit: read once a pane goes
+
+        stops = (quit_menu.STOP_WORKER, quit_menu.RESTART_WORKER)
+        return any(w.name in stops and not w.is_finished for w in self.app.workers)
 
     def _repaint_rows(self, rows: set[int]) -> None:
         """Mark exactly ``rows`` dirty; Textual asks :meth:`render_line` for those alone.

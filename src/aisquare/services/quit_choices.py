@@ -617,6 +617,14 @@ def _as_paused(agent: FleetAgent) -> bool:
     return False
 
 
+def _both(one: str, other: str) -> str:
+    """Why an agent would not pause, and why it would not stop: said once when one says it all,
+    as they do where tmux refused its pane to both."""
+    if one in other:
+        return other
+    return one if other in one else f"{one}; {other}"
+
+
 def _shutdown(result: Stopped, not_paused: dict[str, tuple[str, str]]) -> bool:
     """``fleet.shutdown`` of every project: what the pause left running, and every ``asq-``
     session, taken down. One the pause could not stop and the shutdown did is taken off
@@ -647,7 +655,7 @@ def _shutdown(result: Stopped, not_paused: dict[str, tuple[str, str]]) -> bool:
     result.left_ids = frozenset(row.agent.id for row in report.failed)
     for row in report.failed:
         why = not_paused.pop(row.agent.id, None)
-        reason = row.reason if why is None else f"{why[1]}; {row.reason}"
+        reason = row.reason if why is None else _both(why[1], row.reason)
         result.left.append((_who(row.agent), reason))
         _strike(row.agent.id)
     for session in report.sessions_failed:

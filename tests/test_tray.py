@@ -381,6 +381,8 @@ def test_the_tray_process_draws_with_what_the_service_hands_it(
     config it follows (#93)."""
     backend = Backend()
     monkeypatch.setattr(tray, "backend_for", lambda platform=None: backend)
+    counted = service_tray.Counted(["coder-9 (now)"], 1, (1, 1))
+    monkeypatch.setattr(tray, "running_agents", lambda: counted)
     status = tmp_path / "status.json"
     status.write_text(json.dumps(_status(AGENTS)), encoding="utf-8")
     argv = ["--icon", "mark", "--colour", "white", "--terminal", "kitty"]
@@ -389,7 +391,10 @@ def test_the_tray_process_draws_with_what_the_service_hands_it(
     ((shown, look),) = backend.ran
     assert (look, shown.terminal, shown.folder) == (Look("mark", "white"), "kitty", Path("/f"))
     assert shown.config == Path("/c/config.toml")
+    shown.platform = "darwin"
     assert shown.summary().agents == tuple(AGENTS), "the status file the service named"
+    shown.platform = "linux"  # its menu asks as it opens, so it counts then
+    assert shown.summary().agents == ("coder-9 (now)",)
     monkeypatch.setattr(tray, "backend_for", lambda platform=None: service_tray.EXIT_NO_HOST)
     assert tray.main([]) == service_tray.EXIT_NO_HOST
 

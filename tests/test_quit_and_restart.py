@@ -424,6 +424,14 @@ def test_the_captain_waits_and_comes_back_as_the_rest_do(
     assert [receipt.outcome for receipt in report.receipts] == ["done"] * 5
 
 
+def test_why_an_agent_would_not_stop_is_said_once_when_one_reason_holds_the_other() -> None:
+    alive = "could not stop 'coder-1' (no) — its pane is still alive"
+    assert quit_choices._both(alive, alive) == alive
+    assert quit_choices._both("its pane is still alive", alive) == alive
+    assert quit_choices._both(alive, "its pane is still alive") == alive
+    assert quit_choices._both("no answer", "no row") == "no answer; no row"
+
+
 def test_an_agent_rlx_could_not_stop_runs_on_and_is_named_and_off_the_list(
     crew: Crew, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -436,6 +444,7 @@ def test_an_agent_rlx_could_not_stop_runs_on_and_is_named_and_off_the_list(
     stopped = quit_choices.stop_agents()
 
     assert stopped.count == 0 and len(stopped.left) == 5
+    assert [why.count("tmux did not answer") for _, why in stopped.left] == [1] * 5, "said once"
     named = {who for who, _ in stopped.left}
     assert {f"{crew.reviewer.label} (alpha)", "manager (alpha)", "manager (beta)"} <= named
     assert quit_choices.waiting() == () and quit_choices.plan().agents == 5
@@ -544,8 +553,9 @@ def test_no_action_on_many_runs_beside_the_stop_of_every_agent(
         assert [row.model_dump() for row in store.live_fleet_agents()] == before
     assert tmux.typed == typed
     with fleet_service._beside_no_quit():
-        with pytest.raises(quit_choices.AlreadyWorking):
-            quit_choices.stop_agents()
+        if sys.platform != "win32":  # no shared lock there, nor any agent to stop
+            with pytest.raises(quit_choices.AlreadyWorking):
+                quit_choices.stop_agents()
         assert fleet_service.bulk(action).ok, "another of them goes on"
 
 
