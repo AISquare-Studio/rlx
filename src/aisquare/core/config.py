@@ -953,7 +953,8 @@ BUSY_HOLD_DEFAULT_MINUTES = 0.25
 """How long auto admission holds a project, by default (``busy_hold_minutes``): 15 seconds,
 the owner's own setting made the default for 0.10.5 (it was 5 minutes). A held spawn may be
 tried again 15 s later, when the machine is read again, and the burst guard's window is the
-same 15 s. A ``busy_hold_minutes`` in a person's config still wins."""
+same 15 s. A ``busy_hold_minutes`` in a person's config still sets that window, and a
+shorter hold; no hold lasts longer than 15 s (AD1, ``fleet.HELD_SPAWN_WAIT``)."""
 BUSY_HOLD_MAX_MINUTES = 365 * 24 * 60
 """The longest hold ``busy_hold_minutes`` takes: a year of minutes."""
 BUSY_FLOOR_MAX = 1000
@@ -1005,12 +1006,17 @@ class FleetSettings(BaseModel):
     ``max_agents_per_project`` is a number of at least 1, refused at as it always was, or
     ``"auto"`` (in any case), the default: a spawn is admitted unless the machine is busy,
     and while it is, a spawn into a project that already runs ``busy_floor`` live agents is
-    held (refused, ``capacity_busy``) for ``busy_hold_minutes``, without probing again; a
-    project below the floor is always admitted. Auto has no fixed per-project number: on a
+    held (refused, ``capacity_busy``) for ``busy_hold_minutes`` and at most 15 seconds,
+    without probing again (AD1: an agent's retry is never answered by an older reading); a
+    person's press of a spawn button in the app (the Spawn dialog, an agent's *Restart*, the
+    two *Adopt*s) reads the machine afresh, and can *Spawn anyway*;
+    a project below the floor is always admitted. Auto has no fixed per-project number: on a
     calm machine the only per-project bound is ``busy_burst``, the new agents a project
     above the floor is admitted per ``busy_hold_minutes`` (default 2; ``0`` turns the guard
     off), since the load average moves minutes after a burst of spawns does; one more is
-    held as a busy one is (``capacity_busy``), until the oldest of those admits is that old.
+    held as a busy one is (``capacity_busy``), until the oldest of those admits is that old;
+    an agent's retry is due within 15 seconds and counted again then, and a person's press
+    can *Spawn anyway* past it (AD1).
     Busy is any one of: the 5-minute load average per logical CPU at ``busy_load_per_cpu``,
     Linux's CPU pressure (``some avg60``) at ``busy_cpu_psi`` (``0`` turns either off),
     memory pressure at ``busy_memory``, macOS's thermal pressure at ``busy_thermal``

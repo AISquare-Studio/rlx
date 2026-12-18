@@ -38,6 +38,7 @@ import pytest
 from aisquare.core import agents as agent_core
 from aisquare.core.agent_adapters import codex as codex_adapter
 from aisquare.core.agent_adapters import get_adapter
+from tests.real_tools import real_tool
 from tests.test_claude_plugin import (
     LAUNCHER as CLAUDE_LAUNCHER,
 )
@@ -229,7 +230,7 @@ def machine(tmp_path: Path) -> Machine:
     tools = tmp_path / "tools"
     tools.mkdir()
     for needed in ("grep", "mkdir", "date", "mv", "rm"):
-        found = shutil.which(needed)
+        found = real_tool(needed)
         assert found is not None, f"the launcher needs {needed}"
         (tools / needed).symlink_to(found)
     log = tmp_path / "log"

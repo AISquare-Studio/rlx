@@ -129,7 +129,12 @@ def test_the_heartbeat_rides_a_thread_of_its_own_and_says_how_tmux_attached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """At least every 10 s, and no Textual timer: on Windows each holds an executor thread.
-    The first beat asks how tmux's client attached (a Mac asq reattached over SSH is ssh)."""
+    The first beat asks how tmux's client attached (a Mac asq reattached over SSH is ssh).
+
+    The record is read as the beats replace it, every 50 ms here: on Windows a read in the
+    moment of a replace is refused (a sharing violation, ``PermissionError``), which the
+    registry's own reader takes as a failed read and reads again (``instances._load``), and so
+    does this test's (CI run 49077574007, windows shard 6/10, raised it)."""
     monkeypatch.setattr(instances, "attached_kind", lambda env=None: "ssh")
     monkeypatch.setattr(instances, "HEARTBEAT_SECONDS", 0.05)
     assert instances.HEARTBEAT_SECONDS <= 10
@@ -138,8 +143,13 @@ def test_the_heartbeat_rides_a_thread_of_its_own_and_says_how_tmux_attached(
 
     registration.start()
     deadline = time.monotonic() + 5
+    on_disk: dict[str, Any] = {}
     while time.monotonic() < deadline:
-        on_disk = _record_on_disk(registration.instance.id)
+        try:
+            on_disk = _record_on_disk(registration.instance.id)
+        except PermissionError:  # read as a beat replaced it, on Windows: read again
+            time.sleep(0.02)
+            continue
         if on_disk["kind"] == "ssh" and datetime.fromisoformat(on_disk["heartbeat"]) > first:
             break
         time.sleep(0.02)

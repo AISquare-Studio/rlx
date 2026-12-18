@@ -371,9 +371,9 @@ BROWSER_OPTION_ROWS = [
 #: finds there besides Codex's. Compared word for word (their metavars widen the page's metavar
 #: column, so no head row keeps its exact spacing).
 KIMI_DOC_LINES = [
-    " ``--kimi`` makes a Claude Code slot that runs on a Kimi Code subscription instead,",
-    " from its Console key; ``--ergo`` one that runs on Amazon Ergo on Bedrock, from a Bedrock",
-    " API key: no session is opened, and ``--json`` is honoured.",
+    " --kimi makes a Claude Code slot that runs on a Kimi Code subscription instead, from its",
+    " Console key; --ergo one that runs on Amazon Ergo on Bedrock, from a Bedrock API key: no",
+    " session is opened, and --json is honoured.",
 ]
 KIMI_OPTION_ROWS = [
     # Each kind on another provider's key opens with its name and its beta mark (0.10.5).
@@ -423,6 +423,9 @@ def test_the_accounts_add_help_page_reads_as_the_head_but_for_codexs_browser() -
     # --agent and Kimi's options after it. --agent's row too: no mark (0.10.0 drew one).
     text_end = next(i for i, line in enumerate(head) if "hooks are connected after" in line)
     agent = next(i for i, line in enumerate(head) if "--agent  " in line)
+    # Its text without the literal double backquotes the head printed (RP3c tester, seq 12455):
+    # the same words, as a person reads them.
+    head = [line.replace("``", "") for line in head]
     expected = [
         *head[: text_end + 1],
         *KIMI_DOC_LINES,

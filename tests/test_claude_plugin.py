@@ -40,6 +40,7 @@ import pytest
 from aisquare.core import agents as agent_core
 from aisquare.core.agent_adapters import get_adapter
 from tests.fsperms import can_deny_reads
+from tests.real_tools import real_tool
 
 REPO = Path(__file__).resolve().parents[1]
 MARKETPLACE = REPO / ".claude-plugin" / "marketplace.json"
@@ -410,7 +411,7 @@ def machine(tmp_path: Path) -> Machine:
     # mkdir: once, for the folder the uv answers are kept in; date: when each was asked;
     # mv and rm: the answers are written beside their file and moved over it
     for needed in ("grep", "mkdir", "date", "mv", "rm"):
-        found = shutil.which(needed)
+        found = real_tool(needed)
         assert found is not None, f"the launcher needs {needed}, as does every machine it runs on"
         (tools / needed).symlink_to(found)
     log = tmp_path / "log"
