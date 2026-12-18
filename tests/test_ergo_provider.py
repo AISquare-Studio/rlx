@@ -25,7 +25,7 @@ import pytest
 
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
-from aisquare.core import pricing
+from aisquare.core import pricing, program
 from aisquare.core.agent_adapters import claude_ergo, claude_kimi, claude_provided
 from aisquare.core.agent_adapters import claude_provider as provider
 from aisquare.models import AccountProvider, ClaudeAccount, ClaudeAccountStatus, UsageSpend
@@ -62,6 +62,7 @@ class Bridge:
     def __init__(self, *, state: str = "running", fails: bool = False) -> None:
         self.ensured: list[Any] = []
         self.forgotten: list[Path] = []
+        self.sessions = 0  # the slot's Claude Code sessions running now, by the bridge's check
         self.state = state
         self.fails = fails
         self.port = 53211
@@ -88,6 +89,9 @@ class Bridge:
 
     def forget(self, config_dir: Path) -> None:
         self.forgotten.append(config_dir)
+
+    def running_sessions(self, config_dir: Path) -> int:
+        return self.sessions
 
     def stop(self, config_dir: Path) -> bool:
         return True  # round 2: whether no bridge runs after it
@@ -1239,3 +1243,53 @@ def test_removing_an_ergo_slot_forgets_its_bridge_and_its_key(
     service.remove(account)
     assert bridge.forgotten == [account.config_dir]
     assert not key.exists()
+
+
+@pytest.mark.parametrize("sessions", [1, 2])
+def test_removing_an_ergo_slot_claude_code_sessions_run_on_is_refused_unless_forced(
+    fake_home: Path, bridge: Bridge, monkeypatch: pytest.MonkeyPatch, sessions: int
+) -> None:
+    """No fleet agent runs on the slot, but Claude Code sessions do (started outside the
+    fleet), by the bridge's own check: the removal would stop the bridge they send to and
+    delete the key, so it is refused, in words without a command in the app; forced, it
+    goes on and says so."""
+    account = _slot()
+    key = account.config_dir / provider.ERGO_KEY_FILE
+    bridge.sessions = sessions
+    monkeypatch.setattr(service, "_live_on", lambda account: [])
+    with pytest.raises(service.LiveOnSlot) as refused:
+        service.remove(account)
+    said = str(refused.value)
+    one = sessions == 1
+    run = "1 Claude Code session still runs" if one else "2 Claude Code sessions still run"
+    assert f"runs on Amazon Ergo and {run} on it" in said, said
+    assert "stops its bridge and deletes its key" in said and said.endswith("--force"), said
+    assert bridge.forgotten == [] and key.exists()  # nothing stopped, nothing deleted
+    program.enter_app()
+    try:
+        with pytest.raises(service.LiveOnSlot) as in_app:
+            service.remove(account)
+    finally:
+        program.leave_app()
+    assert "--force" not in str(in_app.value)
+    assert str(in_app.value).endswith(f"quit {'it' if sessions == 1 else 'them'} first")
+    notes: list[str] = []
+    service.remove(account, notes=notes, force=True)
+    assert bridge.forgotten == [account.config_dir] and not key.exists()
+    ran = "1 Claude Code session ran" if sessions == 1 else "2 Claude Code sessions ran"
+    assert f"removed while {ran} on it: " in " · ".join(notes), notes
+
+
+def test_removing_an_ergo_slot_no_session_runs_on_asks_the_bridges_check(
+    fake_home: Path, bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    account = _slot()
+    asked: list[Path] = []
+
+    def counted(config_dir: Path) -> int:
+        asked.append(config_dir)
+        return 0
+
+    monkeypatch.setattr(bridge, "running_sessions", counted)
+    service.remove(account)
+    assert asked == [account.config_dir] and bridge.forgotten == [account.config_dir]

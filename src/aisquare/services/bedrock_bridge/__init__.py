@@ -8,10 +8,9 @@ what that imports.
 
 The provider (the Ergo account kind) calls :func:`ensure_running` at every launch onto an
 Ergo slot and merges :func:`settings_for` into the slot's settings; the doctor calls
-:func:`status`; the slot's removal calls :func:`forget`; adding a slot asks
-:func:`check_key` first. ``lifecycle`` says who starts the
-bridge and how it comes back, ``server`` what it answers, ``converse`` how a request and its
-reply translate.
+:func:`status`; the slot's removal asks :func:`running_sessions`, then calls :func:`forget`;
+adding a slot asks :func:`check_key` first. ``lifecycle`` says who starts the bridge and how
+it comes back, ``server`` what it answers, ``converse`` how a request and its reply translate.
 """
 
 from __future__ import annotations
@@ -26,6 +25,7 @@ from aisquare.services.bedrock_bridge.lifecycle import (
     ensure_running,
     forget,
     key_helper,
+    running_sessions,
     settings_for,
     status,
     stop,
@@ -42,6 +42,7 @@ __all__ = [
     "ensure_running",
     "forget",
     "key_helper",
+    "running_sessions",
     "settings_for",
     "status",
     "stop",

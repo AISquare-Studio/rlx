@@ -1700,8 +1700,8 @@ def remove(
         bool,
         typer.Option(
             "--force",
-            help="Remove a Kimi or Ergo account even while fleet agents run on it (they lose "
-            "its key).",
+            help="Remove a Kimi or Ergo account even while fleet agents, or an Ergo account's "
+            "Claude Code sessions, run on it (they lose its key).",
         ),
     ] = False,
 ) -> None:

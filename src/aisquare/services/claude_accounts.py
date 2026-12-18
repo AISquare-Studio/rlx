@@ -7085,8 +7085,8 @@ def settle_sign_in(account: ClaudeAccount) -> ClaudeAccountStatus | bool:
 
 
 class LiveOnSlot(AccountsError):
-    """A removal refused: fleet agents still run on a Kimi Code-backed slot, whose key the
-    removal deletes."""
+    """A removal refused: fleet agents still run on a provider-backed slot (Kimi Code's, Amazon
+    Ergo's), or Claude Code sessions on an Amazon Ergo slot, whose key the removal deletes."""
 
 
 def _live_on(account: ClaudeAccount) -> list[FleetAgent]:
@@ -7097,6 +7097,18 @@ def _live_on(account: ClaudeAccount) -> list[FleetAgent]:
             for row in store.live_fleet_agents()
             if (row.agent or core.AGENT) == account.agent and row.account_slot == account.slot
         ]
+
+
+def _bridged_sessions(account: ClaudeAccount) -> int:
+    """How many Claude Code sessions run on ``account`` now when its provider is bridged
+    (Amazon Ergo's), by the bridge's own check (``provider_bridge.sessions``); 0 for any
+    other slot."""
+    found = claude_provider.provider_of(account)
+    if found is None or not found.spec.bridged:
+        return 0
+    from aisquare.services import provider_bridge
+
+    return provider_bridge.sessions(account)
 
 
 def _stop_or_reap(rows: Sequence[FleetAgent]) -> str:
@@ -7134,7 +7146,9 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     A provider-backed slot (Kimi Code's, Amazon Ergo's) that fleet agents still run on is
     refused (:class:`LiveOnSlot`), named for its own provider, unless ``force``: the removal
     deletes its key, which their next request reads (``apiKeyHelper``, or Ergo's bridge).
-    Forced, ``notes`` names them. Any other slot is removed as before.
+    So is an Amazon Ergo slot any Claude Code session runs on, a fleet agent's or not, by the
+    bridge's own check (:func:`_bridged_sessions`): the removal stops the bridge they send
+    to. Forced, ``notes`` names them. Any other slot is removed as before.
     """
     if not account.managed:
         raise AccountsError(
@@ -7162,6 +7176,20 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
             notes.append(
                 f"removed while the fleet's {agents} ran on it: {their} next request fails"
             )
+    elif sessions := _bridged_sessions(account):
+        one = sessions == 1
+        said = f"{sessions} Claude Code session{'' if one else 's'}"
+        their, them = ("its", "it") if one else ("their", "them")
+        if not force:
+            raise LiveOnSlot(
+                f"{core.label(account)} (slot {account.slot}) runs on "
+                f"{claude_provider.ERGO_LABEL} and {said} still {'runs' if one else 'run'} on "
+                f"it: removing it stops its bridge and deletes its key, so {their} next request "
+                f"fails — quit {them} first"
+                + prog.shell_advice(", or remove it anyway with --force")
+            )
+        if notes is not None:
+            notes.append(f"removed while {said} ran on it: {their} next request fails")
     identity = core.identity(account)  # read before the rename moves the directory
     # The alias too, from the registry itself: a caller holding a plain
     # directory record (``core.create_account`` hands one out) knows none.

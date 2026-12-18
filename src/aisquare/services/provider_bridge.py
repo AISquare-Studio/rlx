@@ -10,7 +10,8 @@ one is every call the provider side makes of it, so none is made twice or worded
   Code the bridge's LOCAL token, never the Bedrock key): at every launch onto the slot
   (``services.account_provider.on_provider``) and at the add. A bridge that would not start
   stops the launch with :class:`BridgeDown`, which every launch site already stops on.
-- :func:`state` is the doctor's reading of it; :func:`forget` goes with the slot's removal;
+- :func:`state` is the doctor's reading of it; :func:`forget` goes with the slot's removal,
+  which :func:`sessions` holds back while Claude Code sessions run on the slot;
   :func:`check_key` asks Bedrock whether a key works before an add makes a slot.
 
 The bridge reads the slot's key file itself, per request; nothing here reads or passes the key
@@ -131,6 +132,17 @@ def state(account: ClaudeAccount) -> claude_ergo.BridgeState | None:
         state=str(raw_state) if raw_state is not None else "unknown",
         port=port if isinstance(port, int) else None,
     )
+
+
+def sessions(account: ClaudeAccount) -> int:
+    """How many Claude Code sessions run on ``account`` now, by the bridge's own check
+    (``running_sessions``: each session's file in the slot, a fleet agent's or not): its
+    removal stops the bridge and deletes the key under them. 0 in a build without the bridge,
+    where none can reach Bedrock anyway."""
+    try:
+        return int(bridge().running_sessions(account.config_dir))
+    except (BridgeDown, OSError):
+        return 0
 
 
 def forget(account: ClaudeAccount) -> None:

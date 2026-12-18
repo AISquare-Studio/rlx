@@ -258,6 +258,13 @@ def _sessions_on(config_dir: Path) -> int:
     return len(server.sessions_running(config_dir))
 
 
+def running_sessions(config_dir: Path) -> int:
+    """How many Claude Code sessions of the slot run now, by the check that keeps the bridge's
+    port while they do (:func:`_sessions_on`), whoever started them: for the slot's removal,
+    which stops the bridge (:func:`forget`) and deletes the key under them."""
+    return _sessions_on(real(config_dir))
+
+
 def kept_unanswering(sessions: int) -> str:
     """Why a bridge that does not answer is left running (``sessions`` of the slot's Claude
     Code sessions run on it), and the way out: one that stays so cannot come back while they

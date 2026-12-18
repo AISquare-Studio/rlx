@@ -31,6 +31,7 @@ from aisquare.services import bedrock_bridge
 from aisquare.services.bedrock_bridge import doctor, lifecycle, slot_files, upstream
 from tests import bedrock_fake
 from tests.bedrock_fake import FAKE_KEY, FakeBedrock
+from tests.fsperms import can_symlink
 
 
 @pytest.fixture(autouse=True)
@@ -1838,6 +1839,27 @@ def test_a_bridge_that_misses_its_checks_is_not_ended_while_a_session_runs_on_it
     finally:
         _ended(other)
         _ended(claude)
+
+
+def test_the_removal_counts_the_slots_sessions_by_the_check_that_keeps_the_port(
+    slot: bedrock_bridge.BridgeSlot, tmp_path: Path
+) -> None:
+    """``running_sessions``, which the slot's removal asks before it stops the bridge, is the
+    check that keeps the bridge's port (``server.sessions_running``), at the slot's real place
+    whichever spelling names it: a session gone is not counted."""
+    config_dir = lifecycle.real(slot.config_dir)
+    assert bedrock_bridge.running_sessions(slot.config_dir) == 0
+    claude = _sleeper()
+    try:
+        _session_beside(config_dir, claude.pid)
+        assert bedrock_bridge.running_sessions(slot.config_dir) == 1
+        if can_symlink():
+            link = tmp_path / "slot-link"
+            link.symlink_to(config_dir, target_is_directory=True)
+            assert bedrock_bridge.running_sessions(link) == 1
+    finally:
+        _ended(claude)
+    assert bedrock_bridge.running_sessions(slot.config_dir) == 0
 
 
 def test_a_bridge_of_another_rlx_version_keeps_its_sessions_and_its_port(
