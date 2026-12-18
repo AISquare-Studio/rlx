@@ -443,7 +443,8 @@ def test_a_start_that_ends_as_it_is_asked_about_keeps_its_window(
 def test_only_the_window_a_cut_off_start_left_is_closed(team: Team) -> None:
     """On rlx's server beside it, each with the same session in its command: a live row's window
     of that very label, and two a person opened, one in a session of their own under the
-    agent's name and one by hand in the project's. All three run on."""
+    agent's name and one by hand in the project's. And one of the same label that another
+    project's start has just opened, with no row yet. All four run on."""
     srv = fleet_service.server()
     quit_choices.stop_agents()
     agent = _row(team.agents[0].id)
@@ -463,10 +464,16 @@ def test_only_the_window_a_cut_off_start_left_is_closed(team: Team) -> None:
     named = [line.split()[0] for line in listed if str(agent.session_id) in line]
     assert len(named) == 4 and {left, back.pane_id} <= set(named), "the premise: each names it"
 
+    namesake = team.agents[2]
+    assert (namesake.label, namesake.project_id) == (agent.label, team.projects[1].id)
+    other, others = _a_resume_under_way(namesake)
+
     assert fleet_service.end_cut_off_starts(agent, since) == 1
 
     assert not _runs(left)
-    assert all(_runs(pane) for pane in named if pane != left)
+    assert all(_runs(pane) for pane in [*named, others] if pane != left)
+    _out, err = other.communicate("go on\n", timeout=120)
+    assert other.returncode == 0, err
 
 
 @pytest.mark.parametrize("stays", [False, True], ids=["alone", "beside a person's session"])
