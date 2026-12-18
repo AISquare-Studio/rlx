@@ -8,13 +8,15 @@ Bedrock has no Anthropic Messages API for Ergo, so Claude Code does not talk to 
 directly. rlx runs a small bridge of its own for each Ergo account, on `127.0.0.1`, that
 translates each request to Bedrock's Converse API. The bridge starts when you add the account
 and whenever an agent starts on it. It stops by itself once no Claude Code session of the
-account runs and it has been idle for 30 minutes. It holds no third-party code.
+account runs and it has been idle for 30 minutes. Beside rlx's own code it uses Python's
+standard library and truststore, which checks Bedrock's certificate against your system's.
 
 ## Adding the account
 
 You need an Amazon Bedrock API key. Make a long-term one in the Bedrock console (API keys) in the
 AWS Region you will call. A key works only in the Region it was made in. AWS advises long-term
-keys for exploration only; give the key's IAM user access to Ergo and nothing else.
+keys for exploration only: give the key an expiry, and its IAM user only what rlx needs,
+`bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream` and `bedrock:CallWithBearerToken`.
 
 ```sh
 rlx accounts add --ergo                                   # asks for the key (input hidden)
@@ -39,7 +41,7 @@ what it means:
 | --- | --- |
 | `UnrecognizedClientException` | The key is wrong, expired or revoked. |
 | "Credential should be scoped to a valid region" | The key was made in another Region. Name that one with `--region`. |
-| `AccessDeniedException` | The key's IAM user may not call Ergo: it needs `bedrock:InvokeModelWithResponseStream` and `bedrock:CallWithBearerToken`. Or the model is not enabled for the account. |
+| `AccessDeniedException` | The key's IAM user may not call Ergo: it needs `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream` and `bedrock:CallWithBearerToken`. Or the model is not enabled for the account. |
 | `ResourceNotFoundException` | The profile is not served in that Region. |
 | `ThrottlingException` | The key is fine; the per-minute quota is spent right now. The account is added. |
 

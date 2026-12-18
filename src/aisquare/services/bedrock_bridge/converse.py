@@ -771,7 +771,7 @@ REKEY: Final = (
     "re-key the Amazon Ergo slot in rlx (Accounts) with a Bedrock API key made in its region"
 )
 IAM: Final = (
-    "check the key's IAM permissions (bedrock:InvokeModelWithResponseStream, "
+    "check the key's IAM permissions (bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream, "
     "bedrock:CallWithBearerToken) and its access to Amazon Ergo"
 )
 PROMPT_TOO_LONG: Final = "capability_rejected: prompt_too_long"
