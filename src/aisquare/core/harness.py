@@ -1385,20 +1385,23 @@ _CLEANUP = (
 _CLEANS_UP = frozenset({"coder", "runner", "tester", "reviewer", "validator", "ui-tester"})
 
 
-#: Said to every role (GS1): Claude Code draws its suggested next prompt faint after the
-#: prompt mark, and a plain ``tmux capture-pane -p`` shows it as text typed and not sent.
-#: Managers reading a sub-agent's pane so logged it as the owner's decision, held off typing,
-#: called it tampering and told the owner to press Enter on it. ``fleet peek`` prints it as
-#: a suggestion.
+#: Said to every role (GS1): Claude Code draws its suggested next prompt, and its hints,
+#: faint (dark themes) or grey (light ones) after the prompt mark, and a plain ``tmux
+#: capture-pane -p`` shows them as text typed and not sent. Managers reading a sub-agent's
+#: pane so logged it as the owner's decision, held off typing, called it tampering and told
+#: the owner to press Enter on it. ``fleet peek`` writes them out as Claude Code's, or says
+#: it cannot tell.
 _SUGGESTION_SAID = (
-    "Faint text after the \u276f prompt in a Claude Code pane is its suggested next prompt, not",
-    "the owner's words: read another agent's pane with `{peek} <label>`, not raw",
+    "Faint or grey text after the \u276f in a Claude Code input box is Claude Code's own",
+    "suggestion or hint, not the owner's words. Read another agent's pane with",
+    "`{peek} <label>`, which says which is which (or that it cannot tell), not raw",
     "`tmux capture-pane`.",
 )
-#: The captain's, who has no shell: its ``read_pane`` writes the suggestion out as one.
+#: The captain's, who has no shell: its ``read_pane`` writes them out, or says it could not.
 _SUGGESTION_SAID_TO_THE_CAPTAIN = (
-    "A pane line that reads (Claude Code suggests: …, not typed) is Claude Code's faint",
-    "suggested next prompt, not the owner's words.",
+    "A pane line that reads (Claude Code suggests: …, not typed) or (Claude Code's hint: …,",
+    "not typed) is text Claude Code drew itself, not the owner's words; a read's `unread`",
+    "says when that could not be told.",
 )
 
 

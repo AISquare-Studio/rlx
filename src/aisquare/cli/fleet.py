@@ -1558,9 +1558,11 @@ def fleet_peek(
 ) -> None:
     """Print the last rows of an agent's pane, read only (nothing is typed).
 
-    Faint text Claude Code draws after its prompt, its suggested next prompt, prints as
-    (Claude Code suggests: "…", not typed): it is not the owner's words, and a plain
-    capture of the pane cannot tell it from text someone typed.
+    Text Claude Code draws in its input box itself, faint or grey, prints as what it is:
+    (Claude Code suggests: "…", not typed) for its suggested next prompt, (Claude Code's
+    hint: "…", not typed) for a hint. It is not the owner's words, and a plain capture of the
+    pane cannot tell it from text someone typed. Where rlx cannot tell them apart on a
+    screen, it says so.
     """
     target = _project(project)
     try:
@@ -1568,11 +1570,15 @@ def fleet_peek(
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     if get_state().json_output:
-        typer.echo(json.dumps({"label": seen.agent.label, "lines": seen.lines}))
+        typer.echo(
+            json.dumps({"label": seen.agent.label, "lines": seen.lines, "unread": seen.unread})
+        )
         return
     console = stdout_console()
     for row in seen.lines:
         console.print(row, markup=False, highlight=False, emoji=False, soft_wrap=True)
+    if seen.unread is not None:
+        typer.echo(f"{seen.unread}.", err=True)
 
 
 def _reap_finished(target: ProjectInfo | None, *, dry_run: bool) -> None:

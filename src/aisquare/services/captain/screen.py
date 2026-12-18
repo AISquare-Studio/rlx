@@ -36,7 +36,7 @@ import re
 from collections.abc import Callable, Sequence
 
 from aisquare.core.agent_adapters import recorded_adapter
-from aisquare.core.agent_adapters.types import AgentScreen, ScreenPrompt, screen_of
+from aisquare.core.agent_adapters.types import AgentScreen, PaneText, ScreenPrompt, screen_of
 from aisquare.models import FleetAgent
 from aisquare.services.delivery import holds
 
@@ -110,16 +110,17 @@ def prompt_showing(agent: FleetAgent, lines: Sequence[str]) -> ScreenPrompt | No
     return read(strip_escapes(lines)) if read is not None else None
 
 
-def pane_as_text(agent: FleetAgent, lines: Sequence[str]) -> list[str]:
+def pane_as_text(agent: FleetAgent, lines: Sequence[str]) -> PaneText:
     """``agent``'s pane (``lines``, as captured) as text for one who cannot see its styles, one
     row per row (``AgentScreen.shown_on_screen``, GS1): Claude Code's suggested next prompt
-    written out as one, never as words after its prompt that read as typed and unsent; any
-    other agent's rows, and one this install does not know, with their escapes stripped."""
+    and its hints written out as what they are, never as words after its prompt that read as
+    typed and unsent, or why they could not be told; any other agent's rows, and one this
+    install does not know, with their escapes stripped."""
     screen = _screen(agent)
     read = screen.shown_on_screen if screen is not None else None
     if read is not None:
         return read(lines)
-    return [PANE_ESCAPES.sub("", line).rstrip() for line in lines]
+    return PaneText([PANE_ESCAPES.sub("", line).rstrip() for line in lines])
 
 
 def reads_background(agent: FleetAgent) -> bool:

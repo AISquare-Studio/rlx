@@ -22198,6 +22198,9 @@ class Peek:
     """The row where its launch record places it."""
     lines: list[str]
     """Its last rows, oldest first, as its own agent shows them to a reader of plain text."""
+    unread: str | None = None
+    """Why its own text in its input could not be told from typed text, when it could not
+    (``PaneText.unread``)."""
 
 
 def peek(project: ProjectInfo, label: str, lines: int = PEEK_LINES) -> Peek:
@@ -22205,10 +22208,12 @@ def peek(project: ProjectInfo, label: str, lines: int = PEEK_LINES) -> Peek:
     only: nothing is typed or pressed. Read where its launch record places it
     (:func:`resolve_place`), as every act on its pane is, and shown as its own agent shows its
     screen to one who cannot see its styles (``captain.screen.pane_as_text``): Claude Code's
-    suggested next prompt as ``(Claude Code suggests: "…", not typed)``, never as words after
-    its prompt, which agents reading a pane with ``tmux capture-pane -p`` took for the owner's
-    unsent words (GS1). Blank rows at the end are dropped. :class:`NoSuchAgent` for no such live
-    agent; :class:`FleetError` for a pane no record places or tmux will not show."""
+    suggested next prompt as ``(Claude Code suggests: "…", not typed)`` and a hint in its box as
+    ``(Claude Code's hint: "…", not typed)``, never as words after its prompt, which agents
+    reading a pane with ``tmux capture-pane -p`` took for the owner's unsent words (GS1); where
+    they cannot be told, :attr:`Peek.unread` says why. Blank rows at the end are dropped.
+    :class:`NoSuchAgent` for no such live agent; :class:`FleetError` for a pane no record
+    places or tmux will not show."""
     count = max(1, min(lines, PEEK_MAX))
     with store_session() as store:
         row = _live_agent(store, project, label)
@@ -22219,7 +22224,8 @@ def peek(project: ProjectInfo, label: str, lines: int = PEEK_LINES) -> Peek:
         captured = placement.pane.history(count)
     except TmuxError as exc:
         raise FleetError(f"tmux would not show {label}'s pane ({exc})") from exc
-    rows = pane_screen.pane_as_text(placement.agent, captured)
+    shown = pane_screen.pane_as_text(placement.agent, captured)
+    rows = list(shown.rows)
     while rows and not rows[-1].strip():
         rows.pop()
-    return Peek(placement.agent, rows[-count:])
+    return Peek(placement.agent, rows[-count:], shown.unread)

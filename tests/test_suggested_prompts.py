@@ -1,22 +1,31 @@
 """GS1: Claude Code's suggested next prompt is never read as the owner's unsent words.
 
-Claude Code draws a suggestion for the next prompt in its empty input box, faint (SGR 2), after
-its prompt mark. With its escapes stripped (``tmux capture-pane -p``) it is text after the
-prompt, and agents reading another agent's pane so took it for the owner's words, typed and
-not sent: they held off typing, logged it as the owner's decision, called it tampering, and
-told the owner to press Enter on it.
+Claude Code draws a suggestion for the next prompt in its empty input box, and hints there
+(a command's argument hint, the queued-message hint during a turn), in a style of its own
+after its prompt mark. With its escapes stripped (``tmux capture-pane -p``) it is text after
+the prompt, and agents reading another agent's pane so took it for the owner's words, typed
+and not sent: they held off typing, logged it as the owner's decision, called it tampering,
+and told the owner to press Enter on it.
 
-Measured on Claude Code 2.1.352 in a scratch tmux pane, its model a loopback stub. The rows
-below have the shapes it drew; their words are this file's own:
+Measured on Claude Code 2.1.352 in a scratch tmux pane, its model a loopback stub, in each of
+its themes (dark, light, dark-daltonized, light-daltonized, dark-ansi, light-ansi, and auto on
+a dark and on a light terminal), at 256 colours and in truecolour, and in each permission
+mode. The rows in ``tests/screens/claude_input_box_2_1_352.json`` are those captures
+(:data:`CAPTURED`); the rows built here have their shapes, in this file's own words:
 
+- its own text is dim (SGR 2) in the dark themes, and in the light ones in the colour of the
+  footer's hint (``(shift+tab to cycle)``) with no SGR 2: ``38;5;240``, ``38;2;95;95;95``,
+  ``90``. dark-ansi draws the hint itself dim and white;
 - the suggestion alone: the mark, a no-break space, the cursor cell on its first letter, then
-  the dim rest up to a reset; where no cursor is drawn (the manager's capture), the dim run
-  alone;
-- typed text carries no SGR 2, and typing dismisses the suggestion: no dim tail follows a
-  typed prefix (the tail case here is the reader's rule, not a capture);
+  the rest in that style; where no cursor is drawn (the manager's capture), the run alone;
+- during a turn the mark is drawn in the hint colour (dim in dark-ansi), and the cursor cell
+  can carry a colour change before its letter;
+- typed text is in the default colour or a command's (``/compact``), and typing dismisses the
+  suggestion;
 - on a pane too narrow for it, one row cut with ``…``, its reset at the start of the next row;
-- Enter alone, pressed once or twice, sends nothing and leaves it showing; Tab or Right places
-  it in the box as typed text; Esc leaves it; a bracketed paste replaces it;
+- Enter alone, pressed once or twice, sends nothing and leaves it showing; Tab, Right, S-Right,
+  C-Right, M-Right and M-f place it in the box as typed text; Esc leaves it; a bracketed paste
+  replaces it;
 - in a truecolour pane (``COLORTERM=truecolor``), a typed slash command is drawn in an RGB
   colour, whose ``38;2;…`` the dim reader took for SGR 2: the draft read as an empty box.
 """
@@ -35,7 +44,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import experimental, harness
 from aisquare.core.agent_adapters import DEFAULT_AGENT, claude_screen, get_adapter
-from aisquare.core.agent_adapters.types import screen_of
+from aisquare.core.agent_adapters.types import PaneText, screen_of
 from aisquare.core.tmux import Capture, TmuxUnavailable
 from aisquare.models import ProjectInfo
 from aisquare.services import autostop, delivery, tmux_panes
@@ -58,6 +67,19 @@ SAID = "run the tests again"
 TOP_RULE = "\x1b[38;5;244m" + "─" * 49 + " coder-1 ─"
 RULE = "\x1b[38;5;244m" + "─" * 60
 FOOTER = "\x1b[39m  \x1b[38;5;220m⏵⏵ auto mode on\x1b[38;5;248m (shift+tab to cycle)\x1b[39m"
+TURN_FOOTER = (
+    "\x1b[39m  \x1b[38;5;220m⏵⏵ auto mode on"
+    "\x1b[38;5;248m (shift+tab to cycle) · esc to interrupt\x1b[39m"
+)
+LIGHT_FOOTER = "\x1b[39m  \x1b[38;5;130m⏵⏵ auto mode on\x1b[38;5;240m (shift+tab to cycle)\x1b[39m"
+#: A light theme's footer with no hint to learn its colour from (a mode line cut short).
+LIGHT_FOOTER_NO_HINT = "\x1b[39m  \x1b[38;5;130m⏵⏵ auto mode on\x1b[39m"
+DARK_ANSI_TURN_FOOTER = (
+    "\x1b[39m  \x1b[93m⏵⏵ auto mode on"
+    "\x1b[2m\x1b[37m (shift+tab to cycle) · esc to interrupt\x1b[0m"
+)
+ARG_HINT = "<optional custom summarization instructions>"
+QUEUED = "Press up to edit queued messages"
 
 #: The suggestion alone, the cursor cell on its first letter (2.1.352, the pane focused).
 SUGGESTED = f"\x1b[39m{MARK}\xa0\x1b[7m{SAID[0]}\x1b[0;2m{SAID[1:]}\x1b[0m"
@@ -66,110 +88,335 @@ SUGGESTED_NO_CURSOR = f"\x1b[39m{MARK}\xa0\x1b[2m{SAID}\x1b[0m"
 #: A pane too narrow for it: cut with an ellipsis, its reset on the rule's row.
 SUGGESTED_NARROW = f"\x1b[39m{MARK}\xa0\x1b[7m{SAID[0]}\x1b[0;2m{SAID[1:10]}…"
 NARROW_RULE = "\x1b[0m\x1b[38;5;244m" + "─" * 30
+#: A light theme's suggestion: the footer hint's grey, no SGR 2.
+LIGHT_SUGGESTED = f"\x1b[39m{MARK}\xa0\x1b[7m{SAID[0]}\x1b[0m\x1b[38;5;240m{SAID[1:]}\x1b[39m"
 #: Typed text, the cursor after it: no SGR 2.
 TYPED = f"\x1b[39m{MARK}\xa0ru\x1b[7m \x1b[0m"
-#: Typed text with the suggestion's rest after it, dim, the cursor on its first letter.
+#: Typed text with Claude Code's own text after it, dim, the cursor on its first letter.
 TYPED_WITH_TAIL = f"\x1b[39m{MARK}\xa0ru\x1b[7mn\x1b[0;2m the tests again\x1b[0m"
 #: The suggestion as `capture-pane -p` gives it: no escapes, nothing to tell it by.
 STRIPPED = f"{MARK}\xa0{SAID}"
 #: A typed slash command in a truecolour pane (2.1.352, COLORTERM=truecolor).
 RGB_DRAFT = f"\x1b[39m{MARK}\xa0\x1b[38;2;177;185;249m/compact\x1b[39m now\x1b[7m \x1b[0m"
+#: A typed command and its argument hint in the hint colour (dark: no SGR 2 either).
+WITH_ARG_HINT = (
+    f"\x1b[39m{MARK}\xa0\x1b[38;5;153m/compact\x1b[39m \x1b[7m \x1b[0m"
+    f"\x1b[38;5;248m{ARG_HINT}\x1b[39m"
+)
+#: During a turn: the mark grey, a colour change between the cursor and its letter.
+QUEUED_HINT = f"\x1b[38;5;248m{MARK}\xa0\x1b[7m\x1b[39m{QUEUED[0]}\x1b[0;2m{QUEUED[1:]}\x1b[0m"
+#: dark-ansi during a turn: the mark itself dim.
+DARK_ANSI_TURN = f"\x1b[2m{MARK}\xa0\x1b[0;7m \x1b[0m"
 
 
-def _screen(line: str, rule: str = RULE) -> list[str]:
-    """An idle Claude Code screen, ``line`` its input line."""
-    return ["\x1b[38;5;231m⏺\x1b[39m done", "", TOP_RULE, line, rule, FOOTER]
+def _screen(line: str, rule: str = RULE, footer: str = FOOTER) -> list[str]:
+    """A Claude Code screen, ``line`` its input line."""
+    return ["\x1b[38;5;231m⏺\x1b[39m done", "", TOP_RULE, line, rule, footer]
 
 
 def _said(text: str) -> str:
     return f'(Claude Code suggests: "{text}", not typed)'
 
 
-#: Each screen: what the box holds as typed, and its input row as shown in plain text.
-SCREENS: dict[str, tuple[list[str], str, str]] = {
-    "suggestion": (_screen(SUGGESTED), "", f"{MARK} {_said(SAID)}"),
-    "no cursor": (_screen(SUGGESTED_NO_CURSOR), "", f"{MARK} {_said(SAID)}"),
-    "narrow": (_screen(SUGGESTED_NARROW, NARROW_RULE), "", f"{MARK} {_said(SAID[:10] + '…')}"),
-    "typed": (_screen(TYPED), "ru", f"{MARK}\xa0ru"),
-    "typed + tail": (_screen(TYPED_WITH_TAIL), "ru", f"{MARK}\xa0ru {_said('n the tests again')}"),
-    "stripped": (_screen(STRIPPED), SAID, STRIPPED),
-    "rgb draft": (_screen(RGB_DRAFT), "/compact now", f"{MARK}\xa0/compact now"),
+def _hinted(text: str) -> str:
+    return f'(Claude Code\'s hint: "{text}", not typed)'
+
+
+#: Each screen: what the box holds as typed, its input row as shown in plain text, and what
+#: the reader says it could not tell.
+SCREENS: dict[str, tuple[list[str], str, str, str | None]] = {
+    "suggestion": (_screen(SUGGESTED), "", f"{MARK} {_said(SAID)}", None),
+    "no cursor": (_screen(SUGGESTED_NO_CURSOR), "", f"{MARK} {_said(SAID)}", None),
+    "narrow": (
+        _screen(SUGGESTED_NARROW, NARROW_RULE),
+        "",
+        f"{MARK} {_said(SAID[:10] + '…')}",
+        None,
+    ),
+    "light": (_screen(LIGHT_SUGGESTED, footer=LIGHT_FOOTER), "", f"{MARK} {_said(SAID)}", None),
+    "typed": (_screen(TYPED), "ru", f"{MARK}\xa0ru", None),
+    "typed + tail": (
+        _screen(TYPED_WITH_TAIL),
+        "ru",
+        f"{MARK}\xa0ru {_hinted('n the tests again')}",
+        None,
+    ),
+    "argument hint": (
+        _screen(WITH_ARG_HINT),
+        "/compact",
+        f"{MARK}\xa0/compact {_hinted(ARG_HINT)}",
+        None,
+    ),
+    "stripped": (_screen(STRIPPED), SAID, STRIPPED, None),
+    "rgb draft": (_screen(RGB_DRAFT), "/compact now", f"{MARK}\xa0/compact now", None),
+    "light, no hint shown": (
+        _screen(LIGHT_SUGGESTED, footer=LIGHT_FOOTER_NO_HINT),
+        SAID,
+        f"{MARK}\xa0{SAID}",
+        claude_screen.NO_HINT_SAID,
+    ),
+    "queued, mid-turn": (
+        _screen(QUEUED_HINT, footer=TURN_FOOTER),
+        "",
+        f"{MARK} {_hinted(QUEUED)}",
+        None,
+    ),
+    "dark-ansi, mid-turn": (_screen(DARK_ANSI_TURN, footer=DARK_ANSI_TURN_FOOTER), "", MARK, None),
 }
-EMPTY = [name for name, (_, typed, _) in SCREENS.items() if not typed]
-DRAFTS = [name for name, (_, typed, _) in SCREENS.items() if typed]
+MID_TURN = ("queued, mid-turn", "dark-ansi, mid-turn")
+AT_REST = [name for name in SCREENS if name not in MID_TURN]
+
+_FIXTURE: dict[str, dict[str, Any]] = json.loads(
+    (Path(__file__).parent / "screens" / "claude_input_box_2_1_352.json").read_text(
+        encoding="utf-8"
+    )
+)
+CAPTURED: dict[str, list[str]] = _FIXTURE["captures"]
+"""Claude Code 2.1.352's own rows by ``<theme>/<state>`` (the module's docstring), from its
+input box's top rule (two rows above it during a turn, where a spinner is read) to the end of
+the screen: each rule cut to 16 cells, each run of five or more spaces to four, and the kit's
+folder named ``/work/repo``; nothing else changed."""
+SAME_AS: dict[str, str] = _FIXTURE["same_as"]
+"""The captures that came out the same as one in :data:`CAPTURED`, and which."""
 
 
 # --- the reader ---------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("name", list(SCREENS))
-def test_the_box_reads_a_suggestion_as_empty_and_typed_text_as_typed(name: str) -> None:
-    """A suggestion is no draft; typed text is, in any colour; a suggestion whose style was
-    stripped cannot be told from one, and reads as one: nothing types over it. The RGB draft
-    read empty before (its ``38;2`` read as dim), and a tell or a nudge would have joined it."""
-    lines, typed, _ = SCREENS[name]
+def test_the_box_reads_claude_codes_own_text_as_empty_and_typed_text_as_typed(name: str) -> None:
+    """A suggestion or a hint is no draft, in a dark theme and a light one; typed text is, in
+    any colour; text whose style was stripped, or drawn grey with no hint in the footer to learn
+    the grey from, cannot be told from typed, and reads as typed: nothing types over it. The RGB
+    draft read empty before (its ``38;2`` read as dim), and a tell or a nudge would have joined
+    it; the light suggestion and the argument hint read as typed."""
+    lines, typed, _, _ = SCREENS[name]
     assert claude_screen.composer_text(lines) == typed
     assert claude_screen.input_text(lines) == typed
 
 
 @pytest.mark.parametrize("name", list(SCREENS))
-def test_the_rows_in_plain_text_say_a_suggestion_is_one(name: str) -> None:
-    """``shown_rows``: every row as ``capture-pane -p`` gives it, and the input row's dim part
-    written out as Claude Code's suggestion, never as words after the prompt. One row per row;
-    a stripped suggestion is shown as it came, as nothing tells it apart."""
-    lines, _, row = SCREENS[name]
+def test_the_rows_in_plain_text_say_what_claude_code_drew_itself(name: str) -> None:
+    """``shown_rows``: every row as ``capture-pane -p`` gives it, and the input row's own text
+    written out as Claude Code's, a suggestion in an empty box at rest, a hint anywhere else,
+    never as words after the prompt. One row per row; the mark is the box's, in whatever style
+    a turn draws it; what cannot be told is shown as it came, and said."""
+    lines, _, row, unread = SCREENS[name]
     shown = claude_screen.shown_rows(lines)
-    assert len(shown) == len(lines)
-    assert shown[3] == row
+    assert len(shown.rows) == len(lines)
+    assert shown.rows[3] == row
+    assert shown.unread == unread
     plain = [claude_screen.PANE_ESCAPES.sub("", line).rstrip() for line in lines]
-    assert shown[:3] + shown[4:] == plain[:3] + plain[4:], "only the input row is rewritten"
+    assert shown.rows[:3] + shown.rows[4:] == plain[:3] + plain[4:], "only the input row changes"
 
 
-def test_dim_text_outside_the_box_is_left_as_it_is() -> None:
-    """Claude Code draws more than its suggestion dim (its spinner's words, a footer's hint):
-    only the box's input row is a suggestion's place."""
+def test_text_outside_the_box_is_left_as_it_is_and_no_box_is_said() -> None:
+    """Claude Code draws more than its suggestion dim or grey (its spinner's words, a footer's
+    hint): only the box's input rows are its own text's place. With no box drawn, the rows are
+    shown as they are, and the reader says it found none."""
     lines = ["\x1b[2m✻ Worked for 3s\x1b[0m", TOP_RULE, TYPED, RULE, f"\x1b[2m{SAID}\x1b[0m"]
-    assert claude_screen.shown_rows(lines) == [
-        "✻ Worked for 3s",
-        *[claude_screen.PANE_ESCAPES.sub("", line).rstrip() for line in lines[1:]],
-    ]
-    assert claude_screen.shown_rows(["no box", f"\x1b[2m{SAID}\x1b[0m"]) == ["no box", SAID]
+    assert claude_screen.shown_rows(lines) == PaneText(
+        [
+            "✻ Worked for 3s",
+            *[claude_screen.PANE_ESCAPES.sub("", line).rstrip() for line in lines[1:]],
+        ]
+    )
+    nothing = claude_screen.shown_rows(["no box", f"\x1b[2m{SAID}\x1b[0m"])
+    assert nothing == PaneText(["no box", SAID], claude_screen.NO_BOX_SAID)
 
 
 @pytest.mark.parametrize(
-    ("params", "dim"),
+    ("params", "dim", "colour"),
     [
-        ("2", True),
-        ("0;2", True),
-        ("22", False),
-        ("", False),
-        ("38;5;244", False),
-        ("38;2;177;185;249", False),
-        ("38;2;2;2;2", False),
-        ("38;2;1;2;3;2", True),
-        ("48;5;236;2", True),
-        ("38:2::255:2:0", False),
-        ("1;2", True),
+        ("2", True, None),
+        ("0;2", True, None),
+        ("22", False, None),
+        ("", False, None),
+        ("38;5;244", False, "38;5;244"),
+        ("38;2;177;185;249", False, "38;2;177;185;249"),
+        ("38;2;2;2;2", False, "38;2;2;2;2"),
+        ("38;2;1;2;3;2", True, "38;2;1;2;3"),
+        ("48;5;236;2", True, None),
+        ("48;2;2;2;2", False, None),
+        ("48;2;1;2;3;2", True, None),
+        ("58;5;2", False, None),
+        ("58;2;2;2;2;2", True, None),
+        ("38:2::255:2:0", False, "38;2;255;2;0"),
+        ("38:5:240", False, "38;5;240"),
+        ("1;2", True, None),
+        ("90", False, "90"),
+        ("2;37", True, "37"),
+        ("38;5;240;39", False, None),
     ],
 )
-def test_a_colour_is_never_read_as_dim(params: str, dim: bool) -> None:
-    """A colour's own parameters (``38;5;n``, ``38;2;r;g;b``, the colon form) are skipped: read
-    one by one, the ``2`` of an RGB colour set dim, and typed text drawn in one read as Claude
-    Code's own words."""
-    line = f"\x1b[{params}mword"
-    kept, dimmed = claude_screen._dim_split(line)
-    assert (dimmed, kept) == (("word", "") if dim else ("", "word"))
+def test_a_colour_is_read_as_one_and_never_as_dim(
+    params: str, dim: bool, colour: str | None
+) -> None:
+    """A colour's own parameters (``38``, ``48`` and ``58``, each as ``5;n`` or ``2;r;g;b``, and
+    the colon form) are skipped: read one by one, the ``2`` of an RGB colour set dim, and typed
+    text drawn in one read as Claude Code's own words. The foreground is read as one spelling,
+    for the hint colour to be matched by."""
+    [run] = claude_screen._runs(f"\x1b[{params}mword")
+    assert (run.text, run.dim, run.colour) == ("word", dim, colour)
 
 
-def test_claude_codes_screen_shows_its_suggestion_and_the_captain_asks_it() -> None:
+SUGGESTION = "push it and open the PR once the gate passes"
+"""The suggestion the stub model gave in every capture."""
+CUT = "push it and open the PR once the …"
+"""It, as a 36-column pane draws it."""
+
+#: Each captured state (the module's docstring): what the box holds as typed (``None``: no
+#: box, as in shell mode, whose mark is ``!``), how its own text reads (``suggests``, ``hint``
+#: or nothing) and its words (``None``: a fresh session's placeholder, which varies).
+MEASURED: dict[str, tuple[str | None, str | None, str | None]] = {
+    "fresh": ("", "suggests", None),
+    "suggest": ("", "suggests", SUGGESTION),
+    "after": ("", "suggests", SUGGESTION),
+    "typed": ("ru", None, None),
+    "typed-home": ("ru", None, None),
+    "slash": ("/compact", None, None),
+    "slash-space": ("/compact", "hint", ARG_HINT),
+    "slash-home": ("/compact", "hint", ARG_HINT),
+    "turn-empty": ("", None, None),
+    "turn-queued": ("", "hint", QUEUED),
+    "turn-typed": ("ab", None, None),
+    "pasted": ("[Pasted text #1 +5 lines]", None, None),
+    "at-typed": ("look at @stu", None, None),
+    "bang": (None, None, None),
+}
+#: Captures that read otherwise, and why.
+MEASURED_SO: dict[str, tuple[str | None, str | None, str | None]] = {
+    # Plan mode drew no suggestion.
+    "m-plan-light/suggest": ("", None, None),
+    "m-plan-light/after": ("", None, None),
+    # At rest the footer kept only the mode line, so a light theme's grey had no hint to be
+    # learned from: read as typed, and said.
+    "narrow36-light/after": (CUT, None, None),
+}
+
+
+def _measured(key: str) -> tuple[str | None, str | None, str | None]:
+    """What capture ``key`` reads as (:data:`MEASURED`, :data:`MEASURED_SO`): a 36-column pane
+    cuts the suggestion (:data:`CUT`)."""
+    typed, kind, words = MEASURED_SO.get(key) or MEASURED[key.split("/")[1]]
+    if key.startswith("narrow36") and words == SUGGESTION:
+        words = CUT
+    return typed, kind, words
+
+
+@pytest.mark.parametrize("key", sorted(CAPTURED))
+def test_every_theme_and_mode_reads_as_measured(key: str) -> None:
+    """Claude Code 2.1.352's own rows, in every theme it offers, at 256 colours and in
+    truecolour, in every permission mode and in a narrow pane: its own text is never read as
+    typed, typed text always is, and what it drew itself is written out as a suggestion at
+    rest, a hint anywhere else. The light themes' grey read as typed before, the argument hint
+    after ``/compact`` too, and a cursor with a colour change before its letter read as a typed
+    letter."""
+    lines = CAPTURED[key]
+    typed, kind, words = _measured(key)
+    assert claude_screen.composer_text(lines) == typed
+    assert claude_screen.input_text(lines) == typed
+    shown = claude_screen.shown_rows(lines)
+    if typed is None:
+        assert shown.unread == claude_screen.NO_BOX_SAID
+        return
+    plain = [claude_screen.PANE_ESCAPES.sub("", line) for line in lines]
+    row = shown.rows[
+        [at for at, text in enumerate(plain) if claude_screen.RULE.match(text)][-2] + 1
+    ]
+    unsure = key == "narrow36-light/after"
+    assert shown.unread == (claude_screen.NO_HINT_SAID if unsure else None)
+    if kind is None:
+        assert row == (f"{MARK}\xa0{typed}" if typed else MARK)
+    elif kind == "hint":
+        assert row == (
+            f"{MARK}\xa0{typed} {_hinted(words or '')}"
+            if typed
+            else f"{MARK} {_hinted(words or '')}"
+        )
+    elif words is None:
+        assert row.startswith(f"{MARK} (Claude Code suggests: 'Try \""), row
+        assert row.endswith("\"', not typed)"), row
+    else:
+        assert row == f"{MARK} {_said(words)}"
+
+
+def test_every_theme_was_measured() -> None:
+    """Each theme 2.1.352 offers, auto on a dark and a light terminal, and each permission mode,
+    is in :data:`CAPTURED`, its suggestion and its queued-message hint among the states."""
+    every = {**{key: key for key in CAPTURED}, **SAME_AS}
+    for twin, kept in SAME_AS.items():
+        assert kept in CAPTURED and _measured(twin) == _measured(kept), (twin, kept)
+    themes = {key.split("/")[0] for key in every}
+    assert {
+        "dark-auto",
+        "dark-true",
+        "light-auto",
+        "light-true",
+        "dark-dalt",
+        "dark-dalt-true",
+        "light-dalt",
+        "light-dalt-true",
+        "dark-ansi",
+        "light-ansi",
+        "light-ansi-true",
+        "autotheme-dark",
+        "autotheme-light",
+        "autotheme-light-true",
+        "m-default-dark",
+        "m-default-light",
+        "m-plan-light",
+        "m-edits-light",
+        "m-bypass-light",
+        "narrow50-light",
+        "narrow36-light",
+        "narrow36-dark",
+    } <= themes
+    for theme in ("dark-auto", "light-auto", "dark-ansi", "light-ansi", "light-dalt"):
+        assert f"{theme}/suggest" in every and f"{theme}/turn-queued" in every, theme
+
+
+@pytest.mark.parametrize(
+    ("footer", "colours"),
+    [
+        (FOOTER, frozenset({"38;5;248"})),
+        (LIGHT_FOOTER, frozenset({"38;5;240"})),
+        (TURN_FOOTER, frozenset({"38;5;248"})),
+        (
+            "\x1b[39m  \x1b[38;5;240m⏸ manual mode on · ? for shortc…\x1b[39m",
+            frozenset({"38;5;240"}),
+        ),
+        (
+            "\x1b[39m  \x1b[38;5;130m⏵⏵ auto mode on\x1b[90m · ← for agents\x1b[39m",
+            frozenset({"90"}),
+        ),
+        (DARK_ANSI_TURN_FOOTER, frozenset()),
+        ("\x1b[39m  plain (shift+tab to cycle)", frozenset()),
+        (LIGHT_FOOTER_NO_HINT, None),
+        ("\x1b[39m  \x1b[38;5;163m! for shell mode\x1b[39m", None),
+    ],
+)
+def test_the_hint_colour_is_learned_from_the_footer(
+    footer: str, colours: frozenset[str] | None
+) -> None:
+    """The footer's own hints, read by their start (a narrow pane cuts them), give the colour
+    Claude Code draws its own text in: never the mode's colour beside them, never a dim hint's
+    colour (dark-ansi's white, read as dim already), never the default. ``None`` with no hint
+    at all: then a grey in the box cannot be told, and is read as typed."""
+    assert claude_screen._hint_colours([footer]) == colours
+
+
+def test_claude_codes_screen_shows_its_own_text_and_the_captain_asks_it() -> None:
     """The adapter declares the reader (``AgentScreen.shown_on_screen``), and the captain's
     pane reads go through it by the pane's own agent."""
     read = screen_of(get_adapter(DEFAULT_AGENT))
     assert read.shown_on_screen is claude_screen.shown_rows
     agent = SimpleNamespace(agent=None)  # a record from before adapters: Claude Code
-    assert captain_screen.pane_as_text(agent, _screen(SUGGESTED))[3] == f"{MARK} {_said(SAID)}"  # type: ignore[arg-type]
+    shown = captain_screen.pane_as_text(agent, _screen(SUGGESTED))  # type: ignore[arg-type]
+    assert shown.rows[3] == f"{MARK} {_said(SAID)}"
     unknown = SimpleNamespace(agent="no-such-agent")
-    assert captain_screen.pane_as_text(unknown, _screen(SUGGESTED))[3] == f"{MARK}\xa0{SAID}"  # type: ignore[arg-type]
+    plain = captain_screen.pane_as_text(unknown, _screen(SUGGESTED))  # type: ignore[arg-type]
+    assert plain == PaneText([*plain.rows[:3], f"{MARK}\xa0{SAID}", *plain.rows[4:]])
 
 
 # --- every reader of the input line --------------------------------------------------------------
@@ -182,25 +429,38 @@ def _pane(tmux: FakeTmux, tmp_path: Path, lines: list[str]) -> str:
     return window.pane_id
 
 
+@pytest.mark.parametrize("key", sorted(key for key in CAPTURED if _measured(key)[0] is not None))
+def test_the_draft_guard_reads_every_real_capture_as_measured(
+    key: str, tmux: FakeTmux, tmp_path: Path
+) -> None:
+    """The same, over Claude Code's own rows in every theme: an agent showing only its
+    placeholder or suggestion, a fresh light-theme one too, takes a tell; a draft never does."""
+    pane = _pane(tmux, tmp_path, CAPTURED[key])
+    why = delivery.draft_guard(tmux, pane, quiet=5)
+    assert why == ("a draft is in its input box" if _measured(key)[0] else None)
+
+
 @pytest.mark.parametrize("name", list(SCREENS))
 def test_the_draft_guard_types_over_a_suggestion_and_never_over_a_draft(
     name: str, tmux: FakeTmux, tmp_path: Path
 ) -> None:
     """``delivery.draft_guard``, which every tell, nudge, first message and the phone's typing
     ask first."""
-    lines, typed, _ = SCREENS[name]
+    lines, typed, _, _ = SCREENS[name]
     pane = _pane(tmux, tmp_path, lines)
     why = delivery.draft_guard(tmux, pane, quiet=5)
     assert why == ("a draft is in its input box" if typed else None)
 
 
-@pytest.mark.parametrize("name", ["suggestion", "no cursor", "stripped", "rgb draft"])
+@pytest.mark.parametrize(
+    "name", ["suggestion", "no cursor", "light", "stripped", "rgb draft", "light, no hint shown"]
+)
 def test_the_managers_nudge_goes_in_over_a_suggestion_and_waits_at_a_draft(
     name: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
     """The nudge, typed by rlx itself (``deliver_typed``): over a suggestion it is pasted, which
     replaces the suggestion; at a draft, nothing is typed and it waits."""
-    lines, typed, _ = SCREENS[name]
+    lines, typed, _, _ = SCREENS[name]
     manager = _waiting(tmux, project)
     tmux.screens[manager.pane_id] = lines
 
@@ -214,14 +474,14 @@ def test_the_managers_nudge_goes_in_over_a_suggestion_and_waits_at_a_draft(
         assert (manager.pane_id, "paste", NUDGE_TEXT) in tmux.typed
 
 
-@pytest.mark.parametrize("name", list(SCREENS))
+@pytest.mark.parametrize("name", AT_REST)
 def test_an_auto_stop_and_a_quiet_compaction_read_the_box_the_same_way(
     name: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
     """``autostop.pane_refusal``, the last look before a worker is stopped, and
     ``fleet.quiet_prompt_refusal``, before ``/compact`` is typed: a suggestion is an empty box,
     a draft is never stopped with its agent nor joined by a command."""
-    lines, typed, _ = SCREENS[name]
+    lines, typed, _, _ = SCREENS[name]
     agent = _coder(project)
     _board_session(agent, "waiting")
     tmux.set_command(agent.pane_id, "claude")
@@ -248,11 +508,11 @@ class _AdoptServer:
         raise TmuxUnavailable("no socket here")
 
 
-@pytest.mark.parametrize("name", list(SCREENS))
+@pytest.mark.parametrize("name", AT_REST)
 def test_adopt_quits_an_agent_at_a_suggestion_and_refuses_at_a_draft(name: str) -> None:
     """``Adopt`` types the agent's exit command and its Enter: never into a draft, which the
     command would join."""
-    lines, typed, _ = SCREENS[name]
+    lines, typed, _, _ = SCREENS[name]
     pane = SimpleNamespace(pane_id="%9", where="window 1 of main")
     plan = SimpleNamespace(conversation=SimpleNamespace(agent=DEFAULT_AGENT))
     refuse = tmux_panes._refuse_unless_at_its_prompt
@@ -268,7 +528,8 @@ def test_adopt_quits_an_agent_at_a_suggestion_and_refuses_at_a_draft(name: str) 
 
 class _SuggestingClaude:
     """A Claude Code pane as 2.1.352 behaves at its suggestion (the module's docstring): Enter
-    alone sends nothing, Tab or Right takes the suggestion into the box, a paste replaces it."""
+    alone sends nothing, any of :data:`ACCEPTS` takes the suggestion into the box, a paste
+    replaces it."""
 
     socket = "gs1"
 
@@ -294,7 +555,7 @@ class _SuggestingClaude:
     def send_keys(self, pane_id: str, *keys: str) -> None:
         for key in keys:
             self.keys.append(key)
-            if key in ("Tab", "Right") and not self.box and self.suggesting:
+            if key in ACCEPTS and not self.box and self.suggesting:
                 self.box = SAID
             elif key == "Enter" and self.box:
                 self.sent.append(self.box)
@@ -325,22 +586,30 @@ def test_rlx_types_its_message_over_a_suggestion_and_sends_only_its_own() -> Non
     assert pane.keys == ["paste", "Enter"]
 
 
+ACCEPTS = frozenset({"Tab", "Right", "S-Right", "C-Right", "M-Right", "M-f", "C-i"})
+"""Every key that takes Claude Code's suggestion into its box as typed text, by tmux's name,
+measured on 2.1.352 (the module's docstring): ``C-i`` is Tab's own byte. ``C-f``, ``C-e``,
+``End``, ``Up`` and ``Down`` do not take it (the review of PR 999)."""
+
 _OWNERS_KEYS = {
     "src/aisquare/core/keys.py": "asq's keys, which the person at the pane presses",
+    "src/aisquare/core/agent_adapters/claude_code.py": "a person's word moves, respelled",
     "src/aisquare/services/captain/actions.py": "the captain's press, on the owner's words",
     "src/aisquare/services/remote_needs.py": "a needs card's keys, pressed on the phone",
     "src/aisquare/services/remote_server.py": "the phone's pad, named in a refusal",
 }
-"""The only modules that name the keys that accept Claude Code's suggestion (Tab and Right, and
-``C-i``, Tab's own byte): each relays a key a person pressed, never one rlx picks."""
+"""The only modules that name a key of :data:`ACCEPTS`: each relays a key a person pressed,
+never one rlx picks."""
+
+_SENDS = frozenset({"send_keys", "send_literal", "send_bytes"})
 
 
 def test_no_key_rlx_presses_on_its_own_can_take_a_suggestion() -> None:
-    """Tab or Right on a box showing a suggestion takes it in as typed text, which the next
-    Enter sends (2.1.352). Enter alone sends nothing there. So rlx never sends Tab or Right of
-    its own accord: no ``send_keys`` names them, and only the modules that relay a person's
+    """Any key of :data:`ACCEPTS` on a box showing a suggestion takes it in as typed text,
+    which the next Enter sends (2.1.352). Enter alone sends nothing there. So rlx never sends
+    one of its own accord: no ``send_keys``, ``send_literal`` or ``send_bytes`` passes one, or
+    a tab or an escape byte in a text of its own, and only the modules that relay a person's
     keys spell them at all."""
-    accepts = {"Tab", "Right", "C-i"}
     root = Path(__file__).resolve().parents[1]
     spelled: set[str] = set()
     pressed: list[str] = []
@@ -348,17 +617,28 @@ def test_no_key_rlx_presses_on_its_own_can_take_a_suggestion() -> None:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         where = path.relative_to(root).as_posix()
         for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and node.value in accepts:
+            if isinstance(node, ast.Constant) and node.value in ACCEPTS:
                 spelled.add(where)
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "send_keys"
-                and any(isinstance(arg, ast.Constant) and arg.value in accepts for arg in node.args)
+                and node.func.attr in _SENDS
+                and any(_takes_a_suggestion(arg) for arg in node.args)
             ):
                 pressed.append(f"{where}:{node.lineno}")
     assert pressed == []
     assert spelled == set(_OWNERS_KEYS)
+
+
+def _takes_a_suggestion(arg: ast.expr) -> bool:
+    """Whether a literal passed to a pane would press a key of :data:`ACCEPTS`: one by name, or
+    a text holding a tab or an escape (Right's and M-f's bytes)."""
+    if not isinstance(arg, ast.Constant):
+        return False
+    value = arg.value
+    if isinstance(value, bytes):
+        value = value.decode("latin-1")
+    return isinstance(value, str) and (value in ACCEPTS or "\t" in value or "\x1b" in value)
 
 
 # --- fleet peek ---------------------------------------------------------------------------------
@@ -399,7 +679,30 @@ def test_peek_prints_a_suggestion_as_one_and_types_nothing(
         claude_screen.PANE_ESCAPES.sub("", RULE),
         "  ⏵⏵ auto mode on (shift+tab to cycle)",
     ]
+    assert seen.unread is None
     assert tmux.typed == []
+
+
+def test_peek_says_when_it_finds_no_box_to_read(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, runner: CliRunner
+) -> None:
+    """A screen whose box rlx cannot find (more rows under it than a footer has, a dialog): its
+    rows print as they are, and peek says it could not tell Claude Code's own text there from
+    typed text, never printing it as typed without a word."""
+    agent = _coder(project)
+    tmux.screens[agent.pane_id] = [*_screen(SUGGESTED), "one", "two", "three", "four"]
+    _history(tmux, agent.pane_id, [])
+
+    seen = fleet_service.peek(project, agent.label)
+    assert seen.unread == claude_screen.NO_BOX_SAID
+    assert f"{MARK}\xa0{SAID}" in seen.lines
+
+    shown = runner.invoke(app, ["fleet", "peek", "-P", project.id, agent.label])
+    assert shown.exit_code == 0, shown.output
+    assert claude_screen.NO_BOX_SAID not in shown.stdout
+    assert shown.stderr.strip() == f"{claude_screen.NO_BOX_SAID}."
+    raw = runner.invoke(app, ["--json", "fleet", "peek", "-P", project.id, agent.label])
+    assert json.loads(raw.stdout)["unread"] == claude_screen.NO_BOX_SAID
 
 
 def test_peek_refuses_an_agent_that_is_not_live(
@@ -427,6 +730,8 @@ def test_the_peek_command_prints_the_rows_and_their_json(
     payload: dict[str, Any] = json.loads(raw.stdout)
     assert payload["label"] == agent.label
     assert f"{MARK} {_said(SAID)}" in payload["lines"]
+    assert payload["unread"] is None
+    assert shown.stderr == ""
     assert tmux.typed == []
 
 
@@ -438,20 +743,31 @@ def test_the_peek_command_prints_the_rows_and_their_json(
     ["coder", "manager", "planner", "reviewer", "runner", "tester", "ui-tester", "validator"],
 )
 def test_every_role_is_told_what_the_faint_text_is_and_how_to_read_a_pane(role: str) -> None:
-    """One plain sentence in every cycle, the manager's included: the faint text is Claude
-    Code's suggestion, not the owner's words, and ``fleet peek`` reads a pane, never raw
-    ``tmux capture-pane``. Its command names the session's project, as every cycle's does."""
+    """One plain sentence in every cycle, the manager's included: the faint or grey text is
+    Claude Code's own suggestion or hint, not the owner's words, and ``fleet peek`` reads a
+    pane, saying which is which or that it cannot tell, never raw ``tmux capture-pane``. Its
+    command names the session's project, as every cycle's does."""
     cycle = " ".join(
         harness.role_cycle(role, "abcd1234", fleet=lambda verb: f"aisquare fleet {verb} -P amber")
     )
-    assert "is its suggested next prompt, not the owner's words" in cycle
-    assert "`aisquare fleet peek -P amber <label>`, not raw `tmux capture-pane`" in cycle
+    assert (
+        "Faint or grey text after the \u276f in a Claude Code input box is Claude Code's own "
+        "suggestion or hint, not the owner's words."
+    ) in cycle
+    assert (
+        "`aisquare fleet peek -P amber <label>`, which says which is which (or that it cannot "
+        "tell), not raw `tmux capture-pane`."
+    ) in cycle
 
 
 def test_the_captain_is_told_in_its_own_words(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The captain has no shell: its ``read_pane`` writes the suggestion out, and its cycle says
-    what that line is."""
+    """The captain has no shell: its ``read_pane`` writes Claude Code's own text out, or says
+    it could not, and its cycle says what those lines mean."""
     monkeypatch.setenv(experimental.CAPTAIN_ENV, "1")
     cycle = " ".join(harness.role_cycle("captain", "abcd1234", fleet=lambda verb: verb))
-    assert "(Claude Code suggests: …, not typed) is Claude Code's faint" in cycle
+    assert (
+        "A pane line that reads (Claude Code suggests: …, not typed) or (Claude Code's hint: …, "
+        "not typed) is text Claude Code drew itself, not the owner's words; a read's `unread` "
+        "says when that could not be told."
+    ) in cycle
     assert "fleet peek" not in cycle and "capture-pane" not in cycle

@@ -298,12 +298,14 @@ height; Codex's `codex.input_text`, its composer holding text; `None` reads no i
 `AgentScreen.drawn`: the captain's `say` and the hand-over's look read that, and a draft there
 is a person's),
 `shown_on_screen` (the rows as captured, escapes kept, as one who cannot see their styles must
-read them: escapes stripped, and what the agent draws in its own input that nobody typed
-written out as what it is; what `fleet peek` prints and the captain's `read_pane` hands its
-model, `services.captain.screen.pane_as_text`, GS1. Claude Code's `claude_screen.shown_rows`, its
-suggested next prompt, dim in its input box, as `(Claude Code suggests: "…", not typed)`,
-which stripped of its escapes agents read as the owner's unsent words; `None`, Codex's, strips
-the escapes alone).
+read them, a `PaneText`: its `rows`, escapes stripped and what the agent draws in its own
+input that nobody typed written out as what it is, and its `unread`, why that could not be
+told when it could not; what `fleet
+peek` prints and the captain's `read_pane` hands its model, `services.captain.screen.
+pane_as_text`, GS1. Claude Code's `claude_screen.shown_rows`, its suggested next prompt, dim or
+in its hint colour in its input box, as `(Claude Code suggests: "…", not typed)`, and a hint
+there as `(Claude Code's hint: "…", not typed)`, which stripped of their escapes agents read as
+the owner's unsent words; `None`, Codex's, strips the escapes alone).
 
 A `PermissionIntent` is a `write` scope (`read_only`, `workspace`, `full`) and an
 `approvals` policy (`ask`, `auto`, `never`), written `workspace:auto`

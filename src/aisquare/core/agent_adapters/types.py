@@ -91,6 +91,20 @@ ScreenShape = Literal["trust", "chooser", "yn", "dialog"]
 
 
 @dataclass(frozen=True)
+class PaneText:
+    """An agent's pane as text for one who cannot see its styles (``AgentScreen.shown_on_screen``,
+    GS1)."""
+
+    rows: list[str]
+    """One row per row captured, its escapes stripped, and what the agent drew in its own input
+    that nobody typed written out as what it is."""
+    unread: str | None = None
+    """Why the agent's own text in its input could not be told from typed text on this screen,
+    said plainly (no input box to read, no hint to learn its hint colour from): such text then
+    stands in :attr:`rows` as drawn. ``None``: it could."""
+
+
+@dataclass(frozen=True)
 class ScreenPrompt:
     """A prompt at the bottom of the agent's screen, and the keys that answer it
     (``AgentCapabilities.screen_prompt``): what the captain's press and paste ask of a pane
@@ -697,15 +711,17 @@ class AgentScreen:
     has no parent in its session), so ``ps`` cannot tell it; it reads nothing until a
     ``SIGCONT``. asq's pane offers Resume while it shows (``services.suspended``). ``None``:
     the screen is not read for it, and only a process ``ps`` shows stopped is."""
-    shown_on_screen: Callable[[Sequence[str]], list[str]] | None = None
-    """The rows as captured (escapes kept) as one who cannot see their styles must read them,
-    one row per row: escapes stripped, and what the agent draws in its own input that nobody
-    typed written out as what it is. Claude Code's ``claude_screen.shown_rows``: its suggested
-    next prompt, drawn dim in its input box, as ``(Claude Code suggests: "…", not typed)``
-    (GS1). Stripped of its escapes it read as text someone typed and did not send, and agents
-    reading another's pane took it for the owner's words. What ``fleet peek`` prints and the
-    captain's ``read_pane`` hands its model (``services.captain.screen.pane_as_text``).
-    ``None``: the rows with their escapes stripped, as they are."""
+    shown_on_screen: Callable[[Sequence[str]], PaneText] | None = None
+    """The rows as captured (escapes kept) as one who cannot see their styles must read them
+    (:class:`PaneText`): escapes stripped, one row per row, and what the agent draws in its own
+    input that nobody typed written out as what it is, or why it could not be told. Claude
+    Code's ``claude_screen.shown_rows``: its suggested next prompt, drawn dim or in its hint
+    colour in its input box, as ``(Claude Code suggests: "…", not typed)``, and a hint there as
+    ``(Claude Code's hint: "…", not typed)`` (GS1). Stripped of its escapes it read as text
+    someone typed and did not send, and agents reading another's pane took it for the owner's
+    words. What ``fleet peek`` prints and the captain's ``read_pane`` hands its model
+    (``services.captain.screen.pane_as_text``). ``None``: the rows with their escapes
+    stripped, as they are."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else

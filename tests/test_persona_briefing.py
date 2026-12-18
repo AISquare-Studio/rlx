@@ -72,11 +72,11 @@ PINNED = "\n".join(
         "(`git worktree remove <path>`, then `git worktree prune`) and every temp dir you",
         "made — never the worktree you were spawned in: `aisquare fleet reap --project "
         "{project}` removes that.",
-        # 0.10.6 (GS1): every role is told what Claude Code's faint suggestion is.
-        "Faint text after the \u276f prompt in a Claude Code pane is its suggested next prompt, "
-        "not",
-        "the owner's words: read another agent's pane with `aisquare fleet peek --project "
-        "{project} <label>`, not raw",
+        # 0.10.6 (GS1): every role is told what Claude Code's faint or grey text is.
+        "Faint or grey text after the \u276f in a Claude Code input box is Claude Code's own",
+        "suggestion or hint, not the owner's words. Read another agent's pane with",
+        "`aisquare fleet peek --project {project} <label>`, which says which is which (or that "
+        "it cannot tell), not raw",
         "`tmux capture-pane`.",
         "Stay in your lane (coder). When you are asked to verify, review or plan your own "
         "work, do not do it here.",

@@ -9,13 +9,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **Agents no longer take Claude Code's suggested next prompt for words you typed and did
-  not send.** Claude Code draws it faint after its prompt, and a plain copy of the pane shows
-  it as typed text: managers reading another agent's pane held off, logged it as your
-  decision, or asked you to press Enter on it. `rlx fleet peek <label>` prints an agent's last
-  rows with the suggestion written out as `(Claude Code suggests: "…", not typed)`, the
-  captain's reads of a pane say it the same way, and every agent is told what the faint text
-  is. Suggestions stay on. rlx types over a suggestion and never over your draft, and a draft
-  in colour now counts as yours too.
+  not send.** Claude Code draws it, and its hints, faint or grey after its prompt, and a plain
+  copy of the pane shows them as typed text: managers reading another agent's pane held off,
+  logged it as your decision, or asked you to press Enter on it. `rlx fleet peek <label>`
+  prints an agent's last rows with that text written out as Claude Code's own, as
+  `(Claude Code suggests: "…", not typed)` or `(Claude Code's hint: "…", not typed)`, and
+  says so when it cannot tell. The captain's reads of a pane do the same, and every agent is
+  told what the faint or grey text is. Suggestions stay on. rlx never types into your draft,
+  and a command typed in a truecolour pane (`CLAUDE_CODE_TMUX_TRUECOLOR=1`) now counts as
+  your draft too.
 
 ## [0.10.5] - 2026-12-15
 

@@ -52,6 +52,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from aisquare.core import paths
 from aisquare.core import program as prog
+from aisquare.core.agent_adapters.types import PaneText
 from aisquare.core.state_file import StateUnwritableError
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
@@ -510,19 +511,20 @@ def _board(target: ProjectInfo) -> Outcome:
     )
 
 
-def _pane_tail(agent: FleetAgent, count: int) -> list[str]:
+def _pane_tail(agent: FleetAgent, count: int) -> PaneText:
     """The last ``count`` lines of the agent's pane, escapes stripped, blank tail dropped.
 
     A capture is one screen tall, so history above the screen is read a screen
     at a time, from the deepest line wanted down to the screen's top. The screen is read as its
-    own agent shows it to a reader of plain text (``screen.pane_as_text``): Claude Code's suggested
-    next prompt said as one, which stripped of its dim style read as the owner's unsent words
-    (GS1).
+    own agent shows it to a reader of plain text (``screen.pane_as_text``): Claude Code's
+    suggested next prompt and its hints said as what they are, which stripped of their style
+    read as the owner's unsent words, or why they could not be told (GS1).
     """
     count = max(1, min(count, READ_MAX))
     srv = fleet.server_of(agent)
     live = srv.capture(agent.pane_id)
-    rows = screen.pane_as_text(agent, live.lines)
+    shown = screen.pane_as_text(agent, live.lines)
+    rows = list(shown.rows)
     while rows and not rows[-1].strip():
         rows.pop()
     older: list[str] = []
@@ -534,17 +536,22 @@ def _pane_tail(agent: FleetAgent, count: int) -> list[str]:
         if take == 0:
             break
         older.extend(_ESCAPES.sub("", line) for line in frame[:take])
-    return (older + rows)[-count:]
+    return PaneText((older + rows)[-count:], shown.unread)
 
 
 def _read(target: ProjectInfo, label: str, lines: int) -> Outcome:
     agent = _live(target, label)
     status = fleet.status_of(agent)
     tail = _pane_tail(agent, lines)
-    return Outcome(
-        {"label": label, "state": status.state, "lines": tail, "untrusted": True},
-        said=f"read {_count(len(tail), 'line')} of {label}",
-    )
+    read: dict[str, Any] = {
+        "label": label,
+        "state": status.state,
+        "lines": tail.rows,
+        "untrusted": True,
+    }
+    if tail.unread is not None:
+        read["unread"] = tail.unread
+    return Outcome(read, said=f"read {_count(len(tail.rows), 'line')} of {label}")
 
 
 def _since(target: ProjectInfo, agent: str | None, advance: bool) -> Outcome:
@@ -593,7 +600,7 @@ def _since(target: ProjectInfo, agent: str | None, advance: bool) -> Outcome:
     pane_error: str | None = None
     if row is not None and row.ended_at is None:
         try:
-            pane = _pane_tail(fleet.placed_row(row), READ_DEFAULT)
+            pane = _pane_tail(fleet.placed_row(row), READ_DEFAULT).rows
         except (TmuxError, fleet.FleetError) as exc:
             # Said, not swallowed: the board's events still answer the question
             # (they are read above, from the store), and the result says the tail
