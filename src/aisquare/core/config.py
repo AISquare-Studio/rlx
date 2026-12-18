@@ -837,6 +837,7 @@ def _migrate(data: dict[str, Any]) -> None:
     if version >= _FIRST_SPARSE_VERSION and _written_whole(data):
         _keep_only_what_v1_did_not_write_by_default(data)
     _carry_snapshot_ignore(data)
+    _carry_retired_models(data)
 
 
 def _carry_snapshot_ignore(data: dict[str, Any]) -> None:
@@ -858,6 +859,83 @@ def _carry_snapshot_ignore(data: dict[str, Any]) -> None:
     code = data.setdefault("code", {})
     if isinstance(code, dict) and "ignore" not in code:
         code["ignore"] = list(ignore)
+
+
+def _model_settings(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], str]]:
+    """Every place a parsed config file names a model, as ``(where, table, key)``: a role's
+    ``[fleet.roles.<role>]`` ``extra_args`` and each list of its ``agent_args``, a
+    ``[team.profiles.<role>]`` ``args``, and an ``[agents.models.<agent>]`` ``model``, its
+    roles' too. An argument list is ``table[key]``, as a model is; only what is there."""
+
+    def tables(parent: Any, *keys: str) -> Iterator[tuple[str, dict[str, Any]]]:
+        found = parent
+        for key in keys:
+            found = found.get(key) if isinstance(found, dict) else None
+        for name, table in found.items() if isinstance(found, dict) else ():
+            if isinstance(table, dict):
+                yield str(name), table
+
+    for role, table in tables(data, "fleet", "roles"):
+        yield f"fleet.roles.{role}.extra_args", table, "extra_args"
+        agent_args = table.get("agent_args")
+        if isinstance(agent_args, dict):
+            for agent in agent_args:
+                yield f"fleet.roles.{role}.agent_args.{agent}", agent_args, str(agent)
+    for role, table in tables(data, "team", "profiles"):
+        yield f"team.profiles.{role}.args", table, "args"
+    for agent, table in tables(data, "agents", "models"):
+        yield f"agents.models.{agent}.model", table, "model"
+        for role, seat in tables(table, "roles"):
+            yield f"agents.models.{agent}.roles.{role}.model", seat, "model"
+
+
+def _current_value(value: Any) -> Any:
+    """``value`` (an argument list or a model) with every model in it that its provider
+    retired as the one that runs in its place (``claude_kimi.current_args``,
+    ``claude_kimi.replacement``); anything else, and a value with none, as it is."""
+    if isinstance(value, list) and value and all(isinstance(arg, str) for arg in value):
+        from aisquare.core.agent_adapters import claude_kimi
+
+        return claude_kimi.current_args(value)
+    if isinstance(value, str) and value.strip():
+        from aisquare.core.agent_adapters import claude_kimi
+
+        return claude_kimi.replacement(value) or value
+    return value
+
+
+def _carry_retired_models(data: dict[str, Any]) -> None:
+    """Every model a setting names (:func:`_model_settings`) that its provider retired, read as
+    the one that runs in its place, in place: Kimi's ``k3`` and ``k3-256k`` as ``k3.1-pro``
+    (``claude_kimi.RETIRED``, retired on 2026-12-18). So a role or a binding that still
+    names one keeps working, the Spawn dialog never shows it, and the next save writes the
+    replacement; until then doctor's *retired models* row says so (:func:`retired_models`).
+    Not a version step: a file at any version can name one."""
+    for _, table, key in _model_settings(data):
+        if key in table:
+            table[key] = _current_value(table[key])
+
+
+def retired_models(path: Path | None = None) -> list[tuple[str, str]]:
+    """Each place the config file at ``path`` still names a model its provider retired
+    (:func:`_carry_retired_models`), with what it names there, in the file's order. Read from
+    the file, since loading reads it as the replacement. Empty for a file that is absent or
+    will not parse: the config row says that much itself."""
+    target = path or paths.config_path()
+    try:
+        data = _parse_toml(target.read_bytes())
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return []
+    found: list[tuple[str, str]] = []
+    for where, table, key in _model_settings(data):
+        value = table.get(key)
+        if _current_value(value) == value:
+            continue
+        from aisquare.core.agent_adapters import claude_kimi
+
+        named = claude_kimi.retired_in(value) if isinstance(value, list) else [str(value)]
+        found.append((where, ", ".join(named)))
+    return found
 
 
 def _versioned(dumped: dict[str, Any]) -> dict[str, Any]:
