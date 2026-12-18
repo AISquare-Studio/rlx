@@ -523,6 +523,49 @@ def test_a_task_added_for_its_role_neither_keeps_nor_wakes_a_coder_in_review(
     assert [woken.agent.id for woken in autostop.wake_waiting()] == [coder.id], "the control"
 
 
+KINDS = ("note", "decision", "question", "result")
+"""What ``note --to <role> --kind`` writes, spelled out: a kind dropped from the board's own set
+(``team.NOTE_KINDS``) would drop its case here."""
+
+
+@pytest.mark.parametrize("by", ["its writer", "the watcher's tick"])
+@pytest.mark.parametrize("who", ["a coder in review", "a reviewer with no task"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_note_of_any_kind_to_its_role_keeps_it_and_wakes_it(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    tmp_path: Path,
+    kind: str,
+    who: str,
+    by: str,
+) -> None:
+    """reviewer-fu6 on FU6's first round: the rule the stop and the wake came to share took a
+    plain note alone, so an agent was parked with a question to its role unread, and nothing
+    woke it for that line."""
+    assert set(KINDS) == team_service.NOTE_KINDS
+    if who == "a coder in review":
+        agent, _ = _coder_in_review(project, tmux)
+    else:
+        agent = _worker(project, tmux)
+        _result(agent)
+    _resumable(agent, tmp_path)
+    assert _verdict(agent).finished, "the control"
+
+    line = team_service.add_note("rc moved", kind=kind, to_role=agent.role, project_id=project.id)
+
+    assert _verdict(agent).blocked == f"a {kind} addressed to it is unread (#{line.seq})"
+    assert [item.stopped for item in autostop.reap_finished([project])] == [False]
+
+    _read_up(agent)
+    _park(project, agent)
+    line = team_service.add_note("again", kind=kind, to_role=agent.role, project_id=project.id)
+    woken = autostop.wake_for(line.seq) if by == "its writer" else autostop.wake_waiting()
+    assert [(w.agent.id, w.why, w.refused) for w in woken] == [
+        (agent.id, f"a {kind} addressed to it (#{line.seq})", None)
+    ]
+
+
 def test_a_line_to_its_name_with_a_space_after_it_is_its(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:

@@ -19,8 +19,9 @@ wake).
   is its verdict (a ``result``, or the ``task reopen`` a FAIL sends with it); or, spawned for
   none and holding none, it wrote a ``result``, or a wake brought it back after it had (below)
   and a turn has ended since;
-- nothing addressed to it waits past its cursor: a line to its label, or a note to its role
-  (:func:`_is_to`, what wakes a parked agent too);
+- nothing addressed to it waits past its cursor: a line to its label, or a note to its role, a
+  decision, a question or a result as much as a plain one (:func:`_is_to`, what wakes a parked
+  agent too);
 - nothing is queued that its cycle would take (``task next`` for its role), when it was
   spawned for no task;
 - its input box is drawn, idle and empty, so a human's draft is never killed;
@@ -175,12 +176,18 @@ def _called(agent: FleetAgent) -> tuple[str, frozenset[str]]:
 def _is_to(event: TeamEvent, label: str, roles: Collection[str]) -> bool:
     """Whether ``event`` is addressed to the agent ``label``, of ``roles``: the one rule for what
     keeps an idle agent (:func:`finished`) and what wakes a parked one (:class:`_Ears`).
-    Anything to its label; to its role, a note only. A task added for the role is the manager's
+    Anything to its label; to its role, what ``note --to`` writes, of every kind
+    (``team.NOTE_KINDS``): counted as a plain note alone, a question to the role was left
+    unread by the agent it stopped, and woke no one. A task added for the role is the manager's
     to hand out (:func:`_queued` asks what its own cycle would take), even where the first
     agent of a role is labelled as the role is: it kept every coder in review, and woke every
     parked agent of the role."""
+    from aisquare.services.team import NOTE_KINDS  # lazy: team imports fleet
+
     to = (event.to_role or "").strip().lower()
-    return event.kind != "task_added" and (to == label or (to in roles and event.kind == "note"))
+    return event.kind != "task_added" and (
+        to == label or (to in roles and event.kind in NOTE_KINDS)
+    )
 
 
 def _first_past(
@@ -614,8 +621,9 @@ class Woken:
 @dataclass(frozen=True)
 class _Ears:
     """What wakes one agent auto-stop parked (:func:`waiting_for`): a line on the board its
-    session reads, past that session's cursor, addressed to its label, a note to its role, or
-    a reopen of a task it held when it was parked, written since the park."""
+    session reads, past that session's cursor, addressed to its label, a note of any kind to
+    its role (:func:`_is_to`), or a reopen of a task it held when it was parked, written since
+    the park."""
 
     session: TeamSession
     label: str

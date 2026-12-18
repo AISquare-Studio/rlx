@@ -71,7 +71,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A finished agent that was woken and has no task frees its seat again** once it has had its
   turn and has nothing left to read or run. One note to a role can wake several, and each kept
   its seat until it wrote a new result. A task added for a role no longer keeps an idle coder
-  whose own task is in review from being stopped.
+  whose own task is in review from being stopped, and a decision, a question or a result sent
+  to a role wakes its finished agents, as a plain note does.
 - **Usage keeps the plan an account had when a moved agent's turn ran on it.** A later plan
   change, or a login that could not be read, used to change a day already counted and, with
   usage sharing on, send it again. A session you resume by hand after a fresh hand-over counts
