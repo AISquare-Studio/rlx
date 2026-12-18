@@ -1853,11 +1853,11 @@ def _watcher_left(watch: ModuleType, version: str | None) -> str | None:
     if old is None:
         return None
     # The release now installed runs the command, and a move back may be to one without it.
-    way = f"`{prog.words('watch', '--restart')}`"
-    if lacks_watch_restart(version):
-        way = f"`{prog.words('watch', '--stop')}`, then `{prog.words('watch', '--detach')}`"
     return f"the fleet watcher (pid {found.pid}) still runs {old}" + prog.shell_advice(
-        f"; restart it on {release_name(version)}: {way}"
+        f"; restart it on {release_name(version)}: `{prog.words('watch', '--stop')}`, then "
+        f"`{prog.words('watch', '--detach')}`"
+        if lacks_watch_restart(version)
+        else f"; restart it on {release_name(version)}: `{prog.words('watch', '--restart')}`"
     )
 
 
