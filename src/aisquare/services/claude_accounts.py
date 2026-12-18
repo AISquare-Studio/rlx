@@ -230,12 +230,12 @@ class HeldOut(NoSuchAccount):
     def _head(self) -> str:
         slots = ", ".join(str(account.slot) for account in self.held)
         one = len(self.held) == 1
-        labels = [
-            found.label
+        labels = [  # each kind as the add menu names it, a beta one's mark on it
+            found.spec.shown
             for account in self.held
             if (found := claude_provider.provider_of(account)) is not None
         ]
-        label = " / ".join(dict.fromkeys(labels)) or claude_provider.LABEL
+        label = " / ".join(dict.fromkeys(labels)) or claude_provider.KIMI_ROW.shown
         return (
             f"no account to run on by itself: {label} "
             f"{'slot' if one else 'slots'} {slots} {'is' if one else 'are'} out of automatic "

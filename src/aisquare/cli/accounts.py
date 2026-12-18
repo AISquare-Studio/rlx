@@ -450,8 +450,9 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
         provider = status.provider
         if provider is not None:  # a provider-backed slot: where it runs, where an email
             # would be, and its model, which the plan cell said before it said the tier (#106);
-            # a beta kind's mark after its name, dim, as the add menu has it (0.10.5)
-            who = Text(provider.short)
+            # the kind by the name the add menu gives it, a beta kind's mark after it, dim
+            # (0.10.5): Kimi Code (beta), never Kimi (beta)
+            who = Text(provider.label)
             who.append(provider.stage_mark, style="dim")
             who.append(f" · {provider.region} · {provider.model}")
             if not status.signed_in:
@@ -506,8 +507,8 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             console.print(f"{status.label}: {status.detail}", markup=False, style="yellow")
     for status, ref in zip(overview.accounts, _held_out_refs(overview), strict=True):
         if ref is not None and status.provider is not None:
-            console.print(
-                f"{status.label} ({status.provider.short}) is out of automatic selection "
+            console.print(  # the kind as every other place names it, a beta one's mark on it
+                f"{status.label} on {status.provider.shown} is out of automatic selection "
                 "until you opt it in: "
                 f"{prog.words('accounts', 'enable', ref)}; --account {ref}, a role binding or "
                 "a default use it now",
@@ -1400,11 +1401,11 @@ def add(
 ) -> None:
     """Add an account: a fresh slot, signed in through the agent's own login.
 
-    Claude Code's first session signs in; ``--agent codex`` runs ``codex login``
-    in the slot's own ``CODEX_HOME``. Either way the slot's hooks are connected after.
-    ``--kimi`` makes a Claude Code slot that runs on a Kimi Code subscription instead,
-    from its Console key; ``--ergo`` one that runs on Amazon Ergo on Bedrock, from a Bedrock
-    API key: no session is opened, and ``--json`` is honoured.
+    Claude Code's first session signs in; --agent codex runs codex login in the slot's own
+    CODEX_HOME. Either way the slot's hooks are connected after. --kimi makes a Claude Code
+    slot that runs on a Kimi Code subscription instead, from its Console key; --ergo one that
+    runs on Amazon Ergo on Bedrock, from a Bedrock API key: no session is opened, and --json is
+    honoured.
     """
     key_only = {
         "--key-file": key_file is not None,
