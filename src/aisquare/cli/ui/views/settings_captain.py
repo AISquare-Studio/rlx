@@ -103,10 +103,37 @@ class ExperimentalSection(Vertical):
     ExperimentalSection { height: auto; }
     """
 
+    _view_owed = False
+    """:meth:`come_into_view` asked before the section was laid out: the layout that lays it
+    out brings it into view (:meth:`on_show`)."""
+
     def compose(self) -> ComposeResult:
         yield Section(*TITLE, id="experimental-title")
         yield CaptainToggle(id="settings-captain")
         yield RemoteToggle(id="settings-remote-switch")
+
+    def come_into_view(self) -> None:
+        """At the top of its tab's view, as the hub's *Captain* link lands. Laid out already:
+        after the next refresh. Not yet (its tab, or the page, was hidden until now): in the
+        layout that lays it out. A scroll after the next refresh read no region of it whenever
+        the screen ran it before that layout (a batch update open, or a slow runner's order),
+        and the link landed on the tab's first rows."""
+        if self.region.area:
+            self._view_owed = False
+            self.call_after_refresh(self.scroll_visible, animate=False, top=True)
+            return
+        self._view_owed = True
+
+    def keep_the_view(self) -> None:
+        """Another tab brought to the front: no scroll is owed any more."""
+        self._view_owed = False
+
+    def on_show(self) -> None:
+        """Laid out (Textual sends Show once the layout has placed it, its tab's sizes with
+        it): the scroll :meth:`come_into_view` owes, now."""
+        if self._view_owed:
+            self._view_owed = False
+            self.scroll_visible(animate=False, top=True, immediate=True)
 
     def reread(self, config: AppConfig) -> None:
         """The form re-read the file: each box shows what it holds."""

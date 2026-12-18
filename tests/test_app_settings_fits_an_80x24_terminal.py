@@ -46,12 +46,13 @@ from aisquare.cli.ui.views.app_settings import (
     REMOTE_TAB,
     AppSettingsView,
 )
+from aisquare.cli.ui.views.settings_captain import ExperimentalSection
 from aisquare.core import experimental
 from aisquare.core.config import load_config
 from tests.test_ui_shell import drive, fleet_app, settle
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
-from tests.ui_workers import watch_until
+from tests.ui_workers import settle_until, watch_until
 
 #: Re-exported so pytest collects them here (the guard is autouse there, and here).
 no_real_tmux = _no_real_tmux
@@ -195,6 +196,86 @@ def test_at_80x24_more_settings_show_whole_as_each_tab_opens(
 
     seen = drive(go, size=(80, 24))
     assert {tab: len(rows) for tab, rows in seen.items()} == expected, seen
+
+
+LINK_ROUNDS = 10
+"""Rounds of the app's queues a held batch is kept for after the *Captain* link's message:
+each handles what is pending, the screen's after-refresh callbacks among it (two rounds take
+the link's handler and the scroll it queued; the rest are room). Rounds, never a time."""
+
+
+@pytest.mark.parametrize("opened", ["from-another-tab", "from-another-page"])
+def test_the_captain_link_lands_on_its_section_laid_out_after_the_screen_looked(
+    opened: str,
+) -> None:
+    """The hub's *Captain* link opens *Agent settings* at its last section, the Captain box. It
+    was scrolled to after the next refresh, and whenever the screen ran that before the layout
+    that lays the tab out (a batch update open, or a slow runner's order), the section had no
+    region: no scroll, and the box stayed far below the fold at 80x24 with *Advanced* open. A
+    batch held from the link's message through :data:`LINK_ROUNDS` rounds lays nothing out
+    while the screen runs what was queued (the premise: the section has no region yet); the
+    section comes into view in the layout that follows. From another tab of App settings, and
+    from another page, App settings hidden behind it."""
+
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
+        app = fleet_app(pilot)
+        app.post_message(AppSettingsSelected())
+        await settle(app)
+        app.query_one(f"#{AGENT_ADVANCED}", Collapsible).collapsed = False  # the box far down
+        await settle(app)
+        if opened == "from-another-tab":
+            app.query_one("#app-settings-tabs", TabbedContent).active = REMOTE_TAB
+        else:
+            await app.action_welcome()
+        await settle(app)
+        seen: dict[str, object] = {}
+        with app.batch_update():
+            app.post_message(AppSettingsSelected(EXPERIMENTAL))
+            for _ in range(LINK_ROUNDS):
+                await pilot.pause()
+            seen["unlaid"] = app.query_one(ExperimentalSection).region.area
+        agent = app.query_one("#agent-settings")
+        await settle_until(app, lambda: _whole(app.query_one("#captain-toggle"), agent.region))
+        seen["tab"] = app.query_one("#app-settings-tabs", TabbedContent).active
+        seen["scrolled"] = agent.scroll_y
+        seen["captain"] = [
+            _whole(app.query_one(wid), agent.region)
+            for wid in ("#captain-toggle", "#captain-agent")
+        ]
+        return seen
+
+    seen = drive(go, size=(80, 24))
+    assert seen["unlaid"] == 0, "the premise: the screen looked before the layout"
+    assert seen["tab"] == AGENT_TAB
+    assert seen["captain"] == [True, True], "the Captain box and its agent, whole in view"
+    assert isinstance(seen["scrolled"], (int, float)) and seen["scrolled"] > 100, "scrolled to it"
+
+
+def test_a_tab_chosen_before_the_layout_takes_back_the_captain_links_scroll() -> None:
+    """The *Captain* link's scroll, owed until its section is laid out, is let go when another
+    tab comes to the front first: opened later, *Agent settings* starts at its top, not at a
+    scroll the person no longer asked for."""
+
+    async def go(pilot: Pilot[None]) -> tuple[float, float]:
+        app = fleet_app(pilot)
+        await settle(app)
+        with app.batch_update():
+            app.post_message(AppSettingsSelected(EXPERIMENTAL))
+            for _ in range(LINK_ROUNDS):
+                await pilot.pause()
+            tabs = app.query_one("#app-settings-tabs", TabbedContent)
+            tabs.active = DISPLAY_TAB
+            for _ in range(LINK_ROUNDS):
+                await pilot.pause()
+        await settle(app)
+        tabs.active = AGENT_TAB
+        agent = app.query_one("#agent-settings")
+        await settle_until(app, lambda: agent.region.area > 0)
+        return agent.scroll_y, agent.max_scroll_y
+
+    scroll, most = drive(go, size=(80, 24))
+    assert most > 0, "the tab is longer than its view"
+    assert scroll == 0, "at its top"
 
 
 def _shown(widget: Widget, body: Widget) -> bool:
