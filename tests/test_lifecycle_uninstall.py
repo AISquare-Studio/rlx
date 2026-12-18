@@ -1535,9 +1535,18 @@ def test_a_purge_takes_the_rules_that_guard_a_deleted_key_out_of_the_plain_claud
     assert rules and key_denies.keep_denied().written
     assert _settings(claude)["permissions"]["deny"] == ["Bash(rm:*)", *rules]
 
-    result = runner.invoke(app, ["uninstall", "--yes", *(["--purge"] if purge else [])])
+    asked = ["uninstall", *(["--purge"] if purge else [])]
+    planned = runner.invoke(app, [*asked, "--dry-run"])
+    as_json = _one_object(runner.invoke(app, ["--json", *asked, "--dry-run"]).stdout)
+    said = "take rlx's rules about your Amazon Ergo key out of"
+    assert (said in planned.output) is purge, planned.output
+    assert as_json["key_rules"] == ([str(claude / "settings.json")] if purge else [])
+    assert _settings(claude)["permissions"]["deny"] == ["Bash(rm:*)", *rules]  # a dry run
+
+    result = runner.invoke(app, [*asked, "--yes"])
 
     assert result.exit_code == 0, result.output
+    assert ("rules about your Amazon Ergo key taken out of" in result.output) is purge
     kept = [] if purge else rules
     assert _settings(claude)["permissions"]["deny"] == ["Bash(rm:*)", *kept]
     assert _settings(claude)["hooks"] == {"Stop": [FOREIGN]}

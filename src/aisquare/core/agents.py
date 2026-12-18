@@ -443,8 +443,17 @@ def _write_settings(path: Path, settings: dict[str, Any]) -> None:
 
     No change means no rewrite: Codex trust refers to the installed definition.
     """
-    text = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
-    write_settings_text(path, text.encode("utf-8", errors="backslashreplace").decode("utf-8"))
+    write_settings_text(path, settings_text(settings))
+
+
+def settings_text(
+    settings: Mapping[str, Any], *, allow_nan: bool = True, indent: int | str | None = 2
+) -> str:
+    """``settings`` as the text :func:`_write_settings` writes: UTF-8 whatever it holds, a lone
+    surrogate kept as its escape. Without ``allow_nan``, a number JSON has no spelling for
+    raises ``ValueError`` (``json.dumps``): one past a double's range reads as infinity."""
+    text = json.dumps(settings, indent=indent, ensure_ascii=False, allow_nan=allow_nan) + "\n"
+    return text.encode("utf-8", errors="backslashreplace").decode("utf-8")
 
 
 def write_settings_text(path: Path, body: str | bytes) -> None:
@@ -1749,6 +1758,18 @@ def _record_made(path: Path, made: bool) -> None:
     else:
         registry.pop(_MADE_KEY, None)
     paths.agents_registry_path().write_text(json.dumps(registry, indent=2) + "\n", encoding="utf-8")
+
+
+def settings_file_was_made(path: Path) -> bool:
+    """Whether aisquare made the settings file ``path`` (:func:`_record_made`)."""
+    return str(path) in _hook_files_made()
+
+
+def note_settings_file_made(path: Path) -> None:
+    """Note that aisquare made ``path``, so :func:`remove_hooks` removes it once its hooks were
+    all it held. Best effort, as :func:`install_hooks`' own note is."""
+    with suppress(OSError):
+        _record_made(path, True)
 
 
 def _write_registry(names: set[str], sites: dict[str, list[Path]], made: list[str]) -> None:

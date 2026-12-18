@@ -22,7 +22,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core import pricing, program
@@ -37,7 +39,7 @@ from aisquare.services import (
     provider_slots,
 )
 from aisquare.services import claude_accounts as service
-from aisquare.services.bedrock_bridge import slot_files
+from aisquare.services.bedrock_bridge import lifecycle, slot_files
 from tests.fsperms import can_symlink
 from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     FakeTmux,
@@ -1257,8 +1259,10 @@ def test_removing_an_ergo_slot_claude_code_sessions_run_on_is_refused_unless_for
     key = account.config_dir / provider.ERGO_KEY_FILE
     bridge.sessions = sessions
     monkeypatch.setattr(service, "_live_on", lambda account: [])
-    with pytest.raises(service.LiveOnSlot) as refused:
+    with pytest.raises(service.SessionsOnSlot) as refused:
         service.remove(account)
+    as_json = CliRunner().invoke(app, ["--json", "accounts", "remove", str(account.slot)])
+    assert as_json.exit_code == 1 and '"sessions_on_slot"' in as_json.output, as_json.output
     said = str(refused.value)
     one = sessions == 1
     run = "1 Claude Code session still runs" if one else "2 Claude Code sessions still run"
@@ -1278,6 +1282,23 @@ def test_removing_an_ergo_slot_claude_code_sessions_run_on_is_refused_unless_for
     assert bridge.forgotten == [account.config_dir] and not key.exists()
     ran = "1 Claude Code session ran" if sessions == 1 else "2 Claude Code sessions ran"
     assert f"removed while {ran} on it: " in " · ".join(notes), notes
+
+
+def test_a_bridge_kept_under_its_sessions_is_not_said_not_to_have_started(
+    fake_home: Path, bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    account = _slot()
+    routed = account_provider.of_account(account)
+    assert routed is not None
+    words = lifecycle.kept_unanswering(1)
+
+    def kept(slot: Any) -> None:
+        raise lifecycle.BridgeKept(words)
+
+    monkeypatch.setattr(bridge, "ensure_running", kept)
+    with pytest.raises(provider_bridge.BridgeDown) as down:
+        account_provider.keep_bridge(routed)
+    assert str(down.value) == f"slot {account.slot}: {words}"
 
 
 def test_removing_an_ergo_slot_no_session_runs_on_asks_the_bridges_check(

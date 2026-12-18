@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import spawn
+from aisquare.core import paths, spawn
 from aisquare.core.agent_adapters import claude_kimi, claude_modes, claude_provided, claude_provider
 from aisquare.models import OWN_PROVIDER, ClaudeAccount, LaunchSpec
 
@@ -106,7 +106,7 @@ def in_env(
     if not claude_provider.hosts(each):
         return None
     home = env.get(accounts_core.kind(each).home_env, "").strip()
-    slot = accounts_core.managed_slot(Path(home).expanduser(), each) if home else None
+    slot = accounts_core.managed_slot(paths.expand_user(Path(home)), each) if home else None
     if slot is None:
         return None
     if known is not None and known.agent == each and known.slot == slot:
@@ -119,7 +119,7 @@ def of_home(agent: str, home: Path) -> Routed | None:
     other home (the plain one, a folder of the user's) and for an agent no provider backs."""
     if not claude_provider.hosts(agent):
         return None
-    return of_slot(agent, accounts_core.managed_slot(home.expanduser(), agent))
+    return of_slot(agent, accounts_core.managed_slot(paths.expand_user(home), agent))
 
 
 def of_slot(agent: str, slot: int | None) -> Routed | None:

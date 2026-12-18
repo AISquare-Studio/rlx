@@ -73,6 +73,8 @@ def bridge_settings(account: ClaudeAccount, provider: SlotProvider) -> dict[str,
         running = module.ensure_running(slot)
         found = module.settings_for(slot, running)
     except OSError as exc:
+        if getattr(exc, "kept", False):  # it runs, kept for its sessions: its words say it all
+            raise BridgeDown(f"slot {account.slot}: {exc}") from None
         raise BridgeDown(
             f"slot {account.slot}'s Bedrock bridge did not start ({exc}): its "
             f"{provider_core.ERGO_LABEL} sessions cannot reach Bedrock"
@@ -104,8 +106,8 @@ def ensure(account: ClaudeAccount, provider: SlotProvider) -> bool:
         own: Any = json.loads(target.read_text(encoding="utf-8"))
     except FileNotFoundError:
         own = {}
-    except ValueError as exc:
-        raise OSError(f"{target} is not JSON ({exc})") from None
+    except (ValueError, RecursionError) as exc:  # nested past Python's depth
+        raise OSError(f"{target} is not JSON rlx reads ({exc})") from None
     if not isinstance(own, dict):
         raise OSError(f"{target} holds no JSON object")
     try:

@@ -20,8 +20,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `settings.json` when you add an Ergo account or replace its key, and whenever it launches
   Claude Code, so accounts you have already get it too. Your own rules stay as they are, and
   removing the Ergo account takes rlx's out again.
-- **Removing an Amazon Ergo account waits for every Claude Code session on it,** not only the
-  fleet's agents: their next request would fail. End them first, or add `--force`.
+- **Removing an Amazon Ergo account is refused while any Claude Code session runs on it,** not
+  only the fleet's agents, as their next request would fail. End them first, or add `--force`.
 - **When an Amazon Ergo account's bridge is stuck, rlx says how to get it back:** end the
   account's Claude Code sessions, then start again, and rlx starts a new bridge. It used to say
   only to try again.

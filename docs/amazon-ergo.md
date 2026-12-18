@@ -55,7 +55,10 @@ it with `--slot`, or add another with `--new`. A row's **Replace key** does the 
 rlx keeps the key in a file only you can read, and only the bridge uses it. Claude Code's file
 tools are told to leave it alone, on this account and on every other Claude Code account rlx knows,
 your plain `claude` included: rlx adds that rule to each one's `settings.json` when you add the
-account and whenever it launches Claude Code, and takes it out when you remove the account.
+account and whenever it launches Claude Code, and takes it out when you remove the account. An
+account whose `settings.json` is a link to a file of your own is left as it is: copy the three
+rules that name `ergo-bedrock.key` and `bedrock-bridge` there yourself, from the `deny` list in
+`~/.claude/settings.json`. Launches on that account say so until you do.
 
 ## What the account runs
 

@@ -7089,6 +7089,10 @@ class LiveOnSlot(AccountsError):
     Ergo's), or Claude Code sessions on an Amazon Ergo slot, whose key the removal deletes."""
 
 
+class SessionsOnSlot(LiveOnSlot):
+    """The same for an Amazon Ergo slot no fleet agent runs on, but Claude Code sessions do."""
+
+
 def _live_on(account: ClaudeAccount) -> list[FleetAgent]:
     """The fleet rows not ended, in any project, whose agent runs on ``account``."""
     with store_session() as store:
@@ -7181,7 +7185,7 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
         said = f"{sessions} Claude Code session{'' if one else 's'}"
         their, them = ("its", "it") if one else ("their", "them")
         if not force:
-            raise LiveOnSlot(
+            raise SessionsOnSlot(
                 f"{core.label(account)} (slot {account.slot}) runs on "
                 f"{claude_provider.ERGO_LABEL} and {said} still {'runs' if one else 'run'} on "
                 f"it: removing it stops its bridge and deletes its key, so {their} next request "
@@ -7210,7 +7214,7 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     signed_by = f"a {provider.label} key account" if provider is not None else None
     from aisquare.services import key_denies
 
-    guarding = key_denies.rules_for(account)  # named by its folder, which is leaving
+    guarding = key_denies.guard_of(account)  # kept in its folder, which is leaving
     if provider is not None and provider.spec.bridged:
         # Its bridge stops and its token goes before the key file and the directory do.
         from aisquare.services import provider_bridge

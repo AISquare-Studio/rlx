@@ -73,10 +73,16 @@ class Unreachable(ProviderError):
     """The provider could not be asked: the network, TLS or the provider itself failed."""
 
 
+class Done(str):
+    """A note of an add's that says what it did, not what it could not: shown as news, without
+    the warning's mark."""
+
+
 @dataclass(frozen=True)
 class Added:
     """What an add did: the slot's status, whether it was an existing slot refreshed, and
-    what could not be done beside it (the plain claude's permissions not merged in)."""
+    what could not be done beside it (the plain claude's permissions not merged in), then
+    what was (:class:`Done`)."""
 
     status: ClaudeAccountStatus
     refreshed: bool
@@ -196,7 +202,7 @@ def _forget_provider(account: ClaudeAccount) -> None:
     with contextlib.suppress(Exception):  # the rules other accounts were given for that key
         from aisquare.services import key_denies
 
-        key_denies.take_denies_back(key_denies.rules_for(account))
+        key_denies.take_denies_back(key_denies.guard_of(account))
 
 
 def write_slot(
@@ -236,9 +242,11 @@ def write_slot(
     atomic.write_replacing(settings, provider_core.dump(merged), keep_mode=False)
     from aisquare.services import key_denies
 
+    kept = key_denies.keep_denied()
     notes = (
         *_merge_plain_permissions(account),
-        *key_denies.added_note(key_denies.keep_denied(), but=account),
+        *key_denies.left_notes(kept),
+        *(Done(line) for line in key_denies.written_note(kept, but=account)),
     )
     if onboard:
         first = core.claude_json_path(account)
@@ -284,7 +292,7 @@ def json_object(path: Any) -> dict[str, Any]:
         loaded: Any = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:  # nested past Python's depth
         raise ProviderError(f"{path} could not be read ({exc})") from exc
     if not isinstance(loaded, dict):
         raise ProviderError(f"{path} holds no JSON object")

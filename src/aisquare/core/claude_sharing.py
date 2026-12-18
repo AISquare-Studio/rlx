@@ -207,6 +207,8 @@ def _parse(raw: bytes, what: str) -> dict[str, Any]:
         data: Any = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise SharingError(f"{what} is not valid JSON") from None
+    except RecursionError:  # JSON, but nested past what Python reads
+        raise SharingError(f"{what} is nested deeper than rlx reads") from None
     if not isinstance(data, dict):
         raise SharingError(f"{what} is not a JSON object")
     return data

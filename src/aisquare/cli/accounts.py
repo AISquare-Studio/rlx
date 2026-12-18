@@ -1598,6 +1598,8 @@ def _say_added(added: Any, *, kind: str) -> None:
     """What an add of a key account (``kind``: ``Kimi``, ``Ergo``) says: ``--json``'s object,
     or the line naming the slot and where it runs, its notes, its hooks, how to open it, and
     how to opt it into automatic selection."""
+    from aisquare.services import provider_slots
+
     console = stderr_console()
     status = added.status
     account = status.account
@@ -1627,7 +1629,10 @@ def _say_added(added: Any, *, kind: str) -> None:
     if status.detail:
         console.print(status.detail, markup=False, style="yellow")
     for note in added.notes:
-        console.print(f"  ⚠ {note}", markup=False, style="yellow")
+        done = isinstance(note, provider_slots.Done)
+        console.print(
+            f"  {'·' if done else '⚠'} {note}", markup=False, style="dim" if done else "yellow"
+        )
     if not status.hooks_installed:
         console.print(
             "  ⚠ rlx's hooks did not install into it — run: "
@@ -1711,6 +1716,8 @@ def remove(
     notes: list[str] = []
     try:
         moved = accounts_service.remove(account, notes=notes, force=force)
+    except accounts_service.SessionsOnSlot as exc:
+        fail(str(exc), error="sessions_on_slot", ref=slot)
     except accounts_service.LiveOnSlot as exc:
         fail(str(exc), error="agents_on_slot", ref=slot)
     except accounts_service.AccountsError as exc:

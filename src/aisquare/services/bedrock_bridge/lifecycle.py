@@ -119,6 +119,17 @@ class BridgeError(OSError):
     """The bridge could not be made sure of; its text says why in words a person reads, and
     never holds the key or the token."""
 
+    kept: bool = False
+    """Whether the bridge runs and was kept for its sessions (:class:`BridgeKept`), not one
+    that would not start."""
+
+
+class BridgeKept(BridgeError):
+    """A bridge that does not answer, left running under its sessions
+    (:func:`kept_unanswering`)."""
+
+    kept = True
+
 
 @dataclass(frozen=True)
 class BridgeSlot:
@@ -228,7 +239,7 @@ def _ensure(config_dir: Path, config: slot_files.Config, *, wait_s: float) -> Ru
                 if sessions:  # never its port freed under them
                     if found is not None:  # an older rlx's bridge: kept until they end
                         return _running(config_dir, state.port, state.pid)
-                    raise BridgeError(kept_unanswering(sessions))
+                    raise BridgeKept(kept_unanswering(sessions))
                 asked = False
                 if found is not None:  # an older rlx's bridge, idle: asked to stop if still so
                     said = _post(state.port, token, STOP_PATH + "?if_idle=1")

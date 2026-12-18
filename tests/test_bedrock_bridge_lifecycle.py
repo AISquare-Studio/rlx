@@ -1826,6 +1826,7 @@ def test_a_bridge_that_misses_its_checks_is_not_ended_while_a_session_runs_on_it
             # the way out, named: a bridge that stays so cannot heal while they run
             assert "(1 now)" in said and "end those sessions" in said, said
             assert said.endswith("then try again: rlx starts a new bridge then"), said
+            assert raised.value.kept  # it runs: never worded as one that did not start
             status, out, err = lifecycle.helper_token(slot.config_dir)
             assert (status, out) == (1, "") and token not in err
             assert "end those sessions" in err
