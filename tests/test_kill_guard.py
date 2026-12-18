@@ -496,6 +496,7 @@ NEWLY_READ = [
     "{ echo pkill x | sh }",
     "emulate sh -c 'pkill x'",
     "cat =(pkill x)",
+    "cat =(pkill)",
     "/usr/bin/pk(i|a)ll x",
     # zsh's separators
     "true&!pkill x",
