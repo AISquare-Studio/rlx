@@ -417,9 +417,13 @@ def _turn(row: FleetAgent, tmux: FakeTmux) -> None:
 
 def _woken_reviewers(project: ProjectInfo, tmux: FakeTmux, tmp_path: Path) -> list[FleetAgent]:
     """Two reviewers spawned for no task, parked on their results, and woken by one line to
-    their role: the rows the wakes started, neither prompted yet."""
+    their role: the rows the wakes started, neither prompted yet but in its session's first
+    run, whose prompt is no turn since the wake."""
     reviewers = [_worker(project, tmux), _worker(project, tmux)]
     for reviewer in reviewers:
+        assert reviewer.session_id is not None
+        with store_session() as store:
+            store.mark_prompted(reviewer.session_id, datetime.now(tz=UTC))
         _resumable(reviewer, tmp_path)
         _result(reviewer)
     for reviewer in reviewers:
