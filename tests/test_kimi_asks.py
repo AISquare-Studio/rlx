@@ -31,6 +31,7 @@ from aisquare.core.agent_adapters import get_adapter, kimi, kimi_asks, kimi_conf
 from aisquare.core.agent_adapters.types import held_secrets
 from aisquare.models import ClaudeInstall
 from aisquare.services import agent_launch
+from tests.fsperms import can_deny_reads
 
 KIMI = get_adapter("kimi")
 SESSION = "session-1"
@@ -358,12 +359,13 @@ def test_a_command_between_here_documents_is_read_and_a_body_as_a_script_of_its_
 def test_a_here_documents_body_is_no_word_of_its_command() -> None:
     """The body leaves the command's words, and the lines after its delimiter stay commands;
     a here-string keeps its word, and a body nothing closes runs to the end."""
-    text, bodies = kimi_asks._joined("cat <<'A' <<-B && true\na's\nA\n\tb\n\tB\ngit status")
+    text, bodies, _ = kimi_asks._joined("cat <<'A' <<-B && true\na's\nA\n\tb\n\tB\ngit status")
     assert (text, bodies) == ("cat <<'A' <<-B && true\ngit status", ["a's", "\tb"])
-    assert kimi_asks._joined("sh <<< 'x'\ngit status") == ("sh <<< 'x'\ngit status", [])
+    assert kimi_asks._joined("sh <<< 'x'\ngit status") == ("sh <<< 'x'\ngit status", [], [])
     assert kimi_asks._joined("cat <<EOF\nit's\ngit push -f") == (
         "cat <<EOF\n",
         ["it's\ngit push -f"],
+        [],
     )
     assert kimi_asks.findings("cat <<EOF\nit's\ngit push -f") == (kimi_asks.UNREAD,)
 
@@ -915,13 +917,13 @@ REVIEWED = {
     "if true; then gh repo sync o/fork --force; fi": FORCE,
     # a write through an HTTP client to a URL only the shell knows
     'API=https://api.github.com/repos/o/r; curl -X DELETE "$API/git/refs/heads/main"': (
-        kimi_asks.UNREAD
+        kimi_asks.UNREAD_URL
     ),
-    'curl -sS -X PUT "${API}/pulls/5/merge"': kimi_asks.UNREAD,
-    'curl "$API/repos/o/r/merges" -d \'{"base": "main"}\'': kimi_asks.UNREAD,  # POST: a body
-    "curl -X PATCH https://$GH_HOST/api/v3/repos/o/r/git/refs/heads/main": kimi_asks.UNREAD,
-    'wget --method=DELETE "$URL"': kimi_asks.UNREAD,
-    'http DELETE "$API/repos/o/r"': kimi_asks.UNREAD,
+    'curl -sS -X PUT "${API}/pulls/5/merge"': kimi_asks.UNREAD_URL,
+    'curl "$API/repos/o/r/merges" -d \'{"base": "main"}\'': kimi_asks.UNREAD_URL,  # a body: POST
+    "curl -X PATCH https://$GH_HOST/api/v3/repos/o/r/git/refs/heads/main": kimi_asks.UNREAD_URL,
+    'wget --method=DELETE "$URL"': kimi_asks.UNREAD_URL,
+    'http DELETE "$API/repos/o/r"': kimi_asks.UNREAD_URL,
     # GraphQL by its URL, as by its bare name
     "gh api https://api.github.com/graphql -f query='mutation { mergePullRequest(input: "
     '{pullRequestId: "P"}) { clientMutationId } }\'': MERGE,
@@ -962,11 +964,11 @@ def test_the_look_alikes_of_what_the_review_found_run_as_they_are(command: str) 
     assert kimi_asks.findings(command) == ()
 
 
-def test_a_command_past_the_size_cap_is_asked_about_unread(
+def test_a_command_past_the_size_cap_is_asked_about_as_too_long(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Past :data:`MAX_COMMAND` it reads nothing, no regular expression included, and asks:
-    a reading Kimi Code timed out would let the call through."""
+    """Past :data:`MAX_COMMAND` it reads nothing, no regular expression included, and asks
+    (:data:`TOO_LONG`): a reading Kimi Code timed out would let the call through."""
 
     def read(*args: Any) -> None:
         raise AssertionError("a command past the cap was read")
@@ -974,7 +976,7 @@ def test_a_command_past_the_size_cap_is_asked_about_unread(
     monkeypatch.setattr(kimi_asks, "_scan", read)
     past = "ls; " * (kimi_asks.MAX_COMMAND // 4) + "true"
     assert len(past) > kimi_asks.MAX_COMMAND
-    assert kimi_asks.findings(past) == (kimi_asks.UNREAD,)
+    assert kimi_asks.findings(past) == (kimi_asks.TOO_LONG,)
 
 
 def test_the_longest_command_it_reads_is_read_in_well_under_its_timeout() -> None:
@@ -1037,5 +1039,302 @@ def test_a_wire_journal_it_cannot_read_is_no_always_ask(tmp_path: Path) -> None:
         "worker": kimi_asks.UNREADABLE,
     }
     reason = _refused(kimi_asks.decide(_payload("git push -f origin main"), home))
-    assert "could not read a wire journal" in reason
+    assert "could not be sure of session" in reason
     _marked(kimi_asks.decide(_payload("git push -f origin main"), _home(tmp_path / "r", "yolo")))
+
+
+# ---- round 3 of the review of this check -------------------------------------------------
+
+_API = "https://api.github.com/repos/o/r"
+
+#: A shell's script after its options, wherever the ``-c`` stands among them, with options
+#: that take a value given together with others; and a shell that reads its script from stdin.
+SHELL_OPTIONS = {
+    "bash -euo pipefail -c 'git push -f origin main'": FORCE,
+    "bash -eo pipefail -c 'gh pr merge 5 --squash'": MERGE,
+    "bash -o pipefail -ec 'git push -f origin main'": FORCE,
+    "bash -O extglob -euc 'git push origin :old'": DELETE,
+    "zsh +o nomatch -c 'gh pr merge 3'": MERGE,
+    "bash -c -- 'git push -f'": FORCE,
+    "bash -c -e 'git push -f'": FORCE,
+    "bash --norc --rcfile x.sh -c 'git push -f'": FORCE,
+    "fish --command='git push -f'": FORCE,
+    "docker exec c bash -euo pipefail -c 'git push -f origin main'": FORCE,
+    "uv run bash -euo pipefail -c 'git push -f'": FORCE,
+    "echo 'git push -f origin main' | bash -euo pipefail": kimi_asks.UNREAD,
+    "echo 'git push -f origin main' | bash -s": kimi_asks.UNREAD,
+}
+SHELL_OPTIONS_LET_THROUGH = [
+    "bash -euo pipefail scripts/release.sh",
+    "bash -euo pipefail -c 'git status'",
+    "bash -c -e 'git push origin main'",
+    "echo 'git status' | bash -euo pipefail",
+]
+
+#: An API request whose options are given together, whose method only the shell knows, or
+#: that sends a body or a file without naming its method.
+API_FORMS = {
+    f"curl -sX DELETE {_API}/git/refs/heads/x": DELETE,
+    f"curl -sXDELETE {_API}/git/refs/heads/x": DELETE,
+    f"curl -sSLX DELETE {_API}": REPO_DELETE,
+    f"curl -sX PUT {_API}/pulls/5/merge": MERGE,
+    f"curl -sT body.json {_API}/pulls/5/merge": MERGE,
+    f"M=DELETE; curl -X $M {_API}/git/refs/heads/x": kimi_asks.UNREAD,
+    "M=DELETE; gh api -X $M repos/o/r/git/refs/heads/x": kimi_asks.UNREAD,
+    'M=DELETE; gh api --method "$M" repos/o/r/git/refs/heads/x': kimi_asks.UNREAD,
+    "gh api -iX DELETE repos/o/r/git/refs/heads/x": DELETE,
+    "gh api -X=DELETE repos/o/r/git/refs/heads/x": DELETE,
+    "hub api -X DELETE repos/o/r/git/refs/heads/x": DELETE,
+    "http api.github.com/repos/o/r/merges base=main head=topic": BRANCH_MERGE,
+}
+API_FORMS_LET_THROUGH = [
+    f"curl -sX GET {_API}/git/refs/heads/x",
+    "M=DELETE; curl -X $M https://example.com/items/1",
+    "gh api -iX GET repos/o/r/git/refs/heads/x",
+    'gh api -X "$M" repos/o/r/issues',
+    "curl -sO https://example.com/file.tar.gz",
+    "http api.github.com/repos/o/r/merges",
+    "http api.github.com/search/code q==merge",
+]
+
+#: Quoting, arithmetic, substitutions, comments and brace lists, read as the shell reads them.
+SHELL_TEXT = {
+    "git commit -m $'Don\\'t crash' && git push -f origin main": FORCE,
+    "git commit -m $'Don\\'t crash'\ncurl -X DELETE " + _API + "/git/refs/heads/x": DELETE,
+    "git push origin $'\\x2bmain'": FORCE,
+    "echo $((1<<2))\ngit push -f origin main": FORCE,
+    "x=$(( $(git push -f origin main; echo 1) + 1 ))": FORCE,
+    "echo \"$(git push -f origin main 2>&1 | grep '(')\"": FORCE,
+    'OUT="$(gh pr merge 5 --squash 2>&1 | sed \'s/(//\')"; echo "$OUT"': MERGE,
+    "echo \\ # x; git push -f origin main": FORCE,
+    "git push origin {+main,+dev}": FORCE,
+    "git push origin {:old,:older}": DELETE,
+    "git push {-f,} origin main": FORCE,
+    "echo 'it is; curl -X DELETE " + _API: kimi_asks.UNREAD,  # nothing closes the quote
+}
+SHELL_TEXT_LET_THROUGH = [
+    "echo $'it\\'s fine' && git push origin main",
+    "echo $((1<<2)) && git push origin main",
+    "echo \\ # git push -f",
+    "git push origin {main,dev}",
+    "git log --format='%h {a,b}' -1",
+    'gh api graphql -f query=\'mutation { addComment(input: {subjectId: "S", body: "b"}) '
+    "{ clientMutationId } }'",
+]
+
+#: A command another program runs from a string, or keys it types into a pane, and an alias a
+#: later command runs.
+STRINGS = {
+    "ssh host 'cd repo && git push -f origin main'": FORCE,
+    "ssh -p 2222 -i key host git push -f origin main": FORCE,
+    "su deploy -c 'git push -f origin main'": FORCE,
+    "su - deploy --command='gh pr merge 3'": MERGE,
+    "npx -c 'git push -f origin main'": FORCE,
+    "npm exec --call='gh pr merge 3'": MERGE,
+    "tmux send-keys -t work 'git push -f origin main' Enter": FORCE,
+    "tmux new-window -n push 'git push --delete origin old'": DELETE,
+    "trap 'git push -f origin main' EXIT": FORCE,
+    "gh alias set m 'pr merge'; gh m 5": kimi_asks.UNREAD,
+    "gh alias set --shell p 'git push -f'": kimi_asks.UNREAD,
+    "hub push -f origin main": FORCE,
+}
+STRINGS_LET_THROUGH = [
+    "ssh host 'git status'",
+    "ssh -i key host",
+    "tmux send-keys -t work 'git push origin main' Enter",
+    "trap 'echo done' EXIT",
+    "gh alias set co 'pr checkout'",
+    "su deploy -c 'git status'",
+    "npx -c 'eslint .'",
+]
+
+
+@pytest.mark.parametrize(
+    ("command", "what"),
+    [*SHELL_OPTIONS.items(), *API_FORMS.items(), *SHELL_TEXT.items(), *STRINGS.items()],
+)
+def test_round_three_spellings_are_asked_where_a_person_answers_and_refused_where_not(
+    tmp_path: Path, command: str, what: str
+) -> None:
+    """Options given together or after ``-c``, a method only the shell knows, quoting and
+    arithmetic as the shell reads them, a string another program runs: each is found as what
+    it does (or as unread), asked where a person answers, refused where nobody does."""
+    assert what in kimi_asks.findings(command)
+    _marked(kimi_asks.decide(_payload(command), _home(tmp_path / "y", "yolo")))
+    reason = _refused(kimi_asks.decide(_payload(command), _home(tmp_path / "a", "auto")))
+    assert reason.startswith("Not run. rlx asks a person before ") and what in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *SHELL_OPTIONS_LET_THROUGH,
+        *API_FORMS_LET_THROUGH,
+        *SHELL_TEXT_LET_THROUGH,
+        *STRINGS_LET_THROUGH,
+    ],
+)
+def test_round_three_look_alikes_run_as_they_are(command: str) -> None:
+    assert kimi_asks.findings(command) == ()
+
+
+def test_a_here_documents_body_with_a_risky_word_no_command_reads_is_asked_about() -> None:
+    """A body is read as a script; where its words read as a rewrite that no command rlx
+    models makes, it asks (:data:`UNREAD`), as it does around syntax it does not model."""
+    command = "ssh build-host <<'EOF'\nmytool push --force origin main\nEOF"
+    assert kimi_asks.findings(command) == (kimi_asks.UNREAD,)
+    assert kimi_asks.findings("mytool push --force origin main") == ()
+
+
+def _cut(line: str) -> str:
+    return line[: len(line) // 2] + "\n"
+
+
+def _mode_line(mode: object) -> str:
+    return json.dumps({"type": "permission.set_mode", "agentId": "main", "mode": mode}) + "\n"
+
+
+def _unsure_journal(shape: str, home: Path) -> None:
+    """Make ``home``'s session one whose mode rlx cannot be sure of, in the way ``shape``
+    names."""
+    agent = home / "sessions" / "wd-1" / SESSION / "agents" / "main"
+    wire = agent / "wire.jsonl"
+    if shape == "a mode by another name":
+        wire.write_text(_mode_line("bypass"), encoding="utf-8")
+    elif shape == "a mode that is no name":
+        wire.write_text(_mode_line(None), encoding="utf-8")
+    elif shape == "its one mode line cut short":
+        wire.write_text(_cut(_mode_line("auto")), encoding="utf-8")
+    elif shape == "a later mode line cut short":
+        wire.write_text(_mode_line("yolo") + _cut(_mode_line("auto")), encoding="utf-8")
+    elif shape == "no journal":
+        wire.unlink()
+    elif shape == "a dangling link":
+        wire.unlink()
+        wire.symlink_to(home / "nowhere.jsonl")
+    elif shape == "no agent folder":
+        wire.unlink()
+        agent.rmdir()
+    elif shape == "the journal unreadable":
+        wire.chmod(0)
+    elif shape == "the agent's folder unreadable":
+        agent.chmod(0)
+    elif shape == "the agents' folder unreadable":
+        agent.parent.chmod(0)
+    elif shape == "the session's folder unreadable":
+        agent.parent.parent.chmod(0)
+
+
+_UNSURE = [
+    "a mode by another name",
+    "a mode that is no name",
+    "its one mode line cut short",
+    "a later mode line cut short",
+    "no journal",
+    "a dangling link",
+    "no agent folder",
+]
+_UNSURE_DENIED = [
+    "the journal unreadable",
+    "the agent's folder unreadable",
+    "the agents' folder unreadable",
+    "the session's folder unreadable",
+]
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        *_UNSURE,
+        *(
+            pytest.param(shape, marks=pytest.mark.skipif(not can_deny_reads(), reason="no 000"))
+            for shape in _UNSURE_DENIED
+        ),
+    ],
+)
+def test_a_mode_rlx_cannot_be_sure_of_is_refused_never_taken_for_always_ask(
+    tmp_path: Path, shape: str
+) -> None:
+    """Only ``manual``, ``yolo`` and ``auto`` are a mode. A session whose mode rlx cannot be
+    sure of is refused with that reason: taken for Always Ask, the command would be marked,
+    and Never Ask approves a mark unasked."""
+    home = _home(tmp_path, "auto")
+    _unsure_journal(shape, home)
+    try:
+        assert kimi_asks.UNREADABLE in (kimi_asks.session_modes(home, SESSION) or {}).values()
+        reason = _refused(kimi_asks.decide(_payload("git push -f origin main"), home))
+        assert "could not be sure of session" in reason
+    finally:  # the outermost first, so each inner one can be found again
+        agent = home / "sessions" / "wd-1" / SESSION / "agents" / "main"
+        for path in (agent.parent.parent, agent.parent, agent, agent / "wire.jsonl"):
+            if path.exists() and not path.is_symlink():
+                path.chmod(0o700)
+
+
+def test_a_mode_line_cut_short_then_one_whole_is_the_whole_ones_mode(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    wire = home / "sessions" / "wd-1" / SESSION / "agents" / "main" / "wire.jsonl"
+    wire.write_text(_cut(_mode_line("auto")) + _mode_line("yolo"), encoding="utf-8")
+    assert kimi_asks.session_modes(home, SESSION) == {"main": "yolo"}
+    _marked(kimi_asks.decide(_payload("git push -f origin main"), home))
+
+
+def test_a_command_whose_reading_costs_too_much_is_asked_about_in_time() -> None:
+    """A command can hold commands that each hold the rest of it, and reading those costs the
+    square of its length: at the cap, more than Kimi Code's :data:`TIMEOUT` on a busy machine.
+    Its reading stops at :data:`_WORK` and asks (:data:`TOO_LONG`), in well under it. Read in
+    a child, bounded."""
+    probe = (
+        "import importlib.util, json, sys, time\n"
+        "spec = importlib.util.spec_from_file_location('ka', sys.argv[1])\n"
+        "ka = importlib.util.module_from_spec(spec); spec.loader.exec_module(ka)\n"
+        "tail = '; curl -X DELETE https://api.github.com/repos/o/r'\n"
+        "room = ka.MAX_COMMAND - len(tail) - 40\n"
+        "shapes = {'behind a launcher': 'x ' + 'gh ' * (room // 3) + tail,\n"
+        "          'in a substitution, evaluated': 'eval ' * 5 + '$(x ' + 'gh ' * (room // 3)"
+        " + ')' + tail}\n"
+        "out = {}\n"
+        "for name, command in shapes.items():\n"
+        "    start = time.perf_counter(); found = ka.findings(command)\n"
+        "    out[name] = [time.perf_counter() - start, list(found), len(command)]\n"
+        "print(json.dumps(out))\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-I", "-c", probe, kimi_asks.__file__],
+        capture_output=True,
+        text=True,
+        timeout=kimi_asks.TIMEOUT,
+    )
+    for name, (took, found, length) in json.loads(ran.stdout).items():
+        assert length <= kimi_asks.MAX_COMMAND, name
+        assert kimi_asks.TOO_LONG in found, (name, found)
+        assert took < kimi_asks.TIMEOUT / 6, (name, took)
+
+
+def test_its_reading_stops_at_its_work_or_its_time_and_asks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Either limit ends the reading in :data:`TOO_LONG`, never in ``()``."""
+    command = "git status && " * 50 + "git push origin main"
+    assert kimi_asks.findings(command) == ()
+    monkeypatch.setattr(kimi_asks, "_WORK", 100)
+    assert kimi_asks.findings(command) == (kimi_asks.TOO_LONG,)
+    monkeypatch.setattr(kimi_asks, "_WORK", 1_000_000)
+    monkeypatch.setattr(kimi_asks, "READ_SECONDS", -1.0)
+    assert kimi_asks.findings(command) == (kimi_asks.TOO_LONG,)
+
+
+def test_a_refusal_names_its_real_cause_and_what_to_do(tmp_path: Path) -> None:
+    """Under Never Ask, a refusal says what rlx could not do with the command, and how to write
+    it so it can: the URL written out, or the command in shorter parts. A push's advice is for
+    a push alone."""
+    home = _home(tmp_path, "auto")
+    url = _refused(kimi_asks.decide(_payload('curl -X POST "$BASE/login" -d 1'), home))
+    assert kimi_asks.UNREAD_URL in url and "Write the URL out" in url
+    assert "push" not in url.split("nobody answers.", 1)[1]
+    long = "cat > data.json <<'EOF'\n" + "x" * kimi_asks.MAX_COMMAND + "\nEOF"
+    too_long = _refused(kimi_asks.decide(_payload(long), home))
+    assert kimi_asks.TOO_LONG in too_long and "shorter commands" in too_long
+    assert "push" not in too_long.split("nobody answers.", 1)[1]
+    unread = _refused(kimi_asks.decide(_payload("git push origin $B"), home))
+    assert "written plainly" in unread and "Write the URL out" not in unread
