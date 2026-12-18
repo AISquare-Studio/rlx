@@ -497,6 +497,27 @@ def test_a_turn_after_the_plan_changed_is_on_the_new_one() -> None:
     assert usage_stats._plan_at([], _at(8)) is None
 
 
+def test_the_plans_kept_are_each_change_and_never_a_login_that_could_not_be_read(
+    machine: Machine,
+) -> None:
+    """A slot's first is what the figures said until now, known or not: a day sent on it stays."""
+    with store_session() as store:
+        reads = [
+            ({3: "pro"}, _at(9)),
+            ({3: "unknown"}, _at(10)),
+            ({3: "max", 4: "unknown"}, _at(11)),
+        ]
+        for types, now in [*reads, ({3: "max", 4: "api"}, _at(12))]:
+            usage_stats._note_plans(store, {3: "team"}, _at(8), types, now)
+        kept = usage_stats._plans(store)
+        store.set_meta(usage_stats._PLANS_KEY, "not what it writes")
+        assert usage_stats._plans(store) == {}
+    assert kept == {
+        3: [(_at(8), "team"), (_at(9), "pro"), (_at(11), "max")],
+        4: [(_at(11), "unknown"), (_at(12), "api")],
+    }
+
+
 # --- the move's own record --------------------------------------------------------------------
 
 
