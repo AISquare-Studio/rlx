@@ -33,7 +33,8 @@ sight, by design:
   program's own server runs, and what an alias stands for;
 - a shell's rarer short forms: zsh's condition with its command and no braces, a descriptor
   given by name, a parameter's flags that run its text, arithmetic that evaluates a name's;
-- pids a program copies to a file of its own choosing, and a program's name read from a file.
+- pids a program copies to a file of its own choosing, and a program's name read from a file;
+- words split where the line itself says words split, and names the shell fills unasked.
 
 rlx bringing back the agents a signal ended (``services.revive``) is the backstop. A fault of its
 own (a bug, an error) refuses the command and says so: what it has not read, it does not let run.
@@ -117,7 +118,9 @@ _BRACED = re.compile(
 _ARGUMENT = re.compile(r"[1-9@*]")
 _SHIFTED = re.compile(r"([@*]):(\d+)(?::\d+)?")
 _ZSH_FLAGS = re.compile(r"^[=~^]{1,2}(?=[A-Za-z_@*])")
-_SHELL_PARAM = re.compile(r"(^|_)(SHELL|(BA|Z|DA|K)?SH)$")
+#: A parameter that names a shell: the environment's, or the shell's own name for itself or for
+#: the last word before (``$_``). ``$0`` of a ``-c`` script is what its command line gives it.
+_SHELL_PARAM = re.compile(r"(^|_)(SHELL|(BA|Z|DA|K)?SH)$|^(ZSH_NAME|ZSH_ARGZERO|_|(sh\(-c\) )?0)$")
 _NUMBER = re.compile(r"^\d+$")
 _SIGNED = re.compile(r"[+-]?\d+")
 _PID_LIST = re.compile(r"[\d,\ue000-\uf8ff]+")
@@ -246,7 +249,8 @@ class _Word:
     text: str = ""
     quoted: bool = False
     bare: list[bool] = field(default_factory=list)
-    """For each character of :attr:`text`, whether it was outside quotes (a glob, a brace)."""
+    """For each character of :attr:`text`, whether it was outside quotes (a glob, a brace, an
+    expansion whose value is split)."""
     holes: list[_Hole] = field(default_factory=list)
     elements: list[_Word] | None = None
     """The words of the array it assigns (``name=(…)``)."""
@@ -260,7 +264,7 @@ class _Word:
         if len(self.holes) > ord(_LAST_HOLE) - ord(_FIRST_HOLE):
             raise _unreadable("a word of that many expansions")
         self.text += chr(ord(_FIRST_HOLE) + len(self.holes))
-        self.bare.append(False)
+        self.bare.append(not quoted)
         self.quoted = self.quoted or quoted
         self.holes.append(hole)
 
@@ -273,10 +277,11 @@ class _Word:
             return both
         for at, char in enumerate(other.text):
             hole = other.hole_of(char)
+            quoted = not (at < len(other.bare) and other.bare[at])
             if hole is not None:
-                both.add_hole(hole, quoted=False)
+                both.add_hole(hole, quoted=quoted)
             else:
-                both.add_text(char, quoted=not (at < len(other.bare) and other.bare[at]))
+                both.add_text(char, quoted=quoted)
         both.quoted = self.quoted or other.quoted
         return both
 
@@ -386,7 +391,8 @@ class _Bodies:
 
     def scoped(self, name: str) -> str:
         """The parameter ``name`` as this function's own, when it is one of its arguments."""
-        return f"{self.within} {name}" if self.within and _ARGUMENT.match(name) else name
+        own = _ARGUMENT.match(name) or (name == "0" and self.within == _SCRIPT_OF_A_SHELL)
+        return f"{self.within} {name}" if self.within and own else name
 
 
 @dataclass
@@ -1279,7 +1285,7 @@ def _filled(word: _Word, line: _Line) -> list[_Word]:
         hole = word.hole_of(found.group())
         each = [word.part(*found.span())]
         if hole is not None and hole.kind == _PARAM:
-            each = _hole_values(hole, line)
+            each = _hole_values(hole, line, quoted=not word.bare[found.start()])
         elif hole is not None and hole.kind == _SUB and len(word.text) == 1:
             printed = _printed_words(hole) or []
             each = [one for name in printed for one in _filled(name, line)] or each
@@ -1290,13 +1296,13 @@ def _filled(word: _Word, line: _Line) -> list[_Word]:
     return ways
 
 
-def _hole_values(hole: _Hole, line: _Line) -> list[_Word]:
+def _hole_values(hole: _Hole, line: _Line, *, quoted: bool = False) -> list[_Word]:
     """What the parameter ``hole`` can be: each value the line gives its name (itself when none
-    does), and the word that stands in for it."""
+    does, ``quoted`` as it stands), and the word that stands in for it."""
     values = list(_name_values(hole.name, line)) if hole.name else [_Word()]
     if not values:
         itself = _Word()
-        itself.add_hole(replace(hole, default=None), quoted=False)
+        itself.add_hole(replace(hole, default=None), quoted=quoted)
         values = [itself]
     if hole.default is not None:
         values = _each_once([*values, *_filled(hole.default, line)])
@@ -1415,10 +1421,27 @@ def _may_name_one(hole: _Hole) -> bool:
     return hole.kind == _PARAM
 
 
+def _splits_after_a_name(word: _Word) -> bool:
+    """Whether the shell may split ``word`` at an expansion outside quotes, right after the name
+    of a program the guard reads (``pkill${IFS}x``): the expansions before it count as nothing.
+    One with more of a path after it is part of that path (``env$N/bin/python``), but for IFS."""
+    for found in _HOLES.finditer(word.text):
+        hole = word.hole_of(found.group())
+        in_a_path = "/" in word.text[found.end() :] and hole is not None and hole.name != "IFS"
+        if word.bare[found.start()] and not in_a_path:
+            folder, _, name = word.text[: found.start()].rpartition("/")
+            named = _HOLES.sub("", name).lower() in _GUARDED | _PID_PICKERS
+            if named and not _file_of_its_own(folder):
+                return True
+    return False
+
+
 def _programs(word: _Word) -> list[str] | None:
     """The programs the command word ``word`` can run, by name (several where braces expand it);
     ``None`` for one a variable names (``$PYTHON``) or a file of the line's own. Raises where what
     the shell would put in its name, which the guard cannot read, can make it one it guards."""
+    if _splits_after_a_name(word):
+        raise _unreadable("a program name")
     folder, _, last = word.text.rpartition("/")
     holes = word.expansions(last)
     if holes:  # `${x}pkill`: what is spelled out says which programs it can be
@@ -1644,7 +1667,9 @@ def _runs_one(
     if words[0].text in line.functions:
         _called_with(line, words[0].text, args)
     if names is None:
-        _scripts_handed(words[0], args, line, depth=depth)
+        if any(_SHELL_PARAM.search(hole.name) for hole in words[0].expansions()):
+            for shell in ("bash", "zsh"):  # `$SHELL`, `$0`: each reads its options its own way
+                _shell(shell, args, feeds, line, depth=depth, upstream=upstream)
         return None
     for name in names:
         if name in _PATTERN_KILLERS:
@@ -2000,6 +2025,11 @@ def _shell(
         _script_word(before, line, depth=depth)
     script, from_input, checks, operands = _shell_options(name, args)
     if script is not None:
+        if operands or line.fed:  # `sh -c '"$0" …' name`, named by its input under `xargs`
+            named = operands[0] if operands else _Word()
+            if not operands:
+                named.add_hole(_Hole(_UNREAD), quoted=False)
+            _gives_name(line, _argument(line, "0", _SCRIPT_OF_A_SHELL), [named])
         if operands[1:] or line.fed:  # `sh -c '… "$1"' name argument`
             _called_with(line, _SCRIPT_OF_A_SHELL, operands[1:])
         _script_word(script, line, depth=depth, within=_SCRIPT_OF_A_SHELL)
@@ -2061,16 +2091,6 @@ def _su(args: Sequence[_Word], line: _Line, *, depth: int) -> bool:
             return True
         at += 2 if text in _SU_VALUED else 1
     return False
-
-
-def _scripts_handed(program: _Word, args: Sequence[_Word], line: _Line, *, depth: int) -> None:
-    """For a shell the environment names (``$SHELL``): the ``-c`` script it is handed."""
-    if not any(_SHELL_PARAM.search(hole.name) for hole in program.expansions()):
-        return
-    for at, word in enumerate(args[:-1]):
-        if word.text == "--command" or (_has_letter(word.text, "c") and len(word.text) <= 4):
-            _script_word(args[at + 1], line, depth=depth)
-            return
 
 
 def _find(args: Sequence[_Word], line: _Line, *, depth: int) -> None:
