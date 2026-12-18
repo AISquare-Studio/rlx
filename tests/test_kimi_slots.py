@@ -1089,8 +1089,10 @@ def test_accounts_add_kimi_names_the_new_slot(
     result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
     assert result.exit_code == 0, result.output
     (account,) = core.managed_accounts()
-    # the kind as the add menu names it, its beta mark on it (reviewer-fu2, round 1, NIT 6)
-    assert f"Added Kimi Code (beta) account {account.slot}" in result.output, result.output
+    # the kind as the add menu names it, its beta mark on it (reviewer-fu2, round 1, NIT 6):
+    # Kimi Code key (beta) beside native Kimi Code (KM1)
+    kind = provider.KIMI_ROW.shown
+    assert f"Added {kind} account {account.slot}" in result.output, result.output
     assert FAKE_KEY not in result.output and FAKE_KEY[-8:] not in result.output
 
     result = CliRunner().invoke(
@@ -1207,7 +1209,8 @@ def test_accounts_list_says_a_kimi_slot_is_out_of_automatic_selection_and_how_to
     output, row, shown = listed()
     assert "(auto off)" in row and output.count("(auto off)") == 1
     assert (
-        f"account {account.slot} on Kimi Code (beta) is out of automatic selection until you "
+        f"account {account.slot} on {provider.KIMI_ROW.shown} is out of automatic selection "
+        "until you "
         f"opt it in: {enable};"
     ) in output, output
     assert shown["automatic"] is False and shown["enable"] == enable

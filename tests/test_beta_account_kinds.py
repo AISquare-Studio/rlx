@@ -315,9 +315,9 @@ def test_rlx_accounts_names_each_kind_as_the_add_menu_does_its_mark_dim(
     for kind in ("Kimi Code", "Amazon Ergo"):  # the name in the row's ink, the mark dim
         assert f"{kind}\x1b[2m (beta)\x1b[0m" in styled, styled
     said = " ".join(plain.split())
-    assert "account 4 on Kimi Code (beta) is out of automatic selection until you opt it in:" in (
-        said
-    ), said
+    # The slot's kind as pickers name it: Kimi Code key (beta) beside native Kimi Code (KM1).
+    kind = claude_provider.KIMI_ROW.shown
+    assert f"account 4 on {kind} is out of automatic selection until you opt it in:" in said, said
     assert "account 5 on Amazon Ergo (beta) is out of automatic selection until you opt it in:" in (
         said
     ), said

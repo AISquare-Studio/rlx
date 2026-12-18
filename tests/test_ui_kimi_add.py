@@ -240,10 +240,12 @@ def test_the_boxs_refusal_is_in_the_themes_own_error_ink(
 
 
 def test_the_pages_line_for_an_added_and_a_refreshed_slot() -> None:
-    """The kind as the add menu names it, its beta mark on it (reviewer-fu2, round 1, NIT 6)."""
-    assert added_words(_added(8)) == "✓ added Kimi Code (beta) account 8 (global · k3.1-pro)"
+    """The kind as the add menu names it, its beta mark on it (reviewer-fu2, round 1, NIT 6):
+    ``Kimi Code key (beta)`` beside native Kimi Code (KM1)."""
+    kind = claude_provider.KIMI_ROW.shown
+    assert added_words(_added(8)) == f"✓ added {kind} account 8 (global · k3.1-pro)"
     refreshed = added_words(_added(8, refreshed=True))
-    assert refreshed.startswith("✓ replaced the key of Kimi Code (beta) account 8"), refreshed
+    assert refreshed.startswith(f"✓ replaced the key of {kind} account 8"), refreshed
 
 
 def test_the_accounts_page_opens_it_from_the_add_menus_kimi_entry() -> None:
