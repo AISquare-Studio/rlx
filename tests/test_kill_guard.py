@@ -10,7 +10,6 @@ way in one line, and fails closed on what it cannot read.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
@@ -323,6 +322,17 @@ EVERYDAY = [
     "read P < run.pid; kill $P; for i in $(seq 1 2); do kill %$i; done",
     "echo 4321 4322 | xargs kill; cat pids | xargs -I{} kill {}; jobs -p | xargs kill",
     'ids=""; make & ids="$ids $!"; make lint & ids="$ids $!"; ps aux | head; kill $ids',
+    "pid=$(tmux display -p '#{pane_pid}'); ps $pid; ps -fp $pid; kill $pid",
+    "run() { env -i $@ make; }; run $(cat settings)",
+    # a pid a file keeps is not picked, whatever else the line lists
+    "P=$(cat run.pid); ps -o command= -p $P; kill $P; ps -axo pid=,command= | grep run.py",
+    "kill $(cat server.pid); sleep 1; ps aux | grep server",
+    "make & echo $! > make.pid; ps aux | head; kill $(head -1 make.pid | tr -d ' ')",
+    "cat pids | xargs -I{} kill {}; kill $(< run.pid) $(jobs -p); pgrep -fl make",
+    # a variable in a name that spells out no program the guard reads
+    'python$V -m pytest; "$PY"3 -V; ./run-$name.sh; "${prefix}make" test',
+    'env -i ${=SETTINGS} make; "${@:2:3}" x; cat f | xargs',
+    "echo $[1<<2]; a[1<<2]=5; b=(1 2); ls c(d)",
     # a function is judged by its own calls, and a word it is given is only a word
     'run() { echo "+ $*"; "$@"; }; run make test; run grep -rn pkill src',
     'has() { command -v "$1"; }; has pkill; run() { "$@"; }; run make',
@@ -388,6 +398,31 @@ NEWLY_READ = [
     "f() { local X=-1; kill -9 $X; }; f",
     "read X <<< -1; kill -9 $X",
     "echo -1 | while read X; do kill -9 $X; done",
+    # a variable glued to the name may be nothing, and then the name is all there is
+    "${x}pkill x",
+    "p${x}kill x",
+    '$x"pkill" x',
+    "pkill$x y",
+    "${x[@]}pkill x",
+    "/usr/bin/${x}pkill x",
+    "sudo ${x}kill -9 -1",
+    "${=x} pkill x",
+    'run() { "$@"; }; run $(cat f) pkill x',
+    # what a shell reads past: a delimiter, an element's place, a list that never ends
+    "cat <<$X\nit's\n$X\npkill x",
+    "cat <<$(x)\nit's\n$(x)\npkill x",
+    "echo $[1<<2]\npkill x",
+    "a[1<<2]=5\npkill x",
+    "x=( <<< a\npkill x",
+    "x=(<<'EOF'\npkill x",
+    "ls a(b\npkill x",
+    "case $x in a) ls c(d ;; *) pkill x ;; esac",
+    # a picker's pids are no safer for a file in between
+    "ps aux | awk '/x/{print $2}' | tee p.txt; kill $(cat p.txt)",
+    "for p in $(pgrep x); do echo $p; done > p.txt; kill $(cat p.txt)",
+    "(pgrep x) > p.txt; cat p.txt | xargs kill",
+    "P=$(pgrep x); echo $P > p.txt; kill $(cat p.txt)",
+    "P=$(cat run.pid); P=$(pgrep x); kill $P",
     # a shell's script, whatever options stand before it
     "bash -euo pipefail -c 'pkill x'",
     "bash -euxo pipefail -c 'for p in $(pgrep x); do kill $p; done'",
@@ -424,6 +459,7 @@ NEWLY_READ = [
     "xargs kill -9 <<< -1",
     "echo 1 | xargs -I{} kill -9 -{}",
     "cat f | xargs -I % kill -9 -%",
+    "./groups.sh | xargs -I{} kill -9 -{}",
     "expr 0 - 1 | xargs kill -9",
     "true | echo pkill x | xargs env",
     "cat commands | xargs env",
@@ -484,21 +520,21 @@ GRAMMAR = [
     "while read -r a; do @; done < f",
     "if [ -f x ]; then @; fi",
     "( cd /tmp && @ )",
-    "cat <<EOF\n$( @ )\nEOF",
-    "a=( $( @ ) )",
-    "said=${y:-$( @ )}",
-    "[[ -n $( @ ) ]]",
+    "cat <<EOF\n$( @\n)\nEOF",
+    "a=( $( @\n) )",
+    "said=${y:-$( @\n)}",
+    "[[ -n $( @\n) ]]",
     "[[ -r <( @ ) ]]",
     "echo ${y:-<( @ )}",
     "case $x in <(@)) ;; esac",
     "cat <<$EOF\nit's $( one\n$EOF\n@",
     "time { case $x in a) echo;; *) @;; esac; }",
     "for each do @; done",
-    "f() ( @ ); f",
+    "f() ( @\n); f",
     "{ @ } always { echo; }",
     "if [[ -n $x ]] { @ }",
     "ls *.(py|sh); @",
-    'echo "a $( @ ) b"',
+    'echo "a $( @\n) b"',
 ]
 
 
@@ -550,14 +586,10 @@ def test_a_long_command_is_read_whole() -> None:
         assert refusal(f"{long}\npkill x") is not None, long[:40]
 
 
-def test_no_command_here_is_let_through_by_a_fault_of_the_guards() -> None:
-    """A fault lets the command run, so one in a table of allowed commands would pass unseen."""
-    for command in [*REFUSED, *NEWLY_READ, *ALLOWED, *EVERYDAY, *_repo_scripts().values()]:
-        line = kill_guard._Line(None, gathering=True)
-        with contextlib.suppress(kill_guard._Refused):
-            kill_guard._verdict(command, line, depth=0)
-            line.gathering = False
-            kill_guard._verdict(command, line, depth=0)
+def test_no_command_here_makes_the_guard_fail() -> None:
+    """A fault refuses the command, so one in a table of refused commands would pass unseen."""
+    commands = [*REFUSED, *NEWLY_READ, *ALLOWED, *EVERYDAY, *_repo_scripts().values()]
+    assert [each for each in commands if "guard failed" in (refusal(each) or "")] == []
 
 
 def _repo_scripts() -> dict[str, str]:
@@ -706,25 +738,69 @@ def test_anything_else_is_let_through(payload: object) -> None:
     assert decision(payload) is None
 
 
-def test_main_prints_the_deny_and_always_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
+def test_main_prints_the_deny_and_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
     assert main([], stdin=json.dumps(_payload("pkill -f x -n"))) == 0
     reply = json.loads(capsys.readouterr().out)
     assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert main([], stdin=json.dumps(_payload("kill 1234"))) == 0
     assert capsys.readouterr().out == ""
-    assert main([], stdin="not json") == 0, "a hook that cannot read lets the call run"
-    assert capsys.readouterr().out == ""
 
 
-def test_a_guard_that_fails_lets_the_command_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fail-open: a bug in the guard costs the guard, never every Bash call of every agent.
-    The deny rules still stand on their own."""
+def _said(capsys: pytest.CaptureFixture[str]) -> str:
+    """The reason of the deny the hook printed."""
+    output = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    return str(output["permissionDecisionReason"])
+
+
+def test_a_guard_that_fails_refuses_the_command_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Claude Code runs a command whose hook failed, so a fault of the guard's own is a refusal
+    too: in words, with what failed, and the way that is never refused."""
 
     def broken(*args: object, **kwargs: object) -> str | None:
         raise RuntimeError("a parser bug")
 
     monkeypatch.setattr(kill_guard, "_verdict", broken)
-    assert refusal("pkill x") is None
+    assert refusal("ls") == (
+        "rlx refused this command: its kill guard failed reading it (RuntimeError). "
+        f"Say it in simpler pieces. {SAFE_WAY}"
+    )
+    assert main([], stdin=json.dumps(_payload("ls"))) == 0
+    assert "(RuntimeError)" in _said(capsys)
+    monkeypatch.setattr(kill_guard, "refusal", broken)
+    assert main([], stdin=json.dumps(_payload("ls"))) == 0
+    assert "(RuntimeError)" in _said(capsys), "wherever in the hook it fails"
+    assert main([], stdin="not json") == 0
+    assert "(JSONDecodeError)" in _said(capsys), "a command it was not given to read"
+
+
+def test_a_refusal_that_cannot_be_printed_still_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exit 2 is the hook's other way to refuse, with nothing to print."""
+
+    class Closed:
+        def write(self, text: str) -> int:
+            raise BrokenPipeError
+
+    monkeypatch.setattr(sys, "stdout", Closed())
+    assert main([], stdin=json.dumps(_payload("pkill x"))) == 2
+    assert main([], stdin=json.dumps(_payload("ls"))) == 0
+
+
+@pytest.mark.parametrize(
+    "deep",
+    [
+        "echo " + '"${x:-' * 400 + '}"' * 400 + "; pkill x",
+        "command nohup " * 400 + "pkill x",
+        "".join(f"v{i}=$v{i + 1}; " for i in range(800)) + "v800=pkill; $v0 x",
+    ],
+    ids=["defaults", "wrappers", "a chain of names"],
+)
+def test_a_command_too_deep_for_the_reader_is_refused(deep: str) -> None:
+    """Python's own limit stops a reader this deep: a fault, and so a refusal."""
+    why = refusal(deep)
+    assert why is not None and why.endswith(SAFE_WAY)
 
 
 def test_the_hook_runs_as_the_launch_writes_it(tmp_path: Path) -> None:
