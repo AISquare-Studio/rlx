@@ -24,6 +24,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Settings ▸ Experimental scrolls to App settings' Experimental section once the tab is laid
   out.** Now and then it scrolled before, found nothing to scroll to, and opened at the top of
   *Agent settings* instead, most often with *Advanced* open.
+- **A suspended agent's bar stays up while its pane makes room for it.** The bar and its
+  *Resume* take rows from the agent's pane, and until tmux resized the window the pane showed
+  only its lower rows, without Claude Code's suspended line: the bar could vanish for half a
+  second as it came up, or keep blinking where rlx polls the pane, and a *Resume* pressed
+  while it was gone did nothing.
 
 ## [0.10.5] - 2026-12-15
 

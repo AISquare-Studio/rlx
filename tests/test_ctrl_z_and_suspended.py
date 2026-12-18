@@ -700,6 +700,43 @@ def test_claude_codes_own_suspended_screen_gets_the_bar_and_resume_continues_it(
     assert signals == [(100, SIGCONT)]
 
 
+@posix_only
+def test_the_bar_does_not_hide_claude_codes_suspended_line_by_taking_the_panes_rows(
+    fake: FakeTmux, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bar and its Resume take rows from the pane, which until the debounced resize shows
+    the pane's LAST rows: the line, at the top of Claude Code's screen, is not among them. Read
+    off the rows shown, the bar went, the pane grew back, the next frame put it up again, and
+    each turn put the resize off (polled at 50 ms, for good): the bar blinked and a Resume
+    pressed while it was down did nothing. The line is read off the pane's whole screen. Here
+    tmux holds the window at its size, the window before the resize held open."""
+    fake.panes["%1"] = FakePane(screen=list(SUSPENDED_SCREEN), height=15)
+    fake.apply_resize = False
+    shows: list[tuple[bool, int]] = []
+    show = SuspendedBar.show
+
+    def told(bar: SuspendedBar, shown: bool) -> None:
+        shows.append((shown, bar.pane.content_size.height))
+        show(bar, shown)
+
+    monkeypatch.setattr(SuspendedBar, "show", told)
+
+    async def drive() -> tuple[int, bool]:
+        app = ViewHost(fake.server(tmp_path), _status())
+        async with app.run_test(size=(80, 16)) as pilot:
+            pane = app.query_one("#view", AgentView).pane
+            bar = app.query_one("#agent-suspended", SuspendedBar)
+            await wait_until(pilot, lambda: _resumable(bar) and pane.content_size.height < 15)
+            read = len(fake.captures)
+            await wait_until(pilot, lambda: len(fake.captures) >= read + 2)
+            return pane.content_size.height, bar.display
+
+    rows, shown = run(drive())
+    assert shows[0] == (True, 15), "the pane showed all of the screen when the bar came"
+    assert rows < 15, "the bar took the pane's rows"
+    assert shows == [(True, 15)] and shown
+
+
 def test_an_agent_that_is_not_suspended_shows_no_bar_and_enter_reaches_it(
     fake: FakeTmux, tmp_path: Path, signals: list[tuple[int, int]]
 ) -> None:
