@@ -40,6 +40,7 @@ import json
 import os
 import re
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -288,7 +289,8 @@ def start(
     told = list(week.projects[:3]) if choices.names else []
     body = {"week": kept(week, choices.names), "choices": asdict(choices), "told": told}
     with _keeping():
-        _write(_kept_path(), body)
+        # Start is the latest word on every tick: no press made before it turns one on here.
+        _write(_kept_path(), {**body, "pressed": dict.fromkeys(TICKS, time.time())})
     return _start(message, size)
 
 
@@ -333,7 +335,12 @@ TICKS = ("hours", "names", "mark")
 
 
 def page_now(
-    week: Highlight, choices: CardChoices, *, seen: str = "", pressed: str | None = None
+    week: Highlight,
+    choices: CardChoices,
+    *,
+    seen: str = "",
+    pressed: str | None = None,
+    at: float | None = None,
 ) -> None:
     """The page as it is now, kept for what the agent opens for the person, while it makes a card.
 
@@ -343,6 +350,9 @@ def page_now(
     tick on but its own press. Two windows on one home show two pages, one of them stale: its press
     of the mark must not turn the hours back on.
 
+    ``at``: when it was pressed (``time.time()``; now, when not said). A press that had to be
+    tried again comes late: it turns nothing on that was pressed since, in any window.
+
     Names, turned on, name the agent's period's projects: the page's own when it shows that period,
     else those the agent was told of at *Start* (none, unless names were on then).
 
@@ -350,8 +360,10 @@ def page_now(
     period. ``seen``: the draft (:attr:`Made.at`) the page took its card from, whose look is then
     the page's. Nothing unless their agent is there: a card is being made only while it is. A
     store that cannot say (locked, unreadable) is taken for the agent there: a write with no agent
-    is harmless, a press lost is not. Off the UI thread; raises ``TimeoutError`` when another
-    window holds ``making.lock`` past :data:`KEEP_WAIT`, for its caller to try again."""
+    is harmless, a press lost is not. Off the UI thread; raises ``OSError`` for its caller to try
+    again: a ``TimeoutError`` when another window holds ``making.lock`` past :data:`KEEP_WAIT`,
+    the disk's own when it refuses the write."""
+    moment = time.time() if at is None else at
     try:
         agent_there = at_work() is not None
     except Exception:
@@ -360,36 +372,75 @@ def page_now(
         return
     with _keeping():
         body = _read(_kept_path())
-        started_on = body.get("week")
-        there = week_from(started_on) if isinstance(started_on, dict) else None
-        if there is None or not isinstance(started_on, dict):
-            return
-        was = _choices_in(body)
-        ticks = {
-            tick: getattr(choices, tick)
-            if tick == pressed
-            else getattr(choices, tick) and getattr(was, tick)
-            for tick in TICKS
-        }
-        same = there.key == week.key
-        told = body.get("told")
-        if not ticks["names"]:
-            projects: list[str] = []
-        elif same:
-            projects = list(week.projects)
-        else:
-            known = [one for one in told if isinstance(one, str)] if isinstance(told, list) else []
-            projects = list(there.projects) or known
-        now = replace(choices if same else was, **ticks)
-        _write(
-            _kept_path(),
-            {
-                **body,
-                "week": {**started_on, "projects": projects},
-                "choices": asdict(now),
-                "seen": seen if same else body.get("seen", ""),
-            },
-        )
+        now = _as_the_page(body, week, choices, seen=seen, pressed=pressed, at=moment)
+        if now is not None:
+            _write(_kept_path(), now)
+
+
+def page_kept(
+    week: Highlight,
+    choices: CardChoices,
+    *,
+    seen: str = "",
+    pressed: str | None = None,
+    at: float | None = None,
+) -> bool:
+    """Whether what the agent reads already says what :func:`page_now` would keep of the page, by
+    an earlier write or another window's: one that failed then lost nothing. Reads, never writes,
+    and waits for nobody."""
+    body = _read(_kept_path())
+    moment = time.time() if at is None else at
+    now = _as_the_page(body, week, choices, seen=seen, pressed=pressed, at=moment)
+    return now is None or all(
+        now[said] == body.get(said, "") for said in ("week", "choices", "seen")
+    )
+
+
+def _as_the_page(
+    body: dict[str, Any],
+    week: Highlight,
+    choices: CardChoices,
+    *,
+    seen: str,
+    pressed: str | None,
+    at: float,
+) -> dict[str, Any] | None:
+    """``making.json``'s ``body`` with the page on it, as :func:`page_now` says; ``None`` when no
+    card is being made."""
+    started_on = body.get("week")
+    there = week_from(started_on) if isinstance(started_on, dict) else None
+    if there is None or not isinstance(started_on, dict):
+        return None
+    was = _choices_in(body)
+    times = body.get("pressed")
+    presses = dict(times) if isinstance(times, dict) else {}
+    last = presses.get(pressed)
+    # A time still to come is no press of theirs: the clock was set back.
+    late = isinstance(last, (int, float)) and at < last <= time.time()
+    if pressed is not None and not late:
+        presses[pressed] = at
+    ticks = {
+        tick: getattr(choices, tick)
+        if tick == pressed and not late
+        else getattr(choices, tick) and getattr(was, tick)
+        for tick in TICKS
+    }
+    same = there.key == week.key
+    told = body.get("told")
+    if not ticks["names"]:
+        projects: list[str] = []
+    elif same:
+        projects = list(week.projects)
+    else:
+        known = [one for one in told if isinstance(one, str)] if isinstance(told, list) else []
+        projects = list(there.projects) or known
+    return {
+        **body,
+        "week": {**started_on, "projects": projects},
+        "choices": asdict(replace(choices if same else was, **ticks)),
+        "seen": seen if same else body.get("seen", ""),
+        "pressed": presses,
+    }
 
 
 def ticks_kept() -> CardChoices | None:

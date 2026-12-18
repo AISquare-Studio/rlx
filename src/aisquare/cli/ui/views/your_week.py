@@ -24,10 +24,11 @@ Read, drawn, copied and started off the UI thread, each in a named worker: the f
 from __future__ import annotations
 
 import contextlib
+import logging
 import textwrap
-import threading
-from collections.abc import Callable
-from dataclasses import replace
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import ClassVar
@@ -41,6 +42,7 @@ from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.reactive import reactive
 from textual.screen import ModalScreen
+from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Collapsible, Input, Select, Static, TextArea
 
@@ -56,6 +58,8 @@ from aisquare.services.share.card import CardChoices, Shape, Sky
 from aisquare.services.share.highlight import Highlight, Period, measure
 from aisquare.services.share.words import Network, Voice
 
+_log = logging.getLogger(__name__)
+
 LOAD_WORKER = "your-week-load"
 PICTURE_WORKER = "your-week-picture"
 REMEMBER_WORKER = "your-week-remember"
@@ -64,16 +68,36 @@ ACCOUNT_WORKER = "your-week-account"
 MAKER_WORKER = "your-week-maker"
 KEEP_WORKER = "your-week-keep"
 KEEP_TRIES = 5
-"""How many times a keep is tried before the page says it could not be."""
+"""How many times a change is tried before the page says it could not be kept."""
 KEEP_AGAIN = 1.0
 """Seconds before a keep that could not be written is tried again."""
 NOT_KEPT = (
     "Your card's choices could not be passed to your agent. Change one again in Your week before "
     "you ask it to post."
 )
+NOT_KEPT_AT_QUIT = (
+    "rlx closed before your card's last choices could be passed to your agent. Open Your week and "
+    "change one again before you ask it to post."
+)
+"""For the log, which at quit is the person's terminal: the page is gone by then."""
 PLACE_WORKER = "your-week-place"
 
 VIEW_ID = "your-week"
+
+
+@dataclass(frozen=True, eq=False)
+class Wanted:
+    """A change of theirs on its way to their agent (:meth:`YourWeekView._keep_for_the_agent`)."""
+
+    card: Highlight
+    """The card it was made on: a keep tried again has it, whatever the page shows by then."""
+    presses: Mapping[str, float]
+    """The ticks pressed and not known kept (``maker.TICKS``), each with when."""
+
+    def ticks(self) -> list[tuple[str | None, float | None]]:
+        """Each press to keep; one keep with none pressed, when there is none."""
+        return [*self.presses.items()] or [(None, None)]
+
 
 Loader = Callable[[Period, int, bool], Highlight]
 """How the page asks for a period: ``(period, back, pull requests too) -> Highlight``."""
@@ -408,9 +432,16 @@ class YourWeekView(VerticalScroll, can_focus=False):
         """The draft of their agent's that the card here was taken from (``maker.Made.at``)."""
         self._told: object = None
         """The choices last kept for their agent (:meth:`_keep_for_the_agent`)."""
-        self._keeping = threading.Lock()
+        self._wanted: Wanted | None = None
+        """Their last change, until it is kept (a new one each time: the keep compares them)."""
+        self._keeping = False
+        """A keep is under way: one at a time, so a change has one count and one word said."""
         self._keep_tries = 0
-        """Keeps in a row that could not be written (:meth:`_not_kept`)."""
+        """Tries of the last change that could not be written (:meth:`_not_kept`)."""
+        self._keep_timer: Timer | None = None
+        """The next try, when one is due."""
+        self._owed = False
+        """What the agent reads differs from what the last failed keep would have written."""
         self._asked = 0
         self.set_reactive(YourWeekView.when, when)
 
@@ -528,6 +559,12 @@ class YourWeekView(VerticalScroll, can_focus=False):
     def on_show(self) -> None:
         self.load_the_period()
 
+    def on_unmount(self) -> None:
+        """rlx is closing, with a keep still to be tried again: their agent runs on and reads the
+        choices before it, so it is said, not dropped."""
+        if self._keep_timer is not None and self._owed:
+            _log.warning(NOT_KEPT_AT_QUIT)
+
     def on_resize(self, event: events.Resize) -> None:
         self.set_class(event.size.width >= WIDE_AT, "-wide")
         narrow = event.size.width < NARROW_UNDER
@@ -601,10 +638,12 @@ class YourWeekView(VerticalScroll, can_focus=False):
             read_the_period, name=LOAD_WORKER, group=LOAD_WORKER, thread=True, exit_on_error=False
         )
 
-    def _on_ui(self, then: Callable[..., object], *args: object) -> None:
-        """``then`` on the UI thread; nothing once the app has gone."""
+    def _on_ui(self, then: Callable[..., object], *args: object) -> bool:
+        """``then`` on the UI thread; nothing, and ``False``, once the app has gone."""
         with contextlib.suppress(RuntimeError):
             self.app.call_from_thread(then, *args)
+            return True
+        return False
 
     def _week_not_loaded(self, asked: int, why: str) -> None:
         if asked == self._asked and self.is_attached:
@@ -677,40 +716,87 @@ class YourWeekView(VerticalScroll, can_focus=False):
         if week is None or (now == self._told and not pressed):
             return
         self._told = now
+        presses = {} if self._wanted is None else dict(self._wanted.presses)
+        if pressed is not None:
+            presses[pressed] = time.time()
+        self._wanted = Wanted(week, presses)
+        self._keep_tries = 0  # a change has tries of its own
+        self._keep_what_is_wanted()
 
-        def keep_them() -> None:
-            # Read under the lock, as it is when this runs: whichever runs last keeps the latest.
-            with self._keeping:
-                if self.week is not None:
-                    found, choices, seen = self.week, self.choices, self._seen
-                    try:
-                        maker.page_now(found, choices, seen=seen, pressed=pressed)
-                    except Exception:  # another window's write past the wait, a disk that refused
-                        self._on_ui(self._not_kept, pressed, tries)
-                        return
-                    self._on_ui(self._kept_ok)
-
-        tries = self._keep_tries
+    def _keep_what_is_wanted(self) -> None:
+        """Keep it now, unless a keep is under way, which takes the last change with it."""
+        if self._keep_timer is not None:
+            self._keep_timer.stop()
+            self._keep_timer = None
+        if self._keeping or self._wanted is None:
+            return
+        self._keeping = True
         self.run_worker(
-            keep_them, name=KEEP_WORKER, group=KEEP_WORKER, thread=True, exit_on_error=False
+            self._write_what_is_wanted,
+            name=KEEP_WORKER,
+            group=KEEP_WORKER,
+            thread=True,
+            exit_on_error=False,
         )
 
-    def _not_kept(self, pressed: str | None, tries: int) -> None:
-        """A keep that could not be written: nothing counts as kept, and it is tried again shortly,
-        a few times, so that a press never quietly differs from what reaches the agent. Past the
-        last, the page says so; its next change tries again."""
-        self._told = None
-        if not self.is_attached:
+    def _write_what_is_wanted(self) -> None:
+        """Off the UI thread: the page as it is when this runs, and again for as long as it was
+        changed meanwhile, so that what is kept last is the latest."""
+        while (wanted := self._wanted) is not None:
+            card, choices, seen = self.week or wanted.card, self.choices, self._seen
+            failed: Exception | None = None
+            try:
+                for tick, at in wanted.ticks():
+                    maker.page_now(card, choices, seen=seen, pressed=tick, at=at)
+            except Exception as exc:
+                failed = exc
+            if wanted is not self._wanted:
+                continue
+            if failed is None:
+                self._on_ui(self._kept, wanted)
+                return
+            try:
+                owed = not all(
+                    maker.page_kept(card, choices, seen=seen, pressed=tick, at=at)
+                    for tick, at in wanted.ticks()
+                )
+            except Exception:  # it cannot be told: taken for a choice that did not get there
+                owed = True
+            # Another window's write past the wait, and a disk that refused, may pass: no other
+            # failure is mended by waiting.
+            again = isinstance(failed, OSError)
+            if not self._on_ui(self._not_kept, wanted, again, owed) and owed:
+                _log.warning(NOT_KEPT_AT_QUIT)
             return
-        if tries + 1 < KEEP_TRIES:
-            self._keep_tries = tries + 1
-            self.set_timer(KEEP_AGAIN, lambda: self._keep_for_the_agent(pressed=pressed))
-            return
-        self._keep_tries = 0
-        self.app.notify(NOT_KEPT, severity="warning", timeout=12, markup=False)
 
-    def _kept_ok(self) -> None:
-        self._keep_tries = 0
+    def _kept(self, wanted: Wanted) -> None:
+        self._keeping = False
+        if wanted is self._wanted:
+            self._wanted = None
+        elif self.is_attached:  # changed as it landed
+            self._keep_what_is_wanted()
+
+    def _not_kept(self, wanted: Wanted, again: bool, owed: bool) -> None:
+        """A keep that could not be written. ``again``: it is tried again shortly, a few times, so
+        that a press never quietly differs from what reaches the agent. Past the last, or when no
+        try would help, the page says so, once, if anything is ``owed``: a tick taken off and put
+        back leaves the agent with what the page shows. Their next change keeps it all."""
+        self._keeping = False
+        if not self.is_attached:  # on its way here as the page went
+            if owed:
+                _log.warning(NOT_KEPT_AT_QUIT)
+            return
+        if wanted is not self._wanted:  # changed as it failed
+            self._keep_what_is_wanted()
+            return
+        self._keep_tries += 1
+        if again and self._keep_tries < KEEP_TRIES:
+            self._owed = owed
+            self._keep_timer = self.set_timer(KEEP_AGAIN, self._keep_what_is_wanted)
+            return
+        self._told = None  # their next change takes this one with it, its presses too
+        if owed:
+            self.app.notify(NOT_KEPT, severity="warning", timeout=12, markup=False)
 
     def _set_select(
         self, selector: str, options: list[tuple[str, str]], value: str | None = None

@@ -16,8 +16,10 @@ import shlex
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1126,3 +1128,68 @@ def test_the_command_opens_on_the_go_ahead_and_says_what_is_left(
     assert ready == [places.composer_link("x", DRAFT["versions"][2]["x"])]
     missing = runner.invoke(cli_app, ["share", "open", "instagram"], env=ENV)
     assert missing.exit_code == 1, "they asked for X alone"
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
+    """The time as ``maker`` reads it, set by the test."""
+    now = {"now": 1_000.0}
+    monkeypatch.setattr(maker, "time", SimpleNamespace(time=lambda: now["now"]))
+    return now
+
+
+def _names_pressed(on: bool, at: float | None = None) -> bool:
+    """Whether names are on for the agent, after a press of them made at ``at``."""
+    maker.page_now(week(), CardChoices(names=on), pressed="names", at=at)
+    kept = maker.ticks_kept()
+    assert kept is not None
+    return kept.names
+
+
+def test_the_latest_press_wins_whichever_is_written_last(
+    monkeypatch: pytest.MonkeyPatch, clock: dict[str, float]
+) -> None:
+    """A press whose write failed is tried again, and so can land after one made later."""
+    _start(monkeypatch, CardChoices(names=False))
+    _there()
+    clock["now"] = 1_010.0
+    assert _names_pressed(True, at=1_001.0) is True
+    assert _names_pressed(False, at=1_005.0) is False
+    assert _names_pressed(True, at=1_003.0) is False, "pressed before it was taken off"
+    assert _names_pressed(True) is True, "their press since"
+    assert _names_pressed(False, at=1_002.0) is False, "a tick taken off, however late, is off"
+
+
+def test_a_press_from_before_start_turns_nothing_on(
+    monkeypatch: pytest.MonkeyPatch, clock: dict[str, float]
+) -> None:
+    _start(monkeypatch, CardChoices(names=False))
+    _there()
+    assert _names_pressed(True, at=999.0) is False
+    assert _names_pressed(True) is True
+
+
+def test_a_clock_set_back_does_not_hold_their_presses_off(
+    monkeypatch: pytest.MonkeyPatch, clock: dict[str, float]
+) -> None:
+    """A press on record for an hour that is still to come says nothing about one made now."""
+    _start(monkeypatch, CardChoices(names=True))
+    _there()
+    assert _names_pressed(False) is False
+    clock["now"] -= 600.0
+    assert _names_pressed(True) is True
+
+
+def test_page_kept_says_whether_the_agent_reads_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    off = CardChoices(names=False)
+    assert maker.page_kept(week(), off), "no card is being made: nothing is missing"
+    _start(monkeypatch, off)
+    _there()
+    assert maker.page_kept(week(), off)
+    assert maker.page_kept(week(), replace(off, names=True)), "shown on, with no press here"
+    assert not maker.page_kept(week(), replace(off, names=True), pressed="names")
+    assert not maker.page_kept(week(), replace(off, hours=False))
+    assert not maker.page_kept(week(), replace(off, line="Theirs."))
+    assert not maker.page_kept(week(), off, seen="their agent's draft")
+    maker.page_now(week(), replace(off, hours=False))
+    assert maker.page_kept(week(), replace(off, hours=False))
