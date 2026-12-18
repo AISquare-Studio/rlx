@@ -802,6 +802,152 @@ def test_two_lookers_never_restart_one_agent_twice(
     assert look.back == 1 and calls == [agent.id]
 
 
+def test_two_lookers_that_both_found_the_row_due_restart_it_once(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both read the row due before either took it: the whole of the second look runs after the
+    first has judged the row, just before its claim. Only the claim can tell them apart."""
+    agent = _transcribed(project, tmp_path)
+    _kill(tmux, project, agent)
+    now[0] = NOW + timedelta(seconds=20)
+    calls: list[str] = []
+    others: list[revive.Look] = []
+    paused = fleet_service.is_paused
+
+    def restart(*args: Any, **kwargs: Any) -> Any:
+        calls.append("the other" if not others else "the first")
+        return fleet_service.restart(*args, **kwargs)
+
+    def is_paused(each: ProjectInfo) -> bool:  # read for a due row, before its claim
+        monkeypatch.setattr(fleet_service, "is_paused", paused)
+        others.append(revive.look_for_killed(now=now[0], restart=restart))
+        return paused(each)
+
+    monkeypatch.setattr(fleet_service, "is_paused", is_paused)
+    first = revive.look_for_killed(now=now[0], restart=restart)
+    assert [look.back for look in others] == [1]
+    assert first.revived == [] and calls == ["the other"], "the row was taken: nothing to do"
+
+
+def test_a_held_row_another_looker_takes_first_is_not_taken_twice(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row held for room, its hold passed: the other looker takes it between this one's read
+    of the mark and its write. The store's compare-and-set loses, and so does the claim."""
+    agent = _transcribed(project, tmp_path)
+    assert revive._claim_revive(agent, NOW)
+    revive._mark_revive(agent, "held", NOW, "busy", until=NOW + timedelta(seconds=10))
+    at = NOW + timedelta(seconds=20)
+    real = revive._retakable
+    others: list[bool] = []
+
+    def retakable(mark: revive.Mark, moment: datetime) -> bool:  # between the read and the write
+        monkeypatch.setattr(revive, "_retakable", real)
+        others.append(revive._claim_revive(agent, moment))
+        return real(mark, moment)
+
+    monkeypatch.setattr(revive, "_retakable", retakable)
+    assert not revive._claim_revive(agent, at)
+    assert others == [True], "the other looker has it"
+
+
+def test_a_revive_held_for_room_is_given_up_after_an_hour(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    """A machine busy for an hour is the person's to see: no look tries the agent again, and its
+    row stops saying rlx is bringing it back."""
+    agent = _transcribed(project, tmp_path)
+    _kill(tmux, project, agent)
+    tries: list[datetime] = []
+
+    def busy(*args: Any, **kwargs: Any) -> Any:
+        tries.append(now[0])
+        raise fleet_service.CapacityRefused("capacity_busy", "the machine is busy")
+
+    def look(after: timedelta) -> list[str]:
+        now[0] = NOW + after
+        return [one.outcome for one in revive.look_for_killed(now=now[0], restart=busy).revived]
+
+    assert look(timedelta(seconds=20)) == ["held"]
+    assert look(timedelta(minutes=59)) == ["held"], "still within the hour"
+    assert _statuses(project)[agent.id].reviving
+    assert look(timedelta(minutes=61)) == [] and len(tries) == 2
+    assert not revive.worth_a_look(now[0])
+    status = _statuses(project)[agent.id]
+    assert not status.reviving and needs.agent_need(status) is not None, status
+
+
+def test_a_batch_brings_its_manager_back_last(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    """A manager comes back to a team already there, whatever order they were started in."""
+    manager = fleet_service.spawn(project, "manager", worktree=False).agent
+    transcript = tmp_path / f"{manager.session_id}.jsonl"
+    transcript.write_text('{"type":"user"}\n', encoding="utf-8")
+    _with_transcript(manager, transcript)
+    coders = [_transcribed(project, tmp_path) for _ in range(2)]
+    _kill(tmux, project, manager, *coders)
+    order: list[str] = []
+
+    def restart(each: ProjectInfo, label: str, **kwargs: Any) -> Any:
+        order.append(label)
+        return fleet_service.restart(each, label, **kwargs)
+
+    now[0] = NOW + timedelta(seconds=20)
+    assert revive.look_for_killed(now=now[0], restart=restart).back == 3
+    assert order[-1] == "manager" and sorted(order) == ["coder-1", "coder-2", "manager"]
+
+
+def test_the_rest_of_a_held_batch_waits_with_its_first_held_agent(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    """One refusal for room speaks for the project: the others of its batch are held with the
+    first, until the same moment, and none asks admission again in that look."""
+    agents = [_transcribed(project, tmp_path) for _ in range(3)]
+    _kill(tmux, project, *agents)
+    until = NOW + timedelta(minutes=5)
+    asked: list[str] = []
+
+    def busy(each: ProjectInfo, label: str, **kwargs: Any) -> Any:
+        asked.append(label)
+        raise fleet_service.CapacityRefused("capacity_busy", "the machine is busy", retry_at=until)
+
+    now[0] = NOW + timedelta(seconds=20)
+    look = revive.look_for_killed(now=now[0], restart=busy)
+    assert len(asked) == 1, asked
+    assert [(one.outcome, one.until) for one in look.revived] == [("held", until)] * 3
+    assert {one.row.id for one in look.revived} == {agent.id for agent in agents}
+    assert _at(now, until - timedelta(seconds=5)).revived == [], "all wait it out"
+    assert _at(now, until + timedelta(seconds=5)).back == 3
+
+
 def test_a_restart_that_refuses_is_kept_and_never_tried_again(
     tmux: FakeTmux,
     claude_on_path: Path,
