@@ -34,7 +34,8 @@ sight, by design:
 - a shell's rarer short forms: zsh's condition with its command and no braces, a descriptor
   given by name, a parameter's flags that run its text, arithmetic that evaluates a name's;
 - pids a program copies to a file of its own choosing, and a program's name read from a file;
-- words split where the line itself says words split, and names the shell fills unasked.
+- words split where the line itself says words split, and names the shell fills unasked;
+- a name built up by way of another and back, or lengthened only on a condition.
 
 rlx bringing back the agents a signal ended (``services.revive``) is the backstop. A fault of its
 own (a bug, an error) refuses the command and says so: what it has not read, it does not let run.
@@ -53,7 +54,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 
 SAFE_WAY = "Stop your own processes by PID: kill <pid>, after checking its command line."
@@ -418,9 +419,16 @@ class _Line:
     loose: bool = False
     """Whether it kills a target it does not spell out (``kill $p``, ``xargs kill``), but for a
     pid a file or a job keeps."""
+    picking: set[str] = field(default_factory=set)
+    """The substitutions' bodies that run one of them: what they print is picked."""
     spilled: bool = False
-    """Whether it writes what may be picked pids to a file (``pgrep x > f``): by way of a copy or
-    another spelling, any file may then hold them."""
+    """Whether it writes picked pids to a file (``pgrep x > f``): by way of a copy or another
+    spelling, any file may then hold them."""
+    written: set[str] = field(default_factory=set)
+    """The files it writes what only may be picked to (a loop's output): those alone may."""
+    in_functions: list[tuple[list[_Command], bool]] = field(default_factory=list)
+    """The pipelines in functions, and whether each runs a picker: what they write is looked at
+    again once every call is read, which says what their arguments are."""
     fed: int = 0
     """How many ``xargs`` (``parallel``) the command being read is inside of."""
     names: dict[str, list[_Word]] = field(default_factory=dict)
@@ -493,6 +501,8 @@ def refusal(command: str, *, pid_env: str | None = None) -> str | None:
             line.names, line.building, line.arrays, line.resolved = {}, {}, {}, {}
             line.picks = []
             _verdict(text, line, depth=0)
+            for pipeline, picked in line.in_functions:
+                _notes_writes(pipeline, line, picked=picked)
         line.gathering = False
         _verdict(text, line, depth=0)
     except _Refused as refused:
@@ -519,7 +529,10 @@ def _verdict(text: str, line: _Line, *, depth: int, within: str | None = None) -
     line.functions |= script.functions
     try:
         for inside, body in script.nested.found:
+            picked = len(line.picks)
             _verdict(body, line, depth=depth + 1, within=inside)
+            if len(line.picks) > picked:
+                line.picking.add(body)
         for pipeline in script.pipelines:
             picked = len(line.picks)
             for at, command in enumerate(pipeline):
@@ -531,6 +544,8 @@ def _verdict(text: str, line: _Line, *, depth: int, within: str | None = None) -
                         raise
             if line.gathering:
                 _notes_writes(pipeline, line, picked=len(line.picks) > picked)
+                if any(command.within for command in pipeline):
+                    line.in_functions.append((pipeline, len(line.picks) > picked))
     finally:
         line.within = around
 
@@ -1620,10 +1635,6 @@ def _runs(
     if not words:
         return
     ways = _command_words(words[0], line)
-    if any(hole.kind == _PARAM for hole in words[0].expansions()):
-        for held in _filled(words[0], line):
-            if re.search(r"[;&|\n]", held.text):  # `$CMD`: meant as the script it holds
-                _verdict(held.source(), line, depth=depth + 1)
     for way in ways:
         _runs_one([*way, *words[1:]], feeds, line, depth=depth, upstream=upstream)
     left = [way[1:] for way in ways if _may_be_nothing(words[0], way)]
@@ -2229,24 +2240,64 @@ def _kill_target(word: _Word, line: _Line) -> None:
 
 
 def _notes_writes(pipeline: Sequence[_Command], line: _Line, *, picked: bool) -> None:
-    """Note whether ``pipeline`` may write picked pids to a file: it runs a picker; or one has run
-    by now, and it prints what it was given, or ends a block whose commands are not at hand."""
-    files = [name for command in pipeline for name in command.writes]
-    given = False
+    """Note whether ``pipeline`` writes picked pids to a file: it runs a picker, or what it prints
+    goes back to one (:func:`_behind`). Where a picker has run by now and its output cannot be
+    told (a block's, a function's, what a ``read`` was given, a file's that may hold them), the
+    files it writes are the only ones that may."""
+    files = {name for command in pipeline for name in command.writes}
     for command in pipeline:
         words = _past_grammar(command.words)
-        files += [word.source() for word in words[1:] if words[0].text == "tee"]
-        given = given or not words or command.words[0].text in line.functions
-        given = given or any(not feed.spelled_out() for feed in command.feeds)
-        given = given or any(not _own_job(hole) for word in words for hole in word.expansions())
-    if any(name not in _NO_FILES for name in files) and (picked or (given and line.picks)):
+        files |= {word.source() for word in words[1:] if words[0].text == "tee"}
+    files -= _NO_FILES
+    if not files or not line.picks or line.spilled:
+        return
+    unsure = False
+    for command in pipeline:
+        words = _past_grammar(command.words)
+        unsure = unsure or not words or command.words[0].text in line.functions
+        read = [*command.reads, *(word.source() for word in words[1:])]
+        unsure = unsure or not line.written.isdisjoint(read)
+        try:
+            words = [*words, *(feed.as_word() for feed in command.feeds)]
+        except _Refused:  # a heredoc of more expansions than a word is read with
+            unsure = True
+        for hole in _behind(words, line):
+            picked = picked or hole.body in line.picking
+            unsure = unsure or hole.kind == _UNREAD
+    if picked:
         line.spilled = True
+    elif unsure:
+        line.written |= files
+
+
+def _behind(words: Sequence[_Word], line: _Line) -> Iterator[_Hole]:
+    """Every expansion what ``words`` expand to goes back to: their own, those of the values the
+    line gives each name, and those a substitution prints; each name and substitution once."""
+    seen: set[str] = set()
+    left = list(words)
+    while left:
+        _Clock.still_reading()
+        for hole in left.pop().expansions():
+            yield hole
+            if hole.default is not None:
+                left.append(hole.default)
+            key = hole.body or hole.name
+            if key in seen:
+                continue
+            seen.add(key)
+            if hole.body:
+                script = _script_of(hole.body, hole.within)
+                left += [word for pipe in script.pipelines for each in pipe for word in each.words]
+            else:
+                left += line.names.get(hole.name, ())
+                left += [word for array in line.arrays.get(hole.name, ()) for word in array]
 
 
 def _kept_in_a_file(pipelines: Sequence[Sequence[_Command]], line: _Line) -> bool:
     """Whether what ``pipelines`` print is what a file holds (``cat run.pid | head -1``, ``<
     run.pid``), or this shell's jobs (``jobs -p``): a pid kept, not picked. No file is trusted once
-    the line may have written a picker's pids to one (:func:`_notes_writes`)."""
+    the line has written a picker's pids to one, nor one that may hold some
+    (:func:`_notes_writes`)."""
     read = [pipeline for pipeline in pipelines if any(c.words or c.reads for c in pipeline)]
     if len(read) != 1:
         return False
@@ -2258,7 +2309,8 @@ def _kept_in_a_file(pipelines: Sequence[Sequence[_Command]], line: _Line) -> boo
             return False
         if at == 0 and name == "jobs":
             continue
-        if command.feeds or line.spilled:
+        files = [*command.reads, *(word.source() for word in operands)]
+        if command.feeds or line.spilled or not line.written.isdisjoint(files):
             return False
         if at == 0 and not command.reads and len(operands) < _FILE_READERS.get(name, 99):
             return False

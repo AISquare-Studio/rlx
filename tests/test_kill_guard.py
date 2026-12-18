@@ -327,6 +327,12 @@ EVERYDAY = [
     "run() { env -i $@ make; }; run $(cat settings)",
     # a script a variable holds, and a name built up piece by piece, with nothing to refuse
     'CMD="cd src && make test"; bash -c "$CMD"; bash <<< "$CMD"; $CMD',
+    # words a shell hands on as words: a value is no script there, whatever it says
+    'S="ls; pkill x"; $S',
+    'run() { echo "+ $*"; "$@"; }; run git commit -m "fix: stop by pid; pkill is refused"',
+    "run() { \"$@\"; }; run grep -rnE 'pkill|killall' src tests",
+    'A=(git commit -m "refuse a; pkill x"); "${A[@]}"',
+    "run() { \"$@\"; }; run gh pr comment 1 --body 'a; `pkill x` is refused'",
     'CMD=\'pkill x\'; echo "$CMD"; prog=$(sed -n 1p f); bash -c "$prog --help"',
     'CMD=ls; CMD="$CMD -la"; eval "$CMD"; R="python -m pytest"; R+=" -q"; $R',
     'PATH="$PATH:/opt/bin"; ARGS="${ARGS:+$ARGS }-q"; pytest $ARGS',
@@ -344,6 +350,15 @@ EVERYDAY = [
     "( make ) > log; kill $(cat run.pid); ps aux | grep x; read P < <(cat a.pid); kill $P",
     "pgrep -fl x 2> errors.log; kill $(cat run.pid)",
     "f() { date; }; f; ( make ) > log; kill $(cat run.pid); ps aux | grep x",
+    # nor does what a line writes of anything else make it one
+    "P=80; lsof -i :$P; ./s & echo $! > s.pid; curl -s a:$P/up > up.json; kill $(cat s.pid)",
+    "P=$(cat s.pid); pgrep -P $P; ps -o command= -p $P > cmd.txt; cat cmd.txt; kill $P",
+    'ps aux | grep s.py; echo "$(date) stopping" >> log; kill $(cat s.pid)',
+    'lsof -i :80; P=$(cat s.pid); echo "$USER: stopping $P" | tee -a log; kill $P',
+    "ps aux | head; cat > conf <<E\nport=$PORT\nat=$(date)\nE\nkill $(cat s.pid)",
+    "ps aux | head; while read -r l; do echo $l >> copy; done < list; kill $(cat s.pid)",
+    "ps aux | head; for i in 1 2; do curl -s a; done > all.txt; kill $(cat s.pid)",
+    "{ ./s & echo $!; } > s.pid; ps aux | grep s; kill $(cat s.pid)",
     "P=$(cat run.pid); ps -o command= -p $P; kill $P; ps -axo pid=,command= | grep run.py",
     "kill $(cat server.pid); sleep 1; ps aux | grep server",
     "make & echo $! > make.pid; ps aux | head; kill $(head -1 make.pid | tr -d ' ')",
@@ -427,7 +442,6 @@ NEWLY_READ = [
     'S="ls; pkill x"; watch -n1 "$S"',
     'S="ls; pkill x"; su me -c "$S"',
     'S="ls; pkill x"; trap "$S" EXIT',
-    'S="ls; pkill x"; $S',
     'for S in "ls; pkill x" make; do bash -c "$S"; done',
     'S="; pkill x"; watch "ls $S"',
     # a name built up piece by piece holds all of it
@@ -518,6 +532,14 @@ NEWLY_READ = [
     "pgrep x &> p; kill $(cat p)",
     "X=$(pgrep x); cat > p <<EOF\n$X\nEOF\nkill $(cat p)",
     'X=$(pgrep x); cat > p <<< "$X"; kill $(cat p)',
+    'X=$(sudo pgrep x); Y="$X"; echo $Y > p; kill $(cat ./p)',
+    "X=$(pgrep x); Z=$(echo $X | tr -d ' '); echo $Z > p; kill $(cat ./p)",
+    'A=($(pgrep x)); echo "${A[@]}" > p; kill $(cat ./p)',
+    'echo "${P:-$(pgrep x)}" > p; kill $(cat ./p)',
+    'f() { echo "$1" > p; }; f "$(pgrep x)"; kill $(cat ./p)',
+    "pgrep x | while read p; do echo $p >> p.txt; done; kill $(cat p.txt)",
+    "for n in a b; do pgrep $n; done > pids; sort -u pids > uniq; kill $(cat uniq)",
+    "{ pgrep x; } > p; grep -v 1 < p > q; kill $(cat q)",
     "kill $(head -1 < <(pgrep x))",
     "read p < <(pgrep x); kill $p",
     "P=$(cat run.pid); P=$(pgrep x); kill $P",
@@ -712,6 +734,20 @@ def test_many_values_are_read_one_by_one_when_together_they_are_too_many() -> No
     assert refusal(f'{sets}; S="ls; pkill x"; bash -c "echo {shown}; $S"') is not None
     assert refusal(f'{sets}; K=pkill; bash -c "echo {shown}; $K x"') is not None
     assert refusal(f'{sets}; S="&& pkill x"; bash -c "echo {shown} $S"') is not None
+
+
+def test_a_long_heredoc_beside_a_picker_is_only_what_its_file_holds() -> None:
+    """More expansions than one word is read with: what it writes may be picked, and no more."""
+    written = "pgrep -fl x; cat > f <<EOF\n" + "$x " * 7_000 + "\nEOF\n"
+    assert refusal(f"{written}kill $(cat s.pid)") is None
+    assert refusal(f"{written}kill $(cat f)") is not None
+
+
+def test_a_wrapper_is_called_as_often_as_a_script_likes() -> None:
+    """What a function is handed is words, however many calls hand it more."""
+    calls = "\n".join(f"run echo {i} a{i} b{i} c{i} d{i}" for i in range(150))
+    assert refusal(f'run() {{ "$@"; }}\n{calls}') is None
+    assert refusal(f'run() {{ "$@"; }}\n{calls}\nrun pkill x') is not None
 
 
 def test_a_long_script_of_names_made_of_names_is_read_well_inside_the_limit() -> None:
