@@ -2,7 +2,9 @@
 
 Bedrock serves no Anthropic Messages API for Ergo, so an Ergo slot's Claude Code talks to
 this bridge on 127.0.0.1, which answers through Bedrock's Converse API with the slot's
-Bedrock key. No third-party proxy and no dependency beyond the standard library.
+Bedrock key. No third-party proxy: it runs on the standard library and truststore (the OS
+trust store, for Bedrock's certificate); reading the key also loads rlx's own key rule and
+what that imports.
 
 The provider (the Ergo account kind) calls :func:`ensure_running` at every launch onto an
 Ergo slot and merges :func:`settings_for` into the slot's settings; the doctor calls

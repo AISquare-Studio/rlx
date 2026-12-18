@@ -871,8 +871,11 @@ def _versioned(dumped: dict[str, Any]) -> dict[str, Any]:
     return {_VERSION_KEY: kept if newer else CONFIG_VERSION, **dumped}
 
 
-BUSY_HOLD_DEFAULT_MINUTES = 5.0
-"""How long auto admission holds a project, by default (``busy_hold_minutes``)."""
+BUSY_HOLD_DEFAULT_MINUTES = 0.25
+"""How long auto admission holds a project, by default (``busy_hold_minutes``): 15 seconds,
+the owner's own setting made the default for 0.10.5 (it was 5 minutes). A held spawn may be
+tried again 15 s later, when the machine is read again, and the burst guard's window is the
+same 15 s. A ``busy_hold_minutes`` in a person's config still wins."""
 BUSY_HOLD_MAX_MINUTES = 365 * 24 * 60
 """The longest hold ``busy_hold_minutes`` takes: a year of minutes."""
 BUSY_FLOOR_MAX = 1000
