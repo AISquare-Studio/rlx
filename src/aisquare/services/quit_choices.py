@@ -51,6 +51,7 @@ refusal is the guard. Beside it, no command of the CLI reaches them, nor any boa
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import time
@@ -460,6 +461,21 @@ def _who(agent: FleetAgent, project: ProjectInfo | None = None) -> str:
     return f"{agent.label} ({_name(project)})" if project is not None else agent.label
 
 
+def _hold_the_revives(*, ending: bool = False) -> None:
+    """Keep rlx from bringing a killed agent back while this stop runs, as ``fleet shutdown``
+    does: rlx revives an agent a signal from outside ended, and one revived halfway through a
+    quit would start on the server the quit is taking down. Held as the stop begins for longer
+    than any stop takes, and for a minute past it as it ends (``ending``). The revive is PK1's
+    ``services.revive``, looked up by name as it lands in a PR of its own: where this rlx has
+    none, nothing is revived and there is nothing to hold."""
+    try:
+        revive = importlib.import_module("aisquare.services.revive")
+    except ModuleNotFoundError:
+        return
+    held = revive.SHUTDOWN_TAIL if ending else revive.SHUTDOWN_HOLD
+    revive.hold_revives(revive.SHUTDOWN_HOLD_WHY, seconds=held.total_seconds())
+
+
 def stop_agents(*, on_step: Step | None = None, now: datetime | None = None) -> Stopped:
     """*Quit rlx and stop agents*, the stop half of *Restart agents*: pause every running
     agent, shut the fleet down for what is left, see rlx's tmux server end, and write down
@@ -479,6 +495,7 @@ def stop_agents(*, on_step: Step | None = None, now: datetime | None = None) -> 
         result.server = ServerEnd("no-tmux", detail=missing)
         result.recorded = waiting(now)
         return result
+    _hold_the_revives()
     try:
         bulk = fleet_service.bulk_plan("pause")
     except Exception as exc:  # the shutdown below still takes down what it finds
@@ -508,6 +525,7 @@ def stop_agents(*, on_step: Step | None = None, now: datetime | None = None) -> 
         result.recorded = record(stopped, now)
     except Exception as exc:
         result.failed.append(("the list of agents to bring back", f"not written: {exc}"))
+    _hold_the_revives(ending=True)
     return result
 
 

@@ -26,11 +26,14 @@ import ast
 import os
 import re
 import shutil
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -176,8 +179,6 @@ def test_the_next_start_brings_every_agent_back_resumed_its_reviewer_included(
 
 
 def test_a_record_older_than_a_restart_all_reaches_brings_nothing_back(crew: Crew) -> None:
-    from datetime import UTC, datetime
-
     long_ago = datetime.now(UTC) - quit_choices.BRING_BACK_KEEPS - quit_choices.BRING_BACK_KEEPS
     quit_choices.stop_agents(now=long_ago)
 
@@ -198,6 +199,58 @@ def test_an_agent_whose_pause_was_ended_since_is_left(crew: Crew) -> None:
     assert brought is not None
     assert [who for who, _ in brought.left] == [f"{coder.label} (beta)"]
     assert len(brought.resumed) == 4
+
+
+# --- no revive meanwhile -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("choice", ["stop", "restart"])
+def test_no_killed_agent_is_revived_while_the_agents_stop(
+    crew: Crew,
+    tmux: FakeTmux,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    choice: str,
+) -> None:
+    """rlx's revive of an agent killed from outside (PK1's ``services.revive``, a stand-in
+    here) is held before the first agent is told to exit, and for its minute's tail once all
+    have stopped. An agent that is refused the stop holds nothing."""
+    exits = len(tmux.typed)
+    held: list[tuple[str, float, bool]] = []
+
+    def hold(why: str, *, seconds: float) -> None:
+        held.append((why, seconds, (crew.reviewer.pane_id, "literal", "/exit") in tmux.typed))
+
+    revive = SimpleNamespace(
+        hold_revives=hold,
+        SHUTDOWN_HOLD_WHY="shutting down",
+        SHUTDOWN_HOLD=timedelta(minutes=10),
+        SHUTDOWN_TAIL=timedelta(minutes=1),
+    )
+    monkeypatch.setitem(sys.modules, "aisquare.services.revive", revive)
+    monkeypatch.setattr(quit_choices, "server_pid", lambda srv=None: None)
+    run = quit_choices.stop_agents if choice == "stop" else quit_choices.restart_agents
+
+    with monkeypatch.context() as agent:
+        agent.setenv(orchestrator.FLEET_AGENT_ENV_VAR, "agt_of_another_project")
+        with pytest.raises(quit_choices.PeopleOnly):
+            run()
+    assert held == [] and len(tmux.typed) == exits
+
+    run()
+
+    assert held == [("shutting down", 600.0, False), ("shutting down", 60.0, True)]
+
+
+def test_the_revive_of_this_rlx_is_held_once_the_agents_have_stopped(crew: Crew) -> None:
+    """The same against ``services.revive`` itself, so its names cannot drift from these."""
+    revive = pytest.importorskip("aisquare.services.revive", reason="PK1's revive is not in yet")
+
+    quit_choices.stop_agents()
+
+    with store_session() as store:
+        now = datetime.now(UTC)
+        assert revive.revive_held(store, now) == revive.SHUTDOWN_HOLD_WHY
+        assert revive.revive_held(store, now + revive.SHUTDOWN_TAIL * 2) is None
 
 
 # --- Restart agents ------------------------------------------------------------------------------
