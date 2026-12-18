@@ -10,6 +10,7 @@ way in one line, and fails closed on what it cannot read.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -284,6 +285,7 @@ EVERYDAY = [
     "case $f in bash|sh) echo shell;; skill) echo s;; -*) echo opt;; [a-z]*) ;; (*) ;; esac",
     "case $a in x) case $b in *) ;; esac ;; *) echo no ;; esac",
     "[[ $ext =~ ^(py|sh)$ ]] && echo code",
+    "[[ $name == (skill|bash) ]] && echo known",
     "[[ $f == *.(sh|bash) || ( -n $x && $x > y ) ]] && echo yes",
     "files=(*); echo ${#files}",
     "for ((i = 0; i < 3; i++)); do echo $i; done; (( i-- ))",
@@ -319,6 +321,22 @@ EVERYDAY = [
     "P=$(sh -c 'sleep 60 >/dev/null 2>&1 & echo $!'); kill $P",
     "pid=$(echo \"$line\" | awk '{print $1}'); kill $pid",
     "read P < run.pid; kill $P; for i in $(seq 1 2); do kill %$i; done",
+    "echo 4321 4322 | xargs kill; cat pids | xargs -I{} kill {}; jobs -p | xargs kill",
+    'ids=""; make & ids="$ids $!"; make lint & ids="$ids $!"; ps aux | head; kill $ids',
+    # a function is judged by its own calls, and a word it is given is only a word
+    'run() { echo "+ $*"; "$@"; }; run make test; run grep -rn pkill src',
+    'has() { command -v "$1"; }; has pkill; run() { "$@"; }; run make',
+    'retry() { local n=$1; shift; until "$@"; do sleep $n; done; }; retry 3 curl localhost',
+    'stop() { ps -p "$1"; kill "$1"; }; stop 4321; ps aux | head',
+    'stop() { kill -TERM -- "-$1"; }; make & stop $!',
+    'bash -c \'echo "$1"\' name pkill; set -- a pkill; echo "$@"',
+    # options, loops and groups with no command where one might be looked for
+    "bash -euo pipefail -c 'make test'; bash -euo pipefail scripts/run.sh pkill",
+    "for f do case $f in -*) echo opt;; *) echo arg;; esac; done",
+    "time { case $x in a) echo 1;; *) echo 2;; esac; }",
+    "ls **/*.(py|sh) *(.); files=(src/**/*.(py|sh))",
+    "if [[ -r <(date) ]] { echo yes } else { echo no }",
+    "trap -- 'rm -f x' EXIT; printf -v line '%s' make; $line",
     # what xargs reads is file names; what `-n` reads is never run
     "find . -name '*.sh' | xargs -n1 bash -n",
     "ls tests/install/*.sh | xargs -n1 bash",
@@ -370,6 +388,61 @@ NEWLY_READ = [
     "f() { local X=-1; kill -9 $X; }; f",
     "read X <<< -1; kill -9 $X",
     "echo -1 | while read X; do kill -9 $X; done",
+    # a shell's script, whatever options stand before it
+    "bash -euo pipefail -c 'pkill x'",
+    "bash -euxo pipefail -c 'for p in $(pgrep x); do kill $p; done'",
+    "bash -Oeo extglob pipefail -c 'pkill x'",
+    "zsh -oerrexit -c 'pkill x'",
+    "bash -C -c 'pkill x'",
+    "bash -euo pipefail <<'EOF'\npkill x\nEOF",
+    "bash -euo pipefail -s a b <<< 'pkill x'",
+    "printf 'pkill x' | bash -euo pipefail",
+    # a function that runs its arguments, or kills them, does it with each call's
+    'run() { echo "+ $*"; "$@"; }; run pkill x',
+    "function run { $*; }; run killall x",
+    'retry() { local n=$1; shift; until "$@"; do sleep $n; done; }; retry 3 pkill x',
+    'run() { bash -c "$1"; }; run "pkill x"',
+    'run() { eval "$@"; }; run pkill x',
+    'run() ( "$@" ); run pkill x',
+    'run() { out=$("$@"); }; run pkill x',
+    'run() { "${@:2}"; }; run label pkill x',
+    'run() { local it="$1"; shift; "$it" "$@"; }; run pkill x',
+    'one() { "$@"; }; two() { one "$@"; }; two pkill x',
+    'stop() { kill -9 "$1"; }; stop -1',
+    'stop() { for p do kill "$p"; done; }; stop $(pgrep x)',
+    'stop() { for p do kill -9 "$p"; done; }; stop 4321 -1',
+    'set -- pkill x; "$@"',
+    "bash -c '\"$@\"' name pkill x",
+    "sh -c 'kill -9 \"$1\"' name -1",
+    # the next word after `time`, `repeat`, `sudo`
+    "time { P=pkill; $P x; }",
+    "time A=1 pkill x",
+    "sudo A=1 pkill x",
+    "repeat 2 A=1 pkill x",
+    # a target in pieces, or that the line hands to `xargs`
+    "echo -1 | xargs kill -9",
+    "xargs kill -9 <<< -1",
+    "echo 1 | xargs -I{} kill -9 -{}",
+    "cat f | xargs -I % kill -9 -%",
+    "expr 0 - 1 | xargs kill -9",
+    "true | echo pkill x | xargs env",
+    "cat commands | xargs env",
+    'kill -9 "$x"-1',
+    'kill -9 "$a$b"',
+    # names given another way, and options of the shell's own commands
+    "printf -v P pkill; $P x",
+    ": ${P:=pkill}; $P x",
+    "trap -- 'pkill x' EXIT",
+    "eval -- pkill x",
+    # zsh's short forms
+    "for p ($(pgrep x)) kill $p",
+    "for p ($(pgrep x)) { kill $p }",
+    "if [[ -n $x ]] { pkill x }",
+    "{ : } always { pkill x }",
+    "{ echo pkill x | sh }",
+    "emulate sh -c 'pkill x'",
+    "cat =(pkill x)",
+    "/usr/bin/pk(i|a)ll x",
     # zsh's separators
     "true&!pkill x",
     "true&|pkill x",
@@ -415,6 +488,16 @@ GRAMMAR = [
     "a=( $( @ ) )",
     "said=${y:-$( @ )}",
     "[[ -n $( @ ) ]]",
+    "[[ -r <( @ ) ]]",
+    "echo ${y:-<( @ )}",
+    "case $x in <(@)) ;; esac",
+    "cat <<$EOF\nit's $( one\n$EOF\n@",
+    "time { case $x in a) echo;; *) @;; esac; }",
+    "for each do @; done",
+    "f() ( @ ); f",
+    "{ @ } always { echo; }",
+    "if [[ -n $x ]] { @ }",
+    "ls *.(py|sh); @",
     'echo "a $( @ ) b"',
 ]
 
@@ -423,7 +506,7 @@ GRAMMAR = [
 def test_a_kill_is_found_wherever_the_grammar_puts_it(grammar: str) -> None:
     """Every refused and every allowed command, in every place a shell runs one: reading a
     ``case`` or a heredoc as what it is must never swallow the command beside it."""
-    commented = [command for command in ALLOWED if "#" in command and "$( @ )" in grammar]
+    commented = [command for command in ALLOWED if "#" in command and re.search("@ ?[)}]", grammar)]
     for command in [*REFUSED, *NEWLY_READ]:
         if "\n" not in command or grammar.endswith("@"):
             assert refusal(grammar.replace("@", command)) is not None, command
@@ -461,9 +544,20 @@ def test_a_long_command_is_read_whole() -> None:
         "cat > f <<EOF\n" + "a line of $x and $(date)\n" * 10_000 + "EOF",
         "echo " + "a" * 1_000_000,
         "echo a; " * 10_000,
+        'run() { "$@"; }; ' + "run ls a b; " * 1_000,
     ):
         assert refusal(long) is None, long[:40]
         assert refusal(f"{long}\npkill x") is not None, long[:40]
+
+
+def test_no_command_here_is_let_through_by_a_fault_of_the_guards() -> None:
+    """A fault lets the command run, so one in a table of allowed commands would pass unseen."""
+    for command in [*REFUSED, *NEWLY_READ, *ALLOWED, *EVERYDAY, *_repo_scripts().values()]:
+        line = kill_guard._Line(None, gathering=True)
+        with contextlib.suppress(kill_guard._Refused):
+            kill_guard._verdict(command, line, depth=0)
+            line.gathering = False
+            kill_guard._verdict(command, line, depth=0)
 
 
 def _repo_scripts() -> dict[str, str]:
@@ -520,6 +614,20 @@ def test_another_agents_group_is_refused(table: list[tuple[int, int, int]]) -> N
     for command in ("kill -TERM -- -300", "kill -9 -300", "kill -- -200 -300"):
         why = refusal(command, pid_env="TEST_AGENT_PID")
         assert why is not None and why.endswith(SAFE_WAY), command
+
+
+def test_a_group_whose_starter_is_gone_is_not_called_anothers(
+    table: list[tuple[int, int, int]],
+) -> None:
+    """The run an earlier command started: its shell ended, so its parent is pid 1, and nothing
+    says whose it was. The refusal says that, and the way that works; never that it is
+    another's."""
+    table.append((500, 1, 500))
+    assert refusal("kill -TERM -- -500", pid_env="TEST_AGENT_PID") == (
+        "rlx refused a kill of process group 500: it cannot tell whose that group is. "
+        f"A kill of a PID you checked works. {SAFE_WAY}"
+    )
+    assert refusal("kill -TERM 500", pid_env="TEST_AGENT_PID") is None
 
 
 def test_a_group_with_one_process_not_the_agents_is_refused(
