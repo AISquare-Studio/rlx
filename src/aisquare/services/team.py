@@ -4891,7 +4891,8 @@ def hook_stop_failure(
     ``billing_error``…) ends the turn like a Stop would — the row says
     ``waiting``, unless ``fleet switch`` has marked it :data:`HANDOVER_STATE` —
     with a ``turn_failed`` feed line naming it, so the board does not show a
-    session as mid-turn for thirty minutes because its turn died.
+    session as mid-turn for thirty minutes because its turn died. Kimi refusing a
+    model it retired (``claude_kimi.retired_fix``: ``k3``) adds the model to pick.
 
     A failure that was the network's (``netcheck.network_failure``: the API's name not found,
     no route, the connection refused or lost) is folded into the session's last such line while
@@ -4928,7 +4929,12 @@ def hook_stop_failure(
             if network:  # after the touch: the line's time is later than the session's last hook
                 _record_network_failure(store, session, line)
             else:
-                _emit(store, session.project_id, "turn_failed", line, session_id=session.id)
+                # Kimi refusing a model it retired (K3's): the line names the one to pick.
+                from aisquare.core.agent_adapters import claude_kimi
+
+                fix = claude_kimi.retired_fix(text)
+                said = line + (f" — {fix}" if fix else "")
+                _emit(store, session.project_id, "turn_failed", said, session_id=session.id)
             refreshed = store.get_session(session.id) or session
             return TurnFailure(refreshed, kind, None)
         if notice is None:
