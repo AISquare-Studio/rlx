@@ -384,14 +384,14 @@ def test_unreadable_hook_settings_have_a_repair_diagnostic(
     home = tmp_path / (".claude" if family == "claude-code" else ".codex")
     agents.install_hooks(family, home)
     agents.set_connected(family, True, home)
-    original = Path.read_text
+    original = os.open
 
-    def denied(path: Path, *args: Any, **kwargs: Any) -> str:
+    def denied(path: Any, *args: Any, **kwargs: Any) -> int:
         if path == home / filename:
             raise PermissionError("fixture permission denied")
         return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", denied)
+    monkeypatch.setattr(os, "open", denied)  # how regular_files opens a settings file
     info = agents.detect(family, home)
     assert info and info.readiness == "unreadable" and filename in info.detail
     check = (

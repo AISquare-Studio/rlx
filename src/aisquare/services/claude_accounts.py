@@ -230,12 +230,12 @@ class HeldOut(NoSuchAccount):
     def _head(self) -> str:
         slots = ", ".join(str(account.slot) for account in self.held)
         one = len(self.held) == 1
-        labels = [
-            found.label
+        labels = [  # each kind as the add menu names it, a beta one's mark on it
+            found.spec.shown
             for account in self.held
             if (found := claude_provider.provider_of(account)) is not None
         ]
-        label = " / ".join(dict.fromkeys(labels)) or claude_provider.LABEL
+        label = " / ".join(dict.fromkeys(labels)) or claude_provider.KIMI_ROW.shown
         return (
             f"no account to run on by itself: {label} "
             f"{'slot' if one else 'slots'} {slots} {'is' if one else 'are'} out of automatic "
@@ -1020,12 +1020,27 @@ def display_name(account: ClaudeAccount, identity: ClaudeIdentity | None) -> str
     keep :func:`slot_labels`: an agent names an account by it in its own commands
     (``--to "account 3"``), and an email in the injected text would put a person's address
     in every agent's prompt. ``identity`` is the account's signed-in identity
-    (``ClaudeAccountStatus.identity``, or ``core.identity``)."""
+    (``ClaudeAccountStatus.identity``, or ``core.identity``).
+
+    A provider's slot with no alias is named by its kind, as the add menu names it, where its
+    login's words do not say the kind: ``Amazon Ergo``, never ``Amazon Bedrock key``, the
+    key it signs in with (RP3c tester, seq 12455; the Accounts page, the agent header, the
+    board and *Move to* alike, reviewer-fu2's NIT 5). ``Kimi Code key`` says it already."""
     if account.alias:
         return account.alias
     if identity is not None and identity.email:
-        return identity.email
+        return _kind_of_login(identity.email) or identity.email
     return core.label(account)
+
+
+def _kind_of_login(words: str) -> str | None:
+    """The kind of provider whose slots read as ``words`` where an email would be
+    (``Provider.identity``), when those words do not name it: ``Amazon Ergo`` for
+    ``Amazon Bedrock key``; ``None`` for ``Kimi Code key`` and for an email."""
+    for row in claude_provider.PROVIDERS.values():
+        if row.identity == words and row.label not in words:
+            return row.label
+    return None
 
 
 def display_labels(statuses: Iterable[ClaudeAccountStatus] | None = None) -> dict[int, str]:
@@ -7085,8 +7100,12 @@ def settle_sign_in(account: ClaudeAccount) -> ClaudeAccountStatus | bool:
 
 
 class LiveOnSlot(AccountsError):
-    """A removal refused: fleet agents still run on a Kimi Code-backed slot, whose key the
-    removal deletes."""
+    """A removal refused: fleet agents still run on a provider-backed slot (Kimi Code's, Amazon
+    Ergo's), or Claude Code sessions on an Amazon Ergo slot, whose key the removal deletes."""
+
+
+class SessionsOnSlot(LiveOnSlot):
+    """The same for an Amazon Ergo slot no fleet agent runs on, but Claude Code sessions do."""
 
 
 def _live_on(account: ClaudeAccount) -> list[FleetAgent]:
@@ -7097,6 +7116,18 @@ def _live_on(account: ClaudeAccount) -> list[FleetAgent]:
             for row in store.live_fleet_agents()
             if (row.agent or core.AGENT) == account.agent and row.account_slot == account.slot
         ]
+
+
+def _bridged_sessions(account: ClaudeAccount) -> int:
+    """How many Claude Code sessions run on ``account`` now when its provider is bridged
+    (Amazon Ergo's), by the bridge's own check (``provider_bridge.bridge_sessions``); 0 for any
+    other slot."""
+    found = claude_provider.provider_of(account)
+    if found is None or not found.spec.bridged:
+        return 0
+    from aisquare.services import provider_bridge
+
+    return provider_bridge.bridge_sessions(account)
 
 
 def _stop_or_reap(rows: Sequence[FleetAgent]) -> str:
@@ -7134,7 +7165,9 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     A provider-backed slot (Kimi Code's, Amazon Ergo's) that fleet agents still run on is
     refused (:class:`LiveOnSlot`), named for its own provider, unless ``force``: the removal
     deletes its key, which their next request reads (``apiKeyHelper``, or Ergo's bridge).
-    Forced, ``notes`` names them. Any other slot is removed as before.
+    So is an Amazon Ergo slot any Claude Code session runs on, a fleet agent's or not, by the
+    bridge's own check (:func:`_bridged_sessions`): the removal stops the bridge they send
+    to. Forced, ``notes`` names them. Any other slot is removed as before.
     """
     if not account.managed:
         raise AccountsError(
@@ -7162,6 +7195,20 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
             notes.append(
                 f"removed while the fleet's {agents} ran on it: {their} next request fails"
             )
+    elif sessions := _bridged_sessions(account):
+        one = sessions == 1
+        said = f"{sessions} Claude Code session{'' if one else 's'}"
+        their, them = ("its", "it") if one else ("their", "them")
+        if not force:
+            raise SessionsOnSlot(
+                f"{core.label(account)} (slot {account.slot}) runs on "
+                f"{claude_provider.ERGO_LABEL} and {said} still {'runs' if one else 'run'} on "
+                f"it: removing it stops its bridge and deletes its key, so {their} next request "
+                f"fails — quit {them} first"
+                + prog.shell_advice(", or remove it anyway with --force")
+            )
+        if notes is not None:
+            notes.append(f"removed while {said} ran on it: {their} next request fails")
     identity = core.identity(account)  # read before the rename moves the directory
     # The alias too, from the registry itself: a caller holding a plain
     # directory record (``core.create_account`` hands one out) knows none.
@@ -7180,6 +7227,9 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     # had no login".
     provider = claude_provider.provider_of(account)
     signed_by = f"a {provider.label} key account" if provider is not None else None
+    from aisquare.services import key_denies
+
+    guarding = key_denies.guard_of(account)  # kept in its folder, which is leaving
     if provider is not None and provider.spec.bridged:
         # Its bridge stops and its token goes before the key file and the directory do.
         from aisquare.services import provider_bridge
@@ -7188,6 +7238,8 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     if claude_provider.forget_key(account) and notes is not None and provider is not None:
         notes.append(_key_deleted(provider))
     moved = core.remove_account(account)
+    with contextlib.suppress(Exception):  # a rule left names a file that is gone: harmless
+        key_denies.take_denies_back(guarding)
     # After the rename, never before: the number is free again the moment the
     # directory moves, and a default or alias left behind would be inherited by
     # whatever `add` puts in that slot next.
@@ -7658,6 +7710,8 @@ def settings_refusal(source: Path | None = None) -> str | None:
     """Why the plain claude's ``settings.json`` cannot be the shared one, or ``None``."""
     source = settings_source() if source is None else source
     if not os.path.isfile(source):
+        if os.path.exists(source):  # a folder, a pipe
+            return f"the plain claude's settings.json is not a regular file ({source})"
         return f"the plain claude has no settings.json yet ({source})"
     try:
         login = sharing.login_keys(

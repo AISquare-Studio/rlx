@@ -904,8 +904,11 @@ def name_text(status: ClaudeAccountStatus) -> Text:
 
     An account of a beta kind (Kimi Code, Amazon Ergo: :func:`stage_word`) says ``beta`` on
     that line too, dim, after ``disabled`` where both are said: the word the add menu's
-    ``(beta)`` says, where a mark after the name would be cut (``Amazon Bedrock key (beta)``
-    is wider than the column)."""
+    ``(beta)`` says, where a mark after the name would be cut.
+
+    A provider's slot with no alias is named by its kind, as ``display_name`` names it for
+    every surface: ``Amazon Ergo``, never ``Amazon Bedrock key`` (the key it signs in with,
+    RP3c tester, seq 12455); ``Kimi Code key`` says it already."""
     account = status.account
     text = Text(
         accounts_service.display_name(account, status.identity),

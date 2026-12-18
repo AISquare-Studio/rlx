@@ -31,7 +31,7 @@ from typing import IO, Any
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import credentials as credentials_store
-from aisquare.core import harness, paths, selfcli
+from aisquare.core import harness, paths, regular_files, selfcli
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import DEFAULT_AGENT, adapters, get_adapter
 from aisquare.core.agent_adapters.types import AgentAdapter, LastingInstall
@@ -1654,7 +1654,7 @@ def settings_unreadable(directory: Path, agent: str = HOOK_AGENT) -> str | None:
     # agent_core's one notion of it, a symlink loop included, so this reader and the
     # doctor agree that such a directory is gone (review of #257).
     try:
-        raw = settings.read_bytes()
+        raw = regular_files.read_regular(settings)
     except OSError as exc:
         if agent_core.nothing_there(exc):
             return None
@@ -2547,6 +2547,9 @@ class UninstallPlan:
     """Another program's ``rlx`` or ``relax`` where uv put this tool's own
     (``install_route.taken_commands``): ``uv tool uninstall`` would delete it with the
     package, so one refuses the run (:func:`taken_refusal`)."""
+    key_rules: tuple[Path, ...] = ()
+    """The settings files outside the home that a purge takes rlx's rules about an Amazon Ergo
+    key out of (``services.key_denies``): the key goes with the home."""
     statuslines: tuple[Path, ...] = ()
     """The config directories whose ``statusLine`` aisquare set (``accounts statusline``,
     #287): removed with the hooks, a wrapped one put back as the user had it, so no status
@@ -2836,6 +2839,8 @@ class UninstallReport:
     app_entry_left: tuple[tuple[Path, str], ...] = ()
     """Each entry file that could not be taken, and why: said as a note, and it fails nothing
     (the entry stays rlx's, so the next run takes it; RR1's MINOR 1)."""
+    key_rules_taken: tuple[Path, ...] = ()
+    """Those of the plan's :attr:`UninstallPlan.key_rules` the rules were taken out of."""
     notes: tuple[str, ...] = ()
 
     @property
@@ -3127,7 +3132,7 @@ def _siblings_hiding_hooks(adapter: AgentAdapter) -> list[Path]:
     found: list[Path] = []
     for directory in _siblings(adapter):
         try:
-            raw = (directory / adapter.settings_name).read_bytes()
+            raw = regular_files.read_regular(directory / adapter.settings_name)
         except OSError:
             continue
         if lenient_hook_commands(lenient_text(raw)):
@@ -3672,6 +3677,7 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
         hooks=tuple(hooks),
         unreadable=tuple(unreadable),
         statuslines=tuple(statuslines),
+        key_rules=_key_rules_outside(home) if purge else (),
         app_entry=entry_files,
         mcp=mcp,
         package_argv=tuple(install_route.remove_argv(route)),
@@ -3707,6 +3713,17 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
     )
 
 
+def _key_rules_outside(home: Path) -> tuple[Path, ...]:
+    """The settings files outside ``home`` that hold rlx's rules about a key inside it."""
+    from aisquare.services import key_denies
+
+    try:
+        found = key_denies.files_with(*key_denies.every_guard())
+    except Exception:  # what a purge would also do is never what stops an uninstall
+        return ()
+    return tuple(path for path in found if not _inside(path, home))
+
+
 def _stop_the_service_for_good(*, every: bool = True) -> None:
     """Stop the rlx service before the uninstall removes what it runs (#32), and take its
     login item away (#33), or the OS would start a program that is gone at every login: with
@@ -3738,6 +3755,16 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
     if refusal is not None:
         raise refusal
     _stop_the_service_for_good(every=plan.machine_wide)
+    key_rules_taken: tuple[Path, ...] = ()
+    if plan.purges:
+        # The keys go with the home, so the rules that guard them leave the person's own
+        # settings too, before the hooks: a file rlx made is deleted only once it is empty.
+        # A home that stays keeps its keys, and their rules.
+        from aisquare.services import key_denies
+
+        with contextlib.suppress(Exception):  # one left names a file that is gone: harmless
+            taken_out = key_denies.take_denies_back(*key_denies.every_guard())
+            key_rules_taken = tuple(path for path in taken_out if path in plan.key_rules)
     removals: list[HookRemoval] = []
     trust_notes: list[tuple[Path, str]] = []
     for site in plan.hooks:
@@ -3849,6 +3876,7 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
         app_entry_record_error=record_left,
         app_entry_removed=entry_removed,
         app_entry_left=entry_left,
+        key_rules_taken=key_rules_taken,
         notes=(
             *_entry_left_note(entry_left, package_goes=package_goes),
             *_uninstall_notes(plan, removals, purged=purged, answers_deleted=answers_deleted),

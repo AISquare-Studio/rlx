@@ -1211,6 +1211,7 @@ def _uninstall_plan_json(plan: lifecycle_service.UninstallPlan) -> dict[str, Any
         "asqs": list(plan.asqs),
         "launchers": list(plan.launchers),
         "commands_taken": [str(path) for path in plan.commands_taken],
+        "key_rules": [str(path) for path in plan.key_rules] if plan.purges else [],
         "app_entry": [str(path) for path in plan.app_entry],
         "app_entry_record": None
         if plan.app_entry_record is None
@@ -1336,6 +1337,10 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
         _say(f"  ⚠ cannot take the hooks out of {where}: {site.reason}")
         if site not in blocking:
             _say(f"    they are deleted with {plan.home}")
+    if plan.purges and plan.key_rules:
+        _say("  take rlx's rules about your Amazon Ergo key out of:")
+        for path in plan.key_rules:
+            _say(f"    {paths.shown(path)}")
     if plan.purges:
         _say(f"  DELETE {_home_line(plan)}")
         if plan.keychain and plan.accounts:
@@ -1427,6 +1432,7 @@ def _emit_uninstall_report(report: lifecycle_service.UninstallReport) -> None:
                     }
                     for hook in report.hooks
                 ],
+                "key_rules_taken": [str(path) for path in report.key_rules_taken],
                 "home": {
                     "path": str(plan.home),
                     "deleted": report.purged,
@@ -1476,6 +1482,8 @@ def _emit_uninstall_report(report: lifecycle_service.UninstallReport) -> None:
             _say(f"✓ hooks removed from {_place(hook.config_dir, hook.agent)}")
         else:
             _say(f"✗ hooks in {_place(hook.config_dir, hook.agent)} were not removed: {hook.error}")
+    for path in report.key_rules_taken:
+        _say(f"✓ rlx's rules about your Amazon Ergo key taken out of {path}")
     if report.purged:
         _say(f"✓ deleted {plan.home}")
     elif report.purge_error is not None:
@@ -1532,6 +1540,9 @@ def _uninstall_question(plan: lifecycle_service.UninstallPlan) -> str | None:
         steps.append("remove rlx from your installed apps")
     if plan.hooks:
         steps.append(f"remove rlx's hooks from {_listed([str(s.config_dir) for s in plan.hooks])}")
+    if plan.purges and plan.key_rules:
+        files = _listed([str(path) for path in plan.key_rules])
+        steps.append(f"take rlx's rules about your Amazon Ergo key out of {files}")
     if plan.purges:
         steps.append(f"DELETE {plan.home}")
     if plan.deletes_answers:

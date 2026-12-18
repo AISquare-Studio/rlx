@@ -2026,8 +2026,15 @@ class TerminalPane(Widget, can_focus=True):
         if stale:
             self._clear_own_selection()
         if self.scrollback == 0 and (changed or self.frames == 1):
+            # Off the pane's whole screen, not the rows shown: the bar this read puts up
+            # takes rows from the widget, which then shows the pane's last rows until the
+            # debounced resize, without the line at its top. Read there, the bar went, the
+            # widget grew back, the next frame put the bar up again, and polled at 50 ms the
+            # resize, put off at each turn, never came.
             reads = self.suspended_screen
-            self._screen_suspended = bool(reads is not None and not facts.dead and reads(lines))
+            self._screen_suspended = bool(
+                reads is not None and not facts.dead and reads(capture.lines)
+            )
             self._say_suspended()
         self._repaint_rows(dirty)
         return bool(dirty)
