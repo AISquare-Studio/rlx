@@ -567,13 +567,15 @@ def test_an_agent_resumed_that_then_would_not_stop_is_left_running_alone(
     ]
 
 
+@pytest.mark.parametrize("paused_by", ["the stop", "a person, before it"])
 @pytest.mark.parametrize("choice", ["stop", "restart"])
 def test_an_agent_on_a_hub_s_board_gets_its_task_back_too(
-    crew: Crew, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, choice: str
+    crew: Crew, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, choice: str, paused_by: str
 ) -> None:
     """An agent of alpha spawned under a hub claims its tasks on the hub's board, beta's here.
     What it held was read off alpha's, which has none of them, so a task its own exit let go was
-    not given back (board 13629)."""
+    not given back (board 13629). One a person had paused before the stop, and resumed during
+    it, is never paused by the stop: what it held is read as the stop begins."""
     task = _add_task(crew.fleet.beta, "the hub's work, done in alpha")
     with monkeypatch.context() as under:
         under.setenv("AISQUARE_TEAM_HUB", str(crew.fleet.beta.root))
@@ -584,6 +586,8 @@ def test_an_agent_on_a_hub_s_board_gets_its_task_back_too(
     transcript.write_text('{"type":"user"}\n', encoding="utf-8")
     _with_transcript(agent, transcript)
     _claim(agent, task)
+    if paused_by != "the stop":
+        fleet_service.pause_agent(crew.fleet.alpha, agent.label, agent_id=agent.id, actor="user")
     pause, close = fleet_service.pause_agent, fleet_service._kill_fleet_sessions
     let_go: list[str] = []
 
@@ -633,6 +637,10 @@ def test_a_task_another_took_meanwhile_stays_theirs(crew: Crew) -> None:
 
     assert paused is not None and paused.paused_at is not None
     assert _task(crew.review).claimed_by == other.session_id
+    with store_session() as store:
+        store.set_task_status(crew.review.id, "blocked")
+    fleet_service.pause_over_a_stop(crew.reviewer, held=held)
+    assert _task(crew.review).status == "blocked", "nor is one somebody blocked since"
     _close(crew.review, "done")
     fleet_service.pause_over_a_stop(crew.reviewer, held=held)
     assert _task(crew.review).status == "done", "nor is one that is finished taken up again"
@@ -763,6 +771,8 @@ def test_another_process_s_stop_is_seen_and_nothing_is_kept(crew: Crew) -> None:
     with quit_choices._one_at_a_time():
         assert not quit_choices.another_works()
     assert not quit_choices.another_works()
+    with another_rlx_s_turn():
+        assert quit_choices.another_works(), "this app's own turn is over: the other's again"
     assert quit_choices.stop_agents().count == 5, "the question holds no lock"
 
 
