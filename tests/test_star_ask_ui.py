@@ -956,13 +956,17 @@ def test_a_rule_broken_while_the_ask_is_written_holds_it_back_counted(
     assert state.asks == 1 and state.snoozed_until is not None, "counted and rested"
 
 
-def test_a_toast_raised_while_the_update_s_ask_is_written_holds_it_back_counted(
-    seams: Seams, held_write: Held
+@pytest.mark.parametrize("meanwhile", ["a-toast", "the-reopen-s-trouble"])
+def test_an_update_rule_broken_while_its_ask_is_written_holds_it_back_counted(
+    seams: Seams, held_write: Held, meanwhile: str
 ) -> None:
-    """MINOR 4 of review 13282: the update's ask is never shown beside another toast. One that
-    came while the ask was looked at held it back; one raised while its count was written did
-    not, and the ask showed beside it. Read again as the ask shows: not shown, counted and
-    rested, as for the app's other rules. Without a toast, the same ask shows (the control in
+    """MINOR 4 of review 13282 and MINOR 2 of tester-fu4 (13305): the update's own two rules,
+    read again as its ask shows after the write. Never beside another toast: one that came
+    while the ask was looked at held it back, one raised while its count was written did not,
+    and the ask showed beside it. Never after the one-click update's reopen found trouble
+    with the agents (``reattach_said(True)``): said during the write, the ask showed after it.
+    Now neither shows it: counted and rested, as for the app's other rules. Without either,
+    the same ask shows (the control in
     :func:`test_another_release_since_the_last_open_is_an_update_too`)."""
     begun, let_go = held_write
     _state(version="0.10.2")
@@ -971,13 +975,16 @@ def test_a_toast_raised_while_the_update_s_ask_is_written_holds_it_back_counted(
         asker = StarAsk(app)
         asker.star_opened()
         assert await until(pilot, begun.is_set), "the update's ask's write never began"
-        _toast_now(app, "another word")
+        if meanwhile == "a-toast":
+            _toast_now(app, "another word")
+        else:
+            asker.reattach_said(True)
         let_go.set()
         await settle_workers(app, group=star_ask.STAR_WORKER)
         await pilot.pause()
         return asks_on_any_screen(app), asker.asked
 
-    assert drive(go) == (0, True), "not shown beside the toast, and no other ask in this run"
+    assert drive(go) == (0, True), "not shown, and no other ask in this run"
     state = star.load_state()
     assert state.asks == 1 and state.snoozed_until is not None, "counted and rested"
 
