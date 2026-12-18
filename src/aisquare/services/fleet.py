@@ -11710,6 +11710,9 @@ AUTO_PARKED = "autostop:parked:"
 value is the park's JSON, ``{"at", "reason", "tasks"}``. Read with the row's pause: a row is
 auto-parked while it is paused (:func:`_paused_row`) and marked, and the mark of a row that is
 no longer paused (resumed, stopped, reaped) says nothing."""
+AUTO_WOKEN = "autostop:woken:"
+"""The prefix of the store meta key that marks a row a wake of a parked agent started, by row
+id: the agent had handed its work off before this row (``services.autostop.finished``)."""
 DONE_DETAIL = "done · wakes when told"
 """What ``fleet ls`` and the sidebar say of an auto-parked agent (AS1)."""
 DONE_CLOSED_DETAIL = "done"
@@ -18772,6 +18775,8 @@ def restart(
         with contextlib.suppress(Exception), store_session() as store:
             store.mark_fleet_agent_stopped(agent.id)
             _forget_park(store, agent.id)
+            if parked:
+                store.set_meta(f"{AUTO_WOKEN}{receipt.agent.id}", agent.id)
     started = (
         "woken (it had finished and was stopped)"
         if parked

@@ -17,8 +17,10 @@ wake).
 - it has handed its work off: the task it was spawned for, or holds, is closed; or that task
   is in review and it is its coder (it ran ``task review``); or its newest line on that task
   is its verdict (a ``result``, or the ``task reopen`` a FAIL sends with it); or, spawned for
-  none and holding none, it wrote a ``result``;
-- nothing addressed to its label or role waits past its cursor;
+  none and holding none, it wrote a ``result``, or a wake brought it back after it had (below)
+  and a turn has ended since;
+- nothing addressed to it waits past its cursor: a line to its label, or a note to its role
+  (:func:`_is_to`, what wakes a parked agent too);
 - nothing is queued that its cycle would take (``task next`` for its role), when it was
   spawned for no task;
 - its input box is drawn, idle and empty, so a human's draft is never killed;
@@ -38,10 +40,17 @@ reopened, on the board it reads (:func:`waiting_for`). The line's writer wakes i
 Remote's note), only the agents of its own board; anything else waits for the watcher's next
 tick (:func:`wake_waiting`, every ``[watch] interval_seconds`` while it runs): the captain's
 reopen, and a line whose writer's wake failed. A wake that is refused (capacity, power saver,
-a spent account) leaves the message on the board, and the next tick tries again; while the owner's
+a spent account) leaves the message on the board, and the next tick tries again. Power saver
+holds the tick's wakes and an agent's, as it holds their spawns, and not the owner's: a note from
+their shell or their phone starts the agent it wakes while rlx is over its limits. While the owner's
 ``fleet pause`` holds its project, none is tried until the fleet resumes. One a person or a
 manager stopped or paused on purpose is never woken, nor one whose task has closed. ``fleet
 reap`` ends it, as it ended every stopped agent.
+
+**A woken agent's seat is bounded** (AS3). One with a task keeps it until it gives its verdict
+again or the task closes (:func:`_handed_off`). One with none has neither to wait for, and one
+"fyi" to a role wakes every parked agent of it: once a turn has ended since the wake it has
+finished again, on the result it had given before, under every other clause above.
 
 Three triggers stop one, no daemon:
 
@@ -73,7 +82,7 @@ from __future__ import annotations
 import contextlib
 import time
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -105,7 +114,7 @@ _VERDICT_KINDS = frozenset({"result", "task_reopened"})
 """A checking agent's last word on a task (AS1): its ``result`` (PASS or FAIL), or the ``task
 reopen`` its FAIL sends the task back with."""
 _WAKE_PAGE = 200
-"""Lines :func:`waiting_for` reads at a time, paging to the board's end."""
+"""Lines :func:`_first_past` reads at a time, paging to the board's end."""
 
 _sleep: Callable[[float], None] = time.sleep
 _read_ps: process_table.Reader | None = None
@@ -152,6 +161,58 @@ def _role(agent: FleetAgent) -> str:
     from aisquare.services.team import base_role  # lazy: team imports fleet
 
     return base_role(agent.role)
+
+
+def _called(agent: FleetAgent) -> tuple[str, frozenset[str]]:
+    """The label and the roles a line may address ``agent`` by, as they are compared."""
+    names = (agent.role, _role(agent))
+    return (
+        agent.label.strip().lower(),
+        frozenset(name.strip().lower() for name in names if name and name.strip()),
+    )
+
+
+def _is_to(event: TeamEvent, label: str, roles: Collection[str]) -> bool:
+    """Whether ``event`` is addressed to the agent ``label``, of ``roles``: the one rule for what
+    keeps an idle agent (:func:`finished`) and what wakes a parked one (:class:`_Ears`).
+    Anything to its label; to its role, a note only. A task added for the role is the manager's
+    to hand out (:func:`_queued` asks what its own cycle would take), even where the first
+    agent of a role is labelled as the role is: it kept every coder in review, and woke every
+    parked agent of the role."""
+    to = (event.to_role or "").strip().lower()
+    return event.kind != "task_added" and (to == label or (to in roles and event.kind == "note"))
+
+
+def _first_past(
+    store: ContextStore,
+    board: str,
+    cursor: int,
+    relevant: Relevance,
+    said: Callable[[TeamEvent], str | None],
+) -> str | None:
+    """What ``said`` says of the first line past ``cursor`` it says anything of, among those
+    ``relevant`` keeps, paging to the board's end."""
+    while True:
+        page = store.events_since(board, cursor, relevant=relevant, limit=_WAKE_PAGE)
+        for event in page:
+            why = said(event)
+            if why is not None:
+                return why
+        if len(page) < _WAKE_PAGE:
+            return None
+        cursor = page[-1].seq
+
+
+def _turned_since_its_wake(store: ContextStore, agent: FleetAgent, session: TeamSession) -> bool:
+    """Whether a wake brought ``agent`` back (``fleet.AUTO_WOKEN``) and it has had a prompt
+    since: with its state read ``waiting``, that turn has ended."""
+    from aisquare.services import fleet  # lazy: fleet imports this module
+
+    return (
+        session.prompted_at is not None
+        and session.prompted_at >= agent.created_at
+        and store.get_meta(f"{fleet.AUTO_WOKEN}{agent.id}") is not None
+    )
 
 
 def finished(
@@ -214,22 +275,32 @@ def finished(
         wrote = store.filtered_events(
             session.project_id, session_id=session.id, kind="result", limit=1
         )
-        if not wrote or wrote[-1].created_at < agent.created_at:
+        if wrote and wrote[-1].created_at >= agent.created_at:
+            reason = "it posted its result"
+        elif _turned_since_its_wake(store, agent, session):
+            # Its result from before the wake stands (AS3): with no task to close, only a new
+            # one would ever have freed its seat.
+            reason = "it had finished before it was woken, and has had its turn since"
+        else:
             return keep("it has written no result since it was spawned")
-        reason = "it posted its result"
-    names = {n.strip().lower() for n in (agent.label, agent.role, role) if n and n.strip()}
+    label, roles = _called(agent)
     # Only the lines addressed to it, asked of the query itself (AS2), as :func:`waiting_for`
     # asks for what wakes it: the oldest of them past its cursor, however far behind it sits.
     # The oldest 200 lines past the cursor were read before: a line to it behind them was
     # missed, and it was stopped with that line unread.
-    unread = store.events_since(
+    unread = _first_past(
+        store,
         session.project_id,
         session.cursor,
-        relevant=Relevance(names=tuple(sorted(names)), decisions=False),
-        limit=1,
+        Relevance(names=tuple(sorted(roles | {label})), decisions=False),
+        lambda event: (
+            f"a {event.kind} addressed to it is unread (#{event.seq})"
+            if _is_to(event, label, roles)
+            else None
+        ),
     )
-    if unread:
-        return keep(f"a {unread[0].kind} addressed to it is unread (#{unread[0].seq})")
+    if unread is not None:
+        return keep(unread)
     if agent.task_id is None and own is None and _queued(store, session.project_id, role):
         return keep(f"a task is queued that a {role} would take")
     return Verdict(agent, reason, None, tuple(dict.fromkeys(kept)))
@@ -248,7 +319,8 @@ def _handed_off(
         return f"its task #{task.number} is in review, handed off by it"
     # A verdict written before this row started is not one (AS2, NIT 5 of the AS1 review): a
     # tester restarted, or woken by a note to it, keeps its seat until it gives its verdict
-    # again or its task closes. Deliberately: whatever reached it after its verdict (a delta
+    # again or its task closes; one with no task has neither, and is bounded by its turn
+    # (AS3, :func:`finished`). Deliberately: whatever reached it after its verdict (a delta
     # to check, a question about what it found) is the work it was started for, and nothing
     # here can tell that a turn answered it. Holding a seat is the safe side of that doubt;
     # a stop on the other side would end a second check half-way.
@@ -566,10 +638,7 @@ class _Ears:
         agent's ears, whichever board each reads (AS2)."""
         if event.project_id != self.session.project_id or event.seq <= self.session.cursor:
             return None
-        to = (event.to_role or "").strip().lower()
-        # Anything to its label; to its role, a note only: a task added for the role is the
-        # manager's to hand out, and woke every parked agent of the role.
-        if to == self.label or (to in self.roles and event.kind == "note"):
+        if _is_to(event, self.label, self.roles):
             return f"a {event.kind} addressed to it (#{event.seq})"
         if (
             event.kind == "task_reopened"
@@ -595,11 +664,11 @@ def _ears(store: ContextStore, agent: FleetAgent) -> _Ears | None:
         since = datetime.fromisoformat(str(park.get("at")))
     except ValueError:
         since = agent.ended_at or agent.created_at
-    role = _role(agent)
+    label, roles = _called(agent)
     return _Ears(
         session=session,
-        label=agent.label.strip().lower(),
-        roles=frozenset(n.strip().lower() for n in (agent.role, role) if n and n.strip()),
+        label=label,
+        roles=roles,
         kept=frozenset(each for each in park.get("tasks") or () if isinstance(each, str)),
         since=since,
     )
@@ -618,18 +687,8 @@ def waiting_for(store: ContextStore, agent: FleetAgent) -> str | None:
     ears = _ears(store, agent)
     if ears is None:
         return None
-    cursor = ears.session.cursor
-    while True:
-        page = store.events_since(
-            ears.session.project_id, cursor, relevant=ears.relevant, limit=_WAKE_PAGE
-        )
-        for event in page:
-            why = ears.hears(event)
-            if why is not None:
-                return why
-        if len(page) < _WAKE_PAGE:
-            return None
-        cursor = page[-1].seq
+    session = ears.session
+    return _first_past(store, session.project_id, session.cursor, ears.relevant, ears.hears)
 
 
 _Due = tuple[FleetAgent, str, ProjectInfo | None]

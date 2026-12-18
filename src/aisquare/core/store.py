@@ -7741,17 +7741,19 @@ session they run (``core.agent_sessions``, keyed by launch id and by row id) and
 alias (``session-alias:<provisional id>``)."""
 
 _FLEET_META: tuple[str, ...] = (
+    "autostop:woken:",
     "first-prompt:",
     "fleet-session:",
     "fleet-stopped:",
     "launch-refused:",
 )
 """The ``team_meta`` keys kept per fleet row as ``<prefix><agent id>``: what a spawn's first
-message was given as (``services.fleet.FIRST_PROMPT_META``), the row's session binding, the
+message was given as (``services.fleet.FIRST_PROMPT_META``), that the row is an auto-stopped
+agent's, woken (``services.fleet.AUTO_WOKEN``), the row's session binding, the
 mark the stop that ended the row took (``services.fleet._end_store_ended``) and the reason of
 the launch record's refusal its board was last told (``services.fleet._say_refused``). They
-go with the row (:func:`_fleet_meta_terms`): nothing else expires a ``first-prompt:``,
-``fleet-stopped:`` or ``launch-refused:`` key."""
+go with the row (:func:`_fleet_meta_terms`): nothing else expires an ``autostop:woken:``,
+``first-prompt:``, ``fleet-stopped:`` or ``launch-refused:`` key."""
 
 _PROJECT_META: tuple[str, ...] = ("signal/{}/*", "nudge-owed:{}", "broker-refused:{}:*")
 """The ``team_meta`` keys kept per project, as GLOBs of its id: its signals, the nudge a board
@@ -7844,7 +7846,9 @@ def _relevant_clause(relevant: Relevance | None) -> tuple[str, list[str]]:
         terms.append(f"task_id IN ({', '.join('?' * len(relevant.task_ids))})")
         params += relevant.task_ids
     if relevant.names:
-        terms.append(f"lower(to_role) IN ({', '.join('?' * len(relevant.names))})")
+        # Trimmed as the names are: a line to "coder-1 " is coder-1's.
+        to = "lower(trim(to_role, char(9, 10, 13, 32)))"
+        terms.append(f"{to} IN ({', '.join('?' * len(relevant.names))})")
         params += [name.strip().lower() for name in relevant.names]
     if not terms:
         return "AND 0 ", []  # keeps nothing: no task, no name, no decisions

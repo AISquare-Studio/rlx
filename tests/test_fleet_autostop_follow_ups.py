@@ -12,6 +12,9 @@
   line to the agent, or its result, behind them was missed.
 - A tester woken by a note keeps its seat until it gives its verdict again (NIT 5): pinned.
 
+AS3, from AS2's review: a woken agent with no task kept its seat for good, and a task added for
+a role kept its coders in review. The last section.
+
 Driven as ``tests/test_fleet_autostop_done.py`` drives AS1 (the fleet's in-memory ``FakeTmux``,
 a process table written by hand, ``autostop``'s clock past the idle window).
 """
@@ -19,6 +22,7 @@ a process table written by hand, ``autostop``'s clock past the idle window).
 from __future__ import annotations
 
 import itertools
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -30,6 +34,7 @@ from aisquare.core.orchestrator import team_project
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import autostop, mcp_server
+from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from aisquare.services.remote_server import live_writes
 from tests import test_fleet_autostop as autostop_suite
@@ -396,3 +401,129 @@ def test_a_tester_woken_by_a_note_keeps_its_seat_until_it_gives_its_verdict_agai
     _verdict_note(again, task, "TESTER #1: PASS, the Windows view too")
     _read_up(again)
     assert _verdict(again).reason == f"it posted its verdict on #{task.number}"
+
+
+# --- 6. AS3: a woken agent with no task, and what is addressed to one -----------------------
+
+
+def _turn(row: FleetAgent, tmux: FakeTmux) -> None:
+    """A prompt took ``row`` into a turn, which read the board and ended, longer ago than the
+    idle window."""
+    assert row.session_id is not None
+    with store_session() as store:
+        store.mark_prompted(row.session_id, datetime.now(tz=UTC))
+    _at_rest(row, tmux)
+
+
+def _woken_reviewers(project: ProjectInfo, tmux: FakeTmux, tmp_path: Path) -> list[FleetAgent]:
+    """Two reviewers spawned for no task, parked on their results, and woken by one line to
+    their role: the rows the wakes started, neither prompted yet."""
+    reviewers = [_worker(project, tmux), _worker(project, tmux)]
+    for reviewer in reviewers:
+        _resumable(reviewer, tmp_path)
+        _result(reviewer)
+    for reviewer in reviewers:
+        _read_up(reviewer)
+    assert [item.stopped for item in autostop.reap_finished([project])] == [True, True]
+    note = team_service.add_note("fyi: rc moved", to_role="reviewer", project_id=project.id)
+    started = [woken.started for woken in autostop.wake_for(note.seq)]
+    assert len(started) == 2 and None not in started, "one line fills both seats"
+    return [row for row in started if row is not None]
+
+
+def test_a_woken_agent_with_no_task_frees_its_seat_once_it_has_had_its_turn(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """It answered with a plain note, or with none: no task of it will ever close and no new
+    result is due, so it kept its seat for good. Not before its turn, which is what it was
+    woken for; and a later line wakes it again."""
+    for row in _woken_reviewers(project, tmux, tmp_path):
+        _at_rest(row, tmux)
+        assert _verdict(row).blocked == "it has written no result since it was spawned"
+        _turn(row, tmux)
+        verdict = _verdict(row)
+        assert verdict.reason == "it had finished before it was woken, and has had its turn since"
+        assert _parked(_park(project, row))
+
+    note = team_service.add_note("and the docs", to_role="reviewer", project_id=project.id)
+    assert len([woken for woken in autostop.wake_for(note.seq) if woken.started]) == 2
+
+
+def _told_more(row: FleetAgent, tmux: FakeTmux) -> None:
+    team_service.add_note("look at #12 too", to_role=row.label, project_id=row.project_id)
+
+
+def _busy(row: FleetAgent, tmux: FakeTmux) -> None:
+    _read_up(row, state="working")
+    tmux.output_at[row.pane_id] = datetime.now(tz=UTC)
+
+
+def _claims(row: FleetAgent, tmux: FakeTmux) -> None:
+    task, _ = team_service.add_task("verify #12", role="reviewer", cwd=row.cwd)
+    team_service.claim_task(task.id, session_ref=row.session_id)
+
+
+@pytest.mark.parametrize(
+    ("setup", "blocked"),
+    [
+        (_told_more, "a note addressed to it is unread"),
+        (_busy, "it reads working"),
+        (_claims, "it holds a claim"),
+    ],
+    ids=["unread", "working", "claim"],
+)
+def test_a_woken_agent_with_something_left_keeps_its_seat(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    tmp_path: Path,
+    setup: Callable[[FleetAgent, FakeTmux], None],
+    blocked: str,
+) -> None:
+    row, _ = _woken_reviewers(project, tmux, tmp_path)
+    _turn(row, tmux)
+    assert _verdict(row).finished, "the control"
+    setup(row, tmux)
+    assert (_verdict(row).blocked or "").startswith(blocked), _verdict(row)
+
+
+def test_a_restart_by_hand_is_no_wake(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """Someone started it again for something: it is kept until it writes a result, as before."""
+    reviewer = _worker(project, tmux)
+    _resumable(reviewer, tmp_path)
+    _result(reviewer)
+    again = fleet_service.restart(project, reviewer.label).started
+    _turn(again, tmux)
+
+    assert _verdict(again).blocked == "it has written no result since it was spawned"
+
+
+@pytest.mark.parametrize("label", [None, "coder"], ids=["its-own-label", "labelled-as-its-role"])
+def test_a_task_added_for_its_role_neither_keeps_nor_wakes_a_coder_in_review(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path, label: str | None
+) -> None:
+    """The stop and the wake ask one rule (``autostop._is_to``). A board where the manager adds
+    tasks often kept every coder in review at its seat."""
+    coder, _ = _coder_in_review(project, tmux)
+    if label is not None:
+        coder = fleet_service.relabel(project, coder.label, label).agent
+    _resumable(coder, tmp_path)
+    team_service.add_task("the next one", role="coder", cwd=project.root)
+
+    _park(project, coder)
+
+    assert autostop.wake_waiting() == []
+    team_service.add_note("coders: rc moved", to_role="coder", project_id=project.id)
+    assert [woken.agent.id for woken in autostop.wake_waiting()] == [coder.id], "the control"
+
+
+def test_a_line_to_its_name_with_a_space_after_it_is_its(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    coder, _ = _coder_in_review(project, tmux)
+    assert _verdict(coder).finished, "the control"
+    team_service.add_note("one more thing", to_role=f" {coder.label}\t ", project_id=project.id)
+
+    assert (_verdict(coder).blocked or "").startswith("a note addressed to it is unread")
