@@ -35,6 +35,11 @@ import pytest
 
 from aisquare.core import agents, personas, selfcli
 from aisquare.core.agent_adapters import get_adapter
+from aisquare.core.agent_adapters.claude_code import (
+    KILL_GUARD_MATCHER,
+    KILL_GUARD_MODULE,
+    KILL_GUARD_TIMEOUT_SECONDS,
+)
 from aisquare.core.agent_adapters.types import screen_of
 from aisquare.core.config import (
     FLEET_DENY_TOOLS,
@@ -43,6 +48,7 @@ from aisquare.core.config import (
     load_config,
     save_config,
 )
+from aisquare.core.kill_guard import DENY_RULES
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import FleetAgent, ProjectInfo, TeamSession
@@ -1002,8 +1008,18 @@ def test_real_claude_code_launch_argv_env_and_settings_for_the_default_role(nati
     assert f"--permission-mode {role.permission_mode} " in args, args
     assert f"--session-id {row.session_id} " in args, args
     assert f"--name {row.label} " in args, args
-    assert f"--disallowedTools={' '.join(sorted(FLEET_DENY_TOOLS))} " in args, args
-    assert '--settings {"skillListingMaxDescChars": 1}' in args, args
+    # PK1: the role's deny set and the rules against killing by name or pattern, one token;
+    # and one ``--settings``, the skill listing's size beside rlx's kill guard hook.
+    denied = sorted({*FLEET_DENY_TOOLS, *DENY_RULES})
+    assert f"--disallowedTools={' '.join(denied)} " in args, args
+    assert args.count("--settings ") == 1, args
+    settings, _ = json.JSONDecoder().raw_decode(args, args.index("--settings ") + 11)
+    [guard] = settings.pop("hooks")["PreToolUse"]
+    assert settings == {"skillListingMaxDescChars": 1}, settings
+    [hook] = guard.pop("hooks")
+    assert guard == {"matcher": KILL_GUARD_MATCHER}, guard
+    assert hook["command"].endswith(f"-m {KILL_GUARD_MODULE} --pid-env CLAUDE_PID"), hook
+    assert hook["timeout"] == KILL_GUARD_TIMEOUT_SECONDS, hook
     assert args.endswith(" -- launch [[bash printenv]]"), "the first message, on its argv"
     assert env["AISQUARE_ROLE"] == "coder"
     assert env["AISQUARE_FLEET_AGENT"] == row.id

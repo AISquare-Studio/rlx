@@ -24,12 +24,15 @@ from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import needs, revive, service_host, tray
+from aisquare.services import team as team_service
 from tests import test_fleet_auto_admission as admission_suite
 from tests import test_fleet_service as fleet_suite
 from tests.test_fleet_auto_admission import NOW, Machine
 from tests.test_fleet_service import (
+    PANE_PID,
     FakeTmux,
     _add_task,
+    _become,
     _coder,
     _command,
     _events,
@@ -232,6 +235,116 @@ def test_a_paused_project_or_a_done_task_keeps_its_agent_down(
         store.set_task_status(task.id, "done")
     _kill(tmux, project, finished)
     assert _at(now, NOW + timedelta(seconds=20)).revived == [], "its work is done"
+
+
+def _on_the_board(
+    agent: FleetAgent, tmux: FakeTmux, monkeypatch: pytest.MonkeyPatch, project: ProjectInfo
+) -> str:
+    """``agent``'s session started on the board, as its pane's start hook does: its id."""
+    assert agent.session_id is not None
+    _become(agent, tmux, monkeypatch, pid=PANE_PID, role="coder")
+    team_service.hook_session_start(agent.session_id, project.root, "startup")
+    return agent.session_id
+
+
+@pytest.mark.parametrize("given", ["spawned for it", "claimed on the board"])
+@pytest.mark.parametrize("closed", ["done", "dropped"])
+def test_an_agent_whose_task_the_board_closed_stays_down(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    given: str,
+    closed: str,
+) -> None:
+    """Tester-pk1 on round 1: ``task done`` on the board takes the task off the live rows
+    spawned for it (``retire_fleet_assignments``), so the killed row named no task and came
+    back. The retirement keeps a record now, and an agent spawned with no task is tied to the
+    one its session claimed. Closed by the board's own path, not by a status write."""
+    task = _add_task(project, "Ship auth")
+    agent = _transcribed(project, tmp_path, task_id=task.id if given == "spawned for it" else None)
+    session = _on_the_board(agent, tmux, monkeypatch, project)
+    if given == "claimed on the board":
+        team_service.claim_task(task.id, session_ref=session)
+    now[0] = NOW + timedelta(seconds=1)
+    if closed == "done":
+        team_service.finish_task(task.id, session_ref=session)
+    else:
+        team_service.drop_task(task.id)
+    started = len(tmux.spawned)
+    now[0] = NOW + timedelta(seconds=2)
+    _kill(tmux, project, agent)
+    (row,) = (status.agent for status in _statuses(project).values())
+    assert row.task_id is None, "the board took the task off the row"
+
+    assert _at(now, NOW + timedelta(seconds=30)).revived == [], "its work is done"
+    assert len(tmux.spawned) == started
+    with store_session() as store:
+        mark = revive.revive_marks(store)[agent.id]
+    assert (mark.state, mark.why) == ("refused", f"task is {closed}")
+    (status,) = _statuses(project).values()
+    assert not status.reviving, "it says what it always did once its agent ended"
+    assert not revive.worth_a_look(NOW + timedelta(seconds=40)), "no look reads it again"
+
+
+def test_an_agent_that_went_on_to_a_next_task_comes_back(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The newer of the two says which task an agent is on: spawned for one it finished, it
+    claimed the next on the board, and was killed at that one."""
+    first = _add_task(project, "Ship auth")
+    second = _add_task(project, "Ship billing")
+    agent = _transcribed(project, tmp_path, task_id=first.id)
+    session = _on_the_board(agent, tmux, monkeypatch, project)
+    now[0] = NOW + timedelta(seconds=1)
+    team_service.finish_task(first.id, session_ref=session)
+    now[0] = NOW + timedelta(seconds=2)
+    team_service.claim_task(second.id, session_ref=session)
+    now[0] = NOW + timedelta(seconds=3)
+    _kill(tmux, project, agent)
+    assert _at(now, NOW + timedelta(seconds=30)).back == 1
+
+
+def test_a_retired_assignment_is_kept_while_its_row_may_come_back(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    """One record per live row the closing took the task off, written with it; ended rows
+    keep their task and get none. A look forgets one a day after its row ended."""
+    task = _add_task(project, "Ship auth")
+    live = _transcribed(project, tmp_path, task_id=task.id)
+    ended = _transcribed(project, tmp_path, task_id=task.id)
+    _kill(tmux, project, ended)
+    with store_session() as store:
+        assert store.retire_fleet_assignments(task.id) == 1
+        records = store.list_meta(store_module.FLEET_RETIRED_META)
+    key = f"{store_module.FLEET_RETIRED_META}{live.id}"
+    assert list(records) == [key]
+    assert records[key] == f'{{"task": "{task.id}", "at": "{NOW.isoformat()}"}}'
+
+    assert _at(now, NOW + timedelta(days=3)).revived == []
+    with store_session() as store:
+        assert key in store.list_meta(store_module.FLEET_RETIRED_META), "its row is live"
+    _kill(tmux, project, live)
+    _at(now, NOW + timedelta(days=3, hours=23))
+    with store_session() as store:
+        assert key in store.list_meta(store_module.FLEET_RETIRED_META), "ended a day ago at most"
+    _at(now, NOW + timedelta(days=4, minutes=1))
+    with store_session() as store:
+        assert key not in store.list_meta(store_module.FLEET_RETIRED_META)
 
 
 def test_a_death_seen_after_ten_minutes_is_the_persons(

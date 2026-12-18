@@ -53,7 +53,7 @@ from typing import TYPE_CHECKING, Literal
 
 from aisquare.core import event_time
 from aisquare.core import program as prog
-from aisquare.core.store import store_session
+from aisquare.core.store import FLEET_RETIRED_META, store_session
 
 if TYPE_CHECKING:
     from aisquare.core.store import ContextStore
@@ -238,7 +238,9 @@ def _mark_revive(
 
 
 def _sweep_revive_marks(store: ContextStore, now: datetime) -> None:
-    """Forget the marks older than :data:`KEEP_MARKS`, and a notice past :data:`NOTICE_FOR`."""
+    """Forget the marks older than :data:`KEEP_MARKS`, a notice past :data:`NOTICE_FOR`, and
+    a retired assignment's record (:data:`FLEET_RETIRED_META`) once its row is gone or has
+    been ended that long: one is kept while its row may still be brought back."""
     for key, raw in store.list_meta(_CLAIM).items():
         mark = _decode_mark(raw)
         if mark is None or now - mark.at > KEEP_MARKS:
@@ -249,6 +251,13 @@ def _sweep_revive_marks(store: ContextStore, now: datetime) -> None:
         except ValueError:
             stale = True
         if stale:
+            store.delete_meta(key, expected=raw)
+    for key, raw in store.list_meta(FLEET_RETIRED_META).items():
+        try:
+            row = store.get_fleet_agent(key.removeprefix(FLEET_RETIRED_META))
+        except Exception:
+            continue
+        if row is None or (row.ended_at is not None and now - _utc(row.ended_at) > KEEP_MARKS):
             store.delete_meta(key, expected=raw)
 
 
@@ -494,6 +503,64 @@ def _due_a_revive(
     return _retakable(mark, now)
 
 
+def _work_over(statuses: Sequence[FleetAgentStatus]) -> dict[str, str]:
+    """Why each row's work is over, by row id (``task is done``, ``task is dropped``): the
+    rows never brought back, however their task was closed.
+
+    The task a row names decides when it names one (``fleet._closed_tasks``). A row closing
+    took its task off (``retire_fleet_assignments``: ``task done`` on the board does) names
+    none, so the newer of what else says it had one decides: the record that retirement
+    kept (:data:`FLEET_RETIRED_META`), and the newest task its session claimed on the board
+    (an agent spawned with no task that took one, or one that went on to its next task).
+    A task that cannot be read is not over: rlx brings the agent back, as before PK1."""
+    from aisquare.models import CLOSED_STATUSES
+    from aisquare.services import fleet
+
+    closed = fleet._closed_tasks(statuses)
+    with store_session() as store:
+        for status in statuses:
+            row = status.agent
+            if row.task_id is not None or row.id in closed:
+                continue
+            try:
+                task_id = _last_task_of(store, row, fleet._board_of_row(row))
+                task = store.get_task(task_id) if task_id is not None else None
+            except Exception:
+                _log.warning("the task of %s could not be read", row.label, exc_info=True)
+                continue
+            if task is not None and task.status in CLOSED_STATUSES:
+                closed[row.id] = f"task is {task.status}"
+    return closed
+
+
+def _last_task_of(store: ContextStore, row: FleetAgent, board: str) -> str | None:
+    """The task ``row`` last had though it names none (:func:`_work_over`): the one its
+    retirement record keeps, or the newest its session claimed on ``board``, whichever came
+    later; ``None`` with neither."""
+    held: tuple[datetime, str] | None = None
+    raw = store.get_meta(f"{FLEET_RETIRED_META}{row.id}")
+    if raw is not None:
+        try:
+            record = json.loads(raw)
+            held = (datetime.fromisoformat(record["at"]), str(record["task"]))
+        except (ValueError, TypeError, KeyError):
+            held = None
+    if row.session_id is not None:
+        claims = store.filtered_events(
+            board, session_id=row.session_id, kind="task_claimed", limit=1
+        )
+        if claims and claims[-1].task_id is not None:
+            claimed = (claims[-1].created_at, claims[-1].task_id)
+            if held is None or _utc(claimed[0]) > _utc(held[0]):
+                held = claimed
+    return held[1] if held is not None else None
+
+
+def _utc(when: datetime) -> datetime:
+    """``when`` comparable with the store's stamps: one with no zone is UTC, as they are."""
+    return when if when.tzinfo is not None else when.replace(tzinfo=UTC)
+
+
 def _revive(
     due: Sequence[tuple[ProjectInfo, FleetAgentStatus]],
     revived: Mapping[str, datetime],
@@ -503,7 +570,7 @@ def _revive(
     from aisquare.services import fleet
 
     result = Look()
-    closed = fleet._closed_tasks([status for _, status in due])
+    closed = _work_over([status for _, status in due])
     paused: dict[str, bool] = {}
     # Each project whose restart this look was held for room, by its first held row: the rest
     # of its batch waits with it, never tried until that hold has passed.
@@ -512,7 +579,11 @@ def _revive(
     for project, status in ordered:
         row = status.agent
         if row.id in closed:
-            continue  # its work is done: nothing to come back to
+            # Its work is done: nothing to come back to. Marked, so no look reads it again
+            # and its row says what it always did once its agent ended.
+            if _claim_revive(row, now):
+                _mark_revive(row, "refused", now, closed[row.id])
+            continue
         if project.id not in paused:
             paused[project.id] = fleet.is_paused(project)
         if paused[project.id]:
