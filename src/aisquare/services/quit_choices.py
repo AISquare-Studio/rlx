@@ -171,6 +171,7 @@ def _one_at_a_time(*, wait: float = 0.0) -> Iterator[None]:
     for it for ``wait`` seconds: :class:`AlreadyWorking` when another rlx process, or another
     thread of this one, keeps it. The list is written as each agent stops, so without this an
     rlx opened halfway through the menu bar's stop would bring agents back under it."""
+    global _ours
     lock = paths.quit_choices_lock_path()
     lock.parent.mkdir(parents=True, exist_ok=True)
     held = locking.open_lock_file(lock, mode=0o600)
@@ -184,14 +185,25 @@ def _one_at_a_time(*, wait: float = 0.0) -> Iterator[None]:
                 if _monotonic() >= deadline:
                     raise AlreadyWorking from None
             _sleep(_ASK_AGAIN)
-        yield
+        _ours = True
+        try:
+            yield
+        finally:
+            _ours = False
     finally:
         os.close(held)
 
 
+_ours = False
+"""Whether the turn is this process's now (:func:`_one_at_a_time`)."""
+
+
 def another_works() -> bool:
-    """Whether a stop, restart or return of every agent runs now, in any process: the menu bar's,
-    say, for an open app to say why a pane went. Asked of their lock, and nothing is kept."""
+    """Whether another process stops, restarts or brings back every agent now: the menu bar's,
+    say, for an open app to say why a pane went. Never this one, whose own return at its start
+    holds the same turn. Asked of their lock, and nothing is kept."""
+    if _ours:
+        return False
     try:
         held = locking.open_lock_file(paths.quit_choices_lock_path(), create=False)
     except OSError:
@@ -414,16 +426,21 @@ class Stopped:
     """``(agent, why)`` for each one that could not be stopped, or a step that failed."""
     left: list[tuple[str, str]] = field(default_factory=list)
     """``(agent, why)`` for each the shutdown left running (a server rlx cannot reach)."""
-    left_ids: frozenset[str] = frozenset()
-    """The row ids of :attr:`left`."""
+    left_running: tuple[FleetAgent, ...] = ()
+    """The agents of :attr:`left`."""
     server: ServerEnd = field(default_factory=lambda: ServerEnd("none"))
     recorded: tuple[Kept, ...] = ()
     """Everyone on the list now: these, and any an earlier stop left."""
 
+    def down(self) -> set[tuple[str, str]]:
+        """Who stopped, by project and label: one resumed partway and stopped again has two rows
+        here, and one that was paused, resumed and then would not stop is down no more."""
+        went = {(agent.project_id, agent.label) for agent in (*self.paused, *self.stopped)}
+        return went - {(agent.project_id, agent.label) for agent in self.left_running}
+
     @property
     def count(self) -> int:
-        """How many agents stopped: one resumed partway and stopped again has two rows here."""
-        return len({(agent.project_id, agent.label) for agent in (*self.paused, *self.stopped)})
+        return len(self.down())
 
     def fail(self, who: str, why: str) -> None:
         """One line of :attr:`failed`, said once however often the stop looks again."""
@@ -432,7 +449,7 @@ class Stopped:
 
     def lines(self) -> list[str]:
         """What it did, in a few lines, for the terminal and the toasts."""
-        projects = projects_of(agent.project_id for agent in (*self.paused, *self.stopped))
+        projects = projects_of(project_id for project_id, _ in self.down())
         said = [
             f"stopped {quit_words.agents_in_projects(self.count, projects)}"
             if self.count
@@ -568,8 +585,7 @@ def _pause_who_runs(
             result.fail("the fleet", f"could not be read: {exc}")
         if not rows:
             return
-        done = {(agent.project_id, agent.label) for agent in (*result.paused, *result.stopped)}
-        total = len(done | {(row.agent.project_id, row.agent.label) for row in rows})
+        total = len(result.down() | {(row.agent.project_id, row.agent.label) for row in rows})
         _say(step, result.count, total)
         for row in rows:
             asked.add(row.agent.id)
@@ -604,9 +620,9 @@ def _started_meanwhile(result: Stopped, began: datetime) -> bool:
             break
         _sleep(_POLL)
     with contextlib.suppress(Exception), store_session() as store:
+        left = {agent.id for agent in result.left_running}
         return any(
-            row.id not in result.left_ids or row.created_at >= began
-            for row in store.live_fleet_agents()
+            row.id not in left or row.created_at >= began for row in store.live_fleet_agents()
         )
     return False
 
@@ -697,7 +713,7 @@ def _shutdown(result: Stopped, not_paused: dict[str, tuple[str, str]]) -> bool:
         not_paused.pop(agent.id, None)
         _list(result, agent, "waiting", paused=_as_paused(agent))
     result.left.clear()  # this look says who is left, an earlier one no more
-    result.left_ids = frozenset(row.agent.id for row in report.failed)
+    result.left_running = tuple(row.agent for row in report.failed)
     for row in report.failed:
         why = not_paused.pop(row.agent.id, None)
         reason = row.reason if why is None else _both(why[1], row.reason)
@@ -720,7 +736,7 @@ class BroughtBack:
     fresh: list[str] = field(default_factory=list)
     """Back, but started afresh (no transcript on disk to resume)."""
     running: list[str] = field(default_factory=list)
-    """Already running: nothing to do."""
+    """Already running, or brought back by another start meanwhile: nothing to do."""
     left: list[tuple[str, str]] = field(default_factory=list)
     """``(agent, why)``: left as it is, on purpose (started again, or stopped, since)."""
     failed: list[tuple[str, str]] = field(default_factory=list)
@@ -736,6 +752,10 @@ class BroughtBack:
         if self.back:
             how = f", {len(self.fresh)} started afresh" if self.fresh else ""
             said.append(f"brought back {quit_words.count_words(self.back, 'agent')}{how}")
+        if self.running:
+            count = quit_words.count_words(len(self.running), "agent")
+            were = "was" if len(self.running) == 1 else "were"
+            said.append(f"{count} {were} running already: {', '.join(self.running)}")
         said += [f"left: {who}: {why}" for who, why in self.left]
         refused: dict[str, list[str]] = {}
         for who, why in self.failed:  # one line per reason: a full machine refuses many alike

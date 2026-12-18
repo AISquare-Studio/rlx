@@ -27,6 +27,7 @@ from aisquare.core import login_session
 from aisquare.models import FleetAgent
 from aisquare.services import quit_choices, quit_words
 from tests import toast_log
+from tests.test_quit_and_restart import another_rlx_s_turn
 from tests.test_ui_shell import seed, settle, shown, status
 from tests.ui_workers import settle_until
 
@@ -461,7 +462,7 @@ def test_a_pane_another_process_s_stop_closes_says_so_in_plain_words(
         pane = TerminalPane()
         await app.mount(pane)
         pane.pane_id, pane.label = "%17", label
-        with quit_choices._one_at_a_time():  # the menu bar's, in its own process
+        with another_rlx_s_turn():  # the menu bar's, in its own process
             pane._fail(PANE_GONE)
         return told
 
@@ -471,6 +472,25 @@ def test_a_pane_another_process_s_stop_closes_says_so_in_plain_words(
         f"{who} stopped: rlx is stopping or restarting every agent, from the menu bar or "
         "another window."
     ]
+
+
+def test_a_pane_that_goes_during_this_app_s_own_return_is_blamed_on_nobody_else(
+    calls: Calls,
+) -> None:
+    """The return at the start closes no pane: one that goes then is said as ever."""
+
+    async def go(pilot: Pilot[None]) -> list[str]:
+        app = pilot.app
+        told = toast_log.record(app)
+        pane = TerminalPane()
+        await app.mount(pane)
+        pane.pane_id = "%17"
+        with quit_choices._one_at_a_time():
+            pane._fail(PANE_GONE)
+        return told
+
+    told, _app = drive(go)
+    assert told == [f"%17: {PANE_GONE}"]
 
 
 @pytest.mark.parametrize("held", [quit_menu.STOP_WORKER, quit_menu.RESTART_WORKER, None])

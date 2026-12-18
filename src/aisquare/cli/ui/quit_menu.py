@@ -348,8 +348,8 @@ def busy(app: App[Any]) -> str | None:
 
 
 def another_works() -> bool:
-    """Whether a stop, restart or return of every agent runs in any process, for a pane it
-    closes to say so (``quit_choices.another_works``)."""
+    """Whether another process stops, restarts or brings back every agent, for a pane it closes
+    to say so (``quit_choices.another_works``)."""
     return quit_choices.another_works()
 
 

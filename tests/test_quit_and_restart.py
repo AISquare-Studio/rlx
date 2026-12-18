@@ -33,7 +33,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -45,9 +45,9 @@ import typer
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import launch_seal, login_session, orchestrator, paths, spawn
+from aisquare.core import launch_seal, locking, login_session, orchestrator, paths, spawn
 from aisquare.core.store import store_session
-from aisquare.core.tmux import TmuxError, TmuxServer
+from aisquare.core.tmux import TmuxServer
 from aisquare.core.workspace import project_id_for
 from aisquare.models import FleetAgent, ProjectInfo, TeamTask
 from aisquare.services import (
@@ -71,6 +71,7 @@ from aisquare.services.tray import (
     menu_items,
     summary_of,
 )
+from tests import live_tmux
 from tests.test_fleet_pause_resume import (  # noqa: F401 — fixtures pytest finds by name
     Fleet,
     _claim,
@@ -508,6 +509,43 @@ def test_an_agent_resumed_during_a_stop_keeps_its_task_and_counts_once(
     assert _is_on(crew.review, back)
 
 
+def test_an_agent_resumed_that_then_would_not_stop_is_left_running_alone(
+    crew: Crew, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Paused, resumed on its own page, and then stuck: it read as one of the agents stopped and
+    as left running, at once (board 13464)."""
+    pause, stop = fleet_service.pause_agent, fleet_service._stop_row
+    again: list[str] = []
+
+    def paused(where: ProjectInfo, label: str, **kwargs: Any) -> Any:
+        if kwargs["agent_id"] in again:
+            raise fleet_service.FleetError("tmux refused")
+        receipt = pause(where, label, **kwargs)
+        if kwargs["agent_id"] == crew.reviewer.id:
+            back = fleet_service.restart(
+                where, label, agent_id=crew.reviewer.id, spawned_by="user", verb="resume"
+            )
+            again.append(back.started.id)
+        return receipt
+
+    def stopped_row(where: ProjectInfo, agent: FleetAgent, **kwargs: Any) -> Any:
+        if agent.id in again:
+            raise fleet_service.FleetError("tmux refused")
+        return stop(where, agent, **kwargs)
+
+    monkeypatch.setattr(fleet_service, "pause_agent", paused)
+    monkeypatch.setattr(fleet_service, "_stop_row", stopped_row)
+
+    stopped = quit_choices.stop_agents()
+
+    who = f"{crew.reviewer.label} (alpha)"
+    assert stopped.left == [(who, "tmux refused")] and stopped.count == 4
+    assert stopped.lines()[:2] == [
+        "stopped 4 agents in 2 projects",
+        f"left running: {who}: tmux refused",
+    ]
+
+
 def test_a_plain_shutdown_still_hands_the_tasks_back(crew: Crew) -> None:
     """``rlx fleet shutdown`` is no quit of rlx's: nobody comes back, and the tasks are free."""
     fleet_service.shutdown(None)
@@ -571,7 +609,13 @@ def test_an_agent_another_start_brought_back_is_said_to_run(
     assert brought is not None
     assert brought.running == [f"{crew.reviewer.label} (alpha)"]
     assert (
-        brought.left == [] and brought.failed == [] and brought.lines() == ["brought back 4 agents"]
+        brought.left == []
+        and brought.failed == []
+        and brought.lines()
+        == [
+            "brought back 4 agents",
+            f"1 agent was running already: {crew.reviewer.label} (alpha)",
+        ]
     )
     assert quit_choices.waiting() == ()
 
@@ -604,11 +648,28 @@ def test_a_start_of_this_process_is_not_waited_for_as_another_s(crew: Crew) -> N
     assert not fleet_service.starts_under_way(began, by_others=True)
 
 
+@contextmanager
+def another_rlx_s_turn() -> Iterator[None]:
+    """Another process's stop, restart or return of every agent: it holds their lock."""
+    held = locking.open_lock_file(paths.quit_choices_lock_path(), mode=0o600)
+    try:
+        locking.acquire(held, wait_s=0)
+        yield
+    finally:
+        os.close(held)
+
+
 def test_another_process_s_stop_is_seen_and_nothing_is_kept(crew: Crew) -> None:
-    """For an open app to say why a pane went (``TerminalPane``)."""
+    """For an open app to say why a pane went (``TerminalPane``). Never this app's own: its
+    return at the start was blamed on the menu bar (board 13464)."""
     assert not quit_choices.another_works()
-    with quit_choices._one_at_a_time():
+    with another_rlx_s_turn():
         assert quit_choices.another_works()
+        with pytest.raises(quit_choices.AlreadyWorking):
+            quit_choices.stop_agents()
+        assert quit_choices.another_works(), "refused here, and still the other's"
+    with quit_choices._one_at_a_time():
+        assert not quit_choices.another_works()
     assert not quit_choices.another_works()
     assert quit_choices.stop_agents().count == 5, "the question holds no lock"
 
@@ -972,22 +1033,14 @@ _NEEDS_TMUX = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is n
 
 
 @pytest.fixture
-def scratch_sockets() -> Iterator[Path]:
-    """A folder for this test's own tmux sockets (``-S``), under the private ``TMUX_TMPDIR``
-    ``no_real_fleet`` gives the test: short, and never the owner's."""
-    base = Path(os.environ["TMUX_TMPDIR"]) / "qr1"
-    base.mkdir()
-    yield base
+def fence(no_real_fleet: Any) -> Iterator[live_tmux.Fence]:
+    """A real tmux for this test alone: its own sockets, by path, whose servers end with it."""
+    yield from live_tmux.fence_for(no_real_fleet.private).up()
 
 
-def _server(path: Path) -> TmuxServer:
-    return TmuxServer(path.name, conf=Path(os.devnull)).at(path)
-
-
-def _kill(*servers: TmuxServer) -> None:
-    for srv in servers:
-        with suppress(TmuxError):
-            srv.run("kill-server")
+def _server(name: str) -> TmuxServer:
+    """A server beside rlx's, the person's say, on a socket of the test's own."""
+    return TmuxServer(name, conf=Path(os.devnull))
 
 
 @_NEEDS_TMUX
@@ -996,7 +1049,7 @@ def _kill(*servers: TmuxServer) -> None:
 def test_restart_agents_starts_a_new_tmux_server_with_the_right_environment(
     claude_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
-    scratch_sockets: Path,
+    fence: live_tmux.Fence,
     monkeypatch: pytest.MonkeyPatch,
     door: str,
 ) -> None:
@@ -1004,110 +1057,98 @@ def test_restart_agents_starts_a_new_tmux_server_with_the_right_environment(
     the caller no longer has is gone. From the menu bar, whose own is the service's and bare,
     the one the agents had: behind a proxy every agent came back offline. An agent's marks and
     another home are never carried. The person's own server is untouched."""
-    real = TmuxServer("asq").at(scratch_sockets / "rlx")
-    mine = _server(scratch_sockets / "mine")
-    monkeypatch.setattr(fleet_service, "server", lambda config=None: real)
+    real = fleet_service.server()
+    mine = _server("mine")
     # The replacement's first line goes on its command line: nothing waits for its hooks.
     monkeypatch.setattr(fleet_service, "_started_since", lambda session_id, launched: True)
-    try:
-        mine.run("new-session", "-d", "-s", "work", "--", "sleep", "600")
-        mine_pid = mine.run("display-message", "-p", "#{pid}").strip()
-        token = 'line "one"\nQR1_BOTH=$no `trick` \\ two'
-        monkeypatch.setenv("QR1_ONLY_THEIRS", token)
-        monkeypatch.setenv("QR1_BOTH", "old")
-        # Two agents, as a fleet has: one restarted in place keeps the server up for the other,
-        # so only a stop of every agent and its server gives the new one a fresh environment.
-        coders = [fleet_service.spawn(project, "coder", worktree=False).agent for _ in range(2)]
-        for coder in coders:
-            _until(
-                lambda pane=coder.pane_id: "fake claude:" in "".join(real.capture(pane).lines),
-                f"{coder.label}'s start",
-            )
-        assert real.whole_environment()["QR1_ONLY_THEIRS"] == token, "the premise"
-        for name, value in (
-            (orchestrator.FLEET_AGENT_ENV_VAR, "agt_old"),
-            ("AISQUARE_LAUNCH_PID", "1"),
-            ("AISQUARE_HOME", "/another/home"),
-            ("TMUX_TMPDIR", "/another/place"),
-        ):
-            real.run("set-environment", "-g", name, value)
-        monkeypatch.delenv("QR1_ONLY_THEIRS")
-        monkeypatch.setenv("QR1_BOTH", "now")
+    mine.run("new-session", "-d", "-s", "work", "--", "sleep", "600")
+    mine_pid = mine.run("display-message", "-p", "#{pid}").strip()
+    token = 'line "one"\nQR1_BOTH=$no `trick` \\ two'
+    monkeypatch.setenv("QR1_ONLY_THEIRS", token)
+    monkeypatch.setenv("QR1_BOTH", "old")
+    # Two agents, as a fleet has: one restarted in place keeps the server up for the other,
+    # so only a stop of every agent and its server gives the new one a fresh environment.
+    coders = [fleet_service.spawn(project, "coder", worktree=False).agent for _ in range(2)]
+    for coder in coders:
+        _until(
+            lambda pane=coder.pane_id: "fake claude:" in "".join(real.capture(pane).lines),
+            f"{coder.label}'s start",
+        )
+    assert real.whole_environment()["QR1_ONLY_THEIRS"] == token, "the premise"
+    for name, value in (
+        (orchestrator.FLEET_AGENT_ENV_VAR, "agt_old"),
+        ("AISQUARE_LAUNCH_PID", "1"),
+        ("AISQUARE_HOME", "/another/home"),
+        ("TMUX_TMPDIR", "/another/place"),
+    ):
+        real.run("set-environment", "-g", name, value)
+    monkeypatch.delenv("QR1_ONLY_THEIRS")
+    monkeypatch.setenv("QR1_BOTH", "now")
 
-        if door == "the app":
-            restarted = quit_choices.restart_agents()
-        else:
-            restarted = quit_choices.restart_agents(carry_environment=True)
+    if door == "the app":
+        restarted = quit_choices.restart_agents()
+    else:
+        restarted = quit_choices.restart_agents(carry_environment=True)
 
-        assert restarted.stopped.server.state == "ended", restarted.lines()
-        assert {agent.id for agent in restarted.stopped.paused} == {c.id for c in coders}
-        assert restarted.brought.back == 2 and restarted.brought.failed == []
-        assert restarted.new_server and restarted.new_pid != restarted.old_pid
-        held = real.whole_environment()
-        if door == "the app":
-            assert "QR1_ONLY_THEIRS" not in held, "a fresh environment"
-            assert held["QR1_BOTH"] == "now"
-        else:
-            assert held["QR1_ONLY_THEIRS"] == token, "carried over, every line of it"
-            assert held["QR1_BOTH"] == "old"
-        assert agent_marks.agent_marks_in(held) == ()
-        assert held["AISQUARE_HOME"] == os.environ["AISQUARE_HOME"]
-        assert held["TMUX_TMPDIR"] == os.environ["TMUX_TMPDIR"]
-        for coder in coders:
-            back = _newest(project, coder.label)
-            assert back.id != coder.id and real.pane_facts(back.pane_id) is not None
-        # The person's own server: the same process, its session still there.
-        assert mine.run("display-message", "-p", "#{pid}").strip() == mine_pid
-        assert mine.list_sessions() == ["work"]
-    finally:
-        _kill(real, mine)
+    assert restarted.stopped.server.state == "ended", restarted.lines()
+    assert {agent.id for agent in restarted.stopped.paused} == {c.id for c in coders}
+    assert restarted.brought.back == 2 and restarted.brought.failed == []
+    assert restarted.new_server and restarted.new_pid != restarted.old_pid
+    held = real.whole_environment()
+    if door == "the app":
+        assert "QR1_ONLY_THEIRS" not in held, "a fresh environment"
+        assert held["QR1_BOTH"] == "now"
+    else:
+        assert held["QR1_ONLY_THEIRS"] == token, "carried over, every line of it"
+        assert held["QR1_BOTH"] == "old"
+    assert agent_marks.agent_marks_in(held) == ()
+    assert held["AISQUARE_HOME"] == os.environ["AISQUARE_HOME"]
+    assert held["TMUX_TMPDIR"] == os.environ["TMUX_TMPDIR"]
+    for coder in coders:
+        back = _newest(project, coder.label)
+        assert back.id != coder.id and real.pane_facts(back.pane_id) is not None
+    # The person's own server: the same process, its session still there.
+    assert mine.run("display-message", "-p", "#{pid}").strip() == mine_pid
+    assert mine.list_sessions() == ["work"]
 
 
 @_NEEDS_TMUX
 def test_a_session_rlx_did_not_make_keeps_its_server_and_is_named(
-    scratch_sockets: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    fence: live_tmux.Fence,
 ) -> None:
     """On rlx's own socket, a session rlx did not make (a person's, opened by hand): the stop
     takes down the fleet's ``asq-`` session and leaves that one, and with it the server,
     saying so."""
-    real = TmuxServer("asq").at(scratch_sockets / "rlx")
-    monkeypatch.setattr(fleet_service, "server", lambda config=None: real)
-    try:
-        real.run("new-session", "-d", "-s", "asq-old", "--", "sleep", "600")
-        real.run("new-session", "-d", "-s", "notes", "--", "sleep", "600")
-        pid = quit_choices.server_pid()
+    real = fleet_service.server()
+    real.run("new-session", "-d", "-s", "asq-old", "--", "sleep", "600")
+    real.run("new-session", "-d", "-s", "notes", "--", "sleep", "600")
+    pid = quit_choices.server_pid()
 
-        stopped = quit_choices.stop_agents()
+    stopped = quit_choices.stop_agents()
 
-        assert stopped.server.state == "left" and stopped.server.sessions == ("notes",)
-        assert "notes" in stopped.server.said()
-        assert real.list_sessions() == ["notes"] and quit_choices.server_pid() == pid
-    finally:
-        _kill(real)
+    assert stopped.server.state == "left" and stopped.server.sessions == ("notes",)
+    assert "notes" in stopped.server.said()
+    assert real.list_sessions() == ["notes"] and quit_choices.server_pid() == pid
 
 
 @_NEEDS_TMUX
 def test_with_nothing_left_on_it_rlx_s_server_ends_and_another_runs_on(
-    scratch_sockets: Path, monkeypatch: pytest.MonkeyPatch
+    fence: live_tmux.Fence,
 ) -> None:
-    real = TmuxServer("asq").at(scratch_sockets / "rlx")
-    other = _server(scratch_sockets / "other")
-    monkeypatch.setattr(fleet_service, "server", lambda config=None: real)
-    try:
-        real.run("new-session", "-d", "-s", "asq-gone", "--", "sleep", "600")
-        other.run("new-session", "-d", "-s", "asq-not-rlx-s", "--", "sleep", "600")
+    real = fleet_service.server()
+    other = _server("other")
+    real.run("new-session", "-d", "-s", "asq-gone", "--", "sleep", "600")
+    other.run("new-session", "-d", "-s", "asq-not-rlx-s", "--", "sleep", "600")
 
-        stopped = quit_choices.stop_agents()
+    stopped = quit_choices.stop_agents()
 
-        assert stopped.server.state == "ended" and not real.answers()
-        assert other.list_sessions() == ["asq-not-rlx-s"], "another server is never rlx's"
-        none = quit_choices.stop_agents()
-        assert none.server.state == "none" and none.lines() == [
-            "no agent was running",
-            "rlx's tmux server was not running",
-        ]
-    finally:
-        _kill(real, other)
+    assert stopped.server.state == "ended" and not real.answers()
+    assert other.list_sessions() == ["asq-not-rlx-s"], "another server is never rlx's"
+    none = quit_choices.stop_agents()
+    assert none.server.state == "none" and none.lines() == [
+        "no agent was running",
+        "rlx's tmux server was not running",
+    ]
 
 
 def test_with_no_tmux_nothing_is_stopped_and_the_menu_says_why(
