@@ -603,7 +603,7 @@ def test_the_add_shows_what_it_did_as_news_and_only_trouble_as_a_warning(
     shown = SimpleNamespace(account=account, provider=None, detail=None, hooks_installed=True)
     accounts_cli._say_added(
         provider_slots.Added(status=shown, refreshed=True, notes=notes),  # type: ignore[arg-type]
-        kind="Ergo",
+        row=provider.ERGO_ROW,
     )
     lines = " ".join(capsys.readouterr().err.split())
     assert f"⚠ {trouble[0][:40]}" in lines and f"· {news[0][:40]}" in lines

@@ -568,8 +568,11 @@ def test_with_ergo_accounts_the_box_asks_what_the_key_is_for_and_replace_key_sen
 
 
 def test_the_pages_line_names_ergo_its_region_and_profile() -> None:
-    assert added_words(_added(9)) == "✓ added Ergo account 9 (us-west-2 · global.amazon.ergo-1.0)"
-    assert added_words(_added(9, refreshed=True)).startswith("✓ replaced the key of Ergo account 9")
+    """The kind as the add menu names it, its beta mark on it (reviewer-fu2, round 1, NIT 6)."""
+    said = added_words(_added(9))
+    assert said == "✓ added Amazon Ergo (beta) account 9 (us-west-2 · global.amazon.ergo-1.0)"
+    refreshed = added_words(_added(9, refreshed=True))
+    assert refreshed.startswith("✓ replaced the key of Amazon Ergo (beta) account 9"), refreshed
 
 
 def test_a_bridge_that_will_not_start_is_said_in_its_own_words() -> None:

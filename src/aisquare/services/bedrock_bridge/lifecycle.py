@@ -15,8 +15,8 @@ and is kept. Neither happens while a Claude Code session of the slot runs
 (``server.sessions_running``): its requests go to the bridge's port, so rlx never frees that
 port under it. An older rlx's bridge is kept until the sessions end, and one that does not
 answer is left running, with a :class:`BridgeError` that says why. A call of rlx's that fails
-on rlx's own side (no free port or file) says nothing about the bridge: it reads as a full
-bridge's answer, busy and never gone (:data:`OWN_SIDE`).
+on rlx's own side (no free port or file, a connect the system refuses) says nothing about the
+bridge: it reads as a full bridge's answer, busy and never gone (:func:`_own_side`).
 
 **Who starts it.** :func:`ensure_running`, which the provider calls at every launch onto an
 Ergo slot (the fleet's spawn, restart and switch, and a plain session rlx starts), before
@@ -303,34 +303,52 @@ places kept for rlx's own calls): busy, never gone. A listener that answers it i
 for a bridge that does not answer."""
 FULL_ANSWER: Final[dict[str, Any]] = {"full": True}
 """What :func:`_health` gives for a listener that answered :data:`FULL`."""
-OWN_SIDE: Final[frozenset[int]] = frozenset(
+BRIDGE_SIDE: Final[frozenset[int]] = frozenset(
     code
     for code in (
         getattr(errno, name, None)
         for name in (
-            "EADDRNOTAVAIL",
-            "EMFILE",
-            "ENFILE",
-            "ENOBUFS",
-            "ENOMEM",
-            "WSAEADDRNOTAVAIL",
-            "WSAEMFILE",
-            "WSAENOBUFS",
+            "ECONNREFUSED",
+            "ECONNRESET",
+            "ECONNABORTED",
+            "EPIPE",
+            "ESHUTDOWN",
+            "ETIMEDOUT",
+            "EINVAL",
+            "EPROTOTYPE",
+            "WSAECONNREFUSED",
+            "WSAECONNRESET",
+            "WSAECONNABORTED",
+            "WSAESHUTDOWN",
+            "WSAETIMEDOUT",
         )
     )
     if isinstance(code, int)
 )
-"""The errors of a call of rlx's own that failed on rlx's side: no free local port, no free
-file, no buffer or memory (the ``WSA`` ones as Windows says them). They say nothing about the
-bridge, so the call reads as a :data:`FULL` answer: busy, never gone. A refused connection or a
-timeout is the bridge's, and stays what it is."""
+"""The errors that are the listener's own answer, or its silence: nothing accepted the
+connection, it was reset, aborted or broken under the call (one the deadline cut off among
+them), or it timed out (the ``WSA`` ones as Windows says them). ``EINVAL`` and ``EPROTOTYPE``
+are a reset as macOS says it, to a call on a socket the listener has just reset (measured by
+reviewer-fu2: 410 of 12000 calls to a listener that resets every connection raised EINVAL).
+Every other error of a call of rlx's is rlx's own side (:func:`_own_side`)."""
+
+
+def _own_side(exc: OSError) -> bool:
+    """Whether a call of rlx's that raised ``exc`` failed on rlx's own side, saying nothing
+    about the bridge: no free local port, file, buffer or memory, a connect the system does
+    not allow (a firewall), a network it calls down. Any error with a number but the
+    listener's (:data:`BRIDGE_SIDE`), so one no list here names is never taken for a bridge
+    that is gone; such a call reads as a :data:`FULL` answer: busy, never gone. A timeout or a
+    hang-up has no number (``TimeoutError``, ``RemoteDisconnected``): the bridge's, and it
+    stays what it is."""
+    return exc.errno is not None and exc.errno not in BRIDGE_SIDE
 
 
 def _get(port: int, path: str, token: str | None = None) -> dict[str, Any] | None:
     """A bridge's JSON answer to ``GET path``, or ``None``: within one deadline for the whole
     answer (a listener that drips bytes is cut off at it, not held per read), and at most
     :data:`ANSWER_CAP` bytes of it; :data:`FULL_ANSWER` for a :data:`FULL`, and for a call that
-    failed on rlx's own side (:data:`OWN_SIDE`, or no thread for the deadline)."""
+    failed on rlx's own side (:func:`_own_side`, or no thread for the deadline)."""
     import http.client
     import socket
     import threading
@@ -359,7 +377,7 @@ def _get(port: int, path: str, token: str | None = None) -> dict[str, Any] | Non
         found: Any = json.loads(body)
         return found if isinstance(found, dict) else None
     except OSError as exc:
-        return dict(FULL_ANSWER) if exc.errno in OWN_SIDE else None
+        return dict(FULL_ANSWER) if _own_side(exc) else None
     except (http.client.HTTPException, ValueError, RecursionError):
         return None
     finally:
@@ -378,7 +396,7 @@ def _cut_off(sock: Any) -> None:
 
 def _post(port: int, token: str, path: str) -> int | None:
     """The status the bridge on ``port`` answers ``path`` with; ``None`` when it does not, and
-    :data:`FULL` when the call failed on rlx's own side (:data:`OWN_SIDE`)."""
+    :data:`FULL` when the call failed on rlx's own side (:func:`_own_side`)."""
     import http.client
 
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=HEALTH_TIMEOUT_S)
@@ -387,7 +405,7 @@ def _post(port: int, token: str, path: str) -> int | None:
         connection.request("POST", path, body=b"{}", headers=headers)
         return connection.getresponse().status
     except OSError as exc:
-        return FULL if exc.errno in OWN_SIDE else None
+        return FULL if _own_side(exc) else None
     except http.client.HTTPException:
         return None
     finally:

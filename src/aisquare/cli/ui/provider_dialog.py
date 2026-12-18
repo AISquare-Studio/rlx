@@ -403,14 +403,15 @@ def failure_words(error: BaseException | None) -> str:
 
 
 def added_words(added: provider_slots.Added) -> str:
-    """The Accounts page's line once a box answered: ``✓ added Ergo account 9 (us-west-2 ·
-    global.amazon.ergo-1.0)``."""
+    """The Accounts page's line once a box answered: ``✓ added Amazon Ergo (beta) account 9
+    (us-west-2 · global.amazon.ergo-1.0)``, the kind as the add menu names it, a beta one's
+    mark on it (reviewer-fu2's NIT 6)."""
     status = added.status
     provider = status.provider
     where = f" ({provider.region} · {provider.model})" if provider is not None else ""
-    short = provider.short if provider is not None else "Kimi"
+    kind = provider.shown if provider is not None else provider_core.KIMI_ROW.shown
     did = "replaced the key of" if added.refreshed else "added"
-    line = f"✓ {did} {short} account {status.account.slot}{where}"
+    line = f"✓ {did} {kind} account {status.account.slot}{where}"
     if not status.hooks_installed:
         line += " — rlx's hooks did not install into it"
     if not core.auto_selectable(status.account):
