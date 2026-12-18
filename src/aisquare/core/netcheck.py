@@ -1,18 +1,18 @@
-"""Whether this computer can find the Anthropic API again after a network outage (NR1).
+"""Whether this computer can find an agent's API again after a network outage (NR1).
 
-After an outage in which the router refused every name lookup, every agent rlx ran stayed
-stuck long after the rest of the Mac was back: macOS's resolver keeps a lookup that came back
-empty as a negative cache entry, and each empty answer while the entry stands doubles how long
-it is kept, up to about 75 minutes. The API's IPv4 entry was renewed late in the outage, so
-Claude Code went on failing with ``ENOTFOUND`` (then with an IPv6-only answer the Mac had no
-route for) while a browser, whose names were cached as found, worked. A reboot, a DNS flush or
-Wi-Fi off and on clears it; nothing in rlx did, and nothing said so.
+While a network refuses name lookups, macOS's resolver can keep a lookup that came back empty
+as a negative cache entry, and each further empty answer keeps it for longer, up to about 75
+minutes. A name asked for often during an outage can then stay "not found" after the network
+is back, while names cached as found keep working: every turn of an agent whose API is that
+name fails, and a DNS flush, Wi-Fi off and on or a reboot clears it.
 
 This module is the pure half: what is a network failure (:func:`network_failure`), the check
-(:func:`api_dns_state`: ``ok``, ``offline`` or ``stale``), the words each state says, and the
-flush a person may run (:func:`flush_argv`, :func:`flush_dns`). Who runs the check and picks
-the agents back up is ``services.net_back``'s. Everything here is stdlib, for the tray's
-process, which loads no config's models.
+(:func:`api_dns_state`: ``ok``, ``offline`` or ``stale`` for one API host, or ``proxied``
+where a proxy looks the name up and no local answer says anything), the words each state says,
+and the flush a person may run (:func:`flush_argv`, :func:`flush_dns`). Who runs the check and
+picks the agents back up is ``services.net_back``'s. Everything here is stdlib but the proxy's
+reading (``core.tls.https_proxy``, imported when a check runs), for the tray's process, which
+loads no config's models.
 
 The check asks the system resolver only, as Claude Code does: no packet to the LAN (no Local
 Network prompt) and no third-party DNS server. Its route test is a UDP ``connect()``, which
@@ -40,11 +40,19 @@ LOOKUP_SECONDS: Final = 5.0
 """How long one lookup may take before it counts as not found: a resolver that hangs in an
 outage holds no caller longer."""
 
-NetState = Literal["ok", "offline", "stale"]
+NetState = Literal["ok", "offline", "stale", "proxied"]
 OK: Final = "ok"
 OFFLINE: Final = "offline"
 STALE: Final = "stale"
-STATES: Final = (OK, OFFLINE, STALE)
+PROXIED: Final = "proxied"
+"""Not checked: requests to the host go through a proxy (``HTTPS_PROXY``), which looks the name
+up itself, so what this computer's resolver says of it means nothing."""
+STATES: Final = (OK, OFFLINE, STALE, PROXIED)
+SETTLED: Final = (OK, PROXIED)
+"""The states nothing waits out: the API is found, or rlx cannot judge it (a proxy's)."""
+UNKNOWN: Final = "unknown"
+"""What a row says of a network failure whose API host rlx does not know (``net_back.api_host``):
+never checked, and never continued by rlx; the person retries it."""
 
 Address = tuple[int, str]
 """An address a lookup found: its family (``socket.AF_INET`` or ``AF_INET6``) and the text."""
@@ -111,6 +119,20 @@ def _system_route(family: int, address: str) -> bool:
     return True
 
 
+def _proxy_for(host: str) -> str | None:
+    """The proxy a request to ``host`` goes through (``core.tls.https_proxy``: ``HTTPS_PROXY``,
+    ``NO_PROXY`` honoured), else ``None``; ``None`` too when it cannot be read. The suite
+    replaces this (``tests/conftest.py::no_real_dns``)."""
+    try:
+        from aisquare.core import tls
+    except ImportError:  # pragma: no cover - the package is whole wherever this runs
+        return None
+    try:
+        return tls.https_proxy(host)
+    except Exception:  # a proxy setting that does not read is no proxy to judge by
+        return None
+
+
 def _bounded(lookup: Lookup, host: str, seconds: float) -> list[Address]:
     """``lookup(host)`` in a thread of its own, at most ``seconds``: empty when it fails or
     outlives them (the thread is a daemon, and ends with its lookup)."""
@@ -135,12 +157,16 @@ def api_dns_state(
     seconds: float = LOOKUP_SECONDS,
     host: str = API_HOST,
     controls: Sequence[str] = CONTROL_HOSTS,
+    proxy: Callable[[str], str | None] | None = None,
 ) -> NetState:
-    """Whether the API can be found from here: :data:`OK` when it has an IPv4 address, or an
-    IPv6 address this computer can route; :data:`STALE` when it cannot, but a control name is
-    found (the outage is over and the resolver still remembers the API as not found);
-    :data:`OFFLINE` when nothing is found. Each lookup is bounded by ``seconds``; never raises.
-    """
+    """Whether the API at ``host`` can be found from here: :data:`OK` when it has an IPv4
+    address, or an IPv6 address this computer can route; :data:`STALE` when it cannot, but a
+    control name is found (the outage is over and the resolver still remembers the API as not
+    found); :data:`OFFLINE` when nothing is found; :data:`PROXIED`, with nothing looked up, when
+    requests to ``host`` go through a proxy (``proxy``, :func:`_proxy_for`). Each lookup is
+    bounded by ``seconds``; never raises."""
+    if (proxy or _proxy_for)(host):
+        return PROXIED
     look = lookup or _system_lookup
     routes = route or _system_route
     for family, address in _bounded(look, host, seconds):
@@ -172,6 +198,15 @@ CONTINUE_LINE: Final = "The network is back. Continue where you left off."
 """What an agent left waiting on a network failure is told once the API can be found again
 (``services.net_back``)."""
 FLUSH_LABEL: Final = "Flush DNS"
+WAITS_DETAIL: Final = "waits for the network"
+"""A row's words while the network is down (``FleetAgentStatus.detail``): rlx picks the agent up
+by itself once it is back, so it is no need of the person's (``services.needs``)."""
+PROXIED_DETAIL: Final = "rlx doesn't check the network behind a proxy"
+"""A row's words for a network failure whose requests go through a proxy: rlx does not judge
+the network there (:data:`PROXIED`), and does not continue the agent; the person retries it."""
+UNKNOWN_DETAIL: Final = "rlx doesn't know its API's address, so it won't retry it"
+"""A row's words for a network failure of an agent whose API host rlx does not know
+(:data:`UNKNOWN`): it is never continued by rlx."""
 
 
 def computer(platform: str = sys.platform) -> str:
@@ -183,11 +218,11 @@ def computer(platform: str = sys.platform) -> str:
     return "this computer"
 
 
-def stale_said(platform: str = sys.platform) -> str:
-    """What the app's toast says while the API is remembered as not found: what happened, and
-    what clears it here."""
+def stale_said(platform: str = sys.platform, host: str = API_HOST) -> str:
+    """What the app's toast says while the API at ``host`` is remembered as not found: what
+    happened, and what clears it here."""
     what = (
-        f"You're back online, but {computer(platform)} still remembers {API_HOST} as "
+        f"You're back online, but {computer(platform)} still remembers {host} as "
         "'not found' from the outage"
     )
     if platform == "darwin":
@@ -200,13 +235,14 @@ def stale_said(platform: str = sys.platform) -> str:
     return f"{what}. Turn Wi-Fi off and on, or flush its DNS cache."
 
 
-def said(state: str, platform: str = sys.platform) -> str | None:
-    """The app's toast for ``state``: :data:`OFFLINE_SAID`, :func:`stale_said` or
-    :data:`BACK_SAID`; ``None`` for a state it does not know."""
+def said(state: str, platform: str = sys.platform, host: str = API_HOST) -> str | None:
+    """The app's toast for ``state``: :data:`OFFLINE_SAID`, :func:`stale_said` (naming
+    ``host``) or :data:`BACK_SAID`; ``None`` for :data:`PROXIED`, which rlx does not judge, and
+    for a state it does not know."""
     if state == OFFLINE:
         return OFFLINE_SAID
     if state == STALE:
-        return stale_said(platform)
+        return stale_said(platform, host)
     if state == OK:
         return BACK_SAID
     return None
@@ -215,7 +251,7 @@ def said(state: str, platform: str = sys.platform) -> str | None:
 # --- the flush (people only) ----------------------------------------------------------------------
 
 FLUSH_PROMPT: Final = (
-    f"rlx wants to flush your Mac's DNS cache, which still remembers {API_HOST} as not found."
+    "rlx wants to flush your Mac's DNS cache, which still remembers your agents' API as not found."
 )
 """What macOS's password prompt says above its own line."""
 _MAC_FLUSH: Final = "dscacheutil -flushcache; killall -HUP mDNSResponder"
@@ -300,12 +336,11 @@ def flush_dns(
     return Flushed(False, f"The DNS flush failed: {output or f'exit status {status}'}")
 
 
-def after_flush_said(state: str, platform: str = sys.platform) -> str:
-    """What is said once a flush ran and the check ran again."""
-    if state == OK:
+def after_flush_said(state: str, platform: str = sys.platform, host: str = API_HOST) -> str:
+    """What is said once a flush ran and the check ran again (of ``host``, the one still
+    remembered as not found, if any is)."""
+    if state in SETTLED:
         return f"DNS flushed. {BACK_SAID}"
     if state == OFFLINE:
         return f"DNS flushed. {OFFLINE_SAID}"
-    return (
-        f"DNS flushed, but {computer(platform)} still can't find {API_HOST}. Turn Wi-Fi off and on."
-    )
+    return f"DNS flushed, but {computer(platform)} still can't find {host}. Turn Wi-Fi off and on."

@@ -19,9 +19,12 @@ only when rlx itself failed and a person has to act; waiting is never a need. Th
   before its first hook, a first message no turn took (``unsent``), and a Claude Code dialog
   its screen reader does not know (Teach auto mode). Its row says which (:func:`waiting_said`).
 - ``failed``: an agent whose turn ended on an API error (a login that expired, credit run out,
-  the API overloaded past Claude Code's retries) and that has waited at its prompt since:
-  nothing retries it (RA3, ``FleetAgentStatus.turn_failed``). It clears with the next turn's
-  first hook, or the agent's end.
+  the API overloaded past Claude Code's retries) and that has waited at its prompt since
+  (RA3, ``FleetAgentStatus.turn_failed``). Nothing retries it, but a turn that failed on the
+  network, which rlx continues once its API can be found again (NR1, ``services.net_back``):
+  while its API's network is down that one is no need (rlx picks it up; its row says it
+  waits), and once the Mac only remembers the API as not found, the flush is the person's. It
+  clears with the next turn's first hook, or the agent's end.
 - ``handover``: an agent at its usage limit whose automatic hand-over failed with no reset to
   resume at (#104, ``FleetAgentStatus.handover_failed``).
 - ``not_restarted``: an agent a hand-over stopped and whose replacement did not start, with
@@ -200,7 +203,7 @@ def agent_need(status: FleetAgentStatus, *, now: datetime | None = None) -> str 
     grace (``fleet.HANDOVER_GRACE``)."""
     if status.state == "attention":
         return WAITING
-    if status.turn_failed is not None:
+    if status.turn_failed is not None and not _waits_for_the_network(status):
         return FAILED
     if status.handover_failed:
         return HANDOVER
@@ -210,6 +213,14 @@ def agent_need(status: FleetAgentStatus, *, now: datetime | None = None) -> str 
     if failed is None or _moving(status, now):
         return None
     return failed
+
+
+def _waits_for_the_network(status: FleetAgentStatus) -> bool:
+    """A turn that failed on the network while its API's network is down (NR1): rlx continues
+    it once the network is back (``services.net_back``), so it waits on nothing of the
+    person's; its row says it waits (``netcheck.WAITS_DETAIL``)."""
+    failure = status.turn_failed or ""
+    return status.net == netcheck.OFFLINE and netcheck.network_failure(failure)
 
 
 def waiting_said(status: FleetAgentStatus) -> str:
@@ -271,14 +282,16 @@ def failed_turn_said(
     refused, and a new one goes in on the Accounts page (its row's *Replace key*). A sign-in in
     its pane would put an Anthropic login into the slot (RR1 of 0.10.3, MINOR 8).
 
-    A failure that was the network's (NR1, ``net``: what the network check found while the
-    outage lasts, ``FleetAgentStatus.net``) says what holds it: offline, it waits, and rlx picks
-    it up once the network is back (``services.net_back``); back online with the Mac still
-    remembering the API as not found, a DNS flush is the one thing to do (the app's
-    command palette, the menu bar). Once the network is back it is a turn to retry again."""
+    A failure that was the network's (NR1, ``net``: what the network check found of its own
+    API's host while the outage lasts, ``FleetAgentStatus.net``) says what holds it: offline, it
+    waits, and rlx picks it up once the network is back (``services.net_back``; no need then, so
+    these words are its row's, not the lane's); back online with the Mac still remembering the
+    API as not found, a DNS flush is the one thing to do (the app's command palette, the menu
+    bar). Behind a proxy, for an API whose host rlx does not know, and once the network is back,
+    it is a turn to retry again."""
     if net in (netcheck.OFFLINE, netcheck.STALE) and netcheck.network_failure(failure):
         if net == netcheck.OFFLINE:
-            return f"{label} waits for the network"
+            return f"{label} {netcheck.WAITS_DETAIL}"
         return f"{label} can't find the API: flush DNS"
     error = failure.split(":", 1)[0].strip()
     if _SIGNED_OUT.search(error):

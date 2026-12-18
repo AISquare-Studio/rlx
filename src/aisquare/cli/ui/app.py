@@ -839,7 +839,7 @@ def _read_fleet(
                     board_seq, tasks_done = read_done(store, done_after)
             # NR1: the outage's record, and whether this asq ticks it (one read each).
             net = net_back.read_net_record(store)
-            net_due = nudges and net_back.has_marks(store)
+            net_due = nudges and net_back.tick_due(store, net)
     except Exception as exc:  # the store is briefly unavailable — keep what is shown
         return _FleetRead(capturing, error=f"{type(exc).__name__}: {exc}")
     many = fleet_service.list_agents_many(listings)
@@ -881,10 +881,12 @@ def _read_fleet(
     )
 
 
-def net_toast(state: str, platform: str = sys.platform) -> str | None:
-    """The app's toast for an outage's ``state`` (NR1, ``netcheck.said``), the stale one saying
-    where *Flush DNS* is where rlx has one."""
-    said = netcheck.said(state, platform)
+def net_toast(
+    state: str, platform: str = sys.platform, host: str = netcheck.API_HOST
+) -> str | None:
+    """The app's toast for an outage's ``state`` (NR1, ``netcheck.said``), the stale one naming
+    ``host`` and saying where *Flush DNS* is where rlx has one; none behind a proxy."""
+    said = netcheck.said(state, platform, host)
     if said is not None and state == netcheck.STALE and netcheck.can_flush(platform):
         return f"{said} Press F1 and choose {netcheck.FLUSH_LABEL}."
     return said
@@ -2253,7 +2255,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 return  # never said it was down: nothing to say it is back
         elif not record.open:
             return
-        said = net_toast(record.state)
+        said = net_toast(record.state, host=record.stale_host)
         if said is None:
             return
         self._net_said.add(key)
@@ -2277,15 +2279,16 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if not flushed.ok:
             self.call_from_thread(self.notify, flushed.said, severity="warning", timeout=10)
             return
-        state = net_back.check_after_flush()
-        self.call_from_thread(self._flushed, state)
+        found = net_back.check_after_flush()
+        self.call_from_thread(self._flushed, found)
 
-    def _flushed(self, state: str) -> None:
-        if self._net is not None and state == netcheck.OK:
-            self._net_said.add((self._net.episode, state))  # said here: no second "back"
+    def _flushed(self, found: net_back.FlushCheck) -> None:
+        back = found.state in netcheck.SETTLED
+        if self._net is not None and back:
+            self._net_said.add((self._net.episode, netcheck.OK))  # said here: no second "back"
         self.notify(
-            netcheck.after_flush_said(state),
-            severity="information" if state == netcheck.OK else "warning",
+            netcheck.after_flush_said(found.state, host=found.host),
+            severity="information" if back else "warning",
             timeout=10,
         )
 
@@ -2671,7 +2674,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if self._net is not None and self._net.stale and netcheck.can_flush():
             yield SystemCommand(
                 netcheck.FLUSH_LABEL,
-                f"Forget the 'not found' {netcheck.computer()} remembers for {netcheck.API_HOST}"
+                f"Forget the 'not found' {netcheck.computer()} remembers for {self._net.stale_host}"
                 + (" (asks for your password)" if sys.platform == "darwin" else ""),
                 self.action_flush_dns,
             )

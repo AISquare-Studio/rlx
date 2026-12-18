@@ -541,7 +541,8 @@ class NetPart:
     """Agents left waiting by a network outage (NR1): ``net_back.tick_net_back``, which reads
     whether any agent waits on a turn that failed on the network, checks then whether the API
     can be found, and types each one's continue once it can. Its record (``dns`` in the
-    status) is what the menu bar's *Flush DNS* shows for. In a worker of its own, as power
+    status, and ``host``, the API a stale outage remembers as not found) is what the menu bar's
+    *Flush DNS* shows for, and checks again after it. In a worker of its own, as power
     saver's tick: typing into panes takes seconds, which would hold every other part."""
 
     name = "net"
@@ -590,7 +591,10 @@ class NetPart:
             return PartHealth("ok", "ticked")
         record = ticked.record
         dns = record.state if record is not None and record.open else None
-        return PartHealth("ok", ticked.said(), extra={"dns": dns, "waiting": ticked.waiting})
+        # The host a stale outage's words name, for the menu bar's flush to check again.
+        host = record.stale_host if record is not None and record.stale else None
+        extra = {"dns": dns, "host": host, "waiting": ticked.waiting}
+        return PartHealth("ok", ticked.said(), extra=extra)
 
     def stop_part(self) -> None:
         """Waits for a tick still running, at most :data:`POWER_SAVER_STOP_WAIT`."""

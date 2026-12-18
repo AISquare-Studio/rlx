@@ -4756,7 +4756,7 @@ failures that line folds, and the continues ``services.net_back`` typed for it
 (:func:`hook_stop`), at a failure that is not the network's, and with the agent's row."""
 NET_FOLD_WINDOW: Final = timedelta(hours=1)
 """How long after an agent's last network failure the next one is folded into the same line:
-an outage that failed one agent 90 times wrote 90 lines."""
+without it, an outage would write one line for every retry that fails."""
 NET_COUNT_META: Final = "network_failures"
 """A folded ``turn_failed`` line's ``meta``: how many failures it stands for."""
 

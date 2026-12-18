@@ -98,6 +98,9 @@ class Summary:
     dns_stale: bool = False
     """The service's network check (NR1, its ``net`` part's ``dns``) says the outage is over and
     the Mac still remembers the API as not found: *Flush DNS…* shows."""
+    dns_host: str | None = None
+    """The API host that stale outage remembers as not found (its ``net`` part's ``host``): what
+    the flush checks again."""
 
     @property
     def count(self) -> int:
@@ -126,7 +129,14 @@ def summary_of(record: Mapping[str, Any] | None) -> Summary:
         accounts=_whole(accounts),
         running_count=_whole(total),
         dns_stale=isinstance(net, Mapping) and net.get("dns") == netcheck.STALE,
+        dns_host=_net_host(net),
     )
+
+
+def _net_host(net: object) -> str | None:
+    """The ``host`` a status's ``net`` part names, when it names one."""
+    host = net.get("host") if isinstance(net, Mapping) else None
+    return host if isinstance(host, str) and host.strip() else None
 
 
 def _whole(value: object) -> int | None:
@@ -563,9 +573,12 @@ class Tray:
         if not flushed.ok:
             self.error = flushed.said
             return
-        state = netcheck.api_dns_state()
+        host = self.summary().dns_host or netcheck.API_HOST
+        state = netcheck.api_dns_state(host=host)
         self.error = (
-            None if state == netcheck.OK else netcheck.after_flush_said(state, self.platform)
+            None
+            if state in netcheck.SETTLED
+            else netcheck.after_flush_said(state, self.platform, host)
         )
 
     def open_rlx(self) -> None:

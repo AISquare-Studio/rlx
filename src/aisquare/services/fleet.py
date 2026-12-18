@@ -49,7 +49,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType, ModuleType
-from typing import Any, Literal, NoReturn, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, TypeVar
 
 from aisquare.core import agents as agent_core
 from aisquare.core import (
@@ -193,6 +193,9 @@ from aisquare.services.delivery import pane_write as pane_write
 from aisquare.services.delivery import pane_writes as pane_writes
 from aisquare.services.delivery import pasted_unsent as pasted_unsent
 from aisquare.services.delivery import prompt_typed_json as prompt_typed_json
+
+if TYPE_CHECKING:
+    from aisquare.services.net_back import NetRecord
 
 FLEET_ROLES: tuple[str, ...] = ("manager", "coder", "tester", "reviewer", "validator", "ui-tester")
 """The fleet's own roles (§3.3). Any harness or ``team bind`` role is accepted too."""
@@ -11520,9 +11523,10 @@ class _Listing:
     """The paused rows auto-stop parked (AS1, :func:`auto_parked`), by row id, each with what
     the listing says of it: :data:`DONE_DETAIL`, or :data:`DONE_CLOSED_DETAIL` once its task
     closed (:func:`_parked_rows`)."""
-    net: str | None = None
-    """What the network check found while an outage lasts (NR1, ``net_back.NetRecord``), read
-    only when a turn failed: ``FleetAgentStatus.net`` of a row whose failure was the network's."""
+    net: NetRecord | None = None
+    """The network outage's record (NR1, ``net_back.NetRecord``), read only when a turn failed:
+    a row whose failure was the network's says what the newest check of its own API's host
+    found (``net_back.row_net``: ``FleetAgentStatus.net`` and its ``detail``)."""
 
 
 NOT_RESTARTED_WINDOW = timedelta(hours=1)
@@ -11648,13 +11652,27 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
     )
 
 
-def _net_now(store: ContextStore) -> str | None:
-    """What the network check found while an outage lasts (NR1), for the rows whose turn failed
-    on the network; ``None`` with no outage open, or no check yet."""
+def _net_now(store: ContextStore) -> NetRecord | None:
+    """The network outage's record (NR1), for the rows whose turn failed on the network; ``None``
+    before any."""
     from aisquare.services import net_back  # lazy: read only when a turn failed
 
-    record = net_back.read_net_record(store)
-    return record.state if record is not None and record.open else None
+    return net_back.read_net_record(store)
+
+
+def _with_net(status: FleetAgentStatus, failure: str, record: NetRecord | None) -> FleetAgentStatus:
+    """``status`` with its failed turn (RA3), and, for one that was the network's (NR1), what its
+    own API's host is found to be (``net_back.row_net``): ``net``, and the row's words in its
+    ``detail`` where it has none (it waits for the network; rlx won't retry it, and why)."""
+    if not netcheck.network_failure(failure):
+        return status.model_copy(update={"turn_failed": failure, "net": None})
+    from aisquare.services import net_back  # lazy: only for a turn that failed on the network
+
+    net, detail = net_back.row_net(status.agent, record)
+    update: dict[str, Any] = {"turn_failed": failure, "net": net}
+    if detail is not None and status.detail is None:
+        update["detail"] = detail
+    return status.model_copy(update=update)
 
 
 def _parked_rows(store: ContextStore, agents: Sequence[FleetAgent]) -> dict[str, str]:
@@ -11909,9 +11927,7 @@ def _with_session_failures(
             and session.state == "waiting"
             and session.id in listing.failed_turns
         ):
-            failure = listing.failed_turns[session.id]
-            net = listing.net if netcheck.network_failure(failure) else None
-            status = status.model_copy(update={"turn_failed": failure, "net": net})
+            status = _with_net(status, listing.failed_turns[session.id], listing.net)
         flagged.append(status)
     return flagged
 

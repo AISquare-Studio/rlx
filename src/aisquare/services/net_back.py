@@ -7,18 +7,26 @@ service (``service_host.NetPart``) or, where none runs, by the app (``cli.ui.app
 
 - reads which agents wait on such a failure (:func:`waiting_on_the_network`: the
   ``team.NET_WAIT`` marks ``team.hook_stop_failure`` leaves, one indexed read when there are
-  none, which is every tick but an outage's);
-- while one does, checks whether the API can be found (``netcheck.api_dns_state``) at most every
-  :data:`CHECK_SECONDS`, and keeps the answer for the app, the menu bar and the rows
-  (:data:`STATE_KEY`, :class:`NetRecord`): ``offline``, ``stale`` (the Mac still remembers the
-  API as not found, which a DNS flush clears) or ``ok``;
-- once it is ``ok``, types :data:`~aisquare.core.netcheck.CONTINUE_LINE` into each agent still
-  waiting on its failure: once per failed turn, at most :data:`TRIES_PER_LINE` times for one
-  folded line (a block the check cannot see, a firewall's, would loop for ever otherwise), never
-  into a pane with a dialog or a draft (``fleet.quiet_prompt_refusal``, and the typing's own
-  guard), never once a newer hook says the agent moved on; and notes it on the board.
+  none and no outage is open, which is every tick but an outage's);
+- judges each agent by its own API's host (:func:`api_host`: the Anthropic API, a Kimi key
+  slot's endpoint, an Ergo slot's Bedrock Region behind its bridge). One whose host rlx does
+  not know is never checked nor continued, and its row says why (:func:`row_net`);
+- while one waits, and while an outage stays open on a host not found yet (a person who
+  retried an agent by hand leaves none waiting, and the app must still learn it is back),
+  checks each such host (``netcheck.api_dns_state``) at most every :data:`CHECK_SECONDS`, and
+  keeps the answers for the app, the menu bar and the rows (:data:`STATE_KEY`,
+  :class:`NetRecord`): ``offline``, ``stale`` (the Mac still remembers the API as not found,
+  which a DNS flush clears), ``ok``, or ``proxied`` (a proxy looks the name up: not judged);
+- once an agent's host is ``ok`` on a check newer than its failure, types
+  :data:`~aisquare.core.netcheck.CONTINUE_LINE` into it: once per failed turn, at most
+  :data:`TRIES_PER_LINE` times for one folded line (a block the check cannot see, a
+  firewall's, would loop for ever otherwise), never into a pane with a dialog or a draft
+  (``fleet.quiet_prompt_refusal``, and the typing's own guard), never once a newer hook says
+  the agent moved on; and notes it on the board. A line that went in but was not sent, or that
+  tmux may still type, is never typed again: the board says which.
 
-Nothing runs the check while no agent waits on the network: the steady state costs one read.
+Nothing runs a check while no agent waits on the network and no outage is open: the steady
+state costs one read.
 """
 
 from __future__ import annotations
@@ -26,20 +34,21 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Any, Final
 
 from aisquare.core import netcheck
 from aisquare.core.store import ContextStore, store_session
-from aisquare.models import FleetAgent, TeamSession
+from aisquare.models import FleetAgent, TeamEvent, TeamSession
 from aisquare.services import team as team_service
 
 _log = logging.getLogger(__name__)
 
 CHECK_SECONDS: Final = 30.0
-"""The check runs at most this often, and only while an agent waits on the network."""
+"""A check runs at most this often, and only while an agent waits on the network or an outage
+stays open on a host not found yet."""
 TICK_SECONDS: Final = 5.0
 """How often the service looks for agents waiting on the network: one read while none does."""
 TRIES_PER_LINE: Final = 3
@@ -49,15 +58,35 @@ STATE_KEY: Final = "net-state"
 
 
 @dataclass(frozen=True)
+class HostCheck:
+    """One API host's newest check: what it found (``netcheck.STATES``), and when it ran."""
+
+    state: str
+    checked_at: datetime
+
+
+def headline(hosts: Mapping[str, HostCheck]) -> str | None:
+    """An outage's one state, for the toasts, the menu bar and the palette, from its hosts':
+    ``offline`` (nothing is found, whichever host), else ``stale`` (a flush helps one), else
+    ``ok``, else ``proxied``; ``None`` before a check."""
+    states = {seen.state for seen in hosts.values()}
+    order = (netcheck.OFFLINE, netcheck.STALE, netcheck.OK, netcheck.PROXIED)
+    return next((state for state in order if state in states), None)
+
+
+@dataclass(frozen=True)
 class NetRecord:
-    """One outage as rlx saw it: ``episode`` names it (a new one each time an agent is first
-    found waiting on the network); ``state`` is the newest check's (``None`` before the first);
-    ``checked_at`` when it ran; ``open`` while an agent still waits on the network."""
+    """One outage as rlx saw it: ``episode`` names it (a new one each time a check is due with
+    none open); ``hosts``, each checked API host's newest answer; ``state``, their
+    :func:`headline` (``None`` before the first check); ``checked_at``, when the newest check
+    was taken; ``open`` until no agent waits on the network and every host checked is found
+    (or behind a proxy)."""
 
     episode: str
     state: str | None = None
     checked_at: datetime | None = None
     open: bool = True
+    hosts: Mapping[str, HostCheck] = field(default_factory=dict)
 
     def dumps(self) -> str:
         return json.dumps(
@@ -66,13 +95,18 @@ class NetRecord:
                 "state": self.state,
                 "checked_at": None if self.checked_at is None else self.checked_at.isoformat(),
                 "open": self.open,
+                "hosts": {
+                    host: {"state": seen.state, "checked_at": seen.checked_at.isoformat()}
+                    for host, seen in self.hosts.items()
+                },
             },
             sort_keys=True,
         )
 
     @classmethod
     def loads(cls, raw: str | None) -> NetRecord | None:
-        """The record ``raw`` holds; ``None`` for none, or one that does not read."""
+        """The record ``raw`` holds; ``None`` for none, or one that does not read. A host whose
+        entry does not read is left out."""
         if not raw:
             return None
         try:
@@ -84,15 +118,45 @@ class NetRecord:
                 state if state in netcheck.STATES else None,
                 None if checked is None else datetime.fromisoformat(checked),
                 bool(data.get("open", True)),
+                _hosts(data.get("hosts")),
             )
         except (ValueError, TypeError, KeyError, AttributeError):
             return None
 
     @property
     def stale(self) -> bool:
-        """The outage is over and the Mac still remembers the API as not found: what the menu
+        """The outage is over and the Mac still remembers an API as not found: what the menu
         bar's and the app's *Flush DNS* are offered for."""
         return self.open and self.state == netcheck.STALE
+
+    @property
+    def stale_host(self) -> str:
+        """The host the words name while :attr:`stale`: the Anthropic API's when it is one of
+        them, else the first; the Anthropic API's when none is."""
+        stale = sorted(
+            (host for host, seen in self.hosts.items() if seen.state == netcheck.STALE),
+            key=lambda host: (host != netcheck.API_HOST, host),
+        )
+        return stale[0] if stale else netcheck.API_HOST
+
+    @property
+    def settled(self) -> bool:
+        """Whether every host checked is found or behind a proxy: nothing left to wait out."""
+        return all(seen.state in netcheck.SETTLED for seen in self.hosts.values())
+
+
+def _hosts(raw: Any) -> dict[str, HostCheck]:
+    found: dict[str, HostCheck] = {}
+    if not isinstance(raw, Mapping):
+        return found
+    for host, entry in raw.items():
+        try:
+            state = entry["state"]
+            if state in netcheck.STATES:
+                found[str(host)] = HostCheck(state, datetime.fromisoformat(entry["checked_at"]))
+        except (ValueError, TypeError, KeyError):
+            continue
+    return found
 
 
 def read_net_record(store: ContextStore) -> NetRecord | None:
@@ -100,15 +164,112 @@ def read_net_record(store: ContextStore) -> NetRecord | None:
     return NetRecord.loads(store.get_meta(STATE_KEY))
 
 
+def tick_due(store: ContextStore, record: NetRecord | None) -> bool:
+    """Whether a tick has anything to look at: an agent waits on a network failure, or an outage
+    is open (the app's pick, as :func:`tick_net_back` asks it). One read when neither."""
+    return (record is not None and record.open) or has_marks(store)
+
+
+# --- whose API, where ---------------------------------------------------------------------------
+
+
+def api_host(agent: FleetAgent) -> str | None:
+    """The host ``agent``'s model requests go to, as rlx knows it: the provider its session ran
+    on (``LaunchSpec.provider``) over its slot's now, as a hand-over reads it. The Anthropic API
+    for Claude Code on its own provider; a Kimi key slot's endpoint (``api.kimi.ai``); Bedrock's
+    runtime in an Ergo slot's Region (``bedrock-runtime.us-west-2.amazonaws.com``), which its
+    bridge calls. ``None`` where rlx does not know it: an agent that is not Claude Code, whose
+    API is its own, and a session recorded on another provider that neither its slot nor its
+    record places (a Kimi slot since removed)."""
+    from aisquare.core.agent_adapters import DEFAULT_AGENT, claude_provider
+    from aisquare.services import account_provider
+
+    harness = agent.agent or DEFAULT_AGENT
+    if not claude_provider.hosts(harness):
+        return None
+    ran = account_provider.ran_on(agent.launch_spec)
+    if ran == account_provider.OWN_KEY:
+        return netcheck.API_HOST
+    routed = account_provider.of_slot(harness, agent.account_slot)
+    if routed is None:
+        return netcheck.API_HOST if ran is None else _recorded_host(ran)
+    if _runs_on_its_slot(ran, routed.provider.key):
+        return routed.host
+    return _recorded_host(ran)
+
+
+def _runs_on_its_slot(ran: str | None, key: str) -> bool:
+    """Whether a session recorded as ``ran`` (``kimi``, ``ergo@us-west-2/global``) runs where a
+    slot keyed ``key`` sends: one provider, and one place where the record keeps one."""
+    if ran is None:
+        return True
+    name, _, place = ran.partition("@")
+    slot_name, _, slot_place = key.partition("@")
+    return name == slot_name and (not place or place == slot_place)
+
+
+def _recorded_host(ran: str | None) -> str | None:
+    """The host a session's record alone places: an Ergo route's Region (its Bedrock runtime), a
+    Kimi record that names its region; ``None`` for one that does not say."""
+    from aisquare.core.agent_adapters import claude_provider
+
+    if ran is None:
+        return None
+    name, _, place = ran.partition("@")
+    region = place.partition("/")[0]
+    if name == claude_provider.ERGO and region:
+        url = claude_provider.bedrock_url(region)
+        return None if url is None else claude_provider.host(url)
+    if name == claude_provider.KIMI and region in claude_provider.REGIONS:
+        return claude_provider.host(claude_provider.REGIONS[region])
+    return None
+
+
+def _api_host_or_none(agent: FleetAgent) -> str | None:
+    """:func:`api_host`, or ``None`` when its slot cannot be read: never the tick's end."""
+    try:
+        return api_host(agent)
+    except Exception:
+        _log.warning("could not tell where %s's API is", agent.label, exc_info=True)
+        return None
+
+
+def row_net(agent: FleetAgent, record: NetRecord | None) -> tuple[str | None, str | None]:
+    """What a row whose turn failed on the network says (``FleetAgentStatus.net`` and its
+    ``detail``), by its own API's host: while an outage is open, what the newest check of that
+    host found (``offline``: it waits, and the row says so, as no need: rlx picks it up;
+    ``stale``: the flush is the person's; ``proxied``: not judged, the person retries it); a host
+    rlx does not know, :data:`~aisquare.core.netcheck.UNKNOWN`, and why it is never retried by
+    rlx. ``(None, None)`` before a check of its host, and once the outage is over."""
+    host = _api_host_or_none(agent)
+    if host is None:
+        return netcheck.UNKNOWN, netcheck.UNKNOWN_DETAIL
+    seen = record.hosts.get(host) if record is not None and record.open else None
+    if seen is None:
+        return None, None
+    if seen.state == netcheck.OFFLINE:
+        return netcheck.OFFLINE, netcheck.WAITS_DETAIL
+    if seen.state == netcheck.PROXIED:
+        return netcheck.PROXIED, netcheck.PROXIED_DETAIL
+    return seen.state, None
+
+
+# --- who waits ------------------------------------------------------------------------------------
+
+
 @dataclass(frozen=True)
 class Waiting:
     """An agent waiting at its prompt on a turn that failed on the network: its row, its
-    session, and its mark as read (``raw``, for the compare-and-set that takes a continue)."""
+    session, its mark as read (``raw``, for the compare-and-set that takes a continue), when its
+    failure was written (``failed_at``, its folded line's newest), and its API's host
+    (:func:`api_host`; ``None``: rlx does not know it, and never continues it)."""
 
     agent: FleetAgent
     session: TeamSession
     raw: str
     wait: team_service.NetWait
+    failed_at: datetime
+    host: str | None
 
     @property
     def key(self) -> str:
@@ -148,19 +309,26 @@ def waiting_on_the_network(
         ):
             store.delete_meta(key, expected=raw)
             continue
-        if _waits_on(store, agent, session, wait):
-            found.append(Waiting(agent, session, raw, wait))
+        failed = _waits_on(store, agent, session, wait)
+        if failed is not None:
+            found.append(
+                Waiting(agent, session, raw, wait, failed.created_at, _api_host_or_none(agent))
+            )
     return found
 
 
 def _waits_on(
     store: ContextStore, agent: FleetAgent, session: TeamSession, wait: team_service.NetWait
-) -> bool:
+) -> TeamEvent | None:
+    """The mark's failure, while ``session`` still waits on it; else ``None``."""
     if session.state != "waiting":
-        return False
+        return None
     since = max(agent.created_at, session.last_seen_at)
     failed = store.newest_session_event(session.project_id, session.id, "turn_failed", since=since)
-    return failed is not None and failed.seq == wait.seq
+    return failed if failed is not None and failed.seq == wait.seq else None
+
+
+# --- the tick -------------------------------------------------------------------------------------
 
 
 @dataclass
@@ -173,9 +341,11 @@ class Ticked:
     told: list[str] = field(default_factory=list)
 
     def said(self) -> str:
+        state = self.record.state if self.record is not None and self.record.open else None
         if not self.waiting:
+            if state in (netcheck.OFFLINE, netcheck.STALE):
+                return f"no agent waits on the network, which is still {state}: checking it"
             return "no agent waits on the network"
-        state = self.record.state if self.record is not None else None
         agents = f"{self.waiting} agent{'s' if self.waiting != 1 else ''} wait"
         if state == netcheck.STALE:
             return f"{agents} on the network: the API is remembered as not found"
@@ -183,10 +353,13 @@ class Ticked:
             return f"{agents} on the network: offline"
         if state == netcheck.OK:
             return f"{agents} on the network: it is back"
+        if state == netcheck.PROXIED:
+            return f"{agents} on the network: behind a proxy, not checked"
         return f"{agents} on the network: not checked yet"
 
 
-Check = Callable[[], str]
+Check = Callable[[str], str]
+"""One API host's check (``netcheck.api_dns_state`` for that host)."""
 Continue = Callable[[Waiting], bool]
 
 
@@ -194,55 +367,65 @@ def _now() -> datetime:
     return datetime.now(tz=UTC)
 
 
+def _check_host(host: str) -> str:
+    return netcheck.api_dns_state(host=host)
+
+
 def tick_net_back(*, check: Check | None = None, pick_up: Continue | None = None) -> Ticked:
-    """One look (see the module): ``check`` is the API's state (``netcheck.api_dns_state``),
+    """One look (see the module): ``check`` is one host's state (``netcheck.api_dns_state``),
     ``pick_up`` types one agent's continue (:func:`continue_agent`). The episode stays open while
     any session's network failure stands (its mark), so an agent retrying by hand does not
-    start a new one each time. Never raises for a check or a pane: each is the next tick's."""
+    start a new one each time, and after that until every host checked is found again. Of two
+    tickers (two apps and no service) one checks: the check is taken by compare-and-set, and
+    its answer kept by one too, so a person's flush that answered meanwhile is not undone.
+    Never raises for a check or a pane: each is the next tick's."""
     now = _now()
     with store_session() as store:
         marks = {key: raw for key, raw in store.list_meta(team_service.NET_WAIT).items() if raw}
         raw = store.get_meta(STATE_KEY)
         record = NetRecord.loads(raw)
-        if not marks:
-            if record is not None and record.open:
-                record = replace(record, open=False)
-                store.set_meta(STATE_KEY, record.dumps())
+        live = record is not None and record.open
+        if not marks and not live:
             return Ticked(record=record)
-        waiting = waiting_on_the_network(store, marks)
-        due = bool(waiting) and (
+        waiting = waiting_on_the_network(store, marks) if marks else []
+        hosts = {one.host for one in waiting if one.host is not None}
+        if record is not None and live:
+            settled = netcheck.SETTLED
+            hosts |= {host for host, seen in record.hosts.items() if seen.state not in settled}
+        if not hosts:
+            if record is not None and live and not marks and raw is not None:
+                over = replace(record, open=False)  # nobody waits, and nothing is left to find
+                if store.compare_meta(STATE_KEY, raw, over.dumps()):
+                    record = over
+            return Ticked(waiting=len(waiting), record=record)
+        taken: NetRecord | None = None
+        if (
             record is None
-            or not record.open
+            or not live
             or record.checked_at is None
             or now - record.checked_at >= timedelta(seconds=CHECK_SECONDS)
-        )
-        if due:
+        ):
             taken = (
                 NetRecord(uuid.uuid4().hex[:12], checked_at=now)
-                if record is None or not record.open
+                if record is None or not live
                 else replace(record, checked_at=now)
             )
-            # By compare-and-set: of two tickers (two apps and no service), one checks.
             if raw is None:
-                due = store.set_meta_once(STATE_KEY, taken.dumps())
+                claimed = store.set_meta_once(STATE_KEY, taken.dumps())
             else:
-                due = store.compare_meta(STATE_KEY, raw, taken.dumps())
-            record = taken if due else read_net_record(store)
+                claimed = store.compare_meta(STATE_KEY, raw, taken.dumps())
+            if not claimed:
+                taken, record = None, read_net_record(store)
     ticked = Ticked(waiting=len(waiting), record=record)
-    if due:
-        try:
-            state = (check or netcheck.api_dns_state)()
-        except Exception:  # the check never takes the tick down
-            _log.warning("the network check failed", exc_info=True)
-            state = None
-        if state in netcheck.STATES and record is not None:
-            record = replace(record, state=state)
-            with store_session() as store:
-                store.set_meta(STATE_KEY, record.dumps())
-            ticked.record, ticked.checked = record, True
-    if record is None or record.state != netcheck.OK:
+    if taken is not None:
+        record = _keep_checks(taken, sorted(hosts), check or _check_host, now, closing=not marks)
+        ticked.record, ticked.checked = record, True
+    if record is None or not record.open:
         return ticked
     for one in waiting:
+        seen = record.hosts.get(one.host) if one.host is not None else None
+        if seen is None or seen.state != netcheck.OK or seen.checked_at <= one.failed_at:
+            continue  # its API not found yet, or found only by a check older than its failure
         try:
             if (pick_up or continue_agent)(one):
                 ticked.told.append(one.agent.label)
@@ -251,24 +434,88 @@ def tick_net_back(*, check: Check | None = None, pick_up: Continue | None = None
     return ticked
 
 
-def check_after_flush(check: Check | None = None) -> str:
-    """The check again once a person flushed the DNS cache (the app's *Flush DNS*), its answer
-    kept for an outage still open, so the next tick picks the agents up without waiting out
-    :data:`CHECK_SECONDS`. The state it found."""
-    state = (check or netcheck.api_dns_state)()
+def _keep_checks(
+    taken: NetRecord, hosts: list[str], check: Check, now: datetime, *, closing: bool
+) -> NetRecord | None:
+    """Each of ``hosts`` checked, kept over ``taken`` (the claim) by compare-and-set: a flush
+    that answered while this ran wrote a newer record, which wins. ``closing``: nobody waits,
+    so the outage ends once every host is found. The record as it stands after."""
+    found = dict(taken.hosts)
+    for host in hosts:
+        try:
+            state = check(host)
+        except Exception:  # the check never takes the tick down
+            _log.warning("the network check of %s failed", host, exc_info=True)
+            continue
+        if state in netcheck.STATES:
+            found[host] = HostCheck(state, now)
+    checked = replace(taken, hosts=found, state=headline(found))
+    if closing and checked.settled:
+        checked = replace(checked, open=False)
+    with store_session() as store:
+        if store.compare_meta(STATE_KEY, taken.dumps(), checked.dumps()):
+            return checked
+        return read_net_record(store)
+
+
+@dataclass(frozen=True)
+class FlushCheck:
+    """What :func:`check_after_flush` found: the outage's state now, and the host its words name
+    (``NetRecord.stale_host``)."""
+
+    state: str
+    host: str
+
+
+def check_after_flush(check: Check | None = None) -> FlushCheck:
+    """The check again once a person flushed the DNS cache (the app's *Flush DNS*): every host of
+    an outage still open (the Anthropic API's when none is). Its answers are kept as the newest,
+    whatever a tick was checking meanwhile (that tick's answer, older, is then dropped), so the
+    next tick picks the agents up without waiting out :data:`CHECK_SECONDS`."""
+    asked = check or _check_host
     with store_session() as store:
         record = read_net_record(store)
-        if record is not None and record.open:
-            store.set_meta(STATE_KEY, replace(record, state=state, checked_at=_now()).dumps())
-    return state
+    live = record is not None and record.open
+    hosts = sorted(record.hosts) if record is not None and live and record.hosts else []
+    now = _now()
+    found = {host: HostCheck(asked(host), now) for host in hosts or [netcheck.API_HOST]}
+    if record is not None and live:
+        with store_session() as store:
+            current = read_net_record(store)
+            if current is not None and current.open and current.episode == record.episode:
+                merged = {**current.hosts, **found}
+                kept = replace(current, hosts=merged, state=headline(merged))
+                store.set_meta(STATE_KEY, kept.dumps())
+                return FlushCheck(kept.state or netcheck.OK, kept.stale_host)
+    return FlushCheck(headline(found) or netcheck.OK, _stale_host(found))
+
+
+def _stale_host(hosts: Mapping[str, HostCheck]) -> str:
+    return NetRecord("", hosts=hosts).stale_host
+
+
+# --- the continue -------------------------------------------------------------------------------
+
+MAYBE_SAID: Final = (
+    "{label}: the network is back. rlx typed it a continue, and tmux did not answer in time: it "
+    "may still arrive, so rlx won't type it again."
+)
+UNSENT_SAID: Final = (
+    "{label}: the network is back. rlx typed it a continue, but it was not sent: it waits in its "
+    "box, yours to send."
+)
+TOLD_SAID: Final = "{label}: the network is back, so rlx told it to continue where it left off."
 
 
 def continue_agent(one: Waiting) -> bool:
     """Type :data:`~aisquare.core.netcheck.CONTINUE_LINE` into ``one``'s pane and note it on the
-    board; whether it was typed. Once per failed turn, at most :data:`TRIES_PER_LINE` per line;
-    never into a dialog or over a draft (``fleet.quiet_prompt_refusal``, then the typing's own
-    guard); and only while its session still waits on that failure, read again right before.
-    A continue that was not typed is given back, for the next tick."""
+    board; whether it was typed and sent. Once per failed turn, at most :data:`TRIES_PER_LINE`
+    per line; never into a dialog or over a draft (``fleet.quiet_prompt_refusal``, then the
+    typing's own guard); and only while its session still waits on that failure, read again
+    right before. A continue is given back, for the next tick, only when nothing was typed
+    (``no``). One that tmux may still type (``maybe``) or that sits in the box unsent stays
+    taken, and the board says so: a second paste would land beside the first, and an unsent
+    line in the box is the person's to send."""
     from aisquare.services import fleet as fleet_service  # lazy: the hooks import this module
 
     wait = one.wait
@@ -279,7 +526,7 @@ def continue_agent(one: Waiting) -> bool:
     taken = replace(wait, told=wait.count, tries=wait.tries + 1).dumps()
     with store_session() as store:
         session = store.get_session(one.session.id)
-        if session is None or not _waits_on(store, one.agent, session, wait):
+        if session is None or _waits_on(store, one.agent, session, wait) is None:
             return False  # a newer hook: it moved on
         if not store.compare_meta(one.key, one.raw, taken):
             return False  # another ticker took it, or its line changed
@@ -291,13 +538,18 @@ def continue_agent(one: Waiting) -> bool:
         return now is not None and now.prompted_at is not None and now.prompted_at >= since
 
     done = fleet_service.type_line(one.agent, netcheck.CONTINUE_LINE, acked=prompted)
-    if done.told.typed != "yes":
-        with store_session() as store:
+    typed = done.told.typed
+    if typed == "no" and not done.in_box:
+        with store_session() as store:  # nothing went in: the next tick may try again
             store.compare_meta(one.key, taken, one.raw)
         return False
+    if typed == "yes":
+        said = TOLD_SAID
+    elif typed == "maybe":
+        said = MAYBE_SAID
+    else:  # unsent, or refused past the paste: it sits in the box
+        said = UNSENT_SAID
     team_service.hook_notice(
-        one.session.project_id,
-        f"{one.agent.label}: the network is back, so rlx told it to continue where it left off.",
-        session_id=one.session.id,
+        one.session.project_id, said.format(label=one.agent.label), session_id=one.session.id
     )
-    return True
+    return typed == "yes"

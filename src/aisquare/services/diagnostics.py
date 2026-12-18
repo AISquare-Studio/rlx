@@ -2526,11 +2526,18 @@ def _check_api_dns() -> DoctorCheck:
     Code finds it (``netcheck.api_dns_state``, the system resolver). After an outage the Mac can
     keep it as not found for up to 75 minutes while every other name works: every agent's turn
     then fails, and a DNS flush (or Wi-Fi off and on) is what clears it. The shell's fix names
-    the flush's command; asq's says what to do without one (R13)."""
+    the flush's command; asq's says what to do without one (R13). Behind a proxy, which looks
+    the name up itself, nothing is judged: the row says the check is skipped, and warns of
+    nothing."""
     state = netcheck.api_dns_state(host=_TLS_PROBE_HOST)
     where = netcheck.computer()
     if state == netcheck.OK:
         return _ok("api-dns", f"{_TLS_PROBE_HOST} is found")
+    if state == netcheck.PROXIED:
+        return _ok(
+            "api-dns",
+            f"skipped: requests to {_TLS_PROBE_HOST} go through a proxy, which looks the name up",
+        )
     if state == netcheck.OFFLINE:
         return _warn(
             "api-dns",

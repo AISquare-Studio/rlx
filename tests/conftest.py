@@ -1521,7 +1521,9 @@ def no_real_dns(monkeypatch: pytest.MonkeyPatch) -> None:
     (NR1, ``core.netcheck``): the system resolver and the route test answer "not found" and "no
     route", so the network check reads ``offline`` unless a test hands it its own stand-ins,
     and the flush's one seam refuses. A test of the flush passes ``run=``; never ``osascript``,
-    ``dscacheutil``, ``killall`` or ``ipconfig`` for real."""
+    ``dscacheutil``, ``killall`` or ``ipconfig`` for real. No proxy applies, whatever this
+    machine's own settings say: a test of one hands the check its own (``proxy=``, or this
+    seam)."""
     from aisquare.core import netcheck
 
     def not_found(host: str) -> list[tuple[int, str]]:
@@ -1533,6 +1535,7 @@ def no_real_dns(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(netcheck, "_system_lookup", not_found)
     monkeypatch.setattr(netcheck, "_system_route", lambda _family, _address: False)
     monkeypatch.setattr(netcheck, "_run_flush", refuse)
+    monkeypatch.setattr(netcheck, "_proxy_for", lambda _host: None)
 
 
 @pytest.fixture
