@@ -17,7 +17,7 @@ and is said only where the file it leads to lacks a rule.
 
 **What is remembered.** The guarded account's folder keeps :data:`RECORD`: every rule given for
 its key, as each was spelled (a moved home spells its folder another way), and what rlx itself
-made in each file, so taking the rules back leaves each file as the person had it.
+made in each file, so taking the rules back leaves each file with what the person had.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
-from aisquare.core import agents, atomic, paths
+from aisquare.core import agents, atomic, paths, regular_files
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core.agent_adapters import claude_provider
@@ -152,7 +152,7 @@ def take_denies_back(*guards: Guard) -> list[Path]:
     made: dict[str, set[str]] = {}
     for guard in guards:
         for name, parts in guard.files.items():
-            made.setdefault(os.path.realpath(name), set()).update(parts)
+            made.setdefault(os.path.realpath(_recorded_path(name)), set()).update(parts)
     taken: list[Path] = []
     for path in files_with(*guards):
         with contextlib.suppress(*_TROUBLE):
@@ -171,7 +171,7 @@ def files_with(*guards: Guard) -> list[Path]:
     places = [
         sharing.settings_path(core.default_account()),
         *(sharing.settings_path(account) for account in core.managed_accounts()),
-        *(Path(name) for guard in guards for name in guard.files),
+        *(_recorded_path(name) for guard in guards for name in guard.files),
     ]
     seen: set[str] = set()
     found: list[Path] = []
@@ -274,6 +274,7 @@ def _take_rules(path: Path, gone: set[str], made: set[str]) -> None:
         agents.note_settings_file_made(path)
     elif not path.is_symlink():
         path.unlink()
+        agents.note_settings_file_made(path, made=False)  # the next one there is another's
 
 
 def _rewritten(path: Path, deny_edit: Callable[[Settings], Settings | None]) -> bool:
@@ -315,8 +316,9 @@ _INDENT = re.compile(r"\s*\{[ \t]*\r?\n([ \t]+)\S")
 
 
 def _bytes_of(path: Path) -> bytes | None:
+    """What ``path`` holds, ``None`` where nothing is; never waited on (``read_regular``)."""
     try:
-        return path.read_bytes()
+        return regular_files.read_regular(path)
     except FileNotFoundError:
         return None
 
@@ -346,7 +348,7 @@ def _record_of(account: ClaudeAccount) -> Guard:
     """What ``account``'s :data:`RECORD` holds; nothing where there is none, or none that
     reads."""
     try:
-        loaded: Any = json.loads((account.config_dir / RECORD).read_text(encoding="utf-8"))
+        loaded: Any = json.loads(regular_files.read_regular(account.config_dir / RECORD))
     except (OSError, ValueError, RecursionError):
         return Guard()
     if not isinstance(loaded, dict):
@@ -364,12 +366,26 @@ def _record_of(account: ClaudeAccount) -> Guard:
     )
 
 
+def _recorded_name(path: Path) -> str:
+    """``path`` as a record names it: below the accounts' folder where it is there, which a
+    home's move renames, and whole anywhere else."""
+    try:
+        return path.relative_to(core.accounts_root()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _recorded_path(name: str) -> Path:
+    """Where the file a record names (:func:`_recorded_name`) is now."""
+    return core.accounts_root() / name  # a whole path stays itself
+
+
 def _record_given(guarded: Sequence[ClaudeAccount], path: Path, made: Sequence[str]) -> None:
     """Each of ``guarded``'s record with its rules of today, and with ``path`` among the files,
     what rlx ``made`` there added. Every record holds every file, so whichever account goes
     last still knows what rlx made. Best effort: the rules matter more than their record."""
     records = {account.slot: _record_of(account) for account in guarded}
-    files: dict[str, list[str]] = {str(path): list(made)}
+    files: dict[str, list[str]] = {_recorded_name(path): list(made)}
     for record in records.values():
         for name, parts in record.files.items():
             files[name] = _each_once((*files.get(name, ()), *parts))

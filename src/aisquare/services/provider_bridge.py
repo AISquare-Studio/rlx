@@ -92,7 +92,7 @@ def ensure(account: ClaudeAccount, provider: SlotProvider) -> bool:
     start; an ``OSError`` when the file cannot be written, and when it is a link: what it
     points to is not the slot's to write, and unlinking it would drop what it holds, so it is
     refused and left as it is (a re-add, *Replace key*, gives the slot a file of its own)."""
-    from aisquare.core import atomic
+    from aisquare.core import atomic, regular_files
     from aisquare.core import claude_sharing as sharing
 
     target = sharing.settings_path(account)
@@ -103,7 +103,7 @@ def ensure(account: ClaudeAccount, provider: SlotProvider) -> bool:
         )
     found = bridge_settings(account, provider)
     try:
-        own: Any = json.loads(target.read_text(encoding="utf-8"))
+        own: Any = json.loads(regular_files.read_regular(target).decode("utf-8"))
     except FileNotFoundError:
         own = {}
     except (ValueError, RecursionError) as exc:  # nested past Python's depth

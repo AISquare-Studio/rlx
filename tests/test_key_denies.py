@@ -4,6 +4,7 @@ a re-key and every launch, and taken out again with the account."""
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
@@ -32,6 +33,7 @@ from tests.test_ergo_provider import (  # noqa: F401 - `bridge` is a fixture, by
     _slot,
     bridge,
 )
+from tests.test_regular_files import KINDS, in_time, put_no_file
 
 
 @pytest.fixture
@@ -319,6 +321,48 @@ def test_a_keyed_accounts_own_file_nested_too_deep_is_said_in_words(
     assert _raw(ergo).read_text(encoding="utf-8") == deep
 
 
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("whose", ["plain", "anthropic"])
+def test_settings_that_are_no_file_hold_up_no_launch_and_are_said(
+    fake_home: Path,
+    bridge: Bridge,  # noqa: F811
+    anthropic: ClaudeAccount,
+    kind: str,
+    whose: str,
+) -> None:
+    """The add and every launch go on at once, whichever account has it."""
+    plain = core.default_account()
+    odd, other = (plain, anthropic) if whose == "plain" else (anthropic, plain)
+    _write(other, {})
+    put_no_file(_raw(odd), kind)
+    account = in_time(_slot, _raw(odd))
+    assert _deny(other) == _file_rules(account.config_dir)
+    for launched in (plain, anthropic, account):
+        where = None if launched.slot == plain.slot else launched
+        notes = in_time(functools.partial(_launch, where), _raw(odd))
+        said = [note for note in notes if "not a regular file" in note]
+        assert len(said) == (1 if launched is odd else 0), (launched.slot, notes)
+    assert not _raw(odd).is_file()  # left as it was
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_keyed_accounts_own_settings_that_are_no_file_are_said(
+    fake_home: Path,
+    bridge: Bridge,  # noqa: F811
+    kind: str,
+) -> None:
+    ergo, kimi = _slot(), _kimi_slot()
+    for account in (ergo, kimi):
+        put_no_file(_raw(account), kind)
+    both = (_raw(ergo), _raw(kimi))
+    notes = in_time(lambda: _launch(kimi), *both)
+    assert any("not a regular file" in note for note in notes), notes
+    with pytest.raises(provider_bridge.BridgeDown, match="not a regular file"):
+        in_time(lambda: _launch(ergo), *both)
+    with pytest.raises(provider_slots.ProviderError, match="not a regular file"):
+        in_time(lambda: provider_slots.json_object(_raw(ergo)), *both)
+
+
 def test_a_change_made_while_the_rules_are_worked_out_is_kept(
     fake_home: Path,
     bridge: Bridge,  # noqa: F811
@@ -412,9 +456,11 @@ def test_rules_given_before_the_home_moved_are_taken_back_too(
     monkeypatch.setattr(service, "_live_on", lambda account: [])
     plain = core.default_account()
     _write(plain, {"model": "opus"})
+    had, bare = core.create_account(core.AGENT), core.create_account(core.AGENT)
+    _write(had, {"model": "opus"})
     account = _slot()
     before = _file_rules(account.config_dir)
-    assert _deny(plain) == before
+    assert _deny(plain) == _deny(had) == _deny(bare) == before
     new_root = tmp_path / "new-home" / "accounts" / "claude"
     new_root.parent.mkdir(parents=True)
     shutil.move(str(core.accounts_root()), str(new_root))
@@ -425,6 +471,9 @@ def test_rules_given_before_the_home_moved_are_taken_back_too(
     assert _deny(plain) == [*before, *after] and not set(before) & set(after)
     service.remove(moved)
     assert _settings(plain) == {"model": "opus"}
+    there = {account.slot: account for account in core.managed_accounts()}
+    assert _settings(there[had.slot]) == {"model": "opus"}
+    assert not _raw(there[bare.slot]).exists()  # rlx made it, under its old place
 
 
 def test_another_plain_home_given_them_is_cleaned_too(
@@ -559,3 +608,22 @@ def test_the_add_shows_what_it_did_as_news_and_only_trouble_as_a_warning(
     lines = " ".join(capsys.readouterr().err.split())
     assert f"⚠ {trouble[0][:40]}" in lines and f"· {news[0][:40]}" in lines
     assert f"⚠ {news[0][:40]}" not in lines
+
+
+def test_a_file_rlx_made_and_deleted_is_not_taken_for_the_next_one_there(
+    fake_home: Path,
+    bridge: Bridge,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With two Ergo accounts the first removal leaves the file to the second, which deletes
+    it: an empty one the person makes there later is theirs, and stays."""
+    monkeypatch.setattr(service, "_live_on", lambda account: [])
+    plain = core.default_account()
+    first, second = _slot(), _slot()
+    service.remove(first)
+    service.remove(second)
+    assert not _raw(plain).exists()
+    _write(plain, {})
+    assert agents.install_hooks(core.AGENT, plain.config_dir)
+    assert agents.remove_hooks(core.AGENT, plain.config_dir)
+    assert _settings(plain) == {}

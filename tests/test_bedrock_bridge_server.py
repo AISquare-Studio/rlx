@@ -368,7 +368,7 @@ def test_the_warming_probe_is_answered_only_under_a_loopback_host_name(bridge: B
         response = bridge.call("HEAD", "/api/hello", None, token=None, host=host)
         assert response.status == 200, host
         response.read()
-    for host in ("evil.example", f"127.0.0.1.nip.io:{port}", ""):
+    for host in ("evil.example", f"127.0.0.1.nip.io:{port}", "", "localhost:x", "[::1]x"):
         for token in (None, ""):  # without the token, and with it
             response = bridge.call("HEAD", "/api/hello", None, token=token, host=host)
             assert response.status == 403, (host, token)

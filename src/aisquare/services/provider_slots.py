@@ -39,7 +39,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from aisquare.core import atomic
+from aisquare.core import atomic, regular_files
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core import program as prog
@@ -289,7 +289,7 @@ def json_object(path: Any) -> dict[str, Any]:
     """The JSON object at ``path``, ``{}`` when there is no file; :class:`ProviderError` for
     one that cannot be read or holds no object."""
     try:
-        loaded: Any = json.loads(path.read_text(encoding="utf-8"))
+        loaded: Any = json.loads(regular_files.read_regular(path).decode("utf-8"))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError, RecursionError) as exc:  # nested past Python's depth

@@ -50,7 +50,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from aisquare.core import atomic, paths
+from aisquare.core import atomic, paths, regular_files
 from aisquare.models import ClaudeAccount
 
 if TYPE_CHECKING:
@@ -205,10 +205,10 @@ def _read(path: Path) -> bytes:
 def _parse(raw: bytes, what: str) -> dict[str, Any]:
     try:
         data: Any = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, json.JSONDecodeError):
         raise SharingError(f"{what} is not valid JSON") from None
-    except RecursionError:  # JSON, but nested past what Python reads
-        raise SharingError(f"{what} is nested deeper than rlx reads") from None
+    except (ValueError, RecursionError):  # JSON, but past what Python reads
+        raise SharingError(f"{what} holds a number or nesting past what rlx reads") from None
     if not isinstance(data, dict):
         raise SharingError(f"{what} is not a JSON object")
     return data
@@ -594,7 +594,7 @@ def login_keys(data: Mapping[str, Any]) -> list[str]:
 def read_settings(path: Path, what: str) -> dict[str, Any]:
     """The settings file at ``path`` parsed — :class:`SharingError` naming it as ``what``."""
     try:
-        raw = path.read_bytes()
+        raw = regular_files.read_regular(path)
     except OSError as exc:
         raise SharingError(f"{what} cannot be read ({exc.strerror or exc})") from exc
     return _parse(raw, what)

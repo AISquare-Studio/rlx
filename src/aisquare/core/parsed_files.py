@@ -59,6 +59,8 @@ from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any, TypeVar, cast
 
+from aisquare.core import regular_files
+
 T = TypeVar("T")
 U = TypeVar("U")
 
@@ -96,7 +98,7 @@ def _stat(path: Path) -> Signature:
 
 def _read(path: Path) -> tuple[Signature, bytes]:
     """The bytes of the file at ``path``, and the signature of the file they were read from."""
-    with path.open("rb") as handle:
+    with regular_files.open_regular(path) as handle:
         return _stat_signature(os.fstat(handle.fileno())), handle.read()
 
 

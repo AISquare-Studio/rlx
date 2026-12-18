@@ -54,6 +54,7 @@ import json
 import os
 import queue
 import random
+import re
 import signal
 import socket
 import socketserver
@@ -109,6 +110,8 @@ answers them and is never taken for one that does not. A connection on a kept pl
 once; any other request there gets the 503 (and counts as turned away)."""
 KEPT_READ_S: Final = 3.0
 BRIDGE_PATHS: Final = "/_bridge/"
+_LOOPBACK_HOST: Final = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]*)?")
+"""A ``Host`` that names this machine's loopback, with a port or none, and nothing more."""
 TURN_AWAY_QUEUE: Final = 64
 """Turned-away connections the bridge holds at once, lingering (:data:`TURN_AWAY_S`) or about
 to; past that one is closed as soon as its 503 is written, however fast more come."""
@@ -945,8 +948,7 @@ class Handler(BaseHTTPRequestHandler):
         """The Host header names this loopback listener: a page in a browser that a DNS name
         rebinds to 127.0.0.1 sends its own name, and is refused before the token is looked at."""
         host = (self.headers.get("host") or "").strip().lower()
-        name = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]", 1)[0] + "]"
-        return name in ("127.0.0.1", "localhost", "[::1]")
+        return _LOOPBACK_HOST.fullmatch(host) is not None
 
     def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
         """The library's own refusals (a request it cannot read, a method the bridge has not),

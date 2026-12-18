@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from aisquare.core import atomic, paths, selfcli
+from aisquare.core import atomic, paths, regular_files, selfcli
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import adapters, get_adapter
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
@@ -323,7 +323,7 @@ def read_settings(path: Path) -> dict[str, Any]:
     """
     if not path.exists():
         return {}
-    text = path.read_text(encoding="utf-8")
+    text = regular_files.read_regular(path).decode("utf-8")
     if not text.strip():
         return {}
     try:
@@ -1765,11 +1765,12 @@ def settings_file_was_made(path: Path) -> bool:
     return str(path) in _hook_files_made()
 
 
-def note_settings_file_made(path: Path) -> None:
+def note_settings_file_made(path: Path, *, made: bool = True) -> None:
     """Note that aisquare made ``path``, so :func:`remove_hooks` removes it once its hooks were
-    all it held. Best effort, as :func:`install_hooks`' own note is."""
+    all it held, or (``made`` false) that the one it made is gone. Best effort, as
+    :func:`install_hooks`' own note is."""
     with suppress(OSError):
-        _record_made(path, True)
+        _record_made(path, made)
 
 
 def _write_registry(names: set[str], sites: dict[str, list[Path]], made: list[str]) -> None:
