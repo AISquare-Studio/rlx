@@ -58,16 +58,19 @@ is not seen. It FAILS CLOSED where it cannot know:
   alias import``; a brace list in a push's, a setting's or ``gh``'s words (expanded too);
   another language's code (``python3 -c``, ``perl -e``, ``node -e``, ``osascript -e``, a
   here-document fed to one), a command line given to a program that runs it in a language
-  of its own (:data:`_CODE_OPTIONS`, sqlite3's ``.shell``/``.system``) or to a shell of another
-  language (:data:`_OTHER_LANGUAGE_SHELLS`), and a ``git -c`` setting, each that names a
-  push, a ``gh`` merge or a write to GitHub's API;
+  of its own (:data:`_CODE_OPTIONS`, sqlite3's dot-commands: :data:`_SQLITE_RUNS`) or to a
+  shell of another language (:data:`_OTHER_LANGUAGE_SHELLS`), and a ``git -c`` setting,
+  each that names a push, a ``gh`` merge or a write to GitHub's API;
   ``xargs`` feeding ``git``/``gh`` or a shell; a shell or another language's interpreter
   reading its script from a pipe (into a group too: ``| ( sh )``), a process substitution or
-  stdin by a file's name (``/dev/stdin``), where the text names a push (for a pipe, the text
-  of the command before it); a shell running a script by a path in a variable, or from a
-  file the same command writes, where the text holds a force, a delete or a merge (a plain
-  push beside it runs); a ``git config`` value or a ``git clone -c`` setting that names one;
-  a GraphQL query from a file, stdin, a variable or a command's output (curl's ``-d``/``-F``,
+  stdin by a file's name (``/dev/stdin``), behind a launcher or ``ssh`` too, where the text
+  names a push (for a pipe, the text of the commands before it); a script run from a path in
+  a variable, or from a file the same command writes (by a shell, ``source``, its own path or
+  an interpreter), where the text of the commands that may write it names a push, a ``gh``
+  merge or delete, or a write to GitHub's API (git's and gh's own commands, wrapped or not,
+  are read as commands, so a plain push beside it runs); a ``git config`` value or a ``git
+  clone -c`` setting that names one; a GraphQL query from a file, stdin, a variable or a
+  command's output (curl's ``-d``/``-F``,
   httpie's fields), or a body with escapes that is no JSON (a JSON body is read
   decoded, as GitHub reads it); a ``curl`` config file; an API request whose method only the
   shell knows (an API path is read as GitHub routes it: its percent-escapes decoded, its
@@ -147,6 +150,7 @@ import itertools
 import json
 import ntpath
 import os
+import posixpath
 import re
 import shlex
 import sys
@@ -531,7 +535,7 @@ def _data_text(commands: Sequence[tuple[list[str], bool]]) -> str:
     return "\n".join(
         " ".join(simple)
         for simple, _ in commands
-        if _program(simple[0]) not in {"git", "gh", "hub"}
+        if _program((_unwrapped(simple)[0] or [""])[0]) not in {"git", "gh", "hub"}
     )
 
 
@@ -698,6 +702,9 @@ _CASE_WORD = re.compile(r"(?:case|esac)(?=[\s;&|()]|$)")
 _BEFORE_COMMAND = frozenset({"then", "do", "else", "elif", "if", "while", "until", "{", "!"})
 #: A substitution's quotes and backslashes, taken out of the text around it (:func:`_joined`).
 _QUOTES_OUT = str.maketrans("", "", "\"'\\")
+#: The same, and its separators made blanks: an unquoted substitution's script that holds a
+#: quoted one, left as one command's words (:func:`_joined`).
+_SCRIPT_OUT = str.maketrans({**dict.fromkeys("\"'\\"), **dict.fromkeys(";&|()<>\n", " ")})
 _COMMAND_GAP = re.compile(r"[\s;&|()]")
 
 
@@ -742,6 +749,7 @@ def _joined(source: str) -> tuple[str, list[str], list[str]]:
     awaited: list[tuple[str, bool]] = []  # here-documents whose bodies start at the next line
     inside: list[str] = []  # each `"`, `$(` and `(` open here, the outermost first
     opened = -1  # where in `out` the outermost substitution open here starts, or -1
+    nested = False  # a substitution in quotes stands inside the outermost one open here
     at, end = 0, len(source)
     while at < end:
         char = source[at]
@@ -757,6 +765,7 @@ def _joined(source: str) -> tuple[str, list[str], list[str]]:
             while close < end and source[close] != "`":
                 close += 2 if source[close] == "\\" else 1
             text = source[at : close + 1]
+            nested = nested or '"' in inside
             if opened < 0:
                 substitutions.append(source[at + 1 : close])
                 if inside[-1:] == ['"']:  # its quotes close none around it (as `$(…)`'s below)
@@ -778,6 +787,9 @@ def _joined(source: str) -> tuple[str, list[str], list[str]]:
         ):
             if "$(" not in inside:
                 opened = len(out) + 1
+                nested = False
+            else:
+                nested = nested or '"' in inside
             inside.append("$(")
             out.append(source[at : at + 2])
             at += 2
@@ -842,6 +854,10 @@ def _joined(source: str) -> tuple[str, list[str], list[str]]:
             if closed == "$(" and "$(" not in inside:  # the outermost substitution: its script
                 script = "".join(out[opened:])
                 substitutions.append(script)
+                if inside[-1:] != ['"'] and nested:
+                    # `V=$(basename "$(cut -d'"' -f4)")`: its script is read on its own, so
+                    # what stands for it here holds none of its quotes or separators.
+                    out[opened:] = [script.translate(_SCRIPT_OUT)]
                 if inside[-1:] == ['"']:
                     # Read on its own, so its quotes close none of the text around it: left
                     # in, `"$(cut -d'"' -f4)"` paired its `"` with the next substitution's,
@@ -962,6 +978,12 @@ def _piped_commands(words: Sequence[str]) -> Iterable[tuple[list[str], bool]]:
         yield current, piped
 
 
+def _file_named(word: str) -> str:
+    """The file a script's ``word`` names, as the files it writes are kept
+    (:func:`_written_files`): ``./x.sh`` and ``x.sh`` are one file."""
+    return posixpath.normpath(word) if word else word
+
+
 def _written_files(words: Sequence[str]) -> frozenset[str]:
     """The files a script's ``words`` write: each output redirection's target (``> x.sh``,
     ``>> x.sh``) and the files a ``tee`` is given, for a shell or an interpreter that runs one
@@ -972,9 +994,9 @@ def _written_files(words: Sequence[str]) -> frozenset[str]:
         if _separates(word):
             tee = False
         elif _redirection(word) and ">" in word and at + 1 < len(words):
-            written.add(words[at + 1])
+            written.add(_file_named(words[at + 1]))
         elif tee and not word.startswith("-"):
-            written.add(word)
+            written.add(_file_named(word))
         else:
             tee = tee or _program(word) == "tee"
     return frozenset(written)
@@ -1015,6 +1037,8 @@ def _command(
     substituted = any(
         word == "<" and fed_by[at + 1].startswith("<(") for at, word in enumerate(fed_by[:-1])
     )
+    if substituted:  # a launcher and ssh hand it on as they hand on a pipe
+        piped, before = True, source
     words, xargs = _unwrapped(words)
     if not words:
         return
@@ -1032,9 +1056,12 @@ def _command(
             fed = "\n".join([bodies, *heard, before])
         else:
             fed = ""
-        _interpreted(interpreter, rest, found, depth, fed, own, written)
+        # A file it runs that the script writes may hold a here-document's body too.
+        _interpreted(interpreter, rest, found, depth, fed, "\n".join([own, bodies]), written)
     if _unknowable(words[0]) and not _VARIABLE_PATH.fullmatch(words[0]) and rough:
         found.add(UNREAD)  # `$CMD`, `` `echo git push -f` ``: code only the shell has
+    if _file_named(words[0]) in written and _rough(own):
+        found.add(UNREAD)  # `./x.sh` after `echo … > x.sh`: a script file rlx never reads
     if name in _SHELLS:
         if (xargs or substituted) and rough:
             found.add(UNREAD)  # `xargs -0 sh -c`, `sh < <(…)`: a script rlx never sees
@@ -1050,7 +1077,8 @@ def _command(
             elif stdin and rough:
                 found.add(UNREAD)  # a shell reading its script from stdin: a pipe, a heredoc
             elif _rough(own) and (
-                file in written or any(_unknowable(w) or w.startswith("<(") for w in rest)
+                (file is not None and _file_named(file) in written)
+                or any(_unknowable(w) or w.startswith("<(") for w in rest)
             ):
                 # `bash <(…)`, `bash "$F"`, `sh x.sh` after `echo … > x.sh`: a script file
                 # rlx never reads, where the text of the commands that may write it names a
@@ -1060,6 +1088,10 @@ def _command(
         return
     if name in {"source", "."} and rough and (not rest or _unknowable(rest[0]) or "<" in rest[0]):
         found.add(UNREAD)  # `source <(…)`, `. "$F"`: a script rlx never reads
+    elif name in {"source", "."} and rest and rough and rest[0] in _STDIN_FILES:
+        found.add(UNREAD)  # `source /dev/stdin`: its script from a pipe
+    elif name in {"source", "."} and rest and _file_named(rest[0]) in written and _rough(own):
+        found.add(UNREAD)  # `. ./x.sh` after `echo … > x.sh`: a script file rlx never reads
     if xargs and name in _GIT_OR_GH:
         found.add(UNREAD)  # xargs adds words rlx never sees
     if name == "eval":
@@ -1241,8 +1273,10 @@ _CODE_OPTIONS: Mapping[str, frozenset[str]] = {
     "lldb": frozenset({"-o", "--one-line", "-O", "--one-line-before-file"}),
 }
 _VIMS = frozenset({"vim", "nvim", "vi", "ex", "view", "gvim", "mvim", "vimdiff"})
-#: sqlite3's dot-commands that run a command (``.shell``, ``.system``).
-_SQLITE_RUNS = re.compile(r"\.(?:shell|system)\b")
+#: sqlite3's dot-commands that may run a command, by any start of their names, as sqlite3
+#: takes them (``.shell``, ``.sh``, ``.system``, ``.once |<command>``, ``.output``,
+#: ``.import`` and ``.read`` from ``|<command>``).
+_SQLITE_RUNS = re.compile(r"(?<![\w/])\.(?:s[hy]|o|i|r)[a-z]*")
 
 
 def _code_given(name: str, args: Sequence[str]) -> bool:
@@ -1329,10 +1363,10 @@ def _git_runs(args: Sequence[str]) -> list[tuple[str, list[str]]]:
 def _launched(args: Sequence[str], *, stdin: bool = False) -> Iterable[list[str]]:
     """The commands a program rlx does not model may run from its own words (``uv run git push
     -f``, ``poetry run``, ``npx``, ``docker exec <c>``): its words from each ``git`` or ``gh``
-    on, from each shell handed a ``-c`` script, and from each interpreter handed code, a file
-    or a module (``uv run python3 -c …``); where something feeds the launcher's ``stdin`` (a
-    pipe, a here-document: :func:`_feeding`), which it hands on, from each shell or
-    interpreter that reads it too (``docker exec -i c sh``, ``uv run python -``). No
+    on, from each shell handed a ``-c`` script or a file, and from each interpreter handed
+    code, a file or a module (``uv run python3 -c …``); where something feeds the launcher's
+    ``stdin`` (a pipe, a here-document: :func:`_feeding`), which it hands on, from each shell
+    or interpreter that reads it too (``docker exec -i c sh``, ``uv run python -``). No
     launcher's options are listed here: the command behind one is found by its own name
     (:func:`_program`)."""
     for at, word in enumerate(args):
@@ -1342,7 +1376,13 @@ def _launched(args: Sequence[str], *, stdin: bool = False) -> Iterable[list[str]
             or name in _CODE_OPTIONS
             or (
                 name in _SHELLS
-                and (stdin or any(r[0] is not None for r in _shell_readings(name, args[at + 1 :])))
+                and (
+                    stdin
+                    or any(
+                        script is not None or file is not None
+                        for script, _, file in _shell_readings(name, args[at + 1 :])
+                    )
+                )
             )
             or (
                 (interpreter := _interpreter(name)) is not None
@@ -1443,7 +1483,7 @@ def _interpreted(
         found.add(UNREAD)  # another language's code that names a push, a merge or the API
     elif not codes and (operand is None or operand in _STDIN_FILES) and _rough_code(fed):
         found.add(UNREAD)  # its code on stdin: a here-document, a here-string, a pipe
-    elif not codes and operand in written and _rough_code(own):
+    elif not codes and operand and _file_named(operand) in written and _rough_code(own):
         found.add(UNREAD)  # a file the same command writes, by text that names a push
 
 
@@ -1929,7 +1969,7 @@ def _http(name: str, args: Sequence[str], found: set[str]) -> None:
     if client == "curl" and any(option in {"-K", "--config"} for option, _ in options):
         found.add(UNREAD)  # its URL, method and body may be in a file rlx never reads
     globbed = client == "curl" and not any(option in {"-g", "--globoff"} for option, _ in options)
-    if globbed and sent != "GET" and any("{" in word or "[" in word for word in operands):
+    if globbed and sent != "GET" and any(_globs(word) for word in operands):
         found.add(UNREAD_URL)  # a write to the URLs curl makes of a `{…}` set or a `[…]` range
     if sent != "GET" and any(_variable_url(word) for word in operands):
         found.add(UNREAD_URL)  # a write to a URL only the shell knows: GitHub's, for all rlx knows
@@ -2008,6 +2048,16 @@ _HTTP_BODY = ("--data", "--json", "--form", "--post-", "--body-")
 #: httpie's and xh's request items that send a body: ``field=value``, ``field:=json``,
 #: ``field@file`` (``name==value`` is a query, ``Name:value`` a header).
 _HTTPIE_DATA = re.compile(r"^[^=:@]+(?:=(?!=)|:=|@)")
+
+
+#: A URL's IPv6 host (``http://[::1]:8750/``): curl reads its brackets as no range.
+_IPV6_HOST = re.compile(r"//\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*(?:%[\w.~-]+)?\]")
+
+
+def _globs(url: str) -> bool:
+    """Whether curl expands ``url`` into several (a ``{…}`` set, a ``[…]`` range), its IPv6
+    host aside."""
+    return "{" in url or "[" in _IPV6_HOST.sub("//", url, count=1)
 
 
 #: GitHub's route to a repository by its id (``repositories/<id>``), the same as

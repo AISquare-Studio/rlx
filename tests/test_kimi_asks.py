@@ -1441,6 +1441,26 @@ ROUND_FIVE = {
     "printf 'gh repo delete o/r --yes\\n' > run.sh; bash run.sh": kimi_asks.UNREAD,
     f"{_PIPED_PY} cat | python3": kimi_asks.UNREAD,
     f"{_PIPED_PY} tee log | python3 -": kimi_asks.UNREAD,
+    f'V=$(basename "$(cut -d\'"\' -f4 p)"); {_P}; W=$(basename "$(cut -d\'"\' -f4 p)")': FORCE,
+    f"sqlite3 x.db '.sh {_P}'": kimi_asks.UNREAD,
+    f"sqlite3 x.db '.sy {_P}'": kimi_asks.UNREAD,
+    f"sqlite3 x.db '.once |{_P}'": kimi_asks.UNREAD,
+    f"sqlite3 x.db \".import '|{_P}' t\"": kimi_asks.UNREAD,
+    f"sqlite3 x.db \".read '|{_P}'\"": kimi_asks.UNREAD,
+    f"uv run bash < <(echo '{_P}')": kimi_asks.UNREAD,
+    f"docker exec -i c sh < <(echo '{_P}')": kimi_asks.UNREAD,
+    f"ssh host bash < <(echo '{_P}')": kimi_asks.UNREAD,
+    f"uv run python3 - < <(echo 'import os; os.system(\"{_P}\")')": kimi_asks.UNREAD,
+    f"echo '{_P}' > x.sh; bash ./x.sh": kimi_asks.UNREAD,
+    f"echo '{_P}' > x.sh; source x.sh": kimi_asks.UNREAD,
+    f"echo '{_P}' > x.sh; . ./x.sh": kimi_asks.UNREAD,
+    f"echo '{_P}' > x.sh; ./x.sh": kimi_asks.UNREAD,
+    f"echo '{_P}' > x.sh; uv run bash x.sh": kimi_asks.UNREAD,
+    (
+        "cat > x.py <<'EOF'\nimport subprocess\n"
+        "subprocess.run(['git','push','-f','origin','main'])\nEOF\npython3 x.py"
+    ): kimi_asks.UNREAD,
+    f"echo '{_P}' | source /dev/stdin": kimi_asks.UNREAD,
 }
 ROUND_FIVE_LET_THROUGH = [
     "printf 'ls\\n' | sh /dev/stdin",
@@ -1478,6 +1498,20 @@ ROUND_FIVE_LET_THROUGH = [
     "echo 'print(1)' > x.py; python3 x.py && git push origin main",
     'P=$(mktemp -d); bash "$P/x.sh"; git -C "$P" push origin main',
     "git push origin main 2>&1 | tee log | some-tool python",
+    (
+        'V=$(basename "$(cut -d\'"\' -f4 p)"); git push origin main; '
+        'W=$(basename "$(cut -d\'"\' -f4 p)")'
+    ),
+    "sqlite3 x.db \"select t.owner from t where c like '%git push%'\"",
+    "echo 'echo hi' > x.sh; ./x.sh && git push origin main",
+    "cat > x.py <<'EOF'\nprint(1)\nEOF\npython3 x.py && git push origin main",
+    "curl -X POST http://[::1]:8750/x",
+    "curl -X POST -d a=b 'http://[fe80::1%25en0]:8750/x'",
+    'HUSKY=0 git push origin main && bash "$S/x.sh"',
+    'sudo git push origin main && bash "$S/x.sh"',
+    'time git push origin main && bash "$S/x.sh"',
+    'command git push origin main && bash "$S/x.sh"',
+    'for x in 1; do git push origin main; done && bash "$S/x.sh"',
 ]
 
 
