@@ -908,20 +908,27 @@ _RETIRED_NAMED = re.compile(
 ``k3-256k``, never ``k3.1-pro`` nor the Open Platform's ``kimi-k3``."""
 
 _NO_SUCH_MODEL = re.compile(
-    r"does not exist|not found|not_found|retired|deprecated|no longer|offline|unknown model"
+    r"issue with the selected model|may not exist"
+    r"|does not exist|not found|not_found|retired|deprecated|no longer|offline|unknown model"
     r"|invalid model",
     re.IGNORECASE,
 )
-"""How Kimi says it will not serve a model id: its error reference's 400 "Your model id does
-not exist" and 404 "Not found the model … or Permission denied" (https://www.kimi.com/code/
-docs/en/kimi-code/error-reference.html, read 2026-12-17), and a retirement's own words."""
+"""How a session is told a model id will not be served. First what Claude Code itself shows,
+which is what reaches ``StopFailure`` for a 404: it does not pass Kimi's words on, but says
+"There's an issue with the selected model (k3). It may not exist or you may not have access
+to it. Run /model to pick a different model." (2.1.352 against a stand-in answering Kimi's
+404, tester-k3, board seq 12896; the same template in 2.1.347's and 2.1.352's binaries). Then
+the API's own words, as Claude Code relays a 400's (``API Error: 400 …``): Kimi's error
+reference's 400 "Your model id does not exist" and 404 "Not found the model … or Permission
+denied" (https://www.kimi.com/code/docs/en/kimi-code/error-reference.html, read 2026-12-17),
+and a retirement's own words."""
 
 
 def retired_fix(text: str | None) -> str | None:
-    """The fix rlx adds to an error of Kimi's that refuses a model it retired (:data:`RETIRED`):
-    ``text`` names one and says it does not exist, is not found or is retired
-    (:data:`_NO_SUCH_MODEL`). Names the id to pick, and that rlx's own next launch runs it
-    already; ``None`` for any other text."""
+    """The fix rlx adds to an error that refuses a model Kimi retired (:data:`RETIRED`):
+    ``text`` names one and says, in Claude Code's words or Kimi's, that it may not exist, does
+    not exist, is not found or is retired (:data:`_NO_SUCH_MODEL`). Names the id to pick, and
+    that rlx's own next launch runs it already; ``None`` for any other text."""
     if not text or _NO_SUCH_MODEL.search(text) is None:
         return None
     named = list(dict.fromkeys(m.group("model").lower() for m in _RETIRED_NAMED.finditer(text)))

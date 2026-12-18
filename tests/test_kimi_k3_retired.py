@@ -10,7 +10,9 @@ account sent them to Kimi as asked, and every refusal listed them as ids to use.
 - a launch, a slot's record, its settings.json, the last Spawn pick and config.toml that name
   one run ``k3.1-pro`` (read so), and each one's next save writes it;
 - the launch says so, and the Doctor names every setting that still holds one until then;
-- a turn Kimi ends by refusing one ("does not exist", "not found") names the fix on the board.
+- a turn Kimi ends by refusing one names the fix on the board, read in what Claude Code
+  shows ("There's an issue with the selected model (k3). It may not exist…"), and in the
+  API's own words ("does not exist", "not found").
 
 Each test failed on rc/0.10.5 (16b8a481e). Every key is a fake, and no request leaves the
 machine.
@@ -23,7 +25,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from aisquare.cli.app import app
 from aisquare.cli.ui import kimi_dialog
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing, paths
@@ -40,17 +44,38 @@ from tests.test_usage_aware_accounts import _events, _session
 
 RETIRED_NOTE = "k3 was retired by Kimi on 2026-12-18: k3.1-pro runs in its place"
 
+
+def claude_code_says(model: str) -> str:
+    """What Claude Code itself shows, and hands ``StopFailure`` as ``last_assistant_message``,
+    when Kimi answers ``model`` with its 404: never Kimi's words. Measured with Claude Code
+    2.1.352 against a loopback stand-in answering Kimi's documented 404 (tester-k3, board seq
+    12896); the same template is in 2.1.347's and 2.1.352's binaries."""
+    return (
+        f"There's an issue with the selected model ({model}). It may not exist or you may not "
+        "have access to it. Run /model to pick a different model."
+    )
+
+
+CLAUDE_CODE_K3 = claude_code_says("k3")
+CLAUDE_CODE_K3_256K = claude_code_says("k3-256k")
+
+# The API's own words, which Claude Code relays for a 400 (``API Error: <status> <text>``):
 # Kimi's error reference (https://www.kimi.com/code/docs/en/kimi-code/error-reference.html,
-# read 2026-12-17): its 404 and 400 for a model id it does not serve, as Claude Code hands an
-# API error to StopFailure (``API Error: <status> <body>``).
-NOT_FOUND_K3 = (
+# read 2026-12-17), its 404 and 400 for a model id it does not serve.
+RAW_404_K3 = (
     'API Error: 404 {"error":{"message":"Not found the model k3 or Permission denied",'
     '"type":"resource_not_found_error"}}'
 )
-NO_SUCH_K3_256K = (
+RAW_400_K3_256K = (
     "API Error: 400 Your model id does not exist, recognized as k3-256k. Please set model id "
     "as `k3.1-pro`."
 )
+
+FIX_K3 = (
+    "k3 was retired by Kimi on 2026-12-18: pick k3.1-pro (/model k3.1-pro in the session); a "
+    "restart runs k3.1-pro already"
+)
+FIX_K3_256K = FIX_K3.replace("k3 was", "k3-256k was", 1)
 
 
 # --------------------------------------------------------------------------- the notice
@@ -288,18 +313,18 @@ def test_the_doctor_says_where_a_retired_id_is_still_named_until_each_is_written
 @pytest.mark.parametrize(
     ("text", "fix"),
     [
-        (
-            NOT_FOUND_K3,
-            "k3 was retired by Kimi on 2026-12-18: pick k3.1-pro (/model k3.1-pro in the "
-            "session); a restart runs k3.1-pro already",
-        ),
-        (
-            NO_SUCH_K3_256K,
-            "k3-256k was retired by Kimi on 2026-12-18: pick k3.1-pro (/model k3.1-pro in the "
-            "session); a restart runs k3.1-pro already",
-        ),
-        ("Model kimi-code/k3 has been retired", "k3 was retired by Kimi on 2026-12-18"),
-        # The controls: a current id, the Open Platform's id, another error naming k3.
+        # What a session actually shows: Claude Code's own words for Kimi's 404.
+        (CLAUDE_CODE_K3, FIX_K3),
+        (CLAUDE_CODE_K3_256K, FIX_K3_256K),
+        (claude_code_says("kimi-code/k3"), FIX_K3),
+        # The API's own words, kept: a 400 Claude Code relays, the raw 404, a retirement's.
+        (RAW_400_K3_256K, FIX_K3_256K),
+        (RAW_404_K3, FIX_K3),
+        ("Model kimi-code/k3 has been retired", FIX_K3),
+        # The controls: Claude Code's words for a current id and for an Anthropic one, the
+        # Open Platform's id, another error naming k3, a quota.
+        (claude_code_says("k3.1-pro"), None),
+        (claude_code_says("claude-opus-5-5"), None),
         ("Not found the model k3.1-pro or Permission denied", None),
         ("Not found the model kimi-k3 or Permission denied", None),
         ("Your current subscription does not have access to k3", None),
@@ -307,11 +332,7 @@ def test_the_doctor_says_where_a_retired_id_is_still_named_until_each_is_written
     ],
 )
 def test_kimis_refusal_of_a_retired_id_names_the_fix(text: str, fix: str | None) -> None:
-    found = claude_kimi.retired_fix(text)
-    if fix is None:
-        assert found is None
-    else:
-        assert found is not None and found.startswith(fix)
+    assert claude_kimi.retired_fix(text) == fix
 
 
 @pytest.fixture
@@ -325,19 +346,27 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectInfo:
     return project
 
 
+@pytest.mark.parametrize(
+    ("said", "fix"),
+    [(CLAUDE_CODE_K3, FIX_K3), (CLAUDE_CODE_K3_256K, FIX_K3_256K), (RAW_400_K3_256K, FIX_K3_256K)],
+)
 def test_the_board_line_of_a_turn_kimi_ended_on_a_retired_id_names_the_fix(
-    work: ProjectInfo,
+    work: ProjectInfo, said: str, fix: str
 ) -> None:
+    """Through ``rlx hook stop-failure``, as Claude Code calls it, with what it shows."""
     _session(work, "sess-k3")
-    failed = team_service.hook_stop_failure(
-        "sess-k3", error="invalid_request", message=NOT_FOUND_K3, details=None
+    payload = json.dumps(
+        {
+            "hook_event_name": "StopFailure",
+            "session_id": "sess-k3",
+            "cwd": str(work.root),
+            "error": "invalid_request",
+            "last_assistant_message": said,
+        }
     )
-    assert failed is not None
+    assert CliRunner().invoke(app, ["hook", "stop-failure"], input=payload).exit_code == 0
     lines = [text for kind, text in _events(work) if kind == "turn_failed"]
-    assert lines == [
-        f"invalid_request: {NOT_FOUND_K3} — k3 was retired by Kimi on 2026-12-18: pick "
-        "k3.1-pro (/model k3.1-pro in the session); a restart runs k3.1-pro already"
-    ]
+    assert lines == [f"invalid_request: {said} — {fix}"]
     # The control: any other error's line is as it was.
     _session(work, "sess-other")
     team_service.hook_stop_failure(

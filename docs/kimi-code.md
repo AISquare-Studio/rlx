@@ -352,10 +352,11 @@ managers first)") until it is restarted, and a manager passes its contracts by p
 - **A model is refused.** "slot N runs on Kimi Code (k3.1-pro): '…' is not a Kimi model"
   means a full Anthropic model id reached a Kimi account: a role's model, a `--model` you
   typed, or a ladder. Use a tier (`opus`, `sonnet`) or a Kimi id.
-- **Kimi says a model doesn't exist or isn't found.** When the model is `k3` or `k3-256k`,
-  the board's line adds that Kimi retired it and to pick `k3.1-pro`: a session started
-  before the retirement still asks for it. `/model k3.1-pro` in the session moves it, and a
-  restart runs `k3.1-pro` already.
+- **"There's an issue with the selected model (k3)".** That is how Claude Code shows Kimi's
+  "not found"; Kimi's own "model id does not exist" is read the same way. When the model is
+  `k3` or `k3-256k`, the board's line adds that Kimi retired it and to pick `k3.1-pro`: a
+  session started before the retirement still asks for it. `/model k3.1-pro` in the session
+  moves it, and a restart runs `k3.1-pro` already.
 
 ## Remove it
 
