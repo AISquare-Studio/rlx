@@ -87,7 +87,12 @@ session's pastes, ``+N lines`` the paste's line breaks, said where it has any (m
 2.1.352, GS1: ``[Pasted text #6 +5 lines]`` for six lines, ``+3 lines`` for ``a\nb\nc\n``,
 ``[Pasted text #1]`` for 801 characters on one line). Which pastes it folds depends on the
 pane: over 800 characters, or of three line breaks or more, in a pane of 12 rows or more; two
-breaks at 11 rows, one at 10 and at 9 (measured, GS1's review, round 5)."""
+breaks at 11 rows, one at 10 and at 9 (measured, GS1's review, round 5). A short line alone is
+never folded, at any height (12, 10, 9 and 8 rows measured, round 6's review)."""
+_CHIP_OVER = 800
+"""Claude Code folds a paste of one line longer than this into its chip, ``+N lines`` unsaid
+(:data:`_PASTE_CHIP`), counted in UTF-16 units as its strings are: 800 characters on one line
+are drawn, 801 folded (2.1.352)."""
 _FOLDED_PASTE = re.compile(r"\[Pasted Content (\d+) chars\](?: #\d+)?")
 """What Codex draws in its composer for a paste of more than 1000 characters, in place of its
 text: ``[Pasted Content N chars]``, ``N`` the paste's characters, `` #2`` on for a second
@@ -283,7 +288,10 @@ def holds(composer: str | None, text: str) -> bool:
     refused as a draft, its chip left in the box to block every tell and stop after it (GS1's
     review, round 5). Asked so only once the text is pasted: before a paste, a chip is the
     owner's, and :func:`draft_guard` refuses it first. Claude Code counts a CRLF as two line
-    breaks (five lines so pasted said ``+8 lines``; measured).
+    breaks (five lines so pasted said ``+8 lines``; measured). A chip that says no lines is a
+    text of one line longer than :data:`_CHIP_OVER` alone: read as any one-line text, the
+    owner's long paste of one line, made while rlx waited to press Enter again on its own short
+    tell, was taken for the tell and sent (round 6's review).
 
     Compared with the whitespace out, as the box can show it neither way: its rows are read
     joined with a space, and Claude Code wraps a word that is wider than its box inside the
@@ -296,7 +304,10 @@ def holds(composer: str | None, text: str) -> bool:
     chip = _PASTE_CHIP.match(composer)
     if chip is not None:
         alone = not composer[chip.end() :].strip()
-        return alone and int(chip[1] or 0) == text.count("\n") + text.count("\r")
+        breaks = text.count("\n") + text.count("\r")
+        if chip[1] is None:
+            return alone and not breaks and len(text.encode("utf-16-le")) // 2 > _CHIP_OVER
+        return alone and int(chip[1]) == breaks
     folded = _FOLDED_PASTE.fullmatch(composer.strip())
     if folded is not None:
         return int(folded[1]) == len(text)

@@ -328,6 +328,8 @@ CUT33 = "push it and open the PR once t…"
 """It, as a 33-column pane draws it (round 6)."""
 AGENT_BOX = "Message @general-purpose…"
 """The placeholder Claude Code draws in its box while a background agent's view is open."""
+WRAPPED = "this is my own long draft that wraps over the rows of the box in a pane this short ok"
+"""A draft of one line, wrapped over three rows of a 60-column box (round 7)."""
 
 #: Each captured state (the module's docstring): what the box holds as typed (``None``: no
 #: box), how its own text reads (``suggests``, ``hint`` or nothing) and its words (``None``: a
@@ -465,6 +467,37 @@ MEASURED: dict[str, tuple[str | None, str | None, str | None]] = {
     # a menu-like row (round 6's mutants).
     "dash-end": ("my own draft \u2500", None, None),
     "dash-menu": ("why does this end in a dash \u2500 \u276f 1. Yes", None, None),
+    # Round 6's review: screens only the menu guess names, each over a draft (a numbered reply
+    # in the transcript view, the owner's numbered message running there, the owner's numbered
+    # draft in an external editor), and the box back from the editor; a background agent's
+    # view at 14 rows, at 13 (no list drawn) and at 10, and nine agents at 24 and 16 rows, the
+    # list scrolled.
+    "tx-list": (None, None, None),
+    "tx-running": (None, None, None),
+    "editor": (None, None, None),
+    "editor-back": ("1. Fix the login flow 2. Add the tests", None, None),
+    "agents-two": ("", "suggests", SUGGESTION),
+    "short-main": ("", "suggests", SUGGESTION),
+    "agent-view-short": ("", "hint", AGENT_BOX),
+    "agent-view-short-typed": ("my draft for the agent", None, None),
+    "agent-view-short10": ("", "hint", AGENT_BOX),
+    "nine-main": ("", "suggests", SUGGESTION),
+    "nine-picked": ("", "suggests", SUGGESTION),
+    "nine-picked-low": ("", "suggests", SUGGESTION),
+    "agent-view-nine": ("", "hint", AGENT_BOX),
+    # reviewer-gs1's round 6 verdict: a pane of 10 rows or fewer cuts the box's bottom rule under
+    # a draft of three rows (two at 9 and 8), and no box is found; a draft tall enough to scroll
+    # its box, ending in a menu-like row, at 24 and 14 rows; the ? panel open over the main box
+    # with agents running and over an agent's view.
+    "short-rows3": (None, None, None),
+    "short-rows2": (None, None, None),
+    "short-wrap3": (WRAPPED, None, None),
+    "short-wrap3-home": (WRAPPED, None, None),
+    "short-wrap2": (None, None, None),
+    "short-wrap2-home": (None, None, None),
+    "scrolled-menu": (None, None, None),
+    "agents-help": ("", "suggests", SUGGESTION),
+    "agent-view-help": ("", "hint", AGENT_BOX),
 }
 #: Captures that read otherwise, and why.
 MEASURED_SO: dict[str, tuple[str | None, str | None, str | None]] = {
@@ -508,6 +541,12 @@ MEASURED_SO: dict[str, tuple[str | None, str | None, str | None]] = {
     # The list selected, in a light theme: its hints give way to the list's keys.
     "agentview-light/agents-picked": (SUGGESTION, None, None),
     "agentview-light/agent-view": (AGENT_BOX, None, None),
+    "view14-light/agent-view": (AGENT_BOX, None, None),
+    "view13-light/agent-view-short": (AGENT_BOX, None, None),
+    # The ? panel takes the hints from under the box.
+    "help-light/agents-help": (SUGGESTION, None, None),
+    "help-light/agent-view": (AGENT_BOX, None, None),
+    "help-light/agent-view-help": (AGENT_BOX, None, None),
 }
 #: What the reader says it could not tell, by capture (``theme/state``) or by state; nothing
 #: anywhere else.
@@ -531,6 +570,11 @@ UNREAD: dict[str, str] = {
             "label30-light/name-fresh",
             "label30-light/name-suggest",
             "agentview-light/agent-view",
+            "view14-light/agent-view",
+            "view13-light/agent-view-short",
+            "help-light/agents-help",
+            "help-light/agent-view",
+            "help-light/agent-view-help",
         )
     },
     "slash-space": claude_screen.HINT_TYPED_SAID,
@@ -570,6 +614,9 @@ DRAWN: dict[str, str] = {
     "menu-typed": f"{MARK}\xa0why does rlx read this as a menu:",
     "menu-shell": "!\xa0echo owner ran",
     "dash-menu": f"{MARK}\xa0why does this end in a dash \u2500",
+    "editor-back": f"{MARK}\xa01. Fix the login flow",
+    "short-wrap3": f"{MARK}\xa0this is my own long draft that wraps over the rows of",
+    "short-wrap3-home": f"{MARK}\xa0this is my own long draft that wraps over the rows of",
 }
 SHELL_SAID = claude_screen.SHELL_REFUSED
 #: Every mark 2.1.352 can draw at its box (``marks-dark``, the module's docstring): what the box
@@ -782,11 +829,23 @@ def test_every_theme_was_measured() -> None:
                 "menutyped",
                 "agentview",
                 "dashdraft",
+                "short9",
+                "short8",
+                "scrolled24",
+                "scrolled14",
+                "help",
             )
             for theme in ("light", "dark")
         ),
         "transcript-dark",
         "crlf-dark",
+        "menuguess-dark",
+        "view14-light",
+        "view14-dark",
+        "view13-light",
+        "view13-dark",
+        "nine24-dark",
+        "nine16-dark",
     } <= themes
     for theme in ("dark-auto", "light-auto", "dark-ansi", "light-ansi", "light-dalt"):
         assert f"{theme}/suggest" in every and f"{theme}/turn-queued" in every, theme
@@ -1218,14 +1277,77 @@ def test_background_agents_are_counted_while_their_list_is_selected(
 
 @pytest.mark.parametrize(
     "row",
-    [f"{MARK} \u23fa main", "  \u23fa main", "\u23fa main", "  \u25ef main", f"{MARK} \u25ef main"],
+    [
+        f"{MARK} \u23fa main",
+        "  \u23fa main",
+        "\u23fa main",
+        "  \u25ef main",
+        f"{MARK} \u25ef main",
+        "  \u23fa main" + " " * 82 + "\u2191 4 more",
+        "  \u25ef main" + " " * 82 + "\u2191 1 more  ",
+    ],
 )
 def test_the_list_head_is_read_selected_or_not(row: str) -> None:
     """The head of the list, as each capture draws it, and only it: a selected agent's own row
-    is not its head. ``◯ main`` is the head while one agent's view is open."""
-    assert claude_screen.AGENT_LIST.match(row)
+    is not its head. ``◯ main`` is the head while one agent's view is open. A list longer than
+    the pane leaves room for is scrolled, and its head says how many agents sit above the rows
+    shown (round 6's review: read as no head, they counted none)."""
+    head = claude_screen.AGENT_LIST.match(row)
+    assert head
+    assert head.group(2) == (row.split("\u2191 ")[1].split()[0] if "\u2191" in row else None)
     assert not claude_screen.AGENT_LIST.match(f"{MARK} \u25ef general-purpose  probe agent 0")
     assert not claude_screen.AGENT_LIST.match(f"{MARK} \u23fa general-purpose  probe agent 0")
+
+
+#: How many background agents each of round 7's captures counts (round 6's review): the
+#: list's head says how many sit above the rows shown once it scrolls; a pane of 13 rows or
+#: fewer draws no list, and the row over the box says how many it waits for; in a view the pane
+#: may cut the list to its head or draw none, and the agent shown counts at least.
+COUNTED = {
+    **{f"view14-{theme}/agents-two": 2 for theme in ("dark", "light")},
+    **{f"view14-{theme}/agent-view": 1 for theme in ("dark", "light")},
+    **{f"view13-{theme}/short-main": 2 for theme in ("dark", "light")},
+    **{
+        f"view13-{theme}/agent-view-short{shape}": 1
+        for theme in ("dark", "light")
+        for shape in ("", "-typed", "10")
+    },
+    **{
+        f"nine{rows}-dark/nine-{state}": 9
+        for rows in (24, 16)
+        for state in ("main", "picked", "picked-low")
+    },
+    "nine24-dark/agent-view-nine": 9,
+    "nine16-dark/agent-view-nine": 2,
+    **{f"help-{theme}/agents-help": 2 for theme in ("dark", "light")},
+    **{f"help-{theme}/agent-view": 2 for theme in ("dark", "light")},
+    **{f"help-{theme}/agent-view-help": 1 for theme in ("dark", "light")},
+}
+
+
+@pytest.mark.parametrize(("key", "running"), sorted(COUNTED.items()))
+def test_background_agents_are_counted_however_the_pane_cuts_their_list(
+    key: str, running: int, project: ProjectInfo
+) -> None:
+    """Round 6's review: nine agents scrolled the list (its head ``⏺ main      ↑ 4 more``), and
+    a pane of 13 rows or fewer drew none of it: no agents counted, the box idle, and power
+    saver and auto-stop could read the session as finished with nine at work. Counted now in
+    each shape; a view open is never idle, and the session's own box is idle, its agents
+    counted (``own_work_running``, which power saver and auto-stop ask)."""
+    lines = CAPTURED[key]
+    said = f"{running} background agent{'s' if running > 1 else ''}"
+    assert claude_screen.background_tasks(lines) == [said]
+    why = fleet_top.own_work_running(_coder(project), root=None, table=None, lines=lines)
+    assert why == f"its screen shows {said} running"
+    view = key.split("/")[1].startswith("agent-view")
+    assert claude_screen.agent_view(lines) == view
+    assert claude_screen.box_idle(lines) == (not view)
+
+
+def test_every_shape_of_the_agents_was_counted() -> None:
+    """Each of round 7's agent captures is in :data:`COUNTED`."""
+    shapes = {key for key in CAPTURED if key.startswith(("view14-", "view13-", "nine", "help-"))}
+    assert shapes == set(COUNTED)
 
 
 #: Each capture with a background agent's view open (round 5's review).
@@ -1656,10 +1778,29 @@ DIALOG_KILLED = (
 )
 
 
+#: Screens with no box that only the menu guess names (``captain.screen.MENU_SAID``), each over
+#: a draft the box reader cannot see (round 6's review).
+MENU_GUESSED = [
+    "menuguess-dark/tx-list",
+    "menuguess-dark/tx-running",
+    "menuguess-dark/editor",
+    "short10-dark/short-rows3",
+    "short9-light/short-wrap2",
+    "scrolled24-dark/scrolled-menu",
+    "scrolled14-light/scrolled-menu",
+]
+
+
 @pytest.mark.parametrize(
     "lines",
-    [UNSAFE["no box"][0], [], CAPTURED["transcript-dark/transcript"], UNKNOWN_TOP],
-    ids=["no box", "blank", "transcript view", "unknown top"],
+    [
+        UNSAFE["no box"][0],
+        [],
+        CAPTURED["transcript-dark/transcript"],
+        UNKNOWN_TOP,
+        *(CAPTURED[key] for key in MENU_GUESSED),
+    ],
+    ids=["no box", "blank", "transcript view", "unknown top", *MENU_GUESSED],
 )
 def test_a_stop_types_and_kills_nothing_where_no_box_is_found(
     lines: list[str], tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
@@ -1670,7 +1811,13 @@ def test_a_stop_types_and_kills_nothing_where_no_box_is_found(
     and no dialog or menu is named either, a plain stop never kills (the manager's ruling): it
     types nothing, kills nothing, says why and names ``--force``, which stops it as before. The
     transcript view (``ctrl+o``) is one. A restart, a pause and a shutdown hold the same way (the
-    captain's Enter there: ``test_captain_actions``)."""
+    captain's Enter there: ``test_captain_actions``). Round 6's review: two numbered rows near
+    the bottom read as "a menu of choices rlx can't name", taken for a dialog named, and the
+    stop killed the window with the owner's draft in it: a numbered reply in the transcript
+    view, the owner's numbered message running there, the owner's draft in an external editor
+    (``ctrl+g``); a draft of two or three rows in a pane of 10 rows or fewer, which cuts the
+    box's bottom rule; a draft tall enough to scroll its box, ending in a menu-like row. Only a
+    dialog its own reader names counts (the manager's ruling)."""
     agent = _waiting_coder(tmux, project, lines)
     with pytest.raises(fleet_service.ExitHeld) as held:
         fleet_service.stop(project, agent.label)
@@ -1719,6 +1866,29 @@ def test_a_stop_at_a_dialog_a_reader_names_kills_the_window_and_types_nothing(
     report = fleet_service.shutdown(project)
     assert [row.label for row in report.stopped] == [other.label], report
     assert tmux.typed == []
+
+
+@pytest.mark.parametrize("key", MENU_GUESSED)
+def test_the_menu_guess_names_no_dialog_for_the_stop_or_the_captains_enter(
+    key: str, tmux: FakeTmux, project: ProjectInfo
+) -> None:
+    """The menu guess still keeps a tell out (an Enter there may pick a choice), but names
+    nothing a stop may kill or the captain's Enter may answer: only the agent's own reader
+    names a dialog (``modal_showing``), and these it does not. The box back from the editor
+    holds the owner's draft."""
+    lines = CAPTURED[key]
+    agent = _waiting_coder(tmux, project, lines)
+    assert captain_screen.typing_refused(agent, lines) == captain_screen.MENU_SAID
+    assert captain_screen.modal_showing(agent, lines) is None
+    for draft in (True, False):
+        held = captain_screen.input_held(agent, lines, draft=draft, unnamed_no_box=True)
+        assert held == claude_screen.NO_BOX_REFUSED
+    pane: Any = SimpleNamespace(captured=lambda: lines)
+    assert fleet_service._dialog_to_exit(pane, agent) is None
+    named: Any = SimpleNamespace(captured=lambda: CAPTURED["dialogs-dark/perm"])
+    assert fleet_service._dialog_to_exit(named, agent) == DIALOG_KILLED
+    back = CAPTURED["menuguess-dark/editor-back"]
+    assert captain_screen.input_held(agent, back, unnamed_no_box=True) == captain_screen.DRAFT_HELD
 
 
 @pytest.mark.parametrize(
@@ -1950,7 +2120,12 @@ CHIPS: list[tuple[str, str, bool]] = [
     # Folded in a short pane (round 5's review: two line breaks at 11 rows, one at 10 and 9).
     ("[Pasted text #1 +2 lines]", "tell line one\ntell line two\ntell line three", True),
     ("[Pasted text #1 +1 line]", "tell line one\ntell line two", True),
-    ("[Pasted text #1]", "please rebase", True),
+    # A short line is never folded (round 6's review: read as rlx's own, the owner's long
+    # paste of one line was sent in its place); 800 characters are drawn, 801 folded.
+    ("[Pasted text #1]", "please rebase", False),
+    ("[Pasted text #1]", "x" * 800, False),
+    ("[Pasted text #1]", "\u00e9" * 801, True),
+    ("[Pasted text #1]", "x" * 900 + "\n", False),
     # Claude Code counts a CRLF as two breaks (measured: five lines gave ``+8 lines``).
     ("[Pasted text #1 +8 lines]", "\r\n".join(f"crlf line {at}" for at in range(1, 6)), True),
     ("[Pasted text #1 +4 lines]", "\r\n".join(f"crlf line {at}" for at in range(1, 6)), False),
@@ -1972,8 +2147,10 @@ def test_a_paste_chip_after_rlxs_paste_is_its_text_where_its_line_breaks_are(
     text's line breaks is the text, whatever its length: Claude Code folds shorter pastes in a
     short pane, and round 5, which took a chip only for a text over 800 characters or of three
     line breaks, refused its own three-line tell at 11 rows as a draft and left its chip in the
-    box to block every tell and stop after it (its review). Before rlx pastes, any chip is a
-    draft (:func:`test_a_paste_chip_before_the_paste_is_a_draft_whatever_is_typed`)."""
+    box to block every tell and stop after it (its review). A chip that says no lines is a text
+    of one line over 800 characters alone, never a short one, which Claude Code never folds.
+    Before rlx pastes, any chip is a draft
+    (:func:`test_a_paste_chip_before_the_paste_is_a_draft_whatever_is_typed`)."""
     assert delivery.holds(box, text) is ours
 
 

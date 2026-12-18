@@ -14422,8 +14422,10 @@ def _exit_withheld(pane: PlacedPane, agent: FleetAgent) -> str | None:
 def _dialog_to_exit(pane: PlacedPane, agent: FleetAgent) -> str | None:
     """Why :func:`_stop_row` types no exit command into ``agent``'s pane and kills its window
     instead, as ``--force`` does, or ``None`` to type it: Claude Code's screen shows no input box
-    but a dialog or menu a reader names (``captain.screen.typing_refused``: a permission prompt,
-    a question, a picker), where ``/exit`` and its Enter would answer it (GS1's review, round 4).
+    but a dialog its own reader names (``captain.screen.modal_showing``: a permission prompt, a
+    question, a picker), where ``/exit`` and its Enter would answer it (GS1's review, round 4).
+    The menu guess names nothing here (``captain.screen.MENU_SAID``: a numbered list on a screen
+    with no box is as often the owner's, round 6's review).
     The window is killed with no key pressed, and the receipt names what showed: the agent's
     ``SessionEnd`` hook does not run, so the note it leaves on the board may be missing. No box
     and nothing named is held before this (:func:`_exit_held`). Asked of an agent whose screen
@@ -14440,7 +14442,7 @@ def _dialog_to_exit(pane: PlacedPane, agent: FleetAgent) -> str | None:
         return None
     if pane_screen.input_unsafe(agent, rows) != NO_BOX_REFUSED:
         return None
-    named = pane_screen.typing_refused(agent, rows)
+    named = pane_screen.modal_showing(agent, rows)
     if named is None:
         return None
     return (
@@ -14461,12 +14463,13 @@ def _exit_held(pane: PlacedPane, agent: FleetAgent) -> str | None:
     sent both. Killing the window instead would lose the draft, so nothing is done; the owner
     sends or clears it and tries again, or, where rlx cannot tell that text from Claude Code's own
     (``captain.screen.UNSURE_HELD``), stops it with ``--force``. No box found on its screen and
-    no dialog or menu named there either (``unnamed_no_box``: a screen no reader here knows, the
-    transcript view) is held the same way, ``--force`` named: typed there, ``/exit`` and its
-    Enter went into whatever showed; and a window killed in its place took with it a draft the box
-    reader could not find (a session name too long for the pane, a draft quoting a menu: GS1's
-    review, round 5). A plain stop never kills a window it cannot read; at a dialog a reader
-    names, :func:`_dialog_to_exit` kills it. A background agent's view open is held too, its box
+    no dialog its own reader names there either (``unnamed_no_box``: a screen no reader here
+    knows, the transcript view, a numbered list only the menu guess reads) is held the same
+    way, ``--force`` named: typed there, ``/exit`` and its Enter went into whatever showed; and
+    a window killed in its place took with it a draft the box reader could not find (a session
+    name too long for the pane, a draft quoting a menu: GS1's review, round 5). A plain stop
+    never kills a window it cannot read; at a dialog a reader names, :func:`_dialog_to_exit`
+    kills it. A background agent's view open is held too, its box
     that agent's. Nor is a screen tmux cannot read any evidence. Never raises."""
     if recorded_adapter(agent.agent) is None:
         return None

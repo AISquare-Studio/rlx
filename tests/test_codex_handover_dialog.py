@@ -16,6 +16,7 @@ prompt, and ``/exit`` at that prompt fires its ``SessionEnd`` through Codex's ow
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -254,6 +255,16 @@ def test_a_stop_or_switch_by_hand_at_the_dialog_still_presses_nothing(
     assert codex.agent.pane_id in tmux.killed
 
 
+#: Claude Code 2.1.352's permission prompt, as captured (GS1's fixture): a dialog its own reader
+#: names. Two numbered rows alone are named by no reader of an agent's (only the captain's menu
+#: guess, which a stop takes for nothing: GS1's review, round 6).
+_PERMISSION_PROMPT: list[str] = json.loads(
+    (Path(__file__).parent / "screens" / "claude_input_box_2_1_352.json").read_text(
+        encoding="utf-8"
+    )
+)["captures"]["dialogs-dark/perm"]
+
+
 @pytest.mark.parametrize("showing", ["box", "dialog", "nothing named"])
 def test_a_claude_code_hand_over_types_its_exit_only_at_its_box(
     tmux: FakeTmux,  # noqa: F811
@@ -283,7 +294,7 @@ def test_a_claude_code_hand_over_types_its_exit_only_at_its_box(
         assert [row.agent.id for row in fleet_service.list_agents(project)] == [agent.id]
         return
     if showing == "dialog":
-        tmux.screens[agent.pane_id] = ["  Do you want to proceed?", " \u276f 1. Yes", "   2. No"]
+        tmux.screens[agent.pane_id] = _PERMISSION_PROMPT
 
     receipt = fleet_service.switch(project, agent.label, reason="session limit", automatic=True)
 

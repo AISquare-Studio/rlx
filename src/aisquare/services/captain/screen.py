@@ -151,10 +151,15 @@ def input_held(
     under the box to learn its hint colour from, in a light theme, or text in that colour read
     as typed), :data:`DRAFT_HELD` where it could. No box found (``NO_BOX_REFUSED``) is
     none of these unless ``no_box`` asks for it: a dialog of its own draws none, and what reads
-    dialogs reads it (:func:`typing_refused`). With ``unnamed_no_box`` it is held where nothing
-    on the screen is named either, no dialog or menu :func:`typing_refused` knows: there rlx
-    cannot read where an exit command or an Enter would go (a draft under a top row it does not
-    know, the transcript view ``ctrl+o`` opens; GS1's review, round 5). Its stop and the
+    dialogs reads it (:func:`typing_refused`). With ``unnamed_no_box`` it is held where no
+    dialog the agent's own reader names stands there either (:func:`modal_showing`: its
+    choosers, pickers, trust dialog, account prompt): there rlx cannot read where an exit
+    command or an Enter would go (a draft under a top row it does not know, the transcript view
+    ``ctrl+o`` opens; GS1's review, round 5). What only :func:`typing_refused`'s later guesses
+    name counts for nothing here, the menu guess (:data:`MENU_SAID`, two numbered rows near the
+    bottom) and a ``[y/N]`` line: a numbered list in the transcript view, the owner's numbered
+    message, the owner's draft in an external editor all read as a menu, and a stop killed the
+    window with the draft in it (round 6's review). Its stop and the
     captain's Enter ask so: a plain stop never kills a window it cannot read. Remote's send-keys
     with ``dialog_guard`` and its prompt ask with ``no_box``.
 
@@ -172,7 +177,7 @@ def input_held(
     unsafe = screen.unsafe_on_screen(lines)
     if unsafe is not None and (no_box or unsafe != NO_BOX_REFUSED):
         return unsafe
-    if unsafe is not None and unnamed_no_box and typing_refused(agent, lines) is None:
+    if unsafe is not None and unnamed_no_box and modal_showing(agent, lines) is None:
         return unsafe
     read = screen.input_on_screen if unsafe is None else None
     if not draft or read is None or not (read(lines) or "").strip():

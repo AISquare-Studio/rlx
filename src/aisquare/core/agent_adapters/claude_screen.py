@@ -308,7 +308,9 @@ comment monitor``, each with its plural), and a shell's was seen on a live foote
 Read under the input box alone (:func:`background_tasks`): the transcript above it says ``Ran 1
 shell command`` of work that ended."""
 
-AGENT_LIST = re.compile(r"^(?:\s*|" + PROMPT_MARK + r" )([\u23fa\u25ef]) main\s*$")
+AGENT_LIST = re.compile(
+    r"^(?:\s*|" + PROMPT_MARK + r" )([\u23fa\u25ef]) main(?:\s+\u2191 (\d+) more)?\s*$"
+)
 """The head of the list of background agents Claude Code 2.1.352 draws under its input box,
 past its mode row: ``⏺ main`` (the session itself), then one row per agent, ``◯ general-purpose
 <its description> <how long>``, with no count said anywhere (measured with two and three, GS1's
@@ -325,7 +327,43 @@ shown ``⏺``, and the input box is that agent's (``Message @general-purpose…`
 top rule; measured, GS1's review, round 5). Read as ``⏺ main`` alone, the running agents counted
 none there, and an agent kept busy by them read as idle (:func:`background_tasks`); what is
 typed there goes to the background agent (:data:`AGENT_VIEW_REFUSED`). Esc in that view
-interrupts the agent shown, not the view."""
+interrupts the agent shown, not the view.
+
+A list longer than the pane leaves room for is scrolled: its head then carries how many agents
+sit above the rows shown (``⏺ main      ↑ 4 more``, nine agents at 24 rows, the ninth picked;
+measured, GS1's review, round 6), and they are counted too. A pane of 13 rows or fewer draws no
+list at all (:data:`WAITING_AGENTS`, :data:`VIEW_PLACEHOLDER`, :data:`VIEW_FOOTER`)."""
+
+TO_MANAGE = re.compile(r"\u00b7\s*\u2193 to manage\s*$")
+"""What the mode row under Claude Code 2.1.352's input box ends with while the session has
+background work (``⏵⏵ accept edits on (shift+tab to cycle) · ↓ to manage``), counted there for a
+shell or a monitor (``· 1 shell · ↓ to manage``) and nowhere for its agents: said with no count,
+it has at least one agent running (:func:`background_tasks`; drawn in no capture without
+background work)."""
+
+WAITING_AGENTS = re.compile(r"\bWaiting for (\d+) background agents? to finish\b")
+"""The row Claude Code 2.1.352 draws just above its input box while the session's own turn is
+over and its background agents still run (``✻ Waiting for 9 background agents to finish``). It
+is there in a pane too short for the agent list (13 rows or fewer) and over a list the pane cuts
+short, where the rows under the box count fewer agents than run (GS1's review, round 6):
+:func:`background_tasks` counts the larger of the two."""
+
+VIEW_PLACEHOLDER = re.compile(r"^\S\s*Message @[^\s…]+…\s*$")
+"""The placeholder Claude Code 2.1.352 draws in its empty input box while one of its background
+agents' views is open (``Message @general-purpose…``, its own text, not typed). It is the sign
+of that view in a pane too short to draw the agent list, where the list's head is not on the
+screen (13 rows or fewer; measured, GS1's review, round 6). Read by its shape alone, the box's
+one row, whatever its colour: in a light theme with no hint in sight it cannot be told from
+typed text, and there it read as text rlx cannot tell. An owner's draft of exactly that shape
+reads as the view too, and is held the same way."""
+
+VIEW_FOOTER = re.compile(r"(?:^|\u00b7)\s*esc to stop\s*(?:\u00b7|$)")
+"""What the mode row under Claude Code 2.1.352's input box says while one of its background
+agents' views is open and that agent runs (``⏵⏵ accept edits on (shift+tab to cycle) · esc to
+stop``: Esc stops the agent shown); the session's own turn says ``esc to interrupt`` there.
+The one sign of that view left in a pane too short for the agent list once the owner has typed
+in its box, the placeholder gone (13 rows; measured, GS1's review, round 6); never drawn under
+the session's own box in any capture."""
 
 TAIL_LINES = 14
 """How many non-blank lines at the bottom are read: the box takes about five, a dialog about
@@ -442,7 +480,7 @@ def box_idle(lines: Sequence[str]) -> bool:
     if bounds is None:
         return False
     top, bottom = bounds
-    if _viewing(rows[bottom + 1 :]):
+    if _viewing(lines, rows, bounds):
         return False
     above = rows[max(0, top - SPINNER_LINES) : top]
     if any(WORKING.search(row) for row in (*above, *rows[bottom + 1 :])):
@@ -532,16 +570,31 @@ def background_tasks(lines: Sequence[str]) -> list[str] | None:
     which the footer would be: then it cannot be told, and a caller that stops the agent on
     "none" keeps it (AS1's fail-closed rule). The background agents 2.1.352 lists one a row
     under :data:`AGENT_LIST`, which it counts nowhere, are counted here, ``2 background agents``:
-    every row after the list's head, whatever it says."""
+    every row after the list's head, whatever it says, and those its head says sit above the
+    rows shown; or, where more, the agents the row over the box waits for
+    (:data:`WAITING_AGENTS`: a pane too short for the list, or one that cuts it short). In a
+    background agent's view that row is not drawn, and the pane may cut the list short, to its
+    head alone at 14 rows, or draw none at 13 or fewer: the agents in sight are counted there,
+    and at least the one whose view is open, though it may have finished (kept, as AS1 keeps
+    what it cannot tell). At least one, too, where the list's head alone is drawn, or the mode
+    row says there is work to manage and counts none (:data:`TO_MANAGE`; GS1's review, round 6:
+    at 14 rows or fewer, running agents counted none and the session read as idle)."""
     rows = tail(lines)
     bounds = _box_bounds(rows)
     if bounds is None:
         return None
-    _top, bottom = bounds
+    top, bottom = bounds
     footer = rows[bottom + 1 :]
     found = [hit.group(0) for row in footer for hit in BACKGROUND_WORK.finditer(row)]
     head = next((at for at, row in enumerate(footer) if AGENT_LIST.match(row)), None)
     listed = len(footer) - head - 1 if head is not None else 0
+    above = AGENT_LIST.match(footer[head]) if head is not None else None
+    listed += int(above.group(2)) if above is not None and above.group(2) else 0
+    waiting = (WAITING_AGENTS.search(row) for row in rows[max(0, top - SPINNER_LINES) : top])
+    listed = max([listed, *(int(hit.group(1)) for hit in waiting if hit is not None)])
+    manage = not found and any(TO_MANAGE.search(row) for row in footer[:FOOTER_LINES])
+    if not listed and (head is not None or manage or _viewing(lines, rows, bounds)):
+        listed = 1
     if listed:
         found.append(f"{listed} background agent{'s' if listed > 1 else ''}")
     return found
@@ -550,17 +603,28 @@ def background_tasks(lines: Sequence[str]) -> list[str] | None:
 def agent_view(lines: Sequence[str]) -> bool:
     """Whether one of Claude Code's background agents is shown in its pane (``lines`` as
     captured), its input box that agent's: the head of the agent list under the box drawn
-    ``◯ main`` (:data:`AGENT_LIST`)."""
+    ``◯ main`` (:data:`AGENT_LIST`), or, in a pane too short for the list, the view's own
+    placeholder alone in the box (:data:`VIEW_PLACEHOLDER`) or Esc said to stop the agent
+    shown (:data:`VIEW_FOOTER`)."""
     rows = tail(lines)
     bounds = _box_bounds(rows)
-    return bounds is not None and _viewing(rows[bounds[1] + 1 :])
+    return bounds is not None and _viewing(lines, rows, bounds)
 
 
-def _viewing(footer: Sequence[str]) -> bool:
-    """Whether the rows under Claude Code's input box (``footer``) list its agents with the
-    head drawn ``◯ main``: a background agent's view is open (:data:`AGENT_LIST`)."""
+def _viewing(lines: Sequence[str], rows: Sequence[str], bounds: tuple[int, int]) -> bool:
+    """Whether a background agent's view is open on this screen (``lines`` as captured,
+    ``rows`` their :func:`tail`, ``bounds`` its input box there): the agent list under the box
+    with its head drawn ``◯ main`` (:data:`AGENT_LIST`), or, where the pane is too short for the
+    list, a box of one row holding the view's own placeholder (:data:`VIEW_PLACEHOLDER`) or the
+    mode row under it saying Esc stops the agent shown (:data:`VIEW_FOOTER`)."""
+    top, bottom = bounds
+    footer = rows[bottom + 1 :]
     heads = (AGENT_LIST.match(row) for row in footer)
-    return any(head is not None and head.group(1) == "\u25ef" for head in heads)
+    if any(head is not None and head.group(1) == "\u25ef" for head in heads):
+        return True
+    if any(VIEW_FOOTER.search(row) for row in footer[:FOOTER_LINES]):
+        return True
+    return bottom == top + 2 and bool(VIEW_PLACEHOLDER.match(rows[top + 1]))
 
 
 def composer_text(lines: Sequence[str]) -> str | None:
