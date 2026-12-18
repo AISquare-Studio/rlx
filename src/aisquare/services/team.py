@@ -4765,16 +4765,26 @@ NET_COUNT_META: Final = "network_failures"
 class NetWait:
     """What :data:`NET_WAIT` keeps for one session: the ``turn_failed`` line's ``seq``, how many
     failures it folds (``count``), the count the last continue was typed at (``told``, 0 for
-    none) and how many continues were typed for the line (``tries``)."""
+    none), how many continues were typed or their Enter pressed again for the line (``tries``),
+    and whether the last continue may sit in the agent's box unsent (``boxed``: tmux did not
+    answer in time, or its Enter did not go through), which rlx then sends with an Enter,
+    never typing it again. A new failure folded into the line clears it: that continue went."""
 
     seq: int
     count: int = 1
     told: int = 0
     tries: int = 0
+    boxed: bool = False
 
     def dumps(self) -> str:
         return json.dumps(
-            {"seq": self.seq, "count": self.count, "told": self.told, "tries": self.tries},
+            {
+                "seq": self.seq,
+                "count": self.count,
+                "told": self.told,
+                "tries": self.tries,
+                "boxed": self.boxed,
+            },
             sort_keys=True,
         )
 
@@ -4790,6 +4800,7 @@ class NetWait:
                 int(data.get("count", 1)),
                 int(data.get("told", 0)),
                 int(data.get("tries", 0)),
+                bool(data.get("boxed", False)),
             )
         except (ValueError, TypeError, KeyError):
             return None

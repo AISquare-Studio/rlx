@@ -53,6 +53,12 @@ SETTLED: Final = (OK, PROXIED)
 UNKNOWN: Final = "unknown"
 """What a row says of a network failure whose API host rlx does not know (``net_back.api_host``):
 never checked, and never continued by rlx; the person retries it."""
+SENDING: Final = "sending"
+"""What a row says while rlx's continue sits in the agent's box, its Enter not through yet
+(``net_back.continue_agent``): rlx presses it once the pane answers, so it is no need yet."""
+UNSENT: Final = "unsent"
+"""What a row says once rlx gave up sending its continue, which still sits in the agent's box:
+the person opens the agent and presses Enter."""
 
 Address = tuple[int, str]
 """An address a lookup found: its family (``socket.AF_INET`` or ``AF_INET6``) and the text."""
@@ -197,6 +203,11 @@ BACK_SAID: Final = "The network is back."
 CONTINUE_LINE: Final = "The network is back. Continue where you left off."
 """What an agent left waiting on a network failure is told once the API can be found again
 (``services.net_back``)."""
+CONTINUE_TEXTS: Final[tuple[str, ...]] = (CONTINUE_LINE,)
+"""Every wording rlx has typed as its continue, today's first. A line one of them left in an
+agent's box is rlx's, never a person's draft: it is sent with an Enter, never typed again
+beside itself (``fleet.quiet_prompt_refusal``'s and the typing's ``ours``, as the nudge's
+``prompt_origin.WAKE_TEXTS``). A new wording keeps the ones before it here."""
 FLUSH_LABEL: Final = "Flush DNS"
 WAITS_DETAIL: Final = "waits for the network"
 """A row's words while the network is down (``FleetAgentStatus.detail``): rlx picks the agent up
@@ -207,6 +218,11 @@ the network there (:data:`PROXIED`), and does not continue the agent; the person
 UNKNOWN_DETAIL: Final = "rlx doesn't know its API's address, so it won't retry it"
 """A row's words for a network failure of an agent whose API host rlx does not know
 (:data:`UNKNOWN`): it is never continued by rlx."""
+SENDING_DETAIL: Final = "rlx is sending its continue"
+"""A row's words while rlx's continue sits in its box, and rlx presses its Enter
+(:data:`SENDING`)."""
+UNSENT_DETAIL: Final = "rlx's continue is in its box: press Enter to send it"
+"""A row's words once rlx gave up sending its continue (:data:`UNSENT`)."""
 
 
 def computer(platform: str = sys.platform) -> str:

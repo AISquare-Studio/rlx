@@ -234,16 +234,43 @@ def _api_host_or_none(agent: FleetAgent) -> str | None:
         return None
 
 
-def row_net(agent: FleetAgent, record: NetRecord | None) -> tuple[str | None, str | None]:
+@dataclass(frozen=True)
+class NetRead:
+    """What the fleet's listing reads for its rows whose turn failed on the network: the
+    outage's record, and each session's :data:`~aisquare.services.team.NET_WAIT` mark."""
+
+    record: NetRecord | None
+    waits: Mapping[str, team_service.NetWait] = field(default_factory=dict)
+
+
+def read_net(store: ContextStore) -> NetRead:
+    """:class:`NetRead`, in the caller's store session: two reads."""
+    waits: dict[str, team_service.NetWait] = {}
+    for key, raw in store.list_meta(team_service.NET_WAIT).items():
+        wait = team_service.NetWait.loads(raw)
+        if wait is not None:
+            waits[key.removeprefix(team_service.NET_WAIT)] = wait
+    return NetRead(read_net_record(store), waits)
+
+
+def row_net(agent: FleetAgent, read: NetRead | None) -> tuple[str | None, str | None]:
     """What a row whose turn failed on the network says (``FleetAgentStatus.net`` and its
-    ``detail``), by its own API's host: while an outage is open, what the newest check of that
-    host found (``offline``: it waits, and the row says so, as no need: rlx picks it up;
-    ``stale``: the flush is the person's; ``proxied``: not judged, the person retries it); a host
-    rlx does not know, :data:`~aisquare.core.netcheck.UNKNOWN`, and why it is never retried by
-    rlx. ``(None, None)`` before a check of its host, and once the outage is over."""
+    ``detail``). rlx's continue sitting in its box unsent comes first: ``sending`` while rlx
+    presses its Enter (no need yet), ``unsent`` once it gave up (the person presses it). Then,
+    by its own API's host, while an outage is open, what the newest check of that host found
+    (``offline``: it waits, and the row says so, as no need: rlx picks it up; ``stale``: the
+    flush is the person's; ``proxied``: not judged, the person retries it); a host rlx does
+    not know, :data:`~aisquare.core.netcheck.UNKNOWN`, and why it is never retried by rlx.
+    ``(None, None)`` before a check of its host, and once the outage is over."""
+    wait = read.waits.get(agent.session_id or "") if read is not None else None
+    if wait is not None and wait.boxed:
+        if wait.tries >= TRIES_PER_LINE:
+            return netcheck.UNSENT, netcheck.UNSENT_DETAIL
+        return netcheck.SENDING, netcheck.SENDING_DETAIL
     host = _api_host_or_none(agent)
     if host is None:
         return netcheck.UNKNOWN, netcheck.UNKNOWN_DETAIL
+    record = read.record if read is not None else None
     seen = record.hosts.get(host) if record is not None and record.open else None
     if seen is None:
         return None, None
@@ -496,34 +523,57 @@ def _stale_host(hosts: Mapping[str, HostCheck]) -> str:
 
 # --- the continue -------------------------------------------------------------------------------
 
+TOLD_SAID: Final = "{label}: the network is back, so rlx told it to continue where it left off."
 MAYBE_SAID: Final = (
-    "{label}: the network is back. rlx typed it a continue, and tmux did not answer in time: it "
-    "may still arrive, so rlx won't type it again."
+    "{label}: the network is back. rlx typed it a continue, and tmux did not answer in time: "
+    "rlx will press Enter on it once its pane answers, and won't type it again."
 )
 UNSENT_SAID: Final = (
-    "{label}: the network is back. rlx typed it a continue, but it was not sent: it waits in its "
-    "box, yours to send."
+    "{label}: the network is back. rlx typed it a continue, but its Enter did not go through: "
+    "rlx will press it again."
 )
-TOLD_SAID: Final = "{label}: the network is back, so rlx told it to continue where it left off."
+STUCK_SAID: Final = (
+    "{label}: rlx's continue is in its box, unsent, and rlx has stopped pressing Enter on it: "
+    "open {label} and press Enter."
+)
+BESIDE_SAID: Final = (
+    "{label}: rlx's continue went into its box beside text it did not type, so rlx did not "
+    "send it: open {label}, and press Enter once the box says what you want sent."
+)
+LOST_SAID: Final = (
+    "{label}: rlx's continue never arrived in its box, and no turn has started: open {label} "
+    "to retry."
+)
 
 
 def continue_agent(one: Waiting) -> bool:
-    """Type :data:`~aisquare.core.netcheck.CONTINUE_LINE` into ``one``'s pane and note it on the
-    board; whether it was typed and sent. Once per failed turn, at most :data:`TRIES_PER_LINE`
-    per line; never into a dialog or over a draft (``fleet.quiet_prompt_refusal``, then the
-    typing's own guard); and only while its session still waits on that failure, read again
-    right before. A continue is given back, for the next tick, only when nothing was typed
-    (``no``). One that tmux may still type (``maybe``) or that sits in the box unsent stays
-    taken, and the board says so: a second paste would land beside the first, and an unsent
-    line in the box is the person's to send."""
-    from aisquare.services import fleet as fleet_service  # lazy: the hooks import this module
+    """Type :data:`~aisquare.core.netcheck.CONTINUE_LINE` into ``one``'s pane, or send the one
+    already in its box, and note it on the board; whether it was sent. Once per failed turn,
+    at most :data:`TRIES_PER_LINE` per line, an Enter pressed again counted as one; never into
+    a dialog or over a draft (``fleet.quiet_prompt_refusal``, then the typing's own guard); and
+    only while its session still waits on that failure, read again right before.
+
+    A line rlx typed is rlx's in the box, never a person's draft
+    (:data:`~aisquare.core.netcheck.CONTINUE_TEXTS`, the old wordings too): the typing sends it
+    with an Enter, never a second copy beside it. A continue is given back, for the next tick,
+    only when nothing was typed. One tmux may still type (``maybe``), or whose Enter did not go
+    through (``unsent``), stays taken and is ``boxed``: each next tick presses its Enter once
+    the pane answers, pasting nothing (``paste=False``). Past the tries, or with a person's
+    text beside it, it is the person's: the board and the row say to open the agent and press
+    Enter. A line that never arrived (the box empty once the pane answers) is the person's to
+    retry."""
+    from aisquare.services import delivery  # lazy: the hooks import this module
+    from aisquare.services import fleet as fleet_service
 
     wait = one.wait
-    if wait.tries >= TRIES_PER_LINE or wait.told >= wait.count:
+    resend = wait.boxed
+    if wait.tries >= TRIES_PER_LINE or (wait.told >= wait.count and not resend):
         return False
-    if fleet_service.quiet_prompt_refusal(one.agent) is not None:
-        return False  # held: a dialog, a draft or a busy pane; the next tick asks again
-    taken = replace(wait, told=wait.count, tries=wait.tries + 1).dumps()
+    ours = netcheck.CONTINUE_TEXTS
+    if fleet_service.quiet_prompt_refusal(one.agent, ours=ours) is not None:
+        return False  # held: a dialog, a person's draft or a busy pane; the next tick asks again
+    taken_wait = replace(wait, told=wait.count, tries=wait.tries + 1, boxed=False)
+    taken = taken_wait.dumps()
     with store_session() as store:
         session = store.get_session(one.session.id)
         if session is None or _waits_on(store, one.agent, session, wait) is None:
@@ -532,24 +582,46 @@ def continue_agent(one: Waiting) -> bool:
             return False  # another ticker took it, or its line changed
     since = _now()
 
-    def prompted() -> bool:  # its UserPromptSubmit stamps prompted_at (P0-W1a)
+    def prompted() -> bool:  # its UserPromptSubmit stamps prompted_at (P0-W2a)
         with store_session() as store:
             now = store.get_session(one.session.id)
         return now is not None and now.prompted_at is not None and now.prompted_at >= since
 
-    done = fleet_service.type_line(one.agent, netcheck.CONTINUE_LINE, acked=prompted)
+    done = fleet_service.type_line(
+        one.agent, netcheck.CONTINUE_LINE, acked=prompted, ours=ours, paste=not resend
+    )
     typed = done.told.typed
-    if typed == "no" and not done.in_box:
+    said: str | None
+    if typed == "yes":
+        said = TOLD_SAID
+    elif typed == "no" and done.in_box:
+        # Beside a person's text, or behind a dialog that came up as it went in: theirs.
+        _keep(one, taken, replace(taken_wait, boxed=True, tries=TRIES_PER_LINE))
+        said = BESIDE_SAID
+    elif typed == "no" and resend and done.refused == delivery.NOT_IN_BOX:
+        said = LOST_SAID  # its box is empty (or another's): the paste never arrived
+    elif typed == "no":
         with store_session() as store:  # nothing went in: the next tick may try again
             store.compare_meta(one.key, taken, one.raw)
         return False
-    if typed == "yes":
-        said = TOLD_SAID
-    elif typed == "maybe":
-        said = MAYBE_SAID
-    else:  # unsent, or refused past the paste: it sits in the box
-        said = UNSENT_SAID
-    team_service.hook_notice(
-        one.session.project_id, said.format(label=one.agent.label), session_id=one.session.id
-    )
+    else:  # maybe, or unsent: rlx's line may sit in the box; its Enter is pressed next tick
+        kept = replace(taken_wait, boxed=True)
+        _keep(one, taken, kept)
+        if kept.tries >= TRIES_PER_LINE:
+            said = STUCK_SAID
+        elif resend:
+            said = None  # said when it was typed; said again once rlx gives up
+        else:
+            said = MAYBE_SAID if typed == "maybe" else UNSENT_SAID
+    if said is not None:
+        team_service.hook_notice(
+            one.session.project_id, said.format(label=one.agent.label), session_id=one.session.id
+        )
     return typed == "yes"
+
+
+def _keep(one: Waiting, taken: str, kept: team_service.NetWait) -> None:
+    """The mark as the typing left it, over the one this continue took (compare-and-set: a new
+    failure folded meanwhile wins, and starts its line afresh)."""
+    with store_session() as store:
+        store.compare_meta(one.key, taken, kept.dumps())

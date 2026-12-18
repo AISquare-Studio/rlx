@@ -216,11 +216,13 @@ def agent_need(status: FleetAgentStatus, *, now: datetime | None = None) -> str 
 
 
 def _waits_for_the_network(status: FleetAgentStatus) -> bool:
-    """A turn that failed on the network while its API's network is down (NR1): rlx continues
-    it once the network is back (``services.net_back``), so it waits on nothing of the
-    person's; its row says it waits (``netcheck.WAITS_DETAIL``)."""
+    """A turn that failed on the network while its API's network is down (NR1), or whose
+    continue rlx typed and is still sending (its Enter pressed once the pane answers): rlx
+    picks it up by itself (``services.net_back``), so it waits on nothing of the person's; its
+    row says which (``netcheck.WAITS_DETAIL``, ``netcheck.SENDING_DETAIL``)."""
     failure = status.turn_failed or ""
-    return status.net == netcheck.OFFLINE and netcheck.network_failure(failure)
+    waits = (netcheck.OFFLINE, netcheck.SENDING)
+    return status.net in waits and netcheck.network_failure(failure)
 
 
 def waiting_said(status: FleetAgentStatus) -> str:
@@ -287,11 +289,15 @@ def failed_turn_said(
     waits, and rlx picks it up once the network is back (``services.net_back``; no need then, so
     these words are its row's, not the lane's); back online with the Mac still remembering the
     API as not found, a DNS flush is the one thing to do (the app's command palette, the menu
-    bar). Behind a proxy, for an API whose host rlx does not know, and once the network is back,
-    it is a turn to retry again."""
-    if net in (netcheck.OFFLINE, netcheck.STALE) and netcheck.network_failure(failure):
+    bar); once rlx typed its continue and gave up pressing its Enter, the line is in its box, and
+    pressing Enter there sends it. Behind a proxy, for an API whose host rlx does not know, and
+    once the network is back, it is a turn to retry again."""
+    held = (netcheck.OFFLINE, netcheck.STALE, netcheck.UNSENT)
+    if net in held and netcheck.network_failure(failure):
         if net == netcheck.OFFLINE:
             return f"{label} {netcheck.WAITS_DETAIL}"
+        if net == netcheck.UNSENT:
+            return f"{label}: open it and press Enter to continue"
         return f"{label} can't find the API: flush DNS"
     error = failure.split(":", 1)[0].strip()
     if _SIGNED_OUT.search(error):

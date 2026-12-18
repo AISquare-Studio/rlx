@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.cells import cell_len
 
 from aisquare.cli.ui import app as ui_app
 from aisquare.core import claude_accounts as accounts_core
@@ -242,6 +243,20 @@ def test_what_a_network_failure_s_need_and_words_are(
         assert (
             needs.agent_said(other, needs.FAILED) == "coder-1's login expired: open it to sign in"
         )
+
+
+def test_each_network_row_fits_the_lane() -> None:
+    """Each lane sentence of a turn that failed on the network, at a 10-character label, is at
+    most the lane's 48 cells (``test_needs_model``): offline's (the row's words, no need),
+    stale's, and the one once rlx gave up sending its continue."""
+    label = "abcdefghij"
+    said = {
+        net: needs.failed_turn_said(label, NETWORK_FAILURES[0], net=net)
+        for net in (netcheck.OFFLINE, netcheck.STALE, netcheck.UNSENT)
+    }
+    assert said[netcheck.UNSENT] == f"{label}: open it and press Enter to continue"
+    for words in said.values():
+        assert cell_len(words) <= 48, (words, cell_len(words))
 
 
 @pytest.mark.parametrize(
@@ -594,7 +609,9 @@ def test_the_row_says_its_own_host_s_state_or_why_rlx_won_t_retry_it(board: str)
     }
     said = {
         label: fleet_service._with_net(
-            FleetAgentStatus(agent=row, state="waiting"), NETWORK_FAILURES[0], record
+            FleetAgentStatus(agent=row, state="waiting"),
+            NETWORK_FAILURES[0],
+            net_back.NetRead(record),
         )
         for label, row in rows.items()
     }
@@ -610,7 +627,7 @@ def test_the_row_says_its_own_host_s_state_or_why_rlx_won_t_retry_it(board: str)
     over = fleet_service._with_net(
         FleetAgentStatus(agent=rows["coder-1"], state="waiting"),
         NETWORK_FAILURES[0],
-        net_back.NetRecord("ep", netcheck.OK, stamp, open=False),
+        net_back.NetRead(net_back.NetRecord("ep", netcheck.OK, stamp, open=False)),
     )
     assert (over.net, over.detail) == (None, None), "the outage is over: a turn to retry"
 
@@ -823,25 +840,39 @@ def test_behind_a_proxy_no_agent_is_continued_and_the_outage_settles(
 
 
 class Panes:
-    """Stand-ins for the fleet's two seams: what each pane would refuse, and the lines typed.
-    ``typed`` says how a typing ends (``yes``, ``no``, ``unsent``, ``maybe``); ``in_box``: a
-    ``no`` that left the line in the box; ``starts_turn``: a ``yes`` starts a turn on it, as
-    its prompt's hook does."""
+    """Stand-ins for the fleet's two seams: what each pane would refuse, and the lines typed
+    (``pasted``: whether the typing could paste, ``False`` for an Enter on the line already in
+    the box). ``result`` says how a typing ends (``yes``, ``no``, ``unsent``, ``maybe``);
+    ``in_box``: a ``no`` that left the line in the box; ``starts_turn``: a ``yes`` starts a turn
+    on it, as its prompt's hook does. Both seams are asked with rlx's own continue words.
+    ``tests/test_nr1_continue_in_the_box.py`` drives the real ones over a fake tmux."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.refusal: dict[str, str | None] = {}
         self.typed: list[tuple[str, str]] = []
+        self.pasted: list[bool] = []
         self.result = "yes"
         self.in_box = False
         self.starts_turn = True
         monkeypatch.setattr(fleet_service, "quiet_prompt_refusal", self.refuses)
         monkeypatch.setattr(fleet_service, "type_line", self.type_line)
 
-    def refuses(self, agent: FleetAgent) -> str | None:
+    def refuses(self, agent: FleetAgent, *, ours: tuple[str, ...] = ()) -> str | None:
+        assert ours == netcheck.CONTINUE_TEXTS
         return self.refusal.get(agent.label)
 
-    def type_line(self, agent: FleetAgent, text: str, *, acked: Any) -> delivery.Delivered:
+    def type_line(
+        self,
+        agent: FleetAgent,
+        text: str,
+        *,
+        acked: Any,
+        ours: tuple[str, ...] = (),
+        paste: bool = True,
+    ) -> delivery.Delivered:
+        assert ours == netcheck.CONTINUE_TEXTS
         self.typed.append((agent.label, text))
+        self.pasted.append(paste)
         if self.result != "yes":
             told = TellResult(self.result, self.result)  # type: ignore[arg-type]
             return delivery.Delivered(told, None, 0, refused="a draft", in_box=self.in_box)
@@ -923,13 +954,25 @@ def test_a_dialog_on_screen_holds_the_line_until_it_is_gone(
 
 
 @pytest.mark.parametrize(
-    ("result", "in_box", "given_back", "said"),
+    ("result", "in_box", "typings", "said", "mark"),
     [
-        ("no", False, True, None),
-        ("no", True, False, net_back.UNSENT_SAID),
-        ("unsent", False, False, net_back.UNSENT_SAID),
-        ("maybe", False, False, net_back.MAYBE_SAID),
-        ("yes", False, False, net_back.TOLD_SAID),
+        ("no", False, [True] * 5, [], (0, 0, False)),
+        ("no", True, [True], [net_back.BESIDE_SAID], (1, 3, True)),
+        (
+            "unsent",
+            False,
+            [True, False, False],
+            [net_back.UNSENT_SAID, net_back.STUCK_SAID],
+            (1, 3, True),
+        ),
+        (
+            "maybe",
+            False,
+            [True, False, False],
+            [net_back.MAYBE_SAID, net_back.STUCK_SAID],
+            (1, 3, True),
+        ),
+        ("yes", False, [True], [net_back.TOLD_SAID], (1, 1, False)),
     ],
 )
 def test_each_typing_result(
@@ -938,31 +981,31 @@ def test_each_typing_result(
     monkeypatch: pytest.MonkeyPatch,
     result: str,
     in_box: bool,
-    given_back: bool,
-    said: str | None,
+    typings: list[bool],
+    said: list[str],
+    mark: tuple[int, int, bool],
 ) -> None:
     """Only a ``no`` that typed nothing gives the continue back, for the next tick. A ``maybe``
-    (tmux may still type it) and an ``unsent`` line (in the box, the person's to send) keep it
-    taken, so it is never pasted twice, and the board says which."""
+    (tmux may still type it) and an ``unsent`` line keep it taken, and the board says so: each
+    next tick presses its Enter (never pasting: ``False``) until the tries run out, then the
+    board says to open the agent and press Enter. A line that went in beside a person's text
+    is theirs at once. Each typing's ``paste``, in order."""
     panes = Panes(monkeypatch)
     panes.result, panes.in_box, panes.starts_turn = result, in_box, False
     session = _agent(board, 1)
     _fails(session)
     clock[0] += timedelta(seconds=1)
     check = Counting(netcheck.OK)
-    net_back.tick_net_back(check=check)
-    [(seq, _)] = _lines(board)
-    if given_back:
-        assert _mark(session) == team_service.NetWait(seq), "given back, untouched"
-        assert _notices(board) == []
-    else:
-        assert _mark(session) == team_service.NetWait(seq, 1, told=1, tries=1)
-        assert said is not None and _notices(board) == [said.format(label="coder-1")]
-        _plain(_notices(board)[0])
-    for _ in range(3):
-        clock[0] += timedelta(seconds=31)
+    for _ in range(5):
         net_back.tick_net_back(check=check)
-    assert len(panes.typed) == (4 if given_back else 1)
+        clock[0] += timedelta(seconds=31)
+    [(seq, _)] = _lines(board)
+    told, tries, boxed = mark
+    assert _mark(session) == team_service.NetWait(seq, 1, told, tries, boxed)
+    assert panes.pasted == typings
+    assert _notices(board) == [one.format(label="coder-1") for one in said]
+    for words in _notices(board):
+        _plain(words)
 
 
 def test_a_newer_hook_cancels_the_continue(
@@ -1000,7 +1043,7 @@ def test_an_agent_that_moves_on_between_the_look_and_the_typing_gets_nothing(
     _fails(session)
     clock[0] += timedelta(seconds=1)
 
-    def moves_on(agent: FleetAgent) -> str | None:
+    def moves_on(agent: FleetAgent, *, ours: tuple[str, ...] = ()) -> str | None:
         _hook_since(board, session)
         return None
 
