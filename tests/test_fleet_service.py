@@ -14837,6 +14837,7 @@ def test_a_reviewer_on_a_detached_head_comes_back_on_its_commit(
         reviewer = receipt.started
         assert _git("rev-parse", "HEAD", cwd=reviewer.cwd) == commit
         assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=reviewer.cwd) == "HEAD", "detached"
+        assert reviewer.branch == branch, "its row still names its branch, which no sweep takes"
         said = f"made it again on the commit it was on, {commit[:12]} (a detached HEAD)"
         assert said in " ".join(receipt.notes), receipt.notes
 

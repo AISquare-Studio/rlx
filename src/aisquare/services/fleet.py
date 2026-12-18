@@ -11838,7 +11838,7 @@ AUTO_PARKED = "autostop:parked:"
 value is the park's JSON, ``{"at", "reason", "tasks"}``. Read with the row's pause: a row is
 auto-parked while it is paused (:func:`_paused_row`) and marked, and the mark of a row that is
 no longer paused (resumed, stopped, reaped) says nothing."""
-AUTO_WOKEN = "autostop:woken:"
+AUTO_WOKEN = "autostop-woken:"
 """The prefix of the store meta key that marks a row a wake of a parked agent started, by row
 id: the agent had handed its work off before this row (``services.autostop.finished``)."""
 DONE_DETAIL = "done · wakes when told"
@@ -17628,7 +17628,7 @@ def _respawn(
         bin_flag=False,
         own_worktree=Path(record.cwd) if record.worktree else None,
         own_branch=agent.branch,
-        own_left=_left_on_record(agent) if remade else None,
+        own_left=_left_on_record(agent),
         board_and_hub=board_and_hub,
         session=(
             record.session.model_copy(update={"seam_persona": began_as or ""})
