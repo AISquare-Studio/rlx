@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from aisquare.core import atomic, locking, paths, selfcli
+from aisquare.core import atomic, locking, paths, regular_files, selfcli
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import adapters, get_adapter, registered
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
@@ -329,7 +329,7 @@ def read_settings(path: Path) -> dict[str, Any]:
     """
     if not path.exists():
         return {}
-    text = path.read_text(encoding="utf-8")
+    text = regular_files.read_regular(path).decode("utf-8")
     if not text.strip():
         return {}
     codec = _hooks_file_of(path)
@@ -463,7 +463,9 @@ def _write_settings(path: Path, settings: dict[str, Any]) -> None:
     if codec is not None:
         try:
             # Its line ends as they are (a Windows editor's \r\n), which the codec keeps.
-            before = path.read_bytes().decode("utf-8") if _regular_settings(path) else ""
+            before = (
+                regular_files.read_regular(path).decode("utf-8") if _regular_settings(path) else ""
+            )
         except FileNotFoundError:
             before = ""
         try:
@@ -472,8 +474,17 @@ def _write_settings(path: Path, settings: dict[str, Any]) -> None:
             raise AgentSettingsError(f"{path}: {exc}; existing settings preserved") from exc
         write_settings_text(path, body.encode("utf-8"))
         return
-    text = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
-    write_settings_text(path, text.encode("utf-8", errors="backslashreplace").decode("utf-8"))
+    write_settings_text(path, settings_text(settings))
+
+
+def settings_text(
+    settings: Mapping[str, Any], *, allow_nan: bool = True, indent: int | str | None = 2
+) -> str:
+    """``settings`` as the text :func:`_write_settings` writes: UTF-8 whatever it holds, a lone
+    surrogate kept as its escape. Without ``allow_nan``, a number JSON has no spelling for
+    raises ``ValueError`` (``json.dumps``): one past a double's range reads as infinity."""
+    text = json.dumps(settings, indent=indent, ensure_ascii=False, allow_nan=allow_nan) + "\n"
+    return text.encode("utf-8", errors="backslashreplace").decode("utf-8")
 
 
 def write_settings_text(path: Path, body: str | bytes) -> None:
@@ -494,10 +505,11 @@ def write_settings_text(path: Path, body: str | bytes) -> None:
     if _regular_settings(path) is not None:
         with suppress(OSError, UnicodeError):
             if isinstance(body, bytes):
-                if path.read_bytes() == body:
+                if regular_files.read_regular(path) == body:
                     return
-            elif path.read_text(encoding="utf-8") == body:
+            elif regular_files.read_regular_text(path) == body:
                 return
+        _regular_settings(path)  # still a file after that read: nothing else is written over
     target = Path(os.path.realpath(path))
     there = os.path.exists(target)
     if there and not os.access(target, os.W_OK):
@@ -906,7 +918,11 @@ def remove_hooks(name: str, config_dir: Path | None = None) -> bool:
         spec.settings_path.unlink()
     elif removed:
         _write_settings(spec.settings_path, settings)
-        if made and _plain_file(spec.settings_path) and not spec.settings_path.read_bytes().strip():
+        if (
+            made
+            and _plain_file(spec.settings_path)
+            and not regular_files.read_regular(spec.settings_path).strip()
+        ):
             # Written as nothing: what else it held was rlx's (Kimi Code's ask rule, which goes
             # with its hook), so a file connect made goes, as one that held only the hooks does.
             spec.settings_path.unlink()
@@ -1448,8 +1464,8 @@ def read_json(path: Path) -> dict[str, Any]:
     if once is not None and path in once:
         return once[path]
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(regular_files.read_regular_text(path))
+    except (OSError, ValueError, RecursionError):  # a pipe, never waited on, among them
         data = {}
     found: dict[str, Any] = data if isinstance(data, dict) else {}
     if once is not None:
@@ -1847,6 +1863,19 @@ def _save_registry(body: dict[str, Any]) -> None:
     """``body`` over the agent registry by rename: no reader sees it half written."""
     with atomic.replacement(paths.agents_registry_path()) as pending:
         pending.publish(json.dumps(body, indent=2) + "\n")
+
+
+def settings_file_was_made(path: Path) -> bool:
+    """Whether aisquare made the settings file ``path`` (:func:`_record_made`)."""
+    return str(path) in _hook_files_made()
+
+
+def note_settings_file_made(path: Path, *, made: bool = True) -> None:
+    """Note that aisquare made ``path``, so :func:`remove_hooks` removes it once its hooks were
+    all it held, or (``made`` false) that the one it made is gone. Best effort, as
+    :func:`install_hooks`' own note is."""
+    with suppress(OSError):
+        _record_made(path, made)
 
 
 def _write_registry(names: set[str], sites: dict[str, list[Path]], made: list[str]) -> None:

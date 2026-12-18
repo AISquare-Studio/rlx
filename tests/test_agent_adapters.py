@@ -1606,14 +1606,17 @@ def test_a_sibling_that_enables_the_plugin_is_found_with_one_read_of_its_setting
     records = {"version": 2, "plugins": {agent_core.CLAUDE_PLUGIN_ID: [{"scope": "user"}]}}
     (work / "plugins" / "installed_plugins.json").write_text(json.dumps(records))
     reads: list[str] = []
-    real = io.open
 
-    def counted(file: Any, *args: Any, **kwargs: Any) -> Any:
-        if not isinstance(file, int):
-            reads.append(os.fsdecode(file))
-        return real(file, *args, **kwargs)
+    def counting(real: Any) -> Any:
+        def counted(file: Any, *args: Any, **kwargs: Any) -> Any:
+            if not isinstance(file, int):
+                reads.append(os.fsdecode(file))
+            return real(file, *args, **kwargs)
 
-    monkeypatch.setattr(io, "open", counted)
+        return counted
+
+    monkeypatch.setattr(io, "open", counting(io.open))
+    monkeypatch.setattr(os, "open", counting(os.open))  # how regular_files opens one
     found = agent_core.found_on_disk(work)
 
     assert found, "the plugin is enabled and installed there"

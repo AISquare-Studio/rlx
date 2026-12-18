@@ -63,6 +63,8 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import urlparse
 
 from aisquare.core import atomic, locking, parsed_files
+from aisquare.core.key_rule import KeyFlaw as KeyFlaw
+from aisquare.core.key_rule import key_flaw as key_flaw
 from aisquare.models import AccountProvider, ClaudeAccount
 
 if TYPE_CHECKING:
@@ -298,7 +300,10 @@ Claude Code's web search, a server tool Anthropic's API runs, which no other pro
 and Claude Code's file tools on the slot's Bedrock key file and on its bridge's folder
 (``services.bedrock_bridge.slot_files.FOLDER``: its token, config and log). The key is long-term
 and the bridge alone reads it: no agent's tool has a reason to. A ``Read`` rule also keeps the
-Edit and Write tools off a path; ``Edit`` keeps NotebookEdit off the key too."""
+Edit and Write tools off a path, and is the kind Claude Code applies to Grep and Glob, and to
+commands in its sandbox (a path rule of Grep's own does nothing); ``Edit`` keeps NotebookEdit
+off the key too. Every other Claude Code account denies those that name a file as well
+(:func:`file_rules`)."""
 
 _REGION = re.compile(r"[a-z]{2}(?:-gov)?-[a-z]+-\d{1,2}")
 """An AWS Region's spelling (``us-west-2``, ``eu-central-1``, ``ap-southeast-2``), matched
@@ -892,11 +897,6 @@ def host_agent() -> str:
     return AGENT
 
 
-KeyFlaw = Literal["missing", "empty", "split", "not_ascii"]
-"""Why a slot holds no key to send (:func:`key_file_flaw`): its file is missing or unreadable,
-empty, has spaces, line breaks or control characters inside (``split``), or a character no key
-has (``not_ascii``: a pasted key cut short ends in '…')."""
-
 KEY_FLAW_WORDS: Final[dict[KeyFlaw, str]] = {
     "missing": "is missing or cannot be read",
     "empty": "is empty",
@@ -904,20 +904,6 @@ KEY_FLAW_WORDS: Final[dict[KeyFlaw, str]] = {
     "not_ascii": "is not a whole key: it has a character no key has",
 }
 """How a key file with each flaw is said, after its name (never with any of its bytes)."""
-
-
-def key_flaw(key: str) -> KeyFlaw | None:
-    """Why ``key`` (already stripped) is not one key a request can carry, else ``None``: THE
-    rule, which the add (``services.kimi_slots.clean_key``) and the reader (:func:`read_key`)
-    both apply. A key with a line break inside put in a request header makes the HTTP client
-    raise an error that quotes the header, the key with it (tester's S3 on #784)."""
-    if not key:
-        return "empty"
-    if any(ch.isspace() or not ch.isprintable() for ch in key):
-        return "split"
-    if not key.isascii():
-        return "not_ascii"
-    return None
 
 
 def _key_text(provider: SlotProvider) -> str | None:
@@ -1077,7 +1063,7 @@ def apply_settings(
     from aisquare.core.claude_sharing import with_allowed
 
     allowed = with_allowed(merged, board_rules(), retired=retired_board_rules())
-    return _denying(allowed, denied_rules(provider))
+    return with_denied(allowed, denied_rules(provider))
 
 
 def denied_rules(provider: SlotProvider) -> list[str]:
@@ -1086,7 +1072,18 @@ def denied_rules(provider: SlotProvider) -> list[str]:
     the slot's directory is, and again as it really is (links resolved) where the two differ.
     Written at the add, at a re-key and at every launch, so a home moved since has them for
     its new place."""
-    if not provider.spec.denied:
+    return _rules_filled(provider, provider.spec.denied)
+
+
+def file_rules(provider: SlotProvider) -> list[str]:
+    """Those of :func:`denied_rules` that name the slot's own files (its key, its bridge's
+    folder), and no tool it has none of: the ones every other Claude Code account here denies
+    too (``services.key_denies``)."""
+    return _rules_filled(provider, [each for each in provider.spec.denied if "{" in each])
+
+
+def _rules_filled(provider: SlotProvider, templates: Sequence[str]) -> list[str]:
+    if not templates:
         return []
     key = provider.key_path.absolute()
     places = [(key, key.parent)]
@@ -1094,7 +1091,7 @@ def denied_rules(provider: SlotProvider) -> list[str]:
     if real not in places:
         places.append(real)
     rules: list[str] = []
-    for template in provider.spec.denied:
+    for template in templates:
         for file, slot in places:
             rule = template.format(key=rule_path(file), slot=rule_path(slot))
             if rule not in rules:
@@ -1117,7 +1114,7 @@ def rule_path(path: PurePath) -> str:
     return "/" + _RULE_GLOB.sub(r"\\\1", posix)
 
 
-def _denying(settings: dict[str, Any], rules: Sequence[str]) -> dict[str, Any]:
+def with_denied(settings: dict[str, Any], rules: Sequence[str]) -> dict[str, Any]:
     """``settings`` with ``rules`` in its ``permissions.deny`` where it lacks them, its other
     rules kept, one naming a place the slot had before (a home moved) among them: a deny is
     never dropped, and the old home stays a link to the new for a release. A ``permissions``

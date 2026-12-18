@@ -1032,6 +1032,7 @@ class BoardPanel(Vertical):
     BoardPanel #feedtext { height: 1fr; border: round $success; display: none;
                            padding: 0 1; }
     BoardPanel #feedtext.active { display: block; }
+    BoardPanel #feedstatic { min-height: 100%; }
     BoardPanel #detailwrap { height: 8; min-height: 3; border: heavy $primary;
                              padding: 0 1; }
     BoardPanel #reader { display: none; height: 1fr; border: heavy $accent; padding: 0 1; }
@@ -2534,7 +2535,12 @@ class BoardPanel(Vertical):
             feed.add_class("hidden")
             wrap.add_class("active")
             wrap.border_title = self._feed_title()
-            wrap.scroll_end(animate=False)
+            # Anchored, not scrolled once: the layout that shows the copy puts it at its end.
+            # One scroll_end after the next refresh read the box as it was before the copy was
+            # laid out whenever the screen ran it first, and left the copy at its oldest line.
+            # The copy fills the box at least (#feedstatic), so a short one stays at the top.
+            # A scroll of the person's lets go of the anchor; the next freeze takes it again.
+            wrap.anchor()
         else:
             feed.remove_class("hidden")
             wrap.remove_class("active")

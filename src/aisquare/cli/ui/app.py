@@ -5304,10 +5304,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     async def on_app_settings_selected(self, event: AppSettingsSelected) -> None:
         """The hub's *App settings*: the machine-wide settings, under *⚙ Settings*, on the
-        tab the link names (*Remote control*'s, *Captain*'s)."""
+        tab the link names (*Remote control*'s, *Captain*'s), else as it was left."""
         await self._show("app-settings", lambda: AppSettingsView(id="app-settings"))
-        if event.tab is not None:
-            self.query_one("#app-settings", AppSettingsView).show_tab(event.tab)
+        self.query_one("#app-settings", AppSettingsView).show_tab(event.tab)
         self.sidebar.select(SETTINGS_KEY)
         self._remember_selection("app-settings")
 
