@@ -1238,9 +1238,8 @@ def test_a_model_the_kimi_slot_cannot_run_is_refused_in_plain_words(model: str) 
         claude_kimi.model_for(model, _provider(), slot=8)
     assert str(refused.value) == (
         f"slot 8 runs on Kimi Code (k3.1-pro): {model!r} is not a Kimi model and would not run "
-        "there. Use one of k3.1-pro, k3.1-pro[1m], k3.1-pro-highspeed, k3, k3-256k, "
-        "kimi-for-coding, kimi-for-coding-highspeed, or a tier (opus, sonnet…) for the slot's own "
-        "model"
+        "there. Use one of k3.1-pro, k3.1-pro[1m], k3.1-pro-highspeed, kimi-for-coding, "
+        "kimi-for-coding-highspeed, or a tier (opus, sonnet…) for the slot's own model"
     )
 
 
@@ -1361,7 +1360,7 @@ def test_the_one_provider_rewrite_is_keyed_on_the_slot_the_environment_runs_on(
 def test_kimi_models_are_included_in_the_plan_with_their_source_never_priced() -> None:
     table = ClaudeCodeAdapter.price_table
     assert table is not None
-    for model in (*claude_kimi.KIMI_IDS, "kimi-k3.1-pro", "kimi-code/k3"):
+    for model in (*claude_kimi.KIMI_IDS, *claude_kimi.RETIRED, "kimi-k3.1-pro", "kimi-code/k3"):
         assert table.price_for(model) is None, model  # never a Claude price
         assert table.included_note(model) == "included in the Kimi plan"
         assert pricing.included_in_plan(model) == "included in the Kimi plan"
