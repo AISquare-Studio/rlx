@@ -142,16 +142,16 @@ def test_a_refused_update_says_why_before_the_app_opens_over_it(
     assert machine.installs == []
 
 
-@pytest.mark.parametrize("ends", [True, False], ids=["it-ends", "it-does-not"])
+@pytest.mark.parametrize("ends", [True, False, None], ids=["it-ends", "it-does-not", "ctrl-c"])
 def test_a_service_still_stopping_as_the_update_gives_up_comes_back(
     runner: CliRunner,
     tool: Tool,  # noqa: F811
     machine: Machine,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
-    ends: bool,
+    ends: bool | None,
 ) -> None:
     """It took the quit request, so it ends once it is done, and where it does not start at
-    login nothing else would start it again."""
+    login nothing else would start it again. A Ctrl-C in that wait leaves it stopped, said."""
     service = _a_service(7, "0.9.0")
     waited: list[int] = []
     started: list[str] = []
@@ -163,6 +163,8 @@ def test_a_service_still_stopping_as_the_update_gives_up_comes_back(
 
     def wait_gone(instance: instances.Instance, timeout: float, **_: Any) -> bool:
         waited.append(instance.pid)
+        if ends is None:
+            raise KeyboardInterrupt
         return ends
 
     def start_service(**_: Any) -> Any:
@@ -211,12 +213,16 @@ def test_a_failed_update_says_whether_the_service_it_stopped_runs_again(
         assert _one_object(result.stdout)["error"] == "upgrade_failed", "one object all the same"
 
 
+@pytest.mark.parametrize("as_json", [False, True], ids=["said", "json"])
 def test_ctrl_c_in_uvs_run_starts_the_service_it_stopped_again(
     runner: CliRunner,
     tool: Tool,  # noqa: F811
     machine: Machine,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
+    as_json: bool,
 ) -> None:
+    """Said as the note it is (``·``), never as a step that goes on (``…``)."""
+
     def interrupted(*_args: Any, **_kwargs: Any) -> int:
         raise KeyboardInterrupt
 
@@ -224,10 +230,13 @@ def test_ctrl_c_in_uvs_run_starts_the_service_it_stopped_again(
     monkeypatch.setattr(service_host, "stop_service", lambda **_: True)
     monkeypatch.setattr(service_host, "start_service", lambda **_: _a_service(8, "0.9.0"))
 
-    result = runner.invoke(app, ["upgrade", "--yes"])
+    result = runner.invoke(app, [*(["--json"] if as_json else []), "upgrade", "--yes"])
 
     assert result.exit_code != 0, "control: it was interrupted"
-    assert "the rlx service runs again (pid 8), on 0.9.0" in _flat(result.stdout), result.output
+    said = result.stderr if as_json else result.stdout
+    assert "· the rlx service runs again (pid 8), on 0.9.0" in _flat(said), result.output
+    if as_json:
+        assert "the rlx service" not in result.stdout, "stdout is for the one object"
 
 
 # --- a version with no --version ------------------------------------------------------------------
@@ -247,6 +256,14 @@ def test_a_bare_version_is_the_version_asked_for(
     assert (bare.exit_code, named.exit_code, both.exit_code) == (0, 0, 0), bare.output
     assert bare.stdout == named.stdout == both.stdout
     assert [argv[-1] for argv, _env, _err in machine.installs] == ["aisquare-cli[serve]@0.7.0"] * 3
+
+
+def test_the_usage_line_shows_the_version_as_one_that_may_be_left_out(runner: CliRunner) -> None:
+    result = runner.invoke(app, ["upgrade", "--help"])
+
+    assert re.search(r"Usage: .*upgrade \[OPTIONS\] \[V\](?!\])", _flat(result.stdout)), (
+        result.output
+    )
 
 
 def test_two_versions_or_a_word_that_is_none_are_refused_in_plain_words(
@@ -371,23 +388,44 @@ def test_an_index_still_behind_after_the_wait_is_said_calmly(
         assert terminal.reopened == [["ui", "--after-update"]] and len(terminal.prompts) == 1
 
 
+@pytest.mark.parametrize("trailed", [0, 2], ids=["had-it-at-once", "after-a-lag"])
 def test_an_index_that_had_the_release_while_uv_did_not_move_is_still_a_failure(
     runner: CliRunner,
     tool: Tool,  # noqa: F811
     machine: Machine,  # noqa: F811
     index: Callable[..., list[str]],
+    trailed: int,
 ) -> None:
-    """The real no-op keeps its words and its way out."""
-    ran = index(True, stuck=True)
+    """The real no-op keeps its words and its way out, and says why it waits no longer. uv gets
+    one run at an index that has the release: each more replaces the install for nothing."""
+    ran = index(*[False] * trailed, True, stuck=True)
 
     result = runner.invoke(app, ["upgrade", "--yes"])
 
     assert result.exit_code == 1
-    assert "still reports 0.9.0, not 0.9.1 — the upgrade did not take effect" in _flat(
-        result.stderr
-    )
+    assert (
+        "still reports 0.9.0, not 0.9.1 — the upgrade did not take effect, although PyPI's "
+        "index has 0.9.1"
+    ) in _flat(result.stderr), result.stderr
     assert "catching up with 0.9.1" not in result.stderr, result.stderr
-    assert ran.count("uv") == 1 + lifecycle.PYPI_LAG_TRIES
+    assert ran == ["uv", *["index"] * trailed, "index", "uv"]
+
+
+def test_a_release_between_the_two_is_no_failure_when_the_index_has_the_latest(
+    runner: CliRunner,
+    tool: Tool,  # noqa: F811
+    machine: Machine,  # noqa: F811
+    index: Callable[..., list[str]],
+) -> None:
+    """It moved, so it is what uv picks: not waited for again, and not called a problem."""
+    ran = index(True, stuck=True, serves="0.9.0.1")
+
+    result = runner.invoke(app, ["upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert "✓ rlx 0.9.0.1 (was 0.9.0)" in _flat(result.stdout), result.stdout
+    assert "in a minute to get it" not in _flat(result.stdout), result.stdout
+    assert ran == ["uv", "index", "uv"]
 
 
 @pytest.mark.parametrize(
@@ -644,7 +682,11 @@ def test_a_restart_waits_for_the_old_watcher_to_end_before_it_starts_one(
         order.append("start")
         monkeypatch.setattr(watch_service, "running_pid", lambda: 4343)
 
-    monkeypatch.setattr(watch_service, "stop_detached", lambda: order.append("stop"))
+    def stop_detached() -> int:
+        order.append("stop")
+        return 4242
+
+    monkeypatch.setattr(watch_service, "stop_detached", stop_detached)
     monkeypatch.setattr(watch_service, "running_pid", running_pid)
     monkeypatch.setattr(watch_service, "_sleep", lambda _seconds: order.append("wait"))
     monkeypatch.setattr(fleet_service, "open_window", open_window)
@@ -657,7 +699,23 @@ def test_a_restart_waits_for_the_old_watcher_to_end_before_it_starts_one(
         assert "✓ watching (pid 4343)" in _flat(result.stdout)
     else:
         assert result.exit_code == 1 and "start" not in order, "never a second one beside it"
-        assert "a watcher already runs for this home (pid 4242)" in _flat(result.stderr)
+        said = _flat(result.stderr)
+        assert "the old watcher (pid 4242) is still stopping" in said, said
+        assert "then no watcher runs. Try again in a moment: `rlx watch --restart`" in said, said
+
+
+def test_a_restart_beside_a_watcher_it_could_not_ask_to_stop_never_calls_it_stopping(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One that has not said its pid yet (``-1``) was asked nothing: it goes on running."""
+    monkeypatch.setattr(watch_service, "stop_detached", lambda: -1)
+    monkeypatch.setattr(watch_service, "running_pid", lambda: 4343)
+    monkeypatch.setattr(watch_service, "_sleep", lambda _seconds: None)
+
+    result = runner.invoke(app, ["watch", "--restart"])
+
+    assert result.exit_code == 1
+    assert "a watcher already runs for this home (pid 4343)" in _flat(result.stderr), result.stderr
 
 
 def test_watch_status_names_the_release(

@@ -314,15 +314,14 @@ def _waiting(line: str) -> None:
         _moving(line)
 
 
-def _notes_of_a_failure(report: lifecycle_service.UpgradeReport) -> None:
-    """The notes of a run that failed, which only :func:`_emit_report` said: whether the rlx
-    service it stopped runs again, or why not. On stderr under ``--json``, whose one object is
-    the error."""
-    for note in report.notes:
-        if get_state().json_output:
-            stderr_console().print(f"· {note}", markup=False)
-        else:
-            _say(f"· {note}")
+def _note(line: str) -> None:
+    """One note of a run that did not end well, which :func:`_emit_report` never says: whether
+    the rlx service it stopped runs again, or why not. On stderr under ``--json``, whose one
+    object is the error."""
+    if get_state().json_output:
+        stderr_console().print(f"· {line}", markup=False)
+    else:
+        _say(f"· {line}")
 
 
 def _home_json(home: lifecycle_service.HomeMove | None) -> dict[str, Any] | None:
@@ -769,7 +768,7 @@ def upgrade(
     release: Annotated[
         str | None,
         typer.Argument(
-            metavar="[V]",
+            metavar="V",
             show_default=False,
             help="The version to install instead of the latest, as --version V.",
         ),
@@ -1034,6 +1033,7 @@ def _upgrade(
             to_stderr=json_output,
             progress=None if json_output else _moving,
             waiting=_waiting,
+            noting=_note,
         )
     except lifecycle_service.UpgradeRefused as refused:
         # Refused at the last moment, before uv ran: the rlx service would not stop (#32). Said
@@ -1051,7 +1051,8 @@ def _upgrade(
     if report.tray_problem is not None:
         _the_tray_not_added(report, yes=yes, one_click=one_click)
     if not report.upgraded:
-        _notes_of_a_failure(report)
+        for note in report.notes:
+            _note(note)
     if report.behind:
         # Nothing failed: rlx works, at the release before, as install.sh says it.
         again = (

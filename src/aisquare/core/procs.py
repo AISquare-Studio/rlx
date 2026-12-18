@@ -196,8 +196,11 @@ def _ended_unread(pid: int) -> bool:
             return bool(got == _SHORT_INFO_BYTES and words[3] == _SZOMB)
         if sys.platform.startswith("linux"):
             stat = (_PROC / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
-            # The state is the first field after the command, in parentheses it may hold too.
-            return stat[stat.rfind(")") + 1 :].split()[0] in ("Z", "X")
+            # The state is the first field after the command, in parentheses it may hold too,
+            # and the thread count the 18th. A process whose first thread ended while another
+            # runs reads Z as well, and counts them both: it runs.
+            fields = stat[stat.rfind(")") + 1 :].split()
+            return fields[0] in ("Z", "X") and int(fields[17]) <= 1
     except Exception:
         return False
     return False

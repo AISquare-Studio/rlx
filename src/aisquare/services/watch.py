@@ -947,12 +947,20 @@ def restart_detached() -> int:
     """Stop the running watcher, wait for it to end, and start one as :func:`detach` does, on the
     release of this command; its pid. One step, as the way back to a watcher must not hang on a
     second press: the Doctor's *Stop the watcher* left a row with nothing to start it again.
-    Raises :class:`AlreadyWatching` when the old one will not end."""
-    stop_detached()
+    Raises :class:`AlreadyWatching` when the old one has not ended: one in a terminal of its own
+    finishes the look it is on, however long that takes, and after it none runs."""
+    asked = stop_detached()
     for _ in range(150):  # up to 15 s: it ends between two looks
         if running_pid() is None:
             break
         _sleep(0.1)
+    else:
+        if asked and asked > 0 and running_pid() == asked:
+            raise AlreadyWatching(
+                f"the old watcher (pid {asked}) is still stopping: it finishes the look it is on "
+                "first, and then no watcher runs. Try again in a moment"
+                + prog.shell_advice(f": `{prog.words('watch', '--restart')}`")
+            )
     return detach()
 
 

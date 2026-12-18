@@ -1771,13 +1771,14 @@ def _wait_for_pypi(
     serves only the one before: uv then succeeds at that one, and the upgrade ended in "the
     upgrade did not take effect". The index is asked first (``install_route.index_serves``) and
     uv run again only where it has the release, or does not answer: each run replaces the
-    install, and a hook an agent fires meanwhile is lost. An index that had it while uv still
-    did not move is no lag: ``first``'s problem stands. Ctrl-C ends the wait, never the upgrade:
-    what it stopped is started again and it says where things stand."""
+    install, and a hook an agent fires meanwhile is lost. So uv gets one run at an index that
+    has the release: when it succeeds there and still does not move, that is no lag, waiting
+    mends nothing, and its problem stands with that said. Ctrl-C ends the wait, never the
+    upgrade: what it stopped is started again and it says where things stand."""
     latest, now = plan.latest_version or "", first
     trailing = f"PyPI is still catching up with {latest}, which came out moments ago"
     unsure = f"uv could not get {latest} from PyPI yet, which may still be catching up with it"
-    behind: str | None = unsure
+    behind = unsure
     say(
         f"uv installed {first.version}, not {latest}: PyPI may still be catching up with a "
         "release this new. Trying again for up to a minute"
@@ -1797,7 +1798,10 @@ def _wait_for_pypi(
         now = _Waited(ran, version, problem)
         if not _pypi_may_trail(plan, ran, version):
             return now
-        behind = unsure if failed or serves is None else None
+        if serves and not failed:
+            has_it = f"{problem}, although PyPI's index has {latest}" if problem else None
+            return replace(now, problem=has_it)
+        behind = unsure
     return replace(now, behind=behind)
 
 
@@ -1807,13 +1811,18 @@ def service_back_after_refusal(
     """The rlx service after an upgrade that gave up waiting for it to stop
     (:attr:`UpgradeRefused.stopping`): it took the quit request, so it ends once it is done, and
     nothing else starts it again where it does not start at login. Waited for a little longer,
-    then started again on the release that runs, as nothing was installed; what to say of it."""
+    then started again on the release that runs, as nothing was installed; what to say of it.
+    Ctrl-C ends this wait too, and what it leaves stopped is said as when the wait runs out."""
     from aisquare.core import instances
     from aisquare.services import service_host
 
     name = f"the {service_host.SERVICE}"
     say(f"waiting for {name} to finish, to start it again")
-    if not instances.wait_gone(service, SERVICE_BACK_WAIT_SECONDS):
+    try:
+        gone = instances.wait_gone(service, SERVICE_BACK_WAIT_SECONDS)
+    except KeyboardInterrupt:
+        gone = False
+    if not gone:
         return f"{name} (pid {service.pid}) was asked to stop and has not finished" + (
             prog.shell_advice(f"; once it has, start it again: {prog.words('service', 'start')}")
         )
@@ -1850,6 +1859,7 @@ def upgrade(
     to_stderr: bool = False,
     progress: Callable[[str], None] | None = None,
     waiting: Callable[[str], None] | None = None,
+    noting: Callable[[str], None] | None = None,
 ) -> UpgradeReport:
     """Run the plan: install, confirm the version in a NEW process, refresh the hooks.
 
@@ -1857,9 +1867,11 @@ def upgrade(
     handed each step the home's move says as the new install's mover makes it (0.10.2.1): what
     it pauses and resumes, as a move with nothing to install says them (:func:`move_home_here`).
     ``waiting`` is handed what the run waits for, as it starts to: PyPI's index, over a release
-    minutes old (:func:`_wait_for_pypi`). Nothing after the installer imports anything (see the
-    module docstring); the version check and the hook refresh are the new install's own
-    processes. A hook site that fails is reported and the rest still run.
+    minutes old (:func:`_wait_for_pypi`). ``noting`` is handed the one note a run ended by
+    Ctrl-C has, with no report to carry it: whether the rlx service runs again. Nothing after
+    the installer imports anything (see the module docstring); the version check and the hook
+    refresh are the new install's own processes. A hook site that fails is reported and the
+    rest still run.
     """
     if plan.reason is not None:
         raise UpgradeRefused(plan.reason, plan.command)
@@ -1876,7 +1888,9 @@ def upgrade(
         except KeyboardInterrupt:
             # Ctrl-C in uv's run ends the upgrade, not the service it stopped.
             if service_ran:
-                say(_start_the_service_again(service_host, plan, None))
+                back = _start_the_service_again(service_host, plan, None)
+                if noting is not None:
+                    noting(back)
             raise
 
     # One that did not run is started after too when it starts at login, as the next login
