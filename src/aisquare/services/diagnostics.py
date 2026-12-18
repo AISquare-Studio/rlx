@@ -34,7 +34,7 @@ from aisquare.core import tmux as tmux_core
 from aisquare.core.agent_adapters import adapter_for_binary, adapters, get_adapter
 from aisquare.core.agent_adapters.mcp_servers import DEVTOOLS_COMMAND, DEVTOOLS_NAME
 from aisquare.core.agent_adapters.types import AgentAdapter, PluginInstall
-from aisquare.core.config import RETIRED_SECTIONS, load_config, retired_sections
+from aisquare.core.config import RETIRED_SECTIONS, load_config, retired_models, retired_sections
 from aisquare.core.injection import load_last
 from aisquare.core.keys import EXTENDED_MINIMUM
 from aisquare.core.spawn import (
@@ -172,6 +172,8 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # Only for a home from before 0.10.2 that no upgrade has moved yet (#31).
             *_optional(_check_home_layout()),
             _check_config(),
+            # Only while a setting still names a model its provider retired (Kimi's K3).
+            *_optional(_check_retired_models()),
             _check_database(),
             _check_claude_code(cwd),
             *_check_other_agents(cwd),
@@ -873,6 +875,31 @@ def _check_config() -> DoctorCheck:
         )
         return _ok("config", f"config.toml is valid; {said}, and the next save drops it")
     return _ok("config", "config.toml is valid")
+
+
+def _check_retired_models() -> DoctorCheck | None:
+    """A notice while a setting still names a model its provider retired (Kimi's ``k3`` and
+    ``k3-256k``, on 2026-12-18: ``claude_kimi.RETIRED``): each such model and what runs in its
+    place, and where it is still named: config.toml (``config.retired_models``) and the last
+    Spawn pick (``model_memory.retired_picks``, asked only of a store that is there), each
+    read as the replacement until its next save writes it. A slot's own record is its row's
+    (``claude_kimi.doctor_row``). ``None`` for none, so the row is gone once each is written."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    places = [(f"config.toml's {where}", named) for where, named in retired_models()]
+    # Only a store that is there: a diagnosis must not create the home it reads.
+    if paths.aisquare_home().is_dir() and paths.db_path().exists():
+        places += [("the last Spawn pick", kept) for kept, _ in model_memory.retired_picks()]
+    if not places:
+        return None
+    models = dict.fromkeys(m.strip() for _, named in places for m in named.split(","))
+    said = "; ".join(claude_kimi.retired_said(model) for model in models)
+    where = ", ".join(f"{place} ({named})" for place, named in places)
+    return _notice(
+        "retired models",
+        f"{said}. Still named by {where}",
+        "nothing to do: each runs its replacement now, and its next save records it",
+    )
 
 
 def _uncreated_home(name: str) -> DoctorCheck | None:

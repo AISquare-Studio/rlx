@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A Kimi Code account no longer asks Kimi for K3, which Kimi retired on 2026-12-18.** rlx
+  stopped offering `k3` and `k3-256k`, and whatever still names one now runs `k3.1-pro`, the
+  model [Kimi's notice](https://www.kimi.com/code/docs/en/kimi-code/models.html) names in their
+  place. A `--model k3` you type says so when it launches. A role, a team profile or a Spawn
+  pick saved with one is read as `k3.1-pro` when rlx loads it: the Doctor names it until its
+  next save writes `k3.1-pro`. When Kimi refuses one of them in a session started before the
+  change, the board's line says to pick `k3.1-pro`.
 - **`rlx accounts list` names a Kimi Code account Kimi Code (beta), as the rest of rlx does,**
   not Kimi (beta). The lines that name a Kimi Code or Amazon Ergo account carry the kind's
   beta mark too: the line an add ends with, in `rlx accounts add` and on the Accounts page,
