@@ -372,7 +372,9 @@ class FleetRoleSettings(BaseModel):
     (descriptions cut to nothing, every name kept) or ``off`` (the ``Skill`` tool denied)."""
     board_context: Literal["all", "relevant", "none"] = "all"
     """What of the board an agent of this role reads (P1 WS-2, #279): ``all``; ``relevant``
-    (its own tasks, what is addressed to it, decisions); ``none`` (no recent updates at
+    (its own tasks, what is addressed to it or names it, decisions, and what a manager or a
+    person tells everyone — the coder's and the tester's default since 0.10.6: 9% and 4% of
+    the lines they were shown before concerned them, MS1); ``none`` (no recent updates at
     start and no per-prompt deltas — the reviewer's default, so it judges a change cold).
     ``fleet spawn --board-context`` overrides it per spawn. A manager reads ``all``."""
 
@@ -427,8 +429,8 @@ def _default_fleet_roles() -> dict[str, FleetRoleSettings]:
     """
     return {
         "manager": FleetRoleSettings(skill_listing="full"),
-        "coder": FleetRoleSettings(worktree=True),
-        "tester": FleetRoleSettings(),
+        "coder": FleetRoleSettings(worktree=True, board_context="relevant"),
+        "tester": FleetRoleSettings(board_context="relevant"),
         "reviewer": FleetRoleSettings(worktree=True, board_context="none"),
         "validator": FleetRoleSettings(),
         "ui-tester": FleetRoleSettings(),
@@ -478,8 +480,9 @@ _FORMER_REVIEWER_ARGS = ["--restricted"]
 #: the next save records the version reached, so a step runs once per file: what the file
 #: holds after that was written by a build that knew the step, and is kept. Not a setting,
 #: and not a field. Version 2 is the first that writes only what the user changed; version
-#: 3 the first whose reviewer denies its editing tools as a role, not in ``extra_args``.
-CONFIG_VERSION = 3
+#: 3 the first whose reviewer denies its editing tools as a role, not in ``extra_args``;
+#: version 4 the first whose coders and testers read only the board's lines that concern them.
+CONFIG_VERSION = 4
 _VERSION_KEY = "config_version"
 #: The first version that writes only what the user changed (:func:`_migrate`).
 _FIRST_SPARSE_VERSION = 2
@@ -712,12 +715,31 @@ def _drop_the_reviewer_default_args(data: dict[str, Any]) -> None:
         del reviewer["extra_args"]
 
 
+def _drop_the_former_board_context(data: dict[str, Any]) -> None:
+    """A coder or a tester whose ``board_context`` is exactly ``all``, the default until 0.10.6,
+    loads with today's, ``relevant`` (MS1, #179).
+
+    Every file with a role table holds that value, as the tables are written whole
+    (:func:`_with_whole_role_tables`), and it says nothing of who chose it: kept, the new
+    default would reach nobody who ever changed a setting. Once, as every step: ``config set
+    fleet.roles.coder.board_context all`` after it is a choice, and stays. ``relevant`` and
+    ``none`` were chosen, and stay.
+    """
+    fleet = data.get("fleet")
+    roles = fleet.get("roles") if isinstance(fleet, dict) else None
+    for role in ("coder", "tester"):
+        table = roles.get(role) if isinstance(roles, dict) else None
+        if isinstance(table, dict) and table.get("board_context") == "all":
+            del table["board_context"]
+
+
 #: The steps that bring a config file to :data:`CONFIG_VERSION`, in order: the one at
 #: index ``n`` takes a parsed file from version ``n`` to ``n + 1``, in place.
 _MIGRATIONS: tuple[Callable[[dict[str, Any]], None], ...] = (
     _replace_the_former_reviewer_default,
     _keep_only_what_v1_did_not_write_by_default,
     _drop_the_reviewer_default_args,
+    _drop_the_former_board_context,
 )
 
 

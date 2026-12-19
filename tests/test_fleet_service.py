@@ -2609,7 +2609,7 @@ def test_spawn_can_keep_native_agent_teams_on(
         "AISQUARE_TEAM_HUB": "",
         "AISQUARE_EXPLAINABILITY_TARGET": "",
         "AISQUARE_PERSONA": "",
-        "AISQUARE_BOARD_CONTEXT": "all",
+        "AISQUARE_BOARD_CONTEXT": "relevant",
         "AISQUARE_TMP_KEY": agent.launch_spec.tmp_key if agent.launch_spec else None,
     }
 

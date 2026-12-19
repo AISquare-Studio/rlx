@@ -1,0 +1,200 @@
+"""MS1 (#179): a coder and a tester are shown the board's lines that concern them, by default.
+
+Of 29,000 lines coders and testers were shown on real boards, 9% and 4% were on their own task,
+addressed to them, or a decision. ``relevant`` (P1 WS-2, #279) already kept those three, and
+replayed over the same lines it also dropped some it must not: a task of theirs reopened (which
+clears the claim), lines that name them or their task and are linked to neither, and what a
+manager tells everyone. ``tests/fixtures/board_lines.json`` holds each shape that was found.
+"""
+
+from __future__ import annotations
+
+import json
+import tomllib
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+import tomli_w
+from typer.testing import CliRunner
+
+from aisquare.cli.app import app
+from aisquare.core.config import CONFIG_VERSION, AppConfig, load_config, save_config
+from aisquare.core.ids import new_event_id
+from aisquare.core.store import store_session
+from aisquare.models import FleetAgent, TeamEvent
+from aisquare.services import fleet as fleet_service
+from aisquare.services import team as team_service
+from tests.projects import add_project
+
+FIXTURE = Path(__file__).parent / "fixtures" / "board_lines.json"
+LINES: list[dict[str, Any]] = json.loads(FIXTURE.read_text(encoding="utf-8"))["lines"]
+MANAGER = "aaaa1111-0000-0000-0000-000000000000"
+ME = "bbbb2222-0000-0000-0000-000000000000"
+OTHERS = {
+    "manager": MANAGER,
+    "coder": "cccc3333-0000-0000-0000-000000000000",
+    "tester": "dddd4444-0000-0000-0000-000000000000",
+    "reviewer": "eeee5555-0000-0000-0000-000000000000",
+}
+
+
+@pytest.fixture(autouse=True)
+def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    work = tmp_path / "repo"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    add_project(work)
+    monkeypatch.setattr(fleet_service, "nudge_manager", lambda *a, **k: False)
+    return work
+
+
+def _hook(name: str, work: Path, session: str, **fields: Any) -> str:
+    payload = json.dumps({"cwd": str(work), "session_id": session, **fields})
+    result = CliRunner().invoke(app, ["hook", name], input=payload)
+    assert result.exit_code == 0, result.output
+    return result.stdout
+
+
+def _team(
+    monkeypatch: pytest.MonkeyPatch, work: Path, *, label: str = "coder-sky"
+) -> dict[int, str]:
+    """The fixture's board: coder-sky holds task 4 and sent task 2 to review."""
+    monkeypatch.delenv("AISQUARE_BOARD_CONTEXT", raising=False)
+    for role, sid in [*OTHERS.items(), ("coder", ME)]:
+        with monkeypatch.context() as patch:
+            patch.setenv("AISQUARE_ROLE", role)
+            _hook("session-start", work, sid, source="startup")
+    tasks = {}
+    for n, word in enumerate(("one", "two", "three", "four"), start=1):
+        task, _ = team_service.add_task(f"Task {word}", role="coder", session_ref=MANAGER)
+        assert task.number == n
+        tasks[n] = task.id
+    with store_session() as store:
+        me = store.get_session(ME)
+        assert me is not None
+        store.upsert_fleet_agent(
+            FleetAgent(
+                id="agt_sky",
+                project_id=me.project_id,
+                label=label,
+                role="coder",
+                pane_id="%1",
+                session_id=ME,
+                cwd=work,
+                created_at=datetime.now(tz=UTC),
+            )
+        )
+    for n in (2, 4):
+        team_service.claim_task(tasks[n], session_ref=ME)
+    team_service.review_task(tasks[2], session_ref=ME)
+    team_service.reopen_task(tasks[2], reason="the premise", session_ref=OTHERS["tester"])
+    with store_session() as store:
+        reopened = store.get_task(tasks[2])
+        assert reopened is not None and reopened.claimed_by is None, "reopening clears the claim"
+    _hook("user-prompt-submit", work, ME, prompt="go")  # read up to here
+    return tasks
+
+
+def _emit(work: Path, line: dict[str, Any], tasks: dict[int, str]) -> int:
+    with store_session() as store:
+        me = store.get_session(ME)
+        assert me is not None
+        stored = store.add_team_event(
+            TeamEvent(
+                id=new_event_id(),
+                project_id=me.project_id,
+                session_id=OTHERS[line["by"]] if line["by"] else None,
+                kind=line["kind"],
+                to_role=line["to"],
+                task_id=tasks[line["task"]] if line["task"] else None,
+                text=line["text"],
+                created_at=datetime.now(tz=UTC),
+            )
+        )
+    return stored.seq
+
+
+def test_the_fixture_is_read_as_its_own_words_say(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """Every line it must be shown is shown, and no other. One prompt a line: a page's limit
+    cannot hide a wrong drop."""
+    tasks = _team(monkeypatch, work)
+    monkeypatch.setenv("AISQUARE_BOARD_CONTEXT", "relevant")
+    wrong = []
+    for line in LINES:
+        seq = _emit(work, line, tasks)
+        shown = f"#{seq} " in _hook("user-prompt-submit", work, ME, prompt="go")
+        if shown is not line["keep"]:
+            wrong.append((line["why"], line["text"]))
+    assert not wrong
+    assert sum(line["keep"] for line in LINES) == 14, "the premise: the fixture is whole"
+
+
+def test_all_still_shows_every_line(monkeypatch: pytest.MonkeyPatch, work: Path) -> None:
+    """The control: each line of the fixture is one an agent is shown at all."""
+    tasks = _team(monkeypatch, work)
+    monkeypatch.setenv("AISQUARE_BOARD_CONTEXT", "all")
+    for line in LINES:
+        seq = _emit(work, line, tasks)
+        assert f"#{seq} " in _hook("user-prompt-submit", work, ME, prompt="go"), line
+
+
+def test_a_label_that_is_only_a_role_does_not_match_every_text(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """The first tester of a fleet is labelled ``tester``, a word in half of what is written."""
+    _team(monkeypatch, work, label="coder")
+    monkeypatch.setenv("AISQUARE_BOARD_CONTEXT", "relevant")
+    other = {"by": "tester", "kind": "note", "to": "manager", "task": None}
+    seq = _emit(work, {**other, "text": "The coder of task one is done."}, {})
+    assert f"#{seq} " not in _hook("user-prompt-submit", work, ME, prompt="go")
+
+
+# --- the default -----------------------------------------------------------------------------
+
+
+def test_coders_and_testers_read_what_concerns_them_by_default() -> None:
+    roles = AppConfig().fleet.roles
+    assert {name: role.board_context for name, role in roles.items()} == {
+        "manager": "all",
+        "coder": "relevant",
+        "tester": "relevant",
+        "reviewer": "none",
+        "validator": "all",
+        "ui-tester": "all",
+        "agent": "all",
+    }
+
+
+def _config(tmp_path: Path, version: int, **contexts: str) -> Path:
+    """A config as 0.10.5 saved one with any setting in it: its role tables whole."""
+    roles = {role: {"permission_mode": "auto", "board_context": c} for role, c in contexts.items()}
+    target = tmp_path / "config.toml"
+    target.write_text(
+        tomli_w.dumps({"config_version": version, "fleet": {"roles": roles}}), encoding="utf-8"
+    )
+    return target
+
+
+def test_a_config_saved_before_gets_the_new_default_once(tmp_path: Path) -> None:
+    """0.10.5 wrote ``board_context = "all"`` for every role into any file with a role table,
+    chosen or not: kept, the default would have changed for nobody who ever saved a setting."""
+    contexts = {"coder": "all", "tester": "all", "validator": "all", "reviewer": "none"}
+    target = _config(tmp_path, 3, **contexts)
+    loaded = load_config(target)
+    read = {role: loaded.fleet.roles[role].board_context for role in contexts}
+    assert read == {**contexts, "coder": "relevant", "tester": "relevant"}
+
+    loaded.fleet.roles["coder"].board_context = "all"  # `config set`, after the step
+    save_config(loaded, target)
+    assert tomllib.loads(target.read_text(encoding="utf-8"))["config_version"] == CONFIG_VERSION
+    assert load_config(target).fleet.roles["coder"].board_context == "all", "a choice stays"
+
+
+def test_a_context_someone_chose_before_is_kept(tmp_path: Path) -> None:
+    loaded = load_config(_config(tmp_path, 3, coder="none", tester="relevant"))
+    assert loaded.fleet.roles["coder"].board_context == "none"
+    assert loaded.fleet.roles["tester"].board_context == "relevant"

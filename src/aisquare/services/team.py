@@ -3738,8 +3738,10 @@ def _board_reading(store: ContextStore, session: TeamSession) -> tuple[bool, Rel
 
     ``all``: every event, as before. ``none``: none — no recent updates at start, an empty
     delta with the cursor still moving; its assignment, tasks, protocol and cycle stay.
-    ``relevant``: events on the tasks it claimed or was assigned, those addressed to its
-    role or label, and decisions — chosen in the query, so forty others cannot hide one. A
+    ``relevant``, the coder's and the tester's default (MS1, #179): events on the tasks it
+    claimed, was assigned or has written of; those addressed to its role or label; those whose
+    text names its label or one of those tasks while it is open; decisions; and what a manager
+    or a person says to everyone. Chosen in the query, so forty others cannot hide one. A
     manager reads everything, whatever the variable says: the board is its job.
     """
     context = orchestrator.board_context()
@@ -3747,7 +3749,9 @@ def _board_reading(store: ContextStore, session: TeamSession) -> tuple[bool, Rel
         return True, None
     if context == "none":
         return False, None
-    tasks = {t.id for t in store.team_tasks(session.project_id) if t.claimed_by == session.id}
+    board = store.team_tasks(session.project_id)
+    tasks = {t.id for t in board if t.claimed_by == session.id}
+    tasks |= store.tasks_acted_on(session.project_id, session.id, since=session.started_at)
     # The window's row, else the one bound to the session: a Stop or a prompt asked from
     # outside its window still reads as that agent.
     named = _hook_named_row(store) or store.fleet_agent_for_session(session.id)
@@ -3756,8 +3760,21 @@ def _board_reading(store: ContextStore, session: TeamSession) -> tuple[bool, Rel
     # Its fleet label too: `fleet tell` files a note to the label, which the session row's
     # own `label` (`team join --label`) is not (sync #365).
     row_label = named.label if named is not None else ""
-    names = tuple(sorted(n for n in {session.role, session.label or "", row_label} if n))
-    return True, Relevance(task_ids=tuple(sorted(tasks)), names=names)
+    labels = {name for name in (session.label or "", row_label) if name}
+    return True, Relevance(
+        task_ids=tuple(sorted(tasks)),
+        names=tuple(sorted({session.role, *labels} - {""})),
+        # A label that is only its role's word ("tester") is in half of what anyone writes.
+        labels=tuple(
+            sorted(name for name in labels if base_role(name) not in harness.ROLE_PROFILES)
+        ),
+        numbers=tuple(
+            t.number
+            for t in board
+            if t.id in tasks and t.number is not None and t.status in _OPEN_TASKS
+        ),
+        to_all=True,
+    )
 
 
 #: What Claude Code keeps of a hook's output, in characters; it cuts the rest (see

@@ -1901,6 +1901,7 @@ class ContextStore(Protocol):
     ) -> TeamTask | None: ...
     def task_by_number(self, project_id: str, number: int) -> TeamTask | None: ...
     def task_numbers(self, project_id: str) -> dict[str, int]: ...
+    def tasks_acted_on(self, project_id: str, session_id: str, *, since: datetime) -> set[str]: ...
     def team_tasks(
         self, project_id: str, *, status: TaskStatus | None = None
     ) -> list[TeamTask]: ...
@@ -5598,6 +5599,17 @@ class SqliteStore:
         ).fetchall()
         return [_row_to_event(row) for row in rows]
 
+    def tasks_acted_on(self, project_id: str, session_id: str, *, since: datetime) -> set[str]:
+        """The tasks ``session_id`` has written of on ``project_id``'s board since ``since``:
+        claimed, sent to review, verified, reopened or noted on. Reopening a task clears its
+        claim, so the claims alone no longer name whose work came back."""
+        rows = self._conn.execute(
+            "SELECT DISTINCT task_id FROM team_event "
+            "WHERE project_id = ? AND created_at >= ? AND session_id = ? AND task_id IS NOT NULL",
+            (project_id, since.isoformat(), session_id),
+        ).fetchall()
+        return {row["task_id"] for row in rows}
+
     def recent_events(
         self,
         project_id: str,
@@ -7818,11 +7830,25 @@ class Relevance(NamedTuple):
     """What a ``relevant`` board context keeps (P1 WS-2, #279): events on these tasks,
     events addressed to these names (a role or a label, any case), and decisions unless
     ``decisions`` is off: what a ``none`` agent's turn end asks for, the notes addressed to
-    it and nothing else (sync #365)."""
+    it and nothing else (sync #365).
+
+    And what is about the agent with nothing on the row to say so (MS1, #179, measured on
+    29,000 delivered lines): a text that names one of ``labels`` as a word, or one of the
+    tasks ``numbers`` (``#12``, ``task 12``), which is how agents write of each other's work;
+    and, with ``to_all``, a note to nobody in particular from a manager, the captain, a
+    person or rlx itself: how a manager says what everyone must do."""
 
     task_ids: tuple[str, ...] = ()
     names: tuple[str, ...] = ()
     decisions: bool = True
+    labels: tuple[str, ...] = ()
+    numbers: tuple[int, ...] = ()
+    to_all: bool = False
+
+
+def _glob_text(text: str) -> str:
+    """``text`` as a GLOB pattern that matches it alone: a label may hold any character."""
+    return re.sub(r"[*?\[]", lambda found: f"[{found[0]}]", text)
 
 
 def _relevant_clause(relevant: Relevance | None) -> tuple[str, list[str]]:
@@ -7839,6 +7865,18 @@ def _relevant_clause(relevant: Relevance | None) -> tuple[str, list[str]]:
     if relevant.names:
         terms.append(f"lower(to_role) IN ({', '.join('?' * len(relevant.names))})")
         params += [name.strip().lower() for name in relevant.names]
+    if relevant.to_all:
+        terms.append(
+            "(kind IN ('note', 'question') AND COALESCE(to_role, '') = '' AND (session_id IS NULL "
+            "OR session_id IN (SELECT id FROM team_session "
+            "WHERE role GLOB 'manager*' OR role = 'captain')))"
+        )
+    spelt = [f"[^a-z0-9_-]{_glob_text(label.lower())}[^a-z0-9_-]" for label in relevant.labels]
+    for number in relevant.numbers:
+        spelt += [f"#{number}[^0-9]", f"task {number}[^0-9]"]
+    for pattern in spelt:
+        terms.append("' ' || lower(text) || ' ' GLOB ?")  # padded: the text's ends are edges
+        params.append(f"*{pattern}*")
     if not terms:
         return "AND 0 ", []  # keeps nothing: no task, no name, no decisions
     return f"AND ({' OR '.join(terms)}) ", params

@@ -14,6 +14,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Coders and testers are now told only what concerns them.** Each message used to bring every
+  line the team had written since the last one, and on real boards 9 in 10 were about somebody
+  else's work. Now they get the lines about their own tasks, the ones sent to them or that name
+  them, decisions, and what the manager or you tell everyone. That cuts the updates they read by
+  about 80%. Agents already running keep what they started with. To go back, run
+  `rlx config set fleet.roles.coder.board_context all` (and the same for `tester`).
 - **`rlx upgrade 0.10.4` works,** as `rlx upgrade --version 0.10.4` does.
 
 ### Fixed

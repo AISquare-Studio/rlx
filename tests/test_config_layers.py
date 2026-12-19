@@ -224,7 +224,7 @@ def test_the_user_file_wins_and_whatever_it_leaves_out_is_the_default(tmp_path: 
     assert loaded.accounts.pick == "default"
     assert loaded.accounts.on_limit == "switch"
     assert loaded.fleet.roles["coder"] == FleetRoleSettings(
-        permission_mode="acceptEdits", worktree=True
+        permission_mode="acceptEdits", worktree=True, board_context="relevant"
     )
     # The reviewer's own defaults: no extra_args (WS-1, #280), and it reads no board (WS-2).
     assert loaded.fleet.roles["reviewer"] == FleetRoleSettings(worktree=True, board_context="none")
@@ -358,7 +358,12 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
                     "deny_tools": [],
                     "allow_tools": [],
                     "skill_listing": "full" if role == "manager" else "names",
-                    "board_context": "none" if role == "reviewer" else "all",
+                    # 0.10.6: a coder and a tester read what concerns them (MS1, #179).
+                    "board_context": {
+                        "reviewer": "none",
+                        "coder": "relevant",
+                        "tester": "relevant",
+                    }.get(role, "all"),
                     "remote_control": False,
                     **({"extra_args": []} if role == "reviewer" else {}),
                 }
@@ -603,7 +608,7 @@ def test_a_file_this_build_writes_reads_the_same_without_the_defaults_under_it(
     # its reviewer can edit: `upgrade --version` says so (lifecycle's tools_regained).
     assert older.fleet.roles["reviewer"].extra_args == []
     assert older.fleet.roles["coder"] == FleetRoleSettings(
-        permission_mode="acceptEdits", worktree=True
+        permission_mode="acceptEdits", worktree=True, board_context="relevant"
     )
     assert older.accounts.switch_at == 70  # what the user set reads the same
     assert overrides(load_config(target)) == {
