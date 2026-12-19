@@ -4018,7 +4018,7 @@ def hook_session_start(
         links = _link_marks(project.id, store)
         standing = standing_by(store, sessions)
 
-        def board(room: int) -> str:
+        def rendered_within(room: int) -> str:
             return collision + _render_board(
                 project,
                 sessions,
@@ -4041,12 +4041,12 @@ def hook_session_start(
         # take no more than what the board must say leaves: given a fixed share, they took a
         # busy board's session start past the cap (review of #341).
         room = START_CAP - reserve - hook_size(collision)
-        shown = board(room)
+        shown = rendered_within(room)
         linked = _requirements_block(store, session, assigned, room)
         if not linked:
             return shown
         if hook_size(shown) + hook_size(linked) > room + hook_size(collision):
-            shown = board(room - hook_size(linked))
+            shown = rendered_within(room - hook_size(linked))
             left = room + hook_size(collision) - hook_size(shown)
             if hook_size(linked) > left:
                 linked = _requirements_block(store, session, assigned, left)

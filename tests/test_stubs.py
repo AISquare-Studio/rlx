@@ -185,6 +185,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "import",
             "export",
             "preview",
+            "roles",
         )
     ),
     *(
@@ -234,7 +235,17 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ),
     *(
         ("metrics", command)
-        for command in ("show", "list", "tokens", "ledger", "stats", "backfill", "ship", "ping")
+        for command in (
+            "show",
+            "list",
+            "tokens",
+            "ledger",
+            "stats",
+            "memory",
+            "backfill",
+            "ship",
+            "ping",
+        )
     ),
     *(("metrics", "share", command) for command in ("on", "off", "status", "preview", "reset-id")),
     *(("power-saver", command) for command in ("on", "off", "status")),  # PS1
