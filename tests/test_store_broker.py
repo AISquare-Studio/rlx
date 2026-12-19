@@ -2412,17 +2412,30 @@ def test_the_doctors_sandbox_rows_ask_every_agent_that_sandboxes_its_tools(
         unregister(fake.id)
 
 
-def test_a_usage_line_under_python_m_names_the_program_aisquare() -> None:
+@pytest.mark.parametrize("ours", [True, False], ids=["rlx-is-ours", "another-rlx-first-on-path"])
+def test_a_usage_line_under_python_m_names_the_program_to_type(tmp_path: Path, ours: bool) -> None:
     """SMOKE6, observed: a brokered command's usage error named the program ``python -m
-    aisquare``, which the agent cannot type; it is ``aisquare``."""
+    aisquare``, which the agent cannot type; it is the word hints print (``program.word``):
+    ``rlx``, or ``aisquare`` while another program's ``rlx`` comes first. The child asks the
+    PATH it is given, so it is given one: on the suite's own, a machine with a released rlx
+    ahead of this environment's read as the second case (researcher-rm1, seq 13978)."""
+    stranger = tmp_path / "other"
+    stranger.mkdir()
+    (stranger / "rlx").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (stranger / "rlx").chmod(0o755)
+    first = Path(sys.executable).parent if ours else stranger
     done = subprocess.run(
         [*selfcli.isolated_argv_for(["task", "no-such-command"])],
         capture_output=True, text=True, timeout=120, check=False,
-        env={**os.environ, "NO_COLOR": "1", "TERM": "dumb"},
+        env={
+            **os.environ, "NO_COLOR": "1", "TERM": "dumb",
+            "PATH": os.pathsep.join([str(first), os.environ.get("PATH", os.defpath)]),
+        },
     )  # fmt: skip
     # Plain text however the runner styles it (CI forces colour: the escapes split the line).
     said = re.sub(r"\x1b\[[0-9;]*m", "", done.stdout + done.stderr)
-    assert "Usage: rlx task" in said and "python -m" not in said, said
+    word = "rlx" if ours else "aisquare"
+    assert f"Usage: {word} task" in said and "python -m" not in said, said
 
 
 # --- GATE #113 at 303042b0 ----------------------------------------------------------------
