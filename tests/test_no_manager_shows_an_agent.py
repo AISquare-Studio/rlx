@@ -12,11 +12,12 @@ Driven in the real app over scripted rows, as ``test_ui_shell`` does; the panes 
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from textual.geometry import Size
 from textual.pilot import Pilot
 from textual.widget import Widget
 from textual.widgets import Button, Static, Tabs
@@ -113,9 +114,15 @@ def label_of(tab: ManagerTab) -> str | None:
     return None if tab.beside is None else tab.beside.status.agent.label
 
 
+async def until(app: FleetApp, done: Callable[[], object]) -> None:
+    """Settle until ``done``, a restart held meanwhile, and say so when it never was: the
+    suite's own waits return quietly."""
+    await settle_until(app, done, group="not-the-held-restart", timeout=10)
+    assert done(), "never happened"
+
+
 async def painted(app: FleetApp, pane: TerminalPane) -> None:
-    await settle_until(app, lambda: pane.frames > 0, timeout=10)
-    assert pane.frames > 0, "the pane never painted"
+    await until(app, lambda: pane.frames > 0)
 
 
 # --- what it looks like --------------------------------------------------------------------
@@ -363,17 +370,21 @@ def test_back_from_the_agents_own_view_its_window_is_this_panes_size_again(
     script["prj_a"] = [agent("reviewer-1")]
     window = tmux.panes["%1"]
 
+    async def sized(wanted: Size) -> None:
+        await watch_until(lambda: (window.width, window.height) == wanted, timeout=5)
+        assert (window.width, window.height) == wanted
+
     async def go(pilot: Pilot[None]) -> None:
         app = fleet_app(pilot)
         size = beside(await open_project(pilot)).pane.content_size
-        await watch_until(lambda: (window.width, window.height) == size)
+        await sized(size)
         await pilot.click(row_for(app, "agt_a_reviewer-1"))
         await settle(app)
         own = app.current_view()
         assert isinstance(own, AgentView) and own.pane.content_size.height > size.height
-        await watch_until(lambda: (window.width, window.height) == own.pane.content_size)
+        await sized(own.pane.content_size)
         await open_project(pilot)
-        await watch_until(lambda: (window.width, window.height) == size)
+        await sized(size)
 
     drive(go)
 
@@ -528,12 +539,10 @@ def test_its_restart_is_waited_for_and_the_keyboard_follows_it(
         tab = await open_project(pilot)
         view = beside(tab)
         await pilot.click(view.query_one("#agent-restart", Button))
-        await settle_until(app, lambda: view.acting, group="not-the-held-restart", timeout=10)
+        await until(app, lambda: view.acting)
         script["prj_a"] = [gone, other]  # stopped, its new row not written yet
         app.refresh_data()
-        await settle_until(
-            app, lambda: view.status.state == "exited", group="not-the-held-restart", timeout=10
-        )
+        await until(app, lambda: view.status.state == "exited")
         assert tab.beside is view, "the view that waits for the restart's answer stays"
         view.pane.focus()
         restart.set()
@@ -560,12 +569,10 @@ def test_a_manager_that_starts_during_its_restart_has_the_tab_and_the_answer_is_
         tab = await open_project(pilot)
         view = beside(tab)
         await pilot.click(view.query_one("#agent-restart", Button))
-        await settle_until(app, lambda: view.acting, group="not-the-held-restart", timeout=10)
+        await until(app, lambda: view.acting)
         script["prj_a"] = [agent("manager", minute=7), agent("reviewer-1")]
         app.refresh_data()
-        await settle_until(
-            app, lambda: tab.beside is None, group="not-the-held-restart", timeout=10
-        )
+        await until(app, lambda: tab.beside is None)
         assert tab.query_one("#manager-pane", TerminalPane).display
         assert not view.display and view.is_attached and view.acting
         restart.set()
@@ -611,7 +618,7 @@ def test_stop_from_the_tab_stops_that_row_though_the_last_read_failed(
         app.snapshot.agents["prj_a"] = []
         app.snapshot.notices["prj_a"] = "agents unavailable"
         await pilot.click(beside(tab).query_one("#agent-stop", Button))
-        await settle_until(app, lambda: ui_suite.stop_buttons_laid_out(app), timeout=10)
+        await until(app, lambda: ui_suite.stop_buttons_laid_out(app))
         await pilot.click("#stop-confirm")
         await settle(app)
         assert [call[-1] for call in recorder.calls] == ["agt_a_reviewer-1"]
@@ -634,16 +641,14 @@ def test_the_rows_menu_acts_through_the_view_on_screen(
         own = app.current_view()
         assert isinstance(own, AgentView)
         app._agent_action(own.status, "restart")
-        await settle_until(app, lambda: own.acting, group="not-the-held-restart", timeout=10)
+        await until(app, lambda: own.acting)
         assert own.acting and not beside(tab).acting
         restart.set()
         await settle(app)
         await open_project(pilot)
         restart.clear()
         app._agent_action(own.status, "restart")
-        await settle_until(
-            app, lambda: beside(tab).acting, group="not-the-held-restart", timeout=10
-        )
+        await until(app, lambda: beside(tab).acting)
         assert beside(tab).acting and not own.acting
 
     drive(go)
