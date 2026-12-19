@@ -125,6 +125,7 @@ ALLOWED: dict[str, str] = {
     "core/spawn.py::<module>": (
         "data: the seam register's reasons, read by developers and its own tests"
     ),
+    "core/stubs.py::stub": "data: names the command that does nothing yet, not one to type",
     "core/store.py::damaged_store_recovery": (
         "doctor-fix: the database row's fix and the CLI's hint; the store's own messages wrap it"
     ),
@@ -351,6 +352,9 @@ ALLOWED: dict[str, str] = {
     ),
     "services/lifecycle.py::_uninstall_notes": "cli: the uninstall's notes, printed at a shell",
     "services/lifecycle.py::fleet_shutdown": "data: returns the command line",
+    "services/lifecycle.py::taken_refusal": (
+        "data: the shell's way to try again; asq passes its own (`again`, ui/update.py)"
+    ),
     "services/lifecycle.py::uninstall": "data: 'aisquare hook(s)' names the hooks, not a command",
     "services/lifecycle.py::upgrade": "cli: the upgrade's notes, printed at a shell",
     "services/mcp_server.py::_serve_stdio_until_idle.watchdog": (

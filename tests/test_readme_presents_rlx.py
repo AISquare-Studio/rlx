@@ -37,7 +37,9 @@ Seven rules, each a callable the controls below reach with known input (CONTRIBU
 - ``_integration_by_an_old_name`` — the AISquare integration's commands are ``rlx …`` too (the
   owner, 2026-12-18; until then they kept ``aisquare``): ``aisquare login`` is named wherever a
   line says it, in code or prose. AISquare stays the account's and the integration's name.
-- ``_aliases_unnamed`` — that one line exists: `` `relax` ``, `` `asq` `` and `` `aisquare` ``.
+- ``_aliases_unnamed`` — that one line exists: `` `relax` `` and `` `asq` ``. ``_old_command_named``
+  — and it does not name `` `aisquare` ``, which still works and is not advertised (the owner,
+  2026-12-18: rlx retires the name).
 
 SECURITY.md, which the README links, is held to the three rules that fit an inventory whose
 technical content must stay exact: no "cli", commands written ``rlx …``, and the AISquare
@@ -229,7 +231,11 @@ def _rlx_commands(markdown: str) -> list[str]:
 
 def _aliases_unnamed(markdown: str) -> list[str]:
     spans = {code for _number, code in _code(markdown)}
-    return [name for name in ("relax", "asq", "aisquare") if name not in spans]
+    return [name for name in ("relax", "asq") if name not in spans]
+
+
+def _old_command_named(markdown: str) -> list[str]:
+    return [f"line {number}: {code!r}" for number, code in _code(markdown) if code == "aisquare"]
 
 
 # --- the README and SECURITY.md ----------------------------------------------------------------
@@ -379,6 +385,7 @@ def test_every_readme_command_is_written_rlx() -> None:
 
 def test_the_readme_names_the_other_commands_once_each() -> None:
     assert not _aliases_unnamed(_readme())
+    assert not _old_command_named(_readme())
 
 
 def test_security_md_says_rlx_not_cli_and_writes_the_aisquare_sign_in_rlx_too() -> None:
@@ -590,5 +597,14 @@ def test_names_that_run_nothing_are_not_accused() -> None:
 
 
 def test_a_missing_alias_is_named() -> None:
-    assert _aliases_unnamed("`relax` and `asq` start it too.\n") == ["aisquare"]
-    assert _aliases_unnamed("") == ["relax", "asq", "aisquare"]
+    assert _aliases_unnamed("`relax` starts it too.\n") == ["asq"]
+    assert _aliases_unnamed("") == ["relax", "asq"]
+
+
+def test_the_old_command_named_is_caught_and_the_package_and_the_module_are_not() -> None:
+    assert _old_command_named("`relax`, `asq` and\n`aisquare` start it too.\n") == [
+        "line 2: 'aisquare'"
+    ]
+    assert (
+        _old_command_named("The package is `aisquare-cli`, its module `python -m aisquare`.") == []
+    )

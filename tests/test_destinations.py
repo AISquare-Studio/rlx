@@ -1597,7 +1597,7 @@ def _next_step(output: str) -> list[str]:
     """The command on `use`'s ``next:`` line, as the app's argv: no ``aisquare``, no note."""
     line = next(ln for ln in output.splitlines() if ln.strip().startswith("next:"))
     argv = shlex.split(line.split("next:", 1)[1].split("   (", 1)[0])
-    assert argv[0] == "aisquare", line
+    assert argv[0] == "rlx", line
     return argv[1:]
 
 
@@ -1667,14 +1667,14 @@ def test_the_live_rows_name_the_check_they_are_part_of_when_they_say_re_run(
     rows = {check.name: check for check in ops.checks(project_id=web.id, live=True)}
     governance = rows["explainability governance"].fix or ""
     assert governance.endswith(
-        shlex.join(["aisquare", "explainability", "doctor", "--live", "--project", web.id])
+        shlex.join(["rlx", "explainability", "doctor", "--live", "--project", web.id])
     )
 
     unready = ops.HttpVerdict(False, 503, "unavailable")
     monkeypatch.setattr(ops, "probe_ready", lambda *_a, **_k: unready)
     rows = {c.name: c for c in ops.checks(target_name="local", project_id=web.id, live=True)}
     rerun = [
-        *("aisquare", "explainability", "doctor", "--live"),
+        *("rlx", "explainability", "doctor", "--live"),
         *("--target", "local", "--project", web.id),
     ]
     assert rows["explainability ingest"].fix == (
