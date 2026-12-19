@@ -781,7 +781,7 @@ def test_a_session_counted_before_codex_compressed_it_is_not_said_to_be_left_out
     other = _rollout(codex_home, alpha, OTHER)
     other.with_name(f"{other.name}.zst").write_bytes(b"")
 
-    assert "compressed" not in _metrics("stats", "--no-sweep")
+    assert "compressed" not in _metrics("stats", "--range", "lifetime", "--no-sweep")
     text = _metrics("backfill")
     stats = UsageStats.model_validate(
         json.loads(_metrics("--json", "stats", "--range", "lifetime", "--no-sweep"))
