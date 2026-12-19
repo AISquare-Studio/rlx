@@ -297,6 +297,34 @@ def test_the_typing_s_own_guard_and_left_check_never_take_a_chip_for_rlx_s_line(
     assert (agent.pane_id, "key", "Enter") in tmux.typed, "the premise: the old rule sends it"
 
 
+def test_a_chip_pasted_just_after_the_guard_looked_is_still_never_sent(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    when: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The guard (``delivery.draft_guard``) looked a moment before the person's paste landed and
+    saw nothing; then the box shows their chip. Each later look stands on its own:
+    ``quiet_prompt_refusal``'s own read of the box finds a draft, and the typing's own check of
+    the box (the Enter-only resend) finds none of rlx's words, so nothing is pressed."""
+    agent = _waiting_coder(tmux, project, when, monkeypatch)
+    tmux.screens[agent.pane_id] = _box(CHIP)
+    monkeypatch.setattr(delivery, "draft_guard", lambda *args, **kwargs: None)
+    refused = fleet_service.quiet_prompt_refusal(agent, ours=netcheck.CONTINUE_TEXTS, chips=False)
+    assert refused == delivery.DRAFT_REFUSED
+    done = fleet_service.type_line(
+        agent,
+        netcheck.CONTINUE_LINE,
+        acked=lambda: False,
+        ours=netcheck.CONTINUE_TEXTS,
+        paste=False,
+        chips=False,
+    )
+    assert getattr(done, "refused", None) == delivery.NOT_IN_BOX
+    assert tmux.typed == [], "no Enter sends the person's paste"
+
+
 @pytest.mark.parametrize("added", [" and then run the tests", f" {CHIP}"], ids=["text", "chip"])
 def test_a_person_s_text_beside_rlx_s_line_makes_it_theirs_at_once(
     added: str,
