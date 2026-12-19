@@ -192,8 +192,8 @@ RLX_COMMANDS = (
     "hook", "init", "inject", "instances", "launch", "log", "login", "logout", "metrics",
     "move-home", "note", "open", "outcomes", "persona", "policy", "power-saver", "project",
     "remember",
-    "remote", "reports", "serve", "service", "star", "status", "sync", "task", "team", "tidy",
-    "ui", "uninstall", "upgrade", "watch", "whoami", "why", "workspace",
+    "remote", "reports", "serve", "service", "share", "star", "status", "sync", "task", "team",
+    "tidy", "ui", "uninstall", "upgrade", "watch", "whoami", "why", "workspace",
 )  # fmt: skip
 """Every top-level command of rlx's CLI (``views.doctor.RLX_COMMANDS``, which a test holds
 this to): reading them off the CLI would load all of it here."""
@@ -230,7 +230,8 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "gate lock", "gate status", "gate unlock", "group add", "group cap", "group create",
     "group delete", "group list", "group move", "group parent", "group remove", "group rename",
     "group route", "hook auto-stop", "hook before-limit", "hook codex", "hook compact-check",
-    "hook event", "hook hand-over", "hook notification", "hook session-end", "hook session-start",
+    "hook event", "hook hand-over", "hook held", "hook notification", "hook session-end",
+    "hook session-start",
     "hook stop", "hook stop-failure", "hook user-prompt-submit", "key clear", "key set",
     "key show", "metrics backfill", "metrics ledger", "metrics list", "metrics ping",
     "metrics ship", "metrics show", "metrics stats", "metrics tokens", "persona attach",
@@ -243,9 +244,9 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "remote regenerate-password", "remote revoke", "remote serve", "remote status", "reports list",
     "reports prune", "reports seal", "reports show", "reports stats", "service install",
     "service refresh", "service restart", "service run", "service start", "service status",
-    "service stop", "service sweep", "service tray", "service uninstall", "share off", "share on",
-    "share preview", "share reset-id", "share status", "star reset", "star status", "task add",
-    "task block", "task claim",
+    "service stop", "service sweep", "service tray", "service uninstall", "share draft",
+    "share off", "share on", "share open", "share preview", "share reset-id", "share status",
+    "star reset", "star status", "task add", "task block", "task claim",
     "task done", "task drop", "task list", "task next", "task release", "task reopen",
     "task review", "task show", "team bind", "team focus", "team harness", "team log", "team on",
     "team prune", "team read-env-file", "team role", "team show", "team signal", "team signals",

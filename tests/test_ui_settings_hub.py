@@ -419,6 +419,7 @@ def test_the_hub_is_titled_settings_and_says_what_each_link_opens() -> None:
         "Accounts",
         "Personas",
         "Usage & stats",
+        "Your week",
         "Agent resources",
         "tmux",
         "Doctor",
