@@ -2651,7 +2651,9 @@ def test_the_captains_enter_over_every_capture(
     shows (``test_suggested_prompts.shows``): the captain's Enter is refused only where an
     Enter would run the box as a shell command, its shell mode at any height or a mark out
     of sight, where no box is found and no dialog named (round 5's review: the transcript
-    view), and with a background agent's view open; anywhere else it is pressed, a dialog's
+    view; round 7's: its search, and a box cut short, whose dialog-like rows its reader
+    doubts), with a background agent's view open, and at Claude Code's agents screen; anywhere
+    else it is pressed, a dialog's
     answer or the owner's own draft sent (at a dialog this fake pane does not close, the captain
     then says the key did not answer it)."""
     pane = fleet_rec.panes["%1"]
@@ -2662,14 +2664,18 @@ def test_the_captains_enter_over_every_capture(
         assert ", and Enter would run it — nothing pressed" in message, message
         assert pane.keys == []
         return
-    if kind == "view" or (kind == "none" and not key.startswith("dialogs-")):
-        # No box and no dialog named (the transcript view), or a background agent's view open:
-        # the Enter would not go to the session's own box.
+    if kind in ("view", "agents") or (kind == "none" and not key.startswith("dialogs-")):
+        # No box and no dialog named (the transcript view, its search, a box cut short), a
+        # background agent's view open, or Claude Code's agents screen: the Enter would not go
+        # to the session's own box.
+        said = {
+            "view": screen_reader.AGENT_VIEW_REFUSED,
+            "agents": screen_reader.AGENTS_SCREEN_REFUSED,
+        }.get(kind, screen_reader.NO_BOX_REFUSED)
         message = refused(lambda: actions.press("alpha", "coder-1", "enter"))
         assert message.startswith(
-            "refused: coder-1: "
-            + (screen_reader.AGENT_VIEW_REFUSED if kind == "view" else screen_reader.NO_BOX_REFUSED)
-            + " — nothing pressed; only the owner presses Enter there, in its pane"
+            f"refused: coder-1: {said} — nothing pressed; only the owner presses Enter there, in "
+            "its pane"
         ), message
         assert pane.keys == []
         return

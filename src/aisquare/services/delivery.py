@@ -91,8 +91,12 @@ breaks at 11 rows, one at 10 and at 9 (measured, GS1's review, round 5). A short
 never folded, at any height (12, 10, 9 and 8 rows measured, round 6's review)."""
 _CHIP_OVER = 800
 """Claude Code folds a paste of one line longer than this into its chip, ``+N lines`` unsaid
-(:data:`_PASTE_CHIP`), counted in UTF-16 units as its strings are: 800 characters on one line
-are drawn, 801 folded (2.1.352)."""
+(:data:`_PASTE_CHIP`), counted in UTF-16 units as its strings are, and a tab as four: 800
+characters on one line are drawn, 801 folded; 100 tabs and 400 other characters are drawn, and
+401 folded (2.1.352; GS1's review, round 7: a tell with tabs counted each as one, read the chip
+as the owner's, and left it to hold every tell and stop after it)."""
+_TAB_WIDTH = 4
+"""What Claude Code counts a tab as, for :data:`_CHIP_OVER`."""
 _FOLDED_PASTE = re.compile(r"\[Pasted Content (\d+) chars\](?: #\d+)?")
 """What Codex draws in its composer for a paste of more than 1000 characters, in place of its
 text: ``[Pasted Content N chars]``, ``N`` the paste's characters, `` #2`` on for a second
@@ -306,7 +310,8 @@ def holds(composer: str | None, text: str) -> bool:
         alone = not composer[chip.end() :].strip()
         breaks = text.count("\n") + text.count("\r")
         if chip[1] is None:
-            return alone and not breaks and len(text.encode("utf-16-le")) // 2 > _CHIP_OVER
+            wide = text.replace("\t", " " * _TAB_WIDTH)
+            return alone and not breaks and len(wide.encode("utf-16-le")) // 2 > _CHIP_OVER
         return alone and int(chip[1]) == breaks
     folded = _FOLDED_PASTE.fullmatch(composer.strip())
     if folded is not None:
@@ -317,6 +322,28 @@ def holds(composer: str | None, text: str) -> bool:
 
 def _squashed(text: str) -> str:
     return "".join(text.split())
+
+
+def scrolled_with(lines: Sequence[str], text: str) -> bool:
+    """Whether Claude Code's input box on ``lines`` (the captured rows) is scrolled with its
+    mark out of sight (``screen.box_mark`` says ``""``) and its rows in sight are the end of
+    ``text``, compared with the whitespace out as :func:`holds` compares: what the box shows
+    once ``text`` is pasted into it empty and has more rows than the box may show. Claude Code
+    keeps the end in sight, where the cursor is (measured on 2.1.352: a one-line text of 560
+    characters and more at 80x24, 790 at 80x28, 80x30 and 100x24, 700 at 49x40; 520 and 500
+    fit).
+
+    Asked only right after rlx's own paste into a box :func:`deliver_typed` read empty, under
+    the prompt's mark, of a text that does not start with ``!``: there the mark scrolled out of
+    sight is the prompt's, and the text is rlx's. Read as a mark out of sight, which every
+    typing path refuses (``screen.HIDDEN_MARK_REFUSED``), the Enter was held, the text left
+    in the box, and every tell, pause and stop after it refused (GS1's review, round 7; rc's
+    next tell sent both). Anywhere else such a box is the owner's, and held as before."""
+    if screen.box_mark(lines) != "":
+        return False
+    shown = _squashed(screen.input_text(lines) or "")
+    ours = _squashed(text)
+    return len(shown) >= min(len(ours), 40) and ours.endswith(shown)
 
 
 def _box(server: TmuxServer, pane_id: str) -> list[str] | None:
@@ -442,6 +469,10 @@ def deliver_typed(
     waiting = left is not None
     if left is not None:
         text = left  # the words in the box are what the Enter sends: read and marked as such
+    # Pasted into a box read empty under the prompt's mark (``_unsafe_box`` passed, and no
+    # text of ours or anyone's was in it): its mark scrolled out of sight is the prompt's, and
+    # rows in sight that end the text are ours (:func:`scrolled_with`).
+    fresh = reads_box and box == "" and not waiting
     marker = prompt_origin.mark_origin(text, origin) if origin is not None else None
     pasted = (
         PaneWrite("yes", what) if waiting else pane_write(what, lambda: server.paste(pane_id, text))
@@ -481,7 +512,9 @@ def deliver_typed(
         # takes the Enter for its highlighted choice, and a box no longer drawn was replaced by
         # something (TL1, review of #940). Each Enter after it is pressed straight after the
         # same reading of the screen (step 5).
-        held = held_at_the_enter(server, pane_id, dialog, text, what, reads_box=reads_box)
+        held = held_at_the_enter(
+            server, pane_id, dialog, text, what, reads_box=reads_box, fresh=fresh
+        )
         if held is not None:
             showing, why = held
             return Delivered(
@@ -510,7 +543,9 @@ def deliver_typed(
         if came_up is not None:
             stopped = f"{came_up} came up"
             break
-        if screen.box_mark(lines) not in (None, screen.PROMPT_MARK):
+        if screen.box_mark(lines) not in (None, screen.PROMPT_MARK) and not (
+            fresh and scrolled_with(lines, text)
+        ):
             stopped = screen.box_unsafe(lines)  # its shell mode: an Enter would run it (GS1)
             break
         if not holds(screen.input_text(lines), text):
@@ -554,6 +589,7 @@ def held_at_the_enter(
     what: str,
     *,
     reads_box: bool = False,
+    fresh: bool = False,
 ) -> tuple[str | None, str] | None:
     """Why no Enter may follow the paste of ``text`` into ``pane_id``, read off its screen right
     before the Enter, or ``None``: ``(what read names, why)`` for a dialog ``read`` names, asked
@@ -565,7 +601,9 @@ def held_at_the_enter(
     Either way the text went in and may sit unsent behind it, and ``why`` says so. A box still
     drawn, empty, is a paste not drawn yet, and its Enter is pressed as before: an Enter in an
     empty box sends nothing. A screen tmux will not show names nothing: the Enter meets that
-    tmux. ``read`` ``None``: no dialog is read, the box alone."""
+    tmux. ``read`` ``None``: no dialog is read, the box alone. ``fresh``: ``text`` was pasted
+    into the box read empty under the prompt's mark, so a box scrolled with that mark out of
+    sight and the end of ``text`` in sight is ``text`` (:func:`scrolled_with`), and pressed."""
     lines = _box(server, pane_id)
     if lines is None:
         return None
@@ -575,7 +613,12 @@ def held_at_the_enter(
             f"its pane shows {showing}, which came up as {what} went in, where an Enter would "
             f"answer it: nothing was pressed, and {what} may sit unsent in its input box"
         )
-    if reads_box and screen.box_mark(lines) not in (None, screen.PROMPT_MARK):
+    mark = screen.box_mark(lines)
+    if (
+        reads_box
+        and mark not in (None, screen.PROMPT_MARK)
+        and not (fresh and scrolled_with(lines, text))
+    ):
         return None, (
             f"once {what} went in, {screen.box_unsafe(lines)}: nothing was pressed, and {what} "
             "may sit unsent in its input box"

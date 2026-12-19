@@ -330,6 +330,14 @@ AGENT_BOX = "Message @general-purpose…"
 """The placeholder Claude Code draws in its box while a background agent's view is open."""
 WRAPPED = "this is my own long draft that wraps over the rows of the box in a pane this short ok"
 """A draft of one line, wrapped over three rows of a 60-column box (round 7)."""
+NEW_SESSION = "describe a task for a new session"
+LONG_AGENT_BOX = "Message @security-and-code-r……"
+"""A background agent's view whose type name is too long for the box: Claude Code cuts it with an
+ellipsis of its own before the placeholder's (round 7's review)."""
+SPACED_AGENT_BOX = "Message @Code Reviewer…"
+"""A background agent's view whose type name has a space in it."""
+DRAFT_FOR_AGENT = "my draft for the agent"
+"""The placeholder in the box of Claude Code's agents screen (the left arrow on an empty box)."""
 
 #: Each captured state (the module's docstring): what the box holds as typed (``None``: no
 #: box), how its own text reads (``suggests``, ``hint`` or nothing) and its words (``None``: a
@@ -498,6 +506,36 @@ MEASURED: dict[str, tuple[str | None, str | None, str | None]] = {
     "scrolled-menu": (None, None, None),
     "agents-help": ("", "suggests", SUGGESTION),
     "agent-view-help": ("", "hint", AGENT_BOX),
+    # tester-gs1's early note on round 7: Claude Code's agents screen (the left arrow on an empty
+    # box), whose box starts a new session, empty, typed into and cleared, with background
+    # agents and without; a search in the transcript view at 110, 80 and 49 columns, empty and
+    # typed; a draft cut short at 10 and 9 rows whose last row holds a dialog's words.
+    "agents-screen": ("", "hint", NEW_SESSION),
+    "agents-screen-cleared": ("", "hint", NEW_SESSION),
+    "agents-screen-bg": ("", "hint", NEW_SESSION),
+    "agents-screen-typed": ("my new task", None, None),
+    # At 36 and 30 columns: the mode row cut short at 30, the placeholder wrapped over two rows.
+    "agents-screen-36-typed": ("my new task", None, None),
+    "agents-screen-30-typed": ("my new task", None, None),
+    "agents-screen-30": (NEW_SESSION, None, None),
+    "tx-search": (None, None, None),
+    "tx-search-typed": (None, None, None),
+    "cut-confirm": (None, None, None),
+    "cut-numbered": (None, None, None),
+    # The tester's full verdict on round 7: an agent whose type name is long (dark) or has a
+    # space (light; its own rows in MEASURED_SO), main and its view at 24, 13 and 33 columns,
+    # empty and with a draft; a view opened while the agent ran, still open after it finished;
+    # and two views whose screen says nothing of a view, a draft typed in each (NIT 6).
+    "main-one-agent": ("", "suggests", SUGGESTION),
+    "agent-view-named": ("", "hint", LONG_AGENT_BOX),
+    "agent-view-named13": ("", "hint", LONG_AGENT_BOX),
+    "agent-view-named13-typed": (DRAFT_FOR_AGENT, None, None),
+    "agent-view-named33-typed": (DRAFT_FOR_AGENT, None, None),
+    "agent-view-running13-typed": (DRAFT_FOR_AGENT, None, None),
+    "agent-view-finished13": ("", "hint", LONG_AGENT_BOX),
+    "agent-view-finished24": ("", "hint", LONG_AGENT_BOX),
+    "unmarked-view-finished13-typed": (DRAFT_FOR_AGENT, None, None),
+    "unmarked-view-running33x13-typed": (DRAFT_FOR_AGENT, None, None),
 }
 #: Captures that read otherwise, and why.
 MEASURED_SO: dict[str, tuple[str | None, str | None, str | None]] = {
@@ -547,6 +585,8 @@ MEASURED_SO: dict[str, tuple[str | None, str | None, str | None]] = {
     "help-light/agents-help": (SUGGESTION, None, None),
     "help-light/agent-view": (AGENT_BOX, None, None),
     "help-light/agent-view-help": (AGENT_BOX, None, None),
+    "namespaced-light/agent-view-named": (SPACED_AGENT_BOX, None, None),
+    "namespaced-light/agent-view-named13": (SPACED_AGENT_BOX, None, None),
 }
 #: What the reader says it could not tell, by capture (``theme/state``) or by state; nothing
 #: anywhere else.
@@ -575,6 +615,10 @@ UNREAD: dict[str, str] = {
             "help-light/agents-help",
             "help-light/agent-view",
             "help-light/agent-view-help",
+            "namespaced-light/agent-view-named",
+            "namespaced-light/agent-view-named13",
+            # Its mode row cut short, no hint is left to learn the hint colour from.
+            "agentsnarrow-dark/agents-screen-30",
         )
     },
     "slash-space": claude_screen.HINT_TYPED_SAID,
@@ -617,6 +661,12 @@ DRAWN: dict[str, str] = {
     "editor-back": f"{MARK}\xa01. Fix the login flow",
     "short-wrap3": f"{MARK}\xa0this is my own long draft that wraps over the rows of",
     "short-wrap3-home": f"{MARK}\xa0this is my own long draft that wraps over the rows of",
+    # The agents screen draws a plain space after its mark, where the session's box draws a
+    # no-break one.
+    "agents-screen-typed": f"{MARK} my new task",
+    "agents-screen-36-typed": f"{MARK} my new task",
+    "agents-screen-30-typed": f"{MARK} my new task",
+    "agents-screen-30": f"{MARK} describe a task for a new",
 }
 SHELL_SAID = claude_screen.SHELL_REFUSED
 #: Every mark 2.1.352 can draw at its box (``marks-dark``, the module's docstring): what the box
@@ -692,7 +742,7 @@ TALL = sorted(key for key in CAPTURED if key.startswith("tall-"))
 
 
 @pytest.mark.parametrize(
-    "key", sorted(key for key in CAPTURED if not key.startswith(("marks-", "tall-")))
+    "key", sorted(key for key in CAPTURED if not key.startswith(("marks-", "tall-", "long")))
 )
 def test_every_theme_and_mode_reads_as_measured(key: str) -> None:
     """Claude Code 2.1.352's own rows, in every theme it offers, at 256 colours and in
@@ -846,6 +896,21 @@ def test_every_theme_was_measured() -> None:
         "view13-dark",
         "nine24-dark",
         "nine16-dark",
+        "agents-dark",
+        "agents-light",
+        "agentsbg-dark",
+        "search110-dark",
+        "search80-dark",
+        "search49-dark",
+        "words10-dark",
+        "words10-light",
+        "words9-dark",
+        "words9-light",
+        "namelong-dark",
+        "namespaced-light",
+        "viewfin-dark",
+        "view33-dark",
+        "agentsnarrow-dark",
     } <= themes
     for theme in ("dark-auto", "light-auto", "dark-ansi", "light-ansi", "light-dalt"):
         assert f"{theme}/suggest" in every and f"{theme}/turn-queued" in every, theme
@@ -1001,7 +1066,11 @@ def _pane(tmux: FakeTmux, tmp_path: Path, lines: list[str]) -> str:
 
 @pytest.mark.parametrize(
     "key",
-    sorted(key for key in CAPTURED if key not in TALL and _measured(key)[0] is not None),
+    sorted(
+        key
+        for key in CAPTURED
+        if key not in TALL and not key.startswith("long") and _measured(key)[0] is not None
+    ),
 )
 def test_the_draft_guard_reads_every_real_capture_as_measured(
     key: str, tmux: FakeTmux, tmp_path: Path
@@ -1322,6 +1391,23 @@ COUNTED = {
     **{f"help-{theme}/agents-help": 2 for theme in ("dark", "light")},
     **{f"help-{theme}/agent-view": 2 for theme in ("dark", "light")},
     **{f"help-{theme}/agent-view-help": 1 for theme in ("dark", "light")},
+    # The tester's full verdict on round 7: one agent, its type name long or with a space; its
+    # view open while it runs and after it finished (the view counts the agent it shows).
+    **{
+        f"{folder}/{state}": 1
+        for folder in ("namelong-dark", "namespaced-light")
+        for state in (
+            "main-one-agent",
+            "agent-view-named",
+            "agent-view-named13",
+            "agent-view-named13-typed",
+            "agent-view-named33-typed",
+        )
+    },
+    **{
+        f"viewfin-dark/agent-view-{state}": 1
+        for state in ("running13-typed", "finished13", "finished24")
+    },
 }
 
 
@@ -1345,14 +1431,17 @@ def test_background_agents_are_counted_however_the_pane_cuts_their_list(
 
 
 def test_every_shape_of_the_agents_was_counted() -> None:
-    """Each of round 7's agent captures is in :data:`COUNTED`."""
-    shapes = {key for key in CAPTURED if key.startswith(("view14-", "view13-", "nine", "help-"))}
+    """Each of round 7's and round 8's agent captures is in :data:`COUNTED`, but the two views
+    whose screen says nothing of one (:data:`UNMARKED`)."""
+    folders = ("view14-", "view13-", "nine", "help-", "namelong-", "namespaced-", "viewfin-")
+    shapes = {key for key in CAPTURED if key.startswith(folders) and key not in UNMARKED}
     assert shapes == set(COUNTED)
 
 
 #: Each capture with a background agent's view open (round 5's review).
 VIEWS = sorted(key for key in CAPTURED if key.split("/")[1].startswith("agent-view"))
 VIEW_HELD = f"coder-1 was not stopped: {claude_screen.AGENT_VIEW_REFUSED}"
+AGENTS_HELD = f"coder-1 was not stopped: {claude_screen.AGENTS_SCREEN_REFUSED}"
 
 
 @pytest.mark.parametrize("key", VIEWS)
@@ -1382,6 +1471,32 @@ def test_nothing_is_typed_into_a_background_agents_view(
     assert tmux.typed == [] and tmux.killed == []
     said = remote_actions.action_held_sentence(agent.label, claude_screen.AGENT_VIEW_REFUSED)
     assert said.startswith(f"coder-1: {claude_screen.AGENT_VIEW_REFUSED}; pick main"), said
+
+
+#: Two background agents' views whose screen draws no sign of one (the tester's NIT 6 on round
+#: 7): at 13 rows, the agent finished, the owner's draft in its box; and at 33x13, the agent
+#: running, its mode row cut before ``stop``. The list is not drawn, the placeholder is gone
+#: under the draft, and the mode row says what the session's own says.
+UNMARKED = sorted(key for key in CAPTURED if key.split("/")[1].startswith("unmarked-view"))
+
+
+@pytest.mark.parametrize("key", UNMARKED)
+def test_a_view_that_draws_no_sign_of_one_holds_as_a_draft(
+    key: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """Nothing on these screens tells the view from the session's own box but the top rule's
+    name (the agent's task, where the session's is its name, which ``/rename`` changes too), and
+    a mode row cut at 33 columns (``esc to …``, which main's ``esc to interrupt`` cut also
+    reads). The owner's draft in the box is a draft still: no tell goes in, and a stop holds."""
+    lines = CAPTURED[key]
+    assert not claude_screen.agent_view(lines)
+    assert claude_screen.input_text(lines) == DRAFT_FOR_AGENT
+    agent = _waiting_coder(tmux, project, lines)
+    told = fleet_service.tell(project, agent.label, "please rebase")
+    assert not told.delivered and tmux.typed == []
+    with pytest.raises(fleet_service.ExitHeld, match=re.escape(STOP_SAYS["draft"])):
+        fleet_service.stop(project, agent.label)
+    assert tmux.typed == [] and tmux.killed == []
 
 
 @pytest.mark.parametrize("key", ["agentview-dark/agents-picked", "list-dark/list-down1"])
@@ -1943,6 +2058,195 @@ def test_the_menu_guess_names_no_dialog_for_the_stop_or_the_captains_enter(
     assert captain_screen.input_held(agent, back, unnamed_no_box=True) == captain_screen.DRAFT_HELD
 
 
+#: Screens whose own reader names a dialog that is none (tester-gs1's early note on round 7): a
+#: search in the transcript view (``ctrl+o``, then ``/``) over the owner's unsent draft, its row
+#: ``⌕ … esc to cancel`` read as a dialog waiting for Enter or Esc (at 49 columns it draws no
+#: keys, and nothing is named); and a draft cut short by a pane of 10 rows or fewer, its box's
+#: bottom rule gone, whose last row holds a dialog's words.
+DOUBTED = sorted(
+    key
+    for key in CAPTURED
+    if key.split("/")[1] in ("tx-search", "tx-search-typed", "cut-confirm", "cut-numbered")
+)
+
+
+@pytest.mark.parametrize("key", DOUBTED)
+def test_a_dialog_its_reader_doubts_is_none_for_the_stop_or_the_captains_enter(
+    key: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """tester-gs1's early note on round 7: ``fleet stop`` and ``fleet pause`` killed the window
+    at a search in the transcript view, and the owner's draft with it, and the captain pressed
+    Enter there; and a stop killed a draft cut short in a pane of 10 rows or fewer, its last row
+    a dialog's words (``Enter to confirm, or Esc to cancel``; a numbered ``Esc to cancel``).
+    Claude Code's reader doubts what it names there (``dialog_doubted``): the stop holds as
+    where no box is found, nothing typed or killed, and the captain's Enter is refused. A tell
+    still keeps out (the reader's name for it, or no box). The dialogs it names are not
+    doubted."""
+    lines = CAPTURED[key]
+    assert claude_screen.dialog_doubted(lines)
+    agent = _waiting_coder(tmux, project, lines)
+    assert captain_screen.dialog_named(agent, lines) is None
+    assert captain_screen.prompt_showing(agent, lines) is None
+    for draft in (True, False):
+        held = captain_screen.input_held(agent, lines, draft=draft, unnamed_no_box=True)
+        assert held == claude_screen.NO_BOX_REFUSED
+    pane: Any = SimpleNamespace(captured=lambda: lines)
+    assert fleet_service._dialog_to_exit(pane, agent) is None
+    told = fleet_service.tell(project, agent.label, "please rebase")
+    assert not told.delivered and tmux.typed == []
+    for verb in (fleet_service.stop, fleet_service.pause_agent):
+        with pytest.raises(fleet_service.ExitHeld, match=re.escape(NO_BOX_HELD)):
+            verb(project, agent.label)
+    assert tmux.typed == [] and tmux.killed == []
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "dialogs-dark/perm",
+        "dialogs-dark/ask",
+        "dialogs-dark/model",
+        "transcript-dark/transcript",
+        "menuguess-dark/tx-list",
+        "tall-40/tall-shell",
+        "tall-40/tall-draft-up",
+        "tall-40/tall-shell-up",
+        "short11-dark/chip-two",
+    ],
+)
+def test_a_named_dialog_or_a_whole_box_is_not_doubted(key: str) -> None:
+    """The permission prompt, a question and the model picker stay named: a stop kills the
+    window there (``test_a_stop_at_a_dialog_a_reader_names_kills_the_window_and_types_nothing``).
+    The transcript view with no search open, the menu guess, a tall draft whose box is scrolled
+    (its bottom rule ``↓ N more``), and a whole box at 11 rows are not doubted."""
+    lines = CAPTURED.get(key) or CAPTURED[SAME_AS[key]]
+    assert not claude_screen.dialog_doubted(lines)
+
+
+@pytest.mark.parametrize(
+    ("rows", "doubted"),
+    [
+        (["─" * 20, f"{MARK}\xa0my draft", "  Enter to confirm, or Esc to cancel"], True),
+        (["─" * 8 + " gs1probe ─", f"{MARK}\xa01. first", "  2. Esc to cancel"], True),
+        (["─" * 8 + " ↑ 1 more ─", "  2. Esc to cancel"], True),
+        (["─" * 20, "!\xa0ls", "  Esc to cancel"], True),
+        (["─" * 20, f"{MARK}\xa0my draft", "─" * 20, "  Enter to confirm"], False),
+        (["─" * 20, "  Do you want to proceed?", "  Enter to confirm · Esc to cancel"], False),
+        (["  ─" * 6, f"{MARK}\xa0my draft", "  Esc to cancel"], False),
+        (["─" * 20, f"  {MARK} 1. Yes", "  2. No", "  Esc to cancel"], False),
+        (["─" * 20, "  ⌕ Search transcript…   esc to cancel"], True),
+        (["─" * 20, "  ⌕ probe   1 of 1 · enter to keep · esc to cancel"], True),
+        (["  ⌕ probe   esc to cancel"], False),
+        (["  my draft row one", "  ⌕ probe   esc to cancel"], False),
+    ],
+)
+def test_a_box_cut_short_or_a_search_row_is_doubted_and_a_dialog_is_not(
+    rows: list[str], doubted: bool
+) -> None:
+    """A rule in the first column over a mark in the first column (a named top rule or a
+    scrolled one too), with no rule in the first column under it, is a box cut short; a search
+    row under a rule is the transcript's search. A rule over a dialog's own rows, a box whose
+    bottom rule is drawn, a rule off the first column, and a search mark with no rule over it
+    are none of those."""
+    assert claude_screen.dialog_doubted(rows) is doubted
+
+
+#: Each capture of Claude Code's agents screen (tester-gs1's early note on round 7).
+AGENTS_SCREENS = sorted(
+    key for key in {**CAPTURED, **SAME_AS} if key.split("/")[1].startswith("agents-screen")
+)
+
+
+@pytest.mark.parametrize("key", AGENTS_SCREENS)
+def test_nothing_is_typed_into_claude_codes_agents_screen(
+    key: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """tester-gs1's early note on round 7, a regression from rc: the left arrow on an empty box
+    opens Claude Code's agents screen (``← for agents``), whose box starts a new session
+    (``describe a task for a new session``) while the session moves to the background. Its
+    placeholder read as Claude Code's hint, the box as empty and idle, and a tell was pasted
+    there and Enter pressed nine times (rc read the placeholder as a draft). Refused now, with
+    words, empty, typed into or cleared, light or dark; the stop holds (its ``/exit`` would go
+    there too), the session is not idle, and Remote and the captain say why."""
+    lines = CAPTURED.get(key) or CAPTURED[SAME_AS[key]]
+    assert claude_screen.agents_screen(lines)
+    assert claude_screen.box_unsafe(lines) == claude_screen.AGENTS_SCREEN_REFUSED
+    assert not claude_screen.box_idle(lines)
+    agent = _waiting_coder(tmux, project, lines)
+    told = fleet_service.tell(project, agent.label, "please rebase")
+    assert not told.delivered and claude_screen.AGENTS_SCREEN_REFUSED in told.how, told.how
+    assert tmux.typed == []
+    for verb in (fleet_service.stop, fleet_service.pause_agent):
+        with pytest.raises(fleet_service.ExitHeld) as held:
+            verb(project, agent.label)
+        assert str(held.value) == (
+            f"{AGENTS_HELD}. Go back to its session in its pane, then try again; nothing was "
+            "typed or killed"
+        )
+    assert tmux.typed == [] and tmux.killed == []
+    held_by = captain_screen.input_held(agent, lines, draft=False, unnamed_no_box=True)
+    assert held_by == claude_screen.AGENTS_SCREEN_REFUSED
+    said = remote_actions.action_held_sentence(agent.label, claude_screen.AGENTS_SCREEN_REFUSED)
+    assert said.startswith(f"coder-1: {claude_screen.AGENTS_SCREEN_REFUSED}; go back"), said
+
+
+@pytest.mark.parametrize("sign", ["its placeholder", "its mode row"])
+def test_either_sign_alone_reads_the_agents_screen(sign: str) -> None:
+    """Each sign of the agents screen is read on its own: its placeholder alone in the box, on one
+    row or wrapped over two at 30 columns, with its mode row cut off; and its mode row under the
+    owner's text, whole or cut short at 30 columns (``enter to cre…``)."""
+    keys = {
+        "its placeholder": ["agents-light/agents-screen", "agentsnarrow-dark/agents-screen-30"],
+        "its mode row": [
+            "agents-dark/agents-screen-typed",
+            "agentsnarrow-dark/agents-screen-36-typed",
+            "agentsnarrow-dark/agents-screen-30-typed",
+        ],
+    }[sign]
+    for key in keys:
+        lines = list(CAPTURED[key])
+        assert claude_screen.agents_screen(lines), key
+        if sign == "its placeholder":
+            lines = lines[:-1]
+        assert claude_screen.agents_screen(lines), (key, sign)
+        assert claude_screen.box_unsafe(lines) == claude_screen.AGENTS_SCREEN_REFUSED
+
+
+@pytest.mark.parametrize(
+    ("mode", "agents"),
+    [
+        ("  ⏵⏵ auto mode · enter to return · space to reply", True),
+        ("  ⏵⏵ auto mode · enter to create · esc twice to clear", True),
+        ("  ⏵⏵ auto mode · enter to ret…", True),
+        ("  ⏵⏵ auto mode · enter to cre…", True),
+        ("  ⏵⏵ auto mode on (shift+tab to cycle) · enter to view", False),
+        ("  ⏵⏵ auto mode on (shift+tab to cycle) · enter to v…", False),
+        ("  enter to view · x to stop · ctrl+x ctrl+k to stop all agents", False),
+    ],
+)
+def test_only_return_or_create_in_the_mode_row_says_agents_screen(mode: str, agents: bool) -> None:
+    """The agents screen's box with the owner's text in it, under a mode row: its own words, whole
+    or cut short, say so; ``enter to`` anything else, as main's ``enter to view`` with its agent
+    list selected, does not."""
+    box = CAPTURED["agents-dark/agents-screen-typed"][:-1]
+    assert claude_screen.agents_screen([*box, mode]) is agents
+
+
+def test_no_other_screen_reads_as_the_agents_screen() -> None:
+    """The space after the box's mark is no sign: 2.1.352 draws a no-break space there in the
+    session's own box and a plain one in the agents screen's, but 2.1.332 drew a plain one before
+    its own placeholder, and read so, every tell to it was refused (round 8, before it went in).
+    Main's ``enter to view``, with its agent list selected, is no sign either; nor is any other
+    screen 2.1.352 was captured at."""
+    from tests.captain_screens import REAL_SURVEY_2_1_332
+
+    assert not claude_screen.agents_screen(REAL_SURVEY_2_1_332)
+    assert claude_screen.box_unsafe(REAL_SURVEY_2_1_332) is None
+    others = [key for key in CAPTURED if not key.split("/")[1].startswith("agents-screen")]
+    assert "list-dark/list-down2" in others and "nine16-dark/nine-picked-low" in others
+    assert not [key for key in others if claude_screen.agents_screen(CAPTURED[key])]
+
+
 @pytest.mark.parametrize(
     ("line", "read"),
     [
@@ -2046,14 +2350,17 @@ def test_every_tall_draft_was_read() -> None:
 
 def shows(key: str) -> str:
     """What capture ``key`` shows, by the tables it is measured against (:data:`MEASURED`,
-    :data:`MARKS`, :data:`TALL_READ`, :data:`UNREAD`), not by the reader: ``none`` (no input box:
-    a dialog in its place, or the transcript view), ``shell`` (its shell mode), ``hidden`` (a
-    mark scrolled out of sight), ``view`` (a background agent's view open: its box that
-    agent's), ``unsure`` (text the reader cannot tell from Claude Code's own), ``draft`` or
+    :data:`MARKS`, :data:`TALL_READ`, :data:`LONG_READ`, :data:`UNREAD`), not by the reader:
+    ``none`` (no input box: a dialog in its place, or the transcript view), ``shell`` (its shell
+    mode), ``hidden`` (a mark scrolled out of sight), ``view`` (a background agent's view open:
+    its box that agent's), ``agents`` (Claude Code's agents screen: its box starts a new
+    session), ``unsure`` (text the reader cannot tell from Claude Code's own), ``draft`` or
     ``empty`` (its own text alone, or nothing)."""
     theme, state = key.split("/")
     if key in TALL_READ:
         return {"!": "shell", "": "hidden"}.get(TALL_READ[key][0], "draft")
+    if key in LONG_READ:
+        return "hidden" if LONG_READ[key][0] == "" else "draft"
     if theme == "marks-dark":
         typed, mark, _ = MARKS[state]
         if typed is None:
@@ -2066,6 +2373,8 @@ def shows(key: str) -> str:
         return "shell"
     if state.startswith("agent-view"):
         return "view"
+    if state.startswith("agents-screen"):
+        return "agents"
     if not typed:
         return "empty"
     unread = UNREAD.get(key, UNREAD.get(state) if kind is None else None)
@@ -2080,6 +2389,7 @@ STOP_SAYS = {
     "shell": f"coder-1 was not stopped: {SHELL_SAID}",
     "hidden": f"coder-1 was not stopped: {claude_screen.HIDDEN_MARK_REFUSED}",
     "view": VIEW_HELD,
+    "agents": AGENTS_HELD,
 }
 
 
@@ -2178,6 +2488,11 @@ CHIPS: list[tuple[str, str, bool]] = [
     ("[Pasted text #1]", "x" * 800, False),
     ("[Pasted text #1]", "\u00e9" * 801, True),
     ("[Pasted text #1]", "x" * 900 + "\n", False),
+    # Claude Code counts a tab as four (the tester's round 7 verdict, measured live): 100 tabs
+    # and 400 other characters are drawn, 401 folded. Counted as one each, rlx read its own
+    # folded tell as the owner's chip and left it in the box.
+    ("[Pasted text #1]", "\t" * 100 + "x" * 401, True),
+    ("[Pasted text #1]", "\t" * 100 + "x" * 400, False),
     # Claude Code counts a CRLF as two breaks (measured: five lines gave ``+8 lines``).
     ("[Pasted text #1 +8 lines]", "\r\n".join(f"crlf line {at}" for at in range(1, 6)), True),
     ("[Pasted text #1 +4 lines]", "\r\n".join(f"crlf line {at}" for at in range(1, 6)), False),
@@ -2334,6 +2649,198 @@ def test_rlxs_own_paste_folded_in_a_short_pane_is_sent(key: str, text: str) -> N
     assert done.told.typed == "yes", done
     assert pane.sent == [text]
     assert pane.keys == ["paste", "Enter"]
+
+
+LONG_TELL_WORDS = (
+    "Manager to coder-1 (board task 12): the reviewer's verdict on round 3 is in and it is a "
+    "FAIL on one MAJOR and two MINORs; read it in full before you change anything, fold "
+    "every item into round 4, run the gate on the files you touched and the guards, write "
+    "down what you measured live and what you did not, keep the branch local, post READY NOT "
+    "PUSHED when both verdicts are in, and wait for my note before any push or dispatch; the "
+    "CI cap still holds, two runs at most across the repo, and every probe runs on a scratch "
+    "home and a scratch socket, never the real ones, and never on a teammate's directory or "
+    "pane, whatever the reason, as the rules say "
+)
+"""The words of the long tells captured at reviewer-gs1's sizes (round 7's review, finding 1)."""
+
+
+def _long_tell(size: int) -> str:
+    """The one-line tell of ``size`` characters pasted for the capture (``LONG_TELL_WORDS``)."""
+    text = (LONG_TELL_WORDS * 3)[:size].rstrip()
+    return text + "x" * (size - len(text))
+
+
+#: Each long one-line tell captured right after its paste into an empty box, before any Enter:
+#: the box's mark (``""``: scrolled out of sight) and the tell's length. Claude Code scrolls its
+#: box once the text has more rows than the box may show (measured on 2.1.352).
+LONG_READ: dict[str, tuple[str, int]] = {
+    "long80x24-dark/long-paste-520": (MARK, 520),
+    "long80x24-dark/long-paste-560": ("", 560),
+    "long80x24-dark/long-paste-645": ("", 645),
+    "long80x24-light/long-paste-645": ("", 645),
+    "long80x28-dark/long-paste-790": ("", 790),
+    "long80x30-dark/long-paste-790": ("", 790),
+    "long100x24-dark/long-paste-790": ("", 790),
+    "long49x40-dark/long-paste-500": (MARK, 500),
+    "long49x40-dark/long-paste-700": ("", 700),
+}
+SCROLLED_LONG = sorted(key for key, (mark, _) in LONG_READ.items() if mark == "")
+
+
+def test_every_long_paste_was_read() -> None:
+    """:data:`LONG_READ` names each long-paste capture."""
+    assert sorted(LONG_READ) == sorted(key for key in CAPTURED if key.startswith("long"))
+
+
+@pytest.mark.parametrize("key", sorted(LONG_READ))
+def test_a_long_tells_box_is_read_scrolled_or_whole(key: str) -> None:
+    """Read alone, with nothing to say whose text it is, a box scrolled with its mark out of
+    sight is held as before (``HIDDEN_MARK_REFUSED``): it may be the owner's. Its rows in sight
+    are the end of the tell (:func:`delivery.scrolled_with`); a box that fits shows its mark."""
+    mark, size = LONG_READ[key]
+    lines = CAPTURED[key]
+    assert claude_screen.box_mark(lines) == mark
+    hidden = claude_screen.HIDDEN_MARK_REFUSED if mark == "" else None
+    assert claude_screen.box_unsafe(lines) == hidden
+    assert delivery.scrolled_with(lines, _long_tell(size)) == (mark == "")
+    assert not delivery.scrolled_with(lines, _long_tell(size) + " and one more clause of mine")
+
+
+@pytest.mark.parametrize("key", sorted(LONG_READ))
+def test_rlxs_own_long_tell_that_scrolls_the_box_is_sent(key: str) -> None:
+    """reviewer-gs1's round 7 verdict, finding 1: a one-line tell of 560 characters and more at
+    80x24 (790 at 80x28, 80x30 and 100x24; 700 at 49x40) scrolls Claude Code's box, its mark out
+    of sight. rlx read its own paste as a mark out of sight, pressed nothing, and left it in the
+    box, where it held every tell, pause and stop after it (rc's next tell sent both). Right
+    after rlx's own paste into the box it read empty, the box scrolled with the end of the tell
+    in sight is the tell's (the manager's ruling): sent with one Enter, as one that fits is."""
+    pane = _ShortPane(CAPTURED[key])
+    clock = fleet_suite.FakeClock()
+    text = _long_tell(LONG_READ[key][1])
+
+    done = delivery.deliver_typed(
+        pane,  # type: ignore[arg-type]
+        "%1",
+        text,
+        "the agent",
+        press="press Enter in its pane",
+        acked=lambda: bool(pane.sent),
+        reads_box=True,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        guard=5,
+    )
+
+    assert done.told.typed == "yes", done
+    assert pane.sent == [text]
+    assert pane.keys == ["paste", "Enter"]
+
+
+@pytest.mark.parametrize("key", SCROLLED_LONG)
+def test_a_scrolled_box_that_does_not_end_rlxs_text_is_held(key: str) -> None:
+    """The same scrolled box after a paste whose text does not end with its rows in sight (a
+    human's words came in after ours, or it is not ours): nothing is pressed, and the words say
+    the text may sit unsent, as before."""
+    pane = _ShortPane(CAPTURED[key])
+    clock = fleet_suite.FakeClock()
+    text = _long_tell(LONG_READ[key][1]) + " and one more clause of mine"
+
+    done = delivery.deliver_typed(
+        pane,  # type: ignore[arg-type]
+        "%1",
+        text,
+        "the agent",
+        press="press Enter in its pane",
+        acked=lambda: bool(pane.sent),
+        reads_box=True,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        guard=5,
+    )
+
+    assert isinstance(done.told, fleet_service.TellResult), done.told
+    assert done.told.typed == "no" and done.in_box, done
+    assert claude_screen.HIDDEN_MARK_REFUSED in done.told.how, done.told.how
+    assert pane.keys == ["paste"] and pane.sent == []
+
+
+class _DraftThenScrolled(_ShortPane):
+    """A box that held the owner's draft before the paste, scrolled once the paste joined it."""
+
+    def __init__(self, chip: list[str]) -> None:
+        super().__init__(chip)
+        self.box = "my own draft"
+        self.pasted = False
+
+    def capture(self, pane_id: str, **_: object) -> SimpleNamespace:
+        if self.pasted:
+            return SimpleNamespace(lines=self.chip)
+        return SimpleNamespace(lines=_screen(TYPED.replace("ru", self.box)))
+
+    def paste(self, pane_id: str, text: str) -> None:
+        self.keys.append("paste")
+        self.box, self.pasted = self.box + text, True
+
+
+def test_a_scrolled_box_that_held_a_draft_before_the_paste_is_held() -> None:
+    """Only a paste into a box read empty makes the scrolled box rlx's: with no draft guard asked
+    (a caller that passes none), a box that held the owner's words before the paste, scrolled
+    with the end of rlx's text in sight, would send both; it is held, nothing pressed."""
+    key = "long80x24-dark/long-paste-645"
+    pane = _DraftThenScrolled(CAPTURED[key])
+    clock = fleet_suite.FakeClock()
+
+    done = delivery.deliver_typed(
+        pane,  # type: ignore[arg-type]
+        "%1",
+        _long_tell(LONG_READ[key][1]),
+        "the agent",
+        press="press Enter in its pane",
+        acked=lambda: bool(pane.sent),
+        reads_box=True,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+    )
+
+    assert done.told.typed == "no" and done.in_box, done
+    assert pane.keys == ["paste"] and pane.sent == []
+
+
+class _StuckScrolled(_ShortPane):
+    """The scrolled box stays after the first Enter (the turn has not started yet), then empties
+    on the second: the press-again loop keeps pressing a box that still holds rlx's tell."""
+
+    def send_keys(self, pane_id: str, *keys: str) -> None:
+        self.keys.append(keys[0])
+        if keys[0] == "Enter" and self.keys.count("Enter") >= 2 and self.box:
+            self.sent.append(self.box)
+            self.box = ""
+
+
+def test_the_press_again_loop_keeps_pressing_rlxs_own_scrolled_tell() -> None:
+    """A first Enter that did not take: the box still scrolled, holding the end of the tell, is
+    pressed again (``RE_PRESS``), not stopped as a mark out of sight."""
+    key = "long80x24-dark/long-paste-645"
+    pane = _StuckScrolled(CAPTURED[key])
+    clock = fleet_suite.FakeClock()
+    text = _long_tell(LONG_READ[key][1])
+
+    done = delivery.deliver_typed(
+        pane,  # type: ignore[arg-type]
+        "%1",
+        text,
+        "the agent",
+        press="press Enter in its pane",
+        acked=lambda: bool(pane.sent),
+        reads_box=True,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        guard=5,
+    )
+
+    assert done.told.typed == "yes", done
+    assert pane.sent == [text]
+    assert pane.keys == ["paste", "Enter", "Enter"]
 
 
 class _TurnsToShell(_SuggestingClaude):

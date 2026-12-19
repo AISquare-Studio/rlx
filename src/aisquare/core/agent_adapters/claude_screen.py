@@ -123,6 +123,17 @@ AGENT_VIEW_REFUSED = (
 (:data:`AGENT_LIST`'s head drawn ``◯ main``): a tell went to the background agent, and said it
 was typed into the agent's pane (GS1's review, round 5; rc did the same). The owner picks main in
 the list under the box (Down, then Enter on ``main``) to go back."""
+AGENTS_SCREEN_REFUSED = (
+    "its pane shows Claude Code's agents screen (\u2190 for agents), where typed words would "
+    "start a new session instead"
+)
+"""Why nothing is typed into the input box of Claude Code's agents screen, which the left arrow
+on an empty box opens (``← for agents``, offered on its mode row): its box starts a new session
+(``describe a task for a new session``, then ``enter to create``), and the session itself moved
+to the background (measured on 2.1.352, GS1's review, round 7). Read as the session's own box,
+its placeholder was Claude Code's hint and the box empty and idle: a tell was pasted there, and
+its Enter pressed nine times (rc read the placeholder as a draft, and held). Signs, each read
+on its own: :data:`AGENTS_FOOTER`, and :data:`NEW_SESSION` (:func:`_launcher`)."""
 HIDDEN_MARK_REFUSED = (
     "its input box holds more rows than it shows, and the mark that starts it is scrolled out "
     "of sight, so rlx cannot tell whether an Enter would run its text as a shell command"
@@ -348,14 +359,17 @@ is there in a pane too short for the agent list (13 rows or fewer) and over a li
 short, where the rows under the box count fewer agents than run (GS1's review, round 6):
 :func:`background_tasks` counts the larger of the two."""
 
-VIEW_PLACEHOLDER = re.compile(r"^\S\s*Message @[^\s…]+…\s*$")
+VIEW_PLACEHOLDER = re.compile(r"^\S\s*Message @.+…\s*$")
 """The placeholder Claude Code 2.1.352 draws in its empty input box while one of its background
 agents' views is open (``Message @general-purpose…``, its own text, not typed). It is the sign
 of that view in a pane too short to draw the agent list, where the list's head is not on the
 screen (13 rows or fewer; measured, GS1's review, round 6). Read by its shape alone, the box's
 one row, whatever its colour: in a light theme with no hint in sight it cannot be told from
 typed text, and there it read as text rlx cannot tell. An owner's draft of exactly that shape
-reads as the view too, and is held the same way."""
+reads as the view too, and is held the same way. The agent's type name may hold spaces (``Message
+@Code Reviewer…``), and one too long for the box Claude Code cuts with an ellipsis of its own
+before the placeholder's (``Message @security-and-code-r……``): plugin agents' names often are
+either (GS1's review, round 7, measured at 13 rows)."""
 
 VIEW_FOOTER = re.compile(r"(?:^|\u00b7)\s*esc to stop\s*(?:\u00b7|$)")
 """What the mode row under Claude Code 2.1.352's input box says while one of its background
@@ -364,6 +378,33 @@ stop``: Esc stops the agent shown); the session's own turn says ``esc to interru
 The one sign of that view left in a pane too short for the agent list once the owner has typed
 in its box, the placeholder gone (13 rows; measured, GS1's review, round 6); never drawn under
 the session's own box in any capture."""
+
+AGENTS_FOOTER = re.compile(
+    r"\u00b7\s*enter to (?:return|create|(?:r|re|ret|retu|retur|c|cr|cre|crea|creat)\u2026)"
+)
+"""What the mode row under the box of Claude Code 2.1.352's agents screen says (``⏵⏵ auto mode ·
+enter to return · space to reply · …``, ``· enter to create · …`` once typed into), whole down to
+36 columns in auto mode and cut short under that (``enter to ret…`` at 30; measured): never under
+the session's own box, whose mode row says ``(shift+tab to cycle)``, or ``enter to view`` with
+its agent list selected (:data:`AGENTS_SCREEN_REFUSED`). A longer mode's name (``accept edits``)
+may cut it before ``enter to``'s next letter, and then it says nothing."""
+
+NEW_SESSION = "describe a task for a new session"
+"""The placeholder alone in the box of Claude Code 2.1.352's agents screen, its own text, read
+whatever its colour, as :data:`VIEW_PLACEHOLDER` is, over as many rows as the box wraps it to
+(two at 30 columns; measured), with the whitespace out: an owner's draft of exactly those words
+reads as the agents screen too, and is held the same way. Not the space after the mark:
+2.1.352 draws a no-break space there in the session's own box and a plain one in the agents
+screen's, but 2.1.332 drew a plain one in the session's own too (its placeholder,
+``tests/screens/real_survey_2_1_332.txt``), and read so, every tell to it was refused."""
+
+SEARCH_ROW = re.compile(r"^\s*\u2315(?:\s|$)")
+"""The last row of Claude Code 2.1.352's transcript view (``ctrl+o``) while ``/`` searches it, under
+the transcript's rule: ``⌕ Search transcript…`` then, past 49 columns, ``esc to cancel`` (``1 of
+1 · enter to keep · esc to cancel`` once typed). Its keys read as a dialog waiting for Enter or
+Esc (``modal_showing``), but it is a view of the transcript with the owner's draft in the box
+behind it: a stop killed the window and the draft, and the captain's Enter was pressed (GS1's
+review, round 7; :func:`dialog_doubted`)."""
 
 TAIL_LINES = 14
 """How many non-blank lines at the bottom are read: the box takes about five, a dialog about
@@ -480,7 +521,7 @@ def box_idle(lines: Sequence[str]) -> bool:
     if bounds is None:
         return False
     top, bottom = bounds
-    if _viewing(lines, rows, bounds):
+    if _viewing(lines, rows, bounds) or _launcher(rows, bounds):
         return False
     above = rows[max(0, top - SPINNER_LINES) : top]
     if any(WORKING.search(row) for row in (*above, *rows[bottom + 1 :])):
@@ -634,6 +675,53 @@ def _viewing(lines: Sequence[str], rows: Sequence[str], bounds: tuple[int, int])
     return bottom == top + 2 and bool(VIEW_PLACEHOLDER.match(rows[top + 1]))
 
 
+def agents_screen(lines: Sequence[str]) -> bool:
+    """Whether Claude Code's agents screen is shown in its pane (``lines`` as captured), its
+    input box one that starts a new session (:data:`AGENTS_SCREEN_REFUSED`)."""
+    rows = tail(lines)
+    bounds = _box_bounds(rows)
+    return bounds is not None and _launcher(rows, bounds)
+
+
+def _launcher(rows: Sequence[str], bounds: tuple[int, int]) -> bool:
+    """Whether the box between ``bounds`` in ``rows`` (escapes stripped) is the agents screen's:
+    its placeholder alone in it (:data:`NEW_SESSION`), or its mode row saying so
+    (:data:`AGENTS_FOOTER`), as it does under the owner's text too. Where the pane cuts the mode
+    row before those words and the owner's text is in the box, no sign is left: the text reads
+    as a draft, which no tell or stop goes into."""
+    top, bottom = bounds
+    body = "".join(rows[top + 1 : bottom])[1:]
+    if "".join(body.split()) == "".join(NEW_SESSION.split()):
+        return True
+    return any(AGENTS_FOOTER.search(row) for row in rows[bottom + 1 :][:FOOTER_LINES])
+
+
+def dialog_doubted(lines: Sequence[str]) -> bool:
+    """Whether what reads as a dialog on this screen (``lines`` as captured;
+    ``modal_showing``) may be no dialog, but the owner's draft or a view of Claude Code's own
+    (``AgentScreen.doubted_on_screen``, GS1's review, round 7): a stop kills no window there and
+    the captain presses no Enter. The transcript's search row under its rule (:data:`SEARCH_ROW`);
+    or the input box cut short by a pane of 10 rows or fewer, its top rule over a row with a mark
+    in the first column (or a top rule scrolled, ``↑ 1 more``; never ``↓``, a bottom one) and no
+    rule in the first column under it, where the draft's own words (``Enter to confirm, or Esc
+    to cancel``, a numbered list) read as a dialog's, and a stop killed the window with the
+    draft in it."""
+    rows = [row for row in strip_escapes(lines) if row.strip()]
+    if len(rows) > 1 and SEARCH_ROW.match(rows[-1]) and RULE.match(rows[-2]):
+        return True
+    edges = [at for at, row in enumerate(rows) if RULE.match(row) and _at_margin(row)]
+    tops = [
+        at
+        for at in range(len(rows) - 1)
+        if ((RULE.match(rows[at]) and _at_margin(rows[at])) or NAMED_TOP.search(rows[at]))
+        and _at_margin(rows[at + 1])
+        and _ANY_MARK.match(rows[at + 1])
+    ]
+    up = [at for at in edges if (hit := SCROLLED.search(rows[at])) and hit[0][0] == "\u2191"]
+    top = max([*tops, *up], default=None)
+    return top is not None and not any(at > top for at in edges)
+
+
 def composer_text(lines: Sequence[str]) -> str | None:
     """What sits in Claude Code's input box, as typed, or ``None`` when no box is drawn.
 
@@ -734,7 +822,9 @@ def box_unsafe(lines: Sequence[str]) -> str | None:
     alone: another agent's screen has no box of Claude Code's, and would read as none."""
     mark = box_mark(lines)
     if mark == PROMPT_MARK:
-        return AGENT_VIEW_REFUSED if agent_view(lines) else None
+        if agent_view(lines):
+            return AGENT_VIEW_REFUSED
+        return AGENTS_SCREEN_REFUSED if agents_screen(lines) else None
     if mark is None:
         return NO_BOX_REFUSED
     if not mark:

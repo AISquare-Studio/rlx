@@ -1,5 +1,54 @@
 {
 "captures": {
+"agents-dark/agents-screen": [
+"\u001b[2m────────────────",
+"\u001b[0m\u001b[38;5;248m❯\u001b[39m \u001b[7md\u001b[0m\u001b[38;5;248mescribe a task for a new session\u001b[39m",
+"\u001b[2m────────────────",
+"\u001b[0m  \u001b[38;5;220m⏵⏵ auto mode\u001b[38;5;248m · enter to return · space to reply · ctrl+x to remove · ? for shortcuts\u001b[39m"
+],
+"agents-dark/agents-screen-typed": [
+"\u001b[2m────────────────",
+"\u001b[0m❯ my new task\u001b[7m \u001b[0m",
+"\u001b[2m────────────────",
+"\u001b[0m  \u001b[38;5;220m⏵⏵ auto mode\u001b[38;5;248m · enter to create · esc twice to clear · ctrl+f to find\u001b[39m"
+],
+"agents-light/agents-screen": [
+"\u001b[2m────────────────",
+"\u001b[0m\u001b[38;5;240m❯\u001b[39m \u001b[7md\u001b[0m\u001b[38;5;240mescribe a task for a new session\u001b[39m",
+"\u001b[2m────────────────",
+"\u001b[0m  \u001b[38;5;130m⏵⏵ auto mode\u001b[38;5;240m · enter to return · space to reply · ctrl+x to remove · ? for shortcuts\u001b[39m"
+],
+"agents-light/agents-screen-typed": [
+"\u001b[2m────────────────",
+"\u001b[0m❯ my new task\u001b[7m \u001b[0m",
+"\u001b[2m────────────────",
+"\u001b[0m  \u001b[38;5;130m⏵⏵ auto mode\u001b[38;5;240m · enter to create · esc twice to clear · ctrl+f to find\u001b[39m"
+],
+"agentsbg-dark/agents-screen-bg": [
+"\u001b[2m────────────────",
+"\u001b[0m\u001b[38;5;248m❯\u001b[39m \u001b[7md\u001b[0m\u001b[38;5;248mescribe a task for a new session\u001b[39m",
+"\u001b[2m────────────────",
+"\u001b[0m  \u001b[38;5;147m⏵⏵ accept edits\u001b[38;5;248m · enter to return · space to reply · ctrl+x to remove · ? for shortcuts\u001b[39m"
+],
+"agentsnarrow-dark/agents-screen-30": [
+"\u001b[2m\u001b[39m────────────────",
+"\u001b[0m\u001b[38;5;248m❯\u001b[39m \u001b[7md\u001b[0m\u001b[38;5;248mescribe a task for a new \u001b[39m",
+"\u001b[38;5;248msession\u001b[39m",
+"\u001b[2m────────────────",
+"\u001b[0m  \u001b[38;5;220m⏵⏵ auto mode\u001b[38;5;248m · enter to ret…"
+],
+"agentsnarrow-dark/agents-screen-30-typed": [
+"\u001b[2m\u001b[39m────────────────",
+"\u001b[0m❯ my new task\u001b[7m \u001b[0m",
+"\u001b[2m────────────────",
+"\u001b[0m  \u001b[38;5;220m⏵⏵ auto mode\u001b[38;5;248m · enter to cre…"
+],
+"agentsnarrow-dark/agents-screen-36-typed": [
+"\u001b[2m\u001b[39m────────────────",
+"\u001b[0m❯ my new task\u001b[7m \u001b[0m",
+"\u001b[2m────────────────",
+"\u001b[0m  \u001b[38;5;220m⏵⏵ auto mode\u001b[38;5;248m · enter to create · …"
+],
 "agentview-dark/agent-view": [
 "\u001b[38;5;37m────────────────\u001b[38;5;16m\u001b[48;5;37m probe agent 0 \u001b[38;5;37m\u001b[49m─",
 "\u001b[39m❯ \u001b[2mMessage @general-purpose…\u001b[0m",
@@ -1518,6 +1567,150 @@
 "  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 0\u001b[39m    \u001b[38;5;240m14s\u001b[39m",
 "  \u001b[38;5;240m◯ general-purpose\u001b[39m  \u001b[38;5;240mprobe agent 1\u001b[39m    \u001b[38;5;240m14s\u001b[39m"
 ],
+"long100x24-dark/long-paste-790": [
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mBaked for 0s · done 8:00 PM\u001b[39m",
+"    \u001b[38;5;248m◐ medium · /effort\u001b[39m",
+"\u001b[38;5;244m─── \u001b[38;5;248m↑ 2 more\u001b[38;5;244m ──────────────── gs1probe ─",
+"\u001b[39m  4, run the gate on the files you touched and the guards, write down what you measured live and",
+"  what you did not, keep the branch local, post READY NOT PUSHED when both verdicts are in, and",
+"  wait for my note before any push or dispatch; the CI cap still holds, two runs at most across",
+"  the repo, and every probe runs on a scratch home and a scratch socket, never the real ones, and",
+"  never on a teammate's directory or pane, whatever the reason, as the rules say Manager to",
+"  coder-1 (board task 12): the reviewer's verdict on round 3 is in and it is a FAIL on one MAJOR",
+"  and two MINORs; read it in full b\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"long49x40-dark/long-paste-500": [
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mBaked for 0s · done 8:01 PM\u001b[39m",
+"    \u001b[38;5;248m◐ medium · /effort\u001b[39m",
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ Manager to coder-1 (board task 12): the",
+"  reviewer's verdict on round 3 is in and it is",
+"  a FAIL on one MAJOR and two MINORs; read it",
+"  in full before you change anything, fold",
+"  every item into round 4, run the gate on the",
+"  files you touched and the guards, write down",
+"  what you measured live and what you did not,",
+"  keep the branch local, post READY NOT PUSHED",
+"  when both verdicts are in, and wait for my",
+"  note before any push or dispatch; the CI cap",
+"  still holds, two runs at most across the",
+"  repo, and every prob\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"long49x40-dark/long-paste-700": [
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mBaked for 0s · done 8:01 PM\u001b[39m",
+"    \u001b[38;5;248m◐ medium · /effort\u001b[39m",
+"\u001b[38;5;244m─── \u001b[38;5;248m↑ 1 more\u001b[38;5;244m ──────────────── gs1probe ─",
+"\u001b[39m  reviewer's verdict on round 3 is in and it is",
+"  a FAIL on one MAJOR and two MINORs; read it",
+"  in full before you change anything, fold",
+"  every item into round 4, run the gate on the",
+"  files you touched and the guards, write down",
+"  what you measured live and what you did not,",
+"  keep the branch local, post READY NOT PUSHED",
+"  when both verdicts are in, and wait for my",
+"  note before any push or dispatch; the CI cap",
+"  still holds, two runs at most across the",
+"  repo, and every probe runs on a scratch home",
+"  and a scratch socket, never the real ones,",
+"  and never on a teammate's directory or pane,",
+"  whatever the reason, as the rules say Manager",
+"  to coder-1 (board task 12): the reviewer'\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"long80x24-dark/long-paste-520": [
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mCogitated for 0s · done 7:59 PM\u001b[39m",
+"    \u001b[38;5;248m◐ medium · /effort\u001b[39m",
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ Manager to coder-1 (board task 12): the reviewer's verdict on round 3 is in",
+"  and it is a FAIL on one MAJOR and two MINORs; read it in full before you",
+"  change anything, fold every item into round 4, run the gate on the files you",
+"  touched and the guards, write down what you measured live and what you did",
+"  not, keep the branch local, post READY NOT PUSHED when both verdicts are in,",
+"  and wait for my note before any push or dispatch; the CI cap still holds,",
+"  two runs at most across the repo, and every probe runs on a scratchx\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"long80x24-dark/long-paste-560": [
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mCogitated for 0s · done 7:59 PM\u001b[39m",
+"    \u001b[38;5;248m◐ medium · /effort\u001b[39m",
+"\u001b[38;5;244m─── \u001b[38;5;248m↑ 1 more\u001b[38;5;244m ──────────────── gs1probe ─",
+"\u001b[39m  and it is a FAIL on one MAJOR and two MINORs; read it in full before you",
+"  change anything, fold every item into round 4, run the gate on the files you",
+"  touched and the guards, write down what you measured live and what you did",
+"  not, keep the branch local, post READY NOT PUSHED when both verdicts are in,",
+"  and wait for my note before any push or dispatch; the CI cap still holds,",
+"  two runs at most across the repo, and every probe runs on a scratch home and",
+"  a scratch socket, never the rea\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"long80x24-dark/long-paste-645": [
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mCogitated for 0s · done 7:59 PM\u001b[39m",
+"    \u001b[38;5;248m◐ medium · /effort\u001b[39m",
+"\u001b[38;5;244m─── \u001b[38;5;248m↑ 2 more\u001b[38;5;244m ──────────────── gs1probe ─",
+"\u001b[39m  change anything, fold every item into round 4, run the gate on the files you",
+"  touched and the guards, write down what you measured live and what you did",
+"  not, keep the branch local, post READY NOT PUSHED when both verdicts are in,",
+"  and wait for my note before any push or dispatch; the CI cap still holds,",
+"  two runs at most across the repo, and every probe runs on a scratch home and",
+"  a scratch socket, never the real ones, and never on a teammate's directory",
+"  or pane, whatever the reason, as the rule\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"long80x24-light/long-paste-645": [
+"\u001b[38;5;240m✻\u001b[39m \u001b[38;5;240mCooked for 0s · done 8:00 PM\u001b[39m",
+"    \u001b[38;5;240m◐ medium · /effort\u001b[39m",
+"\u001b[38;5;245m─── \u001b[38;5;240m↑ 2 more\u001b[38;5;245m ──────────────── gs1probe ─",
+"\u001b[39m  change anything, fold every item into round 4, run the gate on the files you",
+"  touched and the guards, write down what you measured live and what you did",
+"  not, keep the branch local, post READY NOT PUSHED when both verdicts are in,",
+"  and wait for my note before any push or dispatch; the CI cap still holds,",
+"  two runs at most across the repo, and every probe runs on a scratch home and",
+"  a scratch socket, never the real ones, and never on a teammate's directory",
+"  or pane, whatever the reason, as the rule\u001b[7m \u001b[0m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"long80x28-dark/long-paste-790": [
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mSautéed for 0s · done 8:00 PM\u001b[39m",
+"    \u001b[38;5;248m◐ medium · /effort\u001b[39m",
+"\u001b[38;5;244m─── \u001b[38;5;248m↑ 2 more\u001b[38;5;244m ──────────────── gs1probe ─",
+"\u001b[39m  change anything, fold every item into round 4, run the gate on the files you",
+"  touched and the guards, write down what you measured live and what you did",
+"  not, keep the branch local, post READY NOT PUSHED when both verdicts are in,",
+"  and wait for my note before any push or dispatch; the CI cap still holds,",
+"  two runs at most across the repo, and every probe runs on a scratch home and",
+"  a scratch socket, never the real ones, and never on a teammate's directory",
+"  or pane, whatever the reason, as the rules say Manager to coder-1 (board",
+"  task 12): the reviewer's verdict on round 3 is in and it is a FAIL on one",
+"  MAJOR and two MINORs; read it in full b\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"long80x30-dark/long-paste-790": [
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mChurned for 0s · done 8:00 PM\u001b[39m",
+"    \u001b[38;5;248m◐ medium · /effort\u001b[39m",
+"\u001b[38;5;244m─── \u001b[38;5;248m↑ 1 more\u001b[38;5;244m ──────────────── gs1probe ─",
+"\u001b[39m  and it is a FAIL on one MAJOR and two MINORs; read it in full before you",
+"  change anything, fold every item into round 4, run the gate on the files you",
+"  touched and the guards, write down what you measured live and what you did",
+"  not, keep the branch local, post READY NOT PUSHED when both verdicts are in,",
+"  and wait for my note before any push or dispatch; the CI cap still holds,",
+"  two runs at most across the repo, and every probe runs on a scratch home and",
+"  a scratch socket, never the real ones, and never on a teammate's directory",
+"  or pane, whatever the reason, as the rules say Manager to coder-1 (board",
+"  task 12): the reviewer's verdict on round 3 is in and it is a FAIL on one",
+"  MAJOR and two MINORs; read it in full b\u001b[7m \u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;220m⏵⏵ auto mode on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
 "m-auto-light-paste/after": [
 "\u001b[38;5;245m──────────────── gs1probe ─",
 "\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
@@ -1998,6 +2191,98 @@
 "\u001b[38;5;245m────────────────",
 "\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
 ],
+"namelong-dark/agent-view-named": [
+"\u001b[38;5;174m\u001b[49m✳\u001b[39m \u001b[38;5;174mOsmosing… \u001b[38;5;248m(16s)\u001b[39m",
+"\u001b[38;5;248m  ⎿  Tip: Just want the answer? Run /focus now to hide the steps along the way\u001b[39m",
+"\u001b[38;5;37m────────────────\u001b[38;5;16m\u001b[48;5;37m probe agent 0 \u001b[38;5;37m\u001b[49m─",
+"\u001b[39m❯ \u001b[2mMessage @security-and-code-r……\u001b[0m",
+"\u001b[38;5;37m────────────────",
+"\u001b[39m  \u001b[38;5;248m↑/↓ to select\u001b[39m",
+"  \u001b[38;5;248m◯ main\u001b[39m",
+"\u001b[38;5;153m❯\u001b[39m \u001b[1m\u001b[38;5;153m⏺ security-and-code-reviewer\u001b[0m  \u001b[1m\u001b[38;5;153mprobe agent 0\u001b[0m    \u001b[1m16s\u001b[0m"
+],
+"namelong-dark/agent-view-named13": [
+"\u001b[38;5;174m\u001b[49m✽\u001b[39m \u001b[38;5;174mOsmosing… \u001b[38;5;248m(17s)\u001b[39m",
+"\u001b[38;5;248m  ⎿  Tip: Just want the answer? Run /focus now to hide the steps along the way\u001b[39m",
+"\u001b[38;5;37m────────────────\u001b[38;5;16m\u001b[48;5;37m probe agent 0 \u001b[38;5;37m\u001b[49m─",
+"\u001b[39m❯ \u001b[2mMessage @security-and-code-r……\u001b[0m",
+"\u001b[38;5;37m────────────────",
+"\u001b[39m  \u001b[38;5;248m↑/↓ to select\u001b[39m"
+],
+"namelong-dark/agent-view-named13-typed": [
+"\u001b[38;5;174m\u001b[49m✽\u001b[39m \u001b[38;5;174mOsmos\u001b[38;5;216ming\u001b[38;5;174m… \u001b[38;5;248m(19s)\u001b[39m",
+"\u001b[38;5;248m  ⎿  Tip: Just want the answer? Run /focus now to hide the steps along the way\u001b[39m",
+"\u001b[38;5;37m────────────────\u001b[38;5;16m\u001b[48;5;37m probe agent 0 \u001b[38;5;37m\u001b[49m─",
+"\u001b[39m❯ my draft for the agent\u001b[7m \u001b[0m",
+"\u001b[38;5;37m────────────────",
+"\u001b[39m  \u001b[38;5;147m⏵⏵ accept edits on\u001b[38;5;248m (shift+tab to cycle) · esc to stop\u001b[39m"
+],
+"namelong-dark/agent-view-named33-typed": [
+"    \u001b[38;5;248msteps along the way\u001b[39m",
+"   \u001b[38;5;248mctrl+y to paste deleted text\u001b[39m",
+"\u001b[38;5;37m────────────────\u001b[38;5;16m\u001b[48;5;37m probe agent 0 \u001b[38;5;37m\u001b[49m─",
+"\u001b[39m❯ my draft for the agent\u001b[7m \u001b[0m",
+"\u001b[38;5;37m────────────────",
+"\u001b[39m  \u001b[38;5;147m⏵⏵ accept edits on\u001b[38;5;248m · esc to …\u001b[39m",
+"  \u001b[38;5;248m◯ main",
+"\u001b[39m  \u001b[1m⏺ security-and-code-reviewer\u001b[0m \u001b[1m2…"
+],
+"namelong-dark/main-one-agent": [
+"\u001b[38;5;231m⏺\u001b[39m probe heard you",
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mWaiting for \u001b[1m1\u001b[0m\u001b[38;5;248m background agent to finish\u001b[39m",
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0;2mush it and open the PR once the gate passes\u001b[0m",
+"\u001b[38;5;244m────────────────",
+"\u001b[39m  \u001b[38;5;147m⏵⏵ accept edits on\u001b[38;5;248m (shift+tab to cycle) · ↓ to manage\u001b[39m",
+"  \u001b[1m⏺ main\u001b[0m",
+"  \u001b[38;5;248m◯ security-and-code-reviewer\u001b[39m  \u001b[38;5;248mprobe agent 0\u001b[39m    \u001b[38;5;248m12s\u001b[39m"
+],
+"namespaced-light/agent-view-named": [
+"\u001b[38;5;131m\u001b[49m✳\u001b[39m \u001b[38;5;131mHerding… \u001b[38;5;240m(16s)\u001b[39m",
+"\u001b[38;5;240m  ⎿  Tip: shift+tab to cycle between manual mode, auto-accept edit mode, and plan mode\u001b[39m",
+"\u001b[38;5;25m────────────────\u001b[38;5;231m\u001b[48;5;25m probe agent 0 \u001b[38;5;25m\u001b[49m─",
+"\u001b[39m❯ \u001b[38;5;240mMessage @Code Reviewer…\u001b[39m",
+"\u001b[38;5;25m────────────────",
+"\u001b[39m  \u001b[38;5;240m↑/↓ to select\u001b[39m",
+"  \u001b[38;5;240m◯ main\u001b[39m",
+"\u001b[38;5;63m❯\u001b[39m \u001b[1m\u001b[38;5;63m⏺ Code Reviewer\u001b[0m  \u001b[1m\u001b[38;5;63mprobe agent 0\u001b[0m    \u001b[1m16s\u001b[0m"
+],
+"namespaced-light/agent-view-named13": [
+"\u001b[38;5;131m\u001b[49m✽\u001b[39m \u001b[38;5;131mHerding… \u001b[38;5;240m(18s)\u001b[39m",
+"\u001b[38;5;240m  ⎿  Tip: shift+tab to cycle between manual mode, auto-accept edit mode, and plan mode\u001b[39m",
+"\u001b[38;5;25m────────────────\u001b[38;5;231m\u001b[48;5;25m probe agent 0 \u001b[38;5;25m\u001b[49m─",
+"\u001b[39m❯ \u001b[38;5;240mMessage @Code Reviewer…",
+"\u001b[38;5;25m────────────────",
+"\u001b[39m  \u001b[38;5;240m↑/↓ to select\u001b[39m"
+],
+"namespaced-light/agent-view-named13-typed": [
+"\u001b[38;5;131m\u001b[49m✽\u001b[39m \u001b[38;5;131mHerding… \u001b[38;5;240m(19s)\u001b[39m",
+"\u001b[38;5;240m  ⎿  Tip: shift+tab to cycle between manual mode, auto-accept edit mode, and plan mode\u001b[39m",
+"\u001b[38;5;25m────────────────\u001b[38;5;231m\u001b[48;5;25m probe agent 0 \u001b[38;5;25m\u001b[49m─",
+"\u001b[39m❯ my draft for the agent\u001b[7m",
+"\u001b[0m\u001b[38;5;25m────────────────",
+"\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle) · esc to stop\u001b[39m"
+],
+"namespaced-light/agent-view-named33-typed": [
+"    \u001b[38;5;240mplan mode\u001b[39m",
+"   \u001b[38;5;240mctrl+y to paste deleted text\u001b[39m",
+"\u001b[38;5;25m────────────────\u001b[38;5;231m\u001b[48;5;25m probe agent 0 \u001b[38;5;25m\u001b[49m─",
+"\u001b[39m❯ my draft for the agent\u001b[7m \u001b[0m",
+"\u001b[38;5;25m────────────────",
+"\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m · esc to …\u001b[39m",
+"  \u001b[38;5;240m◯ main",
+"\u001b[39m  \u001b[1m⏺ Code Reviewer\u001b[0m  \u001b[1mprobe a…\u001b[0m \u001b[1m24s\u001b[0m"
+],
+"namespaced-light/main-one-agent": [
+"\u001b[38;5;16m⏺\u001b[39m probe heard you",
+"\u001b[38;5;240m✻\u001b[39m \u001b[38;5;240mWaiting for \u001b[1m1\u001b[0m\u001b[38;5;240m background agent to finish\u001b[39m",
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ \u001b[7mp\u001b[0m\u001b[38;5;240mush it and open the PR once the gate passes\u001b[39m",
+"\u001b[38;5;245m────────────────",
+"\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle) · ↓ to manage\u001b[39m",
+"  \u001b[1m⏺ main\u001b[0m",
+"  \u001b[38;5;240m◯ Code Reviewer\u001b[39m  \u001b[38;5;240mprobe agent 0\u001b[39m    \u001b[38;5;240m12s\u001b[39m"
+],
 "narrow30-dark/narrow-fresh": [
 "\u001b[38;5;244m──────────────── gs1probe ─",
 "\u001b[39m❯ \u001b[7mT\u001b[0;2mry \"fix lint errors\"\u001b[0m",
@@ -2457,6 +2742,72 @@
 "  2. No\u001b[7m \u001b[0m",
 "\u001b[38;5;245m────────────────",
 "\u001b[39m  \u001b[38;5;130m⏵⏵ auto mode on\u001b[38;5;240m (shift+tab to cycle)\u001b[39m"
+],
+"search110-dark/tx-search": [
+"\u001b[38;5;174m ▐\u001b[48;5;16m▛███▛█\u001b[39m\u001b[49m   \u001b[1mClaude Code\u001b[0m \u001b[38;5;248mv2.1.352\u001b[39m",
+"\u001b[38;5;174m▝▜\u001b[48;5;16m█████\u001b[49m█▀\u001b[39m  \u001b[38;5;248mOpus 5.5 · API Usage Billing\u001b[39m",
+"\u001b[38;5;174m ▝▝   ▝▝ \u001b[39m  \u001b[38;5;248m/work/repo\u001b[39m",
+"\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231mhello\u001b[39m",
+"\u001b[49m    \u001b[38;5;248m05:16 PM\u001b[39m \u001b[38;5;248mclaude-opus-5-5\u001b[39m",
+"\u001b[38;5;231m⏺\u001b[39m probe heard you",
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mCogitated for 0s · done 5:16 PM\u001b[39m",
+"\u001b[2m────────────────",
+"\u001b[0m  ⌕ \u001b[7mS\u001b[0m\u001b[38;5;248mearch transcript…\u001b[39m    \u001b[38;5;248mesc to cancel\u001b[39m"
+],
+"search110-dark/tx-search-typed": [
+"\u001b[38;5;174m ▐\u001b[48;5;16m▛███▛█\u001b[39m\u001b[49m   \u001b[1mClaude Code\u001b[0m \u001b[38;5;248mv2.1.352\u001b[39m",
+"\u001b[38;5;174m▝▜\u001b[48;5;16m█████\u001b[49m█▀\u001b[39m  \u001b[38;5;248mOpus 5.5 · API Usage Billing\u001b[39m",
+"\u001b[38;5;174m ▝▝   ▝▝ \u001b[39m  \u001b[38;5;248m/work/repo\u001b[39m",
+"\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231mhello\u001b[39m",
+"\u001b[49m    \u001b[38;5;248m05:16 PM\u001b[39m \u001b[38;5;248mclaude-opus-5-5\u001b[39m",
+"\u001b[38;5;231m⏺\u001b[39m \u001b[4;7m\u001b[33m\u001b[40mprobe\u001b[0m heard you",
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mCogitated for 0s · done 5:16 PM\u001b[39m",
+"\u001b[2m────────────────",
+"\u001b[0m  ⌕ probe\u001b[7m \u001b[0m    \u001b[38;5;248m1 of 1 · enter to keep · esc to cancel\u001b[39m"
+],
+"search49-dark/tx-search": [
+"\u001b[38;5;174m ▐\u001b[48;5;16m▛███▛█\u001b[39m\u001b[49m   \u001b[1mClaude Code\u001b[0m \u001b[38;5;248mv2.1.352\u001b[39m",
+"\u001b[38;5;174m▝▜\u001b[48;5;16m█████\u001b[49m█▀\u001b[39m  \u001b[38;5;248mOpus 5.5 · API Usage Billing\u001b[39m",
+"\u001b[38;5;174m ▝▝   ▝▝ \u001b[39m  \u001b[38;5;248m/work/repo\u001b[39m",
+"\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231mhello\u001b[39m",
+"\u001b[49m    \u001b[38;5;248m05:17 PM\u001b[39m \u001b[38;5;248mclaude-opus-5-5\u001b[39m",
+"\u001b[38;5;231m⏺\u001b[39m probe heard you",
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mBrewed for 0s · done 5:17 PM\u001b[39m",
+"\u001b[2m────────────────",
+"\u001b[0m  ⌕ \u001b[7mS\u001b[0m\u001b[38;5;248mearch transcript…\u001b[39m"
+],
+"search49-dark/tx-search-typed": [
+"\u001b[38;5;174m ▐\u001b[48;5;16m▛███▛█\u001b[39m\u001b[49m   \u001b[1mClaude Code\u001b[0m \u001b[38;5;248mv2.1.352\u001b[39m",
+"\u001b[38;5;174m▝▜\u001b[48;5;16m█████\u001b[49m█▀\u001b[39m  \u001b[38;5;248mOpus 5.5 · API Usage Billing\u001b[39m",
+"\u001b[38;5;174m ▝▝   ▝▝ \u001b[39m  \u001b[38;5;248m/work/repo\u001b[39m",
+"\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231mhello\u001b[39m",
+"\u001b[49m    \u001b[38;5;248m05:17 PM\u001b[39m \u001b[38;5;248mclaude-opus-5-5\u001b[39m",
+"\u001b[38;5;231m⏺\u001b[39m \u001b[4;7m\u001b[33m\u001b[40mprobe\u001b[0m heard you",
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mBrewed for 0s · done 5:17 PM\u001b[39m",
+"\u001b[2m────────────────",
+"\u001b[0m  ⌕ probe\u001b[7m \u001b[0m    \u001b[38;5;248m1 of 1\u001b[39m"
+],
+"search80-dark/tx-search": [
+"\u001b[38;5;174m ▐\u001b[48;5;16m▛███▛█\u001b[39m\u001b[49m   \u001b[1mClaude Code\u001b[0m \u001b[38;5;248mv2.1.352\u001b[39m",
+"\u001b[38;5;174m▝▜\u001b[48;5;16m█████\u001b[49m█▀\u001b[39m  \u001b[38;5;248mOpus 5.5 · API Usage Billing\u001b[39m",
+"\u001b[38;5;174m ▝▝   ▝▝ \u001b[39m  \u001b[38;5;248m/work/repo\u001b[39m",
+"\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231mhello\u001b[39m",
+"\u001b[49m    \u001b[38;5;248m05:16 PM\u001b[39m \u001b[38;5;248mclaude-opus-5-5\u001b[39m",
+"\u001b[38;5;231m⏺\u001b[39m probe heard you",
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mBaked for 0s · done 5:16 PM\u001b[39m",
+"\u001b[2m────────────────",
+"\u001b[0m  ⌕ \u001b[7mS\u001b[0m\u001b[38;5;248mearch transcript…\u001b[39m    \u001b[38;5;248mesc to cancel\u001b[39m"
+],
+"search80-dark/tx-search-typed": [
+"\u001b[38;5;174m ▐\u001b[48;5;16m▛███▛█\u001b[39m\u001b[49m   \u001b[1mClaude Code\u001b[0m \u001b[38;5;248mv2.1.352\u001b[39m",
+"\u001b[38;5;174m▝▜\u001b[48;5;16m█████\u001b[49m█▀\u001b[39m  \u001b[38;5;248mOpus 5.5 · API Usage Billing\u001b[39m",
+"\u001b[38;5;174m ▝▝   ▝▝ \u001b[39m  \u001b[38;5;248m/work/repo\u001b[39m",
+"\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231mhello\u001b[39m",
+"\u001b[49m    \u001b[38;5;248m05:16 PM\u001b[39m \u001b[38;5;248mclaude-opus-5-5\u001b[39m",
+"\u001b[38;5;231m⏺\u001b[39m \u001b[4;7m\u001b[33m\u001b[40mprobe\u001b[0m heard you",
+"\u001b[38;5;248m✻\u001b[39m \u001b[38;5;248mBaked for 0s · done 5:16 PM\u001b[39m",
+"\u001b[2m────────────────",
+"\u001b[0m  ⌕ probe\u001b[7m \u001b[0m    \u001b[38;5;248m1 of 1 · enter to keep · esc to cancel\u001b[39m"
 ],
 "short10-dark/chip-one": [
 "\u001b[38;5;244m──────────────── gs1probe ─",
@@ -3045,9 +3396,75 @@
 "\u001b[38;5;245m────────────────",
 "\u001b[39m  \u001b[38;5;129m⏵⏵ accept edits on\u001b[38;5;240m (shift+tab to cycle) · ↓ to manage\u001b[39m",
 "  \u001b[1m⏺ main\u001b[0m"
+],
+"view33-dark/unmarked-view-running33x13-typed": [
+"\u001b[39m    \u001b[38;5;248mrepeat, like checking a \u001b[39m",
+"    \u001b[38;5;248mdeploy or a PR\u001b[39m",
+"\u001b[38;5;37m────────────────\u001b[38;5;16m\u001b[48;5;37m probe agent 0 \u001b[38;5;37m\u001b[49m─",
+"\u001b[39m❯ my draft for the agent\u001b[7m \u001b[0m",
+"\u001b[38;5;37m────────────────",
+"\u001b[39m  \u001b[38;5;147m⏵⏵ accept edits on\u001b[38;5;248m · esc to …\u001b[39m"
+],
+"viewfin-dark/agent-view-finished13": [
+"\u001b[38;5;231m\u001b[49m⏺\u001b[39m probe heard you",
+"    \u001b[38;5;248mctrl+y to paste deleted text\u001b[39m",
+"\u001b[38;5;37m────────────────\u001b[38;5;16m\u001b[48;5;37m probe agent 0 \u001b[38;5;37m\u001b[49m─",
+"\u001b[39m❯ \u001b[7mM\u001b[0;2message @security-and-code-r……\u001b[0m",
+"\u001b[38;5;37m────────────────",
+"\u001b[39m  \u001b[38;5;147m⏵⏵ accept edits on\u001b[38;5;248m (shift+tab to cycle) · ↓ to manage\u001b[39m"
+],
+"viewfin-dark/agent-view-finished24": [
+"\u001b[38;5;231m\u001b[49m⏺\u001b[39m probe heard you",
+"    \u001b[38;5;248mctrl+y to paste deleted text\u001b[39m",
+"\u001b[38;5;37m────────────────\u001b[38;5;16m\u001b[48;5;37m probe agent 0 \u001b[38;5;37m\u001b[49m─",
+"\u001b[39m❯ \u001b[7mM\u001b[0;2message @security-and-code-r……\u001b[0m",
+"\u001b[38;5;37m────────────────",
+"\u001b[39m  \u001b[38;5;147m⏵⏵ accept edits on\u001b[38;5;248m (shift+tab to cycle) · ↓ to manage\u001b[39m",
+"  \u001b[38;5;248m◯ main\u001b[39m",
+"  \u001b[1m\u001b[38;5;114m⏺ \u001b[39msecurity-and-code-reviewer\u001b[0m  \u001b[1mprobe agent 0\u001b[0m    \u001b[1m2m 30s · ↑ 10.2k tokens\u001b[0m"
+],
+"viewfin-dark/agent-view-running13-typed": [
+"\u001b[38;5;248m  ⎿  Tip: Run Claude Code in the Claude desktop app with your cloud provider or LLM gateway · \u001b[39m",
+"    \u001b[38;5;248m\u001b]8;id=53g77e;https://clau.de/desktop-3p\u001b\\https://clau.de/desktop-3p\u001b[39m\u001b]8;;\u001b\\",
+"\u001b[38;5;37m────────────────\u001b[38;5;16m\u001b[48;5;37m probe agent 0 \u001b[38;5;37m\u001b[49m─",
+"\u001b[39m❯ my draft for the agent\u001b[7m \u001b[0m",
+"\u001b[38;5;37m────────────────",
+"\u001b[39m  \u001b[38;5;147m⏵⏵ accept edits on\u001b[38;5;248m (shift+tab to cycle) · esc to stop\u001b[39m"
+],
+"viewfin-dark/unmarked-view-finished13-typed": [
+"\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231magentwork one 0\u001b[39m",
+"\u001b[38;5;231m\u001b[49m⏺\u001b[39m probe heard you",
+"\u001b[38;5;37m────────────────\u001b[38;5;16m\u001b[48;5;37m probe agent 0 \u001b[38;5;37m\u001b[49m─",
+"\u001b[39m❯ my draft for the agent\u001b[7m \u001b[0m",
+"\u001b[38;5;37m────────────────",
+"\u001b[39m  \u001b[38;5;147m⏵⏵ accept edits on\u001b[38;5;248m (shift+tab to cycle)\u001b[39m"
+],
+"words10-dark/cut-confirm": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ my draft row one",
+"  my draft row two",
+"  Enter to confirm, or Esc to cancel\u001b[7m \u001b[0m"
+],
+"words10-light/cut-confirm": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ my draft row one",
+"  my draft row two",
+"  Enter to confirm, or Esc to cancel\u001b[7m \u001b[0m"
+],
+"words9-dark/cut-numbered": [
+"\u001b[38;5;244m──────────────── gs1probe ─",
+"\u001b[39m❯ 1. first choice",
+"  2. the last row must say Esc to cancel\u001b[7m \u001b[0m"
+],
+"words9-light/cut-numbered": [
+"\u001b[38;5;245m──────────────── gs1probe ─",
+"\u001b[39m❯ 1. first choice",
+"  2. the last row must say Esc to cancel\u001b[7m \u001b[0m"
 ]
 },
 "same_as": {
+"agents-dark/agents-screen-cleared": "agents-dark/agents-screen",
+"agents-light/agents-screen-cleared": "agents-light/agents-screen",
 "agentview-dark/agents-picked": "list-dark/list-down2",
 "agentview-light/agents-picked": "list-light/list-down2",
 "custom-clash256/suggest-cmd": "custom-clash256/cmd",

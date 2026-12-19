@@ -14841,7 +14841,7 @@ def _dialog_to_exit(pane: PlacedPane, agent: FleetAgent) -> str | None:
         return None
     if pane_screen.input_unsafe(agent, rows) != NO_BOX_REFUSED:
         return None
-    named = pane_screen.modal_showing(agent, rows)
+    named = pane_screen.dialog_named(agent, rows)
     if named is None:
         return None
     return (
@@ -14876,7 +14876,11 @@ def _exit_held(pane: PlacedPane, agent: FleetAgent) -> str | None:
         rows = pane.captured()
     except TmuxError:
         return None
-    from aisquare.core.claude_screen import AGENT_VIEW_REFUSED, NO_BOX_REFUSED
+    from aisquare.core.claude_screen import (
+        AGENT_VIEW_REFUSED,
+        AGENTS_SCREEN_REFUSED,
+        NO_BOX_REFUSED,
+    )
 
     held = pane_screen.input_held(agent, rows, unnamed_no_box=True)
     if held is None:
@@ -14885,6 +14889,11 @@ def _exit_held(pane: PlacedPane, agent: FleetAgent) -> str | None:
         return (
             f"{agent.label} was not stopped: {held}. Pick main in the agent list under its input "
             "box, then try again; nothing was typed or killed"
+        )
+    if held == AGENTS_SCREEN_REFUSED:
+        return (
+            f"{agent.label} was not stopped: {held}. Go back to its session in its pane, then try "
+            "again; nothing was typed or killed"
         )
     if held == NO_BOX_REFUSED:
         return (

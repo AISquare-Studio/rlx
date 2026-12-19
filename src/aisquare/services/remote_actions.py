@@ -1051,13 +1051,22 @@ def action_input_held(
 
 def action_held_sentence(label: str, held: str) -> str:
     """409 ``input_held``'s sentence: what the agent's input box holds and the way on."""
-    from aisquare.core.claude_screen import AGENT_VIEW_REFUSED, NO_BOX_REFUSED
+    from aisquare.core.claude_screen import (
+        AGENT_VIEW_REFUSED,
+        AGENTS_SCREEN_REFUSED,
+        NO_BOX_REFUSED,
+    )
     from aisquare.services.captain import screen as pane_screen
 
     if held == AGENT_VIEW_REFUSED:
         return (
             f"{label}: {held}; pick main in the agent list under its input box, then send "
             "again — nothing was sent"
+        )
+    if held == AGENTS_SCREEN_REFUSED:
+        return (
+            f"{label}: {held}; go back to its session in its pane, then send again — nothing "
+            "was sent"
         )
     if held == pane_screen.DRAFT_HELD:
         return (

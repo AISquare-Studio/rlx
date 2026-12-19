@@ -733,6 +733,15 @@ class AgentScreen:
     Adopt, the captain's paste; ``services.delivery`` asks Claude Code's own before every
     paste and every Enter. ``None``: the screen is not read for it."""
 
+    doubted_on_screen: Callable[[Sequence[str]], bool] | None = None
+    """Whether what :attr:`modal_on_screen` names on this screen (the rows as captured) may be
+    no dialog at all, but the owner's draft or a view of the agent's own (GS1's review, round 7):
+    a stop kills no window there, and the captain presses no Enter
+    (``services.captain.screen.dialog_named``). Claude Code's ``claude_screen.dialog_doubted``:
+    its transcript's search row, whose keys read as a dialog's, and its input box cut short by a
+    pane of 10 rows or fewer, a draft's own words read as one. ``None``: nothing named is
+    doubted."""
+
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else
         :attr:`idle_prompt_mark` starting its last line; ``False`` with neither."""

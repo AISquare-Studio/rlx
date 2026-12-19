@@ -954,11 +954,16 @@ def _press(target: ProjectInfo, label: str, key: str) -> Outcome:
         # command (GS1's review, round 3), nor where it finds no box and no dialog it can name
         # (round 5's review: a draft under a top row it did not know, the transcript view): the
         # owner's to press, in its pane.
-        from aisquare.core.claude_screen import AGENT_VIEW_REFUSED, NO_BOX_REFUSED
+        from aisquare.core.claude_screen import (
+            AGENT_VIEW_REFUSED,
+            AGENTS_SCREEN_REFUSED,
+            NO_BOX_REFUSED,
+        )
 
         held = screen.input_held(agent, lines, draft=False, unnamed_no_box=True)
         if held is not None:
-            ran = "" if held in (NO_BOX_REFUSED, AGENT_VIEW_REFUSED) else ", and Enter would run it"
+            elsewhere = (NO_BOX_REFUSED, AGENT_VIEW_REFUSED, AGENTS_SCREEN_REFUSED)
+            ran = "" if held in elsewhere else ", and Enter would run it"
             raise Refused(
                 f"{label}: {held}{ran} — nothing pressed; only the owner presses Enter there, in "
                 "its pane"

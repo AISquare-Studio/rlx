@@ -104,10 +104,17 @@ def reads_prompts(agent: FleetAgent) -> bool:
 
 def prompt_showing(agent: FleetAgent, lines: Sequence[str]) -> ScreenPrompt | None:
     """The prompt at the bottom of ``agent``'s pane (``lines``, as captured), read by its own
-    agent, or ``None``."""
+    agent, or ``None``: none, or one its reader doubts (``AgentScreen.doubted_on_screen``,
+    :func:`dialog_named`). The owner's numbered draft in a box cut short by the pane read as a
+    numbered choice, and the captain's Enter and paste went in as at one (GS1's review, round
+    7)."""
     screen = _screen(agent)
     read = screen.screen_prompt if screen is not None else None
-    return read(strip_escapes(lines)) if read is not None else None
+    if read is None or screen is None:
+        return None
+    if screen.doubted_on_screen is not None and screen.doubted_on_screen(lines):
+        return None
+    return read(strip_escapes(lines))
 
 
 def pane_as_text(agent: FleetAgent, lines: Sequence[str]) -> PaneText:
@@ -177,7 +184,7 @@ def input_held(
     unsafe = screen.unsafe_on_screen(lines)
     if unsafe is not None and (no_box or unsafe != NO_BOX_REFUSED):
         return unsafe
-    if unsafe is not None and unnamed_no_box and modal_showing(agent, lines) is None:
+    if unsafe is not None and unnamed_no_box and dialog_named(agent, lines) is None:
         return unsafe
     read = screen.input_on_screen if unsafe is None else None
     if not draft or read is None or not (read(lines) or "").strip():
@@ -270,6 +277,21 @@ def picker_showing(agent: FleetAgent, lines: Sequence[str]) -> bool:
     screen = _screen(agent)
     read = screen.picker_on_screen if screen is not None else None
     return read is not None and read(strip_escapes(lines))
+
+
+def dialog_named(agent: FleetAgent, lines: Sequence[str]) -> str | None:
+    """The dialog ``agent``'s own reader names on its screen (``lines``, as captured;
+    :func:`modal_showing`), where a stop may kill its window and the captain's Enter answer it,
+    or ``None``: none named, or one its reader doubts (``AgentScreen.doubted_on_screen``: Claude
+    Code's transcript search, whose keys read as a dialog's, and its input box cut short by the
+    pane, a draft's own words read as one; GS1's review, round 7). A stop killed the window and
+    the owner's draft there, and the captain's Enter was pressed."""
+    named = modal_showing(agent, lines)
+    screen = _screen(agent)
+    doubted = screen.doubted_on_screen if screen is not None else None
+    if named is not None and doubted is not None and doubted(lines):
+        return None
+    return named
 
 
 def typing_refused(agent: FleetAgent, lines: Sequence[str], typed: str | None = None) -> str | None:

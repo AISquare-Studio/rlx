@@ -2524,6 +2524,7 @@ def test_the_screen_is_one_optional_reader_of_sixteen_parts() -> None:
         "input_on_screen",  # TL1
         "shown_on_screen",  # GS1
         "unsafe_on_screen",  # GS1
+        "doubted_on_screen",  # GS1
     }
     assert {f.name for f in fields(AgentScreen)} == parts
     assert all(f.default is None for f in fields(AgentScreen))
