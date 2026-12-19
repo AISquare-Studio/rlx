@@ -105,7 +105,8 @@ RLX_COMMANDS = (
     "hook", "init", "inject", "instances", "launch", "log", "login", "logout", "metrics",
     "move-home", "note", "open", "outcomes", "persona", "policy", "power-saver", "project",
     "remember",
-    "remote", "reports", "serve", "service", "share", "star", "status", "sync", "task", "team",
+    "remote", "reports", "serve", "service", "share", "standby", "star", "status", "sync",
+    "task", "team",
     "tidy", "ui", "uninstall", "upgrade", "watch", "whoami", "why", "workspace",
 )  # fmt: skip
 """Every top-level command and group of rlx's CLI, the hidden ones too. A hand list: reading

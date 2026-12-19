@@ -16,6 +16,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`rlx watch --restart` restarts the fleet's watcher in one step.** The Doctor's *Restart
   the watcher* does the same. It used to offer a stop and a start as two buttons, and the
   second was gone once you pressed the first.
+- **`rlx standby` is `rlx team standby` by a shorter name,** so a manager you tell to go on rlx
+  standby can run what you said.
 
 ### Changed
 
@@ -25,6 +27,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   them, decisions, and what the manager or you tell everyone. That cuts the updates they read by
   about 80%. Agents already running keep what they started with. To go back, run
   `rlx config set fleet.roles.coder.board_context all` (and the same for `tester`).
+- **Agents run rlx's commands as `rlx …`.** What rlx tells an agent (its start pack, its role's
+  instructions, the board's lines, a hand-off) named every command `aisquare …`, so agents
+  typed that. It applies to each agent from its next prompt after the update, with nothing to
+  set up; one already running keeps its first instructions until it restarts or compacts.
+  The AISquare sign-in and tracing commands say `rlx` too: `rlx login`, `rlx explainability`.
+  `aisquare …` and `asq …` still work as before. If another program named `rlx` comes first on
+  your PATH, rlx tells agents `aisquare …` instead. If your own Claude Code settings allow
+  rlx's commands by name, such as `Bash(aisquare:*)`, add the same rule for `rlx`, or Claude
+  Code may ask you about them.
 - **`rlx upgrade 0.10.4` works,** as `rlx upgrade --version 0.10.4` does.
 
 ### Fixed

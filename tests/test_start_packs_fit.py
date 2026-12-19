@@ -142,7 +142,7 @@ def _says_what_it_must(started: str, role: str) -> None:
     assert started.rstrip().endswith("</aisquare-team>"), started[-200:]
     assert "Protocol: check this board before starting work" in started
     cycle = harness.role_cycle(
-        role, team_service.short_id(ME), fleet=lambda verb: f"aisquare fleet {verb}"
+        role, team_service.short_id(ME), fleet=lambda verb: f"rlx fleet {verb}"
     )
     # Its first and last lines name no project, so they are the same here as in the pack.
     for line in cycle[:1] + cycle[-1:]:
@@ -160,7 +160,7 @@ def test_every_roles_start_fits_on_a_large_board(
     assert len(started.encode("utf-8")) < LIMIT, len(started.encode("utf-8"))
     _says_what_it_must(started, role)
     assert "T000 Installer" in started, started
-    left = re.search(r"… (\d+) more(?: open tasks)? — `aisquare task list`", started)
+    left = re.search(r"… (\d+) more(?: open tasks)? — `rlx task list`", started)
     assert left and int(left[1]) == 60 - len(re.findall(r"\] T\d{3} Installer", started))
 
 
@@ -177,10 +177,10 @@ def test_no_board_however_large_takes_a_start_past_the_limit(
 
     assert len(started.encode("utf-8")) < LIMIT, len(started.encode("utf-8"))
     _says_what_it_must(started.replace("</aisquare-persona>", ""), role)
-    assert f"… the rest of it: `aisquare persona show {persona}`" in started
+    assert f"… the rest of it: `rlx persona show {persona}`" in started
     assert "</aisquare-persona>" in started, "the persona's closing tag stays"
-    assert "aisquare context show ctx_" in started, "a cut entry names the command that shows it"
-    assert "aisquare task list" in started
+    assert "rlx context show ctx_" in started, "a cut entry names the command that shows it"
+    assert "rlx task list" in started
 
 
 def test_a_managers_tasks_and_protocol_come_before_its_state_file(

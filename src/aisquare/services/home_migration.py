@@ -1703,7 +1703,7 @@ def resume_line(pause: Pause, agent: PausedAgent) -> str:
     whether its step was cut (:attr:`PausedAgent.cut`), and what it was waiting on when it was
     (:attr:`PausedAgent.waiting_on`): never "Nothing was cut" for one paused at a question or a
     draft, which nobody answered and nobody sent."""
-    check = "check it (re-read `aisquare board` and `git status`) and redo it if it did not"
+    check = f"check it (re-read `{prog.word()} board` and `git status`) and redo it if it did not"
     if agent.waiting_on == "question":
         return (
             f"You are {agent.label}: rlx paused you at {pause.at}, in the middle of a step, to "
@@ -1724,7 +1724,7 @@ def resume_line(pause: Pause, agent: PausedAgent) -> str:
         return (
             f"You are {agent.label}: rlx paused you at {pause.at}, in the middle of a step, to "
             "move its home, and has resumed your session after the move. That step may not "
-            "have finished: check it (re-read `aisquare board` and `git status`) and redo it "
+            f"have finished: check it (re-read `{prog.word()} board` and `git status`) and redo it "
             "if it did not, then carry on where you left off."
         )
     return (

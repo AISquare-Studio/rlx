@@ -17,6 +17,7 @@ from pathlib import Path
 
 from aisquare.core import paths
 from aisquare.core import program as prog
+from aisquare.core.version import PRODUCT_NAME
 from aisquare.models import ContextEntry, InjectionRecord, ProjectInfo
 
 PREFERENCES_CAP = 3_600
@@ -33,7 +34,7 @@ def build_block(
     the command that shows it whole, and the last line counts those there was no room to name."""
     user = [entry for entry in entries if entry.pool == "user"]
     project_entries = [entry for entry in entries if entry.pool == "project"]
-    lines = ["# Context (via aisquare)", ""]
+    lines = [f"# Context (via {PRODUCT_NAME})", ""]
     heading = f"## Project: {project.root.name or project.id}"
     if room is None:
         bullets = {entry.id: _bullet(entry.text) for entry in entries}
@@ -120,14 +121,14 @@ def _within(entries: list[ContextEntry], room: int) -> tuple[dict[str, str], str
     out (empty when none is). The short ones are kept whole before a long one is cut."""
 
     def rest(left_out: int) -> str:
-        return f"… {left_out} more saved: `{prog.PROTOCOL} context list`" if left_out else ""
+        return f"… {left_out} more saved: `{prog.word()} context list`" if left_out else ""
 
     room -= _size(rest(len(entries))) + 2
     whole = {entry.id: _bullet(entry.text) for entry in entries}
     named = {
         entry.id: _bullet(
             f"{' '.join(entry.text.split())[:_FIRST_WORDS].rstrip()} … → "
-            f"`{prog.PROTOCOL} context show {entry.id}`"
+            f"`{prog.word()} context show {entry.id}`"
         )
         for entry in entries
     }

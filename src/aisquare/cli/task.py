@@ -22,6 +22,7 @@ from aisquare.cli.team import (
     wake_the_addressed,
     warn_board_scope,
 )
+from aisquare.core import program as prog
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
 from aisquare.core.store import BriefChangedError
@@ -73,7 +74,7 @@ def _emit_task(task: TeamTask, *, verb: str, contract: bool = False, peek: bool 
             markup=False,
         )
         if peek and task.detail:
-            console.print(f"  has a contract — `aisquare task show {ref}`", markup=False)
+            console.print(f"  has a contract — `{prog.word()} task show {ref}`", markup=False)
         if not contract:
             return
         feedback = team_service.last_feedback(task)
@@ -82,7 +83,7 @@ def _emit_task(task: TeamTask, *, verb: str, contract: bool = False, peek: bool 
         if feedback:
             console.print(f"\nreopened because: {feedback}", markup=False)
         if task.detail or feedback:
-            console.print(f"\nfull task: `aisquare task show {ref}`", markup=False)
+            console.print(f"\nfull task: `{prog.word()} task show {ref}`", markup=False)
 
 
 @app.command("add")
@@ -269,7 +270,7 @@ def list_(
         typer.echo(json.dumps([task.model_dump(mode="json") for task in tasks]))
         return
     if not tasks:
-        stdout_console().print('No shared tasks yet. Add one with: aisquare task add "…"')
+        stdout_console().print(f'No shared tasks yet. Add one with: {prog.word()} task add "…"')
         return
     table = Table(show_header=True, header_style="bold")
     table.add_column("#", no_wrap=True, justify="right")

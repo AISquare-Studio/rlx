@@ -369,7 +369,7 @@ def test_the_checklist_covers_every_role_that_has_a_cycle() -> None:
     cycles = {
         role
         for role in harness.ROLE_PROFILES
-        if harness.role_cycle(role, SID, fleet=lambda verb: f"aisquare fleet {verb}")
+        if harness.role_cycle(role, SID, fleet=lambda verb: f"rlx fleet {verb}")
     }
     assert cycles == set(CHECKLIST)
 

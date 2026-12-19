@@ -2290,7 +2290,7 @@ def test_another_programs_relax_refuses_the_upgrade_before_uv_runs_and_is_named(
 
     line = (
         f"{bin_dir / 'relax'} is another program, which the reinstall would replace without a "
-        "word: rename or move it first, then run `aisquare upgrade` again."
+        "word: rename or move it first, then run `rlx upgrade` again."
     )
     assert plan["commands_taken"] == [str(bin_dir / "relax")], plan
     assert f"✗ it will not run: {line}" in " ".join(shown.stdout.split()), shown.stdout

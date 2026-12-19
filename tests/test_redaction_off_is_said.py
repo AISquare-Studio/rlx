@@ -307,12 +307,12 @@ def test_at_any_other_level_the_offer_says_what_it_said_less_the_setting_s_key(
     expected = {
         "offer": (
             f"Explainability: this machine can ship {now} to {GATEWAY}. "
-            "Off until you ask for it" + prog.shell_advice(": aisquare init --explainability")
+            "Off until you ask for it" + prog.shell_advice(": rlx init --explainability")
         ),
         "question": f"Ship {now} to the explainability gateway?",
         "receipt": (
             f"Explainability on: shipping {now} to {GATEWAY}."
-            + prog.shell_advice(" Drain with: aisquare explainability ship")
+            + prog.shell_advice(" Drain with: rlx explainability ship")
         ),
     }
     assert said == expected[where]
