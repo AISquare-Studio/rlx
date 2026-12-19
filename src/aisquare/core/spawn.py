@@ -90,6 +90,10 @@ narrowing their environment would be change without a reason:
   * ``core/clipboard.py::write`` — the platform's clipboard tool (``pbcopy``,
     ``clip.exe``, ``wl-copy``, ``xclip``, ``xsel``), handed a copy's text on
     stdin. No model.
+  * ``core/clipboard.py::_run_picture`` — the same for a picture (``osascript``,
+    PowerShell, ``wl-copy``, ``xclip``): the share card's PNG. No model.
+  * ``core/folders.py::_run_show`` — ``open -R``, ``explorer /select`` or ``xdg-open``:
+    the file manager on a picture the person saved. No model.
   * ``core/clipboard.py::_ask`` — ``tmux show-environment SSH_CONNECTION`` in the
     user's own tmux, and ``ps`` for this process's ancestors: whether the session
     is remote. Strings, no model.
@@ -555,6 +559,12 @@ SEAMS: dict[str, Seam] = {
     ),
     "aisquare/core/clipboard.py::write": Seam(
         EXCLUDED, "the platform's clipboard tool, handed a copy's text on stdin; no model"
+    ),
+    "aisquare/core/clipboard.py::_run_picture": Seam(
+        EXCLUDED, "the platform's clipboard tool, handed the share card's picture; no model"
+    ),
+    "aisquare/core/folders.py::_run_show": Seam(
+        EXCLUDED, "the platform's file manager, shown a picture the person saved; no model"
     ),
     "aisquare/core/clipboard.py::_ask": Seam(
         EXCLUDED, "`tmux show-environment` and `ps`, asking whether the session is remote"

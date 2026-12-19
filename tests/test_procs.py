@@ -8,6 +8,7 @@ no parser covers).
 
 from __future__ import annotations
 
+import ctypes
 import os
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -259,6 +261,100 @@ def test_a_process_that_runs_is_alive_and_one_that_is_gone_is_not() -> None:
     assert procs.alive(os.getpid()) is True
     assert procs.alive(proc.pid) is False
     assert procs.alive(0) is False and procs.alive(-1) is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps no zombie")
+def test_a_process_that_ended_and_was_never_waited_for_is_not_alive() -> None:
+    """Signal 0 reaches a zombie. The rlx service one update's process starts is, once that
+    process has become the app, a child nobody waits for: asked to stop by the next update, it
+    ended, and read as alive until the wait for it gave up."""
+    pid = subprocess.Popen([sys.executable, "-c", ""], stdin=subprocess.DEVNULL)
+    deadline = time.monotonic() + 10
+    while procs.alive(pid.pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    os.kill(pid.pid, 0)  # control: it is still there to signal, as nobody read its exit
+    assert procs.alive(pid.pid) is False
+    assert pid.wait() == 0
+
+
+_ONE_THREAD_LEFT = """
+import ctypes, platform, threading, time
+threading.Thread(target=time.sleep, args=(60,)).start()
+exit_this_thread = {"x86_64": 60, "aarch64": 93}[platform.machine()]
+ctypes.CDLL(None).syscall(exit_this_thread, 0)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the state Linux gives such a process")
+def test_a_process_whose_first_thread_ended_while_another_runs_is_alive() -> None:
+    """Linux gives it a zombie's state, and it still runs."""
+    proc = subprocess.Popen([sys.executable, "-c", _ONE_THREAD_LEFT], stdin=subprocess.DEVNULL)
+    try:
+        stat, deadline = Path(f"/proc/{proc.pid}/stat"), time.monotonic() + 10
+        while ") Z " not in stat.read_text(encoding="utf-8") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ") Z " in stat.read_text(encoding="utf-8"), "control: its first thread ended"
+        assert proc.poll() is None and procs.alive(proc.pid) is True
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.parametrize(
+    ("state", "threads", "alive"),
+    [
+        ("Z", "1", False),
+        ("Z", "2", True),
+        ("X", "0", False),
+        ("S", "1", True),
+        ("R", "3", True),
+        ("Z", "", True),
+        (None, "", True),
+    ],
+)
+def test_linux_reads_a_zombie_from_its_stat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str | None, threads: str, alive: bool
+) -> None:
+    """One whose state or thread count cannot be read is alive, as signal 0 said: never gone on
+    a guess. Nor is one whose first thread ended while another runs, a ``Z`` of two threads."""
+    root = tmp_path / "proc"
+    if state is not None:
+        (root / "500").mkdir(parents=True)
+        fields = f"{state} 1 5 5 0 -1 4 0 0 0 0 0 0 0 0 20 0 {threads}"
+        (root / "500" / "stat").write_text(f"500 (a) Z) b) {fields}\n", encoding="utf-8")
+    monkeypatch.setattr(procs, "_PROC", root)
+    monkeypatch.setattr(procs, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+
+    assert procs.alive(500) is alive
+
+
+@pytest.mark.parametrize(
+    ("got", "status", "alive"),
+    [(64, 5, False), (64, 2, True), (0, 5, True), (32, 5, True)],
+    ids=["a-zombie", "running", "no-answer", "a-short-answer"],
+)
+def test_macos_calls_a_process_ended_only_on_a_whole_answer(
+    monkeypatch: pytest.MonkeyPatch, got: int, status: int, alive: bool
+) -> None:
+    """``proc_pidinfo`` returns how many bytes it filled: fewer than the struct's are no
+    status to read, whatever the words hold."""
+    asked: list[tuple[int, int, int, int]] = []
+
+    class _Libc:
+        @staticmethod
+        def proc_pidinfo(pid: int, flavor: int, arg: Any, words: Any, size: int) -> int:
+            asked.append((pid, flavor, arg.value, size))
+            words._obj[3] = status
+            return got
+
+    monkeypatch.setattr(ctypes, "CDLL", lambda _name: _Libc)
+    monkeypatch.setattr(procs, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+
+    assert procs.alive(500) is alive
+    assert asked == [(500, 13, 1, 64)], "the argument 1 asks for a zombie too"
 
 
 def test_liveness_on_windows_asks_the_process_and_never_signals_it(

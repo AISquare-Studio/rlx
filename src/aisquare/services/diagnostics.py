@@ -3635,7 +3635,10 @@ def _last_start(why: str) -> str:
 def _check_watcher() -> DoctorCheck:
     """``fleet watcher``: whether ``aisquare watch`` runs for this home, and how old its
     last look is (P2-W2, #284). Warn when it runs but has not looked for three intervals: a
-    manager told to wait for ``watch:`` lines would wait for nothing. Read-only."""
+    manager told to wait for ``watch:`` lines would wait for nothing. And when it runs another
+    release than this one, as one started before an update does until it is restarted: an
+    update's fixes to what it does (the agents it stops and wakes, tidy) wait for that, and
+    nothing said so. Read-only."""
     name = "fleet watcher"
     try:
         if (uncreated := _uncreated_home(name)) is not None:
@@ -3659,7 +3662,14 @@ def _check_watcher() -> DoctorCheck:
         return _warn(
             name,
             f"running (pid {found.pid}), {looked}",
-            f"{prog.word()} watch --stop; then {prog.word()} watch --detach",
+            f"{prog.word()} watch --restart",
+        )
+    if (old := found.left_on(__version__)) is not None:
+        return _warn(
+            name,
+            f"running (pid {found.pid}) on {old}, and this is {release_name(__version__)}: it "
+            f"keeps the release it started with until it is restarted; {looked}",
+            f"{prog.word()} watch --restart",
         )
     return _ok(name, f"running (pid {found.pid}), {looked}")
 

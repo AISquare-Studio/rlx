@@ -109,6 +109,7 @@ HEAD_AGENT_HELPS = {
     "directory launches).",
     "captain since": "One agent's events and its pane tail.",
     "hook event": "The adapter that installed this hook.",
+    "hook held": "The confined session's agent.",  # new with Your week's agent
 }
 #: ``aisquare accounts add --help`` at 100 columns, each line's trailing padding aside: every
 #: line but ``--agent``'s, whose help is the one that names the agents.
@@ -303,8 +304,9 @@ def _agent_helps() -> dict[str, str]:
 
 
 #: Where ``--agent`` chooses a coding agent, its help lists them (SMOKE14, seq 11065), Codex
-#: with no mark since 0.10.1; ``captain since`` (a fleet agent's label) and ``hook event`` (the
-#: adapter a hook was installed by, which only a hook passes) choose none, and read as the head.
+#: with no mark since 0.10.1; ``captain since`` (a fleet agent's label), ``hook event`` (the
+#: adapter a hook was installed by) and ``hook held`` (a confined session's), which only a hook
+#: passes, choose none, and read as the head.
 AGENTS = "claude-code, codex"
 NOW_AGENT_HELPS = {
     "init": f"Agent to connect ({AGENTS}); repeat for several.",
@@ -320,6 +322,7 @@ NOW_AGENT_HELPS = {
     "the one this directory launches).",
     "captain since": HEAD_AGENT_HELPS["captain since"],
     "hook event": HEAD_AGENT_HELPS["hook event"],
+    "hook held": HEAD_AGENT_HELPS["hook held"],
 }
 
 
@@ -371,9 +374,9 @@ BROWSER_OPTION_ROWS = [
 #: finds there besides Codex's. Compared word for word (their metavars widen the page's metavar
 #: column, so no head row keeps its exact spacing).
 KIMI_DOC_LINES = [
-    " ``--kimi`` makes a Claude Code slot that runs on a Kimi Code subscription instead,",
-    " from its Console key; ``--ergo`` one that runs on Amazon Ergo on Bedrock, from a Bedrock",
-    " API key: no session is opened, and ``--json`` is honoured.",
+    " --kimi makes a Claude Code slot that runs on a Kimi Code subscription instead, from its",
+    " Console key; --ergo one that runs on Amazon Ergo on Bedrock, from a Bedrock API key: no",
+    " session is opened, and --json is honoured.",
 ]
 KIMI_OPTION_ROWS = [
     # Each kind on another provider's key opens with its name and its beta mark (0.10.5).
@@ -423,6 +426,9 @@ def test_the_accounts_add_help_page_reads_as_the_head_but_for_codexs_browser() -
     # --agent and Kimi's options after it. --agent's row too: no mark (0.10.0 drew one).
     text_end = next(i for i, line in enumerate(head) if "hooks are connected after" in line)
     agent = next(i for i, line in enumerate(head) if "--agent  " in line)
+    # Its text without the literal double backquotes the head printed (RP3c tester, seq 12455):
+    # the same words, as a person reads them.
+    head = [line.replace("``", "") for line in head]
     expected = [
         *head[: text_end + 1],
         *KIMI_DOC_LINES,

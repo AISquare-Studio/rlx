@@ -107,6 +107,14 @@ from aisquare.cli.ui.project_menu import (
 from aisquare.cli.ui.receiver import listen_for_ui, stop_listening_for_ui
 from aisquare.cli.ui.save_model import UNDO_SAID
 from aisquare.cli.ui.service_client import ServiceClient
+from aisquare.cli.ui.share_ask import (
+    ANSWER_WORKER,
+    MADE_WORKER,
+    SHARE_WORKER,
+    MakerStarted,
+    ShareAsk,
+    ShareOfferOff,
+)
 from aisquare.cli.ui.sidebar import (
     ALIVE_STATES,
     CAPTAIN_READING,
@@ -149,6 +157,7 @@ from aisquare.cli.ui.sidebar import (
     UpdateSelected,
     UsageStatsSelected,
     ViewSelected,
+    YourWeekSelected,
     agent_name,
     group_name_refusal,
     power_saver_said,
@@ -205,6 +214,7 @@ from aisquare.cli.ui.views.agent import (
     pausable,
     pause_question,
     restart_question,
+    said_held_restart,
     said_paused,
     start_pause,
     start_restart,
@@ -1869,6 +1879,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._star = StarAsk(self) if star else None
         """The star engine (ST1, ``cli.ui.star_ask``): the asq a person opens has it
         (``run_ui``); an app a test builds has none unless it asks, so no test asks ``gh``."""
+        self._share = ShareAsk(self) if star else None
+        """*Your week* pointed out (SHR1, ``cli.ui.share_ask``), in the asq a person opens alone, as
+        the star's: never both in one run."""
         self._service_start = service_start
         """Asked once, at the start: start rlx's service when it is meant to run and none does
         (:meth:`_start_the_service`). ``None`` in an app a test builds without one."""
@@ -2126,6 +2139,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._say_restart_after_update()
         if self._star is not None:
             self._star.star_opened()  # its good moments, from here on (ST1)
+        if self._share is not None:
+            self._share.share_opened()
         if self._release_check is not None:
             self.check_release()
         if self._remote is not None:
@@ -2977,6 +2992,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._feed_open_views(self.snapshot)
         if self._star is not None:  # a win or a calm moment, from this frame (ST1)
             self._star.star_frame(agents, read.board_seq, read.tasks_done)
+        if self._share is not None:  # a calm moment, for Your week's card (SHR1)
+            self._share.share_frame(agents)
         if self._views_stopped_off_screen():
             self.call_later(self._remove_views_left)
         if asked is None or self._accounts_began < asked:
@@ -4256,16 +4273,18 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             )
             ask_first(self, restart_box, lambda: self._menu_start(agent, RESTART))
 
-    def _menu_start(self, agent: FleetAgent, kind: str) -> None:
+    def _menu_start(
+        self, agent: FleetAgent, kind: str, *, press: fleet_service.PersonsPress | None = None
+    ) -> None:
         """One pause or restart of ``agent`` at a time from its menu: a second press while the
-        first runs does nothing."""
+        first runs does nothing. ``press``: a *Spawn anyway* over the hold of a restart (AD1)."""
         if agent.id in {row.id for row in self._menu_actions.values()}:
             return
         group = f"agent-menu-{agent.id}"
         worker = (
             start_pause(self, agent, group=group)
             if kind == AGENT_PAUSE
-            else start_restart(self, agent, group=group)
+            else start_restart(self, agent, group=group, press=press)
         )
         self._menu_actions[worker] = agent
 
@@ -4293,12 +4312,18 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if event.worker.name == PAUSE_WORKER:
             said_paused(self, agent, event)
         elif event.state is WorkerState.ERROR:
-            self.notify(
-                f"could not restart {agent.label}: {event.worker.error}",
-                severity="error",
-                timeout=8,
-                markup=False,
-            )
+            if not said_held_restart(
+                self,
+                agent,
+                event.worker.error,
+                lambda press: self._menu_start(agent, RESTART, press=press),
+            ):
+                self.notify(
+                    f"could not restart {agent.label}: {event.worker.error}",
+                    severity="error",
+                    timeout=8,
+                    markup=False,
+                )
         elif isinstance(event.worker.result, fleet_service.RestartReceipt):
             self.post_message(AgentRestarted(event.worker.result))
         self.refresh_data()
@@ -5362,10 +5387,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     async def on_app_settings_selected(self, event: AppSettingsSelected) -> None:
         """The hub's *App settings*: the machine-wide settings, under *⚙ Settings*, on the
-        tab the link names (*Remote control*'s, *Captain*'s)."""
+        tab the link names (*Remote control*'s, *Captain*'s), else as it was left."""
         await self._show("app-settings", lambda: AppSettingsView(id="app-settings"))
-        if event.tab is not None:
-            self.query_one("#app-settings", AppSettingsView).show_tab(event.tab)
+        self.query_one("#app-settings", AppSettingsView).show_tab(event.tab)
         self.sidebar.select(SETTINGS_KEY)
         self._remember_selection("app-settings")
 
@@ -5527,6 +5551,26 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         )
         self.sidebar.select(SETTINGS_KEY)
         self._remember_selection("usage-stats")
+
+    async def on_your_week_selected(self, event: YourWeekSelected) -> None:
+        """The hub's *Your week*, or the one rlx pointed out (SHR1): what got done in it, and the
+        card of it; *⚙ Settings* stays the highlighted row."""
+        from aisquare.cli.ui.views.your_week import VIEW_ID, YourWeekView
+
+        when = event.when or "this-week"
+        await self._show(VIEW_ID, lambda: YourWeekView(when=when, id=VIEW_ID))
+        if event.when is not None:
+            self.query_one(f"#{VIEW_ID}", YourWeekView).when = event.when
+        self.sidebar.select(SETTINGS_KEY)
+        self._remember_selection("settings")
+
+    def on_maker_started(self, event: MakerStarted) -> None:
+        """*Make it your own* started their agent: its row read now, and what it hands in watched
+        for (``ShareAsk.watch_for_made``)."""
+        event.stop()
+        self.refresh_data()
+        if self._share is not None:
+            self._share.watch_for_made()
 
     async def on_personas_selected(self, event: PersonasSelected) -> None:
         """The hub's *Personas*: yours and the bundled ones, for every project, on a page of
@@ -5753,6 +5797,26 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         else:
             said = SILENCE_CRITICAL_SAID if ui.critical_while_silenced else SILENCE_ON_SAID
         self.notify(said, timeout=4, markup=False)
+
+    def person_pressed(self) -> None:
+        """A key or a press: the person is here, which Your week's card waits for (SHR1,
+        ``ShareAsk.person_is_here``)."""
+        if self._share is not None:
+            self._share.person_is_here()
+
+    def on_share_offer_off(self, event: ShareOfferOff) -> None:
+        """Your week's *Don't ask again* (SHR1): ``[ui] offer_your_week`` saved off and applied
+        as its Display switch is, which then shows it off too; said in the card itself."""
+        event.stop()
+        problem = None
+        try:
+            self.post_message(
+                UiSettingsChanged(settings_service.set_display_choice("offer_your_week", False))
+            )
+        except Exception as exc:
+            problem = str(exc)
+        if self._share is not None:
+            self._share.offer_is_off(problem)
 
     def on_usage_read(self, event: UsageRead) -> None:
         """The Accounts page read usage (a tick, or *↻ Refresh usage*): the dot reads the
@@ -6169,10 +6233,16 @@ def _writing_workers() -> dict[str, str]:
         tmux_page,
         usage_sharing,
         welcome,
+        your_week,
     )
 
     return {
         start_at_login.WRITE_WORKER: "the login item's change",
+        ANSWER_WORKER: "Your week's answer",
+        your_week.REMEMBER_WORKER: "Your week's count",
+        your_week.MAKER_WORKER: "the start of your agent",
+        your_week.KEEP_WORKER: "your card's choices",
+        your_week.PLACE_WORKER: "the place you chose",
         SERVICE_START_WORKER: "the start of rlx's service",
         settings_tray.SERVICE_START_WORKER: "the start of rlx's service",
         doctor.FIX_WORKER: "a fix",
@@ -6251,6 +6321,7 @@ def _waited_reads() -> dict[str, str]:
         start_at_login,
         tmux_page,
         welcome,
+        your_week,
     )
 
     return {
@@ -6302,6 +6373,12 @@ def _waited_reads() -> dict[str, str]:
         terminal.WSLPATH_WORKER: "a pasted Windows path's conversion",
         fresh.PLAN_WORKER: "Start fresh's read of the project",
         STAR_WORKER: "the GitHub star ask's look at gh",
+        SHARE_WORKER: "the look at your weeks",
+        your_week.PICTURE_WORKER: "the card's picture",
+        your_week.SHOW_WORKER: "the folder's window",
+        MADE_WORKER: "the look at what your agent made",
+        your_week.ACCOUNT_WORKER: "the account your agent would run on",
+        your_week.LOOK_WORKER: "the look at your card's choices",
     }
 
 
@@ -6322,16 +6399,17 @@ def _cut_off_workers() -> frozenset[str]:
     minutes (round 16 of #257). Welcome's wait for the manager's folder-trust answer, for the
     same reason: it waits on a human for up to half an hour and writes nothing (the coders
     then start in a worker of their own, which is waited for). And the usage sweep and the
-    Usage & stats page's read:
+    Usage & stats page's read, and Your week's of its figures:
     the sweep records each session in a transaction of its own and resumes from where
     the record stopped, so a quit mid-way costs the sessions not yet read and nothing
     else, while a first sweep over a long history can take half a minute. Every other
     thread worker is waited for, a new one too.
     """
-    from aisquare.cli.ui.views import accounts, usage_sharing, usage_stats, welcome
+    from aisquare.cli.ui.views import accounts, usage_sharing, usage_stats, welcome, your_week
 
     return frozenset(
         {
+            your_week.LOAD_WORKER,
             accounts.SIGN_IN_WORKER,
             welcome.TRUST_WORKER,
             USAGE_SWEEP_WORKER,
