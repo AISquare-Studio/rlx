@@ -33,6 +33,7 @@ is not read yet: that slot is ``None``.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -44,7 +45,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from aisquare.core import harness, kimi_accounts
+from aisquare.core import harness, kimi_accounts, regular_files
 from aisquare.core.agent_adapters import claude_kimi, kimi_asks, kimi_config, kimi_screen
 from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
 from aisquare.core.agent_adapters.types import (
@@ -244,7 +245,8 @@ def session_mode(home: Path, session_id: str) -> str | None:
     found: str | None = None
     for wire in sorted((home / "sessions").glob(f"*/{session_id}/agents/main/wire.jsonl")):
         try:
-            with wire.open(encoding="utf-8", errors="replace") as lines:
+            opened = regular_files.open_regular(wire)  # a pipe there is refused, not waited on
+            with io.TextIOWrapper(opened, encoding="utf-8", errors="replace") as lines:
                 for line in lines:
                     if "permission.set_mode" not in line:
                         continue
@@ -312,7 +314,7 @@ def _machine_looser() -> LooserMode | None:
 
 def _machine_file(path: Path) -> dict[str, Any]:
     try:
-        return kimi_config.settings(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        return kimi_config.settings(regular_files.read_regular_text(path)) if path.is_file() else {}
     except (OSError, UnicodeError, ValueError):
         return {}
 
@@ -335,7 +337,7 @@ class KimiHomeMode:
             return machine
         path = home / CONFIG
         try:
-            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            text = regular_files.read_regular_text(path) if path.exists() else ""
             found = kimi_config.spellings(kimi_config.settings(text), MODE_FIELD)
         except (OSError, UnicodeError, ValueError) as exc:
             return LooserMode(f"{MODE_KEY}, unread ({exc})", path, True, _ASKING)
@@ -348,7 +350,8 @@ class KimiHomeMode:
         from aisquare.core import agents
 
         path = home / CONFIG
-        text = path.read_bytes().decode("utf-8") if path.exists() else ""  # its line ends kept
+        # Its line ends kept; a pipe there is refused, not waited on (``regular_files``).
+        text = regular_files.read_regular(path).decode("utf-8") if path.exists() else ""
         found = kimi_config.spellings(kimi_config.settings(text), MODE_FIELD)
         # Every spelling of it taken out, and one line that asks left in their place.
         body = kimi_config.with_value(text, MODE_KEY, ASKS, name=MODE_FIELD)
@@ -578,7 +581,8 @@ class KimiAdapter:
         if home is None:
             return DEFAULT_MODEL
         try:
-            models = kimi_config.settings((home / CONFIG).read_text(encoding="utf-8")).get("models")
+            text = regular_files.read_regular_text(home / CONFIG)
+            models = kimi_config.settings(text).get("models")
         except (OSError, UnicodeError, ValueError):
             return None
         return DEFAULT_MODEL if isinstance(models, dict) and DEFAULT_MODEL in models else None
@@ -854,7 +858,9 @@ class KimiAdapter:
             path = home / name
             try:
                 made = not os.path.lexists(path)
-                text = path.read_bytes().decode("utf-8") if path.exists() else ""  # line ends kept
+                text = (  # its line ends kept
+                    regular_files.read_regular(path).decode("utf-8") if path.exists() else ""
+                )
                 body, kept = kimi_config.with_defaults(text, wanted, mark=True)
                 if body != text:
                     agents.write_settings_text(path, body.encode("utf-8"))
@@ -868,7 +874,7 @@ class KimiAdapter:
         if servers:
             path = home / MCP
             try:
-                text = path.read_text(encoding="utf-8") if path.exists() else ""
+                text = regular_files.read_regular_text(path) if path.exists() else ""
                 body = kimi_config.with_servers(text, servers)
                 if body != text:
                     agents.write_settings_text(path, body.encode("utf-8"))
@@ -892,7 +898,7 @@ class KimiAdapter:
 
         path = home / CONFIG
         try:
-            text = path.read_bytes().decode("utf-8")  # its line ends kept
+            text = regular_files.read_regular(path).decode("utf-8")  # its line ends kept
             body = kimi_config.with_asks_matcher(text, kimi_asks.MATCHER)
             if body != text:
                 agents.write_settings_text(path, body.encode("utf-8"))

@@ -146,6 +146,7 @@ through by Kimi Code (it fails open).
 from __future__ import annotations
 
 import functools
+import io
 import itertools
 import json
 import ntpath
@@ -2434,10 +2435,13 @@ def _agreed(was: str | None, mode: str) -> str:
 def _journal_modes(agent: Path) -> dict[str, str]:
     """The modes ``agent``'s ``wire.jsonl`` sets, by agent id: the last, but Never Ask once set
     (:func:`session_modes`)."""
+    from aisquare.core import regular_files  # the standard library's weight
+
     modes: dict[str, str] = {}
     cut = False  # the last line that names permission.set_mode is no whole record
     try:
-        with (agent / "wire.jsonl").open(encoding="utf-8", errors="replace") as lines:
+        opened = regular_files.open_regular(agent / "wire.jsonl")  # a pipe: refused, not waited on
+        with io.TextIOWrapper(opened, encoding="utf-8", errors="replace") as lines:
             for line in lines:
                 if "permission.set_mode" not in line:
                     continue
@@ -2465,9 +2469,11 @@ def rule_missing(home: Path) -> str | None:
     """Why ``home``'s ``config.toml`` would not make Kimi Code ask about :data:`MARK`, or
     ``None`` where its ``[[permission.rules]]`` hold :data:`ASK_RULE` and Kimi Code reads them
     (a section it cannot validate is ignored whole)."""
+    from aisquare.core import regular_files  # the standard library's weight
+
     path = home / "config.toml"
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = tomllib.loads(regular_files.read_regular_text(path))  # a pipe: refused at once
     except FileNotFoundError:
         return f"{path} does not exist"
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:

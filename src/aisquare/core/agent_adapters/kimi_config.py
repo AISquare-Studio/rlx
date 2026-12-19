@@ -25,6 +25,7 @@ from typing import Any
 
 import tomli_w
 
+from aisquare.core import regular_files
 from aisquare.core.agent_adapters import kimi_asks
 
 #: A ``[[hooks]]`` header line, and any table header at all (what ends one).
@@ -99,7 +100,7 @@ class KimiHooksFile:
         for name, defaults in self._launch_defaults.items():
             file = path.parent / name
             try:
-                text = file.read_bytes().decode("utf-8")  # its line ends as they are
+                text = regular_files.read_regular(file).decode("utf-8")  # line ends as they are
                 body = without_defaults(text, defaults)
                 if body == text:
                     continue
