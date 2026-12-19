@@ -3764,9 +3764,77 @@ def _board_reading(store: ContextStore, session: TeamSession) -> tuple[bool, Rel
 #: :class:`StopDecision`).
 HOOK_OUTPUT_CAP = 10_000
 
-#: Held back under :data:`HOOK_OUTPUT_CAP` for what joins the parts of a session start
-#: and the line ending ``hook session-start`` prints after them.
-_HOOK_MARGIN = 64
+#: The most a whole session start may be (:func:`hook_size`), preferences, board, persona and
+#: requirements together. Past :data:`HOOK_OUTPUT_CAP` Claude Code shows a 2 KB preview and a
+#: file's path in place of ALL of it: a manager's pack could be 20,000 characters, and 37 of 52
+#: manager starts lost their open tasks, protocol and cycle that way (RM1, 2026-12-18). The
+#: difference is for what joins the parts and the line ending the hook prints after them.
+START_CAP: Final = 9_600
+
+
+def hook_size(text: str) -> int:
+    """What ``text`` costs of a hook's output, as :data:`HOOK_OUTPUT_CAP` may count it: its
+    UTF-8 bytes. Claude Code does not say whether it counts characters or bytes, and bytes are
+    never the fewer."""
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
+def _lines_size(lines: Iterable[str]) -> int:
+    """:func:`hook_size` of ``lines``, each with the newline that joins it to the next."""
+    return sum(hook_size(line) + 1 for line in lines)
+
+
+class _Cuttable(NamedTuple):
+    """A list of a session start that gives way when the whole would pass :data:`START_CAP`."""
+
+    head: str
+    lines: Sequence[str]
+    rest: str
+    """What the last line names after ``… N more``: the command that shows the rest."""
+    rank: int
+    """Who takes the room first, the lowest: the order they are SHOWN in is the caller's."""
+    more: int = 0
+    """How many the caller left out itself."""
+
+    def pointer(self, dropped: int) -> list[str]:
+        left = self.more + dropped
+        return [f"  … {left} more{self.rest}"] if left else []
+
+    def least(self) -> int:
+        return _lines_size([self.head, *self.pointer(len(self.lines))])
+
+
+def _fit(lists: Sequence[_Cuttable], room: int) -> list[str]:
+    """``lists`` in at most ``room``, in the order given: each line whole, and a list that does
+    not fit ends by saying how many it left out and the command that shows them. Every list's
+    head and that last line are set aside first, so none goes without a word."""
+    spare = room - sum(one.least() for one in lists)
+    shown: dict[int, list[str]] = {}
+    for index, one in sorted(enumerate(lists), key=lambda item: item[1].rank):
+        whole = [one.head, *one.lines, *one.pointer(0)]
+        if _lines_size(whole) <= spare + one.least():
+            kept = whole
+        else:
+            kept = [one.head]
+            left = spare
+            for line in one.lines:
+                left -= _lines_size([line])
+                if left < 0:
+                    break
+                kept.append(line)
+            kept += one.pointer(len(one.lines) - len(kept) + 1)
+        spare -= _lines_size(kept) - one.least()
+        shown[index] = kept
+    return [line for index in range(len(lists)) for line in shown[index]]
+
+
+#: How much of a task's title, or of a session's focus, one line of a session start shows:
+#: ``task show`` has the title whole. Longer than any title a person or a manager writes.
+_LINE_TEXT: Final = 240
+
+
+def _line_text(text: str) -> str:
+    return text if len(text) <= _LINE_TEXT else text[: _LINE_TEXT - 1].rstrip() + "…"
 
 
 def hook_session_start(
@@ -3899,7 +3967,8 @@ def hook_session_start(
             # The captain's own briefing (T2, 13121): it has no shell, so no `aisquare
             # task …` protocol lines, and the home board's captain_action lines are the
             # OWNER's audit, not the captain's context.
-            return collision + _captain_briefing(project, session, persona_note)
+            room = START_CAP - reserve - hook_size(collision)
+            return collision + _captain_briefing(project, session, persona_note, room=room)
         # Before the board is read below: the assignment may move this agent's
         # claims onto its new id, and a board read first still named the old one.
         # ``source`` plays no part — see rule 1 of the fleet-row section. The row the window
@@ -3921,37 +3990,56 @@ def hook_session_start(
                 persona_note=persona_note,
                 fleet=fleet,
                 cwd=cwd,
+                room=START_CAP - reserve - hook_size(collision),
             )
         # Presence is board state, not feed traffic: /clear cycles, resumes and
         # ephemeral `claude -p` children would otherwise spam join/left pairs.
         sessions = store.team_sessions(project.id)
-        board = collision + _render_board(
-            project,
-            sessions,
-            store.team_tasks(project.id),
-            _briefing_events(store, project.id, session),
-            me=session,
-            assigned=assigned,
-            briefing=True,
-            persona_note=persona_note,
-            cwd=cwd,
-            labels=lambda: slot_labels_via(store),
-            fleet=fleet,
-            links=_link_marks(project.id, store),
-            standing=standing_by(store, sessions),
-        )
-        # The block takes only the room the session start has left: ``reserve`` is what
-        # the caller puts before the board. Given a fixed share, it took a busy board's
-        # session start past the cap, and Claude Code cut the block's own tail.
-        room = HOOK_OUTPUT_CAP - _HOOK_MARGIN - reserve - len(board)
-        return board + _requirements_block(store, session, assigned, room)
+        tasks = store.team_tasks(project.id)
+        events = _briefing_events(store, project.id, session)
+        links = _link_marks(project.id, store)
+        standing = standing_by(store, sessions)
+
+        def board(room: int) -> str:
+            return collision + _render_board(
+                project,
+                sessions,
+                tasks,
+                events,
+                me=session,
+                assigned=assigned,
+                briefing=True,
+                persona_note=persona_note,
+                cwd=cwd,
+                labels=lambda: slot_labels_via(store),
+                fleet=fleet,
+                links=links,
+                standing=standing,
+                room=room,
+            )
+
+        # ``reserve`` is what the caller puts before the board. The requirements of the task
+        # it holds come before the board's lists, which give way to them (:func:`_fit`), and
+        # take no more than what the board must say leaves: given a fixed share, they took a
+        # busy board's session start past the cap (review of #341).
+        room = START_CAP - reserve - hook_size(collision)
+        shown = board(room)
+        linked = _requirements_block(store, session, assigned, room)
+        if not linked:
+            return shown
+        if hook_size(shown) + hook_size(linked) > room + hook_size(collision):
+            shown = board(room - hook_size(linked))
+            left = room + hook_size(collision) - hook_size(shown)
+            if hook_size(linked) > left:
+                linked = _requirements_block(store, session, assigned, left)
+        return shown + linked
 
 
 def _requirements_block(
     store: ContextStore, session: TeamSession, assigned: Assignment | None, room: int
 ) -> str:
     """The requirements linked to this session's task, for its session start
-    (``briefs.session_requirements``), in at most ``room`` characters. Fails open on its
+    (``briefs.session_requirements``), in at most ``room`` (:func:`hook_size`). Fails open on its
     own, as :func:`_assignment` does: an unreadable brief costs this block, never the
     board above it."""
     try:
@@ -3960,9 +4048,15 @@ def _requirements_block(
         budget = min(briefs_service.REQUIREMENTS_BUDGET, room)
         if budget <= 0:
             return ""
-        return briefs_service.session_requirements(
+        block = briefs_service.session_requirements(
             store, session, assigned.task if assigned is not None else None, budget=budget
         )
+        if hook_size(block) > room:  # ``budget`` is characters, the cap perhaps bytes
+            budget = budget * room // hook_size(block)
+            block = briefs_service.session_requirements(
+                store, session, assigned.task if assigned is not None else None, budget=budget
+            )
+        return block if hook_size(block) <= room else ""
     except Exception:
         return ""
 
@@ -5769,6 +5863,7 @@ def _render_board(
     links: Mapping[str, str] | None = None,
     names: Mapping[str, str] | None = None,
     standing: Collection[str] = frozenset(),
+    room: int = START_CAP,
 ) -> str:
     """The board as an agent reads it, and for ``me`` the protocol and its role's cycle, whose
     fleet commands name ``fleet`` (:func:`_cycle_project`). ``briefing`` is a session's first
@@ -5779,7 +5874,9 @@ def _render_board(
     ``persona_note`` is the one line saying why no attached persona was read. ``cwd`` is the
     session's directory, whose project's layer the persona comes from when ``fleet`` is
     ``None``. ``standing``: the sessions on standby (:func:`standing_by`), marked
-    ``(on standby)`` where a quiet one is ``(stale)``."""
+    ``(on standby)`` where a quiet one is ``(stale)``. ``me``'s is at most ``room``
+    (:func:`hook_size`): its assignment, the protocol and its cycle whole, then its persona,
+    then the lists, each saying what it left out (:func:`_fit`)."""
     now = _now()
     numbers = {t.id: t.number for t in tasks if t.number is not None}
     lines = ["<aisquare-team>"]
@@ -5797,8 +5894,10 @@ def _render_board(
         # read them — a store read and a directory scan — for a board on one
         # account, which prints none (review of the #205 fold, round 1).
         labels = labels() if accounts > 1 else None
+    lists: list[_Cuttable] = []
+    board_command = f" — `{prog.PROTOCOL} board`"
     if live:
-        lines.append("sessions:")
+        rows: list[str] = []
         for session in live:
             stale = not present(session, now, standing)
             named = names.get(session.id) if names is not None else None
@@ -5831,13 +5930,15 @@ def _render_board(
             if session.persona:
                 parts.append(f"persona:{session.persona}")
             if session.focus:
-                parts.append(f"— focus: {session.focus}")
+                focus = session.focus if me is None else _line_text(session.focus)
+                parts.append(f"— focus: {focus}")
             parts.append(f"— {age_text(session.last_seen_at, now)} ago")
             if stale:
                 parts.append(STALE_MARK)
             elif session.id in standing:
                 parts.append(STANDBY_MARK)
-            lines.append(" ".join(parts))
+            rows.append(" ".join(parts))
+        lists.append(_Cuttable("sessions:", rows, board_command, rank=3))
     open_tasks = [t for t in tasks if t.status in ("todo", "doing", "review", "blocked")]
     if tasks:
         counts = ", ".join(
@@ -5845,7 +5946,7 @@ def _render_board(
             for status in ("todo", "doing", "review", "blocked", "done")
             if any(t.status == status for t in tasks)
         )
-        lines.append(f"tasks ({counts}):")
+        rows = []
         statuses = {t.id: t.status for t in tasks}
         for task in open_tasks[:_BOARD_TASKS]:
             holder = task.claimed_by
@@ -5860,47 +5961,45 @@ def _render_board(
                 else ""
             )
             link = f" {links[task.id]}" if links and task.id in links else ""
-            lines.append(f"  - {task_label(task)} [{task.status}{claim}] {task.title}{waits}{link}")
-        if len(open_tasks) > _BOARD_TASKS:
-            # The human board names the command with the word hints print; an agent's
-            # (`me`, its start pack) with its protocol's (Q9, brief 180).
-            word = prog.word() if me is None else prog.PROTOCOL
-            lines.append(f"  … {len(open_tasks) - _BOARD_TASKS} more — `{word} task list`")
+            title = task.title if me is None else _line_text(task.title)
+            rows.append(f"  - {task_label(task)} [{task.status}{claim}] {title}{waits}{link}")
+        # The human board names the command with the word hints print; an agent's
+        # (`me`, its start pack) with its protocol's (Q9, brief 180).
+        word = prog.word() if me is None else prog.PROTOCOL
+        more = max(len(open_tasks) - _BOARD_TASKS, 0)
+        lists.append(
+            _Cuttable(f"tasks ({counts}):", rows, f" — `{word} task list`", rank=1, more=more)
+        )
     if events:
-        lines.append("recent updates:")
         if me is None:  # the human board keeps every event's full text
             roles = {s.id: s.role for s in sessions}
-            lines.extend(f"  - {event_line(event, roles, numbers, names)}" for event in events)
+            rows = [f"  - {event_line(event, roles, numbers, names)}" for event in events]
         else:
             authors = authors_of(sessions)
-            lines.extend(f"  - {short_line(event, authors, numbers)}" for event in events)
-    if me is not None:
-        lines += _protocol_lines(
-            project,
-            me,
-            assigned=assigned,
-            briefing=briefing,
-            persona_note=persona_note,
-            fleet=fleet,
-            cwd=cwd,
+            rows = [f"  - {short_line(event, authors, numbers)}" for event in events]
+        lists.append(_Cuttable("recent updates:", rows, board_command, rank=2))
+    if me is None:  # what `aisquare board` prints is no hook's: nothing of it is cut
+        for one in lists:
+            lines += [one.head, *one.lines, *one.pointer(0)]
+        return "\n".join([*lines, "</aisquare-team>"])
+    tail = _protocol_lines(me, assigned=assigned, fleet=fleet)
+    # The newline before the closing tag is no line's own, so counting it is the margin's.
+    room -= _lines_size([*lines, *tail, "</aisquare-team>"])
+    if briefing:
+        persona = _persona_lines(
+            me, persona_note, fleet, cwd, room=room - sum(one.least() for one in lists)
         )
-    lines.append("</aisquare-team>")
-    return "\n".join(lines)
+        room -= _lines_size(persona)
+        tail += persona
+    return "\n".join([*lines, *_fit(lists, room), *tail, "</aisquare-team>"])
 
 
 def _protocol_lines(
-    project: ProjectInfo,
-    me: TeamSession,
-    *,
-    assigned: Assignment | None,
-    briefing: bool,
-    persona_note: str | None,
-    fleet: ProjectInfo | None,
-    cwd: Path | None,
+    me: TeamSession, *, assigned: Assignment | None, fleet: ProjectInfo | None
 ) -> list[str]:
-    """The protocol, ``me``'s role cycle and, at a briefing, its persona: what closes the
-    board (:func:`_render_board`) and a manager's start pack (:func:`_start_pack`)."""
-    lines = [
+    """The protocol and ``me``'s role cycle: what a board (:func:`_render_board`) and a
+    manager's start pack (:func:`_start_pack`) always say whole."""
+    return [
         "Protocol: check this board before starting work; teammate updates",
         "arrive automatically on each prompt. Tasks are shared; re-adding an open one is",
         'idempotent (`aisquare task add "wire auth flow"`), but a done or dropped one\'s',
@@ -5912,25 +6011,50 @@ def _protocol_lines(
         "Updates arrive one line each (#seq …); `aisquare team show <seq>` prints one in full.",
         *_role_cycle(me, fleet, assigned.task if assigned is not None else None),
     ]
-    if briefing and me.persona:
+
+
+def _persona_lines(
+    me: TeamSession,
+    persona_note: str | None,
+    fleet: ProjectInfo | None,
+    cwd: Path | None,
+    *,
+    room: int,
+) -> list[str]:
+    """A briefing's persona, in at most ``room`` (:func:`hook_size`): a body that does not fit
+    ends with the command that prints it whole, then its closing tag and guard sentence, which
+    always stay. A person writes a persona as long as they like."""
+    lines: list[str] = []
+    if me.persona:
         # The session's own project, whose layer the persona was checked against
         # at spawn and launch: the cycle's (its fleet row's, else its directory's
         # when registered), else the project ``cwd`` is in, asked only here: one git
         # call, which a session with no persona, or one whose cycle names its
         # project, never pays. Never the board's, the hub's under one (review of
         # #201, F1 and F6).
-        lines += _persona_briefing(me.persona, fleet if fleet is not None else cwd)
-    if briefing and persona_note:
+        lines = _persona_briefing(me.persona, fleet if fleet is not None else cwd)
+        room -= _lines_size([persona_note]) if persona_note else 0
+        if _lines_size(lines) > room and len(lines) > 3:
+            opening, *body, closing, guard = lines
+            rest = f"… the rest of it: `{prog.PROTOCOL} persona show {me.persona}`"
+            room -= _lines_size([opening, rest, closing, guard])
+            kept: list[str] = []
+            for line in body:
+                room -= _lines_size([line])
+                if room < 0:
+                    break
+                kept.append(line)
+            lines = [opening, *kept, rest, closing, guard]
+    if persona_note:
         lines.append(persona_note)
     return lines
 
 
 # --- the manager's start pack (P1 WS-4, #281) ---------------------------------------------
 
-_START_PACK_BUDGET: Final = 20_000
-"""The most a manager's start pack injects, in characters: every SessionStart's, a compaction's
-included. A new manager rebuilt its picture by re-reading the board, task details and files,
-and every request re-sent what it read (#281)."""
+_STATE_LEAST: Final = 600
+"""What the pack sets aside for the state file before the open tasks take the room: its first
+lines are the goal."""
 _STATE_CLIP: Final = harness.STATE_FILE_MAX
 """How much of the state file the pack quotes, the length the manager cycle asks it to keep
 (one number, review of #361); the rest is a pointer to the file."""
@@ -5948,12 +6072,13 @@ def rules_dir(root: Path) -> Path:
     return root / ".aisquare" / "rules"
 
 
-def _state_lines(project_id: str, now: datetime) -> list[str]:
-    """The pack's resume section: ``project_id``'s manager's state file, clipped, with its
-    age; or where to write one; or why it was not read. Read through
-    ``paths.read_manager_state``, below the home with no link followed, a regular file of a
-    bounded size or nothing: a sandboxed manager may write its directory, and this runs
-    outside any sandbox (#78 reopen). What it would not read is never quoted."""
+def _state_lines(project_id: str, now: datetime, room: int = START_CAP) -> list[str]:
+    """The pack's resume section: ``project_id``'s manager's state file, clipped to ``room``
+    (:func:`hook_size`) and :data:`_STATE_CLIP`, with its age; or where to write one; or why it
+    was not read. Read through ``paths.read_manager_state``, below the home with no link
+    followed, a regular file of a bounded size or nothing: a sandboxed manager may write its
+    directory, and this runs outside any sandbox (#78 reopen). What it would not read is never
+    quoted."""
     path = paths.manager_state_file(project_id)
     try:
         read = paths.read_manager_state(project_id)
@@ -5968,13 +6093,26 @@ def _state_lines(project_id: str, now: datetime) -> list[str]:
     text = read.data.decode("utf-8", errors="replace").strip()
     written = datetime.fromtimestamp(read.info.st_mtime, tz=UTC)
     head = f"Resume: your state file {path} (written {age_text(written, now)} ago):"
-    if len(text) > _STATE_CLIP:
-        clipped = text[:_STATE_CLIP].rstrip()
-        return [head, clipped, f"… clipped at {_STATE_CLIP:,} chars; the rest is in {path}"]
-    return [head, text or "(empty)"]
+    kept = text[:_STATE_CLIP].rstrip()
+    if kept == text and _lines_size([head, text]) <= room:
+        return [head, text or "(empty)"]
+
+    def clipped(text: str) -> list[str]:
+        return [
+            head,
+            text,
+            f"… clipped at {len(text):,} chars; the rest is in {path}",
+        ]
+
+    over = _lines_size(clipped(kept)) - room
+    if over > 0:
+        # Cut in bytes, for what `room` counts; a character the cut halves is dropped.
+        data = kept.encode("utf-8", "surrogatepass")
+        kept = data[: max(len(data) - over, 0)].decode("utf-8", "ignore").rstrip()
+    return clipped(kept)
 
 
-def _rules_lines(root: Path) -> list[str]:
+def _rules_lists(root: Path) -> list[_Cuttable]:
     """The pack's rules index: ``.aisquare/rules/<name>.md — <first line>``, never content."""
     try:
         files = sorted(rules_dir(root).glob("*.md"))
@@ -5982,9 +6120,8 @@ def _rules_lines(root: Path) -> list[str]:
         files = []
     if not files:
         return []
-    lines = ["rules (cite by path; read one when a task needs it):"]
-    used = len(lines[0])
-    for index, path in enumerate(files):
+    lines = []
+    for path in files:
         try:
             first = next(
                 (
@@ -5996,13 +6133,19 @@ def _rules_lines(root: Path) -> list[str]:
             )
         except (OSError, UnicodeDecodeError):
             first = ""
-        line = f"  - .aisquare/rules/{path.name}" + (f" — {first[:120]}" if first else "")
-        if used + len(line) > _RULES_CLIP:
-            lines.append(f"  … {len(files) - index} more in {rules_dir(root)}")
-            break
-        lines.append(line)
-        used += len(line) + 1
-    return lines
+        lines.append(f"  - .aisquare/rules/{path.name}" + (f" — {first[:120]}" if first else ""))
+    within = len(lines)
+    while within and _lines_size(lines[:within]) > _RULES_CLIP:
+        within -= 1
+    return [
+        _Cuttable(
+            "rules (cite by path; read one when a task needs it):",
+            lines[:within],
+            f" in {rules_dir(root)}",
+            rank=3,
+            more=len(lines) - within,
+        )
+    ]
 
 
 def _parent_briefing(store: ContextStore, project_id: str) -> list[str]:
@@ -6042,17 +6185,21 @@ def _start_pack(
     persona_note: str | None,
     fleet: ProjectInfo | None,
     cwd: Path | None,
+    room: int = START_CAP,
 ) -> str:
-    """A manager's context at every SessionStart, in place of the plain board: at most
-    :data:`_START_PACK_BUDGET` characters (P1 WS-4, #281).
+    """A manager's context at every SessionStart, in place of the plain board: at most ``room``
+    (:func:`hook_size`), what :data:`START_CAP` leaves it (P1 WS-4, #281). It was 20,000
+    characters, twice what Claude Code shows of a hook's output, so a full pack reached a
+    manager as a 2 KB preview (RM1).
 
-    Resume: its state file (:func:`paths.manager_state_file`), clipped at
-    :data:`_STATE_CLIP`. Open items: EVERY open task as one line (the board stops at
-    :data:`_BOARD_TASKS`), the newest unanswered questions, the live agents with their task
-    and account, and how many wake events wait past its cursor. Rules: the project's
-    ``.aisquare/rules/*.md`` by path and first line. Then the protocol and the cycle, as on
-    the board. The open items take what the budget leaves, each line whole, and say how many
-    did not fit and where they are.
+    In the order a manager needs them, what is said whole first: its assignment, the protocol
+    and its cycle; its group, when it parents one; how many wake events wait past its cursor;
+    its persona. Then what gives way, each saying how much was left out and the command that
+    shows it (:func:`_fit`): the newest unanswered questions, EVERY open task as one line (the
+    board stops at :data:`_BOARD_TASKS`), the live agents with their task and account, and the
+    project's ``.aisquare/rules/*.md`` by path and first line. Last, its state file
+    (:func:`paths.manager_state_file`) in the room left, :data:`_STATE_LEAST` of it at least:
+    the one part the manager can read whole with one command.
     """
     now = _now()
     home = fleet or project
@@ -6062,94 +6209,102 @@ def _start_pack(
     numbers = {t.id: t.number for t in tasks if t.number is not None}
     labels = {a.session_id: a.label for a in agents if a.session_id}
     authors = {**authors_of(sessions), **labels}
-    head = [
+    pack = [
         "<aisquare-team>",
         f"You are team session {short_id(me.id)} (role: {me.role}) in "
         f"project {project.root.name or project.id}. This is your start pack: your state, "
         "every open item and the rules, in place of the board.",
     ]
     if assigned is not None:
-        head += _assignment_lines(assigned, me)
-    head += _state_lines(home.id, now)
-    tail = _rules_lines(home.root)
-    tail += _parent_briefing(store, home.id)
-    tail += _protocol_lines(
-        project,
+        pack += _assignment_lines(assigned, me)
+    pack += _protocol_lines(me, assigned=assigned, fleet=fleet)
+    pack += _parent_briefing(store, home.id)
+    pack.append(_pending_line(store, project, me))
+    lists = [
+        *_question_lists(store, project, authors, numbers),
+        *_task_lists(tasks, numbers, labels, _link_marks(project.id, store)),
+        *_agent_lists(home, me, agents, sessions, numbers),
+        *_rules_lists(home.root),
+    ]
+    room -= _lines_size([*pack, "</aisquare-team>"])
+    persona = _persona_lines(
         me,
-        assigned=assigned,
-        briefing=True,
-        persona_note=persona_note,
-        fleet=fleet,
-        cwd=cwd,
+        persona_note,
+        fleet,
+        cwd,
+        room=room - _STATE_LEAST - sum(one.least() for one in lists),
     )
-    tail.append("</aisquare-team>")
-    head += _open_items(store, project, me, sessions, agents, numbers, authors)
-    items = _task_lines(tasks, numbers, labels, _link_marks(project.id, store))
-    room = _START_PACK_BUDGET - sum(len(line) + 1 for line in (*head, *tail))
-    kept: list[str] = []
-    for index, line in enumerate(items):
-        pointer = f"  … {len(items) - index} more open tasks — `aisquare task list`"
-        if room - (len(line) + 1) < len(pointer) + 1:
-            kept.append(pointer)
-            break
-        kept.append(line)
-        room -= len(line) + 1
-    return "\n".join([*head, *kept, *tail])
+    room -= _lines_size(persona)
+    shown = _fit(lists, room - _STATE_LEAST)
+    state = _state_lines(home.id, now, room - _lines_size(shown))
+    return "\n".join([*pack, *persona, *shown, *state, "</aisquare-team>"])
 
 
-def _open_items(
+def _question_lists(
     store: ContextStore,
     project: ProjectInfo,
-    me: TeamSession,
-    sessions: Sequence[TeamSession],
-    agents: Sequence[FleetAgent],
-    numbers: Mapping[str, int],
     authors: Mapping[str, str],
-) -> list[str]:
-    """The start pack's short open items, which are never cut: the unanswered questions, the
-    live agents, and how many wake events wait past the manager's cursor."""
-    lines: list[str] = []
+    numbers: Mapping[str, int],
+) -> list[_Cuttable]:
+    """The start pack's unanswered questions: the first to take its room."""
     asked = _unanswered(
         store.recent_events(project.id, exclude_kinds=HUMAN_BOARD_KINDS, limit=_QUESTION_LOOKBACK),
         authors,
     )
-    if asked:
-        lines.append("unanswered questions:")
-        lines += [f"  - {short_line(event, authors, numbers)}" for event in asked]
-    live = {s.id: s for s in sessions if s.ended_at is None}
-    others = [agent for agent in agents if agent.session_id != me.id]
-    if others:
-        lines.append("live agents:")
-        for agent in others:
-            session = live.get(agent.session_id or "")
-            state = session.state if session is not None else "starting"
-            number = numbers.get(agent.task_id) if agent.task_id else None
-            on = f" #{number}" if number is not None else ""
-            slot = f" [account {agent.account_slot}]" if agent.account_slot is not None else ""
-            lines.append(f"  - {agent.label} {agent.role} {state}{on}{slot}")
+    if not asked:
+        return []
+    lines = [f"  - {short_line(event, authors, numbers)}" for event in asked]
+    return [_Cuttable("unanswered questions:", lines, f" — `{prog.PROTOCOL} board`", rank=0)]
+
+
+def _pending_line(store: ContextStore, project: ProjectInfo, me: TeamSession) -> str:
+    """How many wake events wait past the manager's cursor."""
     standby = standby_of(store, me)
-    pending = [
-        e
-        for e in store.events_since(project.id, me.cursor, exclude_session=me.id, limit=500)
-        if manager_wakes(store, e, me, standby)
-    ]
-    lines.append(f"wake events pending past your cursor: {len(pending)}")
-    return lines
+    pending = sum(
+        manager_wakes(store, event, me, standby)
+        for event in store.events_since(project.id, me.cursor, exclude_session=me.id, limit=500)
+    )
+    return f"wake events pending past your cursor: {pending}"
 
 
-def _task_lines(
+def _agent_lists(
+    home: ProjectInfo,
+    me: TeamSession,
+    agents: Sequence[FleetAgent],
+    sessions: Sequence[TeamSession],
+    numbers: Mapping[str, int],
+) -> list[_Cuttable]:
+    """The start pack's live agents, one line each, with their task and account."""
+    live = {s.id: s for s in sessions if s.ended_at is None}
+    lines = []
+    for agent in agents:
+        if agent.session_id == me.id:
+            continue
+        session = live.get(agent.session_id or "")
+        state = session.state if session is not None else "starting"
+        number = numbers.get(agent.task_id) if agent.task_id else None
+        on = f" #{number}" if number is not None else ""
+        slot = f" [account {agent.account_slot}]" if agent.account_slot is not None else ""
+        lines.append(f"  - {agent.label} {agent.role} {state}{on}{slot}")
+    if not lines:
+        return []
+    listed = project_service.fleet_command("ls", home, word=prog.PROTOCOL)
+    return [_Cuttable("live agents:", lines, f" — `{listed}`", rank=2)]
+
+
+def _task_lists(
     tasks: Sequence[TeamTask],
     numbers: Mapping[str, int],
     labels: Mapping[str, str],
     links: Mapping[str, str] | None = None,
-) -> list[str]:
-    """Every open task, one line each, ``#n [status @label] title ⧗ needs #m``: the start
-    pack's part that takes what the budget leaves."""
+) -> list[_Cuttable]:
+    """Every open task, one line each, ``#n [status @label] title ⧗ needs #m``: what takes the
+    start pack's room first."""
     statuses = {t.id: t.status for t in tasks}
     open_tasks = [t for t in tasks if t.status in ("todo", "doing", "review", "blocked")]
     if not open_tasks:
-        return ["open tasks: none"]
-    lines = [f"open tasks ({len(open_tasks)} of {len(tasks)}):"]
+        return [_Cuttable("open tasks: none", [], "", rank=1)]
+    lines = []
     for task in open_tasks:
         holder = ""
         if task.claimed_by:
@@ -6161,8 +6316,16 @@ def _task_lines(
             else ""
         )
         link = f" {links[task.id]}" if links and task.id in links else ""
-        lines.append(f"  - {task_label(task)} [{task.status}{holder}] {task.title}{waits}{link}")
-    return lines
+        title = _line_text(task.title)
+        lines.append(f"  - {task_label(task)} [{task.status}{holder}] {title}{waits}{link}")
+    return [
+        _Cuttable(
+            f"open tasks ({len(open_tasks)} of {len(tasks)}):",
+            lines,
+            f" open tasks — `{prog.PROTOCOL} task list`",
+            rank=1,
+        )
+    ]
 
 
 # --- the fleet row: which SESSION is which AGENT ---------------------------------------
@@ -6753,7 +6916,7 @@ def _assignment_lines(
     mine = assignment.mine
     sid = as_ref or short_id(me.id)
     verifier = base_role(me.role) in _VERIFYING_ROLES
-    head = f"ASSIGNED TO YOU: {task.id} [{task.status}] {task.title}"
+    head = f"ASSIGNED TO YOU: {task.id} [{task.status}] {_line_text(task.title)}"
     if base_role(me.role) in _GATING_ROLES:
         return [
             head,
@@ -7082,8 +7245,11 @@ def _cycle_project(
         return None if hub else board
 
 
-def _captain_briefing(project: ProjectInfo, me: TeamSession, persona_note: str | None) -> str:
-    """The captain's session-start block: who it is, its only hands, its cycle, its persona."""
+def _captain_briefing(
+    project: ProjectInfo, me: TeamSession, persona_note: str | None, *, room: int = START_CAP
+) -> str:
+    """The captain's session-start block: who it is, its only hands, its cycle, its persona,
+    in at most ``room`` (:func:`hook_size`)."""
     lines = [
         "<aisquare-team>",
         f"You are the captain (team session {short_id(me.id)}): the owner's agent across every "
@@ -7092,12 +7258,9 @@ def _captain_briefing(project: ProjectInfo, me: TeamSession, persona_note: str |
         "what you cannot do through them, you ask the owner or a project's manager to do.",
         *_role_cycle(me, project),
     ]
-    if me.persona:
-        lines += _persona_briefing(me.persona, project)
-    if persona_note:
-        lines.append(persona_note)
-    lines.append("</aisquare-team>")
-    return "\n".join(lines)
+    room -= _lines_size([*lines, "</aisquare-team>"])
+    lines += _persona_lines(me, persona_note, project, None, room=room)
+    return "\n".join([*lines, "</aisquare-team>"])
 
 
 def _persona_briefing(

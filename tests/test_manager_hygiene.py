@@ -4,7 +4,8 @@ A manager is the longest-lived session in a fleet, and every request re-sends it
 context. After a compaction or a restart it had only the plain board, which shows eight
 tasks, so it rebuilt its picture by re-reading the board, task details and files. The start
 pack replaces the board for a manager at every SessionStart: its state file, every open item,
-and the rules by path, within 20,000 characters. And a manager pasted scripts and rule text
+and the rules by path, within what Claude Code shows of a hook's output
+(``tests/test_start_packs_fit.py``). And a manager pasted scripts and rule text
 into ``--detail``, where they rode every later request: ``task add --detail-file`` and
 ``--rules`` cite them by path, and ``[team] brief_blocks`` asks for the contract's blocks.
 """
@@ -12,6 +13,7 @@ into ``--detail``, where they rode every later request: ``task add --detail-file
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -93,7 +95,7 @@ def test_a_manager_starts_from_its_pack_at_every_source(
     assert "never -n auto" not in pack, "an index, never the rule's content"
     assert "Your standing cycle (manager)" in pack and f"Keep your state in {state}" in pack
     assert "wake events pending past your cursor: 0" in pack
-    assert len(pack) <= 20_000
+    assert len(pack) <= team_service.START_CAP
 
     _start(monkeypatch, work, CODER, "coder", "startup")
     board = _start(monkeypatch, work, CODER, "coder", source)
@@ -112,7 +114,7 @@ def test_the_pack_says_where_to_write_a_missing_state_file(
 def test_the_pack_stays_within_its_budget_and_says_what_it_left_out(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A 12,000-char state file is clipped at 4,000, the cycle's own limit, with its path;
+    """A 12,000-char state file is clipped to the room the open tasks leave, with its path;
     200 open tasks of 150 chars cannot all fit, and the line that ends them says how many did
     not and where they are. Every line it keeps is whole."""
     ordered_ids.install(monkeypatch)  # 200 tasks in a loop, listed by id: two in one ms, either way
@@ -137,9 +139,11 @@ def test_the_pack_stays_within_its_budget_and_says_what_it_left_out(
 
     pack = _start(monkeypatch, work, MANAGER, "manager", "compact")
 
-    assert len(pack) <= 20_000, len(pack)
-    assert "s" * 4_000 in pack and "s" * 4_001 not in pack
-    assert f"… clipped at 4,000 chars; the rest is in {state}" in pack
+    assert len(pack) <= team_service.START_CAP, len(pack)
+    clipped = re.search(rf"… clipped at (\d+) chars; the rest is in {re.escape(str(state))}", pack)
+    assert clipped, pack
+    kept = int(clipped[1])
+    assert "s" * kept in pack and "s" * (kept + 1) not in pack and 100 < kept <= 4_000
     # Each task's line, ``  - #n tsk_… [todo] t047 xxx…``: found by the bracket before its title.
     # "t047 " alone is also the end of a random task id often enough (47 ids of twelve random
     # characters each: about one run in twenty), and read as a task the pack had left out

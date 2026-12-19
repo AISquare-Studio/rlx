@@ -28,7 +28,7 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -48,11 +48,11 @@ from aisquare.core import (
 from aisquare.core import program as prog
 from aisquare.core import spawn as spawn_core
 from aisquare.core.config import AccountsSettings, load_config
-from aisquare.core.injection import build_block, without_loaded_preferences
+from aisquare.core.injection import PREFERENCES_CAP, build_block, without_loaded_preferences
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.workspace import active_project
 from aisquare.models import ClaudeAccount, FleetAgent, FleetAgentStatus, ProjectInfo, TeamSession
-from aisquare.services import auto_mode, ci_augment, model_memory, quiet_compact
+from aisquare.services import auto_mode, ci_augment, ci_client, model_memory, quiet_compact
 from aisquare.services import claude_accounts as claude_accounts_service
 from aisquare.services import code as code_service
 from aisquare.services import explainability as explainability_service
@@ -144,7 +144,7 @@ def session_start_context(
         home = config_dir or adapter.config_dir(agents_core.home(), os.environ)
         entries = without_loaded_preferences(entries, adapter.instruction_files(home, cwd))
     _refresh_code_index(project)
-    block = build_block(entries, project) if entries else ""
+    block = build_block(entries, project, room=PREFERENCES_CAP) if entries else ""
     team_block = (
         team_service.hook_session_start(
             session_id,
@@ -156,7 +156,8 @@ def session_start_context(
             agent=agent,
             native_session_id=native_session_id,
             account=account,
-            reserve=len(block) + 2 if block else 0,
+            reserve=(team_service.hook_size(block) + 2 if block else 0)
+            + (_ci_instruction_size(session_id) if recorded else 0),
         )
         if session_id
         else ""
@@ -170,18 +171,38 @@ def session_start_context(
     # the agent is about to do, and the part it should weigh least. Not in a
     # directory nobody added while capture is off: its row would be a turn
     # tied to a project that does not exist.
+    least = "\n\n".join(part for part in (block, _REQUIREMENTS_BLOCK.sub("", team_block)) if part)
     instruction, retrieved = (
-        _session_start_ci(project, session_id, cwd, began=began, stored=stored)
+        _session_start_ci(
+            project,
+            session_id,
+            cwd,
+            began=began,
+            stored=stored,
+            room=team_service.HOOK_OUTPUT_CAP - team_service.hook_size(least) - 8,
+        )
         if recorded
         else ("", "")
     )
     joined = "\n\n".join(part for part in (block, team_block, instruction, retrieved) if part)
-    if len(joined) > team_service.HOOK_OUTPUT_CAP:
+    if team_service.hook_size(joined) >= team_service.HOOK_OUTPUT_CAP:
         # The CI parts come after the board and were not known when the requirements
         # block was sized: if the whole goes over the cap, the block goes, rather than
-        # Claude Code cutting the tail. The board and the rest stay as main had them.
+        # Claude Code showing a preview of it all. The board and the rest stay.
         joined = _REQUIREMENTS_BLOCK.sub("", joined)
     return joined
+
+
+def _ci_instruction_size(session_id: str) -> int:
+    """What the recall tool's standing instruction may take after the board, set aside before
+    the board is sized: nothing while the experiment is off, and never a raise. The switch
+    alone is asked: whether the server lists the tool is a request, made once, after."""
+    try:
+        if not ci_client.enabled():
+            return 0
+        return team_service.hook_size(ci_augment.instruction_for(session_id)) + 2
+    except Exception:
+        return 0
 
 
 #: The session start's requirements block (``briefs.session_requirements``), whole.
@@ -230,8 +251,13 @@ def _session_start_ci(
     *,
     began: datetime,
     stored: bool,
+    room: int,
 ) -> tuple[str, str]:
     """Consult CI at session start and RECORD the outcome; never raises.
+
+    What it retrieved is left out, and recorded as not injected, when it does not fit the
+    ``room`` the board left: over Claude Code's limit the agent would be shown a 2 KB preview
+    in place of it and the board both.
 
     The row is closed at creation — a session start is a call, not a turn.
     Nothing is written while the experiment is off or unconfigured: those
@@ -255,6 +281,13 @@ def _session_start_ci(
         )
         if not augmentation.configured:
             return "", ""
+        instruction = ""
+        if session_id and augmentation.descriptor and augmentation.descriptor.mcp_pull:
+            instruction = ci_augment.instruction_for(session_id)
+        used = team_service.hook_size(instruction) + team_service.hook_size(augmentation.block)
+        if augmentation.block and augmentation.rendered and used > room:
+            left_out = replace(augmentation.rendered, injected_chars=0, truncated=True)
+            augmentation = replace(augmentation, block="", rendered=left_out)
         if not stored:
             with store_session() as store:
                 project_service.capture(store, project)
@@ -263,9 +296,6 @@ def _session_start_ci(
             insights.record_turn(
                 augmentation.join_facts(session_id), session_id=session_id, project_id=project.id
             )
-        instruction = ""
-        if session_id and augmentation.descriptor and augmentation.descriptor.mcp_pull:
-            instruction = ci_augment.instruction_for(session_id)
         return instruction, augmentation.block
     except Exception:  # the experiment may never cost a session its context
         return "", ""

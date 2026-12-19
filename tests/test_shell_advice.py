@@ -394,6 +394,7 @@ ALLOWED: dict[str, str] = {
         "agent: the broker's refusal, read by the sandboxed agent"
     ),
     "services/store_broker.py::vet": "agent: the broker's refusal, read by the sandboxed agent",
+    "services/team.py::_agent_lists": "agent: the start pack an agent reads",
     "services/team.py::_assignment_lines": "agent: the assignment text an agent reads",
     "services/team.py::_delegated_board": "agent: the board text an agent reads",
     "services/team.py::_limited_text": (
@@ -405,7 +406,6 @@ ALLOWED: dict[str, str] = {
     "services/team.py::_render_delta": "agent: the board delta an agent reads",
     "services/team.py::_render_wakeup": "agent: the wake-up an agent reads",
     "services/team.py::_role_cycle": "agent: the role cycle an agent reads",
-    "services/team.py::_start_pack": "agent: the start pack an agent reads",
     "services/team.py::fleet_switches": (
         "data: each limited session's switch command; the board's chip says it only at a shell "
         "(cli/watch.py)"

@@ -18,6 +18,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A manager on a busy board starts with its whole briefing again.** Claude Code shows only a
+  2 KB preview of anything over 10,000 characters that rlx hands it at the start of a session,
+  and a manager's briefing could be twice that, so the manager often started without its open
+  tasks and its instructions. Every role's now fits. The instructions always come whole. Lists
+  that do not fit say how many lines were left out and which command shows them, and a
+  manager's own notes (`state.md`) come last, after its tasks.
 - **A Kimi Code account no longer asks Kimi for K3, which Kimi retired on 2026-12-18.** rlx
   stopped offering `k3` and `k3-256k`, and whatever still names one now runs `k3.1-pro`, the
   model [Kimi's notice](https://www.kimi.com/code/docs/en/kimi-code/models.html) names in their
