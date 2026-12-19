@@ -209,6 +209,31 @@ def test_the_first_frame_of_a_project_just_opened_is_already_the_agents(
     assert "prj_a" not in prose
 
 
+def test_a_manager_the_frame_lists_is_never_the_agent_beside_the_button(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The service says no manager (it answers apart from the frame): the tab opened on the
+    manager's row as an agent's, under "no manager yet", until the frame's turn came."""
+    manager = agent("manager", minute=0)
+    script["prj_a"] = [manager, agent("coder-1")]
+    assert stand_in([manager]) is None
+    views: list[str] = []
+    mounted = AgentView.on_mount
+
+    def recorded(self: AgentView) -> None:
+        views.append(self.status.agent.label)
+        mounted(self)
+
+    monkeypatch.setattr(AgentView, "on_mount", recorded)
+
+    async def go(pilot: Pilot[None]) -> None:
+        tab = await open_project(pilot)
+        assert tab.query_one("#manager-pane", TerminalPane).pane_id == "%9"
+
+    drive(go)
+    assert views == []
+
+
 @pytest.mark.parametrize(
     ("state", "said", "button"),
     [("exited", "alpha's manager exited (3)", "start"), ("paused", "is paused", "resume")],

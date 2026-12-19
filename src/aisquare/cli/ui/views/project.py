@@ -141,13 +141,16 @@ def stand_in(
     label, which is what a restart or a move leaves in its place; then the first active one, in
     the sidebar's order (``ordered_agents``). Active is the sidebar's ``ALIVE_STATES``, and a
     row with a pane to show (``shown_pane``): never one that exited, is lost or paused, or is
-    held as another server's. Nor the captain, whose row is on the home's board and whose view
-    is its own (``views.captain``), when the home is added as a project (D5).
+    held as another server's. Nor the manager, which has the tab itself: a row of one that a
+    frame listed, and the service no longer does, is not an agent beside the button. Nor the
+    captain, whose row is on the home's board and whose view is its own (``views.captain``),
+    when the home is added as a project (D5).
     """
     active = [
         status
         for status in ordered_agents(agents)
-        if status.state in ALIVE_STATES
+        if status.agent.label != fleet_service.MANAGER_LABEL
+        and status.state in ALIVE_STATES
         and status.agent.ended_at is None
         and shown_pane(status) is not None
     ]
@@ -213,8 +216,8 @@ class ManagerTab(Vertical):
         self.named = named
         """Whether the header names the agent (``views.agent.info_line``'s ``named``), as the
         shell's accounts read last handed it."""
-        self.agents: Sequence[FleetAgentStatus] = ()
-        """The project's agents, as the shell's last frame had them."""
+        self.agents: Sequence[FleetAgentStatus] | None = None
+        """The project's agents, as the shell's last frame had them; ``None`` with no frame yet."""
         self.beside: AgentView | None = None
         """The agent shown while the project has no manager (NM1), ``None`` while none is."""
         self._left: list[AgentView] = []
@@ -246,7 +249,15 @@ class ManagerTab(Vertical):
         yield bar.row
 
     def on_mount(self) -> None:
-        self.refresh_from_service()
+        if self.agents is None:
+            self.refresh_from_service()
+        else:  # handed before the mount, so its first paint is the frame's
+            self.show_frame(self.agents)
+
+    def show_frame(self, agents: Sequence[FleetAgentStatus]) -> None:
+        """The shell's fresh frame of the project's agents: its manager, or an agent meanwhile."""
+        self.agents = agents
+        self.show(manager_status(agents), exited=exited_manager(agents))
 
     def show_usage(self, usage: Mapping[AccountKey, float]) -> None:
         """The accounts' session use from the shell's headroom read — never the 2 s tick."""
@@ -380,17 +391,17 @@ class ManagerTab(Vertical):
         restart ends may have been read before it, and without the row in it the tab went to
         another agent and stayed there.
         """
-        view = self.beside
+        view, agents = self.beside, self.agents or ()
         if view is None:
-            return stand_in(self.agents)
+            return stand_in(agents)
         shown = view.status.agent
-        same = next((s for s in self.agents if s.agent.id == shown.id), view.status)
+        same = next((s for s in agents if s.agent.id == shown.id), view.status)
         if self._kept(view):
             return same
         started, self._restarted = self._restarted, None
-        if started is not None and all(s.agent.id != started.id for s in self.agents):
+        if started is not None and all(s.agent.id != started.id for s in agents):
             return same
-        return stand_in(self.agents, started or shown)
+        return stand_in(agents, started or shown)
 
     @on(AgentRestarted)
     def _beside_restarted(self, event: AgentRestarted) -> None:
@@ -602,11 +613,10 @@ class ProjectView(TabbedContent):
         lands then.
         """
         self._fleet_paused = fleet_paused
-        self.manager_tab.agents = list(agents)  # before mount too: its first paint is the agent's
         if not self.query(ManagerTab):
-            self._pending = list(agents)
+            self._pending = self.manager_tab.agents = list(agents)
             return
-        self.manager_tab.show(manager_status(agents), exited=exited_manager(agents))
+        self.manager_tab.show_frame(list(agents))
         for settings in self.query(SettingsView):
             settings.show_agents(agents, fleet_paused=fleet_paused)
         for board in self.query(BoardPanel):
