@@ -518,6 +518,4 @@ def test_a_refresh_that_fails_keeps_the_figure_and_the_cli_says_the_try_failed(
 
 def test_the_managers_cycle_says_figures_are_used_and_headroom_is_left() -> None:
     cycle = " ".join(harness.role_cycle("manager", "abcd1234", fleet=unscoped))
-    assert (
-        "figures are the share USED (40% used = 60% left)." in cycle
-    )
+    assert "figures are the share USED (40% used = 60% left)." in cycle
