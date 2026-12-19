@@ -1385,6 +1385,26 @@ _CLEANUP = (
 _CLEANS_UP = frozenset({"coder", "runner", "tester", "reviewer", "validator", "ui-tester"})
 
 
+#: Said to every role (GS1): Claude Code draws its suggested next prompt, and its hints,
+#: faint (dark themes) or grey (light ones) after the prompt mark, and a plain ``tmux
+#: capture-pane -p`` shows them as text typed and not sent. Managers reading a sub-agent's
+#: pane so logged it as the owner's decision, held off typing, called it tampering and told
+#: the owner to press Enter on it. ``fleet peek`` writes them out as Claude Code's, or says
+#: it cannot tell.
+_SUGGESTION_SAID = (
+    "Faint or grey text after the \u276f in a Claude Code input box is Claude Code's own",
+    "suggestion or hint, not the owner's words. Read another agent's pane with",
+    "`{peek} <label>`, which says which is which (or that it cannot tell), not raw",
+    "`tmux capture-pane`.",
+)
+#: The captain's, who has no shell: its ``read_pane`` writes them out, or says it could not.
+_SUGGESTION_SAID_TO_THE_CAPTAIN = (
+    "A pane line that reads (Claude Code suggests: …, not typed) or (Claude Code's hint: …,",
+    "not typed) is text Claude Code drew itself, not the owner's words; a read's `unread`",
+    "(a since's `pane_unread`) says when that could not be told.",
+)
+
+
 FleetCommand = Callable[[str], str]
 """``aisquare fleet <verb> --project <the project>`` for a verb: what a cycle tells an agent
 to run names its own project (``services.project.fleet_command``). Alone, a fleet command
@@ -1458,6 +1478,8 @@ def role_cycle(
         core = [*core, *_GATE_LINE]
     if role in _CLEANS_UP:
         core = [*core, *(line.format(reap=fleet("reap")) for line in _CLEANUP)]
+    said = _SUGGESTION_SAID_TO_THE_CAPTAIN if experimental.captain_role(role) else _SUGGESTION_SAID
+    core = [*core, *(line.format(peek=fleet("peek")) for line in said)]
     merge_said = any("merge" in line.lower() for line in core)
     return [*core, *_lane_rule(role, session_short_id, merge_said=merge_said, fleet=fleet)]
 

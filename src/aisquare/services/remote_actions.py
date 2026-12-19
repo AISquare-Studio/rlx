@@ -1024,12 +1024,43 @@ def action_screen_dialog(agent: FleetAgent, server: TmuxServer | None = None) ->
     return pane_screen.typing_refused(agent, lines)
 
 
+def action_input_held(agent: FleetAgent, server: TmuxServer | None = None) -> str | None:
+    """What ``agent``'s own input box holds that keys and their Enter would join or run
+    (``captain.screen.input_held``: Claude Code's shell mode, a mark no reader here knows, a
+    draft), or ``None``; ``None`` for a screen tmux will not show, as :func:`action_screen_dialog`
+    reads one."""
+    from aisquare.core.tmux import TmuxError
+    from aisquare.services import fleet as fleet_service
+    from aisquare.services.captain import screen as pane_screen
+
+    try:
+        on = server if server is not None else fleet_service.server_of(agent)
+        lines = on.capture(agent.pane_id).lines
+    except TmuxError:
+        return None
+    return pane_screen.input_held(agent, lines)
+
+
+def action_held_sentence(label: str, held: str) -> str:
+    """409 ``input_held``'s sentence: what the agent's input box holds and the way on."""
+    from aisquare.services.captain import screen as pane_screen
+
+    if held == pane_screen.DRAFT_HELD:
+        return (
+            f"{label} has unsent text in its input box; send or clear it, then send again — "
+            "nothing was sent"
+        )
+    return f"{label}: {held}; clear its input box, then send again — nothing was sent"
+
+
 def action_keys_guard(target: ProjectInfo, label: str, pin: str) -> None:
     """``send-keys`` with ``dialog_guard``: nothing is typed unless the agent's pane is at
     rest (:func:`action_at_rest`) and the agent is not parked on its usage limit. 409
     ``dialog_open`` while anything typed may answer a dialog (:func:`action_may_answer`),
-    ``agent_busy`` while the agent is at work or limited, and ``not_agent`` for a pane
-    the agent is not running.
+    ``input_held`` while its input box holds what the keys would join or run
+    (:func:`action_input_held`: Claude Code's shell mode, where an Enter ran the owner's ``!``
+    draft as a command, or a draft, GS1's review, round 3), ``agent_busy`` while the agent is
+    at work or limited, and ``not_agent`` for a pane the agent is not running.
 
     For a sender that does not see the pane: the page's Transcript tab, whose Send
     types its text and then Enter, ⏎ being on by default. Into a permission prompt
@@ -1054,6 +1085,9 @@ def action_keys_guard(target: ProjectInfo, label: str, pin: str) -> None:
     showing = action_screen_dialog(agent)
     if showing is not None:
         raise action_prompt_up(label, showing)
+    held = action_input_held(agent)
+    if held is not None:
+        raise RequestError(409, "input_held", action_held_sentence(label, held))
     if remote_needs.needs_tool_pending(snap):
         raise RequestError(
             409,
@@ -1179,6 +1213,16 @@ def action_paste(
             up.error,
             sent + up.message,
             audit=trail(f"delivered=no{escape} failed=dialog_open") if interrupted else None,
+        )
+    # Nor into Claude Code's shell mode, where the text and its Enter would run as a shell
+    # command (GS1): the draft guard above reads a draft there, and an empty `!` box is none.
+    held = action_input_held(agent, server)
+    if held is not None:
+        raise RequestError(
+            409,
+            "input_held",
+            sent + action_held_sentence(label, held),
+            audit=trail(f"delivered=no{escape} failed=input_held") if interrupted else None,
         )
     from aisquare.services.captain import screen as pane_screen
 

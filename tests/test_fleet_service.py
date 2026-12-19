@@ -783,6 +783,29 @@ def tmux(monkeypatch: pytest.MonkeyPatch) -> FakeTmux:
     return fake
 
 
+@pytest.fixture
+def claude_box(tmux: FakeTmux) -> FakeTmux:
+    """``tmux``, its panes running the agent drawing Claude Code's idle input box where the test
+    drew nothing (:attr:`FakeTmux.draws_box`): rlx types into no Claude Code pane whose box it
+    cannot find (GS1), and a pane showing nothing at all shows none. For a test that types
+    into a waiting Claude Code agent and draws no screen of its own."""
+    tmux.draws_box = True
+    return tmux
+
+
+def _comes_up_as_claude(tmux: FakeTmux, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every pane the fleet asks after runs Claude Code from then on, as an agent that came up
+    does, and under :attr:`FakeTmux.draws_box` draws its idle input box: rlx types a spawn's
+    prompt into no Claude Code pane whose box it cannot find (GS1)."""
+    original = tmux.pane_facts
+
+    def up(pane_id: str) -> PaneFacts | None:
+        tmux.set_command(pane_id, "claude")
+        return original(pane_id)
+
+    monkeypatch.setattr(tmux, "pane_facts", up)
+
+
 _STARTED_SINCE = fleet_service._started_since
 
 #: Claude Code 2.1.300's folder-trust dialog in a 120x40 tmux pane (measured): no hook
@@ -2072,10 +2095,12 @@ def test_a_spawn_with_no_prompt_types_nothing(
     clock: FakeClock,
     claude_on_path: Path,
     project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The negative control of main 0.9.2's test_spawn_types_the_prompt_once_the_agent_is_up,
     which its replacement above dropped (R1 of #113's release): a spawn given no prompt
-    types nothing, beside one given a prompt, which types it."""
+    types nothing, beside one given a prompt, which types it once the agent is up at its box."""
+    _comes_up_as_claude(tmux, monkeypatch)
     _coder(project)
     assert tmux.typed == [], "no prompt, nothing typed"
     prompted = _coder(project, prompt="start on tsk_1")
@@ -2245,6 +2270,7 @@ def test_a_claude_spawn_slow_to_start_with_no_dialog_waits_on_for_it(
     assert _events(project, "note") == ["start on tsk_1"]
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_a_claude_spawn_the_board_cannot_see_start_types_once_it_is_up_never_at_a_dialog(
     tmux: FakeTmux,
     session_start_for_real: None,
@@ -2284,7 +2310,10 @@ def test_a_claude_spawn_the_board_cannot_see_start_types_once_it_is_up_never_at_
     def answered_on_the_third_look(pane_id: str) -> list[str]:
         nonlocal reads
         reads += 1
-        tmux.screens[pane_id] = TRUST_DIALOG if reads < 3 else []
+        if reads < 3:
+            tmux.screens[pane_id] = TRUST_DIALOG
+        else:
+            tmux.screens.pop(pane_id, None)  # answered: Claude Code draws its idle box
         return real_screen(pane_id)
 
     monkeypatch.setattr(tmux, "screen_text", answered_on_the_third_look)
@@ -2365,6 +2394,7 @@ def test_spawn_prompt_waits_out_the_pane_before_its_exec(
     assert tmux.typed == [(pane, "paste", "hello"), (pane, "key", "Enter")]
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_spawn_prompt_stops_waiting_at_the_timeout_and_types_anyway(
     tmux: FakeTmux,
     typed_first_lines: FakeTmux,
@@ -3237,6 +3267,7 @@ def test_an_agents_tell_cannot_type_a_setting_command(
     assert tmux.typed == [] and _events(project, "note") == []
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_a_message_that_only_mentions_a_setting_command_goes_through(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3291,6 +3322,7 @@ def test_the_owners_and_the_captains_spawn_may_open_with_a_setting_command(
     assert agent.first_prompt == "pending"
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_the_owner_and_the_captain_may_tell_an_agent_a_model_command(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3349,6 +3381,7 @@ def test_a_hand_over_starts_what_the_agent_runs_now_and_leaves_the_pick(
 
 @pytest.mark.parametrize("frontmatter", ["model", "effort"])
 @pytest.mark.parametrize("route", ["tell", "spawn", "owner"])
+@pytest.mark.usefixtures("claude_box")
 def test_a_custom_commands_frontmatter_is_one_turns_and_never_the_pick(
     tmux: FakeTmux,
     claude_on_path: Path,
@@ -5455,6 +5488,7 @@ def test_the_pure_name_rules() -> None:
 # --- tell ----------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_tell_types_into_a_waiting_agent(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -5509,6 +5543,7 @@ def test_tell_from_under_a_hub_nobody_added_files_the_note_where_the_agent_reads
     assert tmux.typed == []
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_tell_falls_back_to_a_note_when_tmux_cannot_type(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -5522,6 +5557,7 @@ def test_tell_falls_back_to_a_note_when_tmux_cannot_type(
 
 
 @pytest.mark.parametrize("timed_out", [False, True], ids=["refused", "timed out"])
+@pytest.mark.usefixtures("claude_box")
 def test_tell_whose_enter_did_not_go_through_leaves_the_text_at_its_prompt_and_files_no_note(
     tmux: FakeTmux,
     claude_on_path: Path,
@@ -5621,6 +5657,7 @@ def test_a_chain_of_writes_says_what_went_in_before_the_one_that_did_not() -> No
     assert "it may still arrive, and send it" in waits.said("coder-1", press="press Enter")
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_tell_says_a_paste_that_timed_out_may_be_typed_as_well_as_noted(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5642,6 +5679,7 @@ def test_tell_says_a_paste_that_timed_out_may_be_typed_as_well_as_noted(
     assert _events(project, "note") == ["please rebase"]
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_a_tell_whose_paste_timed_out_is_maybe_when_its_store_is_locked(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5669,6 +5707,7 @@ def test_a_tell_whose_paste_timed_out_is_maybe_when_its_store_is_locked(
     assert result.how.endswith("It was not filed as a board note: database is locked"), result.how
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_a_tell_whose_paste_timed_out_is_maybe_when_its_note_cannot_be_filed(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5698,6 +5737,7 @@ def test_a_tell_whose_paste_timed_out_is_maybe_when_its_note_cannot_be_filed(
         fleet_service.tell(project, "coder-1", "please rebase", sender="nope")
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_tell_does_not_type_into_a_pane_that_is_not_the_agent_yet(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -5754,11 +5794,13 @@ def test_a_fresh_claude_agent_waits_at_its_prompt_from_its_session_start(
     team_service.hook_session_start(agent.session_id, project.root, "startup")
     _started(agent)  # the same hook's word in its launch record (`launch_seal.observe`)
     assert fleet_service.status_of(agent).state == "waiting"
+    tmux.draws_box = True  # at its prompt: Claude Code's idle input box (GS1)
     told = fleet_service.tell(project, "coder-1", "please rebase")
     assert told.delivered and tmux.typed == [
         (agent.pane_id, "paste", "please rebase"),
         (agent.pane_id, "key", "Enter"),
     ]
+    tmux.draws_box = False  # the told line sent: the board's words decide from here
     # Its first prompt makes it work, and brings the note left at the dialog; a
     # compaction, mid-turn as often as not, keeps it working.
     first = team_service.hook_prompt_heartbeat(agent.session_id, project.root)
@@ -5809,6 +5851,7 @@ def test_a_first_prompt_submitted_while_its_session_start_runs_keeps_it_working(
 
 
 @pytest.mark.parametrize("unseen", ["board off", "--continue"])
+@pytest.mark.usefixtures("claude_box")
 def test_tell_types_into_a_waiting_claude_agent_whose_start_the_board_cannot_see(
     tmux: FakeTmux,
     claude_on_path: Path,
@@ -5856,6 +5899,7 @@ def test_tell_types_into_a_waiting_claude_agent_whose_start_the_board_cannot_see
 
 
 @pytest.mark.parametrize("left", ["ended by its SessionEnd", "killed, last seen before"])
+@pytest.mark.usefixtures("claude_box")
 def test_tell_waits_for_a_resumed_claude_agents_own_start(
     left: str,
     tmux: FakeTmux,
@@ -5936,6 +5980,7 @@ def test_tell_waits_for_a_resumed_agent_whose_predecessor_is_ended_after_its_lau
 
 
 @pytest.mark.parametrize("ended_by", ["team prune", "a /clear it was not moved off"])
+@pytest.mark.usefixtures("claude_box")
 def test_tell_types_into_a_started_agent_whose_session_has_since_ended(
     ended_by: str,
     tmux: FakeTmux,
@@ -5985,12 +6030,13 @@ def _quoting(hint: str) -> list[str]:
 @pytest.mark.parametrize(
     ("output", "dialog"),
     [
-        (_quoting("Enter to confirm · Esc to cancel"), TRUST_DIALOG),
-        (_quoting("enter to confirm · esc to cancel"), TRUST_DIALOG_2_1_341),
+        ([*_quoting("Enter to confirm · Esc to cancel"), *INPUT_BOX], TRUST_DIALOG),
+        ([*_quoting("enter to confirm · esc to cancel"), *INPUT_BOX], TRUST_DIALOG_2_1_341),
         (captain_screens.REPLY_QUOTING_2_1_341, TRUST_DIALOG_2_1_341),
     ],
     ids=["as-2-1-300-writes-it", "as-2-1-341-writes-it", "a-reply-over-the-box-2-1-341"],
 )
+@pytest.mark.usefixtures("claude_box")
 def test_tell_types_past_the_dialogs_words_in_the_agents_own_output(
     output: list[str],
     dialog: list[str],
@@ -6002,8 +6048,9 @@ def test_tell_types_past_the_dialogs_words_in_the_agents_own_output(
     """Review r5 of #113, finding 8: the dialog's phrase anywhere on the screen read as the
     dialog — an agent the board cannot see start (``--continue``) that opened this repo's
     tests or docs was never typed into. The dialog's own row is its last line. And in any case
-    (CC1, the review of #924, MINOR 1): 2.1.341's lower-case words, quoted in the output or
-    said in a reply over the idle box, are typed past, while its dialog itself is not."""
+    (CC1, the review of #924, MINOR 1): 2.1.341's lower-case words, quoted in the output over
+    the idle box or said in a reply over it, are typed past, while its dialog itself is
+    not."""
     agent = _coder(project, agent_args=["--continue"])
     tmux.set_command(agent.pane_id, "claude")
     tmux.printed(agent.pane_id, ago=timedelta(minutes=1))
@@ -6016,6 +6063,7 @@ def test_tell_types_past_the_dialogs_words_in_the_agents_own_output(
     assert not fleet_service.tell(project, agent.label, "please rebase").delivered
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_a_fresh_claude_manager_is_nudged_before_its_first_prompt(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -6034,6 +6082,7 @@ def test_a_fresh_claude_manager_is_nudged_before_its_first_prompt(
     ]
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_tell_files_a_note_for_a_held_row_rather_than_type_into_the_pane_under_its_id(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -6082,6 +6131,7 @@ def _preface(name: str, *, replaces: str | None = None) -> str:
     return f"rlx: the operator attached persona {name} to you — it applies from now on{tail}"
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_attaching_to_a_waiting_agent_records_it_and_types_the_briefing(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -6152,6 +6202,7 @@ def test_attaching_to_an_unknown_label_is_no_such_agent(
     assert _events(project, "persona_attached") == []
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_replacing_a_persona_records_the_new_one_and_the_preface_names_the_old(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -6291,6 +6342,7 @@ def _timed_input(
     return seen
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_a_claude_code_tell_and_typed_prompt_are_one_bracketed_paste_then_one_enter_as_0_9_2s(
     tmux: FakeTmux,
     typed_first_lines: FakeTmux,
@@ -6312,6 +6364,7 @@ def test_a_claude_code_tell_and_typed_prompt_are_one_bracketed_paste_then_one_en
     typed = _timed_input(tmux, clock, monkeypatch)
 
     assert fleet_service.tell(project, "coder-1", "please rebase").delivered
+    _comes_up_as_claude(tmux, monkeypatch)
     fleet_service.spawn(project, "coder", worktree=False, prompt="start on tsk_1")
 
     assert [(kind, text) for kind, text, _ in typed] == [
@@ -6324,6 +6377,7 @@ def test_a_claude_code_tell_and_typed_prompt_are_one_bracketed_paste_then_one_en
         assert round(entered_at - typed_at, 9) == 0.1, "0.9.2's Enter, 0.1 s after the paste"
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_a_claude_code_managers_nudge_and_a_typed_line_are_one_paste_then_one_enter_as_0_9_2s(
     tmux: FakeTmux,
     clock: FakeClock,
@@ -7509,6 +7563,7 @@ def test_a_row_on_a_socket_tmux_reached_is_held_only_as_another_servers(
         assert [agent.exit_status for agent in report.stopped] == [0], "its own /exit"
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_every_path_that_types_into_or_shows_a_pane_refuses_a_held_rows_id(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -7965,6 +8020,7 @@ def test_a_fleet_agents_cycle_names_its_own_project_under_a_hub(
         "switch",
         "stop",
         "reap",
+        "peek",  # GS1: every cycle names it for reading another agent's pane
     }
     assert all(command.endswith(f"--project {stored.codename}") for command in commands), commands
     assert team_project(hub).id not in board
@@ -9720,6 +9776,7 @@ def test_under_a_hub_a_manager_launched_by_hand_defers_its_wake_to_nobody_else(
     assert hubbed.woken == [hubbed.fleet.id], "a manager with a row still wakes its own"
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_a_nudge_wakes_a_manager_only_for_a_write_on_the_board_it_reads(hubbed: _Hubbed) -> None:
     """Review of #259, round 26, 4/11: a write woke the manager of the writer's row's project
     whatever board that manager reads. Spawned from ``asq`` under the hub, the manager reads
@@ -9753,6 +9810,7 @@ def test_a_nudge_wakes_a_manager_only_for_a_write_on_the_board_it_reads(hubbed: 
 
 
 @pytest.mark.parametrize("writer", ["the coder's task done", "the manager's deferred Stop"])
+@pytest.mark.usefixtures("claude_box")
 def test_under_a_hub_a_waiting_manager_is_woken_by_its_coders_writes_and_its_own_stop(
     hubbed: _Hubbed, writer: str
 ) -> None:
@@ -11629,6 +11687,7 @@ def _behind_a_stranger(
     return coder, stranger
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_every_read_asks_a_row_of_the_server_at_the_path_it_recorded(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -14412,6 +14471,7 @@ def test_reap_leaves_live_agents_alone(
     assert [s.agent.id for s in fleet_service.list_agents(project)] == [coder.id]
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_reap_nudges_a_waiting_manager_when_an_agent_exits(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -15859,6 +15919,7 @@ def test_a_scheduled_managers_routine_news_types_nothing_and_keeps_no_stop(
         "prompt_unsent",
     ],
 )
+@pytest.mark.usefixtures("claude_box")
 def test_each_urgent_kind_wakes_a_scheduled_manager_at_once(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, kind: str, path: str
 ) -> None:
@@ -15915,6 +15976,7 @@ def test_each_urgent_kind_wakes_a_scheduled_manager_at_once(
     assert said in delivered
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_a_question_behind_pages_of_results_wakes_a_scheduled_manager_at_once(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -15938,6 +16000,7 @@ def test_a_question_behind_pages_of_results_wakes_a_scheduled_manager_at_once(
     assert team_service.hook_stop(manager, project.root) is None
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_held_routine_news_is_typed_once_when_due(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -15980,6 +16043,7 @@ def test_two_tickers_sending_one_held_wake_type_it_once(
 
 
 @pytest.mark.parametrize("minutes", [None, "0", "30"])
+@pytest.mark.usefixtures("claude_box")
 def test_routine_news_falls_due_after_its_minutes_15_unless_set(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, minutes: str | None
 ) -> None:
@@ -16032,6 +16096,7 @@ def test_manager_policy_command_sets_reads_and_warns_about_zero(project: Project
 
 
 @pytest.mark.parametrize("wake", [None, "every_write"])
+@pytest.mark.usefixtures("claude_box")
 def test_every_write_still_wakes_for_a_result_debounced(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, wake: str | None
 ) -> None:
@@ -16104,6 +16169,7 @@ def test_a_scheduled_managers_delta_stays_under_the_hook_output_cap(
     assert decision is None, "the rest is routine, not due: held for its next page"
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_team_standby_holds_with_tasks_in_flight_and_urgent_news_still_wakes(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -16157,6 +16223,7 @@ def test_the_standby_watch_infers_still_ends_when_work_is_in_flight(
         assert team_service.standby_of(store, session) is None
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_a_scheduled_manager_in_standby_gets_no_routine_wake_when_due(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -16192,6 +16259,7 @@ def test_watch_sends_only_a_scheduled_managers_held_wake(
 
 @pytest.mark.parametrize("producer", ["id", "alias", "person", "watch"])
 @pytest.mark.parametrize("path", ["pane", "stop"])
+@pytest.mark.usefixtures("claude_box")
 def test_scheduled_managers_on_one_hub_wake_only_for_their_own(
     hubbed: _Hubbed, tmp_path: Path, producer: str, path: str
 ) -> None:
@@ -16280,6 +16348,7 @@ def test_a_turn_end_holds_the_routine_news_its_prompt_left_for_the_next_page(
         assert [row.session_id for row in fleet_service.deferred_nudge_targets(store)] == [manager]
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_nudge_types_one_fixed_line_into_a_waiting_manager(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -16293,6 +16362,7 @@ def test_nudge_types_one_fixed_line_into_a_waiting_manager(
     assert "task_review" not in NUDGE_TEXT, "the nudge carries nothing; the delta does"
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_the_nudge_a_manager_reads_names_rlx(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -16305,6 +16375,7 @@ def test_the_nudge_a_manager_reads_names_rlx(
     assert tmux.typed[-1] == (manager.pane_id, "key", "Enter")
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_nudge_is_debounced_through_team_meta(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -16330,6 +16401,7 @@ def test_nudge_never_touches_a_manager_that_is_not_waiting(
     assert tmux.typed == []
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_nudge_refuses_a_stale_waiting_row_that_ls_and_tell_call_working(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -16364,6 +16436,7 @@ def test_nudge_refuses_a_stale_waiting_row_that_ls_and_tell_call_working(
     ]
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_nudge_reads_the_panes_last_output_in_its_facts(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -17843,6 +17916,7 @@ def test_shutdown_all_spares_the_session_of_a_row_it_leaves_live(
 # --- review r9 of #113: the residuals outside the sandbox-write class --------------------
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_what_the_fleet_types_carries_no_control_characters(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -18084,6 +18158,7 @@ def test_stopping_a_row_ended_while_it_runs_announces_its_exit(
     assert nudged == []
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_tell_reads_its_launch_record_once(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -20059,6 +20134,7 @@ def test_a_window_tmux_would_not_size_still_runs_and_the_receipt_says_why(
 # --- #138: a dead pane is recorded on every read; restart brings the agent back ----------
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_a_listing_records_a_dead_pane_as_ended_and_keeps_the_row_while_its_window_lingers(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -20700,6 +20776,7 @@ def test_a_pinned_row_is_never_mistaken_for_the_agent_that_took_its_label(
     assert (new.pane_id, "literal", "/exit") in tmux.typed
 
 
+@pytest.mark.usefixtures("claude_box")
 def test_a_pinned_switch_or_tell_never_reaches_the_agent_that_took_its_label(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
@@ -22167,6 +22244,7 @@ def test_restarting_an_agent_whose_pane_vanished_announces_it_but_wakes_no_manag
 
 
 @pytest.mark.parametrize("gone", ["dead", "vanished"])
+@pytest.mark.usefixtures("claude_box")
 def test_a_restart_whose_replacement_never_starts_wakes_the_manager_it_held_back(
     tmux: FakeTmux,
     claude_on_path: Path,

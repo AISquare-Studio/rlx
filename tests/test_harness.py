@@ -15,7 +15,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.ui import icons
-from aisquare.core import harness
+from aisquare.core import experimental, harness
 from tests.cycles import MANAGER_MERGE_RULE, unscoped
 from tests.projects import add_project
 
@@ -217,10 +217,16 @@ def test_every_first_class_cycle_ends_with_its_own_lane_rule() -> None:
         assert "Instead:" in text, role
         assert "if the human insists" in text, role
         # the paragraph is three lines and reads only the reader's own trigger; a role
-        # that works in a checkout is told to clean up first (``_CLEANUP``)
+        # that works in a checkout is told to clean up first (``_CLEANUP``), and every role
+        # what Claude Code's faint suggestion is (GS1), the captain in its own words
         cleanup = len(harness._CLEANUP) if role in harness._CLEANS_UP else 0
+        said = len(
+            harness._SUGGESTION_SAID_TO_THE_CAPTAIN
+            if experimental.captain_role(role)
+            else harness._SUGGESTION_SAID
+        )
         core = harness._role_cycle_core(role, "abcd1234", fleet=unscoped)
-        assert len(lines) - len(core) == cleanup + 3, role
+        assert len(lines) - len(core) == cleanup + said + 3, role
         for other, (other_trigger, _) in harness._LANE.items():
             if other_trigger != trigger:
                 assert other_trigger not in text, (role, other)
@@ -266,7 +272,8 @@ def test_the_boards_cycles_name_their_project_in_every_fleet_command() -> None:
     `aisquare fleet reap`, and spawn, tell and switch, each without ``--project``. Alone, a
     fleet command acts on the active project, the machine-wide pin before the working
     directory, so once the human pinned another project in some shell, the manager spawned,
-    stopped and reaped there. The board builds each with its own project."""
+    stopped and reaped there. The board builds each with its own project; GS1's ``peek``, which
+    every cycle names for reading another agent's pane, too."""
     from datetime import UTC, datetime
 
     from aisquare.models import ProjectInfo, TeamSession
@@ -289,7 +296,7 @@ def test_the_boards_cycles_name_their_project_in_every_fleet_command() -> None:
     verbs = re.findall(r"aisquare fleet (\S+)( --project calm-otter)?", manager)
     # `fleet adopt` (#290) takes no --project: the conversation's own directory names it.
     scoped = [(verb, named) for verb, named in verbs if verb != "adopt"]
-    assert {verb for verb, _named in scoped} == {"spawn", "tell", "switch", "stop", "reap"}
+    assert {verb for verb, _named in scoped} == {"spawn", "tell", "switch", "stop", "reap", "peek"}
     assert all(named for _verb, named in scoped), verbs
     assert "`aisquare fleet adopt --list`" in manager
     assert "`aisquare fleet spawn --project calm-otter tester --task <id> --as abcd1234`" in manager

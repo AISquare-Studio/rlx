@@ -36,7 +36,7 @@ import re
 from collections.abc import Callable, Sequence
 
 from aisquare.core.agent_adapters import recorded_adapter
-from aisquare.core.agent_adapters.types import AgentScreen, ScreenPrompt, screen_of
+from aisquare.core.agent_adapters.types import AgentScreen, PaneText, ScreenPrompt, screen_of
 from aisquare.models import FleetAgent
 from aisquare.services.delivery import holds
 
@@ -108,6 +108,77 @@ def prompt_showing(agent: FleetAgent, lines: Sequence[str]) -> ScreenPrompt | No
     screen = _screen(agent)
     read = screen.screen_prompt if screen is not None else None
     return read(strip_escapes(lines)) if read is not None else None
+
+
+def pane_as_text(agent: FleetAgent, lines: Sequence[str]) -> PaneText:
+    """``agent``'s pane (``lines``, as captured) as text for one who cannot see its styles, one
+    row per row (``AgentScreen.shown_on_screen``, GS1): Claude Code's suggested next prompt
+    and its hints written out as what they are, never as words after its prompt that read as
+    typed and unsent, or why they could not be told; any other agent's rows, and one this
+    install does not know, with their escapes stripped."""
+    screen = _screen(agent)
+    read = screen.shown_on_screen if screen is not None else None
+    if read is not None:
+        return read(lines)
+    return PaneText([PANE_ESCAPES.sub("", line).rstrip() for line in lines])
+
+
+def input_unsafe(agent: FleetAgent, lines: Sequence[str]) -> str | None:
+    """Why no text may be typed into ``agent``'s own input on its pane (``lines``, as
+    captured), in plain words, or ``None`` (``AgentScreen.unsafe_on_screen``, GS1): Claude
+    Code's box in its shell mode, where typed words run as a shell command, a mark no reader
+    here knows, or no box found. Any other agent's, and one this install does not know, reads
+    none: their own readiness is what they are typed by."""
+    screen = _screen(agent)
+    read = screen.unsafe_on_screen if screen is not None else None
+    return read(lines) if read is not None else None
+
+
+def input_held(agent: FleetAgent, lines: Sequence[str], *, draft: bool = True) -> str | None:
+    """What ``agent``'s own input on its pane (``lines``, as captured) holds that a keystroke, an
+    Enter or an exit command would join or run, in plain words, or ``None`` (GS1's review, round
+    3): Claude Code's box in its shell mode or under a mark no reader here knows
+    (:func:`input_unsafe`), or, with ``draft``, text in its box (``AgentScreen.input_on_screen``:
+    its own suggestion and hints are no text). No box found is none of these: a dialog of its own
+    draws none, and what reads dialogs reads it (:func:`typing_refused`). Its stop, Remote's
+    send-keys with ``dialog_guard`` and the captain's Enter ask it.
+
+    Asked only of an agent whose screen says where typed words go
+    (``AgentScreen.unsafe_on_screen``, Claude Code's), whose box reader tells a draft from a
+    dialog. Codex's composer reader reads its own dialogs' highlighted option (U+203A) as text in
+    its composer, so a Codex screen reads none here and is left to its dialog readers: its stop
+    presses its dismiss key or kills, as measured (``fleet._exit_withheld``). One this install
+    does not know reads none either."""
+    from aisquare.core.claude_screen import NO_BOX_REFUSED
+
+    screen = _screen(agent)
+    if screen is None or screen.unsafe_on_screen is None:
+        return None
+    unsafe = screen.unsafe_on_screen(lines)
+    if unsafe is not None and unsafe != NO_BOX_REFUSED:
+        return unsafe
+    read = screen.input_on_screen if unsafe is None else None
+    if draft and read is not None and (read(lines) or "").strip():
+        return DRAFT_HELD
+    return None
+
+
+def text_unsafe(agent: FleetAgent, text: str) -> str | None:
+    """Why ``text`` is never typed into ``agent``'s own input, in plain words, or ``None``:
+    one that starts with ``!`` turns Claude Code's empty input box into its shell mode as it is
+    pasted, and its Enter runs it as a shell command (``claude_screen.text_unsafe``, GS1).
+    Asked of an agent whose screen says where typed words go (``AgentScreen.unsafe_on_screen``,
+    Claude Code's); any other reads none."""
+    screen = _screen(agent)
+    if screen is None or screen.unsafe_on_screen is None:
+        return None
+    from aisquare.core.claude_screen import text_unsafe as starts_shell_mode
+
+    return starts_shell_mode(text)
+
+
+DRAFT_HELD = "it has unsent text in its input box"
+"""What :func:`input_held` says of a draft in the agent's input box."""
 
 
 def reads_background(agent: FleetAgent) -> bool:

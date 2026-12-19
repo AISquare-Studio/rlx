@@ -293,7 +293,9 @@ def pane_refusal(agent: FleetAgent, lines: Sequence[str] | None = None) -> str |
     # By the pane's own agent (`screen.ready`: its input drawn, idle and empty where it reads
     # one).
     if not screen.ready(agent, lines):
-        return "it is not idle at its prompt"
+        # Its box in Claude Code's shell mode (a draft there is the owner's command), under a
+        # mark no reader knows, or not found, said as what it is (GS1).
+        return screen.input_unsafe(agent, lines) or "it is not idle at its prompt"
     # A draft Claude Code's box holds is named before someone typing, which the guard asks
     # first: a pane that shows both is a draft, as 0.9.0 said (review r23 of #113, nit).
     if claude_screen.composer_text(lines):
