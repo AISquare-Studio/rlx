@@ -186,7 +186,7 @@ def test_the_manager_cycle_keeps_state_in_a_file_and_rules_by_path() -> None:
         )
     )
     assert "Keep your state in /s.md; rewrite it (≤ 4,000 chars: goal ·" in cycle
-    assert "never\npaste them inline." in cycle
+    assert "cite them by path, never paste them inline." in cycle
     coder = "\n".join(
         harness.role_cycle("coder", "bbbb2222", fleet=lambda verb: verb, state_file="/s.md")
     )

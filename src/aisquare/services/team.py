@@ -5912,6 +5912,7 @@ def _render_board(
         # read them — a store read and a directory scan — for a board on one
         # account, which prints none (review of the #205 fold, round 1).
         labels = labels() if accounts > 1 else None
+    own_task = me is not None and _works_its_own(assigned, me)
     lists: list[_Cuttable] = []
     board_command = f" — `{prog.word()} board`"
     if live:
@@ -5956,7 +5957,8 @@ def _render_board(
             elif session.id in standing:
                 parts.append(STANDBY_MARK)
             rows.append(" ".join(parts))
-        lists.append(_Cuttable("sessions:", rows, board_command, rank=3))
+        if not own_task:
+            lists.append(_Cuttable("sessions:", rows, board_command, rank=3))
     open_tasks = [t for t in tasks if t.status in ("todo", "doing", "review", "blocked")]
     if tasks:
         counts = ", ".join(
@@ -5982,11 +5984,14 @@ def _render_board(
             title = task.title if me is None else _line_text(task.title)
             rows.append(f"  - {task_label(task)} [{task.status}{claim}] {title}{waits}{link}")
         more = max(len(open_tasks) - _BOARD_TASKS, 0)
-        lists.append(
-            _Cuttable(
-                f"tasks ({counts}):", rows, f" — `{prog.word()} task list`", rank=1, more=more
+        listed = f"`{prog.word()} task list`"
+        if own_task:
+            others = len(open_tasks) - 1
+            lines.append(
+                f"Other open tasks: {others} ({listed}). Teammates: `{prog.word()} board`."
             )
-        )
+        else:
+            lists.append(_Cuttable(f"tasks ({counts}):", rows, f" — {listed}", rank=1, more=more))
     if events:
         if me is None:  # the human board keeps every event's full text
             roles = {s.id: s.role for s in sessions}
@@ -5999,7 +6004,7 @@ def _render_board(
         for one in lists:
             lines += [one.head, *one.lines, *one.pointer(0)]
         return "\n".join([*lines, "</aisquare-team>"])
-    tail = _protocol_lines(me, assigned=assigned, fleet=fleet)
+    tail = _protocol_lines(me, assigned=assigned, fleet=fleet, lead=_lead(sessions))
     # The newline before the closing tag is no line's own, so counting it is the margin's.
     room -= _lines_size([*lines, *tail, "</aisquare-team>"])
     if briefing:
@@ -6011,24 +6016,67 @@ def _render_board(
     return "\n".join([*lines, *_fit(lists, room), *tail, "</aisquare-team>"])
 
 
+#: What of the board reaches an agent by itself, by its board context
+#: (``AISQUARE_BOARD_CONTEXT``): what its protocol says of it, so none waits for a line that
+#: will not come.
+_REACHES: Final = {
+    "all": "Teammates' updates reach you with each prompt, one line each (#seq …)",
+    "relevant": (
+        "Updates that concern you (your tasks, your name, decisions, what everyone is told) "
+        "reach you with each prompt, one line each (#seq …)"
+    ),
+    "none": "Only notes sent to you reach you (#seq …), so you judge the change cold",
+}
+#: The roles that check what others wrote, receipts included: 17% of testers and 7% of
+#: reviewers ran it, 1% of coders, no manager (MS1, 80 and 11 sessions).
+_CHECK_RECEIPTS: Final = frozenset({"tester", "runner", "reviewer", "validator"})
+
+
 def _protocol_lines(
-    me: TeamSession, *, assigned: Assignment | None, fleet: ProjectInfo | None
+    me: TeamSession,
+    *,
+    assigned: Assignment | None,
+    fleet: ProjectInfo | None,
+    lead: str = MANAGER_ROLE,
 ) -> list[str]:
     """The protocol and ``me``'s role cycle: what a board (:func:`_render_board`) and a
-    manager's start pack (:func:`_start_pack`) always say whole."""
+    manager's start pack (:func:`_start_pack`) always say whole.
+
+    Each rule once (MS1, #179): how to claim and finish is the cycle's to say, so the protocol
+    says it only to a role with none (a plain agent, a session with no role). ``lead`` is whom
+    a worker's questions and plans go to (:func:`_lead`)."""
     rlx = prog.word()
-    return [
-        "Protocol: check this board before starting work; teammate updates",
-        "arrive automatically on each prompt. Tasks are shared; re-adding an open one is",
-        f'idempotent (`{rlx} task add "wire auth flow"`), but a done or dropped one\'s',
-        "title adds a new task, so re-add only what is still open. Claim before",
-        f"working: `{rlx} task claim <id> --as {short_id(me.id)}`; finish with",
-        f"`{rlx} task done <id> --as {short_id(me.id)}`. Share decisions/results:",
-        f'`{rlx} note "…" --as {short_id(me.id)}`. Full board: `{rlx} board`.',
-        f"Every ✓ prints a receipt (seq N); `{rlx} team verify <seq>` re-checks it.",
-        f"Updates arrive one line each (#seq …); `{rlx} team show <seq>` prints one in full.",
-        *_role_cycle(me, fleet, assigned.task if assigned is not None else None),
+    sid = short_id(me.id)
+    role = base_role(me.role)
+    cycle = _role_cycle(me, fleet, assigned.task if assigned is not None else None, lead=lead)
+    reads = "all" if role == MANAGER_ROLE else orchestrator.board_context()
+    lines = [
+        f"Protocol: {_REACHES[reads]}; `{rlx} team show <seq>` prints one whole, `{rlx} board` "
+        "the full board.",
+        f'Share decisions and results: `{rlx} note "…" --as {sid}`, with `--task <n>` and '
+        "`--to <label or role>` where they apply: that is how it reaches who needs it.",
     ]
+    if not cycle:
+        lines.append(
+            f"Tasks are shared: claim before working (`{rlx} task claim <id> --as {sid}`), finish "
+            f"with `{rlx} task done <id> --as {sid}`."
+        )
+    if role not in (MANAGER_ROLE, "planner"):  # whose cycles say it where they say `task add`
+        lines.append(
+            f"Re-adding an open task (`{rlx} task add`) changes nothing; a done or dropped one's "
+            "title adds a new task."
+        )
+    if role in _CHECK_RECEIPTS:
+        lines.append(f"Every ✓ prints a receipt (seq N): `{rlx} team verify <seq>` re-checks it.")
+    return [*lines, *cycle]
+
+
+def _lead(sessions: Iterable[TeamSession]) -> str:
+    """Whom a worker's questions and plans go to: the manager, or a planner on a board that has
+    one and no manager. Every worker was told "the planner"; in two weeks of fleets no note went
+    to one, and 757 to the manager (MS1)."""
+    roles = {base_role(session.role) for session in sessions if session.ended_at is None}
+    return "planner" if "planner" in roles and MANAGER_ROLE not in roles else MANAGER_ROLE
 
 
 def _persona_lines(
@@ -6939,46 +6987,46 @@ def _assignment_lines(
     if base_role(me.role) in _GATING_ROLES:
         return [
             head,
-            "You gate the assembled deliverable, not this task: it is not yours to claim,",
-            f"work or verify on its own. `{rlx} task show {task.id}` is the context you",
-            "were spawned with; your verdict is the GATE note your standing cycle describes.",
+            "You gate the assembled deliverable, not this task: it is not yours to claim, work or "
+            f"verify on its own. `{rlx} task show {task.id}` is the context you were spawned with; "
+            "your verdict is the GATE note your standing cycle describes.",
         ]
     if verifier and task.status != "review":
         return [
             head,
-            f"It is {task.status}, not in review — nothing for you to verify yet, and not",
-            "yours to claim. Take review work with your standing cycle; `task next` hands",
-            "you this one first the moment it is back in review.",
+            f"It is {task.status}, not in review: nothing for you to verify yet, and not yours to "
+            "claim. Take review work with your standing cycle; `task next` hands you this one "
+            "first the moment it is back in review.",
         ]
     if task.status == "todo":
         if assignment.waiting_on:
             waits = ", ".join(need[-8:] for need in assignment.waiting_on)
             return [
                 head,
-                f"It waits on {waits} — do not claim it yet; `task next` would not hand it",
-                "out either. Take pool work with your standing cycle; it comes to you first",
-                "the moment what it needs is done.",
+                f"It waits on {waits}: do not claim it yet; `task next` would not hand it out "
+                "either. Take pool work with your standing cycle; it comes to you first the moment "
+                "what it needs is done.",
             ]
         return [
             head,
-            f"Claim it FIRST — `{rlx} task claim {task.id} --as {sid}` — then read its",
-            f"contract with `{rlx} task show {task.id}` and work it to review/done.",
-            "Only when it is finished does your standing cycle's `task next` apply.",
+            # The claim prints the whole contract. Told to run `task show` as well, 77% of coders
+            # read it twice (MS1).
+            f"Claim it FIRST: `{rlx} task claim {task.id} --as {sid}`. That prints its contract; "
+            "work it to review/done. Only when it is finished does `task next` apply.",
         ]
     if task.status == "doing" and mine:
         return [
             head,
-            "You are the one working it — a clear or resume does not hand it back.",
-            f"Carry on: `{rlx} task show {task.id}`, then `{rlx} task review "
-            f"{task.id} --as {sid}` / `task done` when it is finished.",
+            "You are the one working it: a clear or resume does not hand it back. Carry on "
+            f"(`{rlx} task show {task.id}` has the contract), then "
+            f"`{rlx} task review {task.id} --as {sid}` when it is finished.",
         ]
     if task.status == "doing" and assignment.holder_gone:
         holder = short_id(task.claimed_by) if task.claimed_by else "its holder"
         return [
             head,
-            f"{holder} went silent and the lease on it has run out, so it is yours to take:",
-            f"`{rlx} task claim {task.id} --as {sid}`, then `{rlx} task show {task.id}`",
-            "and work it to review/done.",
+            f"{holder} went silent and the lease on it has run out, so it is yours to take: "
+            f"`{rlx} task claim {task.id} --as {sid}` prints its contract. Work it to review/done.",
         ]
     if task.status == "review":
         if verifier:
@@ -6991,41 +7039,55 @@ def _assignment_lines(
             # cycle below carries the verdict.
             return [
                 head,
-                "It awaits your verification — start there, not with the pool:",
-                f"`{rlx} task show {task.id}` for its acceptance criteria, then the",
-                "verdict your standing cycle below describes.",
+                "It awaits your verification: start there, not with the pool. "
+                f"`{rlx} task show {task.id}` has its acceptance criteria; your standing cycle "
+                "has the verdict.",
             ]
         if mine:
             return [
                 head,
-                "You put it up for review; it is a verifier's now, not yours to redo.",
-                "Take pool work with your standing cycle — if it comes back reopened,",
-                "it comes back to you.",
+                "You put it up for review: it is a verifier's now, not yours to redo. Take pool "
+                "work with your standing cycle; if it comes back reopened, it comes back to you.",
             ]
         return [
             head,
             # Each command whole on its line: one cut at a line break reads as two
             # (`rlx task` alone), to an agent and to the test that holds every command
             # this text names to the broker's list (SMOKE12, F1).
-            "It is in review and you were spawned for the rework:",
-            f"`{rlx} task show {task.id}` carries the verdict. Address what it names,",
-            f"then `{rlx} task review {task.id} --as {sid}` again — do not take pool",
-            "work first.",
+            f"It is in review and you were spawned for the rework: `{rlx} task show {task.id}` "
+            "carries the verdict. Address what it names, then "
+            f"`{rlx} task review {task.id} --as {sid}` again. Do not take pool work first.",
         ]
     if task.status == "blocked":
         return [
             head,
-            f"It is blocked — `{rlx} task show {task.id}` names why. Clear that and",
-            f"claim it (`{rlx} task claim {task.id} --as {sid}`); if you cannot, say so:",
+            f"It is blocked: `{rlx} task show {task.id}` names why. Clear that and claim it "
+            f"(`{rlx} task claim {task.id} --as {sid}`); if you cannot, say so: "
             f'`{rlx} note "…" --kind question --to manager --as {sid}`.',
         ]
     # ``doing``, somebody else's, on a live lease: the one case that earns a stop.
     holder = f" by {short_id(task.claimed_by)}" if task.claimed_by else ""
     return [
         head,
-        f"It is already {task.status}{holder}. Do not take another task on your own:",
-        f'ask the manager — `{rlx} note "…" --kind question --to manager --as {sid}`.',
+        f"It is already {task.status}{holder}. Do not take another task on your own: ask the "
+        f'manager, `{rlx} note "…" --kind question --to manager --as {sid}`.',
     ]
+
+
+def _works_its_own(assigned: Assignment | None, me: TeamSession) -> bool:
+    """Whether ``me`` was spawned for a task that is its to work or verify now, so its start
+    leaves out the lists work is picked from (MS1, #179): such agents used another listed task
+    in 7 of 165 sessions, agents without one in 80 of 179. The states in which
+    :func:`_assignment_lines` sends it to the pool are none of these, and a gate and a browser
+    tester keep the lists: too few were seen to say."""
+    if assigned is None or base_role(me.role) not in ("coder", "tester", "runner", "reviewer"):
+        return False
+    status = assigned.task.status
+    if base_role(me.role) in _VERIFYING_ROLES:
+        return status == "review"
+    if status == "todo":
+        return not assigned.waiting_on
+    return not (status == "review" and assigned.mine)
 
 
 def kickoff_prompt(
@@ -7076,7 +7138,11 @@ def _has_parent(project_id: str) -> bool:
 
 
 def _role_cycle(
-    me: TeamSession, project: ProjectInfo | None, task: TeamTask | None = None
+    me: TeamSession,
+    project: ProjectInfo | None,
+    task: TeamTask | None = None,
+    *,
+    lead: str = MANAGER_ROLE,
 ) -> list[str]:
     """The standing work cycle for a role — injected so nobody has to paste it.
 
@@ -7116,6 +7182,7 @@ def _role_cycle(
             state_file=state_file,
             escalate_to_parent=escalate,
             agent=me.agent,
+            lead=lead,
         )
     cycle = harness.role_cycle(
         base_role(me.role),
@@ -7124,6 +7191,7 @@ def _role_cycle(
         state_file=state_file,
         escalate_to_parent=escalate,
         agent=me.agent,
+        lead=lead,
         fleet=lambda verb: prog.words("fleet", verb, "--project") + f" {_NO_CYCLE_PROJECT}",
         paused=_NO_CYCLE_PAUSE,
     )

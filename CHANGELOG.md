@@ -21,6 +21,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Agents start with shorter, clearer instructions.** rlx tells each agent every rule once, in
+  plain sentences with each command whole. An agent started for a task is no longer listed
+  everyone else's tasks and sessions, claiming a task is the one place its contract is printed,
+  and a coder's questions go to the manager instead of a planner most teams do not have. On the
+  same board a coder's, a tester's and a reviewer's start is about a third shorter. Nothing an
+  agent must be told was dropped.
+- **What you told rlx to remember can be for some roles only:** `rlx context roles <id> manager`
+  gives an entry to managers, and to the sessions you start yourself. Entries stay everyone's
+  until you do. Agents are also no longer told what rlx noted when it added the project, such as
+  "Has a Makefile", which they see at once.
 - **Coders and testers are now told only what concerns them.** Each message used to bring every
   line the team had written since the last one, and on real boards 9 in 10 were about somebody
   else's work. Now they get the lines about their own tasks, the ones sent to them or that name

@@ -57,6 +57,34 @@ def build_block(
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
+ROLE_TAG = "role:"
+"""A saved entry's tag for a role it is for (``role:manager``): ``rlx context roles``."""
+
+ONBOARD_SOURCE = "onboard"
+"""The source of the entries a project's onboarding writes ("Has a Makefile …")."""
+
+
+def entry_roles(entry: ContextEntry) -> list[str]:
+    """The roles ``entry`` is for, sorted; none for an entry that is every role's."""
+    return sorted(tag[len(ROLE_TAG) :] for tag in entry.tags if tag.startswith(ROLE_TAG))
+
+
+def for_role(entries: list[ContextEntry], role: str | None) -> list[ContextEntry]:
+    """``entries`` as a session start of ``role`` is given them (MS1, #179): less those kept for
+    other roles, and less what onboarding noted of the project, which an agent sees in its first
+    listing of the folder ("Python project (pyproject.toml)."). A session with no role is a
+    person's own, and is given every entry they saved."""
+    from aisquare.core.harness import base_role  # lazy: the harness loads far more than this
+
+    mine = base_role(role) if role else None
+    return [
+        entry
+        for entry in entries
+        if entry.source != ONBOARD_SOURCE
+        and (mine is None or not (roles := entry_roles(entry)) or mine in roles)
+    ]
+
+
 _WHITESPACE = re.compile(r"\s+")
 
 

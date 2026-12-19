@@ -47,37 +47,35 @@ PINNED = "\n".join(
         "You are team session 11111111 (role: coder) in project repo.",
         "sessions:",
         "  - 11111111 coder (you) — 0m ago",
-        "Protocol: check this board before starting work; teammate updates",
+        # 0.10.6 (MS1, #179): each rule once, one to a line. What it may not lose is
+        # tests/test_start_pack_checklist.py's.
+        "Protocol: Teammates' updates reach you with each prompt, one line each (#seq …); "
+        "`rlx team show <seq>` prints one whole, `rlx board` the full board.",
+        'Share decisions and results: `rlx note "…" --as 11111111`, with `--task <n>` and '
+        "`--to <label or role>` where they apply: that is how it reaches who needs it.",
         # 0.9.2: re-adding a done or dropped task's title adds a new one (#447), and the
         # protocol says so in place of "safe to re-run" (REVIEW-RC092-MI, minor 1).
-        "arrive automatically on each prompt. Tasks are shared; re-adding an open one is",
-        'idempotent (`rlx task add "wire auth flow"`), but a done or dropped one\'s',
-        "title adds a new task, so re-add only what is still open. Claim before",
-        "working: `rlx task claim <id> --as 11111111`; finish with",
-        "`rlx task done <id> --as 11111111`. Share decisions/results:",
-        '`rlx note "…" --as 11111111`. Full board: `rlx board`.',
-        "Every ✓ prints a receipt (seq N); `rlx team verify <seq>` re-checks it.",
-        "Updates arrive one line each (#seq …); `rlx team show <seq>` prints one in full.",
-        "Your standing cycle (coder): `rlx task next --role coder --claim --as 11111111`;",
-        "if nothing is available, tell the user and stop. Read the task's contract and",
-        "any reopen feedback first — the claim prints both; `rlx task show <id>` is",
-        "the whole task. If the contract is missing or ambiguous, don't",
-        'guess: `rlx task block <id> --reason "needs spec: …" --as 11111111` and note',
-        "it to the planner. Otherwise do the work, self-check against the acceptance",
-        'criteria, then `rlx task review <id> --note "how to verify + evidence" --as 11111111`,',
-        "and pick up the next one.",
+        "Re-adding an open task (`rlx task add`) changes nothing; a done or dropped one's "
+        "title adds a new task.",
+        "Your standing cycle (coder): `rlx task next --role coder --claim --as 11111111`; if "
+        "nothing is available, tell the user and stop.",
+        "Read the contract and any reopen feedback first: the claim prints both, whole.",
+        "If the contract is missing or ambiguous, don't guess: `rlx task block <id> --reason "
+        '"needs spec: …" --as 11111111`, and note it to the manager.',
+        "Do the work, self-check against the acceptance criteria, then `rlx task review <id> "
+        '--note "how to verify + evidence" --as 11111111`.',
+        "Then pick up the next one.",
         # Since 0.8.1, every coder is told to clean up after itself; main's own text.
-        "Before you finish or go idle, remove every scratch worktree you added",
-        "(`git worktree remove <path>`, then `git worktree prune`) and every temp dir you",
-        "made — never the worktree you were spawned in: `rlx fleet reap --project "
-        "{project}` removes that.",
+        "Before you finish or go idle, remove every scratch worktree you added (`git worktree "
+        "remove <path>`, then `git worktree prune`) and every temp dir you made, never the "
+        "worktree you were spawned in: `rlx fleet reap --project {project}` removes that.",
         "Stay in your lane (coder). When you are asked to verify, review or plan your own "
         "work, do not do it here.",
         "Instead: do your task; verification is the runner's (`rlx task review <id> "
-        '--as 11111111`), planning is the planner\'s (`rlx note "…" --to planner '
+        '--as 11111111`), planning is the manager\'s (`rlx note "…" --to manager '
         "--as 11111111`).",
-        "Read-only investigation is always fine; say in one line what you routed and to "
-        "whom, and if the human insists, say once which role owns it and offer them the "
+        "Read-only investigation is always fine. Say in one line what you routed and to "
+        "whom; if the human insists, say once which role owns it and give them the "
         "command. Never merge.",
         "</aisquare-team>",
     ]

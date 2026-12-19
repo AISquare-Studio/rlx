@@ -251,14 +251,15 @@ def test_the_manager_stops_and_reaps_finished_agents_and_everyone_else_cleans_up
     for role in ("coder", "runner", "tester", "reviewer", "validator", "ui-tester"):
         lines = harness.role_cycle(role, "abcd1234", fleet=unscoped)
         core = harness._role_cycle_core(role, "abcd1234", fleet=unscoped)
-        assert lines[len(core) : len(core) + 3] == [
+        assert lines[len(core) : len(core) + len(harness._CLEANUP)] == [
             line.format(reap=unscoped("reap")) for line in harness._CLEANUP
         ], role
         text = " ".join(lines)
         assert "`git worktree remove <path>`, then `git worktree prune`" in text, role
         assert "never the worktree you were spawned in" in text, role
     for role in ("manager", "planner"):  # they work in no checkout of their own
-        assert harness._CLEANUP[0] not in harness.role_cycle(role, "abcd1234", fleet=unscoped), role
+        cycle = " ".join(harness.role_cycle(role, "abcd1234", fleet=unscoped))
+        assert "git worktree remove" not in cycle, role
 
 
 def test_the_boards_cycles_name_their_project_in_every_fleet_command() -> None:
@@ -292,7 +293,7 @@ def test_the_boards_cycles_name_their_project_in_every_fleet_command() -> None:
     assert {verb for verb, _named in scoped} == {"spawn", "tell", "switch", "stop", "reap"}
     assert all(named for _verb, named in scoped), verbs
     assert "`rlx fleet adopt --list`" in manager
-    assert "`rlx fleet spawn --project calm-otter tester --task <id> --as abcd1234`" in manager
+    assert "`rlx fleet spawn --project calm-otter <role> --task <id> --as abcd1234`" in manager
     assert "`fleet spawn " not in manager, "the short forms name it too"
     coder = cycle("coder")
     assert "`rlx fleet reap --project calm-otter` removes that." in coder
@@ -309,7 +310,9 @@ def test_the_lane_rules_substitute_commands_run_as_written() -> None:
         assert "`aisquare " not in text or "--as abcd1234" in text, role
     coder = " ".join(harness.role_cycle("coder", "abcd1234", fleet=unscoped))
     assert "rlx task review <id> --as abcd1234" in coder
-    assert 'rlx note "…" --to planner --as abcd1234' in coder
+    assert 'rlx note "…" --to manager --as abcd1234' in coder
+    asks_a_planner = harness.role_cycle("coder", "abcd1234", fleet=unscoped, lead="planner")
+    assert 'rlx note "…" --to planner --as abcd1234' in " ".join(asks_a_planner)
     planner = " ".join(harness.role_cycle("planner", "abcd1234", fleet=unscoped))
     assert '--detail "<contract>" --as abcd1234' in planner
     manager = " ".join(harness.role_cycle("manager", "abcd1234", fleet=unscoped))
@@ -1907,11 +1910,10 @@ def test_the_coder_cycle_names_task_show_and_the_manager_puts_the_contract_in_de
     """#74: the coder was told to read a contract no command it ran had printed, and nothing
     named `task show`; the manager pasted contracts into spawn prompts instead."""
     coder = " ".join(harness.role_cycle("coder", "abcd1234", fleet=unscoped))
-    assert "the claim prints both; `rlx task show <id>` is the whole task" in coder
+    assert "the claim prints both, whole" in coder
+    assert "task show" not in coder, "told to read it there too, 77% read it twice (MS1)"
     manager = " ".join(harness.role_cycle("manager", "abcd1234", fleet=unscoped))
-    assert "the coder's claim prints the contract, so put it in `--detail`, not the prompt" in (
-        manager
-    )
+    assert "The claim prints the contract, so put it in `--detail`, not the prompt" in (manager)
 
 
 def test_the_manager_acts_on_a_failed_hand_over_not_on_a_limit() -> None:

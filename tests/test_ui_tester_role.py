@@ -178,7 +178,8 @@ def test_the_manager_names_the_build_when_it_spawns_a_ui_tester() -> None:
     measures a page instead of running a suite, so it fails SILENTLY against the
     wrong tree."""
     text = " ".join(harness.role_cycle("manager", "abcd1234", fleet=unscoped))
-    assert "fleet spawn ui-tester --task <id> --prompt" in text
+    assert "fleet spawn <role> --task <id>" in text and "- ui-tester: for a task titled" in text
+    assert '`--prompt "<branch or worktree to check + the URL to open>"`' in text
     assert "branch or worktree" in text and "URL" in text
 
 
@@ -189,7 +190,7 @@ def test_the_other_roles_know_the_ui_tester_exists() -> None:
     assert "belongs to the ui-tester" in runner
     assert "not browser-verified" in runner, "a runner alone says what it did not check"
     manager = " ".join(harness.role_cycle("manager", "abcd1234", fleet=unscoped))
-    assert "fleet spawn ui-tester" in manager
+    assert "- ui-tester: " in manager
     reviewer = " ".join(harness.role_cycle("reviewer", "abcd1234", fleet=unscoped))
     assert "no ui-tester evidence" in reviewer and "request-changes" in reviewer
 

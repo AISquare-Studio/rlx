@@ -23,8 +23,10 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.core import paths
+from aisquare.core.entries import new_entry
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, TeamSession, TeamTask
+from aisquare.services import context as context_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from tests.projects import add_project
@@ -235,16 +237,18 @@ CHECKLIST: dict[str, tuple[Must, ...]] = {
             "what a contract states", r"objective", r"why", r"known", r"acceptance", r"boundaries"
         ),
         must("re-add only what is open", r"re-(?:emit|add) only what is", r"open"),
+        # One command for every role, then what each is for (MS1, #179): there were five of
+        # them, each with the project in it.
         must(
-            "a coder per task", r"fleet spawn --project \S+ coder --label", r"--task <id>", r"cap"
+            "spawn for a task", r"fleet spawn --project \S+ <role> --task <id> --as", r"agent cap"
         ),
         must(
-            "a tester at review",
-            r"fleet spawn --project \S+ (?:tester|<role>)",
-            r"one tester per task",
+            "a coder per task", r"- coder: one per parallelisable task", r"--label coder-<purpose>"
         ),
-        must("a ui-tester, told where", r"ui-tester", r"branch or worktree", r"URL to open"),
-        must("a reviewer per PR", r"reviewer`? once a PR", r"validator`? once every task is done"),
+        must("a tester at review", r"- tester: one tester per task, at its task_review"),
+        must("a ui-tester, told where", r"- ui-tester: ", r"branch or worktree", r"URL to open"),
+        must("a reviewer per PR", r"- reviewer: once a PR exists"),
+        must("the final gate", r"- validator: once every task is done", r"single final gate"),
         must("steer", r"fleet tell --project \S+ <label>", r"re-spec or split"),
         must("the pause", r"`fleet-paused` signal"),
         must(
@@ -417,3 +421,124 @@ def test_a_command_that_is_none_is_found() -> None:
     assert _is_a_command("task grab 4") == "'grab' is no command"
     assert _is_a_command("task claim 4 --for x") == "no such option: ['--for']"
     assert _is_a_command("task") == "it stops at a group"
+
+
+# --- what each role is spared (MS1, #179) ------------------------------------------------------
+
+
+@pytest.mark.parametrize("role", ["coder", "tester", "reviewer"])
+def test_an_agent_with_its_own_task_is_not_listed_the_others(
+    monkeypatch: pytest.MonkeyPatch, work: Path, role: str
+) -> None:
+    started, task = _pack(monkeypatch, work, role, task=True)
+    board = started.split("recent updates:")[0]
+    assert task.title in board and "Another one" not in board and "sessions:" not in board
+    assert "Other open tasks: 1 (`rlx task list`). Teammates: `rlx board`." in board
+
+
+def test_one_whose_task_is_not_its_to_do_yet_is_sent_to_the_pool_with_the_list(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """A tester spawned for a task not in review is told to take pool work: it needs the list."""
+    monkeypatch.setattr(team_service, "review_task", lambda *a, **k: None)
+    started, _ = _pack(monkeypatch, work, "tester", task=True)
+    assert "nothing for you to verify yet" in started
+    assert "sessions:" in started and "Another one" in started.split("recent updates:")[0]
+
+
+@pytest.mark.parametrize("role", ["coder", "tester", "reviewer", "manager"])
+def test_no_role_is_told_the_same_command_twice(
+    monkeypatch: pytest.MonkeyPatch, work: Path, role: str
+) -> None:
+    """Each rule once. The lane rule names a substitute command on purpose, so the count leaves
+    it out, and the board's own commands (`board`, `task list`) are pointers, not rules."""
+    started, _ = _pack(monkeypatch, work, role, task=role != "manager")
+    said = started.split("Stay in your lane")[0]
+    named = [c for c in _COMMAND.findall(said) if c not in ("board", "task list", "task add")]
+    again = {c for c in named if named.count(c) > 1 and not c.startswith("fleet reap")}
+    assert not again
+
+
+def test_questions_go_to_a_planner_only_where_there_is_no_manager(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    started, _ = _pack(monkeypatch, work, "coder", task=False)
+    assert "--to manager" in started and "planner" not in started
+    with store_session() as store:
+        store.update_session(MANAGER, role="planner")
+    started = _start_again(monkeypatch, work, "coder")
+    assert "note it to the planner" in started and "--to planner" in started
+
+
+def _start_again(monkeypatch: pytest.MonkeyPatch, work: Path, role: str) -> str:
+    with monkeypatch.context() as patch:
+        patch.setenv("AISQUARE_ROLE", role)
+        payload = json.dumps({"cwd": str(work), "session_id": ME, "source": "clear"})
+        return CliRunner().invoke(app, ["hook", "session-start"], input=payload).stdout
+
+
+@pytest.mark.parametrize(
+    ("context", "says"),
+    [
+        ("all", "Teammates' updates reach you with each prompt"),
+        ("relevant", "Updates that concern you"),
+        ("none", "Only notes sent to you reach you"),
+    ],
+)
+def test_the_protocol_says_which_updates_come(
+    monkeypatch: pytest.MonkeyPatch, work: Path, context: str, says: str
+) -> None:
+    """A reviewer reads no board, and was told teammates' updates arrive on each prompt."""
+    monkeypatch.setenv("AISQUARE_BOARD_CONTEXT", context)
+    assert says in _pack(monkeypatch, work, "reviewer", task=False)[0]
+
+
+# --- saved entries, per role ---------------------------------------------------------------------
+
+
+def _saved(work: Path) -> tuple[str, str]:
+    everyone = context_service.add_entry("Use uv for every Python command", "user", [])
+    routed = context_service.add_entry("Slack goes through account 1", "user", ["slack"])
+    with store_session() as store:
+        project = store.list_projects(all=True)[0]
+        store.add(new_entry("Has a Makefile", "project", project.id, ["onboarding"], "onboard"))
+        store.add(new_entry("Deploys on Friday", "project", project.id, [], "cli"))
+    return everyone.id, routed.id
+
+
+def test_an_entry_kept_for_a_role_reaches_that_role_and_the_owner(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    _, routed = _saved(work)
+    for role in ("coder", "manager"):  # the control: with no role set, everyone gets it
+        assert "Slack goes through" in _start_again(monkeypatch, work, role)
+
+    kept = CliRunner().invoke(app, ["--json", "context", "roles", routed, "manager", "agent"])
+    assert json.loads(kept.stdout)["tags"] == ["slack", "role:agent", "role:manager"]
+
+    for role, given in [("coder", False), ("tester", False), ("manager", True), ("manager2", True)]:
+        started = _start_again(monkeypatch, work, role)
+        assert ("Slack goes through" in started) is given, role
+        assert "Use uv for every Python command" in started, role
+    assert "Slack goes through" in CliRunner().invoke(app, ["context", "preview"]).stdout
+
+    again = CliRunner().invoke(app, ["context", "roles", routed])
+    assert again.exit_code == 0 and "for every role" in again.stdout
+    assert "Slack goes through" in _start_again(monkeypatch, work, "coder")
+
+
+def test_a_role_that_is_none_is_refused_and_changes_nothing(work: Path) -> None:
+    _, routed = _saved(work)
+    refused = CliRunner().invoke(app, ["context", "roles", routed, "manger"])
+    assert refused.exit_code == 1 and "no such role: manger" in refused.stderr
+    assert context_service.show_entry(routed).tags == ["slack"]
+
+
+def test_what_onboarding_noted_is_not_given_to_agents(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """ "Has a Makefile": an agent's first listing says it. It stays in `rlx context list`."""
+    _saved(work)
+    started = _start_again(monkeypatch, work, "coder")
+    assert "Has a Makefile" not in started and "Deploys on Friday" in started
+    assert "Has a Makefile" in CliRunner().invoke(app, ["--json", "context", "list"]).stdout

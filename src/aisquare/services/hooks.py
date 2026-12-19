@@ -48,7 +48,12 @@ from aisquare.core import (
 from aisquare.core import program as prog
 from aisquare.core import spawn as spawn_core
 from aisquare.core.config import AccountsSettings, load_config
-from aisquare.core.injection import PREFERENCES_CAP, build_block, without_loaded_preferences
+from aisquare.core.injection import (
+    PREFERENCES_CAP,
+    build_block,
+    for_role,
+    without_loaded_preferences,
+)
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.workspace import active_project
 from aisquare.models import ClaudeAccount, FleetAgent, FleetAgentStatus, ProjectInfo, TeamSession
@@ -136,6 +141,7 @@ def session_start_context(
         project = active_project(store, cwd)
         # Your week's own agent is given what the app listed and no more (``services.share.maker``).
         entries = [] if paths.in_your_week(cwd) else store.entries(project_id=project.id)
+        entries = for_role(entries, orchestrator.env_role())
         recorded = project_service.tracked(store, project)
         stored = store.get_project(project.id) is not None
     # Not what the agent loads itself: a CLAUDE.md section `agents connect` imported rode

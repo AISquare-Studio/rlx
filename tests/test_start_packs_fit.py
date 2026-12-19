@@ -140,7 +140,7 @@ def _persona(text: str) -> str:
 def _says_what_it_must(started: str, role: str) -> None:
     """Whole, whatever was cut: who it is, the protocol, its cycle to the last line."""
     assert started.rstrip().endswith("</aisquare-team>"), started[-200:]
-    assert "Protocol: check this board before starting work" in started
+    assert "Protocol: " in started and "team show <seq>" in started
     cycle = harness.role_cycle(
         role, team_service.short_id(ME), fleet=lambda verb: f"rlx fleet {verb}"
     )
