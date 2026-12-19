@@ -1523,6 +1523,24 @@ CREATE TABLE IF NOT EXISTS account_rank (
 # recorded Codex rows before the column (review r28 of #113, m1). One neither names keeps
 # NULL, which reads as the default agent's, only where the store never recorded another.
 _SCHEMA_V50 = ""
+# v51: what an agent did with its own memory (MS1, #179): a row each time a session opened or
+# wrote one of the facts its agent keeps on disk (Claude Code's auto-memory), read by the Stop
+# hook off the transcript bytes it reads for usage anyway. Local, shown by `rlx metrics memory`
+# and shared with nobody: the opt-in usage share names its tables and this is none of them. No
+# foreign key, as the usage tables have none: a purge deletes by ``project_id``.
+_SCHEMA_V51 = """
+CREATE TABLE IF NOT EXISTS memory_use (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    fact          TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    session_id    TEXT NOT NULL,
+    project_id    TEXT NOT NULL,
+    role          TEXT,
+    account_slot  INTEGER,
+    at            TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS memory_use_fact ON memory_use (fact, at);
+"""
 # Ordered migrations; index i upgrades the db from user_version i to i+1.
 _MIGRATIONS = (
     _SCHEMA_V1,
@@ -1575,6 +1593,7 @@ _MIGRATIONS = (
     _SCHEMA_V48,
     _SCHEMA_V49,
     _SCHEMA_V50,
+    _SCHEMA_V51,
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 
@@ -1679,6 +1698,7 @@ _PRODUCTS: dict[int, _Products] = {
     47: _Products(columns=(("claude_usage", "windows", "TEXT"),)),
     48: _Products(("account_rank",)),
     49: _Products(columns=(("usage_session", "agent", "TEXT"),)),
+    50: _Products(("memory_use", "memory_use_fact")),
 }
 
 _PROJECT_COLUMNS = (
@@ -1949,7 +1969,9 @@ class ContextStore(Protocol):
         previous_state: str | None,
         metric_counts: tuple[int, int, int] | None = None,
         more_turns: Sequence[TurnUsage] = (),
+        memory: Sequence[MemoryUse] = (),
     ) -> bool: ...
+    def memory_uses(self) -> list[MemoryUse]: ...
     def session_usages(
         self,
         *,
@@ -3222,6 +3244,7 @@ class SqliteStore:
                 "metric",
                 "usage_turn",
                 "usage_session",
+                "memory_use",
                 "brief",
             ):
                 if table in removed:
@@ -4621,6 +4644,7 @@ class SqliteStore:
         previous_state: str | None,
         metric_counts: tuple[int, int, int] | None = None,
         more_turns: Sequence[TurnUsage] = (),
+        memory: Sequence[MemoryUse] = (),
     ) -> bool:
         """Write a scan's result as ONE transaction; ``False`` when another writer won.
 
@@ -4632,7 +4656,8 @@ class SqliteStore:
         calls) fill the CI test bed's columns on the ``metric`` row the turn closed: the
         transcript is the evidence those columns were waiting for. ``more_turns`` are
         the further turn rows of a scan that read several (the sweep's), written with
-        ``turn``.
+        ``turn``. ``memory`` is what the same bytes say of the agent's own memory, in the same
+        transaction: counted once, as the usage is.
 
         The account, repository and agent the session ran in are written once known and never
         unset: a later record that does not know them leaves what an earlier one did.
@@ -4700,11 +4725,22 @@ class SqliteStore:
                         "WHERE trace_id = ?",
                         (*metric_counts, row.trace_id),
                     )
+            self._conn.executemany(
+                f"INSERT INTO memory_use ({_MEMORY_USE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(*use[:-1], use.at.isoformat()) for use in memory],
+            )
             self._conn.commit()
         except BaseException:
             self._conn.rollback()
             raise
         return True
+
+    def memory_uses(self) -> list[MemoryUse]:
+        """Every recorded use of a fact, oldest first."""
+        rows = self._conn.execute(
+            f"SELECT {_MEMORY_USE_COLUMNS} FROM memory_use ORDER BY at, id"
+        ).fetchall()
+        return [MemoryUse(**{**dict(row), "at": datetime.fromisoformat(row["at"])}) for row in rows]
 
     def session_usages(
         self,
@@ -7824,6 +7860,24 @@ class GroupSettings(NamedTuple):
     """``{"kinds": [...], "pattern": str | None, "off": bool}``; ``None``: the defaults."""
     max_agents: int = 0
     """Live agents across the group's members and parent; ``0`` is no cap."""
+
+
+_MEMORY_USE_COLUMNS = "fact, kind, session_id, project_id, role, account_slot, at"
+
+
+class MemoryUse(NamedTuple):
+    """One time a session opened or wrote a fact of its agent's own memory (``memory_use``)."""
+
+    fact: str
+    """The fact's file."""
+    kind: str
+    """``open`` or ``edit`` (``core.usage.MemoryKind``)."""
+    session_id: str
+    project_id: str
+    """The project the SESSION ran in; whose memory it is, the file's path says."""
+    role: str | None
+    account_slot: int | None
+    at: datetime
 
 
 class Relevance(NamedTuple):

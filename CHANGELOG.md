@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **See which of their own memories your agents use.** Claude Code agents save notes to
+  themselves, per account and project. rlx now counts each time an agent opens or edits one, and
+  `rlx metrics memory` lists them: how often each was opened, by which roles, and when. Add
+  `--unused` for the ones nobody has opened yet. It counts from this release on, the counts stay
+  on your machine, and rlx never reads, changes or hides a note.
 - **`rlx watch --restart` restarts the fleet's watcher in one step.** The Doctor's *Restart
   the watcher* does the same. It used to offer a stop and a start as two buttons, and the
   second was gone once you pressed the first.

@@ -48,6 +48,7 @@ from aisquare.models import (
 
 if TYPE_CHECKING:  # the ledger's model only, never loaded for another command
     from aisquare.core.agent_adapters.types import AgentAdapter, HookTrustLeft
+    from aisquare.services.memory_use import FactUse, MemoryReport
     from aisquare.services.token_ledger import SessionLedger
 
 
@@ -998,6 +999,55 @@ def emit_token_ledger(rows: list[SessionLedger], summed: SessionLedger) -> None:
     console.print(
         "INPUT is every request's input summed (fresh + cache write + cache read); "
         "WAKES is wakes/no-action wakes. Every field: --json",
+        style="dim",
+    )
+
+
+def emit_memory_use(report: MemoryReport, *, unused: bool, limit: int) -> None:
+    """Render ``metrics memory``: the report whole under ``--json``; else a line per account
+    and a table of the facts. Names and counts only, never a fact's text."""
+    if get_state().json_output:
+        typer.echo(report.model_dump_json())
+        return
+    console = stdout_console()
+    if not report.facts:
+        console.print("No agent here has saved a memory for this scope.")
+        return
+    since = report.since.astimezone().strftime("%d %b %Y %H:%M") if report.since else None
+    console.print(f"Counted since {since}." if since else "Nothing counted yet.")
+    accounts: dict[int | None, list[FactUse]] = {}
+    for fact in report.facts:
+        accounts.setdefault(fact.account_slot, []).append(fact)
+    for slot, facts in sorted(accounts.items(), key=lambda item: (item[0] is None, item[0] or 0)):
+        opened = sum(fact.opened > 0 for fact in facts)
+        whose = f"account {slot}" if slot is not None else "shared by every account"
+        console.print(f"  {whose}: {len(facts)} facts, {opened} opened, {len(facts) - opened} not")
+    shown = [fact for fact in report.facts if not unused or not fact.opened]
+    if not shown:
+        console.print("Every fact has been opened.")
+        return
+    table = Table(show_header=True, header_style="bold", box=box.SIMPLE_HEAD)
+    for column in ("OPENED", "OTHERS"):
+        table.add_column(column, justify="right", no_wrap=True)
+    for column in ("LAST", "EDITED", "ACCT"):
+        table.add_column(column, no_wrap=True)
+    table.add_column("FACT", overflow="fold")  # whole, however narrow: it names the file
+    table.add_column("ROLES")
+    for fact in shown[:limit]:
+        table.add_row(
+            str(fact.opened),
+            str(fact.sessions),
+            f"{fact.last_opened.astimezone():%d %b}" if fact.last_opened else "—",
+            f"{fact.last_edited.astimezone():%d %b}",
+            str(fact.account_slot) if fact.account_slot is not None else "all",
+            fact.fact.stem,
+            ", ".join(fact.roles),
+        )
+    console.print(table)
+    more = len(shown) - limit
+    console.print(
+        "OTHERS: sessions that opened it and did not write it. LAST: last opened."
+        + (f" {more} more: --limit {len(shown)}." if more > 0 else ""),
         style="dim",
     )
 
