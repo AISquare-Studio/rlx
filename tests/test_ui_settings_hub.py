@@ -780,6 +780,7 @@ def test_the_claude_dot_follows_the_headroom_level(
 
 @pytest.mark.parametrize("width", [38, 45, 60, 90, 200])
 @pytest.mark.parametrize("aisquare", ["signed in", "signed out", "unreadable"])
+@pytest.mark.usefixtures("tui_login_on")
 def test_the_sidebar_names_no_aisquare_and_the_accounts_page_has_the_sign_in(
     monkeypatch: pytest.MonkeyPatch, aisquare: str, width: int
 ) -> None:

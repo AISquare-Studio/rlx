@@ -15,6 +15,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **`rlx upgrade 0.10.4` works,** as `rlx upgrade --version 0.10.4` does.
+- **The app no longer shows the AISquare sign-in, for now:** AISquare's login is moving to a new
+  service. The Accounts page opens on your coding agents' accounts, and nothing in the app asks
+  you to sign in to AISquare. If you had signed in, you still are. `rlx login` and `rlx logout`
+  work as before, and `rlx whoami` shows your workspace credits, which the page showed too.
 
 ### Fixed
 
