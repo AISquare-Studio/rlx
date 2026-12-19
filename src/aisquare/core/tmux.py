@@ -79,6 +79,7 @@ import itertools
 import os
 import re
 import shutil
+import signal
 import socket as socket_module
 import stat
 import subprocess
@@ -273,7 +274,21 @@ _FACTS_FIELDS = (
     SIZE_OWNER_OPTION,
     "pane_title",
 )
-_FACTS_FORMAT = _SEP.join(f"#{{{name}}}" for name in _FACTS_FIELDS)
+#: ``pane_dead_status`` as the facts and the window listing ask for it: the exit status, then
+#: after a colon the signal that ended the process (``pane_dead_signal``, tmux 3.3 and later).
+#: tmux fills one or the other: the status only for a process that exited (``WIFEXITED``), so an
+#: agent ended by a signal it did not catch (``kill -9``) read as no status at all, and its end
+#: could not be told from a pane whose status had not landed yet. Read as one number
+#: (:func:`_dead_status`): the status, else 128 plus the signal, as a shell reports it (PK1).
+#: An older tmux expands the unknown name to nothing, and reads as it always did.
+_DEAD_STATUS_FORMAT = "#{pane_dead_status}:#{pane_dead_signal}"
+
+
+def _field_format(name: str) -> str:
+    return _DEAD_STATUS_FORMAT if name == "pane_dead_status" else f"#{{{name}}}"
+
+
+_FACTS_FORMAT = _SEP.join(_field_format(name) for name in _FACTS_FIELDS)
 _WINDOW_FIELDS = (
     "window_id",
     "window_name",
@@ -287,7 +302,7 @@ _WINDOW_FIELDS = (
     "pane_width",
     "pane_height",
 )
-_WINDOW_FORMAT = _SEP.join(f"#{{{name}}}" for name in _WINDOW_FIELDS)
+_WINDOW_FORMAT = _SEP.join(_field_format(name) for name in _WINDOW_FIELDS)
 #: :meth:`TmuxServer.every_window`'s line: the session (its name, then tmux's own id for it), a
 #: window as above, and when the window last produced output
 #: (``services.fleet._activity_times``'s field).
@@ -910,6 +925,53 @@ def _optional_int(value: str) -> int | None:
         return None
 
 
+def _dead_status(value: str) -> int | None:
+    """A dead pane's status as :data:`_DEAD_STATUS_FORMAT` says it: the exit status, else 128
+    plus the signal that ended the process (``143`` for SIGTERM, ``137`` for SIGKILL), else
+    ``None`` (alive, or the status not landed yet). A bare number, as a listing written by
+    hand says it, is the exit status."""
+    exited, _, signalled = value.partition(":")
+    status = _optional_int(exited)
+    if status is not None:
+        return status
+    killed = _signal_number(signalled)
+    return 128 + killed if killed is not None and killed > 0 else None
+
+
+_POSIX_SIGNALS = {
+    "HUP": 1,
+    "INT": 2,
+    "QUIT": 3,
+    "ILL": 4,
+    "TRAP": 5,
+    "ABRT": 6,
+    "KILL": 9,
+    "SEGV": 11,
+    "PIPE": 13,
+    "ALRM": 14,
+    "TERM": 15,
+}
+"""The signals whose numbers POSIX fixes, the same on macOS and Linux, by tmux's name for each:
+read from here, not ``signal``, which has no SIGKILL on Windows' Python."""
+
+
+def _signal_number(said: str) -> int | None:
+    """``#{pane_dead_signal}`` as a number: tmux says the signal's name (``term`` on macOS's
+    tmux 3.8, from the system's own table), or its number where it knows no name. A name POSIX
+    numbers is read from :data:`_POSIX_SIGNALS`, any other in this machine's table, which is
+    tmux's own (the server runs here)."""
+    said = said.strip()
+    if not said:
+        return None
+    if said.isdigit():
+        return int(said)
+    name = said.upper().removeprefix("SIG")
+    if name in _POSIX_SIGNALS:
+        return _POSIX_SIGNALS[name]
+    number = getattr(signal, f"SIG{name}", None)
+    return int(number) if isinstance(number, int) else None
+
+
 def _epoch(epoch: str) -> datetime | None:
     """A time as tmux prints one (``#{start_time}``, ``#{window_activity}``), whole seconds
     since the epoch; ``None`` for anything else, a tmux too old to know the variable (an
@@ -934,7 +996,7 @@ def _facts(line: str) -> PaneFacts:
         alternate_on=values["alternate_on"] == "1",
         history_size=_int(values["history_size"]),
         dead=values["pane_dead"] == "1",
-        dead_status=_optional_int(values["pane_dead_status"]),
+        dead_status=_dead_status(values["pane_dead_status"]),
         in_mode=values["pane_in_mode"] == "1",
         current_command=values["pane_current_command"],
         title=values["pane_title"],
@@ -1737,7 +1799,7 @@ class TmuxServer:
                     name=values["window_name"],
                     pane_id=values["pane_id"],
                     dead=values["pane_dead"] == "1",
-                    dead_status=_optional_int(values["pane_dead_status"]),
+                    dead_status=_dead_status(values["pane_dead_status"]),
                     current_command=values["pane_current_command"],
                     activity=values["window_activity_flag"] == "1",
                     server_started=_epoch(values["start_time"]),
@@ -2328,7 +2390,7 @@ class ForeignServer:
                     window_name=values["window_name"],
                     pane_id=values["pane_id"],
                     dead=values["pane_dead"] == "1",
-                    dead_status=_optional_int(values["pane_dead_status"]),
+                    dead_status=_dead_status(values["pane_dead_status"]),
                     current_command=values["pane_current_command"],
                 )
             )

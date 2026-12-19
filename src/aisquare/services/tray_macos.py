@@ -142,6 +142,8 @@ class _Menu(NSObject):  # type: ignore[misc]
 
     def menuNeedsUpdate_(self, menu: Any) -> None:
         follow_config(self.tray, self.button)
+        if self.button is not None:
+            self.button.setToolTip_(self.tray.tooltip())
         menu.removeAllItems()
         for row in self.tray.items():
             menu.addItem_(menu_item(row, self))
@@ -159,6 +161,10 @@ class _Menu(NSObject):  # type: ignore[misc]
         if os.getppid() != self.parent:  # the service died without stopping this tray
             AppHelper.stopEventLoop()
             return
+        # The tooltip says the last batch of agents killed from outside and brought back
+        # (PK1), as the service's status has it: read with the parent's check, no timer more.
+        if self.button is not None:
+            self.button.setToolTip_(self.tray.tooltip())
         follow_config(self.tray, self.button)  # should the watch have missed it, or be gone
 
 
@@ -186,7 +192,7 @@ class MacTray:
         watch = tray_watch.config_watch(tray.config) if tray.config is not None else None
         tray.follow_config()  # after the watch is set: a change since the service read it
         button.setImage_(menu_bar_image(tray.look))
-        button.setToolTip_(PRODUCT_NAME)
+        button.setToolTip_(tray.tooltip())
         menu = NSMenu.new()
         menu.setAutoenablesItems_(False)
         menu.setDelegate_(delegate)

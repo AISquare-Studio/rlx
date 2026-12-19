@@ -1,0 +1,824 @@
+"""An agent rlx starts cannot kill by name or pattern (PK1).
+
+One agent's pattern kill once matched far more than it meant to and ended the other agents on
+the machine. Two layers keep that from any agent rlx starts, and a person's own shell is never
+touched: Claude Code's deny rules in every launch's ``--disallowedTools``
+(``kill_guard.DENY_RULES``), and rlx's own ``PreToolUse`` hook (``core.kill_guard``) in the
+launch's ``--settings``, which reads the command line as a shell would, refuses with the safe
+way in one line, and fails closed on what it cannot read.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+
+from aisquare.core import harness, kill_guard
+from aisquare.core.agent_adapters import get_adapter
+from aisquare.core.agent_adapters.claude_code import (
+    KILL_GUARD_MATCHER,
+    KILL_GUARD_TIMEOUT_SECONDS,
+    KILL_GUARD_WITHHELD,
+    ClaudeCodeAdapter,
+)
+from aisquare.core.agent_adapters.claude_shared import ClaudeSharedMemory
+from aisquare.core.config import FleetRoleSettings, FleetSettings, split_tool_list
+from aisquare.core.kill_guard import DENY_RULES, SAFE_WAY, decision, main, refusal
+from tests.test_kimi_fleet import _kimi, _launch, launched
+from tests.test_one_priority_order_across_agents import _claude, _usage, machine
+
+__all__ = ["launched", "machine"]  # the fixtures, by name
+
+# --- what the hook refuses, and what it lets run -----------------------------------------------
+
+REFUSED = [
+    # the contract's
+    "pkill node",
+    "killall python3",
+    'pkill -f "/some/kit/path" -n',
+    "pkill -f x -n",
+    "timeout 5 pkill x",
+    "sh -c 'pkill x'",
+    'bash -lc "killall y"',
+    "pgrep -f x | xargs pkill",
+    "xargs pkill",
+    "kill -9 -1",
+    "kill 0",
+    # the wrappers a prefix rule misses
+    "/usr/bin/pkill x",
+    "env FOO=1 pkill x",
+    "env -i PATH=/bin killall x",
+    "sudo -u root pkill x",
+    "xargs -r -n1 pkill",
+    'env -S "pkill x"',
+    "nice -n 5 pkill x",
+    "nohup killall x &",
+    "command pkill x",
+    "exec pkill x",
+    "caffeinate -i pkill x",
+    "watch -n 1 pkill x",
+    "PKILL.EXE x",
+    # chains, substitutions, scripts on stdin, other ways to run a command
+    "ls && pkill x",
+    "ls; killall x",
+    "true || pkill x",
+    "echo $(pkill x)",
+    "echo `killall x`",
+    "if true; then pkill x; fi",
+    "for i in 1 2; do killall x; done",
+    "(pkill x)",
+    "{ pkill x; }",
+    'eval "pkill x"',
+    "find . -name '*.pid' -exec pkill {} \\;",
+    "bash <<'EOF'\npkill x\nEOF",
+    "sh <<< 'killall x'",
+    "zsh -c 'sh -c \"pkill x\"'",
+    "flock /tmp/l -c 'pkill x'",
+    # kill by pid lists another program picked by name
+    "kill $(pgrep -f x)",
+    "kill `pidof node`",
+    "pgrep node | xargs kill -9",
+    "ps aux | grep x | awk '{print $2}' | xargs kill",
+    # kill of every process, or of this shell's group
+    "kill -s TERM -1",
+    "kill -KILL -1",
+    "kill -9 0",
+    "kill -- -1",
+    "kill -0 0",
+    "/bin/kill -TERM -1",
+    # kills of pids a picker chose, in the forms agents write
+    "for p in $(pgrep -f x -n); do kill $p; done",
+    "pids=$(pgrep -f x -n); kill $pids",
+    "pgrep -f x -n | while read p; do kill $p; done",
+    "pgrep x | xargs sh -c 'kill \"$@\"' _",
+    "pgrep x > p.txt; kill $(cat p.txt)",
+    "lsof -t -i :8080 | xargs kill",
+    # a script a shell reads from a pipe
+    "ps aux | grep x | awk '{print \"kill \" $2}' | sh",
+    "echo 'pkill -f x' | sh",
+    "bash <(echo pkill x)",
+    # what an expansion hides: read, or refused
+    "echo ${x:-$(pkill -f x)}",
+    ": ${x:=$(pkill -f x)}",
+    "echo $(( $(pkill -f x) + 1 ))",
+    "echo $((echo hi); pkill -f x)",
+    "eval $(echo pkill -f x)",
+    'eval "$CMD"',
+    "$(echo pkill) -f x",
+    "X=$(echo pkill); $X -f x",
+    "${X:-pkill} -f x",
+    "${X%.old} -f x",
+    "$((X)) -f x",
+    "<(echo pkill) -f x",
+    "X=pkill; $X -f x",
+    "source <(echo pkill -f x)",
+    'sh -c "$(echo pkill x)"',
+    # spellings a shell resolves to a program
+    "=pkill -f x",
+    "$'pkill' -f x",
+    "$'\\x70kill' -f x",
+    '$"pkill" -f x',
+    "/usr/bin/pk?ll -f x",
+    "/usr/bin/p[k]ill -f x",
+    "{pkill,} -f x",
+    "p{k,}ill -f x",
+    # wrappers, and what runs a command it is handed
+    "- pkill -f x",
+    "nocorrect pkill -f x",
+    "repeat 1 pkill -f x",
+    "time -p pkill -f x",
+    "coproc pkill -f x",
+    "coproc K { pkill -f x; }",
+    "busybox pkill x",
+    "toybox killall x",
+    "trap 'pkill -f x' EXIT",
+    "env -iS'pkill x'",
+    "sudo -iu root pkill x",
+    "fish --command 'pkill x'",
+    "su root -c 'pkill x'",
+    # kill of every process, however spelled
+    "kill -9 ' -1'",
+    "kill -9 -1-",
+    "kill -9 $'-1'",
+    "kill -9 $'-1\\n'",
+    "$'\\160kill' -f x",
+    "kill -9 $((-1))",
+    "kill -9 -$((1))",
+    "kill -9 ${X:--1}",
+    "kill -9 {-1,}",
+    "X=-1; kill -9 $X",
+    "kill -9 -$GROUP",
+    # the other programs that stop processes by name, user or file
+    "killall5 -15",
+    "skill -KILL -u someone",
+    "fuser -k 8080/tcp",
+    "fuser -km /mnt/x",
+]
+
+ALLOWED = [
+    "kill 1234",
+    "kill -TERM 1234",
+    "kill -9 1234 5678",
+    "kill -s KILL 1234",
+    "kill -0 1234",
+    "kill -0",
+    "kill -l",
+    "kill %1",
+    "ps",
+    "ps aux | grep python",
+    "pgrep -f pytest",
+    "pgrep -fl my-scratch-dir",
+    "echo skill",
+    "grep -rn skill src",
+    "cat pkill.txt",
+    "rm notes/pkill.txt",
+    "git commit -m 'never pkill or killall'",
+    'git log --grep "killall"',
+    "grep -rn killall docs/",
+    "echo 'pkill x'",
+    "printf '%s\\n' \"killall -9 x\"",
+    "man pkill",
+    "command -v pkill",
+    "which killall",
+    "python -m pytest -k kill_guard",
+    "cat <<'EOF' > notes.md\npkill is never used here\nEOF",
+    "ls # pkill x",
+    "skill_tests=1 make check",
+    # a reader may name them: a review can still search for them
+    "rg -n 'pkill|killall' src/",
+    "git grep -n killall5",
+    'grep -rn "fuser -k" docs',
+    "echo 'pkill x' > notes.txt",
+    # pids it spells out, its own jobs, and the pickers on their own
+    "pgrep -fl pytest; kill 4321",
+    "PID=1234; kill $PID",
+    "sleep 30 & kill $!",
+    "set -m; sleep 30 & kill -TERM -- -$!",
+    "cat pids.txt | xargs kill",
+    "ps -o pid=,command= -p 1234",
+    "lsof -i :8080",
+    "fuser 8080/tcp",
+    # expansions it can read, or that name no program
+    '"$VENV/bin/python" -m pytest -n 3',
+    "$PYTHON -m pytest",
+    '"$(git rev-parse --show-toplevel)/scripts/run.sh" --fast',
+    'git -C "$(git rev-parse --show-toplevel)" status',
+    "echo $((1+2))",
+    'x=${HOME:-/tmp}; ls "$x"',
+    "for f in *.py; do echo $f; done",
+    "trap 'rm -f \"$tmp\"' EXIT",
+    "bash scripts/run.sh",
+    "echo 'make test' | sh",
+    "echo hi | cat",
+    "sudo -u root ls",
+    "timeout 600 python -m pytest -n 3 tests/test_x.py",
+]
+
+
+@pytest.mark.parametrize("command", REFUSED)
+def test_the_hook_refuses_a_kill_by_name_pattern_or_group(command: str) -> None:
+    why = refusal(command)
+    assert why is not None, command
+    assert why.endswith(SAFE_WAY), why
+
+
+@pytest.mark.parametrize("command", ALLOWED)
+def test_the_hook_lets_a_kill_by_pid_and_every_mention_run(command: str) -> None:
+    assert refusal(command) is None, command
+
+
+def test_the_refusal_says_the_safe_way_in_one_line() -> None:
+    assert (
+        SAFE_WAY == "Stop your own processes by PID: kill <pid>, after checking its command line."
+    )
+    why = refusal("pkill -f x -n")
+    assert why is not None and "\n" not in why
+    assert "pkill" in why
+
+
+def test_a_kill_of_picked_pids_points_at_the_checked_pid_and_never_at_a_loop() -> None:
+    """Round 1 said "pids picked by name", and the next spelling an agent tries is a loop over
+    the same pick. The refusal names the picker and the one way that is never refused."""
+    for command in ("kill $(pgrep -f x)", "for p in $(pgrep x); do kill $p; done"):
+        why = refusal(command)
+        assert why == (
+            "rlx refused a kill of processes that pgrep chose: it can stop other agents'"
+            f" processes. {SAFE_WAY}"
+        ), command
+
+
+def test_what_it_cannot_read_it_refuses_and_says_so() -> None:
+    why = refusal("$(cat name.txt) -f y")
+    assert why == (
+        f"rlx refused a program name, which it cannot read before it runs: spell it out. {SAFE_WAY}"
+    )
+    deep = "pkill x"
+    for _ in range(12):
+        deep = f"sh -c {json.dumps(deep)}"
+    assert refusal(deep) is not None, "past the depth it reads, refused"
+
+
+# --- everyday shell, read as shell ---------------------------------------------------------------
+
+COMMIT = """git commit -m "$(cat <<'EOF'
+It's done: see a) or b), and never `pkill` here
+EOF
+)\""""
+"""A commit message as Claude Code writes one: prose with an apostrophe, a lone ``)`` and a name in
+backquotes, in a heredoc inside a substitution inside quotes."""
+
+EVERYDAY = [
+    # a case's patterns are never commands, nor is what `[[ ]]` or an array holds
+    'case "$HOME_DIR" in "$SCRATCH"/*) ;; *) exit 3;; esac',
+    "case $f in bash|sh) echo shell;; skill) echo s;; -*) echo opt;; [a-z]*) ;; (*) ;; esac",
+    "case $a in x) case $b in *) ;; esac ;; *) echo no ;; esac",
+    "[[ $ext =~ ^(py|sh)$ ]] && echo code",
+    "[[ $f == *.(sh|bash) || ( -n $x && $x > y ) ]] && echo yes",
+    "files=(*); echo ${#files}",
+    "for ((i = 0; i < 3; i++)); do echo $i; done; (( i-- ))",
+    "end=$(( $(date +%s) + 3 * 3600 )); while [ $(date +%s) -lt $end ]; do sleep 5; done",
+    "function build { make; }; build",
+    COMMIT,
+    # this shell's own job, however it is kept
+    "make & P=$!; sleep 600; kill -TERM -- -$P",
+    "trap 'kill -TERM -- -$P' EXIT; make & P=$!; wait $P",
+    "make & P=$!; ps aux | grep server; kill $P",
+    'jobs=(); make & jobs+=($!); make lint & jobs+=($!); ps aux | head; kill "${jobs[@]}"',
+    "make & P=$!; G=$(ps -o pgid= -p $P | tr -d ' '); kill -TERM -- -$G",
+    # the check every refusal asks for, then the kill
+    "pid=$(cat run.pid); ps -fp $pid; kill $pid",
+    "pid=$(cat run.pid); ps $pid; kill $pid",
+    'pid=$(cat run.pid); ps -ww -o command= -p "$pid" && lsof -a -p $pid -d cwd; kill "$pid"',
+    "for pid in 4321 4322; do ps -o command= -p $pid; kill $pid; done; pgrep -fl server",
+    "pgrep -fl server; kill -0 $pid && echo still there",
+    # a program a variable names: its folder and the rest of the line are not the program
+    "PY=$K/venv/bin/python; $PY -m pytest",
+    'T="env -u TMUX tmux -S $K/s"; $T ls',
+    "PY=$(command -v python3.11 || command -v python3); $PY -V",
+    "$(which python3) -m venv v",
+    "prog=$(sed -n 's/^TryExec=//p' rlx.desktop); \"$prog\" --help",
+    '"${VENV:-/tmp/venv}/bin/python" -m pip list',
+    'cmd=(python -m pytest); cmd+=(-q); "${cmd[@]}"',
+    "step=build; run_$step; extra_$(date +%a)",
+    "$EDITOR notes.txt; $SUDO ls -la",
+    # a pid a file, a job or the program that owns it keeps
+    "kill $(cat server.pid) $(< other.pid) $(jobs -p)",
+    "kill $(cut -d' ' -f1 run.pid | head -1)",
+    "kill $(tmux list-panes -F '#{pane_pid}')",
+    "P=$(sh -c 'sleep 60 >/dev/null 2>&1 & echo $!'); kill $P",
+    "pid=$(echo \"$line\" | awk '{print $1}'); kill $pid",
+    "read P < run.pid; kill $P; for i in $(seq 1 2); do kill %$i; done",
+    # what xargs reads is file names; what `-n` reads is never run
+    "find . -name '*.sh' | xargs -n1 bash -n",
+    "ls tests/install/*.sh | xargs -n1 bash",
+    "git show HEAD:install.sh | bash -n",
+    "cat <<'EOF' | bash\nmake test\nEOF",
+    'bash -c "cd ${DIR:-.} && make"',
+]
+
+NEWLY_READ = [
+    "function f { pkill x; }; f",
+    "cat <<EOF\n$(pkill x)\nEOF",
+    "cat <<EOF\nit's `pkill x`\nEOF",
+    f"{COMMIT} && kill -9 -1",
+    "netstat -anv | awk '/8080/ {print $9}' | xargs kill",
+    "pgrep x | parallel kill",
+    "pgrep x | parallel 'kill {}'",
+    "parallel ::: 'pkill x' ls",
+    "arch -arm64 pkill x",
+    "script -q /dev/null pkill x",
+    "script -qc 'pkill x' /dev/null",
+    "printf '%s\\n' 'pkill x' | sh",
+    'cmd=(pkill -f x); "${cmd[@]}"',
+    'RUN="env X=1 pkill"; $RUN -f x',
+    "K=$(command -v pkill); $K -f x",
+    "K=$(basename /usr/bin/pkill); $K -f x",
+    'kill -9 "$(echo -1)"',
+    "${KILLER:-pkill} -f x",
+    "for k in pkill killall; do $k x; done",
+    # a name is this shell's own job only if nothing else fills it
+    "P=$!; for P in $(pgrep x); do kill $P; done",
+    "P=$!; pgrep x | while read P; do kill $P; done",
+    'ids=($!); ids+=($(pgrep x)); kill "${ids[@]}"',
+    "read p < <(pgrep x); kill $p",
+    "P=$(cat run.pgid); kill -TERM -- -$P",
+    "ps -u me -o pid= | xargs kill",
+    # a program word that may come to nothing leaves the next word to run
+    "$x pkill x",
+    '"$@" pkill x',
+    "x=; $x kill -9 -1",
+    "sudo $options pkill x",
+    "W=$(cat wrapper); $W pkill x",
+    # a target the line works out, or puts in a name some other way
+    "kill -9 $(printf %s -1)",
+    "kill -9 $(expr 0 - 1)",
+    "kill -9 $(echo 0-1 | bc)",
+    "kill -9 $(awk 'BEGIN{print -1}')",
+    "kill -9 $(bc <<< 0-1)",
+    "export X=-1; kill -9 $X",
+    "f() { local X=-1; kill -9 $X; }; f",
+    "read X <<< -1; kill -9 $X",
+    "echo -1 | while read X; do kill -9 $X; done",
+    # zsh's separators
+    "true&!pkill x",
+    "true&|pkill x",
+]
+
+
+@pytest.mark.parametrize("command", EVERYDAY)
+def test_everyday_shell_is_never_refused(command: str) -> None:
+    """Failing closed once refused what agents write all day, some of it what their own rules ask
+    for: the scratch-folder check, the stop of a run that timed out, a commit message."""
+    assert refusal(command) is None
+
+
+@pytest.mark.parametrize("command", NEWLY_READ)
+def test_what_everyday_shell_hides_is_still_refused(command: str) -> None:
+    why = refusal(command)
+    assert why is not None and why.endswith(SAFE_WAY)
+
+
+#: Shell grammar with a place for a command in it, ``@`` where it goes.
+GRAMMAR = [
+    'case "$x" in "$D"/*) ;; *) @ ;; esac',
+    "case $f in bash|sh) echo;; s*) @\nesac",
+    'case "$x" in a) ;; *) exit 3;; esac; @',
+    "case $x in (*) echo;; (b|c) @;; esac",
+    'echo "$(case $x in a) echo one;; *) @;; esac)"',
+    "[[ $e =~ ^(py|sh)$ ]] && @",
+    "files=(*); more+=(a b); @",
+    "f() { @; }; f",
+    "function f () {\n @\n}\nf",
+    "echo $( function f { case $x in pkill) echo;; *) @;; esac; }; f\n)",
+    f"{COMMIT} && @",
+    "said=$(cat <<EOF\nit's\nEOF) ; @",
+    "cat > f <<'EOF'\nit's `one` $(thing\nEOF\n@",
+    "echo hi # it's a ) comment\n@",
+    "said=$(echo hi # it's a )\n); @",
+    "n=$(( $(date +%s) + 3*60 )); (( n++ )); @",
+    "for ((i=0;i<3;i++)); do @; done",
+    "while read -r a; do @; done < f",
+    "if [ -f x ]; then @; fi",
+    "( cd /tmp && @ )",
+    "cat <<EOF\n$( @ )\nEOF",
+    "a=( $( @ ) )",
+    "said=${y:-$( @ )}",
+    "[[ -n $( @ ) ]]",
+    'echo "a $( @ ) b"',
+]
+
+
+@pytest.mark.parametrize("grammar", GRAMMAR)
+def test_a_kill_is_found_wherever_the_grammar_puts_it(grammar: str) -> None:
+    """Every refused and every allowed command, in every place a shell runs one: reading a
+    ``case`` or a heredoc as what it is must never swallow the command beside it."""
+    commented = [command for command in ALLOWED if "#" in command and "$( @ )" in grammar]
+    for command in [*REFUSED, *NEWLY_READ]:
+        if "\n" not in command or grammar.endswith("@"):
+            assert refusal(grammar.replace("@", command)) is not None, command
+    for command in ALLOWED:
+        if command not in commented:
+            assert refusal(grammar.replace("@", command)) is None, command
+
+
+@pytest.mark.parametrize(
+    "tangled",
+    [
+        "for w in nice nohup time setsid; do " + "$w " * 24 + "pkill x; done",
+        "(" * 20_000 + "pkill x",
+        "pkill x " + "${a:-" * 35 + "}" * 35,
+        "v0=1; " + "".join(f"v{i}=$v{i - 1}$v{i - 1}; " for i in range(1, 40)) + "kill -$v39 -1",
+    ],
+    ids=["a loop of wrappers", "open brackets", "nested defaults", "a chain of names"],
+)
+def test_a_command_too_tangled_to_read_in_time_is_refused(
+    tangled: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code runs a command whose hook timed out: the guard ends its own read first, and
+    refuses what it has not read."""
+    monkeypatch.setattr(kill_guard, "_SECONDS", 0.3)
+    started = time.process_time()
+    assert refusal(tangled) is not None
+    assert time.process_time() - started < KILL_GUARD_TIMEOUT_SECONDS / 2
+
+
+def test_a_long_command_is_read_whole() -> None:
+    """A megabyte of heredoc, one very long word, a thousand commands: long is not tangled."""
+    prose = "it's a line with `marks` and $x\n" * 30_000
+    for long in (
+        f"cat > f <<'EOF'\n{prose}EOF",
+        "cat > f <<EOF\n" + "a line of $x and $(date)\n" * 10_000 + "EOF",
+        "echo " + "a" * 1_000_000,
+        "echo a; " * 10_000,
+    ):
+        assert refusal(long) is None, long[:40]
+        assert refusal(f"{long}\npkill x") is not None, long[:40]
+
+
+def _repo_scripts() -> dict[str, str]:
+    """Every shell script this repository ships or runs in CI, by name."""
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    found = {
+        str(path.relative_to(root)): path.read_text(encoding="utf-8")
+        for path in [
+            root / "install.sh",
+            *root.glob("scripts/*.sh"),
+            *root.glob("tests/install/*.sh"),
+        ]
+    }
+    for path in sorted(root.glob(".github/workflows/*.yml")):
+        jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+        for job, steps in ((name, each.get("steps", [])) for name, each in jobs.items()):
+            for at, step in enumerate(steps):
+                if "run" in step and "pwsh" not in step.get("shell", ""):
+                    found[f"{path.name}, {job}, step {at + 1}"] = step["run"]
+    return found
+
+
+def test_no_script_of_this_repository_is_refused() -> None:
+    """Real shell, some thousands of lines of it, as an agent could type it: the installer, its
+    test cells and every CI step."""
+    scripts = _repo_scripts()
+    assert "install.sh" in scripts and len(scripts) > 50, sorted(scripts)
+    refused = {name: why for name, text in scripts.items() if (why := refusal(text)) is not None}
+    assert refused == {}
+
+
+# --- a group: its own, or not --------------------------------------------------------------------
+
+
+@pytest.fixture
+def table(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[int, int, int]]]:
+    """The process table the guard reads (pid, parent, group): the agent is 100, its pytest
+    run 200 in a group of its own with a worker 201, and another agent's 300 in group 300."""
+    rows = [(100, 1, 100), (200, 100, 200), (201, 200, 200), (300, 1, 300), (301, 300, 300)]
+    monkeypatch.setattr(kill_guard, "_process_groups", lambda: rows)
+    monkeypatch.setenv("TEST_AGENT_PID", "100")
+    yield rows
+
+
+def test_a_group_the_agent_started_is_its_to_kill(table: list[tuple[int, int, int]]) -> None:
+    """The heavy-run rule's own form: ``kill -TERM -- -<pgid>`` of the run it started."""
+    for command in ("kill -TERM -- -200", "kill -KILL -200", "kill -s TERM -- -200"):
+        assert refusal(command, pid_env="TEST_AGENT_PID") is None, command
+
+
+def test_another_agents_group_is_refused(table: list[tuple[int, int, int]]) -> None:
+    for command in ("kill -TERM -- -300", "kill -9 -300", "kill -- -200 -300"):
+        why = refusal(command, pid_env="TEST_AGENT_PID")
+        assert why is not None and why.endswith(SAFE_WAY), command
+
+
+def test_a_group_with_one_process_not_the_agents_is_refused(
+    table: list[tuple[int, int, int]],
+) -> None:
+    table.append((400, 1, 200))  # in the agent's group, but not below the agent
+    assert refusal("kill -TERM -- -200", pid_env="TEST_AGENT_PID") is not None
+
+
+def test_a_group_with_no_process_left_harms_nobody(table: list[tuple[int, int, int]]) -> None:
+    assert refusal("kill -TERM -- -999", pid_env="TEST_AGENT_PID") is None
+
+
+@pytest.mark.parametrize("tail", ["", " | tr -d ' '"])
+def test_a_group_read_from_one_pids_ps_is_judged_as_that_group(
+    table: list[tuple[int, int, int]], tail: str
+) -> None:
+    """``ps -o pgid= -p <pid>`` picks by pid, not by name: the group it prints is read from the
+    process table and judged like a group spelled out."""
+    mine = f"kill -TERM -- -$(ps -o pgid= -p 201{tail})"
+    theirs = f"kill -TERM -- -$(ps -o pgid= -p 301{tail})"
+    assert refusal(mine, pid_env="TEST_AGENT_PID") is None
+    assert refusal(theirs, pid_env="TEST_AGENT_PID") is not None
+    assert refusal("kill -- -$(ps -o pgid= -p $!)", pid_env="TEST_AGENT_PID") is None
+    assert refusal("kill -- -$(ps -o pgid= -A)", pid_env="TEST_AGENT_PID") is not None
+    every = f"kill -TERM -- -$(ps -o pgid= -A -p 201{tail})"
+    assert refusal(every, pid_env="TEST_AGENT_PID") is not None, "every process, not one pid"
+
+
+def test_a_process_table_that_cannot_be_read_owns_no_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(kill_guard, "_process_groups", lambda: None)
+    assert refusal("kill -TERM -- -200", pid_env="TEST_AGENT_PID") is not None
+    assert refusal("kill -TERM 200") is None, "a pid needs no table"
+
+
+# --- the hook's reply ----------------------------------------------------------------------------
+
+
+def _payload(command: object, tool: str = "Bash") -> dict[str, Any]:
+    return {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {"command": command}}
+
+
+def test_a_refused_command_is_denied_with_its_reason() -> None:
+    reply = decision(_payload("timeout 5 pkill x"))
+    assert reply is not None
+    out = reply["hookSpecificOutput"]
+    assert isinstance(out, dict)
+    assert out["hookEventName"] == "PreToolUse"
+    assert out["permissionDecision"] == "deny"
+    assert str(out["permissionDecisionReason"]).endswith(SAFE_WAY)
+
+
+def test_monitor_s_command_is_read_as_bash_s_is() -> None:
+    """Claude Code's Monitor runs a shell command too, which no ``Bash(…)`` rule matches."""
+    assert decision(_payload("killall node", tool="Monitor")) is not None
+    assert KILL_GUARD_MATCHER == "Bash|Monitor"
+    for tool in ("Bash", "Monitor"):
+        assert re.fullmatch(KILL_GUARD_MATCHER, tool), tool
+    assert not re.fullmatch(KILL_GUARD_MATCHER, "Edit")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        _payload("kill 1234"),
+        _payload(["pkill", "x"]),
+        {"tool_name": "Edit", "tool_input": {"file_path": "pkill.txt"}},
+        {"tool_name": "Bash"},
+        "pkill x",
+        None,
+    ],
+)
+def test_anything_else_is_let_through(payload: object) -> None:
+    assert decision(payload) is None
+
+
+def test_main_prints_the_deny_and_always_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main([], stdin=json.dumps(_payload("pkill -f x -n"))) == 0
+    reply = json.loads(capsys.readouterr().out)
+    assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert main([], stdin=json.dumps(_payload("kill 1234"))) == 0
+    assert capsys.readouterr().out == ""
+    assert main([], stdin="not json") == 0, "a hook that cannot read lets the call run"
+    assert capsys.readouterr().out == ""
+
+
+def test_a_guard_that_fails_lets_the_command_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail-open: a bug in the guard costs the guard, never every Bash call of every agent.
+    The deny rules still stand on their own."""
+
+    def broken(*args: object, **kwargs: object) -> str | None:
+        raise RuntimeError("a parser bug")
+
+    monkeypatch.setattr(kill_guard, "_verdict", broken)
+    assert refusal("pkill x") is None
+
+
+def test_the_hook_runs_as_the_launch_writes_it(tmp_path: Path) -> None:
+    """The command in the launch's ``--settings``, run as Claude Code runs it: the payload on
+    stdin, the deny on stdout, exit 0."""
+    adapter = get_adapter("claude-code")
+    assert isinstance(adapter, ClaudeCodeAdapter)
+    (entry,) = adapter.kill_guard_settings()["hooks"]["PreToolUse"]
+    (hook,) = entry["hooks"]
+    assert hook["type"] == "command" and hook["timeout"] > 0
+    assert hook["command"].endswith(
+        f"-m aisquare.core.kill_guard --pid-env {adapter.capabilities.pid_env}"
+    )
+    argv = [sys.executable, "-P", "-m", "aisquare.core.kill_guard"]
+    # The package under test, wherever it is imported from (an installed one, or a checkout's).
+    env = {**os.environ, "PYTHONPATH": str(Path(kill_guard.__file__).resolve().parents[2])}
+    for command, refused in (("sh -c 'pkill x'", True), ("kill 1234", False)):
+        done = subprocess.run(
+            argv,
+            input=json.dumps(_payload(command)),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=tmp_path,
+            env=env,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        if refused:
+            assert json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        else:
+            assert done.stdout == ""
+
+
+# --- every fleet agent carries both layers -------------------------------------------------------
+
+ROLES = sorted({*FleetSettings().roles, "captain", "reviewer2", "coder3"})
+
+
+def _settings_of(flags: list[str]) -> dict[str, Any]:
+    assert flags.count("--settings") == 1, flags
+    settings: dict[str, Any] = json.loads(flags[flags.index("--settings") + 1])
+    return settings
+
+
+def _denied_in(flags: list[str]) -> list[str]:
+    (token,) = [flag for flag in flags if flag.startswith("--disallowedTools=")]
+    return split_tool_list(token.partition("=")[2])
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_every_roles_claude_launch_denies_pattern_kills_and_runs_the_guard(role: str) -> None:
+    policy = harness.tool_policy(role, binary="claude", args=[], fleet=FleetSettings())
+    assert set(DENY_RULES) <= set(_denied_in(policy.args)), role
+    guard = ClaudeCodeAdapter().kill_guard_settings()
+    assert _settings_of(policy.args)["hooks"] == guard["hooks"], role
+
+
+def test_the_deny_rules_are_claude_codes_rule_syntax() -> None:
+    assert DENY_RULES == (
+        "Bash(pkill:*)",
+        "Bash(killall:*)",
+        "Bash(kill * -1)",
+        "Bash(kill 0)",
+        "Bash(kill * 0)",
+    )
+
+
+def test_a_saved_deny_list_of_its_own_keeps_the_rules() -> None:
+    """Built in, not a ``[fleet] deny_tools`` default: a home that saved a list of its own
+    before 0.10.6 (or one that names none) still denies them."""
+    fleet = FleetSettings(deny_tools=["WebFetch"])
+    fleet.roles["coder"] = FleetRoleSettings(deny_tools=[])
+    policy = harness.tool_policy("coder", binary="claude", args=[], fleet=fleet)
+    assert {"WebFetch", *DENY_RULES} <= set(policy.denied)
+
+
+def test_a_rule_with_spaces_is_one_tool_in_a_list() -> None:
+    """Claude Code splits its tool lists on spaces and commas outside parentheses
+    (``"Bash(git *) Edit"``), and rlx reads them the same way."""
+    assert split_tool_list("Edit,Write Bash(kill * -1)  Bash(pkill:*)") == [
+        "Edit",
+        "Write",
+        "Bash(kill * -1)",
+        "Bash(pkill:*)",
+    ]
+    policy = harness.tool_policy(
+        "coder",
+        binary="claude",
+        args=["--disallowedTools=Bash(git push *),Read"],
+        fleet=FleetSettings(),
+    )
+    assert {"Bash(git push *)", "Read", *DENY_RULES} <= set(policy.denied)
+
+
+def test_an_operators_own_settings_keep_the_rules_and_say_the_hook_is_withheld() -> None:
+    policy = harness.tool_policy(
+        "coder", binary="claude", args=["--settings", "{}"], fleet=FleetSettings()
+    )
+    assert set(DENY_RULES) <= set(_denied_in(policy.args))
+    assert "--settings" not in policy.args
+    assert KILL_GUARD_WITHHELD in policy.notes
+
+
+def test_codex_has_no_seam_for_either_and_says_its_list_is_withheld() -> None:
+    """Codex has no deny flag and no command hook rlx can hand it: its policy carries none,
+    and its note names the list it did not get. Its role prompt carries the PID line."""
+    policy = harness.tool_policy("coder", binary="codex", args=[], fleet=FleetSettings())
+    assert policy.args == []
+    (note,) = policy.notes
+    assert all(rule in note for rule in DENY_RULES), note
+
+
+def test_every_role_with_a_cycle_and_a_shell_is_told_to_stop_processes_by_pid() -> None:
+    """The plain ``agent`` is briefed with no standing cycle at all, by design (the Spawn
+    dialog's *(none)*): it gets no line, and both layers above still hold for it."""
+
+    def fleet(verb: str) -> str:
+        return f"aisquare fleet {verb}"
+
+    line = "Stop processes only by PID, never by name or pattern."
+    for role in sorted(harness.ROLE_PROFILES):
+        cycle = harness.role_cycle(role, "abcd1234", fleet=fleet)
+        assert line in cycle, role
+    assert line not in harness.role_cycle("captain", "abcd1234", fleet=fleet), "no shell"
+    assert harness.role_cycle("agent", "abcd1234", fleet=fleet) == []
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "kimi"])
+def test_a_fleet_launch_on_each_claude_provider_carries_both_layers(
+    provider: str, launched: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``rlx launch``, as a fleet pane runs it, on an Anthropic slot and on a Kimi Code one:
+    the provider changes the agent's endpoint, never its tool policy."""
+    account = _claude(f"{provider}@example.com")
+    if provider == "kimi":
+        account = _kimi(account)
+    _usage(monkeypatch, {account.slot: 10.0})
+    result = _launch(account)
+    assert result.exit_code == 0, result.output
+    argv = launched.call_args.args[1]
+    assert set(DENY_RULES) <= set(_denied_in(argv))
+    hooks = _settings_of(argv)["hooks"]["PreToolUse"]
+    assert [entry["matcher"] for entry in hooks] == ["Bash|Monitor"]
+    assert "aisquare.core.kill_guard" in hooks[0]["hooks"][0]["command"]
+
+
+def test_a_team_spawn_session_carries_both_layers() -> None:
+    """``team spawn`` prints the launch a person pastes: it carries the deny rules and the
+    guard's hook as ``rlx launch`` and a fleet spawn do (``harness.tool_policy``)."""
+    from typer.testing import CliRunner
+
+    from aisquare.cli.app import app
+
+    result = CliRunner().invoke(app, ["--json", "team", "spawn", "coder", "--no-probe"])
+    assert result.exit_code == 0, result.output
+    shown = json.loads(result.stdout)
+    assert set(DENY_RULES) <= set(shown["denied_tools"]), shown["denied_tools"]
+    command = shown["command"]
+    flags = command if isinstance(command, list) else shlex.split(command)
+    assert set(DENY_RULES) <= set(_denied_in(flags))
+    hooks = _settings_of(flags)["hooks"]["PreToolUse"]
+    assert [entry["matcher"] for entry in hooks] == ["Bash|Monitor"]
+    assert "aisquare.core.kill_guard" in hooks[0]["hooks"][0]["command"]
+
+
+def _outside_cmd_quotes(line: str) -> str:
+    """What cmd.exe reads outside quotes in ``line``: its quote state flips at every double
+    quote, a backslash before it or not (``\\"`` is the C runtime's escape, not cmd's)."""
+    outside: list[str] = []
+    quoted = False
+    for char in line:
+        if char == '"':
+            quoted = not quoted
+        elif not quoted:
+            outside.append(char)
+    return "".join(outside)
+
+
+@pytest.mark.parametrize("role", ["coder", "manager"])
+def test_the_launch_line_reaches_a_claude_cmd_shim_whole(role: str) -> None:
+    """On Windows, ``rlx launch`` runs Claude Code with ``subprocess``, which quotes the line
+    for a ``claude.cmd`` shim that cmd.exe then reads. The guard's matcher (``Bash|Monitor``)
+    once stood outside cmd's quotes there, cut the line at its ``|``, and the agent never
+    started: every cmd.exe special character is a JSON escape in the settings now, which
+    Claude Code parses as the same settings."""
+    policy = harness.tool_policy(role, binary="claude", args=[], fleet=FleetSettings())
+    memory = ClaudeSharedMemory().apply(policy.args, [], Path("/shared/memory"))
+    assert memory is not None
+    line = subprocess.list2cmdline(["claude.cmd", *memory])
+    assert not set(_outside_cmd_quotes(line)) & set("|&<>^%!"), line
+    settings = _settings_of(memory)
+    assert settings["hooks"] == ClaudeCodeAdapter().kill_guard_settings()["hooks"]
+    assert settings["hooks"]["PreToolUse"][0]["matcher"] == "Bash|Monitor"
+    assert settings["autoMemoryDirectory"] == str(Path("/shared/memory"))
+
+
+def test_a_launch_with_no_settings_of_its_own_gets_the_memory_alone_escaped_too() -> None:
+    """A launch whose policy carries no ``--settings`` (a wrapper binary's, whose policy is
+    withheld) gets the shared memory's own, written the same cmd.exe-safe way."""
+    shared = Path("/shared/50%|off")
+    memory = ClaudeSharedMemory().apply(["--model", "sonnet"], [], shared)
+    assert memory is not None and memory[:3] == ["--model", "sonnet", "--settings"]
+    assert not set(memory[3]) & set("|&<>^%!"), memory[3]
+    assert json.loads(memory[3]) == {"autoMemoryDirectory": str(shared)}

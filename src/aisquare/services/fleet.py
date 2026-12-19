@@ -174,6 +174,7 @@ from aisquare.services import (
     manager_seat,
     model_memory,
     pane_idle,
+    revive,
     suspended,
 )
 from aisquare.services import claude_accounts as claude_accounts_service
@@ -11918,6 +11919,11 @@ class _Listing:
     """The paused rows auto-stop parked (AS1, :func:`auto_parked`), by row id, each with what
     the listing says of it: :data:`DONE_DETAIL`, or :data:`DONE_CLOSED_DETAIL` once its task
     closed (:func:`_parked_rows`)."""
+    revive_marks: Mapping[str, revive.Mark] = field(default_factory=dict)
+    """Every killed row's revive mark, by row id (``services.revive``, PK1)."""
+    revive_held: bool = False
+    """Whether nothing of this project comes back now: a revive hold is in force
+    (``revive.hold_revives``: a shutdown going on), or the project is paused."""
 
 
 NOT_RESTARTED_WINDOW = timedelta(hours=1)
@@ -12038,7 +12044,38 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         _failed_turns(store, agents, {**by_id, **sessions}),
         _not_restarted(store, agents, _now()),
         _parked_rows(store, agents),
+        *_revive_reads(store, current, agents),
     )
+
+
+def _revive_reads(
+    store: ContextStore, project: ProjectInfo, agents: Sequence[FleetAgent]
+) -> tuple[dict[str, revive.Mark], bool]:
+    """What a listing flags its killed rows by (:func:`_with_revives`): the revive marks, and
+    whether nothing comes back now: a hold in force, or the project paused (the owner's pause
+    holds rlx's starts as well, so its killed rows read crashed, never ``reviving``). The pause
+    is read only for a listing with a killed row. A store that cannot say flags nothing: the
+    rows raise the needs they always did."""
+    try:
+        marks = revive.revive_marks(store)
+        held = revive.revive_held(store, _now()) is not None
+        killed = any(
+            row.ended_by == "died" and revive.killed_by_signal(row.exit_status) for row in agents
+        )
+        return marks, held or (killed and _pause_holds_revives(store, project))
+    except sqlite3.Error:
+        return {}, False
+
+
+def _pause_holds_revives(store: ContextStore, project: ProjectInfo) -> bool:
+    """Whether ``project`` is paused, read in ``store`` as :func:`is_paused` reads it: a
+    board that cannot be read says not paused."""
+    if not orchestrator.team_enabled():
+        return False
+    try:
+        return bool(_pause_where_on(project, _team().board_signals_in(store)))
+    except Exception:
+        return False
 
 
 def _parked_rows(store: ContextStore, agents: Sequence[FleetAgent]) -> dict[str, str]:
@@ -12161,10 +12198,38 @@ def _statuses(
         for status in statuses
     ]
     statuses = _with_session_failures(statuses, listing, now, only_needed=needed)
+    statuses = _with_revives(statuses, listing, now)
     statuses = _with_suspended(statuses, placements, views)
     return _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
     )
+
+
+def _with_revives(
+    statuses: list[FleetAgentStatus], listing: _Listing, now: datetime
+) -> list[FleetAgentStatus]:
+    """``statuses``, each row a signal from outside rlx ended flagged (PK1,
+    ``revive.revive_flags``): ``reviving`` while rlx is due to bring it back, which raises no
+    need, and ``killed_again`` for one left for the person, whose need says why."""
+    newest: dict[str, FleetAgent] = {}
+    for row in listing.agents:
+        if row.label not in newest or row.created_at > newest[row.label].created_at:
+            newest[row.label] = row
+    flags = revive.revive_flags(
+        statuses,
+        listing.revive_marks,
+        {label: row.id for label, row in newest.items()},
+        now,
+        on_hold=listing.revive_held,
+    )
+    if not flags:
+        return statuses
+    return [
+        status.model_copy(update={flags[status.agent.id]: True})
+        if status.agent.id in flags
+        else status
+        for status in statuses
+    ]
 
 
 def _with_suspended(
@@ -16541,6 +16606,9 @@ def shutdown(
     # the slow half used to escape as click's `Aborted!` with nothing printed,
     # after every row was ended and every claim released (rounds 5 to 7).
     phase = "before anything was stopped"
+    # No agent this shutdown ends is mistaken for one killed from outside and brought back
+    # (PK1): the hold lasts the shutdown, and a minute past it for the panes still dying.
+    revive.hold_revives(revive.SHUTDOWN_HOLD_WHY, seconds=revive.SHUTDOWN_HOLD.total_seconds())
     try:
         unusable = _shutdown_tmux(config, forget=forget)
         targets = _shutdown_targets(project, say=True)
@@ -16612,6 +16680,8 @@ def shutdown(
         # interrupt instead of being thrown away with it.
         report.interrupted = f"interrupted {phase}; the rest of the fleet was left as it was"
         raise FleetInterrupted(report) from None
+    finally:
+        revive.hold_revives(revive.SHUTDOWN_HOLD_WHY, seconds=revive.SHUTDOWN_TAIL.total_seconds())
     return report
 
 
@@ -18771,11 +18841,16 @@ def restart(
         with contextlib.suppress(Exception), store_session() as store:
             store.mark_fleet_agent_stopped(agent.id)
             _forget_park(store, agent.id)
+    from aisquare.services import revive
+
     started = (
         "woken (it had finished and was stopped)"
         if parked
         else "resumed after a pause"
         if paused
+        # PK1: rlx's own, after a signal from outside rlx: the board says who restarted it.
+        else "brought back by rlx (a signal from outside rlx ended it)"
+        if spawned_by == revive.ACTOR
         else "restarted"
     )
     # The suppression is entered FIRST, as in `switch`: a store that cannot be opened
