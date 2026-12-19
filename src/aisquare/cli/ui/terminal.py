@@ -1849,7 +1849,13 @@ class TerminalPane(Widget, can_focus=True):
         A hidden pane is not captured, so the control client is told it left the
         screen: it is paused there, and sends nothing. Nor does it keep the rows it
         rendered (#42): shown again, its next frame renders them anew.
+
+        Nor the size it last sent: the same agent may be shown in another view meanwhile,
+        its own or its project's, whose pane is a few rows taller and sizes the window to
+        itself. Shown again at its old size, this one sent nothing, and the window kept the
+        other's rows (NM1).
         """
+        self._synced = None
         self._interrupt_gesture()
         if self.text_selection is not None:
             self._clear_own_selection()

@@ -5,7 +5,10 @@ Manager tab is where goal intake happens — the user types to the manager's rea
 Claude Code session exactly as they would to any other, so the tab is the
 manager's ``TerminalPane`` and nothing more, plus a **Start manager** button
 while the project has none — **Resume agents…** in its place while its manager is paused
-(``fleet pause``), which ``spawn`` would refuse a second one beside. The Board tab is
+(``fleet pause``), which ``spawn`` would refuse a second one beside. A project with no
+manager and an agent at work gives the tab to that agent (NM1): its own
+:class:`~aisquare.cli.ui.views.agent.AgentView` under one row that keeps the button
+(:class:`ManagerTab`). The Board tab is
 ``cli.ui.board.BoardPanel``, the widgets of ``aisquare board -w``; Settings is the form in
 this package. (An AISquare tab, ``ExplainabilityView``, sat between Board and Settings until
 tracing went dormant: ``views/explainability.py`` says how to mount it again.) Personas are no
@@ -31,26 +34,47 @@ from typing import ClassVar, Self
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
-from textual.containers import Vertical
+from textual.containers import Container, Vertical
 from textual.geometry import Region
-from textual.widgets import Button, TabbedContent, TabPane
+from textual.widgets import Button, TabbedContent, TabPane, Tabs
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.board import BoardPanel
-from aisquare.cli.ui.sidebar import agent_name
+from aisquare.cli.ui.click_guard import GuardedButton
+from aisquare.cli.ui.sidebar import ALIVE_STATES, agent_name, ordered_agents
 from aisquare.cli.ui.suspended_bar import SuspendedBar
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
 from aisquare.cli.ui.theme import ACTION_BUTTON, ACTION_BUTTON_CSS
-from aisquare.cli.ui.views.agent import InfoLine, SlotLabels, shown_pane, tell_pane
+from aisquare.cli.ui.views.agent import (
+    AgentRestarted,
+    AgentView,
+    InfoLine,
+    SlotLabels,
+    shown_pane,
+    tell_pane,
+)
 from aisquare.cli.ui.views.fleet_bulk import BulkAsked
 from aisquare.cli.ui.views.settings import SettingsView
 from aisquare.core.tmux import TmuxServer
-from aisquare.models import FleetAgentStatus, ProjectInfo
+from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services.claude_accounts import AccountKey
 
 SPAWN_WORKER = "spawn-manager"
 """Name of the worker that starts the manager; how its result is told apart."""
+
+
+def no_manager_line(project: ProjectInfo, *, exited: FleetAgentStatus | None = None) -> str:
+    """That the project has no live manager, in a few words: the first line of
+    :func:`no_manager_text`, and all there is of it over an agent the tab shows meanwhile (NM1),
+    where what to do about it is the button beside it."""
+    name = project.root.name or project.id
+    if exited is None:
+        return f"{name} has no manager yet"
+    if exited.state == "paused":
+        return f"{name}'s manager is paused"
+    status = exited.agent.exit_status
+    return f"{name}'s manager exited" + (f" ({status})" if status is not None else "")
 
 
 def no_manager_text(
@@ -67,22 +91,18 @@ def no_manager_text(
     """
     name = project.root.name or project.id
     text = Text()
+    text.append(f"{no_manager_line(project, exited=exited)}.\n", style="bold")
     if exited is not None and exited.state == "paused":
-        text.append(f"{name}'s manager is paused.\n", style="bold")
         text.append(
             "Its session, claims and team wait for Resume agents, which brings back every "
             f"paused agent of {name} and lifts the project's pause.",
         )
     elif exited is not None:
-        status = exited.agent.exit_status
-        suffix = f" ({status})" if status is not None else ""
-        text.append(f"{name}'s manager exited{suffix}.\n", style="bold")
         text.append(
             "Start manager begins a new session. Restart on its sidebar row brings the same "
             "session back (its last screen is still there).",
         )
     else:
-        text.append(f"{name} has no manager yet.\n", style="bold")
         text.append(
             "Start one to task this project in prose: it plans, spawns coders, testers and "
             "reviewers on the board, and reports back when the goal is met.",
@@ -110,8 +130,40 @@ def exited_manager(agents: Sequence[FleetAgentStatus]) -> FleetAgentStatus | Non
     return max(ended, key=lambda s: s.agent.ended_at or s.agent.created_at, default=None)
 
 
+def stand_in(
+    agents: Sequence[FleetAgentStatus], shown: FleetAgent | None = None
+) -> FleetAgentStatus | None:
+    """The agent the Manager tab shows while the project has no manager (NM1), or ``None``: no
+    agent of it is active.
+
+    ``shown``, the one on the tab now, as long as it is active, so that an agent started
+    meanwhile never takes the pane from under a person typing into it; then the row that has its
+    label, which is what a restart or a move leaves in its place; then the first active one, in
+    the sidebar's order (``ordered_agents``). Active is the sidebar's ``ALIVE_STATES``, and a
+    row with a pane to show (``shown_pane``): never one that exited, is lost or paused, or is
+    held as another server's. Nor the captain, whose row is on the home's board and whose view
+    is its own (``views.captain``), when the home is added as a project (D5).
+    """
+    active = [
+        status
+        for status in ordered_agents(agents)
+        if status.state in ALIVE_STATES
+        and status.agent.ended_at is None
+        and shown_pane(status) is not None
+    ]
+    if shown is not None:
+        active.sort(key=lambda s: (s.agent.id != shown.id, s.agent.label != shown.label))
+    return next((s for s in active if not fleet_service.is_the_captains_row(s.agent)), None)
+
+
 class ManagerTab(Vertical):
-    """The manager's live session — or the button that starts one."""
+    """The manager's live session — or the button that starts one.
+
+    With no manager and an agent at work, the tab is that agent's (NM1; :func:`stand_in` picks
+    it): :attr:`beside`, an :class:`~aisquare.cli.ui.views.agent.AgentView` as the agent's own
+    row opens, under one row of the tab's, ``-beside``: that the project has no manager, and the
+    button. It is the same class on purpose. What an agent's pane does with a key, a paste or a
+    click, and what keeps a tell out of a draft (``TerminalPane._typing``), has one path."""
 
     # ``-info``: the header shows the manager's info line
     # (:class:`~aisquare.cli.ui.views.agent.InfoLine`, the Agent view's) and is fitted as the
@@ -124,9 +176,20 @@ class ManagerTab(Vertical):
     ManagerTab { height: 1fr; }
     ManagerTab #manager-header { height: auto; padding: 0 1; }
     ManagerTab #manager-header.-info { text-wrap: nowrap; text-overflow: ellipsis; }
+    ManagerTab #manager-bar { height: auto; }
     ManagerTab #manager-pane { height: 1fr; }
+    ManagerTab > AgentView { height: 1fr; }
     """
         + ACTION_BUTTON_CSS
+        # After the button's own rule, which it undoes: one row, the button at its left, where
+        # the empty tab has it, and not at the right, over the agent's own Restart.
+        + """
+    ManagerTab.-beside #manager-bar { height: 1; }
+    ManagerTab.-beside #manager-header {
+        height: 1; text-wrap: nowrap; text-overflow: ellipsis;
+    }
+    ManagerTab.-beside #manager-bar Button { dock: left; margin: 0 0 0 1; min-width: 0; }
+    """
     )
 
     def __init__(
@@ -150,15 +213,30 @@ class ManagerTab(Vertical):
         self.named = named
         """Whether the header names the agent (``views.agent.info_line``'s ``named``), as the
         shell's accounts read last handed it."""
+        self.agents: Sequence[FleetAgentStatus] = ()
+        """The project's agents, as the shell's last frame had them."""
+        self.beside: AgentView | None = None
+        """The agent shown while the project has no manager (NM1), ``None`` while none is."""
+        self._left: list[AgentView] = []
+        """Views that were :attr:`beside`, hidden, each to be removed once it may go
+        (:meth:`_remove_left`)."""
+        self._restarted: FleetAgent | None = None
+        """The row a Restart or a Move of :attr:`beside`'s started, until a frame lists it
+        (:meth:`_choose`)."""
 
     def compose(self) -> ComposeResult:
-        yield InfoLine(id="manager-header")
-        yield Button("Start manager", id="start-manager", variant="primary", classes=ACTION_BUTTON)
-        resume = Button(
-            "▶ Resume agents…", id="resume-manager", variant="primary", classes=ACTION_BUTTON
-        )
-        resume.display = False
-        yield resume
+        with Container(id="manager-bar"):
+            yield InfoLine(id="manager-header")
+            # Guarded (``click_guard``): they come up, and move, as an agent or a manager stops,
+            # under a pointer that was aimed at its pane.
+            yield GuardedButton(
+                "Start manager", id="start-manager", variant="primary", classes=ACTION_BUTTON
+            )
+            resume = GuardedButton(
+                "▶ Resume agents…", id="resume-manager", variant="primary", classes=ACTION_BUTTON
+            )
+            resume.display = False
+            yield resume
         pane = TerminalPane(
             None, escape_key=self.escape_key, placeholder=PANE_GONE, agent=True, id="manager-pane"
         )
@@ -175,12 +253,16 @@ class ManagerTab(Vertical):
         if usage != self.usage:
             self.usage = usage
             self._paint_manager()
+        if self.beside is not None:
+            self.beside.show_usage(usage)
 
     def show_named(self, named: bool) -> None:
         """Whether the header names the agent, from the shell's accounts read."""
         if named != self.named:
             self.named = named
             self._paint_manager()
+        if self.beside is not None:
+            self.beside.show_named(named)
 
     @on(Worker.StateChanged)
     def _labels_answered(self, event: Worker.StateChanged) -> None:
@@ -196,6 +278,8 @@ class ManagerTab(Vertical):
     def show_silence(self) -> None:
         """Silence mode (OA2) turned on or off: the header's mark again."""
         self.query_one("#manager-header", InfoLine).show_silence()
+        if self.beside is not None:
+            self.beside.show_silence()
 
     def refresh_from_service(self) -> None:
         """Ask the fleet service who the manager is (the standalone path)."""
@@ -239,6 +323,10 @@ class ManagerTab(Vertical):
         (:func:`~aisquare.cli.ui.views.agent.shown_pane`): after a reboot or a
         ``kill-server`` its id is the next server's, most often ANOTHER project's
         manager, and this tab showed that one and typed into it.
+
+        With no manager, an agent of :attr:`agents` that is active has the tab
+        (:meth:`_choose`), the header and the button in one row over it. Not while the fleet
+        is ``unavailable``: the reason is the header's to say.
         """
         self.status = status
         header = self.query_one("#manager-header", InfoLine)
@@ -248,8 +336,16 @@ class ManagerTab(Vertical):
         resume = self.query_one("#resume-manager", Button)
         paused = status is None and exited is not None and exited.state == "paused"
         resume.display = paused
+        chosen = self._choose() if status is None and unavailable is None else None
+        self.set_class(chosen is not None, "-beside")
+        button.compact = resume.compact = chosen is not None
+        self._show_beside(chosen)
         if status is None:
-            header.show_text(no_manager_text(self.project, unavailable, exited=exited))
+            header.show_text(
+                no_manager_text(self.project, unavailable, exited=exited)
+                if chosen is None
+                else Text(no_manager_line(self.project, exited=exited), style="bold")
+            )
             button.display = not paused
             pane.display = False
             if pane.pane_id is not None:
@@ -267,6 +363,82 @@ class ManagerTab(Vertical):
                 pane.server = TmuxServer(status.agent.tmux_socket).at(status.socket_at)
             pane.attach(wanted)
         tell_pane(pane, status)
+
+    # --- the agent shown while there is no manager (NM1) ---------------------------------------
+
+    def _kept(self, view: AgentView) -> bool:
+        """Whether ``view`` has something to finish, and is not to be removed: its Restart, Pause
+        or Move still runs, whose answer a removed view never hears (``FleetApp._views_left``),
+        or a dialog is up, which may be its own question and gives the keyboard back to it."""
+        return view.acting or self.app.screen is not self.screen
+
+    def _choose(self) -> FleetAgentStatus | None:
+        """The agent to show now (:func:`stand_in`), :attr:`beside`'s own for as long as that
+        view is :meth:`_kept`.
+
+        A restart's new row is waited for through one frame: the frame that lands as the
+        restart ends may have been read before it, and without the row in it the tab went to
+        another agent and stayed there.
+        """
+        view = self.beside
+        if view is None:
+            return stand_in(self.agents)
+        shown = view.status.agent
+        same = next((s for s in self.agents if s.agent.id == shown.id), view.status)
+        if self._kept(view):
+            return same
+        started, self._restarted = self._restarted, None
+        if started is not None and all(s.agent.id != started.id for s in self.agents):
+            return same
+        return stand_in(self.agents, started or shown)
+
+    @on(AgentRestarted)
+    def _beside_restarted(self, event: AgentRestarted) -> None:
+        """Not stopped here: the shell says it, as for an agent's own view."""
+        self._restarted = event.agent
+
+    def _show_beside(self, status: FleetAgentStatus | None) -> None:
+        """Show ``status``'s agent under the header, or no agent (``None``).
+
+        The view is the agent's own and stays with it; another agent gets another view. The
+        keyboard goes with an agent that was restarted, as its own view's does (#147). It never
+        goes from one agent to the next, or to the manager: what was being typed was for the
+        one that left. It goes to the tabs, and not to the sidebar or to nothing, where the
+        app's keys are live and the next ``q`` would quit (#147)."""
+        if self._left:
+            self.call_after_refresh(self._remove_left)
+        view = self.beside
+        if view is not None and status is not None and view.status.agent.id == status.agent.id:
+            if status != view.status:
+                view.refresh_status(status)
+            return
+        follow = False
+        if view is not None:
+            focused = self.screen.focused
+            if focused is not None and view in focused.ancestors_with_self:
+                follow = status is not None and status.agent.label == view.status.agent.label
+                tabs = next((up for up in self.ancestors if isinstance(up, TabbedContent)), None)
+                self.screen.set_focus(tabs.query(Tabs).first() if tabs is not None else None)
+            view.display = False
+            self._left.append(view)
+            self.call_after_refresh(self._remove_left)
+        self.beside = None
+        if status is not None:
+            self.beside = AgentView(
+                status, escape_key=self.escape_key, usage=self.usage, named=self.named
+            )
+            self.mount(self.beside)
+            if follow:
+                self.beside.focus_pane()
+
+    def _remove_left(self) -> None:
+        """Remove the views no longer shown, hidden first, and removed after a refresh, so a
+        pane ends a mouse gesture it was in (``TerminalPane.on_hide``). One that is
+        :meth:`_kept` goes at a later frame."""
+        going = [view for view in self._left if not self._kept(view)]
+        self._left = [view for view in self._left if view not in going]
+        for view in going:
+            view.remove()
 
     @on(TerminalPane.SuspendedChanged, "#manager-pane")
     def _suspended_changed(self, event: TerminalPane.SuspendedChanged) -> None:
@@ -381,14 +553,11 @@ class ProjectView(TabbedContent):
         # what `with TabbedContent(): yield TabPane(...)` does at compose time,
         # so a subclass adds its panes here rather than overriding compose().
         escape_key = fleet_service.settings().escape_key
+        self.manager_tab = ManagerTab(
+            project, escape_key=escape_key, usage=usage, named=named, id="manager-tab"
+        )
         panes = (
-            TabPane(
-                "Manager",
-                ManagerTab(
-                    project, escape_key=escape_key, usage=usage, named=named, id="manager-tab"
-                ),
-                id="tab-manager",
-            ),
+            TabPane("Manager", self.manager_tab, id="tab-manager"),
             TabPane(
                 "Board",
                 BoardPanel(project, interval=refresh_seconds, id="board-panel"),
@@ -432,12 +601,12 @@ class ProjectView(TabbedContent):
         reads it from this same frame). Safe before mount: the snapshot waits for the tabs and
         lands then.
         """
-        tabs = self.query(ManagerTab)
         self._fleet_paused = fleet_paused
-        if not tabs:
+        self.manager_tab.agents = list(agents)  # before mount too: its first paint is the agent's
+        if not self.query(ManagerTab):
             self._pending = list(agents)
             return
-        tabs.first().show(manager_status(agents), exited=exited_manager(agents))
+        self.manager_tab.show(manager_status(agents), exited=exited_manager(agents))
         for settings in self.query(SettingsView):
             settings.show_agents(agents, fleet_paused=fleet_paused)
         for board in self.query(BoardPanel):

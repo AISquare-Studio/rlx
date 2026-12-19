@@ -211,6 +211,7 @@ from aisquare.cli.ui.views.agent import (
     RESTART_WORKER,
     AgentRestarted,
     AgentView,
+    open_view,
     pausable,
     pause_question,
     restart_question,
@@ -4142,9 +4143,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """An agent menu's Pause, Resume or Restart: the open view's own press, or the same
         box and call run here."""
         agent = status.agent
-        view = next(
-            (v for v in self.content.query(AgentView) if v.status.agent.id == agent.id), None
-        )
+        view = open_view(self.content, agent.id)
         if view is not None:
             view.act(kind)
             return
@@ -4624,8 +4623,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             and self.snapshot is not None
             and event.project_id in self.snapshot.notices
         ):
-            view = self.current_view()
-            if isinstance(view, AgentView) and view.status.agent.id == event.agent_id:
+            shown = self.current_view()
+            view = None if shown is None else open_view(shown, event.agent_id)
+            if view is not None:  # its own, or the one a project with no manager shows (NM1)
                 status = view.status
         if project is None or status is None:
             self.notify("that agent is no longer listed", severity="warning", timeout=4)
