@@ -53,8 +53,7 @@ On Windows, run `irm https://aisquare.studio/rlx/install.ps1 | iex`
 in PowerShell: it runs that installer inside your WSL2 distribution, or prints the
 command that installs WSL2 if you have none.
 
-The package is `aisquare-cli`. Its command is `rlx`; `relax`, `asq` and
-`aisquare` start it too.
+The package is `aisquare-cli`. Its command is `rlx`; `relax` and `asq` start it too.
 
 ## Get started
 

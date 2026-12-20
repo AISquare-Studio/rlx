@@ -36,6 +36,7 @@ from typing import Literal
 from pydantic import ValidationError
 
 from aisquare.core import atomic, insights, orchestrator, paths
+from aisquare.core import program as prog
 from aisquare.core.ids import new_brief_id, new_event_id, new_evidence_id
 from aisquare.core.source_revision import (
     _toplevel,
@@ -393,7 +394,7 @@ def _pass_refusals(
     if not report.output_complete:
         why.append("its output was not kept whole")
     if not report.source_known or report.source_root is None:
-        cause = report.source_capture_error or "run it with `asq exec --project`"
+        cause = report.source_capture_error or f"run it with `{prog.word()} exec --project`"
         why.append(f"its source identity is unknown ({cause})")
         return why
     root = report.source_root
@@ -868,7 +869,11 @@ def _clip(text: str, limit: int = _CLIP) -> str:
 
 _OPEN = "\n<aisquare-requirements>\n"
 _CLOSE = "\n</aisquare-requirements>"
-_MORE = "More are linked: `asq brief show` has them all."
+
+
+def _more() -> str:
+    """The line under a block that left linked requirements out, with the command that has them."""
+    return f"More are linked: `{prog.word()} brief show` has them all."
 
 
 def record_hint(project_id: str, task_id: str, brief: str, requirement: str = "R1") -> str:
@@ -878,11 +883,12 @@ def record_hint(project_id: str, task_id: str, brief: str, requirement: str = "R
     could match (validator round on #136, M1). ``requirement`` is the first one not
     proven: always R1, copied as given, it named a requirement the task was not linked
     to (re-gate, m7)."""
+    rlx = prog.word()
     return (
-        f"Record a check: `asq exec --project {project_id} --task {task_id} -- CMD`, then "
-        f"`asq brief evidence {brief} {requirement} --task {task_id} --verdict pass "
+        f"Record a check: `{rlx} exec --project {project_id} --task {task_id} -- CMD`, then "
+        f"`{rlx} brief evidence {brief} {requirement} --task {task_id} --verdict pass "
         "--summary … "
-        f"--report ID`. `asq brief check {brief}` re-checks each pass against the source."
+        f"--report ID`. `{rlx} brief check {brief}` re-checks each pass against the source."
     )
 
 
@@ -923,7 +929,7 @@ def session_requirements(
     # names the first linked brief, known only below: reserved at its longest label.
     longest = max(len(t.id) for t in wanted)
     reserved = len(record_hint(session.project_id, "t" * longest, "B" + "9" * 6, "R99"))
-    room = budget - len(_OPEN) - len(_CLOSE) - len(_MORE) - reserved - 2
+    room = budget - len(_OPEN) - len(_CLOSE) - len(_more()) - reserved - 2
 
     def size() -> int:
         return sum(len(line) + 1 for line in lines)
@@ -988,11 +994,11 @@ def session_requirements(
         first = next(iter(linked_to))
         pointer = (
             f"{_OPEN}{linked_to[first]} is linked to {labels}: "
-            f"`asq brief show {first}` has its requirements.{_CLOSE}"
+            f"`{prog.word()} brief show {first}` has its requirements.{_CLOSE}"
         )
         return pointer if len(pointer) <= budget else ""
     if omitted:
-        lines.append(_MORE)
+        lines.append(_more())
     named = unproven or first_linked
     if named is not None:
         label, task_id, requirement_id = named
@@ -1189,7 +1195,7 @@ def update(
         brief = WorkBrief.model_validate(brief.model_dump())
         transitions: list[TaskTransition] = []
         corrected = ", ".join(sorted(stale, key=_rank))
-        why = f"corrected {corrected}; read `asq brief show {brief.label}`"
+        why = f"corrected {corrected}; read `{prog.word()} brief show {brief.label}`"
         for task in _linked(store, brief, stale):
             if task.status in ("review", "done"):
                 transitions.append((task.id, "reopen", _reopen_text(task, brief, why)))
@@ -1393,7 +1399,7 @@ def _record(
         if linking and not finding:
             raise ValueError(
                 f"{team.task_label(task)} is not linked to {requirement.id}: "
-                f"`asq brief link {brief.label} {task.id} -r {requirement.id}` first"
+                f"`{prog.word()} brief link {brief.label} {task.id} -r {requirement.id}` first"
             )
         source_root: str | None
         fingerprint: str | None
@@ -1401,13 +1407,13 @@ def _record(
             if report.project_id != brief.project_id:
                 raise ValueError(
                     f"report {report.id[:12]} was not captured for this board: run the check "
-                    f"with `asq exec --project {brief.project_id} --task {task.id} -- …`"
+                    f"with `{prog.word()} exec --project {brief.project_id} --task {task.id} -- …`"
                 )
             if report.task_id is not None and not _same_task(store, report.task_id, task):
                 raise ValueError(
                     f"report {report.id[:12]} was captured for task {report.task_id}, not "
                     f"{team.task_label(task)}: a report taken with --task backs only that task. "
-                    f"Run the check again with `asq exec --project {brief.project_id} "
+                    f"Run the check again with `{prog.word()} exec --project {brief.project_id} "
                     f"--task {task.id} -- …`"
                 )
             if verdict == "pass":

@@ -1733,7 +1733,7 @@ def test_real_codex_reads_the_code_index_and_records_evidence_from_its_sandbox(
             ran = sandboxed(
                 f"{cli} exec --project {project.id} --task {task.id} -- echo checked", "exec"
             )
-            found = re.findall(r"asq report ([0-9a-f]{32})", ran)
+            found = re.findall(r"rlx report ([0-9a-f]{32})", ran)
             assert found and "checked" in ran and "not sealed" not in ran, ran
             report_id = found[-1]
             [launch] = [d for d in paths.broker_dir(store).iterdir() if d.is_dir()]
@@ -1755,7 +1755,7 @@ def test_real_codex_reads_the_code_index_and_records_evidence_from_its_sandbox(
             second = sandboxed(
                 f"{cli} exec --project {project.id} --task {task.id} -- echo again", "second exec"
             )
-            again = re.findall(r"asq report ([0-9a-f]{32})", second)[-1]
+            again = re.findall(r"rlx report ([0-9a-f]{32})", second)[-1]
             sandboxed(
                 f"sh -c 'echo X >> {launch / store_broker.REPORTS / again / 'stdout.bin'}'", "edit"
             )
