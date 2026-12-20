@@ -179,6 +179,11 @@ _FEEDERS: dict[str, frozenset[str]] = {
     | {"--arg-file", "--colsep", "--delimiter", "--jobs", "--joblog", "--max-args", "--results"}
     | {"--delay", "--retries", "--timeout", "--tmpdir", "--workdir", "--env", "--sshlogin"},
 }
+#: rlx by each of its names, the words of its own wrapper (``rlx fleet gate -- <command>``, which
+#: every agent puts before a heavy run), and what takes a value among the options on the way.
+_RLX = frozenset({"rlx", "relax", "asq", "aisquare"})
+_GATE = ("fleet", "gate")
+_GATE_VALUED = frozenset({"--wait", "--min-free-mb", "--profile"})
 _FLOCK_VALUED = frozenset({"-w", "--timeout", "-E", "--conflict-exit-code"})
 _WATCH_VALUED = frozenset({"-n", "--interval", "-q", "--equexit"})
 _SU_VALUED = frozenset({"-s", "--shell", "-g", "--group", "-G", "--supp-group", "-w"})
@@ -1865,7 +1870,22 @@ def _runs_one(
     elif name in _WRAPPERS:
         valued, positional = _WRAPPERS[name]
         rest(_after_options(args, valued, positional))
+    elif name in _RLX:
+        gated = _gated(args)
+        if gated is not None:
+            rest(gated)
     return None
+
+
+def _gated(args: Sequence[_Word]) -> list[_Word] | None:
+    """The command ``rlx fleet gate`` runs, from rlx's ``args``; ``None`` for any other of rlx's
+    commands. Its options for all of them (``--json``) may stand before each word."""
+    for word in _GATE:
+        args = _after_options(args, _GATE_VALUED, 0)
+        if not args or args[0].text != word:
+            return None
+        args = args[1:]
+    return _after_options(args, _GATE_VALUED, 0)
 
 
 def _past_dashes(args: Sequence[_Word]) -> list[_Word]:

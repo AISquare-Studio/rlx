@@ -18,13 +18,17 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
+import typer
+from typer.core import TyperOption
 
+from aisquare.cli.app import app
 from aisquare.core import harness, kill_guard
 from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.agent_adapters.claude_code import (
@@ -68,6 +72,14 @@ REFUSED = [
     "command pkill x",
     "exec pkill x",
     "caffeinate -i pkill x",
+    "rlx fleet gate -- pkill -f x",
+    "aisquare fleet gate --wait 10m -- timeout 5 bash -c 'pkill -f x'",
+    "rlx --json fleet --profile p gate --wait=5m --min-free-mb 900 -q -- env A=1 pkill x",
+    "/opt/bin/asq fleet gate killall x",
+    'R="relax fleet gate --wait 90s --"; $R pkill x',
+    "nohup rlx fleet gate -- kill -9 $(pgrep -f x) &",
+    "pgrep x | xargs rlx fleet gate -- kill",
+    "xargs rlx fleet gate -- < list",
     "watch -n 1 pkill x",
     "PKILL.EXE x",
     # chains, substitutions, scripts on stdin, other ways to run a command
@@ -239,6 +251,25 @@ def test_the_hook_lets_a_kill_by_pid_and_every_mention_run(command: str) -> None
     assert refusal(command) is None, command
 
 
+def test_the_gate_is_read_as_the_cli_reads_it() -> None:
+    """The guard imports no CLI: what it knows of ``fleet gate`` is compared with it here."""
+    root = Path(__file__).resolve().parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    ours = {name for name, runs in project["scripts"].items() if runs == "aisquare.cli.app:main"}
+    assert ours == kill_guard._RLX
+    command: Any = typer.main.get_command(app)
+    valued = set()
+    for word in (*kill_guard._GATE, None):
+        valued |= {
+            option
+            for param in command.params
+            if isinstance(param, TyperOption) and not param.is_flag
+            for option in param.opts
+        }
+        command = command.commands[word] if word else command
+    assert valued == kill_guard._GATE_VALUED
+
+
 def test_the_refusal_says_the_safe_way_in_one_line() -> None:
     assert (
         SAFE_WAY == "Stop your own processes by PID: kill <pid>, after checking its command line."
@@ -320,6 +351,7 @@ EVERYDAY = [
     "kill $(tmux list-panes -F '#{pane_pid}')",
     "P=$(sh -c 'sleep 60 >/dev/null 2>&1 & echo $!'); kill $P",
     "pid=$(echo \"$line\" | awk '{print $1}'); kill $pid",
+    'kill "$(tr -d \' \' <<< "$p")"; kill $(cat <<EOF\n$PID\nEOF\n)',
     "read P < run.pid; kill $P; for i in $(seq 1 2); do kill %$i; done",
     "echo 4321 4322 | xargs kill; cat pids | xargs -I{} kill {}; jobs -p | xargs kill",
     'ids=""; make & ids="$ids $!"; make lint & ids="$ids $!"; ps aux | head; kill $ids',
@@ -382,6 +414,11 @@ EVERYDAY = [
     "ls **/*.(py|sh) *(.); files=(src/**/*.(py|sh))",
     "if [[ -r <(date) ]] { echo yes } else { echo no }",
     "trap -- 'rm -f x' EXIT; printf -v line '%s' make; $line",
+    # rlx's own wrapper for a heavy run, and what only says its name
+    "rlx fleet gate --wait 15m -- env -u X python -m pytest -n 3 -k 'pkill or killall'",
+    "rlx fleet gate --help; rlx fleet gate; rlx --version; rlx fleet list | xargs rlx fleet logs",
+    "rlx fleet gate -- kill 4321; rlx fleet tell gate pkill; rlx task add 'gate -- pkill x'",
+    "rlx note \"run it with 'rlx fleet gate -- pkill x'\"; $RLX fleet gate -- $PY -m pytest",
     # what xargs reads is file names; what `-n` reads is never run
     "find . -name '*.sh' | xargs -n1 bash -n",
     "ls tests/install/*.sh | xargs -n1 bash",
@@ -807,6 +844,10 @@ def _writes(text: str, into: str = "cat > run.sh <<'EOF'") -> str:
         "go() { sh run.sh; }; echo 'pkill x' > run.sh; go",
         "K=pkill; cat > run.sh <<EOF\n$K -f x\nEOF\n./run.sh",
         "echo 'pkill x' > b.sh; echo 'sh b.sh' > a.sh; sh a.sh",
+        _writes('kill $B\npkill -f "$S/burn.py"', "cat > $S/load.sh <<EOF")
+        + "chmod +x $S/load.sh; rlx fleet gate -- $S/load.sh > $S/n3.log 2>&1",
+        _writes("pkill x") + "aisquare fleet gate --wait 10m -- timeout 600 bash -x run.sh | tail",
+        "echo 'rlx fleet gate -- pkill x' > s.sh; asq fleet gate sh s.sh",
         "for i in 1 2; do echo 'pkill x' > $i.sh; sh $i.sh; done",
     ],
 )
@@ -824,6 +865,10 @@ def test_a_script_the_line_writes_and_runs_is_read(line: str) -> None:
         # written, and not run; run, and written by no line here; only checked; not a shell's
         _writes("pkill x") + "chmod +x run.sh; cat run.sh; git add run.sh",
         "bash run.sh; ./stop.sh; . ./env.sh",
+        "bash run.sh; rlx fleet gate -- ./stop.sh; rlx fleet gate --wait 9m -- sh stop.sh",
+        _writes('timeout 900 python -m pytest -q "$@" & P=$!\nwait $P || kill -- -$P')
+        + "chmod +x run.sh; rlx fleet gate --wait 15m -- ./run.sh -n 3 tests/test_kill.py",
+        _writes("pkill x") + "rlx fleet gate -- bash -n run.sh; rlx fleet gate -- cat run.sh",
         _writes("pkill x") + "bash -n run.sh; shellcheck run.sh; sh other.sh",
         _writes("#!/usr/bin/env python3\npkill = 4\nprint(pkill)") + "./run.sh; python3 run.sh",
         "echo 'never pkill; ask' > notes.md; cat notes.md; echo 'pkill x' > /dev/null; sh null",
