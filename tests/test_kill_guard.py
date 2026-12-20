@@ -10,6 +10,7 @@ way in one line, and fails closed on what it cannot read.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import time
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -44,6 +46,18 @@ from tests.test_kimi_fleet import _kimi, _launch, launched
 from tests.test_one_priority_order_across_agents import _claude, _usage, machine
 
 __all__ = ["launched", "machine"]  # the fixtures, by name
+
+SECONDS = kill_guard._SECONDS
+
+
+@pytest.fixture(autouse=True)
+def steps_for_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The guard's clock counts the times it is looked at here, not seconds: a slow machine then
+    judges each command as a fast one does. No read in this file takes half of these steps."""
+    looks = itertools.count()
+    monkeypatch.setattr(kill_guard, "time", SimpleNamespace(process_time=looks.__next__))
+    monkeypatch.setattr(kill_guard, "_SECONDS", 2_500_000)
+
 
 # --- what the hook refuses, and what it lets run -----------------------------------------------
 
@@ -751,6 +765,8 @@ def test_a_command_too_tangled_to_read_in_time_is_refused(
 ) -> None:
     """Claude Code runs a command whose hook timed out: the guard ends its own read first, and
     refuses what it has not read."""
+    assert SECONDS * 2 < kill_guard.WATCH_SECONDS, "and before its process is ended for it"
+    monkeypatch.setattr(kill_guard, "time", time)
     monkeypatch.setattr(kill_guard, "_SECONDS", 0.3)
     started = time.process_time()
     assert refusal(tangled) is not None
@@ -801,14 +817,12 @@ def test_many_values_are_read_one_by_one_when_together_they_are_too_many() -> No
 def test_a_name_joined_to_itself_stays_short_to_read(grown: str) -> None:
     """Each join doubles it: past a length it is one thing nothing is known of. That is no reason
     to refuse a line that only prints it, and refused wherever it would run or be aimed at."""
-    started = time.process_time()
     assert refusal(f'{grown}echo "$C"; git commit -m "$C"') is None
     for use in ("$C x", 'bash -c "ls $C"', 'eval "$C"', 'bash <<< "$C"', "kill $C"):
         assert refusal(f"{grown}{use}") is not None, use
         joined = kill_guard._JOINED - kill_guard._Clock.joins
         assert joined < 24 * kill_guard._LONGEST, "no value is joined much past its length"
     assert refusal(f"if false; then {grown}echo $C; fi; bash -c 'pkill x'") is not None
-    assert time.process_time() - started < 7 * kill_guard._SECONDS / 2
 
 
 def _writes(text: str, into: str = "cat > run.sh <<'EOF'") -> str:
@@ -897,15 +911,15 @@ def test_a_written_script_is_refused_for_what_it_surely_stops_alone(line: str) -
     assert refusal(line) is None
 
 
-def test_a_long_script_is_written_and_run_in_good_time() -> None:
+def test_a_long_script_is_written_and_run_in_good_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It is read once, however often the line runs it: twice the steps that takes are enough."""
     body = "\n".join(
         f'step{i}() {{ echo "$1" > out{i}; cp a{i} b{i}; }}; step{i} x' for i in range(700)
     )
     line = _writes(body) + "./run.sh a; ./run.sh b; bash run.sh c; " * 20
-    started = time.process_time()
+    monkeypatch.setattr(kill_guard, "_SECONDS", 75_000)
     assert refusal(line) is None
     assert refusal(line.replace("cp a699 b699", "pkill x")) is not None
-    assert time.process_time() - started < kill_guard._SECONDS
 
 
 @pytest.mark.parametrize("last", ["make", "pkill x"])
@@ -993,18 +1007,20 @@ def test_a_wrapper_is_called_as_often_as_a_script_likes() -> None:
     assert refusal(f'run() {{ "$@"; }}\n{calls}\nrun pkill x') is not None
 
 
-def test_a_long_script_of_names_made_of_names_is_read_well_inside_the_limit() -> None:
+def test_a_long_script_of_names_made_of_names_is_read_well_inside_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Each name is worked out once, by however many ways the others lead to it: an installed
-    script of functions that hand one another's options on once took the whole limit."""
+    script of functions that hand one another's options on once took the whole limit. Twice the
+    steps it takes are enough."""
     functions = [
         f'f{i}() {{ v{i}=ls; [ -z "$v{i - 1}" ] || v{i}=$v{i - 1}; [ -z "$v{i - 2}" ] || '
         f'v{i}=$v{i - 2}; $v{i} "$1" | f{i - 1} "$@"; }}'
         for i in range(2, 150)
     ]
     script = "\n".join(["v0=ls v1=ls", 'f1() { echo "$@"; }', *functions, "f149 a b"])
-    started = time.process_time()
+    monkeypatch.setattr(kill_guard, "_SECONDS", 300_000)
     assert refusal(script) is None
-    assert time.process_time() - started < kill_guard._SECONDS / 2
 
 
 def test_no_command_here_makes_the_guard_fail() -> None:
