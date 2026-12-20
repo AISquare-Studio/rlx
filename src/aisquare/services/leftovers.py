@@ -408,7 +408,7 @@ def _is_an_agent(proc: Proc) -> bool:
     script = next((word for word in proc.argv[1:] if not word.startswith("-")), "")
     return (
         proc.name in agents
-        or (path[-2:-1] == ["versions"] and path[-3] in agents)
+        or (len(path) > 2 and path[-2] == "versions" and path[-3] in agents)
         or (proc.name in ("node", "bun", "deno") and Path(script).stem in agents)
     )
 

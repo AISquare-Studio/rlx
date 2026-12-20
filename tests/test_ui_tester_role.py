@@ -131,7 +131,7 @@ def test_the_briefing_can_reach_past_the_head_of_the_review_pool() -> None:
     """
     text = " ".join(harness.role_cycle(ROLE, "abcd1234", fleet=unscoped))
     assert "HEAD of the review pool" in text
-    assert "aisquare board" in text and "by id" in text
+    assert "rlx board" in text and "by id" in text
 
 
 def test_the_briefing_does_not_claim_an_enforcement_it_does_not_have() -> None:
@@ -1009,7 +1009,7 @@ def test_the_register_hint_keeps_the_selected_target(
     explainability_service.store_api_key("wk-test")
     result = runner.invoke(app, ["explainability", "register", "--target", "prod"])
     assert result.exit_code == 0, result.output
-    assert "aisquare explainability register --target prod --role" in result.output
+    assert "rlx explainability register --target prod --role" in result.output
     assert "--target stg" not in result.output
 
 

@@ -1468,7 +1468,7 @@ def test_watch_wakes_the_manager_once_when_a_held_projects_seat_frees_up(
     assert "cpu load 3.86 per CPU" in str(item.detail["signal"])
     [event] = _watch_events(project.id)
     assert event.to_role == "manager"
-    assert event.text.startswith("watch: 1 new (1 capacity_freed): aisquare watch show ")
+    assert event.text.startswith("watch: 1 new (1 capacity_freed): rlx watch show ")
     assert nudges == [project.id]
     assert fleet_service.holds() == [], "woken for: the hold is forgotten"
     again = watcher.tick(NOW + timedelta(minutes=3))

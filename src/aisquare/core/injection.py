@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from aisquare.core import paths
+from aisquare.core.version import PRODUCT_NAME
 from aisquare.models import ContextEntry, InjectionRecord, ProjectInfo
 
 
@@ -23,7 +24,7 @@ def build_block(entries: list[ContextEntry], project: ProjectInfo) -> str:
     """Render in-scope ``entries`` into the Markdown context block for an agent."""
     user = [entry for entry in entries if entry.pool == "user"]
     project_entries = [entry for entry in entries if entry.pool == "project"]
-    lines = ["# Context (via aisquare)", ""]
+    lines = [f"# Context (via {PRODUCT_NAME})", ""]
     if user:
         lines.append("## Your preferences")
         lines += [_bullet(entry.text) for entry in user]

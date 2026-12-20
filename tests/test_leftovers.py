@@ -534,6 +534,8 @@ def test_rlx_is_spared_by_every_name_it_is_started_as() -> None:
         "python3 -m aisquare_tools.serve",
         "/usr/bin/java -jar server.jar",
         "/usr/bin/ssh -N -L 8080:localhost:80 host",
+        "versions/2.1.346 daemon",
+        "/versions/2.1.346",
         "tail -f /w/.app/Contents.log",
         "node server.js --editor emacs",
     ],

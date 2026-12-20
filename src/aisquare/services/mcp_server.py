@@ -51,6 +51,7 @@ from aisquare.core import credentials as credentials_store
 from aisquare.core import program as prog
 from aisquare.core.spawn import LAUNCH_AGENT_ENV
 from aisquare.core.store import BriefChangedError, ContextStore, is_locked_error, store_session
+from aisquare.core.version import PRODUCT_NAME
 from aisquare.models import TaskStatus, TeamSession
 from aisquare.services import code as code_service
 from aisquare.services import mcp_host
@@ -201,10 +202,9 @@ def _ensure_virtual_session() -> str:
             return bound_id
         if not store.team_active(project.id):
             raise ValueError(
-                # The agent reads this and runs what it names: the protocol's word (Q9).
                 f"the agent orchestrator is not active for {project.root} — start "
-                f"`{prog.PROTOCOL} serve` from the project (it activates it), or run "
-                f"`{prog.PROTOCOL} team on` there"
+                f"`{prog.word()} serve` from the project (it activates it), or run "
+                f"`{prog.word()} team on` there"
             )
         if not project_service.tracked(store, project):
             raise project_service.NotAdded(project)  # capture off, and nobody added it
@@ -592,9 +592,8 @@ TEAM_INSTRUCTIONS = (
     "board states with structured events — key on payload fields, not text."
 )
 
-#: What they say to a solo session: the tools are there, the protocol is not needed. An
-#: agent reads it, so it names the protocol's word (Q9), as the team's start pack does.
-SOLO_INSTRUCTIONS = f"{prog.PROTOCOL}'s shared task board (team_board) and saved project context."
+#: What they say to a solo session: the tools are there, the protocol is not needed.
+SOLO_INSTRUCTIONS = f"{PRODUCT_NAME}'s shared task board (team_board) and saved project context."
 
 
 def _serves_a_team() -> bool:

@@ -364,7 +364,7 @@ def test_the_explainability_views_row_says_why_it_has_no_reading(
     rows = dict(status_report(pointed).rows)
     assert rows["credits"] == (
         "(signed in to https://api.aisquare.studio, not this workspace's API — "
-        f"aisquare login --api-url {idp.url} to read them)"
+        f"rlx login --api-url {idp.url} to read them)"
     ), rows["credits"]
     # Round 2: an AISQUARE_TOKEN session cannot `aisquare login` (env_token_set);
     # its API is the environment's to change. The review of that round: and its
@@ -397,7 +397,7 @@ def test_whoami_says_why_a_session_for_another_api_has_no_credits_line(
     assert who.exit_code == 0, who.output
     assert (
         "credits: (signed in to https://api.aisquare.studio, not this workspace's API — "
-        f"aisquare login --api-url {idp.url} to read them)"
+        f"rlx login --api-url {idp.url} to read them)"
     ) in who.output
     assert _balance_calls(idp) == [], "nobody was asked"
 

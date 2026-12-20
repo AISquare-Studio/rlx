@@ -281,7 +281,7 @@ def log() -> None:
 
 
 def open_() -> None:
-    """Open the aisquare home directory (or web dashboard)."""
+    """Open rlx's home directory (or web dashboard)."""
     diagnostics_service.open_home()
 
 
