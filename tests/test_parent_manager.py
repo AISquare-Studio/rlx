@@ -114,7 +114,7 @@ def test_a_members_question_to_the_parent_lands_on_its_board_and_wakes_its_manag
     assert routed.to_role == "manager"
     assert routed.text == (
         f"routed from api#{event.seq} (question by coder): which base, rc/p1 or rc/p2?"
-        " — aisquare board --project api"
+        " — rlx board --project api"
     )
     assert ("prj_hq", "routed") in nudges
     with store_session() as store:
@@ -132,7 +132,7 @@ def test_the_routed_lines_pointer_runs_and_shows_the_members_board(
     event = _note("which base, rc/p1 or rc/p2?", to="parent", kind="question")
     [routed] = _events(tree["hq"], "routed")
     pointer = routed.text.rsplit(" — ", 1)[1]
-    assert pointer == "aisquare board --project api", "control: the line as written"
+    assert pointer == "rlx board --project api", "control: the line as written"
     monkeypatch.chdir(tree["hq"].root)
 
     shown = runner.invoke(app, pointer.split()[1:])
@@ -363,7 +363,7 @@ def _sandbox(monkeypatch: pytest.MonkeyPatch, tree: dict[str, ProjectInfo]) -> P
 
 def _delegation_line(briefing: str, title: str, member: str, origin: TeamTask) -> list[str]:
     """The briefing's delegation verb, its three blanks filled, as a shell splits it."""
-    [line] = re.findall(r"`(aisquare task add [^`]+)`", briefing)
+    [line] = re.findall(r"`(rlx task add [^`]+)`", briefing)
     filled = line.replace("…", title).replace("<member>", member)
     return shlex.split(filled.replace("<task>", str(origin.number)))
 

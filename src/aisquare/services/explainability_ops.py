@@ -331,11 +331,11 @@ def unregistered_roles_note(roles: Sequence[str], target: ResolvedTarget) -> str
     gap exists at all.
     """
     listed = ", ".join(roles)
-    register = ["aisquare", "explainability", "register", "--target", target.name]
+    register = ["explainability", "register", "--target", target.name]
     register += [word for role in roles for word in ("--role", role)]
     return (
         f"launchable but not in explainability.roles: {listed} — add them to config.toml"
-    ) + prog.shell_advice(f" or run: {install_route.command_line(register)}")
+    ) + prog.shell_advice(f" or run: {prog.words(*register)}")
 
 
 def resolve_target(
@@ -555,7 +555,10 @@ def deployment_fix(
                 "reads that entry too"
             )
         return fix
-    return f"aisquare explainability enable --target {target.name} --{what}-url {value or '<url>'}"
+    return (
+        f"{prog.word()} explainability enable --target {target.name} "
+        f"--{what}-url {value or '<url>'}"
+    )
 
 
 def _project_api_key(
@@ -1526,7 +1529,7 @@ def checks(
             _warn(
                 "explainability",
                 f"could not read the config: {exc}",
-                "Fix it, or reset it to the defaults: aisquare init --reinit --yes",
+                f"Fix it, or reset it to the defaults: {prog.word()} init --reinit --yes",
             )
         ]
 
@@ -1563,7 +1566,7 @@ def _check_outbox(settings: ExplainabilitySettings | None = None) -> DoctorCheck
     directory = outbox.queue_dir()
     fix = (
         f"Restore write access and free space in {directory}, then rerun "
-        "aisquare explainability doctor"
+        f"{prog.word()} explainability doctor"
     )
     try:
         settings = load_config().explainability if settings is None else settings
@@ -1605,12 +1608,12 @@ def _check_switch(
                 "explainability",
                 f"target '{target.name}' is configured but tracing is off — sessions "
                 "run untraced and nothing reaches the gateway",
-                "Turn it on: aisquare explainability enable",
+                f"Turn it on: {prog.word()} explainability enable",
             )
         return _ok(
             "explainability",
             "tracing is off"
-            + prog.detail_advice(" (turn it on with: aisquare explainability enable)"),
+            + prog.detail_advice(f" (turn it on with: {prog.word()} explainability enable)"),
         )
     # The flag is the shell's: the phone's lane verdict and the app say none (R13, #84).
     suffix = "" if live else prog.detail_advice(" (add --live for the gateway round-trip)")
@@ -1734,12 +1737,12 @@ def _check_config(target: ResolvedTarget, *, on: bool) -> DoctorCheck:
         if target.project_deployment:
             ref = install_route.command_line([target.project_id or "<project>"])
             other = (
-                "attach it to the project: aisquare explainability key set --project "
-                f"{ref} --from-env <VAR>"
+                f"attach it to the project: {prog.word()} explainability key set "
+                f"--project {ref} --from-env <VAR>"
             )
         else:
             other = (
-                "point the target at another variable: aisquare explainability enable "
+                f"point the target at another variable: {prog.word()} explainability enable "
                 f"--target {target.name} --key-env <VAR>"
             )
         # Where the variable is not set: this shell, as the CLI's doctor runs; where rlx runs,
@@ -1891,18 +1894,21 @@ class ProxyState:
 #: It names both levers because either can be the mistaken one: the operator
 #: either pointed the CLI at the wrong proxy, or started the right proxy against
 #: the wrong gateway -- and only they know which they meant.
-_PROXY_DESTINATION_FIX = (
-    "Point rlx at the proxy for the target "
-    "(aisquare explainability enable --proxy-url <deployment proxy>), or restart "
-    "the local proxy with EXPLAINABILITY_GATEWAY_URL set to the target's gateway."
-)
+def _proxy_destination_fix() -> str:
+    return (
+        "Point rlx at the proxy for the target "
+        f"({prog.word()} explainability enable --proxy-url <deployment proxy>), or restart "
+        "the local proxy with EXPLAINABILITY_GATEWAY_URL set to the target's gateway."
+    )
+
 
 #: Remediation for a proxy that was configured and is not answering. Shared so
 #: the two surfaces cannot offer different advice for the same state.
-_PROXY_FIX = (
-    "Start the SDK's claude_code proxy, or point explainability.proxy_url at a "
-    "running one: aisquare explainability enable --proxy-url <url>"
-)
+def _proxy_fix() -> str:
+    return (
+        "Start the SDK's claude_code proxy, or point explainability.proxy_url at a "
+        f"running one: {prog.word()} explainability enable --proxy-url <url>"
+    )
 
 
 def proxy_state(
@@ -1971,7 +1977,7 @@ def proxy_state(
                 summary=(
                     f"answered at {target.proxy_url}, but tracing is off — nothing is "
                     "being traced yet"
-                    + prog.detail_advice(" (turn it on: aisquare explainability enable)")
+                    + prog.detail_advice(f" (turn it on: {prog.word()} explainability enable)")
                 ),
                 severity=CheckStatus.ok,
             )
@@ -1981,7 +1987,7 @@ def proxy_state(
                 "but it will be the moment you enable it"
             ),
             severity=CheckStatus.ok,
-            remediation=_PROXY_FIX,
+            remediation=_proxy_fix(),
         )
     verdict = ask(target.proxy_url)
     if verdict.healthy:
@@ -1989,7 +1995,7 @@ def proxy_state(
     return ProxyState(
         summary=f"{verdict.reason} — sessions launch UNTRACED (they never block on this)",
         severity=CheckStatus.fail,
-        remediation=_PROXY_FIX,
+        remediation=_proxy_fix(),
     )
 
 
@@ -2116,7 +2122,7 @@ def _destination(target: ResolvedTarget, verdict: ProxyProbe) -> ProxyState:
                     f"is {target.name} cannot be checked from here"
                 ),
                 severity=CheckStatus.warn,
-                remediation=_PROXY_DESTINATION_FIX,
+                remediation=_proxy_destination_fix(),
             )
         if url_problem(verdict.gateway, what="gateway") is not None:
             # A report that is not a URL — a deployment NAME, a bare host:port —
@@ -2132,7 +2138,7 @@ def _destination(target: ResolvedTarget, verdict: ProxyProbe) -> ProxyState:
                     f"{target.name} cannot be checked from here"
                 ),
                 severity=CheckStatus.warn,
-                remediation=_PROXY_DESTINATION_FIX,
+                remediation=_proxy_destination_fix(),
             )
         if _same_deployment(verdict.gateway, target.gateway_url):
             return ProxyState(
@@ -2145,7 +2151,7 @@ def _destination(target: ResolvedTarget, verdict: ProxyProbe) -> ProxyState:
                 "the other deployment and nothing here will say so again"
             ),
             severity=CheckStatus.fail,
-            remediation=_PROXY_DESTINATION_FIX,
+            remediation=_proxy_destination_fix(),
         )
     if is_loopback(target.proxy_url) and is_loopback(target.gateway_url):
         # The self-hosted topology: both on this machine. Green, because the
@@ -2321,7 +2327,7 @@ def _check_native(
             name,
             f"{adapter.label} exports its own telemetry to a receiver each launch starts, "
             "which runs only while insight shipping is on: its sessions run untraced",
-            "Turn shipping on: aisquare init --explainability",
+            f"Turn shipping on: {prog.word()} init --explainability",
         )
     if os.name != "posix":
         return degrade(
@@ -2420,12 +2426,12 @@ def _rerun_live(target: ResolvedTarget) -> str:
     on another deployment, that is another gateway and another key, and after
     ``--target`` another deployment (review of #170's follow-ups, round 1, F7).
     """
-    argv = ["aisquare", "explainability", "doctor", "--live"]
+    argv = ["explainability", "doctor", "--live"]
     if target.target_source == "argument":
         argv += ["--target", target.name]
     if target.project_id is not None:
         argv += ["--project", target.project_id]
-    return install_route.command_line(argv)
+    return prog.words(*argv)
 
 
 #: ``_fail`` when the operator has switched tracing on (broken now means
@@ -2478,7 +2484,7 @@ def _ingest_check(verdict: HttpVerdict, identity: str, *, degrade: Degrade) -> D
             name,
             f"'{identity}' is not a registered identity in this workspace "
             f"({verdict.code or verdict.detail})",
-            "Register this machine's roster: aisquare explainability register",
+            f"Register this machine's roster: {prog.word()} explainability register",
         )
     if verdict.status == 429:
         return _warn(
@@ -2562,7 +2568,7 @@ def apply_fixes(
     except Exception as exc:  # never crash the doctor we are called from
         return [
             f"could not read the config ({exc}) — fix it first, or reset it to the "
-            "defaults: aisquare init --reinit --yes"
+            f"defaults: {prog.word()} init --reinit --yes"
         ]
 
     # Only with a --target (#51). Without one, `--fix` turned tracing back on
@@ -2572,8 +2578,8 @@ def apply_fixes(
     if not config.explainability.enabled and not target:
         actions.append(
             "tracing left off — turn it on with: "
-            "aisquare explainability doctor --fix --target <name> "
-            "(or aisquare explainability enable)"
+            f"{prog.word()} explainability doctor --fix --target <name> "
+            f"(or {prog.word()} explainability enable)"
         )
     elif not config.explainability.enabled:
         config.explainability.enabled = True
@@ -2690,7 +2696,11 @@ _RC_FILES = (
     ".config/fish/config.fish",
 )
 
-RESET_COMMAND = "aisquare explainability reset"
+
+def reset_command() -> str:
+    """The command that removes what this machine's tracing left behind."""
+    return prog.words("explainability", "reset")
+
 
 #: ``ours-stale`` — a proxy this machine configured (any target's, the shipped
 #: default, or our identity headers) while tracing is off or another target is
@@ -2985,7 +2995,7 @@ def routing_sources(
                 "settings",
                 str(path),
                 _settings_env(path),
-                f"{RESET_COMMAND} (or delete env.{ROUTING_VARS[0]} from {path})",
+                f"{reset_command()} (or delete env.{ROUTING_VARS[0]} from {path})",
                 ours=ours,
                 live=live,
                 path=path,
@@ -2998,7 +3008,7 @@ def routing_sources(
                 "binding",
                 f"{table}.env",
                 profile.env,
-                f"{RESET_COMMAND} (or aisquare team bind {role} --unset {ROUTING_VARS[0]})",
+                f"{reset_command()} (or {prog.word()} team bind {role} --unset {ROUTING_VARS[0]})",
                 ours=ours,
                 live=live,
                 role=role,
@@ -3015,7 +3025,7 @@ def routing_sources(
                         "env-file",
                         f"{table}.env_files: {held}",
                         {variable: value},
-                        f"{RESET_COMMAND} (drops the binding's env_files.{variable}; "
+                        f"{reset_command()} (drops the binding's env_files.{variable}; "
                         "the file is left as it is)",
                         ours=ours,
                         live=live,

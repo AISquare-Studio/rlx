@@ -180,7 +180,7 @@ def test_what_agents_are_told_of_a_re_add_says_a_closed_title_adds_a_new_task(
     protocol = _flat(_start(runner, CODER, work_dir).stdout)
     assert "safe to re-run" not in protocol and "Tasks are shared and idempotent" not in protocol
     assert (
-        'Tasks are shared; re-adding an open one is idempotent (`aisquare task add "wire auth '
+        'Tasks are shared; re-adding an open one is idempotent (`rlx task add "wire auth '
         "flow\"`), but a done or dropped one's title adds a new task, so re-add only what is "
         "still open." in protocol
     )
@@ -2482,14 +2482,14 @@ GOLDEN_INJECTED_BOARD = "\n".join(
         "  - #8 tsk_golden0008 [todo] chore 8",
         "  - #9 tsk_golden0009 [todo] chore 9",
         "  - #10 tsk_golden0010 [todo] chore 10",
-        "  … 3 more — `aisquare task list`",
+        "  … 3 more — `rlx task list`",
         "recent updates:",
         "  - #1 manager added → coder #1: wire auth",
         "  - #2 coder-auth claimed #1: wire auth",
-        "  - #3 cli note: ship it … → aisquare team show 3",
+        "  - #3 cli note: ship it … → rlx team show 3",
         "  - #4 manager question: staging or prod first?",
         "  - #5 coder-auth blocked #2: fix the login race — no API key",
-        "  - #6 tester-1 result #3: PASS " + "x" * 155 + " … → aisquare team show 6",
+        "  - #6 tester-1 result #3: PASS " + "x" * 155 + " … → rlx team show 6",
         "Protocol: ",
     ]
 )

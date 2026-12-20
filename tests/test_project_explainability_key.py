@@ -297,7 +297,7 @@ def test_key_set_show_clear_never_print_the_value(
     assert result.exit_code == 0, result.output
     assert "✓ key attached to api for target stg" in result.stdout and "(mode 600)" in result.stdout
     # The step a key for another workspace needs before anything traces, named.
-    assert "aisquare explainability register --target stg" in result.stdout
+    assert "rlx explainability register --target stg" in result.stdout
     assert PROJECT_KEY not in result.stdout
     path = service.project_key_path(api.id)
     assert path.read_text(encoding="utf-8") == PROJECT_KEY

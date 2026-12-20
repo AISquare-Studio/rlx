@@ -334,7 +334,7 @@ def _explainability_step(decision: bool | None) -> list[str]:
             f"Explainability: this machine can ship {ships} to {offer.gateway_url}. "
             + (f"{said} " if said else "")
             + "Off until you ask for it"
-            + prog.shell_advice(": aisquare init --explainability")
+            + prog.shell_advice(f": {prog.word()} init --explainability")
         ]
     if not offer.available:
         return [f"Explainability not configured — {offer.reason}"]
@@ -344,7 +344,7 @@ def _explainability_step(decision: bool | None) -> list[str]:
     return [
         f"Explainability on: shipping {ships} to {state.gateway_url}."
         + (f" {said}" if said else "")
-        + prog.shell_advice(" Drain with: aisquare explainability ship")
+        + prog.shell_advice(f" Drain with: {prog.word()} explainability ship")
     ]
 
 
@@ -3402,7 +3402,7 @@ _TAKEN_REMEDY = {
 
 
 def taken_refusal(command: str, taken: Sequence[Path], *, again: str | None = None) -> str | None:
-    """Why ``aisquare <command>`` (``upgrade`` or ``uninstall``) will not run while another
+    """Why ``rlx <command>`` (``upgrade`` or ``uninstall``) will not run while another
     program's ``rlx`` or ``relax`` is where uv puts this tool's executables
     (``install_route.taken_commands``, #133), naming each, or ``None`` when none is: never
     replaced or deleted unasked, and said in one line with what to do."""
@@ -3411,8 +3411,10 @@ def taken_refusal(command: str, taken: Sequence[Path], *, again: str | None = No
     one = len(taken) == 1
     it = "it" if one else "them"
     cost = _TAKEN_COST.get(command, "which it would change")
+    # While the one taken is `rlx`, typing it again would run that program, not this one.
+    word = prog.FALLBACK if any(path.stem == prog.COMMAND for path in taken) else prog.word()
     remedy = _TAKEN_REMEDY.get(command, _TAKEN_REMEDY["upgrade"]).format(
-        it=it, again=again or f"run `aisquare {command}` again"
+        it=it, again=again or f"run `{word} {command}` again"
     )
     named = " and ".join(str(path) for path in taken)
     return f"{named} {'is another program' if one else 'are other programs'}, {cost}: {remedy}."
