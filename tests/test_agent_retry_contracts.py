@@ -586,7 +586,7 @@ def test_the_explainability_section_shows_the_spool_row_with_the_receivers_last_
     monkeypatch.setattr(Path, "write_bytes", unwritable)
     row = {check.name: check for check in explainability_ops.checks()}["explainability-spool"]
     assert row.status == "warn" and "Cannot write" in (row.detail or ""), row
-    assert (row.fix or "").endswith("then rerun aisquare explainability doctor"), row
+    assert (row.fix or "").endswith("then rerun rlx explainability doctor"), row
 
 
 def test_recovery_clears_the_previous_receiver_diagnostic(

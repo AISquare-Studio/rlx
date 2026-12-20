@@ -7,6 +7,7 @@ from typing import NoReturn
 
 import typer
 
+from aisquare.core import program as prog
 from aisquare.core.console import stderr_console
 from aisquare.core.state import get_state
 
@@ -15,7 +16,7 @@ EXIT_NOT_IMPLEMENTED = 70
 
 
 def stub(command: str, tier: str = "v0") -> NoReturn:
-    """Report that ``aisquare <command>`` is not implemented yet and exit.
+    """Report that ``rlx <command>`` is not implemented yet and exit.
 
     Prints a warning to stderr — or, when ``--json`` is active, a
     machine-readable error object to stdout — then exits with
@@ -30,5 +31,7 @@ def stub(command: str, tier: str = "v0") -> NoReturn:
             json.dumps({"error": "not_implemented", "command": command}, separators=(",", ":"))
         )
     else:
-        stderr_console().print(f"⚠ aisquare {command} is not implemented yet (planned: {tier})")
+        stderr_console().print(
+            f"⚠ {prog.word()} {command} is not implemented yet (planned: {tier})"
+        )
     raise typer.Exit(code=EXIT_NOT_IMPLEMENTED)

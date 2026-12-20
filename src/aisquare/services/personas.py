@@ -1672,7 +1672,10 @@ def _clear_away(top: Path) -> list[Path]:
     else:
         _clear_by_path(_long_spelling(top))
     with contextlib.suppress(OSError):
-        os.rmdir(top)
+        if _a_link(top):
+            os.unlink(top)  # put in its place meanwhile: the link itself, as one in it
+        else:
+            os.rmdir(top)
     if not _occupied(top):
         return []
     found: list[Path] = []
@@ -1689,36 +1692,85 @@ def _clear_by_path(top: str) -> None:
     """:func:`_clear_away` where no descriptor names an entry (Windows): each file made writable
     (a read-only one cannot be deleted there), then removed, and each folder after all it
     holds, by its whole path. A link or a Windows junction met is removed itself, never made
-    writable nor gone into: ``os.walk`` asks ``islink``, which says a junction is none, so it
-    went into one, and emptied the folder it leads to (JF2)."""
-    folders: list[str] = []
-    for folder, inside, files in os.walk(top):
-        _make_writable(folder)
-        folders.append(folder)
-        own: list[str] = []
-        for name in inside:
-            path = os.path.join(folder, name)
-            if _a_link(path):
-                with contextlib.suppress(OSError):
-                    os.unlink(path)  # the link itself, never where it leads
-            else:
-                own.append(name)
-        inside[:] = own  # the walk goes into none of them
-        for name in files:
-            path = os.path.join(folder, name)
-            if not _a_link(path):
-                _make_writable(path)
-            with contextlib.suppress(OSError):
-                os.unlink(path)
-    for folder in reversed(folders[1:]):  # deepest first: each after all it holds
-        with contextlib.suppress(OSError):
-            os.rmdir(folder)
+    writable nor gone into (JF2).
+
+    A path says nothing of what it names a moment later, so before each entry goes the folder
+    it is in is asked whether it is still the one whose names were read (:class:`_GoneInto`).
+    A folder swapped for a junction while the walk was in it had the files where the junction
+    leads deleted as the copy's (JF3); the junction is removed itself now, from the folder it
+    is in."""
+    start = _gone_into(top)
+    way = [start] if start is not None else []
+    while way:
+        here = way[-1]
+        if not here.names or not here.still():
+            way.pop()
+            if way and way[-1].still():
+                _remove_alone(here.path)
+            continue
+        path = os.path.join(here.path, here.names.pop())
+        inside = _gone_into(path)
+        if not here.still():
+            continue  # what was read may be another folder's: none of it is this copy's
+        if inside is not None:
+            way.append(inside)
+        else:
+            _remove_alone(path)
+
+
+@dataclass
+class _GoneInto:
+    """A folder :func:`_clear_by_path` is removing the entries of."""
+
+    path: str
+    own: os.stat_result
+    """Its own ``lstat`` from before its names were read: which folder they are the names of."""
+    names: list[str]
+
+    def still(self) -> bool:
+        """Whether its path names that folder yet, and no link: neither it nor a folder above it
+        was swapped for another."""
+        try:
+            now = os.lstat(self.path)
+        except OSError:
+            return False
+        return paths.is_folder_of_its_own(now) and os.path.samestat(now, self.own)
+
+
+def _gone_into(path: str) -> _GoneInto | None:
+    """The folder at ``path``, made writable and its names read; ``None`` for anything else, a
+    link or a junction, a folder that cannot be read, and one swapped as its names were."""
+    try:
+        own = os.lstat(path)
+        if not paths.is_folder_of_its_own(own):
+            return None
+        _make_writable(path)
+        found = _GoneInto(path, own, os.listdir(path))
+    except OSError:
+        return None
+    return found if found.still() else None
+
+
+def _remove_alone(path: str) -> None:
+    """Remove the one entry at ``path``: a link or a junction itself, never where it leads, a
+    file, or a folder with nothing in it."""
+    with contextlib.suppress(OSError):
+        info = os.lstat(path)
+        if paths.is_folder_of_its_own(info):
+            os.rmdir(path)
+            return
+        if not paths.is_link_or_junction(info):
+            _make_writable(path)
+        os.unlink(path)
 
 
 def _make_writable(path: str) -> None:
     with contextlib.suppress(OSError):
-        mode = stat.S_IMODE(os.lstat(path).st_mode)
-        os.chmod(path, mode | stat.S_IRWXU if os.path.isdir(path) else mode | stat.S_IWUSR)
+        info = os.lstat(path)
+        mode = stat.S_IMODE(info.st_mode)
+        wanted = mode | (stat.S_IRWXU if stat.S_ISDIR(info.st_mode) else stat.S_IWUSR)
+        if wanted != mode:
+            os.chmod(path, wanted)
 
 
 def _long_spelling(path: Path) -> str:

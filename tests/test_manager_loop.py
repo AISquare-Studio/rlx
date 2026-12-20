@@ -599,7 +599,7 @@ def test_the_reason_is_bounded_and_the_rest_waits_its_turn(
     reason = decision["reason"]
     assert reason.count("\n- ") == team_service._DELTA_LIMIT
     assert "question number 9" in reason and "question number 10" not in reason
-    assert "more waiting" in reason and "aisquare board" in reason
+    assert "more waiting" in reason and "rlx board" in reason
     assert reason.endswith(team_service.WAKEUP_CLOSE)
     assert len(reason) < 10_000
     event_lines = [line for line in reason.splitlines() if line.startswith("- ")]
@@ -1434,7 +1434,7 @@ def test_a_long_note_reaches_others_as_one_line_and_team_show_prints_it_all(
     [line] = [line for line in delta.splitlines() if line.startswith("- ")]
     assert len(line) <= 220, len(line)
     assert line.startswith(f"- #{seq} coder note: Проверка") and line.endswith(
-        f"… → aisquare team show {seq}"
+        f"… → rlx team show {seq}"
     )
 
     shown = runner.invoke(app, ["team", "show", str(seq), "--as", MANAGER])

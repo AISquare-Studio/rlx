@@ -264,7 +264,7 @@ def test_off_a_session_started_as_a_declared_captain_gets_the_ordinary_briefing(
 
     text = team_service.hook_session_start("declared-captain-1", project.root, "startup")
 
-    assert "aisquare task claim" in text, "the board's task protocol, as for any role"
+    assert "rlx task claim" in text, "the board's task protocol, as for any role"
     assert "attention()" not in text, "not the captain's cycle"
     monkeypatch.setenv("AISQUARE_ROLE", "coder")
     team_service.hook_session_start("plain-coder-1", project.root, "startup")
