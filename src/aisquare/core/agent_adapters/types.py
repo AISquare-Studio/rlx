@@ -739,7 +739,7 @@ class AgentScreen:
     a stop kills no window there, and the captain presses no Enter
     (``services.captain.screen.dialog_named``). Claude Code's ``claude_screen.dialog_doubted``:
     its transcript's search row, whose keys read as a dialog's, and its input box cut short by a
-    pane of 10 rows or fewer, a draft's own words read as one. ``None``: nothing named is
+    pane of 11 rows or fewer, a draft's own words read as one. ``None``: nothing named is
     doubted."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:

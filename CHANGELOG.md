@@ -31,7 +31,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   like one of Claude Code's menus. A command typed in a truecolour pane
   (`CLAUDE_CODE_TMUX_TRUECOLOR=1`), or in a custom theme that gives your commands Claude Code's
   hint colour, now counts as your draft too, and so does a long paste you have not sent: a tell
-  no longer presses Enter on it, and still sends its own message, however long. It never types
+  no longer presses Enter on it, and still sends its own message, a long one too. It never types
   into Claude Code's shell mode (`!`) either, where its words would run as a shell command, nor
   into a background agent you opened in the pane, whose input box is that agent's, however
   short the pane, long the list of agents or long the agent's name, nor into Claude Code's

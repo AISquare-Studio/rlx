@@ -35,6 +35,7 @@ from aisquare.core.agent_adapters.claude_screen import box_idle as box_idle
 from aisquare.core.agent_adapters.claude_screen import box_mark as box_mark
 from aisquare.core.agent_adapters.claude_screen import box_unsafe as box_unsafe
 from aisquare.core.agent_adapters.claude_screen import composer_text as composer_text
+from aisquare.core.agent_adapters.claude_screen import cut_box as cut_box
 from aisquare.core.agent_adapters.claude_screen import dialog_region as dialog_region
 from aisquare.core.agent_adapters.claude_screen import input_box_at as input_box_at
 from aisquare.core.agent_adapters.claude_screen import input_text as input_text
@@ -72,6 +73,7 @@ __all__ = [
     "box_mark",
     "box_unsafe",
     "composer_text",
+    "cut_box",
     "dialog_region",
     "input_box_at",
     "input_text",

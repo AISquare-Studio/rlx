@@ -15054,6 +15054,7 @@ def test_a_git_that_does_not_answer_during_a_stop_loses_no_agent(
 ) -> None:
     """The stop asks where the tree stands between its kill and the row's end: a git past its
     time there left the row live with nothing running, and a restart with no replacement."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there (GS1)
     coder = fleet_service.spawn(project, "coder", label="coder-x").agent
     _git("checkout", "-q", "--detach", cwd=coder.cwd)
     real = fleet_service._git

@@ -38,6 +38,19 @@ drawn, a **panel** by the ``▔`` edge it draws where the box was (:data:`PANEL_
 picker a human opens at the idle prompt (``/config``, ``/resume``, ``/permissions``…), whose
 footers 2.1.327 reworded and a short pane cuts off (R25).
 
+Known limits of the input box's reading (GS1, measured on 2.1.352), rare sizes and spellings:
+
+- in a pane of 9 rows or fewer the last of a text's three rows is out of the pane, so rlx cannot
+  tell its own tell there (:func:`cut_box`): it stays in the box unsent, and holds the tells and
+  stops after it until it is sent or cleared, or the agent stopped with ``--force``;
+- so does a tell holding a control character Claude Code writes out (U+0001 as ``^A``);
+- a pane of 13 rows or fewer draws no mode row, so in a light theme Claude Code's own suggestion
+  there reads as text rlx cannot tell, and is held;
+- in such a pane, or a narrow one, a background agent's view may show no sign of one once
+  something is typed in it: it reads as a draft, and is held, but for the captain's Enter;
+- its history search (``ctrl+r``) and its model picker opened over a draft are dialogs by their
+  own rows: a stop closes the window, and the draft under them goes with it.
+
 This module imports nothing of aisquare but the adapters' types: ``brain`` and ``actions``
 both import it.
 """  # noqa: RUF002
@@ -59,7 +72,10 @@ bare two-byte sequences. T1's pattern, character for character (coderp's S1 on #
 PROMPT_MARK = "\u276f"
 """Claude Code's prompt mark, U+276F: its input line and a chooser's highlighted option."""
 
-RULE = re.compile(r"^(?=(?:[^─━]*[─━]){8})\s*[─━]++(?: .* [─━]+)?\s*$")
+RULE = re.compile(
+    r"^(?:(?=(?:[^─━]*[─━]){8})\s*[─━]++(?: .* [─━]+)?"
+    r"|[─━]{3} [\u2191\u2193] \d+ more .*[─━])\s*$"
+)
 """A horizontal rule: the two that frame the input line. A run of rule characters, eight of
 them at least, and between its ends any words, each end a space away from them.
 
@@ -72,7 +88,16 @@ while rows are hidden below (:data:`SCROLLED`; a hand-typed draft of 130 words a
 Read as no rule, each was no box: a rule of one word alone read a renamed session's box and
 a recalled message's as none, and rlx typed into them (GS1's review, round 4). So the words
 are not read: the box is found by its shape (:func:`_rule_pairs`, :func:`_box_bounds`).
-The possessive run keeps a long row that is no rule from being tried each way it splits."""
+The possessive run keeps a long row that is no rule from being tried each way it splits.
+
+A scrolled box's rule is one however few its dashes are, from the screen's first column: it
+starts ``─── ↑ 6 more `` (or ``↓``) and ends in a dash, and a session name longer than the pane's
+width less 20 takes the rest (``─── ↑ 4 more ─── a long name for this session t ─`` at 49
+columns, ``─── ↑ 6 more  a long name for this session tha… ─`` with a longer one; measured on
+2.1.352). Read as no rule, with the mark :data:`NAMED_TOP` asks for scrolled out of sight, its
+box was none: rlx's own long tell stayed in it and held every tell and stop after it, and in a
+pane of 12 rows or fewer a stop read the draft's last row (``and then press Esc to cancel``) as
+a dialog and killed the window with the draft in it (GS1's review, round 8)."""
 NAMED_TOP = re.compile(r"\S [─━]++\s*$")
 """The top rule of the input box with a name too long for :data:`RULE`: Claude Code gives the
 name the room its dashes had, so a long one leaves few in front (``── reviewer bridge lifecycle
@@ -380,23 +405,33 @@ in its box, the placeholder gone (13 rows; measured, GS1's review, round 6); nev
 the session's own box in any capture."""
 
 AGENTS_FOOTER = re.compile(
-    r"\u00b7\s*enter to (?:return|create|(?:r|re|ret|retu|retur|c|cr|cre|crea|creat)\u2026)"
+    r"(?:^|\u00b7)\s*enter to (?:return|create|(?:r|re|ret|retu|retur|c|cr|cre|crea|creat)\u2026)"
 )
 """What the mode row under the box of Claude Code 2.1.352's agents screen says (``⏵⏵ auto mode ·
 enter to return · space to reply · …``, ``· enter to create · …`` once typed into), whole down to
 36 columns in auto mode and cut short under that (``enter to ret…`` at 30; measured): never under
 the session's own box, whose mode row says ``(shift+tab to cycle)``, or ``enter to view`` with
-its agent list selected (:data:`AGENTS_SCREEN_REFUSED`). A longer mode's name (``accept edits``)
-may cut it before ``enter to``'s next letter, and then it says nothing."""
+its agent list selected (:data:`AGENTS_SCREEN_REFUSED`). In manual mode the row names no mode and
+starts with them (``enter to create · esc twice to clear``; GS1's review, round 8: unread there,
+the captain's Enter was pressed on the owner's words). A longer mode's name (``accept edits``)
+may cut it before ``enter to``'s next letter, and then it says nothing (:data:`BARE_RULE`)."""
 
 NEW_SESSION = "describe a task for a new session"
 """The placeholder alone in the box of Claude Code 2.1.352's agents screen, its own text, read
 whatever its colour, as :data:`VIEW_PLACEHOLDER` is, over as many rows as the box wraps it to
 (two at 30 columns; measured), with the whitespace out: an owner's draft of exactly those words
-reads as the agents screen too, and is held the same way. Not the space after the mark:
-2.1.352 draws a no-break space there in the session's own box and a plain one in the agents
-screen's, but 2.1.332 drew a plain one in the session's own too (its placeholder,
-``tests/screens/real_survey_2_1_332.txt``), and read so, every tell to it was refused."""
+reads as the agents screen too, and is held the same way."""
+
+BARE_RULE = re.compile(r"^[─━]+\s*$")
+"""A top rule that says nothing. With a plain space after the box's mark it is the agents
+screen's, whatever sits under it: Claude Code draws a no-break space there in the session's own
+box (every real capture with text in it, 2.1.309 to 2.1.353), and the fleet launches every agent
+with ``--name``, which that box's top rule says. The one sign left under the owner's words where
+the mode row gives way or is cut: ``/`` or ``@`` opens a list over the box and leaves no row under
+it, ``Too short. Describe the task`` takes its place after an Enter, and so does ``! for shell
+mode`` after a ``!``; and at 30 columns ``accept edits`` leaves ``enter to …`` (GS1's review, round
+8: read as a draft, and the captain's Enter was pressed). Both, not the space alone, so a Claude
+Code that draws a plain one in a named session's box is still typed into."""
 
 SEARCH_ROW = re.compile(r"^\s*\u2315(?:\s|$)")
 """The last row of Claude Code 2.1.352's transcript view (``ctrl+o``) while ``/`` searches it, under
@@ -500,6 +535,18 @@ def input_box_at(rows: Sequence[str]) -> int | None:
     return bounds[0] if bounds is not None else None
 
 
+def _boxed(rows: Sequence[str]) -> bool:
+    """Whether Claude Code's input box stands on this screen at any height, at its prompt, in its
+    shell mode or scrolled with its mark out of sight (:func:`input_box_at`, :func:`_tall_box`):
+    then nothing in it is a dialog. A draft scrolled in a pane of 12 or 13 rows, which draw no
+    mode row under the box, read as a dialog by its last rows: ended by a quoted menu and ``Esc
+    to cancel``, it was a numbered choice, and the captain's Enter went into it (GS1, round 9)."""
+    if input_box_at(tail(rows)) is not None:
+        return True
+    tall = _tall_box(rows)
+    return tall is not None and tall[1] in (PROMPT_MARK, SHELL_MARK, "")
+
+
 def box_drawn(rows: Sequence[str]) -> bool:
     """Whether Claude Code's input box is drawn, a turn running at it or not
     (``AgentCapabilities.prompt_on_screen``)."""
@@ -560,8 +607,11 @@ def _rule_pairs(rows: Sequence[str]) -> list[tuple[int, int]]:
     its rules is a row of a draft that quotes a menu (``why does it ask this``, then
     ``❯ 1. Yes``) where the box's first row starts with its prompt's mark or its shell mode's in
     the first column: read as a dialog's, that box was none, and a stop killed the window with
-    the draft in it (GS1's review, round 5). Under any other first row (a menu drawn under a
-    rule, ``● Done.`` over its options) it is a dialog's, as before.
+    the draft in it (GS1's review, round 5). It is one under a scrolled top rule too
+    (:data:`SCROLLED`), the mark out of sight: only the input box's rule says ``↑ 4 more``, and a
+    long tell that ended by quoting a menu read as that menu, and stayed in the box (round 8).
+    Under any other first row (a menu drawn under a rule, ``● Done.`` over its options) it is a
+    dialog's, as before.
 
     A screen with no rule in its first column at all, as drawn by hand, gives its last two
     rules alone, wherever they start, and none with a highlighted option anywhere under the top
@@ -585,7 +635,12 @@ def _rule_pairs(rows: Sequence[str]) -> list[tuple[int, int]]:
     return [
         (above, below)
         for above, below in pairwise(margin)
-        if below > chosen and (above > chosen or rows[above + 1][:1] in (PROMPT_MARK, SHELL_MARK))
+        if below > chosen
+        and (
+            above > chosen
+            or rows[above + 1][:1] in (PROMPT_MARK, SHELL_MARK)
+            or SCROLLED.search(rows[above])
+        )
     ][::-1]
 
 
@@ -686,12 +741,13 @@ def agents_screen(lines: Sequence[str]) -> bool:
 def _launcher(rows: Sequence[str], bounds: tuple[int, int]) -> bool:
     """Whether the box between ``bounds`` in ``rows`` (escapes stripped) is the agents screen's:
     its placeholder alone in it (:data:`NEW_SESSION`), or its mode row saying so
-    (:data:`AGENTS_FOOTER`), as it does under the owner's text too. Where the pane cuts the mode
-    row before those words and the owner's text is in the box, no sign is left: the text reads
-    as a draft, which no tell or stop goes into."""
+    (:data:`AGENTS_FOOTER`), as it does under the owner's text too; or, where it does not, its
+    top rule with no name over a mark and a plain space (:data:`BARE_RULE`)."""
     top, bottom = bounds
     body = "".join(rows[top + 1 : bottom])[1:]
     if "".join(body.split()) == "".join(NEW_SESSION.split()):
+        return True
+    if rows[top + 1][1:2] == " " and BARE_RULE.match(rows[top]):
         return True
     return any(AGENTS_FOOTER.search(row) for row in rows[bottom + 1 :][:FOOTER_LINES])
 
@@ -701,7 +757,7 @@ def dialog_doubted(lines: Sequence[str]) -> bool:
     ``modal_showing``) may be no dialog, but the owner's draft or a view of Claude Code's own
     (``AgentScreen.doubted_on_screen``, GS1's review, round 7): a stop kills no window there and
     the captain presses no Enter. The transcript's search row under its rule (:data:`SEARCH_ROW`);
-    or the input box cut short by a pane of 10 rows or fewer, its top rule over a row with a mark
+    or the input box cut short by a pane of 11 rows or fewer, its top rule over a row with a mark
     in the first column (or a top rule scrolled, ``↑ 1 more``; never ``↓``, a bottom one) and no
     rule in the first column under it, where the draft's own words (``Enter to confirm, or Esc
     to cancel``, a numbered list) read as a dialog's, and a stop killed the window with the
@@ -709,6 +765,14 @@ def dialog_doubted(lines: Sequence[str]) -> bool:
     rows = [row for row in strip_escapes(lines) if row.strip()]
     if len(rows) > 1 and SEARCH_ROW.match(rows[-1]) and RULE.match(rows[-2]):
         return True
+    return _cut_top(rows) is not None
+
+
+def _cut_top(rows: Sequence[str]) -> int | None:
+    """Where the top rule of an input box cut short by the pane stands among ``rows`` (escapes
+    stripped, none blank), or ``None``: a rule in the first column over a row with a mark in
+    the first column, or one scrolled (``\u2191 1 more``), and no rule in the first column under
+    it, the box's bottom one out of the pane (:func:`dialog_doubted`, :func:`cut_box`)."""
     edges = [at for at, row in enumerate(rows) if RULE.match(row) and _at_margin(row)]
     tops = [
         at
@@ -719,7 +783,29 @@ def dialog_doubted(lines: Sequence[str]) -> bool:
     ]
     up = [at for at in edges if (hit := SCROLLED.search(rows[at])) and hit[0][0] == "\u2191"]
     top = max([*tops, *up], default=None)
-    return top is not None and not any(at > top for at in edges)
+    return top if top is not None and not any(at > top for at in edges) else None
+
+
+def cut_box(lines: Sequence[str]) -> tuple[str, str] | None:
+    """The mark and the text in sight of an input box whose bottom rule the pane cuts off
+    (``lines`` as captured), or ``None``: a pane of 11 rows or fewer holding three rows of text
+    or more (measured on 2.1.352: 160 characters at 80x11 and 80x10, 240 at 120x11; GS1's
+    review, round 8). Its first row starts with Claude Code's prompt mark or its shell mode's in
+    the first column, or with none (``""``) under a scrolled top rule, and every row after it is
+    indented, down to the pane's last. Never read as an input box by :func:`input_text` or
+    :func:`box_mark`: how much of its text the pane hides is not known, so what is in it is the
+    owner's, and held, but for rlx's own text right after its paste
+    (``services.delivery.cut_with``)."""
+    shown = [index for index, line in enumerate(lines) if PANE_ESCAPES.sub("", line).strip()]
+    rows = [PANE_ESCAPES.sub("", lines[index].rstrip()) for index in shown]
+    top = _cut_top(rows)
+    body = rows[top + 1 :] if top is not None else []
+    if top is None or not body or not all(row[:1].isspace() for row in body[1:]):
+        return None
+    mark = body[0][0] if _at_margin(body[0]) else ""
+    if mark not in (PROMPT_MARK, SHELL_MARK, "") or (not mark and not SCROLLED.search(rows[top])):
+        return None
+    return mark, _typed_in(lines, _Box(shown[top + 1 :], []))
 
 
 def composer_text(lines: Sequence[str]) -> str | None:
@@ -1294,7 +1380,7 @@ def _folder_line_at(region: Sequence[str]) -> int | None:
 def prompt_showing(lines: Sequence[str]) -> ScreenPrompt | None:
     """The prompt at the bottom of a pane, read by its structure, or ``None`` (T1b's question)."""
     rows = tail(lines)
-    if not rows or input_box_at(rows) is not None:
+    if not rows or _boxed(lines):
         return None
     region = dialog_region(rows)
     if not region:
@@ -1364,6 +1450,8 @@ def modal_showing(lines: Sequence[str]) -> str | None:
             top -= 1
         above = "\n".join(rows[max(0, top - 2) : top])
         return "the session-rating prompt" if RATING.search(above) else None
+    if _boxed(lines):
+        return None
     if teach_auto_mode(lines):
         return TEACH_AUTO_MODE_SAID
     asked = start_question(lines)
@@ -1446,7 +1534,7 @@ def account_prompt(lines: Sequence[str]) -> bool:
     as :func:`start_question` reads. The transcript above a box may quote either, and is never
     read for it."""
     rows = [row for row in strip_escapes(lines) if row.strip()]
-    if input_box_at(tail(rows)) is not None:
+    if _boxed(rows):
         return False
     while rows and (RULE.match(rows[-1]) or PANEL_EDGE.match(rows[-1])):
         rows.pop()
@@ -1496,7 +1584,7 @@ def picker_opened(lines: Sequence[str]) -> bool:
     if start_question(lines) is not None:
         return False
     rows = [row for row in strip_escapes(lines) if row.strip()]
-    if input_box_at(tail(rows)) is not None:
+    if _boxed(rows):
         return False
     region = dialog_region(tail(rows))
     shown = list(rows)

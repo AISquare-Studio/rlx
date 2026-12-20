@@ -321,7 +321,11 @@ def holds(composer: str | None, text: str) -> bool:
 
 
 def _squashed(text: str) -> str:
-    return "".join(text.split())
+    """``text`` as the input box can show it: its whitespace out (:func:`holds`), and its accents
+    and characters with no width as Claude Code keeps them (``prompt_origin.as_kept``). Compared
+    as they are, a tell that named a file as macOS spells it never matched the box it was in, its
+    Enter was held, and it held every tell and stop after it (GS1's review, round 8)."""
+    return "".join(prompt_origin.as_kept(text).split())
 
 
 def scrolled_with(lines: Sequence[str], text: str) -> bool:
@@ -338,12 +342,40 @@ def scrolled_with(lines: Sequence[str], text: str) -> bool:
     sight is the prompt's, and the text is rlx's. Read as a mark out of sight, which every
     typing path refuses (``screen.HIDDEN_MARK_REFUSED``), the Enter was held, the text left
     in the box, and every tell, pause and stop after it refused (GS1's review, round 7; rc's
-    next tell sent both). Anywhere else such a box is the owner's, and held as before."""
+    next tell sent both). Anywhere else such a box is the owner's, and held as before. However
+    few characters are in sight: in a pane of 12 to 14 rows the box shows three rows, and a text
+    that ends in a blank line and ``ok`` filled them with fewer than the 40 :func:`holds` asks
+    for (round 8's review)."""
     if screen.box_mark(lines) != "":
         return False
     shown = _squashed(screen.input_text(lines) or "")
-    ours = _squashed(text)
-    return len(shown) >= min(len(ours), 40) and ours.endswith(shown)
+    return bool(shown) and _squashed(text).endswith(shown)
+
+
+def cut_with(lines: Sequence[str], text: str) -> bool:
+    """Whether Claude Code's input box on ``lines`` (the captured rows) is cut short by the pane,
+    its bottom rule out of sight (:func:`screen.cut_box`), and its rows in sight are ``text``,
+    compared as :func:`holds` compares: all of it under the prompt's mark, or its end where the
+    box is scrolled. A pane of 11 rows or fewer shows so any text of three rows or more.
+
+    Asked only where :func:`scrolled_with` is, right after rlx's own paste into a box read empty:
+    found no box there, rlx left its own ordinary tell in it, and every tell, pause and stop
+    after it was refused (GS1's review, round 8). Rows that only start ``text`` (a pane of 9 rows
+    hides the last) are held: what else the box holds is out of sight."""
+    cut = screen.cut_box(lines)
+    if cut is None:
+        return False
+    mark, inside = cut
+    shown, ours = _squashed(inside), _squashed(text)
+    if mark == screen.PROMPT_MARK:
+        return bool(shown) and shown == ours
+    return mark == "" and bool(shown) and ours.endswith(shown)
+
+
+def _own_box(lines: Sequence[str], text: str) -> bool:
+    """Whether the box on ``lines``, part of it out of sight, holds rlx's ``text`` right after its
+    paste (:func:`scrolled_with`, :func:`cut_with`): then it is no dialog, whatever its words."""
+    return scrolled_with(lines, text) or cut_with(lines, text)
 
 
 def _box(server: TmuxServer, pane_id: str) -> list[str] | None:
@@ -471,7 +503,8 @@ def deliver_typed(
         text = left  # the words in the box are what the Enter sends: read and marked as such
     # Pasted into a box read empty under the prompt's mark (``_unsafe_box`` passed, and no
     # text of ours or anyone's was in it): its mark scrolled out of sight is the prompt's, and
-    # rows in sight that end the text are ours (:func:`scrolled_with`).
+    # rows in sight that end the text are ours (:func:`scrolled_with`), as are the text's own
+    # rows in a box the pane cuts short (:func:`cut_with`).
     fresh = reads_box and box == "" and not waiting
     marker = prompt_origin.mark_origin(text, origin) if origin is not None else None
     pasted = (
@@ -483,7 +516,10 @@ def deliver_typed(
         return Delivered(pasted, None, 0)
     if reads_box:
         deadline = monotonic() + RENDER_WAIT
-        while not holds(shown := screen.input_text(drawn := _box(server, pane_id) or []), text):
+        while not (
+            holds(shown := screen.input_text(drawn := _box(server, pane_id) or []), text)
+            or (fresh and _own_box(drawn, text))
+        ):
             if monotonic() >= deadline:
                 if screen.box_mark(drawn) not in (None, screen.PROMPT_MARK):
                     # Its box turned to Claude Code's shell mode as the text went in (the
@@ -539,13 +575,13 @@ def deliver_typed(
         if lines is None:
             stopped = "tmux would not show its screen"
             break
+        if fresh and _own_box(lines, text):
+            continue  # still there, part of it out of sight: no dialog, and nothing but ours
         came_up = dialog(lines, text) if dialog is not None else screen.modal_showing(lines)
         if came_up is not None:
             stopped = f"{came_up} came up"
             break
-        if screen.box_mark(lines) not in (None, screen.PROMPT_MARK) and not (
-            fresh and scrolled_with(lines, text)
-        ):
+        if screen.box_mark(lines) not in (None, screen.PROMPT_MARK):
             stopped = screen.box_unsafe(lines)  # its shell mode: an Enter would run it (GS1)
             break
         if not holds(screen.input_text(lines), text):
@@ -603,9 +639,10 @@ def held_at_the_enter(
     empty box sends nothing. A screen tmux will not show names nothing: the Enter meets that
     tmux. ``read`` ``None``: no dialog is read, the box alone. ``fresh``: ``text`` was pasted
     into the box read empty under the prompt's mark, so a box scrolled with that mark out of
-    sight and the end of ``text`` in sight is ``text`` (:func:`scrolled_with`), and pressed."""
+    sight and the end of ``text`` in sight is ``text`` (:func:`scrolled_with`), as is one the
+    pane cuts short that shows it (:func:`cut_with`): pressed, whatever dialog its words name."""
     lines = _box(server, pane_id)
-    if lines is None:
+    if lines is None or (fresh and _own_box(lines, text)):
         return None
     showing = read(lines, text) if read is not None else None
     if showing is not None:
@@ -614,11 +651,7 @@ def held_at_the_enter(
             f"answer it: nothing was pressed, and {what} may sit unsent in its input box"
         )
     mark = screen.box_mark(lines)
-    if (
-        reads_box
-        and mark not in (None, screen.PROMPT_MARK)
-        and not (fresh and scrolled_with(lines, text))
-    ):
+    if reads_box and mark not in (None, screen.PROMPT_MARK):
         return None, (
             f"once {what} went in, {screen.box_unsafe(lines)}: nothing was pressed, and {what} "
             "may sit unsent in its input box"
