@@ -8,7 +8,9 @@ session-start``…), Codex's is ``aisquare hook codex``, and any other agent's i
 hook event --agent <id>``, so a new agent needs no subcommand of its own.
 
 These run on every session start / prompt submit, so they are defensive: any
-failure is swallowed and the command exits 0, never disrupting the agent.
+failure is swallowed and the command exits 0, never disrupting the agent. ``hook held`` alone is
+the other way round: it stands between one confined session and everything else, so its failure
+is a no.
 """
 
 from __future__ import annotations
@@ -305,6 +307,29 @@ def notification() -> None:
     routine idle notice leaves the session as it was; the rest are feed lines.
     """
     _installed("notification")
+
+
+@app.command("held", hidden=True)
+def held(
+    agent: Annotated[str, typer.Option("--agent", help="The confined session's agent.")],
+    command: Annotated[list[str], typer.Option("--command", help="One it may run.")],
+    file: Annotated[list[Path], typer.Option("--file", help="One it may read and write.")],
+) -> None:
+    """Before each tool call of a confined session: nothing for one of ``--command`` or ``--file``,
+    a refusal for every other (``AgentAdapter.confined_args``).
+
+    No settings file holds it: it is an argument of that one session's launch
+    (``core.agents.held_command``). Whatever goes wrong here is a refusal, exit 2.
+    """
+    from aisquare.core.agent_adapters import get_adapter
+
+    try:
+        reply = get_adapter(agent).confined_reply(_payload(), command, files=file)
+    except Exception as exc:
+        typer.echo(f"rlx: refused, as it could not be checked ({type(exc).__name__})", err=True)
+        raise typer.Exit(2) from exc
+    if reply:
+        typer.echo(reply)
 
 
 @app.command("codex")

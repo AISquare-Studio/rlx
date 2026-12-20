@@ -10,7 +10,7 @@ from types import MappingProxyType
 from typing import Any
 
 from aisquare.core import harness, paths, pricing
-from aisquare.core.agent_adapters import claude_kimi
+from aisquare.core.agent_adapters import claude_kimi, confined
 from aisquare.core.agent_adapters.claude_screen import (
     background_tasks,
     box_drawn,
@@ -85,6 +85,10 @@ _SYSTEM_PROMPT_FLAGS = (SYSTEM_PROMPT_FLAG, "--append-system-prompt")
 #: read", so an OAuth-bound manager account could not pay.
 _HEADLESS_HEAD = ("--tools", "", "--max-turns", "1", "--output-format", "json")
 _HEADLESS_TAIL = ("--no-session-persistence", "--settings", "{}", "--strict-mcp-config")
+
+CONFINED_SECONDS = 600
+"""How long a confined session waits for rlx's word on a tool call (:meth:`confined_args`): Claude
+Code lets a call go on when its hook runs out of time, so far longer than a busy machine takes."""
 #: Claude Code's Homebrew cask, offered on macOS after the native installer.
 BREW_COMMAND = "brew install --cask claude-code"
 #: The memory files Claude Code reads in each folder from a session's cwd up to the root,
@@ -621,6 +625,76 @@ class ClaudeCodeAdapter:
             "--allowedTools",
             f"mcp__{server}__*",
         ]
+
+    def confined_args(
+        self, commands: Sequence[str], *, files: Sequence[Path], ask: str
+    ) -> list[str] | None:
+        """``--tools`` names the only tools there are, ``--allowedTools`` what of them runs
+        without asking: ``Bash(<command>:*)`` each, and ``Edit(//<file>)``, the rule every tool
+        that writes a file answers to. ``--strict-mcp-config`` with no config loads no server.
+
+        Those rules are added to the account's ``permissions.allow``, never in its place
+        (measured on 2.1.347: a ``Bash(touch:*)`` there ran). So ``ask`` is a ``PreToolUse`` hook
+        of this session's ``--settings``, whose no outranks every allow. It is on where the
+        account's settings switch hooks off; a policy of an organisation's that runs its own hooks
+        alone runs neither this one nor any other of rlx's.
+
+        ``includeGitInstructions`` off keeps git out of what the session is told at its start. In a
+        home kept in git that was the whole repository's: its changed files' names, its last
+        commits' subjects and the git user's name (measured on 2.1.347). Claude Code finds that
+        repository by itself, whatever ``GIT_CEILING_DIRECTORIES`` says (measured too), and a
+        repository of the folder's own would stop a ``git add`` of the home around it."""
+        import json
+
+        allowed = [f"Bash({command}:*)" for command in commands]
+        allowed += [f"Edit(/{file.as_posix()})" for file in files]
+        held = {"type": "command", "command": ask, "timeout": CONFINED_SECONDS}
+        settings = {
+            "disableAllHooks": False,
+            "includeGitInstructions": False,
+            "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [held]}]},
+        }
+        return [
+            "--strict-mcp-config",
+            "--tools",
+            "Bash,Read,Write,Edit",
+            "--allowedTools",
+            ",".join(allowed),
+            "--settings",
+            json.dumps(settings),
+        ]
+
+    def confined_reply(
+        self, payload: Mapping[str, Any], commands: Sequence[str], *, files: Sequence[Path]
+    ) -> str:
+        """A ``PreToolUse`` decision: ``deny``, with the reason the model reads. It says nothing
+        of a call that may go on, so ``--allowedTools`` still has to allow it."""
+        import json
+
+        tool, given = payload.get("tool_name"), payload.get("tool_input")
+        asked = given if isinstance(given, dict) else {}
+        if tool == "Bash":
+            held = confined.is_one_of_these_commands(asked.get("command"), commands)
+        else:
+            held = tool in ("Read", "Write", "Edit") and confined.is_one_of_these_files(
+                asked.get("file_path"), files, payload.get("cwd")
+            )
+        if held:
+            return ""
+        runs = " or ".join(f"`{command} ...`" for command in commands)
+        names = " or ".join(file.name for file in files)
+        why = (
+            f"rlx holds this session to {runs}, as plain words alone, and to {names} in its folder"
+        )
+        return json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": why,
+                }
+            }
+        )
 
     def instruction_files(self, home: Path, cwd: Path | None) -> tuple[Path, ...]:
         """Its config dir's ``CLAUDE.md``, then in each folder from ``cwd`` (resolved) up to

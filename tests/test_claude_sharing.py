@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -994,6 +995,30 @@ def test_accounts_trust_trusts_the_repository_on_every_account_at_once(
     head = f"✓ {root} on every account that can hold it (it covers {os.path.realpath(sub)})"
     assert head in human.stdout
     assert "account 3: already trusted" in human.stdout
+
+
+@pytest.mark.parametrize("in_git", [False, True], ids=["outside git", "a home kept in git"])
+def test_a_start_trusts_the_one_folder_on_the_one_account_and_never_the_repository(
+    three: tuple[ClaudeAccount, ClaudeAccount, ClaudeAccount],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    in_git: bool,
+) -> None:
+    """*Start* is a yes to the agent's own folder. A yes at Claude Code's question records the
+    repository's root instead, so a home kept in git was trusted whole."""
+    _, second, third = three
+    home = _repo(tmp_path / "dotfiles") if in_git else tmp_path / "plain"
+    folder = home / ".rlx" / "share" / "your-week"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(service, "choose", lambda **_kw: types.SimpleNamespace(account=second))
+    assert service.trust_for_start(folder, role="agent", agent="claude-code") == second
+    assert _trusted(second) == [_key(folder)]
+    assert _trusted(third) == []
+    records = json.loads(core.claude_json_path(second).read_text(encoding="utf-8"))
+    assert sharing.trusted_by(records, sharing.trust_scope(folder)) == _key(folder), "and it counts"
+    assert sharing.trusted_by(records, sharing.trust_scope(home)) is None
+    assert service.trust_for_start(folder, role="agent", agent="claude-code") == second
+    assert _trusted(second) == [_key(folder)], "once"
 
 
 def test_accounts_trust_heads_its_report_with_the_accounts_that_can_hold_it(
