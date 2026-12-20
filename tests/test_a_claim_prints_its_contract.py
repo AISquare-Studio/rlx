@@ -69,7 +69,7 @@ def test_a_claim_prints_the_contract(board: CliRunner) -> None:
 
     assert "✓ claimed: #1 tsk_" in out and "[doing] wire auth" in out
     assert CONTRACT in out
-    assert "`aisquare task show 1`" in out  # a bare number: `#1` is a shell comment
+    assert "`rlx task show 1`" in out  # a bare number: `#1` is a shell comment
 
 
 def test_next_claim_prints_the_contract_and_next_alone_says_there_is_one(
@@ -106,10 +106,10 @@ def test_json_and_a_task_without_a_contract_are_unchanged(board: CliRunner) -> N
 
 
 def _copyable_commands(text: str) -> list[str]:
-    """Every backticked ``aisquare …`` command in ``text`` — what a reader copies into a shell."""
+    """Every backticked ``rlx …`` command in ``text`` — what a reader copies into a shell."""
     import re
 
-    return [cmd for cmd in re.findall(r"`([^`]+)`", text) if cmd.startswith("aisquare ")]
+    return [cmd for cmd in re.findall(r"`([^`]+)`", text) if cmd.startswith("rlx ")]
 
 
 def test_every_printed_command_survives_a_shell(board: CliRunner) -> None:
@@ -124,4 +124,4 @@ def test_every_printed_command_survives_a_shell(board: CliRunner) -> None:
     assert len(commands) == 2, printed  # the peek's and the claim's
     for command in commands:
         words = shlex.split(command, comments=True)
-        assert words == ["aisquare", "task", "show", "1"], (command, words)
+        assert words == ["rlx", "task", "show", "1"], (command, words)

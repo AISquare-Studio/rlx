@@ -25,6 +25,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("doctor",),
     ("upgrade",),
     ("move-home",),  # what `upgrade` runs in the new install (#31)
+    ("standby",),  # `team standby` by its short name (RX1): tests/test_quiet_manager.py
     ("uninstall",),
     ("log",),
     ("note",),
@@ -293,7 +294,7 @@ def test_every_implemented_command_is_still_a_leaf() -> None:
 def test_stub_message_goes_to_stderr(runner: CliRunner) -> None:
     result = runner.invoke(app, ["open"])
     assert result.exit_code == EXIT_NOT_IMPLEMENTED
-    assert "⚠ aisquare open is not implemented yet (planned: v0)" in result.stderr
+    assert "⚠ rlx open is not implemented yet (planned: v0)" in result.stderr
     assert result.stdout == ""
 
 
@@ -301,4 +302,4 @@ def test_a_stubbed_group_command_still_reports_canonically(runner: CliRunner) ->
     # Group subcommands report their full canonical path in the stub message.
     result = runner.invoke(app, ["connectors", "status"])
     assert result.exit_code == EXIT_NOT_IMPLEMENTED
-    assert "aisquare connectors status is not implemented yet" in result.output
+    assert "rlx connectors status is not implemented yet" in result.output

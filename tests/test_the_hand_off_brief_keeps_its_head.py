@@ -108,7 +108,7 @@ def test_the_prompt_ends_with_where_to_start_and_where_the_brief_is_kept_at_any_
     lines = text.split("\n")
     assert _size(text) <= handoff.PROMPT_MAX
     assert lines[-1] == KEPT
-    assert lines[-2].startswith("Start by reading `aisquare board` and `aisquare task show tsk_7`")
+    assert lines[-2].startswith("Start by reading `rlx board` and `rlx task show tsk_7`")
     assert lines[-2].endswith("do not redo work that is already committed.")
     assert text.startswith(
         "You are coder-1, taking over from the previous session of this agent, which ran on Codex"
@@ -166,7 +166,7 @@ def test_a_head_over_the_limit_gives_way_entries_first_then_the_tree_then_the_cl
         text = brief.text(limit)
         lines = text.split("\n")
         assert _size(text) <= limit, limit
-        assert lines[-1] == KEPT and lines[-2].startswith("Start by reading `aisquare board`")
+        assert lines[-1] == KEPT and lines[-2].startswith("Start by reading `rlx board`")
         tree, entries, claims, contract = held_now = _present(text)
         assert text.startswith("You are coder-1, taking over from the previous session")
         assert "Task (your task): Wire the auth flow (tsk_7)." in text or limit < 900, limit
@@ -574,7 +574,7 @@ def test_a_label_of_two_hundred_characters_keeps_the_last_two_lines(fork: bool) 
     lines = text.split("\n")
 
     assert _size(text) <= handoff.PROMPT_MAX
-    assert lines[-1] == KEPT and lines[-2].startswith("Start by reading `aisquare board`")
+    assert lines[-1] == KEPT and lines[-2].startswith("Start by reading `rlx board`")
     assert long not in text and "x" * 200 not in text
     assert "coder-" + "x" * (handoff.LABEL_MAX - len("coder-")) + " …" in text, "cut, said so"
     assert "x" * handoff.LABEL_MAX not in text

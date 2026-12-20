@@ -129,7 +129,7 @@ def main_callback(
         _scope_to_its_launch(ctx)
 
 
-LAUNCH_SCOPED_COMMANDS = frozenset({"note", "task", "team", "brief"})
+LAUNCH_SCOPED_COMMANDS = frozenset({"note", "task", "team", "brief", "standby"})
 """rlx's commands whose ``--as`` and task references an agent's launch scopes
 (``team.scope_to_launch``): the board's, every one an agent's rules may let run unasked
 (``claude_provider.BOARD_COMMANDS``) among them. Not ``fleet``, a manager's, whose ``--as``
@@ -231,7 +231,10 @@ _GROUP_ALIASES = {"ctx": "context", "workspace": "project"}
 
 #: The hidden aliases of a command (``app.command("reset", hidden=True)(fresh)``), by the path
 #: they resolve to: counted under the command's own name.
-_COMMAND_ALIASES = {"cli.project.reset": "cli.project.fresh"}
+_COMMAND_ALIASES = {
+    "cli.project.reset": "cli.project.fresh",
+    "cli.standby": "cli.team.standby",
+}
 
 
 def _asks_for_help(words: list[str]) -> bool:
@@ -375,6 +378,8 @@ app.add_typer(team.app, name="team")
 app.add_typer(task.app, name="task")
 app.add_typer(brief.app, name="brief")
 app.command("note")(team.note)
+# What "go on rlx standby" reads as, typed as it is said: `team standby`, by its short name.
+app.command("standby", hidden=True)(team.standby)
 app.command("board")(team.board)
 app.command("outcomes")(outcomes_cli.outcomes)
 launch.register(app)  # needs context_settings to forward agent args
@@ -418,8 +423,8 @@ def main(prog_name: str | None = None) -> None:
     In an agent's sandbox, where the aisquare store is read-only, a command goes to its
     launch's broker outside it and prints what ran there (``services.store_broker``).
     ``prog_name`` is what a usage line calls the program: ``python -m aisquare`` (what the
-    broker, the hooks and the fleet run) passes ``aisquare``, which Click would otherwise
-    print as ``python -m aisquare`` (SMOKE6).
+    broker, the hooks and the fleet run) passes the word hints print (``program.word``),
+    where Click would otherwise print ``python -m aisquare`` (SMOKE6).
 
     First of all, a Windows pipe or file gets stdout and stderr in UTF-8
     (``console.ensure_utf8_output``): a command printing with ``typer.echo``, and what the

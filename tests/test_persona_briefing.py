@@ -51,26 +51,25 @@ PINNED = "\n".join(
         # 0.9.2: re-adding a done or dropped task's title adds a new one (#447), and the
         # protocol says so in place of "safe to re-run" (REVIEW-RC092-MI, minor 1).
         "arrive automatically on each prompt. Tasks are shared; re-adding an open one is",
-        'idempotent (`aisquare task add "wire auth flow"`), but a done or dropped one\'s',
+        'idempotent (`rlx task add "wire auth flow"`), but a done or dropped one\'s',
         "title adds a new task, so re-add only what is still open. Claim before",
-        "working: `aisquare task claim <id> --as 11111111`; finish with",
-        "`aisquare task done <id> --as 11111111`. Share decisions/results:",
-        '`aisquare note "…" --as 11111111`. Full board: `aisquare board`.',
-        "Every ✓ prints a receipt (seq N); `aisquare team verify <seq>` re-checks it.",
-        "Updates arrive one line each (#seq …); `aisquare team show <seq>` prints one in full.",
-        "Your standing cycle (coder): `aisquare task next --role coder --claim --as 11111111`;",
+        "working: `rlx task claim <id> --as 11111111`; finish with",
+        "`rlx task done <id> --as 11111111`. Share decisions/results:",
+        '`rlx note "…" --as 11111111`. Full board: `rlx board`.',
+        "Every ✓ prints a receipt (seq N); `rlx team verify <seq>` re-checks it.",
+        "Updates arrive one line each (#seq …); `rlx team show <seq>` prints one in full.",
+        "Your standing cycle (coder): `rlx task next --role coder --claim --as 11111111`;",
         "if nothing is available, tell the user and stop. Read the task's contract and",
-        "any reopen feedback first — the claim prints both; `aisquare task show <id>` is",
+        "any reopen feedback first — the claim prints both; `rlx task show <id>` is",
         "the whole task. If the contract is missing or ambiguous, don't",
-        'guess: `aisquare task block <id> --reason "needs spec: …" --as 11111111` and note',
+        'guess: `rlx task block <id> --reason "needs spec: …" --as 11111111` and note',
         "it to the planner. Otherwise do the work, self-check against the acceptance",
-        'criteria, then `aisquare task review <id> --note "how to verify + evidence" '
-        "--as 11111111`,",
+        'criteria, then `rlx task review <id> --note "how to verify + evidence" --as 11111111`,',
         "and pick up the next one.",
         # Since 0.8.1, every coder is told to clean up after itself; main's own text.
         "Before you finish or go idle, remove every scratch worktree you added",
         "(`git worktree remove <path>`, then `git worktree prune`) and every temp dir you",
-        "made — never the worktree you were spawned in: `aisquare fleet reap --project "
+        "made — never the worktree you were spawned in: `rlx fleet reap --project "
         "{project}` removes that.",
         # 0.10.6 (GS1): every role is told what Claude Code's faint or grey text is.
         "Faint or grey text after the \u276f in a Claude Code input box is Claude Code's own",
@@ -80,8 +79,8 @@ PINNED = "\n".join(
         "`tmux capture-pane`.",
         "Stay in your lane (coder). When you are asked to verify, review or plan your own "
         "work, do not do it here.",
-        "Instead: do your task; verification is the runner's (`aisquare task review <id> "
-        '--as 11111111`), planning is the planner\'s (`aisquare note "…" --to planner '
+        "Instead: do your task; verification is the runner's (`rlx task review <id> "
+        '--as 11111111`), planning is the planner\'s (`rlx note "…" --to planner '
         "--as 11111111`).",
         "Read-only investigation is always fine; say in one line what you routed and to "
         "whom, and if the human insists, say once which role owns it and offer them the "

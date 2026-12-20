@@ -264,18 +264,19 @@ def test_the_command_hints_print_is_one_the_install_writes() -> None:
     assert program.COMMAND in install_route.NEW_COMMANDS
 
 
-def test_an_agents_board_and_the_watch_line_say_the_protocols_word() -> None:
-    """What an agent reads and runs names ``program.PROTOCOL`` whichever word hints print
-    (Q9, brief 180); only the human board's footer takes the program's word. An agent's board
-    footer and the manager's watch line on ``word()`` (the tester's X1 and X3, seq 12524)
-    fail here."""
+def test_an_agents_board_and_the_watch_line_say_the_word_hints_print(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What an agent reads and runs takes its word from ``program.word``, as a person's hints
+    do: ``rlx``, and ``aisquare`` only while another program's ``rlx`` comes first on PATH, or
+    none is there (RX1; before 0.10.6 an agent's board always said ``aisquare``, whatever the
+    person's said)."""
     from datetime import UTC, datetime
 
     from aisquare.models import ProjectInfo, TeamSession, TeamTask
     from aisquare.services import team as team_service
     from aisquare.services import watch
 
-    assert program.word() == "rlx" != program.PROTOCOL == "aisquare"  # conftest's pin
     now = datetime(2026, 11, 16, tzinfo=UTC)
     project = ProjectInfo(id="prj_words", root=Path("/work/words"))
     coder = TeamSession(
@@ -298,134 +299,56 @@ def test_an_agents_board_and_the_watch_line_say_the_protocols_word() -> None:
         )
         for n in range(1, 12)
     ]
-
-    agents = team_service._render_board(project, [coder], tasks, [], me=coder)
-    human = team_service._render_board(project, [coder], tasks, [], me=None)
-    assert "… 3 more — `aisquare task list`" in agents, agents
-    assert "… 3 more — `rlx task list`" in human, human
-
     shown = Path("/watch/p/20261116T000000Z.json")  # as this platform writes it
-    line = watch.event_text(
-        [watch.WatchItem("i1", project.id, "p", "permission", "a dialog")],
-        shown,
-    )
-    assert line.endswith(f": aisquare watch show {shown}"), line
+    for ours, word in ((True, "rlx"), (False, "aisquare")):
+        monkeypatch.setattr(program, "ours_on_path", lambda name, ours=ours: ours)
+        program.word.cache_clear()
+        agents = team_service._render_board(project, [coder], tasks, [], me=coder)
+        human = team_service._render_board(project, [coder], tasks, [], me=None)
+        for board in (agents, human):
+            assert f"… 3 more — `{word} task list`" in board, board
+        line = watch.event_text(
+            [watch.WatchItem("i1", project.id, "p", "permission", "a dialog")], shown
+        )
+        assert line.endswith(f": {word} watch show {shown}"), line
 
 
-def test_what_the_mcp_server_tells_its_agent_says_the_protocols_word(
+def test_what_the_mcp_server_tells_its_agent_says_rlx(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The MCP server's solo instructions and its "orchestrator is not active" tool error are
-    read by the agent, which runs what they name: the protocol's word (Q9; the tester's
-    observation, seq 12524)."""
+    read by the agent, which runs what they name: the word hints print (RX1)."""
     from aisquare.services import mcp_server
 
     assert program.word() == "rlx"  # conftest's pin
-    assert mcp_server.SOLO_INSTRUCTIONS.startswith("aisquare's shared task board")
+    assert mcp_server.SOLO_INSTRUCTIONS.startswith("rlx's shared task board")
 
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError, match="orchestrator is not active") as refused:
         mcp_server._ensure_virtual_session()
-    assert "start `aisquare serve` from the project" in str(refused.value)
-    assert "or run `aisquare team on` there" in str(refused.value)
+    assert "start `rlx serve` from the project" in str(refused.value)
+    assert "or run `rlx team on` there" in str(refused.value)
 
 
 # ---------------------------------------------------------------------------- the guard
 
 _SRC = Path(__file__).resolve().parent.parent / "src" / "aisquare"
 
-#: Text R3 keeps as it is (the manager's rulings, brief 180; the owner's, seq 12065), whole files:
+#: Files whose text names no command for anyone to run. Until 0.10.6 the agents' protocol and the
+#: AISquare integration were kept here too, saying ``aisquare`` (Q9; seq 12065): both say rlx
+#: now, the integration still AISquare's by name (RX1, the owner's ruling of 2026-12-18).
 _KEEP_FILES: dict[str, str] = {
-    **{
-        name: "the AISquare integration, not rebranded (owner, seq 12065)"
-        for name in (
-            "cli/auth.py",
-            "cli/explainability.py",
-            "cli/ui/views/explainability.py",
-            "services/credits.py",
-            "services/destinations.py",
-            "services/device_flow.py",
-            "services/explainability.py",
-            "services/explainability_ops.py",
-            "services/iam.py",
-            "services/ci_augment.py",
-            "services/ci_doctor.py",
-            "services/ci_client.py",
-            "core/insights.py",
-        )
-    },
-    **{
-        name: "the agents' protocol, which names its commands with aisquare (Q9)"
-        for name in (
-            "core/injection.py",
-            "core/prompt_origin.py",
-            "core/ledger.py",
-            "services/briefs.py",
-            "services/command_reports.py",
-            "services/parent.py",
-            "cli/brief.py",
-            "cli/command_reports.py",
-            "cli/task.py",
-        )
-    },
     "core/program.py": "the one place the word is named",
     "core/spawn.py": "the inventory of process seams the tests walk; never printed",
     "core/agent_adapters/claude_usage.py": "usage traces, recorded as data",
     "core/agent_adapters/codex_usage.py": "usage traces, recorded as data",
 }
-#: ... and single functions (qualified names), the agents' protocol and the integration's rows:
-_KEEP_FUNCS: dict[tuple[str, str], str] = {
-    **{
-        ("services/team.py", name): "the agents' protocol (Q9)"
-        for name in (
-            "_assignment_lines",
-            "_captain_briefing",
-            "_delegated_board",
-            "_protocol_lines",
-            "_render_delta",
-            "_render_wakeup",
-            "_role_cycle",
-            "_start_pack",
-            "short_line",
-            "DeliveryUnconfirmedError.__init__",
-        )
-    },
-    **{
-        ("core/harness.py", name): "the agents' role cycles (Q9)"
-        for name in ("_role_cycle_core", "_ui_start", "_verify_start", "<module>")
-    },
-    **{
-        ("services/fleet.py", name): "an agent's fork, hand-off, restart or resume brief (Q9)"
-        for name in ("_fork_prompt", "_handoff_prompt", "_restart_prompt", "_resume_prompt")
-    },
-    ("services/handoff.py", "HandoffBrief._tail"): "an agent's hand-off brief (Q9)",
-    ("services/home_migration.py", "resume_line"): (
-        "the first prompt of an agent the home's move paused and resumed (Q9, 0.10.2.1)"
-    ),
-    ("services/captain/actions.py", "_wololo"): "what the captain tells an agent (Q9)",
-    ("services/watch.py", "event_text"): "the watch line a manager runs through its broker",
-    **{
-        ("services/store_broker.py", name): "the store broker's replies to a sandboxed agent"
-        for name in ("vet", "_refused", "forward", "Broker._run", "ask", "_ring", "_runs")
-    },
-    ("services/diagnostics.py", "_workspace_credits_check"): "the AISquare integration",
-    ("services/diagnostics.py", "_minted_keys_check"): "the AISquare integration",
-    ("services/diagnostics.py", "_check_remote_control"): "explainability: the integration",
-    ("services/lifecycle.py", "_explainability_step"): "explainability: the integration",
-    **{
-        ("services/auto_mode.py", name): "explainability: the integration (owner, seq 12065)"
-        for name in ("_remedy", "spawn_note")
-    },
-    ("cli/root.py", "init"): "init --explainability's help: the integration",
-    ("cli/team.py", "show"): "its help describes the agents' one-line board update (Q9)",
-}
 #: ... and single literals, by the text they start with:
 _KEEP_TEXTS: dict[tuple[str, str], str] = {
-    ("services/captain/actions.py", "(from the captain — answer with: aisquare note"): (
-        "signs a captain's note to an agent (Q9)"
-    ),
-    ("services/store_broker.py", "seal the report an `asq exec`"): "the broker's own table",
     ("services/diagnostics.py", "asq instances"): "the check's name, also its --json name",
+    ("services/explainability_ops.py", "aisquare doctor --live"): (
+        "the probe span's source, a value the gateway records"
+    ),
     ("services/captain/gate.py", "aisquare captain"): "the TOTP issuer, in enrolled apps",
     ("core/tmux.py", "# aisquare fleet — private tmux server"): "a generated file's header",
     ("services/fleet.py", "# aisquare fleet worktrees"): "a generated file's header",
@@ -446,12 +369,6 @@ _KEEP_ARGVS: dict[tuple[str, str], str] = {
     # (it lacks refresh-hooks), and answers only to aisquare.
     ("services/lifecycle.py", "_left_by_move_back"): "run by the older release moved back to",
 }
-
-
-def _integration(why: str) -> bool:
-    """Whether a kept entry is kept as the AISquare integration's (its reason says so): its
-    commands keep their word, and it says rlx, never "the CLI" (R21, owner 2026-11-17)."""
-    return "integration" in why
 
 
 def _subcommands() -> list[str]:
@@ -482,16 +399,15 @@ def _scopes(tree: object) -> dict[int, str]:
 def _scan() -> set[tuple[str, int, str, str]]:
     """(file, line, kind, text) for every user-facing literal that names a command with a
     hard-coded word: an old one (aisquare, asq) anywhere, rlx outside static help, or calls
-    the product "the CLI". What R3 keeps for the AISquare integration (:func:`_integration`)
-    keeps its words, and is still read for "the CLI": the owner's R21 (2026-11-17) made that
-    rlx there too."""
+    the product "the CLI" (the owner's R21, 2026-11-17)."""
     import ast
     import re
 
     subs = "|".join(map(re.escape, _subcommands()))
     lead = r"(?:(?<=\\n)|(?<![\w./~@{$\\-]))"
     flags = r"(?:(?:--json|--no-color|-q|--quiet|-v|--verbose) )*"
-    old = re.compile(lead + r"(?:aisquare|asq)(?= " + flags + r"(?:" + subs + r")\b)")
+    # ... a command whose name is filled in, too: "aisquare {command} is not implemented yet".
+    old = re.compile(lead + r"(?:aisquare|asq)(?= " + flags + r"(?:(?:" + subs + r")\b|\{…\}))")
     new = re.compile(
         # rlx before a subcommand, or quoted before a placeholder that names one: `rlx
         # {command}` told a person to run another program's rlx (review of #503, m4). Unquoted,
@@ -500,6 +416,9 @@ def _scan() -> set[tuple[str, int, str, str]]:
         # rlx instances (a noun), and a heading:
         r"(?! instances(?:\?| (?:have|on|run)\b))(?! board — )"
     )
+    # A command cut between two items of a list, "… loops: `aisquare", "watch --detach` …": the
+    # manager's cycle said one so, and neither item names a command by itself (RX1).
+    cut = re.compile(r"`(?:aisquare|asq|rlx)\s*\Z")
     cli = re.compile(r"\b(?:[Tt]his|[Tt]he|an earlier|our own) CLI\b|\bCLI sign-in\b")
     # The app's old name in the plural, "the other asqs" (review of #542, F2): rlx instances.
     plural = re.compile(r"\b[Aa]sqs\b")
@@ -507,9 +426,8 @@ def _scan() -> set[tuple[str, int, str, str]]:
     found: set[tuple[str, int, str, str]] = set()
     for path in sorted(_SRC.rglob("*.py")):
         rel = path.relative_to(_SRC).as_posix()
-        if rel in _KEEP_FILES and not _integration(_KEEP_FILES[rel]):
+        if rel in _KEEP_FILES:
             continue
-        kept_file = rel in _KEEP_FILES
         tree = ast.parse(path.read_text(encoding="utf-8"))
         scope = _scopes(tree)
         bare = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
@@ -543,7 +461,7 @@ def _scan() -> set[tuple[str, int, str, str]]:
                 # An argv that hard-codes the word: the literal sweep below reads strings alone,
                 # and missed every hint built from a list (brief 215).
                 where = (rel, scope.get(id(node), "<module>"))
-                if not kept_file and where not in _KEEP_FUNCS and where not in _KEEP_ARGVS:
+                if where not in _KEEP_ARGVS:
                     words = [e.value if isinstance(e, ast.Constant) else "…" for e in node.elts]
                     found.add((rel, node.lineno, "argv", " ".join(map(str, words))[:120]))
                 continue
@@ -558,21 +476,18 @@ def _scan() -> set[tuple[str, int, str, str]]:
             static = id(node) in helps or id(node) in commands
             if id(node) in bare and not static:
                 continue  # developer prose
-            func = _KEEP_FUNCS.get((rel, scope.get(id(node), "<module>")))
-            if func is not None and not _integration(func):
-                continue
             if any(rel == f and text.startswith(t) for f, t in _KEEP_TEXTS):
                 continue
-            kept = kept_file or func is not None
             plain = shield.sub(lambda m: "\x01" * len(m.group(0)), text)
             kinds = [
                 kind
                 for kind, hit in (
-                    ("old word", None if kept else old.search(plain)),
-                    ("hard-coded rlx", None if kept or static else new.search(plain)),
+                    ("old word", old.search(plain)),
+                    ("hard-coded rlx", None if static else new.search(plain)),
+                    ("cut command", cut.search(plain)),
                     ("the CLI", cli.search(plain)),
                     # ... but not the --json key "asqs": a machine value, never renamed.
-                    ("asqs", None if kept or text == "asqs" else plural.search(plain)),
+                    ("asqs", None if text == "asqs" else plural.search(plain)),
                 )
                 if hit
             ]
@@ -584,7 +499,7 @@ def _scan() -> set[tuple[str, int, str, str]]:
 def test_no_user_facing_text_names_a_command_with_a_hard_coded_word() -> None:
     """Every printed command takes its word from core.program (the manager's Q2, brief 180):
     no literal `aisquare <sub>` or `asq <sub>`, and no literal `rlx <sub>` outside help text
-    (static, read at import). What R3 keeps is listed above, each with why."""
+    (static, read at import). What is kept is listed above, each with why."""
     assert sorted(_scan()) == []
 
 
@@ -617,29 +532,38 @@ def test_the_guard_finds_what_it_should_and_passes_what_it_should(
         'P = f"then run `{prog.words(command)}` again"\n'
         'Q = f"rlx {version} is up to date"\n'
         'R = "Quit the other asqs?"\n'
+        'T = f"run `aisquare {command}` again"\n'
+        'S = ["never sleep in a loop: `aisquare", "watch --detach` runs one watcher"]\n'
     )
     root = tmp_path / "aisquare"
     (root / "cli").mkdir(parents=True)
     (root / "cli" / "fake.py").write_text(module, encoding="utf-8")
-    # The AISquare integration keeps its words, and says rlx, never "the CLI" (R21):
+    # The AISquare integration is read as the rest is: its sign-in says rlx too (RX1).
     (root / "cli" / "auth.py").write_text(
         'K = "run aisquare login; it forgets the keys the CLI minted"\n'
         'L = "CLI sign-in is temporarily paused."\n'
         'M = "run aisquare login; it forgets the keys rlx minted"\n',
         encoding="utf-8",
     )
-    # ... and what is kept for another reason is not read at all (the agents' protocol):
+    # ... and what is kept for another reason is not read at all (the process seams):
     (root / "core").mkdir()
-    (root / "core" / "injection.py").write_text('N = "keys the CLI minted"\n', encoding="utf-8")
+    (root / "core" / "spawn.py").write_text('N = "keys the CLI minted"\n', encoding="utf-8")
     monkeypatch.setattr(sys.modules[__name__], "_SRC", root)
     found = sorted((rel, kind, text) for rel, _line, kind, text in _scan())
     assert found == [
+        ("cli/auth.py", "old word", "run aisquare login; it forgets the keys rlx minted"),
+        (
+            "cli/auth.py",
+            "old word,the CLI",
+            "run aisquare login; it forgets the keys the CLI minted",
+        ),
         ("cli/auth.py", "the CLI", "CLI sign-in is temporarily paused."),
-        ("cli/auth.py", "the CLI", "run aisquare login; it forgets the keys the CLI minted"),
         ("cli/fake.py", "argv", "aisquare accounts add"),
         ("cli/fake.py", "asqs", "Quit the other asqs?"),
+        ("cli/fake.py", "cut command", "never sleep in a loop: `aisquare"),
         ("cli/fake.py", "hard-coded rlx", "`rlx accounts add` makes one"),
         ("cli/fake.py", "hard-coded rlx", "then run `rlx {…}` again"),
+        ("cli/fake.py", "old word", "run `aisquare {…}` again"),
         ("cli/fake.py", "old word", "run aisquare doctor to see"),
         ("cli/fake.py", "the CLI", "keys the CLI minted"),
     ]

@@ -779,14 +779,13 @@ def _write_detail(project_id: str, items: Sequence[WatchItem], now: datetime) ->
 
 
 def event_text(items: Sequence[WatchItem], path: Path) -> str:
-    """``watch: 3 new (2 permission, 1 pr_approved): aisquare watch show <path>``: counts
+    """``watch: 3 new (2 permission, 1 pr_approved): rlx watch show <path>``: counts
     and a path, never an excerpt (a manager pays for every character in its context)."""
     counts = Counter(item.kind for item in items)
     said = ", ".join(
         f"{n} {kind}" for kind, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     )
-    # A manager reads this line and runs it through its broker: the agents' protocol word.
-    return f"watch: {len(items)} new ({said}): {prog.PROTOCOL} watch show {path}"
+    return f"watch: {len(items)} new ({said}): {prog.word()} watch show {path}"
 
 
 def _deliver(project_id: str, items: Sequence[WatchItem], path: Path) -> bool:

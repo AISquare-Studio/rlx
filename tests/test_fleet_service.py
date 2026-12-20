@@ -7991,7 +7991,7 @@ def test_a_spawned_agent_is_told_its_task_on_its_first_start(
     board = team_service.hook_session_start(first, project.root, "startup")
 
     assert f"ASSIGNED TO YOU: {mine.id} [todo] the task this coder is for" in board
-    assert f"aisquare task claim {mine.id} --as {first[:8]}" in board, "claim it FIRST, by id"
+    assert f"rlx task claim {mine.id} --as {first[:8]}" in board, "claim it FIRST, by id"
     assert older.id not in _assignment_block(board)
     assert _row(agent.id).session_id == first, "the minted id is the row's from the spawn"
 
@@ -8047,7 +8047,7 @@ def test_a_fleet_agents_cycle_names_its_own_project_under_a_hub(
     board = team_service.hook_session_start(session_id, project.root, "startup")
 
     assert "Your standing cycle (manager)" in board
-    commands = re.findall(r"aisquare fleet (?!adopt\b)[a-z]+(?: --project [\w.-]+)?", board)
+    commands = re.findall(r"rlx fleet (?!adopt\b)[a-z]+(?: --project [\w.-]+)?", board)
     assert {command.split()[2] for command in commands} == {
         "spawn",
         "tell",
@@ -8087,8 +8087,8 @@ def test_under_a_hub_a_session_with_no_fleet_row_names_its_own_directorys_projec
     joined = team_service.hook_prompt_heartbeat("sess-late-no-row", project.root)
 
     for board in (started, joined):
-        assert "`aisquare fleet reap --project calm-otter` again, then" in board
-        commands = re.findall(r"aisquare fleet (?!adopt\b)[a-z]+(?: --project [\w.-]+)?", board)
+        assert "`rlx fleet reap --project calm-otter` again, then" in board
+        commands = re.findall(r"rlx fleet (?!adopt\b)[a-z]+(?: --project [\w.-]+)?", board)
         assert commands and all(c.endswith(f"--project {named.codename}") for c in commands)
         assert team_project(hub).id not in board
 
@@ -8097,10 +8097,10 @@ def test_under_a_hub_a_session_with_no_fleet_row_names_its_own_directorys_projec
     loose = team_service.hook_session_start("sess-loose", elsewhere, "startup")
 
     assert "Your standing cycle (manager)" in loose
-    assert "`aisquare fleet reap --project <project>` again, then" in loose
+    assert "`rlx fleet reap --project <project>` again, then" in loose
     assert "The fleet commands below name <project>:" in loose
     # `fleet adopt` (#290) takes no --project: the conversation's own directory names it.
-    assert not re.search(r"aisquare fleet (?!adopt\b)[a-z]+(?! --project)\b", loose), loose
+    assert not re.search(r"rlx fleet (?!adopt\b)[a-z]+(?! --project)\b", loose), loose
 
 
 def test_under_a_hub_a_session_with_no_project_is_told_a_pause_to_fill_in_not_the_hubs(
@@ -8162,7 +8162,7 @@ def test_a_cycle_with_no_fleet_row_names_its_project_by_its_codename(
     # (P1 WS-4): a path, not a command.
     state = str(paths.manager_state_file(project.id))
     for board in (started, joined):
-        commands = re.findall(r"aisquare fleet (?!adopt\b)[a-z]+(?: --project [\w.-]+)?", board)
+        commands = re.findall(r"rlx fleet (?!adopt\b)[a-z]+(?: --project [\w.-]+)?", board)
         assert commands and all(c.endswith("--project calm-otter") for c in commands), board
         assert project.id not in board.replace(state, "")
 
@@ -8193,14 +8193,14 @@ def test_a_hook_reads_the_row_its_window_names_once_for_the_assignment_and_the_c
 
     assert reads == [agent.id]
     assert f"ASSIGNED TO YOU: {mine.id} [todo]" in started
-    assert f"aisquare fleet reap --project {stored.codename}" in started
+    assert f"rlx fleet reap --project {stored.codename}" in started
     with store_session() as store:  # a session the hook has not seen joins at a prompt
         store.end_session(session_id, release_claims=False)
     reads.clear()
     joined = team_service.hook_prompt_heartbeat("sess-late-10", project.root)
 
     assert reads == [agent.id]
-    assert f"aisquare fleet reap --project {stored.codename}" in joined
+    assert f"rlx fleet reap --project {stored.codename}" in joined
 
 
 def test_a_cycle_whose_project_cannot_be_read_still_gets_its_board(
@@ -8227,7 +8227,7 @@ def test_a_cycle_whose_project_cannot_be_read_still_gets_its_board(
 
     for board in (started, joined):
         assert "Your standing cycle (manager)" in board
-        commands = re.findall(r"aisquare fleet (?!adopt\b)[a-z]+(?: --project [\w.-]+)?", board)
+        commands = re.findall(r"rlx fleet (?!adopt\b)[a-z]+(?: --project [\w.-]+)?", board)
         assert commands and all(c.endswith(f"--project {project.id}") for c in commands), board
     warned = [r.getMessage() for r in caplog.records if r.name == "aisquare.services.team"]
     assert len(warned) == 2 and all("OperationalError: database is locked" in w for w in warned)
@@ -10222,7 +10222,7 @@ def test_an_assigned_task_whose_holders_lease_ran_out_is_told_to_claim_it(
     board = team_service.hook_session_start(first, project.root, "startup")
 
     block = _assignment_block(board)
-    assert "lease on it has run out" in block and f"aisquare task claim {mine.id}" in block
+    assert "lease on it has run out" in block and f"rlx task claim {mine.id}" in block
     assert "Do not take another" not in block and "ask the manager" not in block
     # The control: the instruction is one the command honours.
     assert team_service.claim_task(mine.id, session_ref=first).claimed_by == first
@@ -10574,7 +10574,7 @@ def test_a_blocked_assignment_is_told_to_unblock_it_not_to_stand_down(
     board = team_service.hook_session_start(first, project.root, "startup")
 
     assert f"ASSIGNED TO YOU: {task.id} [blocked]" in board
-    assert "names why" in board and f"aisquare task claim {task.id}" in board
+    assert "names why" in board and f"rlx task claim {task.id}" in board
     assert "Do not take another task on your own" not in board
 
 
@@ -10652,7 +10652,7 @@ def test_a_row_with_no_session_id_does_not_read_an_unclaimed_task_as_its_own(
     board = team_service.hook_session_start("sess-nosid", project.root, "startup")
 
     assert f"ASSIGNED TO YOU: {mine.id} [todo]" in board
-    assert f"aisquare task claim {mine.id} --as sess-nos" in board, "claim it FIRST"
+    assert f"rlx task claim {mine.id} --as sess-nos" in board, "claim it FIRST"
     assert "You are the one working it" not in board
     assert _row(receipt.agent.id).session_id == "sess-nosid", "and it still binds"
     # The same `None == None` read, on the branch that does consult it: a task
@@ -11203,7 +11203,7 @@ def test_a_validator_spawned_for_a_task_is_told_to_gate_in_every_state(
     block = board.split("sessions:")[0]
     assert f"ASSIGNED TO YOU: {task.id} [{status}]" in block
     assert "You gate the assembled deliverable" in block
-    assert f"aisquare task show {task.id}" in block
+    assert f"rlx task show {task.id}" in block
     for told in ("Claim it", "task claim", "awaits your verification", "not in review"):
         assert told not in block, f"{told!r} is not the validator's to hear: {block}"
 
@@ -11213,7 +11213,7 @@ def test_a_finished_assignment_is_forgotten_and_never_re_briefed(
 ) -> None:
     """Finding 5 of the #135 review: ``fleet_agent.task_id`` never expired, so
     every later start of an agent that had finished its task re-briefed it
-    through the done branch — "tell the manager: `aisquare note … --kind
+    through the done branch — "tell the manager: `rlx note … --kind
     question`" — and each such note woke the manager for nothing. Reopened and
     claimed by someone else, the same row ordered the busy agent to stand down."""
     mine = _task(project, "the task this coder is for")
@@ -19736,7 +19736,7 @@ def test_switch_starts_fresh_with_a_hand_off_prompt_when_asked_or_when_there_is_
     assert prompt.startswith(f"You are {agent.label}, taking over")
     assert "Ship auth (tsk_switch1)" in prompt and "make login work" in prompt
     assert "- note: halfway through the router" in prompt
-    assert f"aisquare task show {task.id}" in prompt and "git status" in prompt
+    assert f"rlx task show {task.id}" in prompt and "git status" in prompt
 
     # --fresh on an agent WITH a transcript still starts over, by choice.
     transcript = tmp_path / "present.jsonl"
@@ -22381,7 +22381,7 @@ def test_a_resumed_restart_is_told_in_one_line_to_carry_on(
     assert _task_now(mine.id).claimed_by == first  # the same session carries the claim on
     [line] = _first_lines(tmux, receipt.started.pane_id)
     assert "\n" not in line and line.startswith(f"You are {agent.label}, restarted")
-    assert "aisquare board" in line and "continue" in line
+    assert "rlx board" in line and "continue" in line
 
 
 def test_a_restart_s_mark_does_not_outlive_the_stop_it_was_set_for(

@@ -1289,26 +1289,26 @@ def interfering_env() -> list[str]:
 #: as a ``(trigger, instead)`` pair. Only the reader's own pair is emitted — a
 #: role never reads the other roles' triggers, so adding a role adds one entry
 #: here and rewrites no shared sentence. ``instead`` names a COMMAND with
-#: ``{sid}`` where the session id goes, because "don't" without a runnable
+#: ``{sid}`` where the session id goes and ``{rlx}`` where the program's word does
+#: (:func:`program.word`, asked when the line is said), because "don't" without a runnable
 #: alternative is what lost to a direct "fix it" in the incident this fixes.
 #: ``tester`` shares ``runner``'s by construction (the two cycles must stay
 #: byte-identical up to the label — see the manager-loop test that pins it).
 _LANE: dict[str, tuple[str, str]] = {
     "planner": (
         "asked to fix or build something yourself",
-        'add the tasks (`aisquare task add "<title>" --role coder --detail "<contract>" '
+        'add the tasks (`{rlx} task add "<title>" --role coder --detail "<contract>" '
         "--as {sid}`), say how many, and tell the human to prompt each coder tab with "
         '"check the board"',
     ),
     "coder": (
         "asked to verify, review or plan your own work",
-        "do your task; verification is the runner's (`aisquare task review <id> --as {sid}`), "
-        'planning is the planner\'s (`aisquare note "…" --to planner --as {sid}`)',
+        "do your task; verification is the runner's (`{rlx} task review <id> --as {sid}`), "
+        'planning is the planner\'s (`{rlx} note "…" --to planner --as {sid}`)',
     ),
     "runner": (
         "asked to edit or fix the code",
-        '`aisquare task reopen <id> --reason "<what failed>" --as {sid}` — the coder fixes, '
-        "not you",
+        '`{rlx} task reopen <id> --reason "<what failed>" --as {sid}` — the coder fixes, not you',
     ),
     "validator": (
         "asked to edit or fix the code",
@@ -1329,7 +1329,7 @@ _LANE: dict[str, tuple[str, str]] = {
     ),
     "ui-tester": (
         "asked to edit or fix the code",
-        '`aisquare task reopen <id> --reason "<what failed + screenshot path>" --as {sid}` — '
+        '`{rlx} task reopen <id> --reason "<what failed + screenshot path>" --as {sid}` — '
         "the coder fixes, not you",
     ),
 }
@@ -1368,7 +1368,7 @@ def _lane_rule(role: str, sid: str, *, merge_said: bool, fleet: FleetCommand) ->
         closing += " Never merge."
     return [
         f"Stay in your lane ({role}). When you are {trigger}, do not do it here.",
-        f"Instead: {instead.format(sid=sid, spawn=fleet('spawn'))}.",
+        f"Instead: {instead.format(sid=sid, spawn=fleet('spawn'), rlx=prog.word())}.",
         closing,
     ]
 
@@ -1406,7 +1406,7 @@ _SUGGESTION_SAID_TO_THE_CAPTAIN = (
 
 
 FleetCommand = Callable[[str], str]
-"""``aisquare fleet <verb> --project <the project>`` for a verb: what a cycle tells an agent
+"""``rlx fleet <verb> --project <the project>`` for a verb: what a cycle tells an agent
 to run names its own project (``services.project.fleet_command``). Alone, a fleet command
 acts on the active project, the machine-wide pin before the working directory, so a manager
 whose human pinned another project in some shell spawned, stopped and reaped there (review
@@ -1475,7 +1475,7 @@ def role_cycle(
     if not core:
         return []
     if role in ("runner", "tester", "validator") and _test_gate_on():
-        core = [*core, *_GATE_LINE]
+        core = [*core, *(line.format(rlx=prog.word()) for line in _GATE_LINE)]
     if role in _CLEANS_UP:
         core = [*core, *(line.format(reap=fleet("reap")) for line in _CLEANUP)]
     said = _SUGGESTION_SAID_TO_THE_CAPTAIN if experimental.captain_role(role) else _SUGGESTION_SAID
@@ -1486,7 +1486,7 @@ def role_cycle(
 
 _GATE_LINE = (
     "Run a heavy check (the full test suite, a build) through the memory gate:",
-    "`aisquare fleet gate -- <command>` waits for headroom, and exit 75 means it never",
+    "`{rlx} fleet gate -- <command>` waits for headroom, and exit 75 means it never",
     "came: say so on the board rather than run it anyway.",
 )
 
@@ -1546,13 +1546,14 @@ def _state_rule(state_file: str | None) -> list[str]:
 
 def _verify_start(role: str, sid: str, task: str | None) -> list[str]:
     """A tester's first step: the review pool, or the one task it was spawned for (#129 a)."""
+    rlx = prog.word()
     if task is None:
         return [
-            f"Your standing cycle ({role}): `aisquare task next --status review --as {sid}`;",
+            f"Your standing cycle ({role}): `{rlx} task next --status review --as {sid}`;",
             "if nothing,",
         ]
     return [
-        f"Your standing cycle ({role}): `aisquare task next --status review --task {task} "
+        f"Your standing cycle ({role}): `{rlx} task next --status review --task {task} "
         f"--as {sid}` — the one task you were spawned for; if nothing,",
     ]
 
@@ -1560,17 +1561,18 @@ def _verify_start(role: str, sid: str, task: str | None) -> list[str]:
 def _ui_start(sid: str, task: str | None) -> list[str]:
     """The ui-tester's first step: its ``UI: …`` tasks from the review pool, or the one task
     it was spawned for (#129 a)."""
+    rlx = prog.word()
     if task is not None:
         return [
-            f"Your standing cycle (ui-tester): `aisquare task next --status review --task {task}",
+            f"Your standing cycle (ui-tester): `{rlx} task next --status review --task {task}",
             f"--as {sid}` — the one task you were spawned for; if nothing, tell the user and",
             "stop. Verify in a REAL browser with whatever this window has, in this",
         ]
     return [
-        f"Your standing cycle (ui-tester): `aisquare task next --status review --as {sid}`;",
+        f"Your standing cycle (ui-tester): `{rlx} task next --status review --as {sid}`;",
         'take tasks titled "UI: …" (leave the rest to the runner). That returns only the',
         "HEAD of the review pool, so if it hands you a non-UI task, find your `UI:` tasks",
-        "on the board (`aisquare board`) and act on them by id; if there are none, tell the",
+        f"on the board (`{rlx} board`) and act on them by id; if there are none, tell the",
         "user and stop. Verify in a REAL browser with whatever this window has, in this",
     ]
 
@@ -1618,28 +1620,29 @@ def _role_cycle_core(
             "thinking('on') before a long run of tools, thinking('off') after; speak() only",
             "summaries and questions.",
         ]
+    rlx = prog.word()  # every command below is one the agent runs as written
     if role == "planner":
         return [
             "Your standing cycle (planner): turn intent into contract-carrying tasks —",
-            '`aisquare task add "<title>" --role coder|runner --detail "<contract>"` where',
+            f'`{rlx} task add "<title>" --role coder|runner --detail "<contract>"` where',
             "the contract states: objective · why it matters / who consumes it · what is",
             "already known or ruled out · acceptance criteria the runner can execute ·",
             "boundaries (what NOT to touch). Re-emitting an open task is safe, but a done",
             "or dropped task's title adds a new one: re-emit only what is open. Record choices:",
-            f'`aisquare note "…" --kind decision --as {sid}`. A task reopened twice is',
+            f'`{rlx} note "…" --kind decision --as {sid}`. A task reopened twice is',
             "yours again: re-spec or split it instead of letting it bounce. Anything a user",
             'SEES is a task titled "UI: …" whose acceptance criteria are browser steps — URL,',
             "login, action, expected text/pixels/request — so the ui-tester can run them.",
         ]
     if role == "coder":
         return [
-            f"Your standing cycle (coder): `aisquare task next --role coder --claim --as {sid}`;",
+            f"Your standing cycle (coder): `{rlx} task next --role coder --claim --as {sid}`;",
             "if nothing is available, tell the user and stop. Read the task's contract and",
-            "any reopen feedback first — the claim prints both; `aisquare task show <id>` is",
+            f"any reopen feedback first — the claim prints both; `{rlx} task show <id>` is",
             "the whole task. If the contract is missing or ambiguous, don't",
-            f'guess: `aisquare task block <id> --reason "needs spec: …" --as {sid}` and note',
+            f'guess: `{rlx} task block <id> --reason "needs spec: …" --as {sid}` and note',
             "it to the planner. Otherwise do the work, self-check against the acceptance",
-            "criteria, then `aisquare task review <id> "
+            f"criteria, then `{rlx} task review <id> "
             f'--note "how to verify + evidence" --as {sid}`,',
             "and pick up the next one.",
         ]
@@ -1654,14 +1657,14 @@ def _role_cycle_core(
             "tell the user and stop. You are the adversarial verifier: run the FULL check the",
             "acceptance criteria name — not a smoke test — and try to make the change fail",
             "(edge inputs, a counterexample) before you trust it. Verdicts cite evidence you",
-            "produced this session: `aisquare task done <id> "
+            f"produced this session: `{rlx} task done <id> "
             f'--note "verified: <evidence>" --as {sid}`,',
-            f'or `aisquare task reopen <id> --reason "<what failed + repro>" --as {sid}`.',
+            f'or `{rlx} task reopen <id> --reason "<what failed + repro>" --as {sid}`.',
             "Criteria missing? Reopen as underspecified — never rubber-stamp. A task titled",
-            '"UI: …" belongs to the ui-tester when one is on the board (`aisquare board`) and',
+            f'"UI: …" belongs to the ui-tester when one is on the board (`{rlx} board`) and',
             "NOT marked (stale) — a stale row is a crashed or hung tester, not an available one;",
             "otherwise run its non-browser checks and reopen it —",
-            f'`aisquare task reopen <id> --reason "UI not browser-verified" --as {sid}` —',
+            f'`{rlx} task reopen <id> --reason "UI not browser-verified" --as {sid}` —',
             f"never done. {_verify_end(task)}",
         ]
     if role == "validator":
@@ -1671,7 +1674,7 @@ def _role_cycle_core(
             "artifact fresh; restate its acceptance criteria; spot-verify the most",
             "load-bearing claims against reality; hunt internal contradictions and the",
             "stranger question (could someone with no context act on this tomorrow?).",
-            'Verdict as a note: `aisquare note "GATE: PASS|PASS-WITH-FIXES|FAIL — …"'
+            f'Verdict as a note: `{rlx} note "GATE: PASS|PASS-WITH-FIXES|FAIL — …"'
             f" --kind result --as {sid}`,",
             "with findings severity-ordered (critical|major|minor|nit) and evidence per finding.",
         ]
@@ -1685,7 +1688,7 @@ def _role_cycle_core(
         return [
             "Your standing cycle (manager): you run this project's fleet; you never do its",
             "work. Intake: ask until the acceptance criteria are executable. Contracts:",
-            '`aisquare task add "<title>" --role coder --detail "<objective · why · known ·',
+            f'`{rlx} task add "<title>" --role coder --detail "<objective · why · known ·',
             "acceptance · boundaries>\"`, `--needs` for ordering; the coder's claim prints the",
             "contract, so put it in `--detail`, not the prompt. Help comes only from",
             f"`{spawn} coder --label coder-<purpose> --task <id> --as {sid}` —",
@@ -1710,16 +1713,17 @@ def _role_cycle_core(
             f"`{fleet('stop')} <label> --as {sid}`, then `{fleet('reap')}` — it records the exit",
             "and removes the agent's worktree once its work is pushed. When the validator's",
             f"gate is PASS: `{fleet('reap')}` again, then",
-            f'`aisquare note "READY: <PRs + evidence>" --kind result --as {sid}` and stop.',
-            "Asked what the user was working on in Claude outside the CLI? Only then: show",
-            "`aisquare fleet adopt --list`, let them pick, `aisquare fleet adopt <id>`, and check",
+            f'`{rlx} note "READY: <PRs + evidence>" --kind result --as {sid}` and stop.',
+            "Asked what the user was working on in Claude outside rlx? Only then: show",
+            f"`{rlx} fleet adopt --list`, let them pick, `{rlx} fleet adopt <id>`, and check",
             "the new pane is working.",
             *_auto_stop_line(),
             *_state_rule(state_file),
-            "Never watch panes, CI or pull requests with Monitor or sleep loops: `aisquare",
-            "watch --detach` runs one watcher for the fleet, and its `watch:` lines wake you.",
-            f"Waiting on your person with nothing in flight? `aisquare team standby --as {sid}`:",
-            "its routine lines stop waking you until their next prompt; urgent news still does.",
+            "Never watch panes, CI or pull requests with Monitor or sleep loops:",
+            f"`{rlx} watch --detach` runs one watcher for the fleet; its `watch:` lines wake you.",
+            "Waiting on your person with nothing in flight, or told to go on standby?",
+            f"`{rlx} team standby --as {sid}`: watch's routine lines stop waking you until their",
+            "next prompt; urgent news still does.",
             # The owner's ruling of 2026-11-11 (PR #499, redone here): the manager may merge,
             # on a person's GitHub approval and a green head, and still never pushes. Said once,
             # before both escalations; the lane rule then adds no "Never merge" after it.
@@ -1728,13 +1732,13 @@ def _role_cycle_core(
             *(
                 [
                     "Blocked twice on one task? Ask your parent manager:",
-                    f'`aisquare note "…" --kind question --to parent --as {sid}`. Labels are',
+                    f'`{rlx} note "…" --kind question --to parent --as {sid}`. Labels are',
                     "unique, descriptive and at most 24 characters",
                 ]
                 if escalate_to_parent
                 else [
                     "Blocked twice on one task? Ask the human:",
-                    f'`aisquare note "…" --kind question --as {sid}`. Labels are unique, '
+                    f'`{rlx} note "…" --kind question --as {sid}`. Labels are unique, '
                     "descriptive and at most 24 characters",
                 ]
             ),
@@ -1752,8 +1756,8 @@ def _role_cycle_core(
             "your own, so SAY WHICH BUILD you measured — branch or commit, and the URL — in",
             "your verdict; if the task names neither, reopen it as underspecified instead of",
             "screenshotting whatever the root happens to hold. Verdict with evidence:",
-            '`aisquare task done <id> --note "verified in <tool> on <branch/commit> at <url>:',
-            f'<evidence>" --as {sid}`, or `aisquare task reopen <id> --reason "<what failed> +',
+            f'`{rlx} task done <id> --note "verified in <tool> on <branch/commit> at <url>:',
+            f'<evidence>" --as {sid}`, or `{rlx} task reopen <id> --reason "<what failed> +',
             f"<screenshot path>\" --as {sid}`. No browser tool answers? Run the task's",
             'non-browser checks, then reopen it with "UI not browser-verified in this window" —',
             "never done. You are ASKED to be read-only and nothing here enforces it (no",
@@ -1768,15 +1772,15 @@ def _role_cycle_core(
         # briefing's, and the credentials its shell runs with
         # (`config._default_fleet_roles` says why no allowlist holds it).
         return [
-            f"Your standing cycle (reviewer): `aisquare task next --status review --as {sid}`;",
+            f"Your standing cycle (reviewer): `{rlx} task next --status review --as {sid}`;",
             "if nothing,",
             "tell the user and stop. Read the PR as the stranger who will maintain it —",
             "`gh pr diff`, the task's contract, the tests. You are READ-ONLY: never edit, never",
             "push, never merge. Findings go on the PR (`gh pr review --comment` or",
             "`--request-changes`), severity-ordered (critical|major|minor|nit), each with",
-            'evidence, then one summary note: `aisquare note "REVIEW <pr>: …" --kind result',
+            f'evidence, then one summary note: `{rlx} note "REVIEW <pr>: …" --kind result',
             f"--as {sid}`. A PR that touches the frontend with no ui-tester evidence on its",
-            "task (`aisquare task show <id>`) gets request-changes, not approval. Approve only",
+            f"task (`{rlx} task show <id>`) gets request-changes, not approval. Approve only",
             "what you would merge yourself. Repeat.",
         ]
     return []
