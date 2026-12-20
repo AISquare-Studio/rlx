@@ -24,11 +24,18 @@ from rich.console import Console
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.cli.ui.views.usage_stats import accounts_table
+from aisquare.cli.ui.views.usage_stats import MOVED_NOTE, accounts_table
 from aisquare.core import claude_accounts as core
 from aisquare.core.session_runs import SessionRun, SessionRuns
 from aisquare.core.store import FLEET_HELD, store_session
-from aisquare.models import ClientReason, FleetAgent, ProjectInfo, UsageAccountRow, UsageStats
+from aisquare.models import (
+    ClientReason,
+    FleetAgent,
+    LaunchSpec,
+    ProjectInfo,
+    UsageAccountRow,
+    UsageStats,
+)
 from aisquare.services import fleet as fleet_service
 from aisquare.services import hooks as hooks_service
 from aisquare.services import metrics as metrics_service
@@ -79,6 +86,7 @@ def _ran(
     *,
     session: str | None = SESSION,
     agent: str = "claude-code",
+    took_over: str | None = None,
 ) -> str:
     """A fleet row: one process of ``session`` on account ``slot`` from ``since``, the one
     before it ended, as a move ends it. Its id."""
@@ -98,6 +106,7 @@ def _ran(
                 session_id=session,
                 cwd=Path("/work"),
                 account_slot=slot,
+                launch_spec=LaunchSpec(binary="claude", took_over=took_over),
                 created_at=since.astimezone(UTC),
             )
         )
@@ -330,6 +339,7 @@ def test_a_session_with_no_switch_on_record_counts_as_before(machine: Machine) -
 
     each = tokens(cache_read=1_000) + tokens()
     assert _by_slot() == {2: (1, each), 3: (2, 2 * each)}
+    assert accounts_table(_stats()).caption is None, "its sessions add up: nothing to explain"
 
 
 def test_a_hook_stamps_an_unmoved_sessions_turn_with_its_own_clock(machine: Machine) -> None:
@@ -355,6 +365,46 @@ def test_another_agent_handed_the_work_takes_none_of_the_sessions_turns(machine:
     usage_stats.sweep(now=NOW, tz=IST)
 
     assert _by_slot() == {2: (1, tokens(cache_read=1_000))}
+
+
+@pytest.mark.parametrize("its_own_began", [True, False], ids=["on its own session", "not yet"])
+def test_a_fresh_hand_over_takes_none_of_the_session_it_took_over(
+    machine: Machine, its_own_began: bool
+) -> None:
+    """A fresh replacement of the same agent takes over the claims, never the session: the old
+    one resumed later, by hand, on its own account is still that account's. The replacement's
+    own session is its own, and so is one it goes on to with a ``/clear``."""
+    alpha = machine.repo("alpha")
+    machine.account(3)
+    _ran(2, _at(8))
+    fresh = _ran(3, _at(9), took_over=SESSION)
+    if its_own_began:
+        with store_session() as store:
+            assert store.adopt_fleet_agent_session(fresh, SESSION, OTHER, _at(10))
+            assert store.adopt_fleet_agent_session(fresh, OTHER, f"8{SESSION[1:]}", _at(10))
+    for session, name in ((SESSION, "old"), (OTHER, "own")):
+        machine.session(2, alpha, session, *_turn(_at(9, 30), name, alpha, 1_000))
+    usage_stats.sweep(now=NOW, tz=IST)
+
+    each = tokens(cache_read=1_000)
+    assert _by_slot() == ({2: (1, each), 3: (1, each)} if its_own_began else {2: (2, 2 * each)})
+
+
+def test_a_fresh_hand_over_that_goes_back_to_the_old_session_runs_it(machine: Machine) -> None:
+    """``/resume`` of it in the replacement's own pane: from then on it runs there."""
+    alpha = machine.repo("alpha")
+    machine.account(3)
+    _ran(2, _at(8))
+    fresh = _ran(3, _at(9), took_over=SESSION)
+    with store_session() as store:
+        assert store.adopt_fleet_agent_session(fresh, SESSION, OTHER, _at(10))
+        assert store.adopt_fleet_agent_session(fresh, OTHER, SESSION, _at(10))
+        row = store.get_fleet_agent(fresh)
+    assert row is not None and row.launch_spec == LaunchSpec(binary="claude")
+    machine.session(2, alpha, SESSION, *_turn(_at(9, 30), "a", alpha, 1_000))
+    usage_stats.sweep(now=NOW, tz=IST)
+
+    assert _by_slot() == {3: (1, tokens(cache_read=1_000))}
 
 
 def test_runs_answer_before_the_first_and_for_one_that_chose_no_account() -> None:
@@ -406,6 +456,7 @@ def test_the_accounts_block_and_the_command_show_the_split(
     lines = drawn.get().splitlines()
     assert any("account 3 ★" in line and "pro" in line for line in lines), lines
     assert any("account 2" in line and "max" in line for line in lines), lines
+    assert stats.sessions == 1 and lines[-1].strip() == MOVED_NOTE, "two rows of one session each"
 
     monkeypatch.setattr(usage_stats, "maybe_sweep", lambda **_: usage_stats.SweepReport())
     printed = CliRunner().invoke(app, ["--json", "metrics", "stats", "--range", "lifetime"])
@@ -423,6 +474,65 @@ def test_a_days_rollup_counts_both_accounts(machine: Machine) -> None:
     whole = tokens(cache_read=1_000) + tokens(cache_read=9_000)
     assert day.accounts.top_account_share == round(tokens(cache_read=9_000) / whole, 4)
     assert (day.sessions, day.turns, day.tokens.total) == (1, 2, whole)
+
+
+@pytest.mark.parametrize("now_on", ["max", None], ids=["another plan", "a login gone"])
+@pytest.mark.parametrize("known", ["noted", "cached by the release before"])
+def test_a_moved_turn_keeps_the_plan_its_account_had(
+    machine: Machine, now_on: str | None, known: str
+) -> None:
+    """A day counted once stays as it was (the share sends a changed one again): the moved
+    turns are on the plan their account had then, whatever it has now."""
+    _moved_machine(machine)
+    if known != "noted":
+        with store_session() as store:
+            store.delete_meta(usage_stats._PLANS_KEY)
+    today = date(NOW.year, NOW.month, NOW.day)
+    before = usage_stats.daily_rollups(today, today, now=NOW, tz=IST)
+    assert before[0].accounts.by_type == {"max": 1, "pro": 1}
+
+    login = machine.account(3, now_on) / ".credentials.json"
+    if now_on is None:
+        login.unlink()
+    for _ in range(2):  # read again, twice: the second finds what the first noted
+        with store_session() as store:
+            read = json.loads(store.get_meta(usage_stats._TYPES_KEY) or "{}")
+            aged = datetime.now(UTC) - usage_stats.ACCOUNT_TYPES_MAX_AGE
+            store.set_meta(usage_stats._TYPES_KEY, json.dumps({**read, "at": aged.isoformat()}))
+        usage_stats.sweep(now=NOW, tz=IST)
+        with store_session() as store:
+            types = usage_stats.account_types(store, refresh=False)
+        assert types[3] == (now_on or usage_stats.UNKNOWN_TYPE), "the premise"
+        assert usage_stats.daily_rollups(today, today, now=NOW, tz=IST) == before
+
+
+def test_a_turn_after_the_plan_changed_is_on_the_new_one() -> None:
+    kept = [(_at(8), "pro"), (_at(10), "max"), (_at(12), "pro")]
+    assert [usage_stats._plan_at(kept, _at(hour)) for hour in (7, 8, 9, 10, 11, 13)] == [
+        "pro", "pro", "pro", "max", "max", "pro",
+    ]  # fmt: skip
+    assert usage_stats._plan_at([], _at(8)) is None
+
+
+def test_the_plans_kept_are_each_change_and_never_a_login_that_could_not_be_read(
+    machine: Machine,
+) -> None:
+    """A slot's first is what the figures said until now, known or not: a day sent on it stays."""
+    with store_session() as store:
+        reads = [
+            ({3: "pro"}, _at(9)),
+            ({3: "unknown"}, _at(10)),
+            ({3: "max", 4: "unknown"}, _at(11)),
+        ]
+        for types, now in [*reads, ({3: "max", 4: "api"}, _at(12))]:
+            usage_stats._note_plans(store, {3: "team"}, _at(8), types, now)
+        kept = usage_stats._plans(store)
+        store.set_meta(usage_stats._PLANS_KEY, "not what it writes")
+        assert usage_stats._plans(store) == {}
+    assert kept == {
+        3: [(_at(8), "team"), (_at(9), "pro"), (_at(11), "max")],
+        4: [(_at(11), "unknown"), (_at(12), "api")],
+    }
 
 
 # --- the move's own record --------------------------------------------------------------------
@@ -459,4 +569,35 @@ def test_a_real_fleet_switch_splits_the_session_it_resumes(
     assert _by_slot(stats) == {
         2: (1, tokens(cache_read=1_000)),
         3: (1, tokens(cache_read=5_000)),
+    }
+
+
+def test_a_real_fresh_switch_leaves_the_old_session_to_its_account(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``fleet switch --fresh`` on to slot 3, and the old session resumed by hand on slot 2."""
+    _two_slots_with_usage(monkeypatch, work=95, personal=10)
+    monkeypatch.setattr(usage_stats, "_ephemeral_roots", lambda: ())
+    first = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
+    assert first.session_id is not None
+    folder = core.accounts_root() / "2" / "projects" / project_folder(project.root)
+    transcript = write(
+        folder / f"{first.session_id}.jsonl", *_turn(first.created_at, "a", project.root, 1_000)
+    )
+    _with_transcript(first, transcript)
+
+    receipt = fleet_service.switch(project, first.label, fresh=True, spawned_by="user")
+    started = receipt.started
+    assert (receipt.to_slot, receipt.resumed) == (3, False), receipt.notes
+    assert started.session_id not in (None, first.session_id)
+    assert started.launch_spec is not None and started.launch_spec.took_over == first.session_id
+    write(transcript, *_turn(started.created_at + timedelta(minutes=5), "b", project.root, 5_000))
+    later = started.created_at + timedelta(minutes=10)
+    usage_stats.sweep(now=later)
+
+    assert _by_slot(usage_stats.stats("lifetime", now=later)) == {
+        2: (2, tokens(cache_read=1_000) + tokens(cache_read=5_000))
     }
