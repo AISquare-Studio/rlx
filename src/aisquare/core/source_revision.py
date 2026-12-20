@@ -26,7 +26,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-from aisquare.core.paths import aisquare_home
+from aisquare.core.paths import aisquare_home, is_link_or_junction, own_folders
 from aisquare.core.spawn import git_env
 from aisquare.core.workspace import git_argv, marked_ancestor
 
@@ -230,14 +230,21 @@ def _walk(top: Path) -> Iterator[Path]:
         raise ValueError(f"cannot list source directory: {error}") from None
 
     for directory, dirs, files in os.walk(top, followlinks=False, onerror=unreadable):
-        dirs[:] = sorted(d for d in dirs if d not in GENERATED_DIRECTORIES)
-        for dirname in dirs:
-            link = Path(directory) / dirname
-            if link.is_symlink():
-                yield link
+        found = sorted(d for d in dirs if d not in GENERATED_DIRECTORIES)
+        dirs[:] = own_folders(directory, found)
+        yield from (Path(directory) / name for name in found if name not in dirs)  # the links
         for filename in sorted(files):
             if not _absent(Path(directory) / filename):
                 yield Path(directory) / filename
+
+
+def _is_link(path: Path) -> bool:
+    """Whether ``path`` is a symbolic link or a Windows junction, which ``is_symlink`` says is
+    none (``paths.is_link_or_junction``); ``False`` where it cannot be looked at."""
+    try:
+        return is_link_or_junction(os.lstat(path))
+    except (OSError, ValueError):
+        return False
 
 
 def placeholder(path: Path) -> bool:
@@ -362,7 +369,7 @@ def _hash_entry(root: Path, path: Path, entry: hashlib._Hash, seen: set[Path]) -
     and target (:func:`_hash_link`), a regular file its bytes, and anything else, a FIFO
     or a socket, only a marker: it has no content to read, and reading one would hang
     or fail every report (tester's Y6 on #14)."""
-    if path.is_symlink():
+    if _is_link(path):
         return _hash_link(root, path, entry, seen)
     if not path.exists() or _absent(path):
         entry.update(b"deleted\0")
@@ -374,7 +381,7 @@ def _hash_entry(root: Path, path: Path, entry: hashlib._Hash, seen: set[Path]) -
 
 
 def _hash_link(root: Path, path: Path, entry: hashlib._Hash, seen: set[Path]) -> list[str]:
-    """Add a symlink's text and, when it points inside the checkout, what it points at:
+    """Add a link's text and, when it points inside the checkout, what it points at:
     an untracked ``conftest.py`` linked to a file in an ignored directory is that file's
     content, not the link's (tester's X3 on #14). A linked directory is taken through
     :func:`_walk`, and links inside it the same way (Y5).
@@ -438,7 +445,7 @@ def _iter_source_entries(root: Path) -> Iterator[tuple[str, str, dict[str, str]]
         entry = hashlib.sha256()
         entry.update(os.fsencode(name) + b"\0")
         stamps: dict[str, str] = {}
-        if path.is_dir() and not path.is_symlink():
+        if path.is_dir() and not _is_link(path):
             # A gitlink (submodule) or an untracked nested repository: one entry in the
             # parent's listing, whose files the parent never lists. An uninitialised
             # submodule is an empty directory and contributes only its recorded commit.
