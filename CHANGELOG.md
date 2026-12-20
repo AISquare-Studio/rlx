@@ -89,11 +89,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A message rlx types into a Codex agent waits in a narrow pane too when Codex opens a
   question or an approval as it goes in.** The message is kept as a note, and the question stays
   yours to answer.
+- **A numbered list with a ruled line or an arrow in it goes into a Codex agent's pane.** rlx
+  took it for a menu and left the message unsent.
 - **The captain's yes at a Codex approval is given only to a command, an edit or terminal input
   that rlx reads whole.** Every other approval is left to you.
-- **`rlx metrics stats` and `rlx metrics backfill` say when Codex keeps older sessions
-  compressed,** which rlx does not read: one quiet line with how many are not in the figures.
-  Codex does this only where its own setting for it is on.
+- **`rlx metrics backfill`, and `rlx metrics stats` over `30d` or `lifetime`, say when Codex
+  keeps older sessions compressed,** which rlx does not read: one quiet line with how many are
+  not in the figures. Codex does this only where its own setting for it is on.
 - **An agent whose worktree `rlx tidy` or `rlx fleet reap` freed restarts where it left off,**
   on the commit it was on. A reviewer or tester that had checked out a commit was refused,
   and so was an agent whose branch went with its worktree because it held nothing new. Its

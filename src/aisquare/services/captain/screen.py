@@ -228,8 +228,10 @@ def _its_own_input(screen: AgentScreen, lines: Sequence[str], typed: str | None)
 
     On a screen with a view's shape (``AgentScreen.view_on_screen``), only an input holding the
     whole text is ours: a part of it is as well what the view shows (a tell may quote one), and
-    Codex marks a text it shows in part, which is then no view's shape. Nor is it ours once the
-    rows off the end had the view's own mark among them."""
+    Codex marks a text it shows in part, which is then no view's shape. It marks none under
+    ``--no-alt-screen``, where a text taller than the pane fills it from its first row
+    (:func:`_fills_the_pane`): a part is ours there, as no view starts at its chosen option.
+    Nor is it ours once the rows off the end had the view's own mark among them."""
     read = screen.input_on_screen
     if read is None:
         return False
@@ -244,9 +246,20 @@ def _its_own_input(screen: AgentScreen, lines: Sequence[str], typed: str | None)
             return True
         if typed is None or held is None:
             continue
-        if holds_whole(held, typed) if in_view else holds(held, typed):
+        if holds_whole(held, typed):
+            return True
+        if holds(held, typed) and (not in_view or _fills_the_pane(screen, kept, held)):
             return True
     return False
+
+
+def _fills_the_pane(screen: AgentScreen, lines: Sequence[str], held: str) -> bool:
+    """Whether the input ``screen`` reads as ``held`` off ``lines`` starts on the first row drawn
+    there, others under it: without that row it reads otherwise, or none is read. (The one row of
+    a pane one row tall can be a view's chosen option.)"""
+    read = screen.input_on_screen
+    drawn = [at for at, row in enumerate(strip_escapes(lines)) if row.strip()]
+    return read is not None and len(drawn) > 1 and read(lines[drawn[0] + 1 :]) != held
 
 
 def _without_last(lines: Sequence[str], rows: int) -> list[str]:

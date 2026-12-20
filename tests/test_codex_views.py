@@ -259,6 +259,25 @@ def test_a_tell_that_quotes_a_view_gets_no_enter_into_it(height: int | None) -> 
     assert not entered, dict(entered)
 
 
+def test_a_view_that_fills_the_pane_gets_no_enter_from_a_tell_that_quotes_it() -> None:
+    """A text that fills the pane from its first row is sent though a part of it shows
+    (:func:`_filling`). A view on a pane of its own size, down to one row, is never read so: its
+    title, or the row that says its header is cut, is drawn over its options."""
+    entered: Counter[tuple[str, int]] = Counter()
+    seen = 0
+    for height in range(1, 13):
+        for width in WIDTHS:
+            for name, rows in _views(width, height):
+                if name not in ("an approval", "a switch", "a plan"):
+                    continue  # a question's options and its input are never at the margin
+                seen += 1
+                quoted = "\n".join(row for row in rows if row.strip())
+                for text in (quoted, f"what is this?\n{quoted}\nanswer it"):
+                    if typing_refused(AGENT, rows, text) is None:
+                        entered[name, height] += 1
+    assert seen and not entered, dict(entered)
+
+
 FOOTERS = [
     [STATUS],
     [STATUS, "  Plan mode (\u21e7tab to cycle)"],
@@ -298,6 +317,12 @@ OURS = {
         for n in range(1, 7)
     )
     + "\nWhich one goes first?",
+    "a rule of its own": "1. run the gates\n" + "\u2500" * 20 + "\n2. push",
+    "a quoted prompt over a rule": "it shows:\n\u203a run the gates\n" + "\u2500" * 60 + "\nwhy?",
+    "a quoted prompt, a rule last": "it shows:\n\u203a run the gates\n" + "\u2500" * 60,
+    "a quoted prompt and an arrow": "it shows:\n\u203a run the gates\npress \u2193\nwhat next?",
+    "a quoted scrolled box": "its box has:\n\u203a 7. push      \u2191\n  8. tell me\nclear it?",
+    "a list with an arrow": "1. press the key\n2. scroll \u2191\n3. tell me",
 }
 
 
@@ -319,6 +344,103 @@ def test_our_own_text_with_a_views_shape_in_codexs_composer_is_still_sent(what: 
         is not None
     ]
     assert not held, (len(held), held[:8])
+
+
+def _quotes_of_recorded_screens() -> dict[str, list[str]]:
+    """Messages that quote the end of each recorded screen with a Codex prompt or a chosen option
+    in it, by the screen's name: its last 4 to 16 rows between two lines of words, as long as
+    Codex shows a paste in full."""
+    recorded = json.loads(SCREENS.read_text(encoding="utf-8"))
+    quotes: dict[str, list[str]] = {}
+    for screen in (*recorded["not_dialogs"], *recorded["dialogs"]):
+        rows = [row.rstrip() for row in screen["rows"]]
+        while not rows[-1]:
+            rows.pop()
+        for last in (4, 6, 8, 12, 16):
+            quoted = rows[-last:]
+            text = "\n".join(["coder-2's pane shows this:", *quoted, "What does it wait for?"])
+            if any(row.lstrip().startswith("\u203a") for row in quoted) and len(text) <= 1000:
+                quotes.setdefault(screen["what"], []).append(text)
+    return quotes
+
+
+QUOTES = _quotes_of_recorded_screens()
+
+
+def test_the_quotes_hold_every_row_codex_draws_round_its_composer() -> None:
+    """The premise of the next test: 0.174.0's rules are in some, at the margin as Codex draws
+    them, and each is whole in the box at the widest size."""
+    ruled = [
+        text
+        for what, texts in QUOTES.items()
+        if what.startswith("0.174.0")
+        for text in texts
+        if any(row and not row.strip("\u2500") for row in text.split("\n"))
+    ]
+    assert len(ruled) >= 4 and len(QUOTES) >= 12, (len(ruled), sorted(QUOTES))
+
+
+@pytest.mark.parametrize("what", sorted(QUOTES))
+def test_a_tell_that_quotes_a_codex_pane_is_sent_at_any_size_of_the_pane(what: str) -> None:
+    """Our own text again, as an agent writes one about another's pane: its prompt, the rules
+    0.174.0 draws round it, its status row, a dialog's options. (A quoted status row under a
+    footer that has none is read as Codex's own, as above.)"""
+    held = [
+        (width, shown, rules, footer, text)
+        for text in QUOTES[what]
+        for width in (30, 44, 60, 80, 100, 120, 160, 200)
+        for shown in (None, 8, 16, 26)
+        for rules in (False, True)
+        for footer in (FOOTERS[:-1] if " \u00b7 " in text else FOOTERS)
+        if typing_refused(AGENT, _composer(text, width, shown, rules=rules, footer=footer), text)
+        is not None
+    ]
+    assert not held, (len(held), held[:2])
+
+
+def _filling(text: str, width: int, height: int, footer: Sequence[str]) -> list[str]:
+    """Codex's composer under ``--no-alt-screen``: as tall as the pane lets it be, with no mark on
+    a text that is taller, whose last rows it shows (``chat_composer.rs`` marks one only in a box
+    given a height, as its alternate screen gives it)."""
+    rows = [row for line in text.split("\n") for row in wrap(line, width - 4)]
+    room = height - 2 - len(footer)
+    above = [""] if len(rows) > room else ABOVE
+    rows = rows[-room:]
+    return [*above, f"\u203a {rows[0]}", *(f"  {row}".rstrip() for row in rows[1:]), "", *footer]
+
+
+@pytest.mark.parametrize("what", sorted(OURS))
+def test_our_own_text_taller_than_the_pane_is_sent_without_the_alternate_screen(what: str) -> None:
+    text = OURS[what]
+    cut = 0
+    held = []
+    for width in (44, 60, 80, 100, 120):
+        for height in (12, 16, 20, 24):
+            for footer in FOOTERS[:-1] if STATUS in text else FOOTERS:
+                rows = _filling(text, width, height, footer)
+                cut += rows[0] == ""
+                if typing_refused(AGENT, rows, text) is not None:
+                    held.append((width, height, footer))
+    assert not held, (len(held), held[:8])
+    assert cut or len(text) < 100, "the premise: the long ones do not fit"
+
+
+def test_a_chevron_with_nothing_after_it_is_no_empty_input() -> None:
+    """Where the first row shown of a text is a blank one of it, the chevron stands alone, and the
+    rows under it are read. Alone on the screen it says nothing of what the input holds."""
+    read = screen_of(get_adapter("codex")).input_on_screen
+    assert read is not None
+    assert read(["\u203a", "  2. push", "", STATUS]) == "2. push"
+    assert read(["\u203a", "", STATUS]) is None
+    assert read(["\u203a Ask Codex to do anything", "", STATUS]) == "", "the empty one"
+
+
+def test_a_list_that_fills_the_pane_is_not_taken_for_a_text_it_does_not_hold() -> None:
+    """The control: the list in the box is somebody else's, and no part of what was pasted."""
+    rows = _filling(OURS["a long list"], 60, 12, [STATUS])
+    assert rows[0] == "" and typing_refused(AGENT, rows, OURS["a long list"]) is None
+    assert typing_refused(AGENT, rows, TYPED) is not None
+    assert typing_refused(AGENT, rows) is not None
 
 
 # --- the captain's yes answers the view it names (CC3) -------------------------------------------
@@ -395,6 +517,25 @@ def test_no_other_approval_view_has_a_yes_at_any_size_of_the_pane(view: str) -> 
                         if prompt is not None and prompt.yes_key is not None:
                             yes[width, height] += 1
     assert not yes, dict(yes)
+
+
+@pytest.mark.parametrize(("width", "onto"), [(60, 1), (30, 2), (20, 3), (16, 4)])
+def test_a_network_views_title_leaves_no_yes_however_many_rows_it_wraps_onto(
+    width: int, onto: int
+) -> None:
+    """Its first five words, which name it, on one row or on four. The view under it is a
+    command's, which alone has its yes: only the title is read here."""
+    read = screen_of(get_adapter("codex")).screen_prompt
+    assert read is not None
+    title = [f"  {row}" for row in wrap(NETWORK.format("example.com"), width - 4)]
+    rows = list_view(RUN, ["$ true"], [PROCEED, TELL_CODEX], chosen=0, width=120)
+    assert "network access" in " ".join(" ".join(title[:onto]).split()), "the premise"
+    assert "network access" not in " ".join(" ".join(title[: onto - 1]).split()), "the premise"
+
+    alone, under_it = read([*ABOVE, *rows]), read([*ABOVE, *title, *rows])
+
+    assert alone is not None and alone.yes_key == "y"
+    assert under_it is None or under_it.yes_key is None
 
 
 @pytest.mark.parametrize(

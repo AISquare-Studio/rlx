@@ -469,6 +469,12 @@ def test_the_native_canary_fails_on_a_codex_that_does_not_switch_off_what_rlx_di
         _canary(codex, tmp_path, monkeypatch)
 
 
+def test_a_feature_codex_does_not_list_is_not_taken_for_one_it_switched_off() -> None:
+    listed = "hooks  stable  false\nshell_tool  stable  true\nworktrees  removed  true\n"
+    asked = ["hooks", "shell_tool", "worktrees", "not_listed"]
+    assert config_keys.left_on(listed, asked) == ["shell_tool", "not_listed"]
+
+
 @pytest.mark.parametrize(
     ("version", "refusal", "code"),
     [

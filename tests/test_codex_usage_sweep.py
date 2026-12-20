@@ -755,6 +755,8 @@ def test_sessions_codex_keeps_compressed_are_said_under_the_figures(
     assert said in _metrics("stats", "--range", "30d", "--no-sweep")
     for shorter in ("today", "7d"):  # Codex compresses no session used in the last week
         assert "compressed" not in _metrics("stats", "--range", shorter, "--no-sweep")
+        told = json.loads(_metrics("--json", "stats", "--range", shorter, "--no-sweep"))
+        assert told["compressed_sessions"] == {"Codex": 2}, "its JSON has the number in any range"
     assert stats.tokens.total == _tokens(counted), "and the one it reads is counted as before"
 
 

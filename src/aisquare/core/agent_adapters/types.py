@@ -697,7 +697,8 @@ class AgentScreen:
     What the dialog guard (``services.captain.screen.typing_refused``, TL1) asks besides a menu's
     shape, whose options and key hint a narrow or short pane wraps and cuts. The agent's input
     holding a numbered list can have that shape too, so it is no dialog where the input holds
-    exactly the text just pasted. ``None``: no screen is read as one, a menu's shape alone is."""
+    exactly the text just pasted, or fills the pane with a part of it. ``None``: no screen is
+    read as one, a menu's shape alone is."""
     suspended_on_screen: Callable[[Sequence[str]], bool] | None = None
     """Whether the agent's screen (its visible rows) says it suspended itself and waits to be
     continued (Claude Code's ``claude_screen.suspended_showing``, CZ1). A pane's first process
