@@ -381,12 +381,18 @@ def test_liveness_on_windows_asks_the_process_and_never_signals_it(
 # --- what a process was started with ------------------------------------------------------
 
 
-def _procargs(argv: list[bytes], environ: list[bytes], after: bytes = b"") -> bytes:
-    """``KERN_PROCARGS2`` as macOS lays it out: the count, the path and its padding, then the
-    arguments and the variables, then an empty string and words of the kernel's own."""
+def _procargs(
+    argv: list[bytes],
+    environ: list[bytes],
+    after: bytes = b"",
+    path: bytes = b"/usr/local/bin/tool",
+) -> bytes:
+    """``KERN_PROCARGS2`` as macOS lays it out: the count, the path and the NULs that fill it to
+    whole 8-byte words (one at least, its own), then the arguments and the variables, then an
+    empty string and words of the kernel's own."""
     words = b"".join(word + b"\0" for word in (*argv, *environ))
     count = len(argv).to_bytes(4, sys.byteorder)
-    return count + b"/usr/local/bin/tool\0\0\0\0\0" + words + b"\0" + after
+    return count + path.ljust(8 * (len(path) // 8 + 1), b"\0") + words + b"\0" + after
 
 
 def test_each_argument_and_each_variable_is_read_apart() -> None:
@@ -407,7 +413,51 @@ def test_each_argument_and_each_variable_is_read_apart() -> None:
     }, "the kernel's own words after the variables are none of them"
     hidden = procs.parse_procargs(_procargs([b"/bin/sleep", b"20"], []))
     assert hidden == procs.Invocation(("/bin/sleep", "20"), {})
+    none = _procargs([b"/opt/tool", b"x"], [], b"\0\0ptr_munge=\0main_stack=\0")
+    assert procs.parse_procargs(none) == procs.Invocation(("/opt/tool", "x"), {}), "nor then"
     assert procs.parse_procargs(None) is None and procs.parse_procargs(b"\1") is None
+
+
+@pytest.mark.parametrize("length", range(12, 20))
+def test_an_empty_first_argument_moves_nothing(length: int) -> None:
+    """The path's fill is one NUL to eight, and an empty argument is one more: whatever the
+    path's length, it is the argument's own."""
+    path = b"/opt/bin/".ljust(length, b"x")
+    found = procs.parse_procargs(_procargs([b"", b"-c", b"x"], [b"TMPDIR=/t", b"A=b"], path=path))
+    assert found == procs.Invocation(("", "-c", "x"), {"TMPDIR": "/t", "A": "b"})
+
+
+def test_a_program_that_renamed_itself_keeps_its_variables() -> None:
+    """Node's ``process.title`` writes the name over the arguments, and NULs over what is left of
+    them: more empty words than there were arguments, and the variables after them as they were."""
+    argv = [b"/opt/homebrew/bin/node", b"/w/node_modules/.bin/next", b"start"]
+    region = b"next-server (v15.1.0)".ljust(sum(len(word) + 1 for word in argv) - 1, b"\0")
+    told = _procargs(argv, [b"TMPDIR=/t", b"EMPTY=", b"A=b"], b"ptr_munge=\0")
+    found = procs.parse_procargs(told.replace(b"\0".join(argv), region))
+    assert found is not None and found.argv == ("next-server (v15.1.0)", "", "")
+    assert found.env == {"TMPDIR": "/t", "EMPTY": "", "A": "b"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows is not read")
+def test_a_child_started_with_an_empty_name_is_read_as_it_was_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Python's posix_spawn refuses an empty name, and from 3.13 Popen goes by it on Linux. This is
+    # subprocess's own documented switch back to fork and exec, which take one.
+    monkeypatch.setattr(subprocess, "_USE_POSIX_SPAWN", False)
+    env = {"PATH": "/usr/bin:/bin", "TMPDIR": "/real one"}
+    code = "import sys; print('up', flush=True); sys.stdin.read()"
+    with subprocess.Popen(
+        ["", "-c", code, "a b"],
+        executable=sys.executable,
+        env=env | {"PYTHONHOME": sys.base_prefix},  # with no name, Python cannot find its library
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as child:
+        assert child.stdout is not None and child.stdout.readline() == b"up\n"
+        found = procs.invocation(child.pid)
+    assert found is not None and found.argv == ("", "-c", code, "a b")
+    assert {name: found.env.get(name) for name in env} == env
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows is not read")
