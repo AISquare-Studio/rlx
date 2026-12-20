@@ -689,6 +689,12 @@ DAMAGE: dict[str, tuple[Callable[[Path, pytest.MonkeyPatch], None], tuple[str, .
         lambda home, _: _config(home, f"n = {_DEEP}\n"),
         ("manual", "yolo"),
     ),
+    "a rule whose decision is too long a number to write": (
+        lambda home, _: _config(
+            home, f'[[permission.rules]]\ndecision = 0x{"f" * 4_400}\npattern = "Read"\n', last=True
+        ),
+        ("manual", "yolo"),
+    ),
     "a rule whose decision is a list": (
         lambda home, _: _config(
             home, '[[permission.rules]]\ndecision = ["ask"]\npattern = "Read"\n', last=True
@@ -726,6 +732,31 @@ def test_a_reader_that_raises_refuses_every_command_it_asks_about(
         assert "rlx's hook failed" not in reason, command
     for command in PLAIN_SHAPES:
         assert _replied(monkeypatch, capsys, _payload(command), home) is None, command
+
+
+def test_a_reply_it_cannot_write_out_is_a_refusal_that_echoes_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A reply that echoes the call (a marked command beside the call's other values) may hold
+    a value JSON cannot write: the hook then refuses, rather than end with no answer."""
+
+    def unwritable(payload: Any, home: Any) -> dict[str, Any]:
+        return {"hookSpecificOutput": {"updatedInput": {"command": ": ask", "kept": {1, 2}}}}
+
+    monkeypatch.setattr(kimi_asks, "decide", unwritable)
+    reason = _refused(_replied(monkeypatch, capsys, _payload("git push --force origin main")))
+    assert "could not make its reply (TypeError)" in reason
+
+
+def test_a_value_a_refusal_names_is_shown_within_bounds() -> None:
+    assert kimi_asks._shown("maybe") == "'maybe'"
+    assert kimi_asks._shown(["ask"]) == "['ask']"
+    assert kimi_asks._shown("x" * 500) == "a value of type str"
+    assert kimi_asks._shown(int("f" * 4_400, 16)) == "a value of type int"
+    deep: list[Any] = []
+    for _ in range(100_000):
+        deep = [deep]
+    assert kimi_asks._shown(deep) == "a value of type list"
 
 
 def test_a_home_it_cannot_look_in_refuses_every_command_it_asks_about(

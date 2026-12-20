@@ -2481,10 +2481,15 @@ def rule_missing(home: Path) -> str | None:
         from aisquare.core import regular_files  # the standard library's weight
 
         data = tomllib.loads(regular_files.read_regular_text(path))  # a pipe: refused at once
+        return _rules_missing(path, data)
     except FileNotFoundError:
         return f"{path} does not exist"
     except Exception as exc:  # no TOML, or more than its parser takes
         return f"{path} cannot be read ({str(exc) or type(exc).__name__})"
+
+
+def _rules_missing(path: Path, data: Mapping[str, Any]) -> str | None:
+    """:func:`rule_missing`'s answer for ``path``'s settings, ``data``."""
     permission = data.get("permission")
     rules = permission.get("rules") if isinstance(permission, dict) else None
     if not isinstance(rules, list):
@@ -2514,19 +2519,36 @@ def _invalid_rule(rule: object) -> str | None:
     if not isinstance(rule, dict):
         return "is not a table"
     if rule.get("decision") not in ("allow", "deny", "ask"):  # by ==: it may be a list
-        return f"has decision {rule.get('decision')!r}"
+        return f"has decision {_shown(rule.get('decision'))}"
     scope = rule.get("scope", "user")
     if scope not in ("turn-override", "session-runtime", "project", "user"):
-        return f"has scope {scope!r}"
+        return f"has scope {_shown(scope)}"
     pattern = rule.get("pattern")
     if not isinstance(pattern, str) or not pattern.strip():
         return "has no pattern"
     stripped = pattern.strip()
     if "(" in stripped and (not stripped.endswith(")") or stripped.index("(") == 0):
-        return f"has pattern {pattern!r}"
+        return f"has pattern {_shown(pattern)}"
     if "reason" in rule and not isinstance(rule["reason"], str):
         return "has a reason that is no string"
     return None
+
+
+#: The longest value a refusal shows as it is (:func:`_shown`).
+_SHOWN = 80
+
+
+def _shown(value: object) -> str:
+    """``value`` as a refusal names it: as Python writes it, or, past :data:`_SHOWN`
+    characters or where it cannot be written (a number too long to convert, a value nested
+    too deep), by its type alone."""
+    try:
+        written = repr(value)
+    except Exception:
+        written = ""
+    if written and len(written) <= _SHOWN:
+        return written
+    return f"a value of type {type(value).__name__}"
 
 
 # ---- the hook ---------------------------------------------------------------------------
@@ -2703,8 +2725,8 @@ def _watchdog(seconds: float, replying: threading.Lock) -> threading.Timer:
 def main(argv: Sequence[str]) -> int:
     """``aisquare hook kimi-asks [--config-dir <home>]``: the payload on stdin, the reply on
     stdout. Exits 0 always: where it cannot make its reply, it refuses what may matter
-    (:func:`_unmade`), and a payload it cannot read. At :data:`WATCHDOG_SECONDS` it refuses,
-    whatever it is doing (:func:`_watchdog`)."""
+    (:func:`_unmade`), a payload it cannot read, and a reply it cannot write out. At
+    :data:`WATCHDOG_SECONDS` it refuses, whatever it is doing (:func:`_watchdog`)."""
     replying = threading.Lock()
     timer = _watchdog(WATCHDOG_SECONDS, replying)
     try:
@@ -2747,6 +2769,24 @@ def _unmade(payload: Mapping[str, Any], why: str) -> dict[str, Any] | None:
 
 
 def _main(argv: Sequence[str], replying: threading.Lock) -> int:
+    try:
+        # ASCII alone, escapes for the rest: a Windows pipe in its ANSI code page takes it
+        # whole, where a command's ``東京`` would raise, and a hook that fails is let through.
+        reply = _reply(argv)
+        said = "" if reply is None else json.dumps(reply, ensure_ascii=True) + "\n"
+    except Exception as exc:  # a reply it cannot make or write out: one that echoes nothing
+        why = f"rlx's hook could not make its reply ({type(exc).__name__})"
+        said = json.dumps(_refuse(UNREAD, why), ensure_ascii=True) + "\n"
+    replying.acquire()  # held to the end: the watchdog's refusal comes first, or never
+    if said:
+        sys.stdout.write(said)
+        sys.stdout.flush()
+    return 0
+
+
+def _reply(argv: Sequence[str]) -> dict[str, Any] | None:
+    """:func:`_main`'s reply to the call on stdin: :func:`decide`'s, else :func:`_unmade`'s, or
+    a refusal of a call it cannot read."""
     reply: dict[str, Any] | None
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
@@ -2760,10 +2800,4 @@ def _main(argv: Sequence[str], replying: threading.Lock) -> int:
             reply = decide(payload, _home_named(argv))
         except Exception as exc:
             reply = _unmade(payload, f"rlx's hook failed ({type(exc).__name__}: {exc})")
-    replying.acquire()  # held to the end: the watchdog's refusal comes first, or never
-    if reply is not None:
-        # ASCII alone, escapes for the rest: a Windows pipe in its ANSI code page takes it
-        # whole, where a command's ``東京`` would raise, and a hook that fails is let through.
-        sys.stdout.write(json.dumps(reply, ensure_ascii=True) + "\n")
-        sys.stdout.flush()
-    return 0
+    return reply
