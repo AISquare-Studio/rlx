@@ -4789,7 +4789,9 @@ class SqliteStore:
 
         A row's session is its own column, else the one its launch bound (``fleet-session:``),
         as :meth:`fleet_agent_for_session` reads it; and the one it has left since for another
-        (a ``/clear`` after the move), which :data:`FLEET_HELD` keeps."""
+        (a ``/clear`` after the move), which :data:`FLEET_HELD` keeps. Not the one a fresh
+        hand-over only took the claims of, which its launch spec names
+        (``LaunchSpec.took_over``): that process never ran it."""
         owned = (
             "COALESCE(session_id, (SELECT value FROM team_meta "
             "WHERE key = 'fleet-session:' || fleet_agent.id))"
@@ -4806,11 +4808,16 @@ class SqliteStore:
             params = (session_id, len(FLEET_HELD) + 1, f"{FLEET_HELD}{session_id}")
         found: dict[str, list[SessionRun]] = {}
         for row in self._conn.execute(
-            f"SELECT {owned} AS owned, account_slot, created_at, agent FROM fleet_agent "
-            f"WHERE {which} UNION ALL "
-            "SELECT substr(held.key, ?), ran.account_slot, ran.created_at, ran.agent "
+            "SELECT owned, account_slot, created_at, agent FROM ("
+            f"SELECT {owned} AS owned, account_slot, created_at, agent, launch_spec "
+            f"FROM fleet_agent WHERE {which} UNION ALL "
+            "SELECT substr(held.key, ?), ran.account_slot, ran.created_at, ran.agent, "
+            "ran.launch_spec "
             "FROM team_meta AS held JOIN fleet_agent AS ran ON ran.id = held.value "
-            f"WHERE {held}",
+            f"WHERE {held}) "
+            # As the spec is written (compact JSON): a quote inside an argument is escaped there,
+            # so only the field itself reads so, and no spec is parsed to ask.
+            "WHERE instr(COALESCE(launch_spec, ''), '\"took_over\":\"' || owned || '\"') = 0",
             params,
         ).fetchall():
             found.setdefault(str(row["owned"]), []).append(
@@ -6944,15 +6951,19 @@ class SqliteStore:
         :meth:`_bound_fleet_agent` reads it, and moves into the column.
 
         The session it leaves is recorded as the row's (:data:`FLEET_HELD`), for the board
-        to name it as the agent once no row is recorded against it (#140).
+        to name it as the agent once no row is recorded against it (#140). One a fresh
+        hand-over goes BACK to, resumed in its own pane, it runs from now on: its spec stops
+        saying that it never did (``LaunchSpec.took_over``, :meth:`session_runs`).
         """
+        took = f'"took_over":"{session_id}"' if previous != session_id else ""
         try:
             cursor = self._conn.execute(
-                "UPDATE fleet_agent SET session_id = ? "
+                "UPDATE fleet_agent SET session_id = ?, "
+                "launch_spec = replace(launch_spec, ?, '\"took_over\":null') "
                 "WHERE id = ? AND ended_at IS NULL AND COALESCE(session_id, "
                 "(SELECT value FROM team_meta WHERE key = 'fleet-session:' || fleet_agent.id)) "
                 "IS ?",
-                (session_id, agent_id, previous),
+                (session_id, took, agent_id, previous),
             )
             if cursor.rowcount != 1:
                 self._rollback()
@@ -7750,17 +7761,21 @@ session they run (``core.agent_sessions``, keyed by launch id and by row id) and
 alias (``session-alias:<provisional id>``)."""
 
 _FLEET_META: tuple[str, ...] = (
+    "autostop-woken:",
+    "fleet-left:",
     "first-prompt:",
     "fleet-session:",
     "fleet-stopped:",
     "launch-refused:",
 )
 """The ``team_meta`` keys kept per fleet row as ``<prefix><agent id>``: what a spawn's first
-message was given as (``services.fleet.FIRST_PROMPT_META``), the row's session binding, the
-mark the stop that ended the row took (``services.fleet._end_store_ended``) and the reason of
-the launch record's refusal its board was last told (``services.fleet._say_refused``). They
-go with the row (:func:`_fleet_meta_terms`): nothing else expires a ``first-prompt:``,
-``fleet-stopped:`` or ``launch-refused:`` key."""
+message was given as (``services.fleet.FIRST_PROMPT_META``), that the row is an auto-stopped
+agent's, woken (``services.fleet.AUTO_WOKEN``), the commit its worktree was left on
+(``services.fleet.LEFT_ON``), the row's session binding, the mark the stop that ended the row
+took (``services.fleet._end_store_ended``) and the reason of the launch record's refusal its
+board was last told (``services.fleet._say_refused``). They go with the row
+(:func:`_fleet_meta_terms`): nothing else expires an ``autostop-woken:``, ``fleet-left:``,
+``first-prompt:``, ``fleet-stopped:`` or ``launch-refused:`` key."""
 
 _PROJECT_META: tuple[str, ...] = ("signal/{}/*", "nudge-owed:{}", "broker-refused:{}:*")
 """The ``team_meta`` keys kept per project, as GLOBs of its id: its signals, the nudge a board
@@ -7853,7 +7868,9 @@ def _relevant_clause(relevant: Relevance | None) -> tuple[str, list[str]]:
         terms.append(f"task_id IN ({', '.join('?' * len(relevant.task_ids))})")
         params += relevant.task_ids
     if relevant.names:
-        terms.append(f"lower(to_role) IN ({', '.join('?' * len(relevant.names))})")
+        # Trimmed as the names are: a line to "coder-1 " is coder-1's.
+        to = "lower(trim(to_role, char(9, 10, 13, 32)))"
+        terms.append(f"{to} IN ({', '.join('?' * len(relevant.names))})")
         params += [name.strip().lower() for name in relevant.names]
     if not terms:
         return "AND 0 ", []  # keeps nothing: no task, no name, no decisions

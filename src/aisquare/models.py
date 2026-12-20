@@ -2325,6 +2325,11 @@ class LaunchSpec(BaseModel):
     a hand-over, a resume), so the agent keeps its ``TMPDIR`` and the files in it until it
     really ends. A fork mints its own. ``None`` on a spec recorded before it: the next
     spawn mints one."""
+    took_over: str | None = None
+    """The session a FRESH hand-over took its claims from (``spawn(takes_over=…)``): its row
+    starts on that session and leaves it for its own, and never ran it, so none of its turns is
+    this agent's (``store.session_runs``). Per launch, never replayed. ``None`` for every other
+    launch, and on a spec recorded before it."""
 
 
 class FleetAgent(BaseModel):
@@ -2392,8 +2397,9 @@ class FleetAgent(BaseModel):
     branch: str | None = None
     """The branch its worktree was on, as git said at spawn, at stop, and at reap before
     the tree went: where a restart or switch makes a gone tree again
-    (``services.fleet._remake_worktree``). ``None`` for an agent with no worktree, one on
-    a detached HEAD, or a row spawned before 0.8.1."""
+    (``services.fleet._remake_worktree``), with the commit it was left on
+    (``services.fleet.LEFT_ON``). ``None`` for an agent with no worktree, one that was never
+    on a branch, or a row spawned before 0.8.1."""
     board: str | None = None
     """The id of the board its sessions read, as its spawn gave it: the hub's under
     ``AISQUARE_TEAM_HUB``, else its project's principal checkout's
