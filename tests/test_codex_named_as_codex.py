@@ -187,7 +187,7 @@ def test_the_manager_cycle_names_its_own_agents_usage_limit() -> None:
     codex = cycle("codex")
     assert codex != claude
     assert codex == claude.replace("hits its Claude usage", "hits its Codex usage")
-    assert "in Claude outside the CLI" in codex  # the adopt line, as ruled
+    assert "in Claude outside rlx" in codex  # the adopt line, as ruled
 
 
 def test_a_codex_managers_injected_cycle_says_codex(fake_home: Path) -> None:

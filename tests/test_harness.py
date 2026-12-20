@@ -244,10 +244,10 @@ def test_the_manager_stops_and_reaps_finished_agents_and_everyone_else_cleans_up
     manager = " ".join(harness.role_cycle("manager", "abcd1234", fleet=unscoped))
     assert (
         "An agent whose task is done, with no queued task that fits it: "
-        "`aisquare fleet stop <label> --as abcd1234`, then `aisquare fleet reap`"
+        "`rlx fleet stop <label> --as abcd1234`, then `rlx fleet reap`"
     ) in manager
     assert "removes the agent's worktree once its work is pushed" in manager
-    assert manager.index("`aisquare fleet reap` again") < manager.index('"READY:')
+    assert manager.index("`rlx fleet reap` again") < manager.index('"READY:')
     for role in ("coder", "runner", "tester", "reviewer", "validator", "ui-tester"):
         lines = harness.role_cycle(role, "abcd1234", fleet=unscoped)
         core = harness._role_cycle_core(role, "abcd1234", fleet=unscoped)
@@ -263,7 +263,7 @@ def test_the_manager_stops_and_reaps_finished_agents_and_everyone_else_cleans_up
 
 def test_the_boards_cycles_name_their_project_in_every_fleet_command() -> None:
     """Review of #259, round 21: the manager's cycle said `aisquare fleet stop <label>`, then
-    `aisquare fleet reap`, and spawn, tell and switch, each without ``--project``. Alone, a
+    `rlx fleet reap`, and spawn, tell and switch, each without ``--project``. Alone, a
     fleet command acts on the active project, the machine-wide pin before the working
     directory, so once the human pinned another project in some shell, the manager spawned,
     stopped and reaped there. The board builds each with its own project."""
@@ -283,24 +283,24 @@ def test_the_boards_cycles_name_their_project_in_every_fleet_command() -> None:
 
     manager = cycle("manager")
     assert (
-        "`aisquare fleet stop --project calm-otter <label> --as abcd1234`, then "
-        "`aisquare fleet reap --project calm-otter`"
+        "`rlx fleet stop --project calm-otter <label> --as abcd1234`, then "
+        "`rlx fleet reap --project calm-otter`"
     ) in manager
-    verbs = re.findall(r"aisquare fleet (\S+)( --project calm-otter)?", manager)
+    verbs = re.findall(r"rlx fleet (\S+)( --project calm-otter)?", manager)
     # `fleet adopt` (#290) takes no --project: the conversation's own directory names it.
     scoped = [(verb, named) for verb, named in verbs if verb != "adopt"]
     assert {verb for verb, _named in scoped} == {"spawn", "tell", "switch", "stop", "reap"}
     assert all(named for _verb, named in scoped), verbs
-    assert "`aisquare fleet adopt --list`" in manager
-    assert "`aisquare fleet spawn --project calm-otter tester --task <id> --as abcd1234`" in manager
+    assert "`rlx fleet adopt --list`" in manager
+    assert "`rlx fleet spawn --project calm-otter tester --task <id> --as abcd1234`" in manager
     assert "`fleet spawn " not in manager, "the short forms name it too"
     coder = cycle("coder")
-    assert "`aisquare fleet reap --project calm-otter` removes that." in coder
+    assert "`rlx fleet reap --project calm-otter` removes that." in coder
 
 
 def test_the_lane_rules_substitute_commands_run_as_written() -> None:
     """Review of #111: the lane paragraph was the only board-writing text in a
-    briefing without `--as <sid>` — the coder's `aisquare task review` even lacked
+    briefing without `--as <sid>` — the coder's `rlx task review` even lacked
     its required task id. Every substitute is now a command that runs and is
     attributed, pre-filled the way the core cycle pre-fills its own."""
     for role in harness.ROLE_PROFILES:
@@ -308,12 +308,12 @@ def test_the_lane_rules_substitute_commands_run_as_written() -> None:
         assert "{sid}" not in text, role
         assert "`aisquare " not in text or "--as abcd1234" in text, role
     coder = " ".join(harness.role_cycle("coder", "abcd1234", fleet=unscoped))
-    assert "aisquare task review <id> --as abcd1234" in coder
-    assert 'aisquare note "…" --to planner --as abcd1234' in coder
+    assert "rlx task review <id> --as abcd1234" in coder
+    assert 'rlx note "…" --to planner --as abcd1234' in coder
     planner = " ".join(harness.role_cycle("planner", "abcd1234", fleet=unscoped))
     assert '--detail "<contract>" --as abcd1234' in planner
     manager = " ".join(harness.role_cycle("manager", "abcd1234", fleet=unscoped))
-    assert "aisquare fleet spawn coder --task <id> --as abcd1234" in manager
+    assert "rlx fleet spawn coder --task <id> --as abcd1234" in manager
 
 
 def test_the_manager_cycle_names_the_label_limit() -> None:
@@ -367,7 +367,7 @@ def test_every_role_but_the_manager_reads_never_merge_once(role: str) -> None:
 
 def test_the_planner_lane_routes_a_fix_to_tasks_and_names_the_hand_off() -> None:
     text = " ".join(harness.role_cycle("planner", "abcd1234", fleet=unscoped))
-    assert "aisquare task add" in text
+    assert "rlx task add" in text
     assert "check the board" in text, "the human is told how the hand-off completes"
 
 
@@ -963,7 +963,7 @@ def test_watch_names_a_parked_session_and_its_reset(monkeypatch: pytest.MonkeyPa
         limit_resets_at=now + timedelta(hours=2, minutes=10),
     )
     moving = parked.model_copy(update={"id": "sess-switching-1", "state": "switching"})
-    switch = "aisquare fleet switch --project calm-otter coder-1"
+    switch = "rlx fleet switch --project calm-otter coder-1"
     rendered = _session_lines([parked, moving], switches={parked.id: switch}).plain
     # Its own row's project and label: alone, it switched the active project's (#259, round
     # 21), and named by the board's project, the hub's (round 22).
@@ -1897,7 +1897,7 @@ def test_the_checking_roles_name_the_memory_gate_only_when_it_is_set(role: str) 
     config = load_config()
     config.fleet.test_gate_mb = 4096
     save_config(config)
-    assert "aisquare fleet gate -- <command>" in " ".join(
+    assert "rlx fleet gate -- <command>" in " ".join(
         harness.role_cycle(role, "abcd1234", fleet=unscoped)
     )
     assert "fleet gate" not in " ".join(harness.role_cycle("coder", "abcd1234", fleet=unscoped))
@@ -1907,7 +1907,7 @@ def test_the_coder_cycle_names_task_show_and_the_manager_puts_the_contract_in_de
     """#74: the coder was told to read a contract no command it ran had printed, and nothing
     named `task show`; the manager pasted contracts into spawn prompts instead."""
     coder = " ".join(harness.role_cycle("coder", "abcd1234", fleet=unscoped))
-    assert "the claim prints both; `aisquare task show <id>` is the whole task" in coder
+    assert "the claim prints both; `rlx task show <id>` is the whole task" in coder
     manager = " ".join(harness.role_cycle("manager", "abcd1234", fleet=unscoped))
     assert "the coder's claim prints the contract, so put it in `--detail`, not the prompt" in (
         manager
@@ -1922,4 +1922,4 @@ def test_the_manager_acts_on_a_failed_hand_over_not_on_a_limit() -> None:
         'With `on_limit = "switch"` (the default) the fleet moves a limited agent itself; '
         "act on `handover_failed`, not on `limited`:"
     ) in manager
-    assert "`aisquare fleet switch <label> --as abcd1234`" in manager
+    assert "`rlx fleet switch <label> --as abcd1234`" in manager
