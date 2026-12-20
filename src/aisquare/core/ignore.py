@@ -16,6 +16,7 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
+from aisquare.core.paths import own_folders
 from aisquare.core.spawn import git_env
 from aisquare.core.workspace import git_argv
 
@@ -76,9 +77,8 @@ def nested_repos(root: Path) -> list[str]:
             found.append(here.relative_to(root).as_posix() + "/**")
             dirs[:] = []
             continue
-        dirs[:] = [
-            name for name in dirs if not any(fnmatch.fnmatchcase(name, stem) for stem in stems)
-        ]
+        own = [name for name in dirs if not any(fnmatch.fnmatchcase(name, stem) for stem in stems)]
+        dirs[:] = own_folders(current, own)
     return sorted(found)
 
 

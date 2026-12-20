@@ -124,6 +124,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **rlx says when the fleet's watcher still runs the release from before an update.** The
   upgrade's last line, the app's note after *Restart & update* and the Doctor each name it and
   how to restart it. A watcher keeps the release it started with until then.
+- **An agent whose worktree `rlx tidy` or `rlx fleet reap` freed restarts where it left off,**
+  on the commit it was on. A reviewer or tester that had checked out a commit was refused,
+  and so was an agent whose branch went with its worktree because it held nothing new. Its
+  first message says which branch and commit the new worktree is on, and what is not in it:
+  what git ignores, such as a virtual environment.
+- **`rlx tidy` and `rlx fleet reap` keep a worktree with a rebase, merge or bisect under way,**
+  and say so. One begun with `--autostash` holds your uncommitted changes where `git status`
+  does not show them, and they went with the worktree. `rlx project fresh` counts them as
+  uncommitted changes too.
+- **A finished agent that was woken and has no task frees its seat again** once it has had its
+  turn and has nothing left to read or run. One note to a role can wake several, and each kept
+  its seat until it wrote a new result. A task added for a role no longer keeps an idle coder
+  whose own task is in review from being stopped, and a decision, a question or a result sent
+  to a role wakes its finished agents, as a plain note does.
+- **Usage keeps the plan an account had when a moved agent's turn ran on it.** A later plan
+  change, or a login that could not be read, used to change a day already counted and, with
+  usage sharing on, send it again. A session you resume by hand after a fresh hand-over counts
+  under its own account, not the replacement's, and the Accounts block says why its sessions
+  can add up to more than the total.
+- **The Doctor and the board also name a server an ended agent left running when it renames
+  itself,** as Next.js's does.
+- **On Windows, removing an unfinished persona copy looks at each folder again before it
+  deletes what is in it,** and indexing a project whose packages are linked to each other with
+  junctions no longer goes round them.
 
 ## [0.10.5] - 2026-12-15
 

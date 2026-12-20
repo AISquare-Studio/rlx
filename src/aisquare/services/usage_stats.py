@@ -50,7 +50,8 @@ so each turn is counted under the account the session ran on when the turn ended
 (``core.session_runs``, from the fleet's own rows: ``store.usage_turn_rows``). Both writers cut
 what they read where the session moved, so no turn row holds the work of two accounts. A session
 the fleet never ran, or never moved, is counted under its own account, as before; so is one
-resumed by hand on another account, which nothing records.
+resumed by hand on another account, which nothing records. The subscription shown with it is the
+one that account had at the time (:func:`_plan_at`), not the one it has now.
 
 **Known limitation.** Requests are deduplicated per session, by message id: the same messages in
 two session files (a transcript copied or forked) would be counted twice, as the Stop hook always
@@ -66,7 +67,7 @@ import os
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from datetime import time as day_time
@@ -126,6 +127,8 @@ the next."""
 
 _SWEPT_KEY = "usage.sweep.at"
 _TYPES_KEY = "usage.account_types"
+_PLANS_KEY = "usage.account_plans"
+"""What each account's subscription was, and from when (:func:`_note_plans`)."""
 _HEAD_BYTES = 262_144
 """How much of a transcript's head is read to find the directory the session ran in."""
 _WORKTREES = ".aisquare-worktrees"
@@ -488,11 +491,62 @@ def account_types(store: ContextStore, *, refresh: bool = True) -> dict[int, str
         except Exception:  # an account whose login cannot be read is one of unknown type
             types[account.slot] = cached.get(account.slot, UNKNOWN_TYPE)
     with contextlib.suppress(Exception):
+        _note_plans(store, cached, read_at, types, now)  # first: it starts from the cache
         store.set_meta(
             _TYPES_KEY,
             json.dumps({"at": now.isoformat(), "types": {str(s): k for s, k in types.items()}}),
         )
     return types
+
+
+def _plans(store: ContextStore) -> dict[int, list[tuple[datetime, str]]]:
+    """Each account slot's subscriptions, oldest first, each with when it was first read."""
+    try:
+        data = json.loads(store.get_meta(_PLANS_KEY) or "{}")
+        return {
+            int(slot): [(datetime.fromisoformat(at), str(kind)) for at, kind in read]
+            for slot, read in data.items()
+        }
+    except (ValueError, TypeError, AttributeError):
+        return {}
+
+
+def _note_plans(
+    store: ContextStore,
+    cached: Mapping[int, str],
+    read_at: datetime | None,
+    types: Mapping[int, str],
+    now: datetime,
+) -> None:
+    """Keep each subscription ``types`` just read, where it is another than the slot's last. A
+    slot's first is what the cache held until now, as the figures have said it so far. A login
+    that cannot be read ends nothing: the account still has the subscription it had."""
+    plans = _plans(store)
+    noted = False
+    for slot, kind in types.items():
+        kept = plans.setdefault(slot, [])
+        if not kept and slot in cached and read_at is not None:
+            kept.append((read_at, cached[slot]))
+            noted = True
+        if not kept or (kind not in (UNKNOWN_TYPE, kept[-1][1])):
+            kept.append((now, kind))
+            noted = True
+    if noted:
+        store.set_meta(
+            _PLANS_KEY,
+            json.dumps(
+                {
+                    str(slot): [(at.isoformat(), kind) for at, kind in kept]
+                    for slot, kept in plans.items()
+                }
+            ),
+        )
+
+
+def _plan_at(kept: Sequence[tuple[datetime, str]], moment: datetime) -> str | None:
+    """The subscription an account had at ``moment``: the first it was ever read with, for a
+    moment before that; ``None`` where none was."""
+    return next((kind for at, kind in reversed(kept) if at <= moment), kept[0][1] if kept else None)
 
 
 def hook_attribution(
@@ -1127,10 +1181,20 @@ def _load(
     beginning and no ``last`` is to the end, whenever a turn is dated (``lifetime``)."""
     since = _day_start(first, tz) if first is not None else None
     until = _day_start(last + timedelta(days=1), tz) if last is not None else None
-    return [_place(row, tz, identify) for row in store.usage_turn_rows(since, until)]
+    plans = _plans(store)
+    return [_place(row, tz, identify, plans) for row in store.usage_turn_rows(since, until)]
 
 
-def _place(row: UsageTurnRow, tz: tzinfo | None, identify: Callable[[str], str]) -> _Turn:
+def _place(
+    row: UsageTurnRow,
+    tz: tzinfo | None,
+    identify: Callable[[str], str],
+    plans: Mapping[int, Sequence[tuple[datetime, str]]],
+) -> _Turn:
+    """``row`` as the figures sum it. One whose session recorded no subscription for the account
+    it ran on (a moved session's: what is recorded is its first account's) has the one that
+    account had then, so a day already counted stays as it was when the plan changes later."""
+    kept = plans.get(row.account_slot, ()) if row.account_slot is not None else ()
     local = _local(row.recorded_at, tz)
     raw = row.usage.get("models")
     models = (
@@ -1150,7 +1214,7 @@ def _place(row: UsageTurnRow, tz: tzinfo | None, identify: Callable[[str], str])
         repo_id=identify(row.repo_id),
         member=row.repo_id,
         slot=row.account_slot,
-        kind=row.account_type,
+        kind=row.account_type or _plan_at(kept, row.recorded_at),
         models=models,
         agent=row.agent,
     )
