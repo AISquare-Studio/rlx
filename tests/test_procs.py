@@ -439,7 +439,12 @@ def test_a_program_that_renamed_itself_keeps_its_variables() -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows is not read")
-def test_a_child_started_with_an_empty_name_is_read_as_it_was_started() -> None:
+def test_a_child_started_with_an_empty_name_is_read_as_it_was_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Python's posix_spawn refuses an empty name, and from 3.13 Popen goes by it on Linux. This is
+    # subprocess's own documented switch back to fork and exec, which take one.
+    monkeypatch.setattr(subprocess, "_USE_POSIX_SPAWN", False)
     env = {"PATH": "/usr/bin:/bin", "TMPDIR": "/real one"}
     code = "import sys; print('up', flush=True); sys.stdin.read()"
     with subprocess.Popen(

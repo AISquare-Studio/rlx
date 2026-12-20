@@ -369,8 +369,11 @@ def test_an_ended_tree_git_is_in_the_middle_of_something_in_is_kept(
         for steps in _MIDDLES[way]
     )
     _git("push", "-q", "origin", "HEAD:refs/heads/feat/x", cwd=tree)
+    # Named, as _git names itself: with nobody to commit as (a Linux runner), an am, a merge and a
+    # commit stop before they begin. Unchecked: some of these are meant to stop part way.
+    named = ["git", "-c", "user.email=fleet@test", "-c", "user.name=fleet"]
     for step in begin:
-        subprocess.run(["git", *step], cwd=tree, capture_output=True, check=False)
+        subprocess.run([*named, *step], cwd=tree, capture_output=True, check=False)
     assert _git("status", "--porcelain", cwd=tree) == "", "the premise: it reads clean"
     _git("push", "-q", "origin", "HEAD:refs/heads/feat/y", cwd=tree)
     fleet_service.stop(project, "coder-x", force=True)
