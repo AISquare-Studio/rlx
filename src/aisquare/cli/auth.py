@@ -29,6 +29,7 @@ from rich.text import Text
 
 from aisquare.cli.common import fail
 from aisquare.core import browser, orchestrator
+from aisquare.core import program as prog
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
 from aisquare.core.store import store_session
@@ -175,7 +176,11 @@ class _Ended(NamedTuple):
     exit_code: int = 1
 
 
-_EXPIRED = _Ended("The code expired before it was approved. Run aisquare login again.", "expired")
+def _expired() -> _Ended:
+    """The code ran out: how to ask for another."""
+    return _Ended(
+        f"The code expired before it was approved. Run {prog.word()} login again.", "expired"
+    )
 
 
 def _wait_for_approval(
@@ -231,7 +236,7 @@ def _poll_until_answered(
         if not _pause(wait, cancel, status):
             return _Ended("Sign-in cancelled. Nothing was stored.", "cancelled", exit_code=130)
         if _monotonic() > deadline:
-            return _EXPIRED
+            return _expired()
         try:
             outcome = iam.poll_token(endpoints, grant)
         except iam.IamError as exc:
@@ -255,7 +260,7 @@ def _poll_until_answered(
                 "The request was denied in the browser. Nothing was stored.", "access_denied"
             )
         if outcome.kind == "expired":
-            return _EXPIRED
+            return _expired()
         if outcome.kind == "paused":
             return _Ended("Sign-in from rlx is temporarily paused. Try again later.", "paused")
         raise iam.IamError(
@@ -374,7 +379,7 @@ def _emit_signed_in(session: iam.Session) -> None:
     if session.expires_at is not None:
         when = session.expires_at.astimezone().strftime("%b %d, %Y")
         stdout_console().print(
-            f"  This session expires {when}. Sign out any time with aisquare logout."
+            f"  This session expires {when}. Sign out any time with {prog.word()} logout."
         )
 
 
@@ -424,7 +429,8 @@ def logout() -> None:
         _say(f"✓ Forgot {keys.detached} ingest key(s) rlx had minted for your projects.")
     if keys.revocations.owed:
         # Kept owed, not forgotten: the next sign-in's `use` or `doctor --live` tries again.
-        _say(f"⚠ {destinations.describe_owed(keys.revocations.owed)} — {destinations.REVOKE_RETRY}")
+        retry = destinations.shell_revoke_retry()
+        _say(f"⚠ {destinations.describe_owed(keys.revocations.owed)} — {retry}")
     if revoked:
         _say("✓ Signed out. The session was revoked on the server.")
     else:
@@ -446,7 +452,7 @@ def whoami() -> None:
     except iam.IamError as exc:
         _fail(exc)
     if session is None:
-        fail("Not signed in. Run aisquare login.", error="not_authenticated")
+        fail(f"Not signed in. Run {prog.word()} login.", error="not_authenticated")
     lands_in = _destination_here()
     # The one request `whoami` makes (#143), and only with a destination for
     # the project here: that workspace's balance, a reading reused for a minute,
@@ -528,7 +534,7 @@ def status(live: LiveFlag = False) -> None:
     if get_state().json_output:
         typer.echo(json.dumps(report))
     elif session is None:
-        _say("Not signed in. Run aisquare login.")
+        _say(f"Not signed in. Run {prog.word()} login.")
     else:
         who = session.email or session.sub or f"token from {iam.TOKEN_ENV_VAR}"
         _say(f"✓ Signed in as {who} ({session.source}) · {session.api_url}")
@@ -552,7 +558,7 @@ def token() -> None:
     except iam.IamError as exc:
         _fail(exc)
     if session is None:
-        fail("Not signed in. Run aisquare login.", error="not_authenticated")
+        fail(f"Not signed in. Run {prog.word()} login.", error="not_authenticated")
     if get_state().json_output:
         typer.echo(json.dumps({"token": session.token}))
         return

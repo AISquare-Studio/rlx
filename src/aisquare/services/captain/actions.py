@@ -83,8 +83,11 @@ ASK_TIMEOUT_MAX = 600
 _ASK_POLL_S = 2.0
 UI_TIMEOUT_S = 2.0
 
-REPLY_LINE = '(from the captain — answer with: aisquare note "..." --to captain)'
-"""Appended to every ``ask_manager`` question: how the manager's answer finds its way back."""
+
+def reply_line() -> str:
+    """Appended to every ``ask_manager`` question: how the manager's answer finds its way back."""
+    return f'(from the captain — answer with: {prog.word()} note "..." --to captain)'
+
 
 KEYS: dict[str, str] = {
     "y": "y",
@@ -650,7 +653,7 @@ def _ask_manager(target: ProjectInfo, text: str, timeout: int) -> Outcome:
     with store_session() as store:
         cursor = store.latest_seq(target.id)
     _before_telling(target, fleet.MANAGER_LABEL, "asked")
-    fleet.tell(target, fleet.MANAGER_LABEL, f"{text}\n\n{REPLY_LINE}", sender=sender)
+    fleet.tell(target, fleet.MANAGER_LABEL, f"{text}\n\n{reply_line()}", sender=sender)
     captain_state.set_waiting(target.id)
     try:
         deadline = _clock() + wait
@@ -1453,7 +1456,7 @@ def _wololo(target: ProjectInfo, label: str, task: str) -> Outcome:
             target,
             label,
             f"rlx: the captain reassigned you — {card.id} is claimed for you: "
-            f"{card.title}. Read it with `aisquare task show {card.id}` and start"
+            f"{card.title}. Read it with `{prog.word()} task show {card.id}` and start"
             + (f"; {'; '.join(moves)}." if moves else "."),
             sender=actor,
         )
