@@ -2850,7 +2850,7 @@ def _workspace_credits_check() -> DoctorCheck | None:
         return _warn(
             "workspace-credits",
             f"could not read the balance of {names} — {summary}",
-            "Sign in again (aisquare login) or check the API; the row reads once it answers",
+            f"Sign in again ({prog.word()} login) or check the API; the row reads once it answers",
             ui_fix="Sign in again on the Accounts page; the row reads once the API answers",
         )
     return _ok("workspace-credits", summary)
@@ -2881,9 +2881,9 @@ def _minted_keys_check(live: bool) -> DoctorCheck | None:
     except Exception:  # the database row says why the store is broken; this adds nothing
         return None
     if owed:
-        fix = destinations.REVOKE_RETRY
+        fix = destinations.shell_revoke_retry()
         if not live:
-            fix = "Run aisquare doctor --live to try again now — " + fix
+            fix = f"Run {prog.word()} doctor --live to try again now — " + fix
         return _warn("minted-keys", destinations.describe_owed(owed), fix)
     if revoked:
         return _ok(
@@ -3942,7 +3942,7 @@ def _check_anthropic_routing(server: explainability_ops.FleetServer | None = Non
     said = "; ".join(  # each place in words, as the ok row says it (R13): the app shows this row
         f"{_place(s)}: {s.base_url or 'our identity headers'} ({why[s.verdict]})" for s in stale
     )
-    fixes = [explainability_ops.RESET_COMMAND] + [  # the shell's: the app shows its own way
+    fixes = [explainability_ops.reset_command()] + [  # the shell's: the app shows its own way
         s.fix for s in stale if s.kind == "process" or s.verdict == "unparsable"
     ]
     ui_fix = None
@@ -5052,7 +5052,7 @@ def _check_remote_control(
     fix = (
         "Remote Control needs Claude Code on a Claude.ai login (Pro, Max, Team or "
         "Enterprise) talking to the Anthropic API: unbind the base URL or the token from "
-        "these roles, or turn tracing off, which `aisquare explainability disable` does for "
+        f"these roles, or turn tracing off, which `{prog.word()} explainability disable` does for "
         "every launch on this machine, not for these roles alone"
     )
     if source == "on the fleet server" and any(source in blocker for blocker in blockers):

@@ -70,7 +70,7 @@ from aisquare.models import (
     TeamSession,
     TeamTask,
 )
-from aisquare.services import install_route, manager_seat, mcp_host, model_memory
+from aisquare.services import manager_seat, mcp_host, model_memory
 from aisquare.services import project as project_service
 
 #: The fail-open reads of the fleet row say here what they swallowed. Nothing
@@ -1026,7 +1026,8 @@ class DeliveryUnconfirmedError(RuntimeError):
     def __init__(self, ref: str, board_name: str) -> None:
         super().__init__(
             f"write {ref} was not confirmed on board {board_name} — not reporting success"
-            + prog.shell_advice("; check `aisquare log` before retrying")  # asq attaches (R13)
+            # asq attaches (R13)
+            + prog.shell_advice(f"; check `{prog.word()} log` before retrying")
         )
         self.ref = ref
         self.board_name = board_name
@@ -3244,7 +3245,7 @@ def _delegated_board(store: ContextStore, ref: str, parent: _Board) -> _Board:
         how = (
             "the human who runs this fleet names a group's parent"
             if brokered()
-            else "`aisquare project group parent <group> <project>` names a group's parent"
+            else f"`{prog.word()} project group parent <group> <project>` names a group's parent"
         )
         raise ValueError(
             f"--project {ref}: not a member of a group this board ({parent.name}) parents; {how}"
@@ -5888,10 +5889,8 @@ def _render_board(
             link = f" {links[task.id]}" if links and task.id in links else ""
             lines.append(f"  - {task_label(task)} [{task.status}{claim}] {task.title}{waits}{link}")
         if len(open_tasks) > _BOARD_TASKS:
-            # The human board names the command with the word hints print; an agent's
-            # (`me`, its start pack) with its protocol's (Q9, brief 180).
-            word = prog.word() if me is None else prog.PROTOCOL
-            lines.append(f"  … {len(open_tasks) - _BOARD_TASKS} more — `{word} task list`")
+            more = len(open_tasks) - _BOARD_TASKS
+            lines.append(f"  … {more} more — `{prog.word()} task list`")
     if events:
         lines.append("recent updates:")
         if me is None:  # the human board keeps every event's full text
@@ -5926,16 +5925,17 @@ def _protocol_lines(
 ) -> list[str]:
     """The protocol, ``me``'s role cycle and, at a briefing, its persona: what closes the
     board (:func:`_render_board`) and a manager's start pack (:func:`_start_pack`)."""
+    rlx = prog.word()
     lines = [
         "Protocol: check this board before starting work; teammate updates",
         "arrive automatically on each prompt. Tasks are shared; re-adding an open one is",
-        'idempotent (`aisquare task add "wire auth flow"`), but a done or dropped one\'s',
+        f'idempotent (`{rlx} task add "wire auth flow"`), but a done or dropped one\'s',
         "title adds a new task, so re-add only what is still open. Claim before",
-        f"working: `aisquare task claim <id> --as {short_id(me.id)}`; finish with",
-        f"`aisquare task done <id> --as {short_id(me.id)}`. Share decisions/results:",
-        f'`aisquare note "…" --as {short_id(me.id)}`. Full board: `aisquare board`.',
-        "Every ✓ prints a receipt (seq N); `aisquare team verify <seq>` re-checks it.",
-        "Updates arrive one line each (#seq …); `aisquare team show <seq>` prints one in full.",
+        f"working: `{rlx} task claim <id> --as {short_id(me.id)}`; finish with",
+        f"`{rlx} task done <id> --as {short_id(me.id)}`. Share decisions/results:",
+        f'`{rlx} note "…" --as {short_id(me.id)}`. Full board: `{rlx} board`.',
+        f"Every ✓ prints a receipt (seq N); `{rlx} team verify <seq>` re-checks it.",
+        f"Updates arrive one line each (#seq …); `{rlx} team show <seq>` prints one in full.",
         *_role_cycle(me, fleet, assigned.task if assigned is not None else None),
     ]
     if briefing and me.persona:
@@ -6114,7 +6114,7 @@ def _start_pack(
     room = _START_PACK_BUDGET - sum(len(line) + 1 for line in (*head, *tail))
     kept: list[str] = []
     for index, line in enumerate(items):
-        pointer = f"  … {len(items) - index} more open tasks — `aisquare task list`"
+        pointer = f"  … {len(items) - index} more open tasks — `{prog.word()} task list`"
         if room - (len(line) + 1) < len(pointer) + 1:
             kept.append(pointer)
             break
@@ -6778,13 +6778,14 @@ def _assignment_lines(
     task = assignment.task
     mine = assignment.mine
     sid = as_ref or short_id(me.id)
+    rlx = prog.word()
     verifier = base_role(me.role) in _VERIFYING_ROLES
     head = f"ASSIGNED TO YOU: {task.id} [{task.status}] {task.title}"
     if base_role(me.role) in _GATING_ROLES:
         return [
             head,
             "You gate the assembled deliverable, not this task: it is not yours to claim,",
-            f"work or verify on its own. `aisquare task show {task.id}` is the context you",
+            f"work or verify on its own. `{rlx} task show {task.id}` is the context you",
             "were spawned with; your verdict is the GATE note your standing cycle describes.",
         ]
     if verifier and task.status != "review":
@@ -6805,15 +6806,15 @@ def _assignment_lines(
             ]
         return [
             head,
-            f"Claim it FIRST — `aisquare task claim {task.id} --as {sid}` — then read its",
-            f"contract with `aisquare task show {task.id}` and work it to review/done.",
+            f"Claim it FIRST — `{rlx} task claim {task.id} --as {sid}` — then read its",
+            f"contract with `{rlx} task show {task.id}` and work it to review/done.",
             "Only when it is finished does your standing cycle's `task next` apply.",
         ]
     if task.status == "doing" and mine:
         return [
             head,
             "You are the one working it — a clear or resume does not hand it back.",
-            f"Carry on: `aisquare task show {task.id}`, then `aisquare task review "
+            f"Carry on: `{rlx} task show {task.id}`, then `{rlx} task review "
             f"{task.id} --as {sid}` / `task done` when it is finished.",
         ]
     if task.status == "doing" and assignment.holder_gone:
@@ -6821,7 +6822,7 @@ def _assignment_lines(
         return [
             head,
             f"{holder} went silent and the lease on it has run out, so it is yours to take:",
-            f"`aisquare task claim {task.id} --as {sid}`, then `aisquare task show {task.id}`",
+            f"`{rlx} task claim {task.id} --as {sid}`, then `{rlx} task show {task.id}`",
             "and work it to review/done.",
         ]
     if task.status == "review":
@@ -6836,7 +6837,7 @@ def _assignment_lines(
             return [
                 head,
                 "It awaits your verification — start there, not with the pool:",
-                f"`aisquare task show {task.id}` for its acceptance criteria, then the",
+                f"`{rlx} task show {task.id}` for its acceptance criteria, then the",
                 "verdict your standing cycle below describes.",
             ]
         if mine:
@@ -6849,26 +6850,26 @@ def _assignment_lines(
         return [
             head,
             # Each command whole on its line: one cut at a line break reads as two
-            # (`aisquare task` alone), to an agent and to the test that holds every command
+            # (`rlx task` alone), to an agent and to the test that holds every command
             # this text names to the broker's list (SMOKE12, F1).
             "It is in review and you were spawned for the rework:",
-            f"`aisquare task show {task.id}` carries the verdict. Address what it names,",
-            f"then `aisquare task review {task.id} --as {sid}` again — do not take pool",
+            f"`{rlx} task show {task.id}` carries the verdict. Address what it names,",
+            f"then `{rlx} task review {task.id} --as {sid}` again — do not take pool",
             "work first.",
         ]
     if task.status == "blocked":
         return [
             head,
-            f"It is blocked — `aisquare task show {task.id}` names why. Clear that and",
-            f"claim it (`aisquare task claim {task.id} --as {sid}`); if you cannot, say so:",
-            f'`aisquare note "…" --kind question --to manager --as {sid}`.',
+            f"It is blocked — `{rlx} task show {task.id}` names why. Clear that and",
+            f"claim it (`{rlx} task claim {task.id} --as {sid}`); if you cannot, say so:",
+            f'`{rlx} note "…" --kind question --to manager --as {sid}`.',
         ]
     # ``doing``, somebody else's, on a live lease: the one case that earns a stop.
     holder = f" by {short_id(task.claimed_by)}" if task.claimed_by else ""
     return [
         head,
         f"It is already {task.status}{holder}. Do not take another task on your own:",
-        f'ask the manager — `aisquare note "…" --kind question --to manager --as {sid}`.',
+        f'ask the manager — `{rlx} note "…" --kind question --to manager --as {sid}`.',
     ]
 
 
@@ -6954,8 +6955,7 @@ def _role_cycle(
         return harness.role_cycle(
             base_role(me.role),
             short_id(me.id),
-            # The role cycle is the agents' protocol, which names its commands with aisquare.
-            fleet=lambda verb: project_service.fleet_command(verb, project, word=prog.PROTOCOL),
+            fleet=lambda verb: project_service.fleet_command(verb, project),
             paused=harness.pause_signal(project.id, me.project_id),
             task=spawned_for,
             state_file=state_file,
@@ -6969,10 +6969,7 @@ def _role_cycle(
         state_file=state_file,
         escalate_to_parent=escalate,
         agent=me.agent,
-        fleet=lambda verb: (
-            install_route.command_line(["aisquare", "fleet", verb, "--project"])
-            + f" {_NO_CYCLE_PROJECT}"
-        ),
+        fleet=lambda verb: prog.words("fleet", verb, "--project") + f" {_NO_CYCLE_PROJECT}",
         paused=_NO_CYCLE_PAUSE,
     )
     if not any(_NO_CYCLE_PROJECT in line for line in cycle):
@@ -6984,7 +6981,7 @@ def _role_cycle(
         "the human who runs this fleet can name it: no command run from this agent's "
         "sandbox lists the projects"
         if adapter is not None and adapter.capabilities.sandboxes_tools
-        else "`aisquare project list` names them"
+        else f"`{prog.word()} project list` names them"
     )
     told = [
         f"The fleet commands below name {_NO_CYCLE_PROJECT}: this session's own project "
@@ -7390,12 +7387,12 @@ SHORT_TEXT = 160
 def short_line(
     event: TeamEvent, authors: Mapping[str, str], numbers: Mapping[str, int] | None = None
 ) -> str:
-    """``#812 coder-auth review #12: PR #300 ready … → aisquare team show 812`` — one event
+    """``#812 coder-auth review #12: PR #300 ready … → rlx team show 812`` — one event
     as an agent reads it (P1 WS-2, #279): its seq, who wrote it (``authors``: a session id →
     its label, else its role; ``cli`` for none), the kind, the addressee, the task's board
     number (its id when it has none), and the first line of the text up to
     :data:`SHORT_TEXT` characters. Anything more is marked, with the command that prints it.
-    The human board (``aisquare board``) keeps full text (:func:`event_line`)."""
+    The human board (``rlx board``) keeps full text (:func:`event_line`)."""
     who = authors.get(event.session_id, "?") if event.session_id else "cli"
     target = f" → {event.to_role}" if event.to_role else ""
     number = (numbers or {}).get(event.task_id) if event.task_id else None
@@ -7404,7 +7401,7 @@ def short_line(
     first = first.rstrip()
     more = bool(rest.strip()) or len(first) > SHORT_TEXT
     text = first[:SHORT_TEXT].rstrip() if len(first) > SHORT_TEXT else first
-    pointer = f" … → aisquare team show {event.seq}" if more else ""
+    pointer = f" … → {prog.word()} team show {event.seq}" if more else ""
     return f"#{event.seq} {who} {event.kind.replace('task_', '')}{target}{task}: {text}{pointer}"
 
 
@@ -7431,7 +7428,7 @@ def _render_delta(
         *(f"- {short_line(event, authors, numbers)}" for event in events),
     ]
     if truncated:
-        lines.append("… more waiting — run `aisquare board` for the full picture.")
+        lines.append(f"… more waiting — run `{prog.word()} board` for the full picture.")
     lines.append("</aisquare-team-delta>")
     return "\n".join(lines)
 
@@ -7529,8 +7526,9 @@ def _render_wakeup(
         f"(board {board}):"
     )
     act = act or "Act on what needs the manager — reopen, re-spec, spawn, report."
+    more = f"… more waiting — run `{prog.word()} board` for the full picture."
     frame = [
-        *(["… more waiting — run `aisquare board` for the full picture."] if truncated else []),
+        *([more] if truncated else []),
         f"{act} {WAKEUP_CLOSE}",
     ]
     spent = _output_cost(head) + sum(_output_cost(line) + 2 for line in frame)

@@ -3212,7 +3212,7 @@ def test_a_cycle_with_no_project_tells_a_sandboxed_agent_no_command_its_broker_r
         last_seen_at=now,
     )
     told = "\n".join(team_service._role_cycle(session, None))
-    named = "`aisquare project list` names them" in told
+    named = "`rlx project list` names them" in told
     assert named is not third.capabilities.sandboxes_tools, told
 
 

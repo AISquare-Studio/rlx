@@ -415,7 +415,8 @@ def _say_keys_still_live(owed: list[PendingRevocation]) -> None:
     from aisquare.services import destinations  # lazy: the explainability modules
 
     stdout_console().print(
-        f"  ⚠ {destinations.describe_owed(owed)} — {destinations.REVOKE_RETRY}", markup=False
+        f"  ⚠ {destinations.describe_owed(owed)} — {destinations.shell_revoke_retry()}",
+        markup=False,
     )
 
 

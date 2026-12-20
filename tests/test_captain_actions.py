@@ -1896,7 +1896,7 @@ def test_ask_manager_returns_the_note_the_manager_addresses_back(
     ((name, call),) = fleet_rec.calls
     assert (name, call["label"]) == ("tell", "manager")
     assert call["text"].startswith("who is on the rebase?")
-    assert 'answer with: aisquare note "..." --to captain' in call["text"]
+    assert 'answer with: rlx note "..." --to captain' in call["text"]
 
 
 def test_ask_manager_ignores_a_note_to_the_captain_from_before_the_question(

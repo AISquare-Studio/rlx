@@ -77,7 +77,7 @@ def test_a_tester_spawned_for_a_task_verifies_that_one_and_stops(role: str) -> N
     assert "Repeat." in pooled and "--task" not in pooled
 
     own = " ".join(harness.role_cycle(role, "abcd1234", fleet=unscoped, task="12"))
-    assert "`aisquare task next --status review --task 12 --as abcd1234`" in own
+    assert "`rlx task next --status review --task 12 --as abcd1234`" in own
     assert "Repeat." not in own
     assert "After that one verdict, tell the user and stop: take no other task." in own
 
@@ -92,7 +92,7 @@ def test_a_spawned_for_testers_first_command_survives_the_shell(work: Path) -> N
         last_seen_at=NOW,
     )  # fmt: skip
     cycle = " ".join(team_service._role_cycle(me, None, task))
-    command = re.search(r"`(aisquare task next --status review --task [^`]+)`", cycle)
+    command = re.search(r"`(rlx task next --status review --task [^`]+)`", cycle)
     assert command is not None, cycle
     words = shlex.split(command.group(1), comments=True)
     assert words[words.index("--task") + 1] == str(task.number) and "--as" in words
@@ -101,5 +101,5 @@ def test_a_spawned_for_testers_first_command_survives_the_shell(work: Path) -> N
 def test_the_manager_spawns_one_tester_per_task_and_the_validator_gates_once() -> None:
     manager = " ".join(harness.role_cycle("manager", "abcd1234", fleet=unscoped))
     assert "Spawn one tester per task at its task_review:" in manager
-    assert "`aisquare fleet spawn tester --task <id> --as abcd1234`" in manager
+    assert "`rlx fleet spawn tester --task <id> --as abcd1234`" in manager
     assert "the validator stays the single final gate" in manager

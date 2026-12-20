@@ -49,6 +49,7 @@ from typing import Any
 
 from aisquare.core import atomic, paths
 from aisquare.core import claude_accounts as claude_accounts_core
+from aisquare.core import program as prog
 from aisquare.core.agent_adapters import get_adapter, recorded_adapter
 from aisquare.core.agent_adapters.transcripts import lines_backwards, lines_forward
 from aisquare.core.config import load_config
@@ -275,17 +276,17 @@ class HandoffBrief:
         )
 
     def _tail(self) -> list[str]:
-        task = f" and `aisquare task show {self.task.id}`" if self.task is not None else ""
+        task = f" and `{prog.word()} task show {self.task.id}`" if self.task is not None else ""
         name = self._name(self.source)
         if self.fork:
             lines = [
-                f"Start by reading `aisquare board`{task}, then `git status` and `git log "
+                f"Start by reading `{prog.word()} board`{task}, then `git status` and `git log "
                 "--oneline -5` in your own worktree, and say what you will take on; never touch "
                 f"{name}'s tree or its task."
             ]
         else:
             lines = [
-                f"Start by reading `aisquare board`{task}, then `git status` and `git log "
+                f"Start by reading `{prog.word()} board`{task}, then `git status` and `git log "
                 f"--oneline -5` in this directory; continue from where {name} left off "
                 "and do not redo work that is already committed."
             ]

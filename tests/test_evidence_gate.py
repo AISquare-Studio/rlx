@@ -693,7 +693,7 @@ def test_a_report_captured_for_a_task_backs_only_that_task() -> None:
         _record(brief, other, report)
     said = str(refused.value)
     assert f"captured for task {task.id}, not #{other.number} {other.id}" in said
-    assert f"`asq exec --project {brief.project_id} --task {other.id} -- …`" in said
+    assert f"`rlx exec --project {brief.project_id} --task {other.id} -- …`" in said
     _record(brief, task, report)  # its own task, fine
     untagged = _run(_py("print('ok')"))
     _record(brief, other, untagged)  # a report with no --task backs whoever records it
@@ -783,8 +783,8 @@ def test_the_hints_name_the_real_project_and_task(
     _start(monkeypatch, repo)
     team.claim_task(task.id, session_ref=CODER)
     started = _start(monkeypatch, repo)
-    assert f"asq exec --project {brief.project_id} --task {task.id} -- CMD" in started
-    assert f"asq brief evidence B1 R1 --task {task.id}" in started
+    assert f"rlx exec --project {brief.project_id} --task {task.id} -- CMD" in started
+    assert f"rlx brief evidence B1 R1 --task {task.id}" in started
     assert "--task TASK" not in started
 
 
@@ -849,12 +849,12 @@ def test_the_record_hint_names_the_first_requirement_not_proven(
     briefs.link(brief.id, task.id, ["R2"])
     refused = runner.invoke(app, ["task", "done", task.id])
     assert refused.exit_code == 1
-    assert f"asq brief evidence B1 R2 --task {task.id}" in refused.output
+    assert f"rlx brief evidence B1 R2 --task {task.id}" in refused.output
     assert "B1 R1 " not in refused.output
     _start(monkeypatch, repo)
     team.claim_task(task.id, session_ref=CODER)
     started = _start(monkeypatch, repo)
-    assert f"asq brief evidence B1 R2 --task {task.id}" in started
+    assert f"rlx brief evidence B1 R2 --task {task.id}" in started
 
 
 def test_the_session_hint_names_the_first_brief_with_a_requirement_not_proven(
@@ -872,7 +872,7 @@ def test_the_session_hint_names_the_first_brief_with_a_requirement_not_proven(
     _start(monkeypatch, repo)
     team.claim_task(task.id, session_ref=CODER)
     started = _start(monkeypatch, repo)
-    assert f"asq brief evidence B2 R1 --task {task.id}" in started, started
+    assert f"rlx brief evidence B2 R1 --task {task.id}" in started, started
     assert "B1 R1" not in started
 
 
@@ -1448,7 +1448,7 @@ def test_with_no_room_for_a_requirement_the_block_is_a_pointer_or_nothing(
         nothing = briefs.session_requirements(store, session, task, budget=40)
     assert pointer.startswith("\n<aisquare-requirements>\n")
     assert pointer.endswith("</aisquare-requirements>") and len(pointer) <= 300
-    assert "`asq brief show B1`" in pointer and "  R1" not in pointer
+    assert "`rlx brief show B1`" in pointer and "  R1" not in pointer
     assert nothing == ""
 
 
@@ -1487,13 +1487,13 @@ def test_no_header_in_the_block_is_left_without_a_requirement(
         # The frame, the first brief whole, and the second's header, not its requirement.
         assert " is linked to B2" in full[4]
         reserved = briefs.record_hint(session.project_id, "t" * len(task.id), "B999999")
-        frame = sum(len(part) for part in (briefs._OPEN, briefs._CLOSE, briefs._MORE, reserved))
+        frame = sum(len(part) for part in (briefs._OPEN, briefs._CLOSE, briefs._more(), reserved))
         budget = frame + 2 + sum(len(line) + 1 for line in full[2:5]) + 10
         block = briefs.session_requirements(store, session, None, budget=budget).splitlines()
 
     assert header in block and requirement in block
     assert not any(" is linked to B2" in line for line in block), block
-    assert "More are linked: `asq brief show` has them all." in block
+    assert "More are linked: `rlx brief show` has them all." in block
 
 
 # --- report retention ----------------------------------------------------------------------

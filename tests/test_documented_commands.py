@@ -751,7 +751,7 @@ _NOT_AN_INVOCATION = (
     ("a tree of CLI commands, not a shell invocation", re.compile(r"^\s*[│├└]")),
     (
         "the line `asq exec` prints about its report, not a command",
-        re.compile(r"^\s*\[asq report "),
+        re.compile(r"^\s*\[(?:asq|rlx) report "),
     ),
     # `…/aisquare` with a WORD after it is an invocation by absolute path, not a
     # path. Without the lookahead this reason silently swallowed a cron
