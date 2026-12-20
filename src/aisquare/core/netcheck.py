@@ -44,8 +44,8 @@ OK: Final = "ok"
 OFFLINE: Final = "offline"
 STALE: Final = "stale"
 PROXIED: Final = "proxied"
-"""Not checked: requests to the host go through a proxy (``HTTPS_PROXY``), which looks the name
-up itself, so what this computer's resolver says of it means nothing."""
+"""Not checked: requests to the host go through a proxy (:func:`agents_proxy`), which looks the
+name up itself, so what this computer's resolver says of it means nothing."""
 STATES: Final = (OK, OFFLINE, STALE, PROXIED)
 SETTLED: Final = (OK, PROXIED)
 """The states nothing waits out: the API is found, or rlx cannot judge it (a proxy's)."""
@@ -80,8 +80,10 @@ NETWORK_WORDS: Final = (
     "Can't reach the API server",
     "No internet route",
     "Connection lost mid-response",
+    "Connection lost before a response",
     "Connection refused",
     "Connection error",
+    "Unable to connect to API. Check your internet connection",
 )
 """What Claude Code says of the same, where a code may be missing."""
 _CODES = re.compile(r"\b(?:" + "|".join(NETWORK_CODES) + r")\b")
@@ -124,27 +126,63 @@ def _system_route(family: int, address: str) -> bool:
     return True
 
 
-def agents_proxy(host: str) -> str | None:
+PROXY_VARIABLES: Final = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY")
+"""The variables an agent's API requests take their proxy from, the first one set, each in either
+case: Claude Code 2.1.353 sent a turn's requests through the proxy any one of them named alone
+(measured; review of NR1, round 3). ``NO_PROXY`` takes a host out of it (:func:`_no_proxy`)."""
+PROXY_NAMES: Final = tuple(
+    name for each in (*PROXY_VARIABLES, "NO_PROXY") for name in (each.lower(), each)
+)
+"""Every name :func:`agents_proxy` reads, in either case."""
+
+
+def agents_proxy(host: str, environ: Mapping[str, str] | None = None) -> str | None:
     """The proxy an agent's requests to ``host`` go through, or ``None`` for direct: the proxy
-    variables alone (``HTTPS_PROXY``/``https_proxy``, ``NO_PROXY`` honoured), which is all
-    Claude Code reads. A proxy set only in the system's own network settings (macOS's, Windows')
-    is not its: ``urlopen``, and so ``core.tls.https_proxy`` for rlx's own requests, would use
-    it, while the agent goes direct and its API's name is this computer's to find (review of
-    NR1, round 2)."""
-    import urllib.request
-
-    proxy = urllib.request.getproxies_environment().get("https")
-    # With a proxy variable set, proxy_bypass reads NO_PROXY from the variables too, everywhere.
-    if not proxy or urllib.request.proxy_bypass(host):
+    variables of ``environ`` (this process's when ``None``) alone, as Claude Code reads them for
+    its API (:data:`PROXY_VARIABLES`, with ``NO_PROXY`` over them). A proxy set only in the
+    system's own network settings (macOS's, Windows') is not its: ``urlopen``, and so
+    ``core.tls.https_proxy`` for rlx's own requests, would use it, while the agent goes direct
+    and its API's name is this computer's to find (review of NR1, round 2)."""
+    source = os.environ if environ is None else environ
+    for name in PROXY_VARIABLES:
+        proxy = source.get(name.lower(), "").strip() or source.get(name, "").strip()
+        if proxy:
+            break
+    else:
         return None
-    return str(proxy)
+    if _no_proxy(host, source.get("no_proxy", "").strip() or source.get("NO_PROXY", "")):
+        return None
+    return proxy
 
 
-def _proxy_for(host: str) -> str | None:
-    """:func:`agents_proxy`, ``None`` when it cannot be read. The suite replaces this
-    (``tests/conftest.py::no_real_dns``)."""
+def _no_proxy(host: str, entries: str) -> bool:
+    """Whether ``NO_PROXY``'s ``entries`` take ``host``, on the API's port (443), out of the
+    proxy, as Claude Code 2.1.353 reads them (measured): entries apart by commas or spaces, ``*``
+    for every host; an entry is the host or a domain it is in, bare or after a ``.`` or ``*.``
+    (``anthropic.com``, ``.anthropic.com``, ``*.anthropic.com``; never ``thropic.com``), and one
+    with a port is for that port alone. Python's own reading (``urllib``'s ``proxy_bypass``)
+    takes commas only, and none of ``*.``, a port or a space between."""
+    name = host.lower().rstrip(".")
+    for entry in re.split(r"[\s,]+", entries.strip().lower()):
+        if entry == "*":
+            return True
+        domain, colon, port = entry.rpartition(":")
+        if colon and port.isdigit():
+            if port != "443":
+                continue
+            entry = domain
+        entry = entry.removeprefix("*.").lstrip(".")
+        if entry and (name == entry or name.endswith(f".{entry}")):
+            return True
+    return False
+
+
+def _proxy_for(host: str, environ: Callable[[], Mapping[str, str]] | None = None) -> str | None:
+    """:func:`agents_proxy` in the environment ``environ`` gives (this process's when ``None``),
+    ``None`` when it cannot be read. The suite replaces this (``tests/conftest.py::no_real_dns``),
+    so ``environ`` is never asked there."""
     try:
-        return agents_proxy(host)
+        return agents_proxy(host, None if environ is None else environ())
     except Exception:  # a proxy setting that does not read is no proxy to judge by
         return None
 
@@ -174,14 +212,16 @@ def api_dns_state(
     host: str = API_HOST,
     controls: Sequence[str] = CONTROL_HOSTS,
     proxy: Callable[[str], str | None] | None = None,
+    environ: Callable[[], Mapping[str, str]] | None = None,
 ) -> NetState:
     """Whether the API at ``host`` can be found from here: :data:`OK` when it has an IPv4
     address, or an IPv6 address this computer can route; :data:`STALE` when it cannot, but a
     control name is found (the outage is over and the resolver still remembers the API as not
     found); :data:`OFFLINE` when nothing is found; :data:`PROXIED`, with nothing looked up, when
-    requests to ``host`` go through a proxy (``proxy``, :func:`_proxy_for`). Each lookup is
+    requests to ``host`` go through a proxy (``proxy``, else :func:`_proxy_for` in the
+    environment ``environ`` gives: ``net_back`` hands it the agents' windows'). Each lookup is
     bounded by ``seconds``; never raises."""
-    if (proxy or _proxy_for)(host):
+    if proxy(host) if proxy is not None else _proxy_for(host, environ):
         return PROXIED
     look = lookup or _system_lookup
     routes = route or _system_route

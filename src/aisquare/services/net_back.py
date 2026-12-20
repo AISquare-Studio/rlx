@@ -18,8 +18,10 @@ service (``service_host.NetPart``) or, where none runs, by the app (``cli.ui.app
   the app, the menu bar and the rows (:data:`STATE_KEY`, :class:`NetRecord`): ``offline``,
   ``stale`` (the Mac still remembers the API as not found, which a DNS flush clears), ``ok``,
   or ``proxied`` (a proxy looks the name up: not judged). A host no live agent uses is dropped,
-  and one whose agent ended a turn well counts as found (:func:`found_by_a_turn`);
-- once an agent's host is ``ok`` on a check newer than its failure, types
+  and so is one an agent's good turn reached while no other agent's failure on it stands
+  (:func:`found_by_a_turn`): the outage can then end, without saying the network is back;
+- once an agent's host is ``ok`` on a check of rlx's own newer than its failure (never on
+  another agent's good turn), types
   :data:`~aisquare.core.netcheck.CONTINUE_LINE` into it: once per failed turn, at most
   :data:`TRIES_PER_LINE` times for one folded line (a block the check cannot see, a
   firewall's, would loop for ever otherwise), never into a pane with a dialog or a draft
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -57,10 +60,23 @@ TICK_SECONDS: Final = 5.0
 """How often the service looks for agents waiting on the network: one read while none does."""
 TRIES_PER_LINE: Final = 3
 """Continues typed for one folded failure line at most; past them the row asks the person."""
-HOLDS_PER_LINE: Final = 12
-"""Looks in a row at a continue in the box that find its pane not ready for the Enter (a
-dialog, a busy pane, someone typing, tmux not answering) before it is the person's: a minute at
-the service's :data:`TICK_SECONDS`. A person's text beside it is theirs at once."""
+HOLD_SECONDS: Final = 60.0
+"""How long a continue in the box may find its pane not ready for the Enter (a dialog, a busy
+pane, someone typing, tmux not answering), from the first look that found it so, before it is
+the person's. A time, not a count of looks: the app ticks faster than the service, and two apps
+faster still. A person's text beside it is theirs at once."""
+TYPING_SECONDS: Final = 120.0
+"""How long a continue taken for typing (``NetWait.taken_at``) stays its typer's. The typing's
+own schedule is about a minute (``delivery.RENDER_WAIT``, ``RE_PRESS`` and ``LAST_WAIT``), and
+slow tmux calls add to it: another ticker (a second app, with no service) leaves it alone till
+then. Past it the typer stopped (the service's restart), and the next tick presses the Enter it
+left."""
+SETTLED_HOLD_SECONDS: Final = 600.0
+"""How long an outage whose every host is found stays open for an agent that is not at its
+prompt but whose network failure stands (a person's retry by hand, the turn rlx's continue
+started). Its turn's end closes it sooner, and a turn that fails again within it is the same
+outage; past it the outage ends, so a turn that never ends (Esc, a restart on the same session)
+cannot keep it open for good."""
 STATE_KEY: Final = "net-state"
 """``team_meta``: the episode's :class:`NetRecord`, as JSON."""
 
@@ -263,23 +279,25 @@ def read_net(store: ContextStore) -> NetRead:
 
 def row_net(agent: FleetAgent, read: NetRead | None) -> tuple[str | None, str | None]:
     """What a row whose turn failed on the network says (``FleetAgentStatus.net`` and its
-    ``detail``). rlx's continue sitting in its box unsent comes first: ``sending`` while rlx
-    presses its Enter (no need yet), ``unsent`` once it gave up (the person presses it). Then,
+    ``detail``). rlx's continue sitting in its box unsent comes first: ``unsent`` once rlx gave
+    up (the person presses it), ``sending`` while rlx presses its Enter (no need yet), which is
+    while its host is found; while the network is down again, what its host's check says. Then,
     by its own API's host, while an outage is open, what the newest check of that host found
     (``offline``: it waits, and the row says so, as no need: rlx picks it up; ``stale``: the
     flush is the person's; ``proxied``: not judged, the person retries it); a host rlx does
     not know, :data:`~aisquare.core.netcheck.UNKNOWN`, and why it is never retried by rlx.
     ``(None, None)`` before a check of its host, and once the outage is over."""
     wait = read.waits.get(agent.session_id or "") if read is not None else None
-    if wait is not None and wait.boxed:
-        if wait.tries >= TRIES_PER_LINE:
-            return netcheck.UNSENT, netcheck.UNSENT_DETAIL
-        return netcheck.SENDING, netcheck.SENDING_DETAIL
+    boxed = wait is not None and wait.boxed
+    if boxed and wait is not None and wait.tries >= TRIES_PER_LINE:
+        return netcheck.UNSENT, netcheck.UNSENT_DETAIL
     host = _api_host_or_none(agent)
+    record = read.record if read is not None else None
+    seen = record.hosts.get(host) if host and record is not None and record.open else None
+    if boxed and (seen is None or seen.state == netcheck.OK):
+        return netcheck.SENDING, netcheck.SENDING_DETAIL  # its Enter is pressed once it answers
     if host is None:
         return netcheck.UNKNOWN, netcheck.UNKNOWN_DETAIL
-    record = read.record if read is not None else None
-    seen = record.hosts.get(host) if record is not None and record.open else None
     if seen is None:
         return None, None
     if seen.state == netcheck.OFFLINE:
@@ -318,18 +336,32 @@ def may_continue(wait: team_service.NetWait) -> bool:
     return wait.tries < TRIES_PER_LINE and (wait.told < wait.count or wait.boxed)
 
 
-def _hosts_in_use(store: ContextStore) -> set[str]:
-    """The API hosts the live agents use (:func:`api_host`), each known one once."""
-    hosts = (_api_host_or_none(agent) for agent in store.live_fleet_agents())
-    return {host for host in hosts if host is not None}
+def _hosts_in_use(store: ContextStore) -> set[str] | None:
+    """The API hosts the live agents use (:func:`api_host`), each known one once; ``None`` when
+    one agent's cannot be read (its slot, for a moment): no host is then known to be unused."""
+    found: set[str] = set()
+    for agent in store.live_fleet_agents():
+        try:
+            host = api_host(agent)
+        except Exception:
+            _log.warning("could not tell where %s's API is", agent.label, exc_info=True)
+            return None
+        if host is not None:
+            found.add(host)
+    return found
 
 
 def found_by_a_turn(store: ContextStore, session_id: str) -> None:
     """``session_id``'s turn ended well (``team.hook_stop``): its API answered. While an outage
-    is open with that agent's host not found, the host counts as found now, whatever a check of
-    it said (rlx's check may not see what the agent goes through: a proxy only it is given, a
-    resolver of its own), so the outage can end and the agents waiting on that host are picked
-    up. One read while no outage is open; in the caller's store session."""
+    is open with that agent's host not found, and no other live agent's network failure on it
+    stands (:func:`_failing_on`), the host leaves the outage, which can then end: rlx's check
+    may not see what the agent goes through (a proxy only it is given, a resolver of its own, a
+    connection that outlived the drop), and nobody is left to pick up there. Nothing more is
+    taken from it. It says nothing of another agent, which may still not find the API: while
+    one's failure stands, the outage, its *Flush DNS* and their tries stay as rlx's own check has
+    them, and only that check saying ``ok`` starts a continue. Nor is the network said to be
+    back: the host was not found, only no longer waited on (review of NR1, round 3). One read
+    while no outage is open; in the caller's store session."""
     raw = store.get_meta(STATE_KEY)
     record = NetRecord.loads(raw)
     if raw is None or record is None or not record.open or record.settled:
@@ -337,10 +369,32 @@ def found_by_a_turn(store: ContextStore, session_id: str) -> None:
     agent = store.fleet_agent_for_session(session_id)
     host = _api_host_or_none(agent) if agent is not None else None
     seen = record.hosts.get(host) if host is not None else None
-    if host is None or seen is None or seen.state in netcheck.SETTLED:
+    if host is None or seen is None or seen.state in netcheck.SETTLED or _failing_on(store, host):
         return
-    hosts = {**record.hosts, host: HostCheck(netcheck.OK, _now())}
+    hosts = {other: check for other, check in record.hosts.items() if other != host}
     store.compare_meta(STATE_KEY, raw, replace(record, hosts=hosts, state=headline(hosts)).dumps())
+
+
+def _failing_on(store: ContextStore, host: str) -> bool:
+    """Whether a live agent's network failure on ``host`` stands (its
+    :data:`~aisquare.services.team.NET_WAIT` mark, which its own good turn removes): one waiting
+    at its prompt, one a person is retrying by hand, one past its tries. An agent whose host
+    cannot be read counts: it may be on this one."""
+    for key, raw in store.list_meta(team_service.NET_WAIT).items():
+        if not raw:
+            continue
+        session_id = key.removeprefix(team_service.NET_WAIT)
+        session = store.get_session(session_id)
+        agent = store.fleet_agent_for_session(session_id)  # a live row only
+        if session is None or session.ended_at is not None or agent is None:
+            continue
+        try:
+            if api_host(agent) == host:
+                return True
+        except Exception:
+            _log.warning("could not tell where %s's API is", agent.label, exc_info=True)
+            return True
+    return False
 
 
 def has_marks(store: ContextStore) -> bool:
@@ -435,19 +489,40 @@ def _now() -> datetime:
 
 
 def _check_host(host: str) -> str:
-    return netcheck.api_dns_state(host=host)
+    return netcheck.api_dns_state(host=host, environ=_windows_environment)
+
+
+def _windows_environment() -> Mapping[str, str]:
+    """The proxy variables an agent's window has (``netcheck.PROXY_NAMES``): the fleet server's
+    global environment, which every window it opens inherits, while one answers; else this
+    process's, which a server it starts takes (``fleet``'s ``PATH`` check reads it so too). The
+    service's own is not the agents': one launchd started has none of the variables the person's
+    shell exports, which the server that shell started holds (review of NR1, round 3)."""
+    from aisquare.services import fleet as fleet_service  # lazy: the hooks import this module
+
+    try:
+        listed = fleet_service.server().run("show-environment", "-g")
+    except Exception:  # no server answers
+        return os.environ
+    held: dict[str, str] = {}
+    for line in listed.splitlines():
+        name, equals, value = line.partition("=")
+        if equals and name in netcheck.PROXY_NAMES:  # `-NAME`, a variable unset, has no `=`
+            held[name] = value
+    return held
 
 
 def tick_net_back(*, check: Check | None = None, pick_up: Continue | None = None) -> Ticked:
     """One look (see the module): ``check`` is one host's state (``netcheck.api_dns_state``),
-    ``pick_up`` types one agent's continue (:func:`continue_agent`). The episode stays open while
-    a network failure rlx may still continue stands (its mark, :func:`may_continue`), so an
-    agent retrying by hand does not start a new one each time, and after that until every host
-    a live agent uses is found again; a host no live agent uses is dropped from it. Of two
-    tickers (two apps and no service) one checks: the check is taken by compare-and-set, and
-    its answer kept by one too, so a person's flush that answered meanwhile is not undone. A
-    continue rlx gave up on whose box the person cleared stops asking them to press Enter
-    (:func:`_box_cleared`). Never raises for a check or a pane: each is the next tick's."""
+    ``pick_up`` types one agent's continue (:func:`continue_agent`). The episode stays open while a
+    network failure rlx may still continue stands (its mark, :func:`may_continue`), so an agent
+    retrying by hand does not start a new one each time, and after that until every host a live
+    agent uses is found again (an agent not at its prompt, for :data:`SETTLED_HOLD_SECONDS` at most
+    once it is); a host no live agent uses is dropped from it. Of two tickers (two apps and no
+    service) one checks: the check is taken by compare-and-set, and its answer kept by one too, so a
+    person's flush that answered meanwhile is not undone. A continue rlx gave up on whose box the
+    person cleared stops asking them to press Enter (:func:`_box_cleared`). Never raises for a check
+    or a pane: each is the next tick's."""
     now = _now()
     with store_session() as store:
         marks = {key: raw for key, raw in store.list_meta(team_service.NET_WAIT).items() if raw}
@@ -475,6 +550,8 @@ def tick_net_back(*, check: Check | None = None, pick_up: Continue | None = None
             }
             if unsettled and due:
                 in_use = _hosts_in_use(store)
+                if in_use is None:  # one agent's host could not be read: drop nothing now
+                    in_use = set(unsettled)
                 if unsettled - in_use:  # no live agent uses it: nothing left to wait out there
                     kept = {
                         h: seen for h, seen in record.hosts.items() if h not in unsettled - in_use
@@ -485,7 +562,9 @@ def tick_net_back(*, check: Check | None = None, pick_up: Continue | None = None
                     raw, record = dropped.dumps(), dropped
                 unsettled &= in_use
                 hosts |= unsettled
-        holding = bool(pending) or _holding(store, {one.key for one in waiting})
+        holding = bool(pending) or (
+            _holding(store, {one.key for one in waiting}) and not _found_for_long(record, now)
+        )
         closes = not hosts and not unsettled and not holding
         if closes and record is not None and live and raw is not None:
             over = replace(record, open=False)  # nobody to continue, and nothing left to find
@@ -539,6 +618,15 @@ def _holding(store: ContextStore, waiting: set[str]) -> bool:
     return False
 
 
+def _found_for_long(record: NetRecord | None, now: datetime) -> bool:
+    """Whether every host of an open outage has been found for :data:`SETTLED_HOLD_SECONDS`, by
+    its newest answer (with no host left, at once)."""
+    if record is None or not record.open or not record.settled:
+        return False
+    newest = max((seen.checked_at for seen in record.hosts.values()), default=None)
+    return newest is None or now - newest >= timedelta(seconds=SETTLED_HOLD_SECONDS)
+
+
 def _box_cleared(one: Waiting) -> None:
     """A continue rlx gave up on (``boxed``, past its tries) whose box the person cleared
     instead of sending it: the row stops asking them to press Enter and says the turn failed,
@@ -552,7 +640,9 @@ def _box_cleared(one: Waiting) -> None:
         _log.warning("could not read %s's input box", one.agent.label, exc_info=True)
         return
     with store_session() as store:
-        store.compare_meta(one.key, one.raw, replace(one.wait, boxed=False, held=0).dumps())
+        store.compare_meta(
+            one.key, one.raw, replace(one.wait, boxed=False, held_since=None).dumps()
+        )
 
 
 def _keep_checks(
@@ -639,7 +729,10 @@ DRAFT_SAID: Final = (
     "open {label}, and press Enter once the box says what you want sent."
 )
 LOST_SAID: Final = (
-    "{label}: rlx's continue never arrived in its box, and no turn has started: open {label} "
+    "{label}: rlx's continue is not in its box, and no turn has started: open {label} to retry."
+)
+LOST_DRAFT_SAID: Final = (
+    "{label}: rlx's continue is not in its box, which holds text rlx did not type: open {label} "
     "to retry."
 )
 
@@ -662,23 +755,26 @@ def continue_agent(one: Waiting) -> bool:
     or whose Enter did not go through (``unsent``), stays taken and ``boxed``: each next tick
     presses its Enter once the pane answers, pasting nothing (``paste=False``). It is the
     person's, and the board and the row say to open the agent and press Enter: past the tries;
-    at once with a person's text beside it; and past :data:`HOLDS_PER_LINE` looks that found its
-    pane not ready for the Enter. A line that never arrived (the box empty once the pane
-    answers) is the person's to retry."""
+    at once with a person's text beside it; and once its pane was not ready for the Enter for
+    :data:`HOLD_SECONDS`. A line that never arrived (the box empty once the pane answers, or
+    holding only a person's text) is the person's to retry. A continue another ticker is typing
+    (taken less than :data:`TYPING_SECONDS` ago) is left to it."""
     from aisquare.services import delivery  # lazy: the hooks import this module
     from aisquare.services import fleet as fleet_service
 
     wait = one.wait
     resend = wait.boxed
-    if not may_continue(wait):
-        return False
+    if not may_continue(wait) or _typing(wait):
+        return False  # past its tries, or another ticker is typing it
     ours = netcheck.CONTINUE_TEXTS
     refused = fleet_service.quiet_prompt_refusal(one.agent, ours=ours, chips=False)
     if refused is not None:
         if resend:
             _boxed_held(one, refused)
         return False  # held: a dialog, a person's draft or a busy pane; the next tick asks again
-    taken_wait = replace(wait, told=wait.count, tries=wait.tries + 1, boxed=True, held=0)
+    taken_wait = replace(
+        wait, told=wait.count, tries=wait.tries + 1, boxed=True, held_since=None, taken_at=_now()
+    )
     taken = taken_wait.dumps()
     with store_session() as store:
         session = store.get_session(one.session.id)
@@ -702,16 +798,17 @@ def continue_agent(one: Waiting) -> bool:
         chips=False,
     )
     typed = done.told.typed
+    left = replace(taken_wait, taken_at=None)  # the typing is over, whatever it did
     said: str | None
     if typed == "yes":
-        _keep_mark(one, taken, replace(taken_wait, boxed=False))
+        _keep_mark(one, taken, replace(left, boxed=False))
         said = TOLD_SAID
     elif typed == "no" and done.in_box:
         # Beside a person's text, or behind a dialog that came up as it went in: theirs.
-        _keep_mark(one, taken, replace(taken_wait, tries=TRIES_PER_LINE))
+        _keep_mark(one, taken, replace(left, tries=TRIES_PER_LINE))
         said = BESIDE_SAID
     elif typed == "no" and resend and done.refused == delivery.NOT_IN_BOX:
-        _keep_mark(one, taken, replace(taken_wait, boxed=False))
+        _keep_mark(one, taken, replace(left, boxed=False))
         said = LOST_SAID  # its box is empty (or another's): the paste never arrived
     elif typed == "no":
         with store_session() as store:  # nothing went in: the next tick may try again
@@ -720,6 +817,7 @@ def continue_agent(one: Waiting) -> bool:
             _boxed_held(one, done.refused or "")
         return False
     else:  # maybe, or unsent: rlx's line may sit in the box; its Enter is pressed next tick
+        _keep_mark(one, taken, left)
         if taken_wait.tries >= TRIES_PER_LINE:
             said = STUCK_SAID
         elif resend:
@@ -731,23 +829,58 @@ def continue_agent(one: Waiting) -> bool:
     return typed == "yes"
 
 
+def _typing(wait: team_service.NetWait) -> bool:
+    """Whether a ticker took ``wait``'s continue for typing less than :data:`TYPING_SECONDS`
+    ago, and so may be typing it still."""
+    taken = wait.taken_at
+    return taken is not None and abs(_now() - taken) < timedelta(seconds=TYPING_SECONDS)
+
+
 def _boxed_held(one: Waiting, why: str) -> None:
-    """A continue in ``one``'s box (``boxed``), whose Enter a look held (``why``): a person's
-    text beside it (``delivery.DRAFT_REFUSED``) makes it theirs at once; any other hold (a
-    dialog, a busy pane, someone typing, tmux not answering), once :data:`HOLDS_PER_LINE` looks
-    in a row found it so. Then rlx stops, and the board and the row say to open the agent and
-    press Enter. By compare-and-set over the mark as read."""
+    """A continue in ``one``'s box (``boxed``), whose Enter a look held (``why``). A person's
+    text in the box (``delivery.DRAFT_REFUSED``) makes it theirs at once: beside rlx's line,
+    the board and the row say to open the agent and press Enter; with none of rlx's words in it
+    (the paste never arrived), that the line never arrived, and the row that the turn failed.
+    Any other hold (a dialog, a busy pane, someone typing, tmux not answering) does once
+    :data:`HOLD_SECONDS` passed since the first look that found it so. Then rlx stops. By
+    compare-and-set over the mark as read."""
     from aisquare.services import delivery  # lazy: the hooks import this module
 
     wait = one.wait
+    now = _now()
+    since = wait.held_since or now
     draft = why == delivery.DRAFT_REFUSED
-    handed = draft or wait.held + 1 >= HOLDS_PER_LINE
-    kept = replace(wait, tries=TRIES_PER_LINE) if handed else replace(wait, held=wait.held + 1)
+    lost = draft and _line_in_box(one) is False
+    handed = draft or now - since >= timedelta(seconds=HOLD_SECONDS)
+    if lost:
+        kept = replace(wait, boxed=False, held_since=None)
+    elif handed:
+        kept = replace(wait, tries=TRIES_PER_LINE, held_since=None)
+    else:
+        kept = replace(wait, held_since=since)
     with store_session() as store:
         if not store.compare_meta(one.key, one.raw, kept.dumps()):
             return  # another ticker, or a new failure folded meanwhile: theirs
-    if handed:
+    if lost:
+        _net_notice(one, LOST_DRAFT_SAID)
+    elif handed:
         _net_notice(one, DRAFT_SAID if draft else STUCK_SAID)
+
+
+def _line_in_box(one: Waiting) -> bool | None:
+    """Whether ``one``'s box holds rlx's continue (any of ``netcheck.CONTINUE_TEXTS``), beside
+    whatever else; ``None`` where it cannot be read. Read only (``fleet.box_text_of``)."""
+    from aisquare.services import fleet as fleet_service  # lazy: the hooks import this module
+
+    try:
+        box = fleet_service.box_text_of(one.agent)
+    except Exception:  # a pane read never takes the tick down
+        _log.warning("could not read %s's input box", one.agent.label, exc_info=True)
+        return None
+    if box is None:
+        return None
+    shown = "".join(box.split())
+    return any("".join(text.split()) in shown for text in netcheck.CONTINUE_TEXTS)
 
 
 def _net_notice(one: Waiting, said: str) -> None:

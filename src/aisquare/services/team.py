@@ -4769,16 +4769,19 @@ class NetWait:
     none), how many continues were typed or their Enter pressed again for the line (``tries``),
     and whether the last continue may sit in the agent's box unsent (``boxed``: taken before
     its paste, kept while tmux did not answer in time or its Enter did not go through), which
-    rlx then sends with an Enter, never typing it again; ``held``, how many looks in a row found
-    that box not ready for its Enter (a dialog, a busy pane, someone typing). A new failure
-    folded into the line clears both: that continue went."""
+    rlx then sends with an Enter, never typing it again; ``held_since``, the first of the looks
+    in a row that found that box not ready for its Enter (a dialog, a busy pane, someone
+    typing); ``taken_at``, when a ticker took the continue to type it, cleared once its typing
+    is over (another ticker leaves it alone meanwhile). A new failure folded into the line
+    clears them all: that continue went."""
 
     seq: int
     count: int = 1
     told: int = 0
     tries: int = 0
     boxed: bool = False
-    held: int = 0
+    held_since: datetime | None = None
+    taken_at: datetime | None = None
 
     def dumps(self) -> str:
         return json.dumps(
@@ -4788,7 +4791,8 @@ class NetWait:
                 "told": self.told,
                 "tries": self.tries,
                 "boxed": self.boxed,
-                "held": self.held,
+                "held_since": _iso_or_none(self.held_since),
+                "taken_at": _iso_or_none(self.taken_at),
             },
             sort_keys=True,
         )
@@ -4806,10 +4810,19 @@ class NetWait:
                 int(data.get("told", 0)),
                 int(data.get("tries", 0)),
                 bool(data.get("boxed", False)),
-                int(data.get("held", 0)),
+                _datetime_or_none(data.get("held_since")),
+                _datetime_or_none(data.get("taken_at")),
             )
         except (ValueError, TypeError, KeyError):
             return None
+
+
+def _iso_or_none(when: datetime | None) -> str | None:
+    return None if when is None else when.isoformat()
+
+
+def _datetime_or_none(raw: object) -> datetime | None:
+    return None if raw is None else datetime.fromisoformat(str(raw))
 
 
 def _record_network_failure(store: ContextStore, session: TeamSession, line: str) -> None:

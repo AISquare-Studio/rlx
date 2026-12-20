@@ -1535,7 +1535,7 @@ def no_real_dns(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(netcheck, "_system_lookup", not_found)
     monkeypatch.setattr(netcheck, "_system_route", lambda _family, _address: False)
     monkeypatch.setattr(netcheck, "_run_flush", refuse)
-    monkeypatch.setattr(netcheck, "_proxy_for", lambda _host: None)
+    monkeypatch.setattr(netcheck, "_proxy_for", lambda _host, _environ=None: None)
 
 
 @pytest.fixture

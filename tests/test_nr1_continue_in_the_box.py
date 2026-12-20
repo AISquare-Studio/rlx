@@ -204,6 +204,34 @@ def test_a_paste_that_never_arrived_is_not_typed_again_and_is_the_person_s_to_re
     assert _row(project, agent) == (None, needs.FAILED, said)
 
 
+def test_a_paste_that_never_arrived_beside_the_person_s_own_text_is_theirs_to_retry(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    when: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """tmux timed out and the paste never ran; meanwhile the person typed into the box. rlx
+    sends nothing, and says its continue never arrived: the row is the turn's failure, not
+    "open it and press Enter" on a line that is not there."""
+    agent = _waiting_coder(tmux, project, when, monkeypatch)
+
+    def lost(pane_id: str, text: str) -> None:
+        raise TmuxTimedOut("tmux did not answer within 2s: paste-buffer")
+
+    monkeypatch.setattr(tmux, "paste", lost)
+    _tick(when)
+    tmux.screens[agent.pane_id] = _box("and then run the tests")
+    _tick(when, 4)
+    assert tmux.typed == []
+    assert _notices(project) == [
+        net_back.MAYBE_SAID.format(label=agent.label),
+        net_back.LOST_DRAFT_SAID.format(label=agent.label),
+    ]
+    said = f"{agent.label}'s turn failed: open it to retry"
+    assert _row(project, agent) == (None, needs.FAILED, said)
+
+
 @pytest.mark.parametrize("left", ["today", "older"])
 def test_its_own_line_found_in_the_box_is_sent_not_typed_beside_itself(
     left: str,
@@ -364,8 +392,9 @@ def test_a_service_stopped_between_the_paste_and_the_enter_presses_it_next_tick(
     when: list[datetime],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The service stops right after the paste, before its Enter (tester-nr1's case): the
-    next tick, from a new service, finds rlx's line in the box and presses its Enter."""
+    """The service stops right after the paste, before its Enter (tester-nr1's case). The line
+    stays its typer's for :data:`net_back.TYPING_SECONDS`; then the next tick, from a new
+    service, finds rlx's line in the box and presses its Enter."""
     agent = _waiting_coder(tmux, project, when, monkeypatch)
     real_keys = tmux.send_keys
 
@@ -379,6 +408,9 @@ def test_a_service_stopped_between_the_paste_and_the_enter_presses_it_next_tick(
     assert tmux.screens[agent.pane_id] == _box(netcheck.CONTINUE_LINE)
     assert _row(project, agent) == (netcheck.SENDING, None, None)
     _tick(when, 3)
+    assert [kind for _pane, kind, _text in tmux.typed] == ["paste"], "its typer's, meanwhile"
+    when[0] += timedelta(seconds=net_back.TYPING_SECONDS)
+    _tick(when)
     assert _pastes(tmux) == [netcheck.CONTINUE_LINE], "pasted once"
     assert [kind for _pane, kind, _text in tmux.typed] == ["paste", "key"]
     assert _notices(project) == [net_back.TOLD_SAID.format(label=agent.label)]
