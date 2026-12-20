@@ -435,6 +435,17 @@ def test_a_chevron_with_nothing_after_it_is_no_empty_input() -> None:
     assert read(["\u203a Ask Codex to do anything", "", STATUS]) == "", "the empty one"
 
 
+def test_the_input_ends_at_its_lower_rule_and_not_at_one_the_text_quotes() -> None:
+    """What Codex draws under its box's lower rule and is no footer is a view: that box is then
+    not the last thing drawn, and nothing is read of it."""
+    read = screen_of(get_adapter("codex")).input_on_screen
+    assert read is not None
+    rule, quoted = "\u2500" * 40, "\u2500" * 20
+    box = [rule, "\u203a push it", f"  {quoted}", "  then tell me", rule]
+    assert read([*box, STATUS]) == f"push it {quoted} then tell me"
+    assert read([*box, *question_view(ASKED, COLOURS, chosen=0, width=40)]) is None
+
+
 def test_a_list_that_fills_the_pane_is_not_taken_for_a_text_it_does_not_hold() -> None:
     """The control: the list in the box is somebody else's, and no part of what was pasted."""
     rows = _filling(OURS["a long list"], 60, 12, [STATUS])
