@@ -30,9 +30,12 @@ A check, not a sandbox: a net for an agent's mistakes, not a wall against a pers
 sight, by design:
 
 - what a script's file runs, unless the same command line writes that file, from a heredoc or an
-  ``echo``, and then runs it: one written by an earlier command is not read;
+  ``echo``, and then runs it by its name: one written by an earlier command, by a block, moved
+  first, or given to a shell as its input is not read;
 - what another interpreter (Python, Perl, ``make``), another machine, or another program's own
-  server runs, and what an alias stands for;
+  server runs, what a runner it does not know is handed (``uv run``), and what an alias stands for;
+- a command handed on by two of the line's functions in turn, and picked pids that went through a
+  function and then a file, or, in a script it reads, through either;
 - a shell's rarer short forms: zsh's condition with its command and no braces, a descriptor
   given by name, a parameter's flags that run its text, arithmetic that evaluates a name's;
 - pids a program copies to a file of its own choosing, and a program's name read from a file;
