@@ -19,7 +19,7 @@ import pytest
 
 from aisquare.cli import watch as watch_ui
 from aisquare.cli.ui import board as board_ui
-from aisquare.core import event_time
+from aisquare.core import event_time, program
 from aisquare.core import store as store_module
 from aisquare.core import tmux as tmux_module
 from aisquare.core.store import store_session
@@ -39,6 +39,7 @@ from tests.test_fleet_service import (
     _coder,
     _command,
     _events,
+    _first_lines,
     _flag,
     _settings,
     _with_transcript,
@@ -156,6 +157,36 @@ def test_three_agents_killed_by_sigterm_come_back_once_resuming_their_sessions(
     # Once: a later look finds nothing to do.
     assert _at(now, killed_at + timedelta(minutes=1)).revived == []
     assert len(tmux.spawned) == started + 3
+
+
+@pytest.mark.parametrize(("ours", "word"), [(True, "rlx"), (False, "aisquare")])
+def test_a_brought_back_agent_is_told_to_run_the_word_hints_print(
+    ours: bool,
+    word: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its first line names the board command as every other line an agent reads does
+    (``program.word``, RX1): ``rlx``, and ``aisquare`` only while another program's ``rlx``
+    comes first on PATH, or none is there."""
+    monkeypatch.setattr(program, "ours_on_path", lambda name: ours)
+    program.word.cache_clear()
+    agent = _transcribed(project, tmp_path)
+    started = len(tmux.spawned)
+    killed_at = NOW + timedelta(minutes=1)
+    now[0] = killed_at
+    _kill(tmux, project, agent)
+
+    assert _at(now, killed_at + timedelta(seconds=20)).back == 1
+    panes = [str(spawned["pane_id"]) for spawned in tmux.spawned[started:]]
+    [said] = [line for pane in panes for line in _first_lines(tmux, pane)]
+    assert "a signal from outside rlx ended you" in said, said
+    assert f"Re-read `{word} board` and `git status`" in said, said
 
 
 def test_a_fleet_killed_whole_is_listed_for_the_needs_scan_and_pushes_nothing(

@@ -716,7 +716,7 @@ def first_line(row: FleetAgent) -> str:
     transcript), so it says nothing of a session."""
     return (
         f"You are {row.label}: a signal from outside rlx ended you (exit {row.exit_status}), "
-        f"and rlx brought you back. Re-read `{prog.PROTOCOL} board` and `git status`, then "
+        f"and rlx brought you back. Re-read `{prog.word()} board` and `git status`, then "
         "continue exactly where you left off without redoing work that is already committed. "
         "Stop processes only by PID, never by name or pattern."
     )
