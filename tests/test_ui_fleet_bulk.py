@@ -784,8 +784,10 @@ def test_no_action_on_many_starts_beside_the_quit_menus_work(
             await settle_page(app, group="nothing-runs-here")
 
         await ask("pause")
+        await settle(app)  # nothing is held yet: its plan is read, and Confirm no longer greyed
         dialog = app.screen
         assert isinstance(dialog, ConfirmBulk), "the premise: it opens with nothing running"
+        assert not _confirm(dialog).disabled, "the premise: it can be confirmed"
         work()
         _confirm(dialog).press()
         await settle_page(app, group="nothing-runs-here")
