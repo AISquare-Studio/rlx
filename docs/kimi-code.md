@@ -766,7 +766,8 @@ harmless command rather than let through one it can't read:
   `mergePullRequest`, `deleteRef`, `updateRef`, or `git/refs` beside `DELETE` or `PATCH`.
   So a commit message or a file written through a here-document is asked about when its
   text spells one of these out;
-- a hook run that fails, when the command names `git` or `gh` at all.
+- a hook run that fails, when the command names `git` or `gh` at all or does any of the
+  above, and a call the hook can't read. The hook refuses these itself, in every mode.
 
 In Never Ask, the refusal of such a command tells the agent to write it plainly, and a plain
 command that does none of the above runs unasked. In `kimi -p` runs, Kimi Code refuses every

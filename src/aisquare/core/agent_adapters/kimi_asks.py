@@ -76,8 +76,8 @@ is not seen. It FAILS CLOSED where it cannot know:
   shell knows (an API path is read as GitHub routes it: its percent-escapes decoded, its
   dot segments taken out as curl takes them, ``repositories/<id>`` a repository's);
   text it cannot split that names ``git``, ``gh`` or an HTTP client; a script nested past
-  :data:`_DEPTH` deep, whatever it holds; a command nested past Python's stack; a hook that
-  fails: each is :data:`UNREAD`, asked about;
+  :data:`_DEPTH` deep, whatever it holds; a command nested past Python's stack: each is
+  :data:`UNREAD`, asked about;
 - a write (``DELETE``, ``PATCH``, ``PUT``, ``POST``) through ``curl``, ``wget`` or ``http`` to
   a URL in a variable, or through ``curl`` to a URL it expands itself (a ``{…}`` set, a
   ``[…]`` range, without ``-g``): :data:`UNREAD_URL`;
@@ -108,7 +108,9 @@ Where it finds one of the above:
   :data:`UNREADABLE`, never taken as Always Ask) or of the home's rule, it refuses too, and
   says which: an ask nobody would see is no ask;
 - where the shell Kimi Code runs it in may be no POSIX shell, it refuses (:func:`shell_unknown`):
-  the mark is a no-op only in one.
+  the mark is a no-op only in one;
+- where the hook itself fails, or cannot read the call Kimi Code sent it, it refuses
+  (:func:`_unmade`): a hook that says nothing lets the call run.
 
 The mark is a no-op in every shell Kimi Code 2.9.0's Bash tool runs a command in, read on its
 source: ``<shell> -c "cd '<cwd>' && <command>"``, the command passed whole (no file, no new
@@ -392,7 +394,8 @@ _ROUGH_PAIRS = (
     (_API_NAMED, _API_WRITE),
     (_API_WRITE, _API_NAMED),
 )
-#: A hook that failed on a payload that names ``git`` or ``gh`` at all refuses it.
+#: A hook that failed on a command that names ``git`` or ``gh`` at all refuses it
+#: (:func:`_unmade`).
 _MENTIONS = re.compile(r"\bgit\b|\bgh\b|git-push", re.IGNORECASE)
 #: How deep it reads a script inside a script (``eval``, ``sh -c``, ``$(…)``, ``find -exec``):
 #: past it, it reads no further and asks (:data:`UNREAD`), whatever the text holds.
@@ -2400,18 +2403,21 @@ def session_modes(home: Path, session_id: str) -> dict[str, str] | None:
     :data:`UNREADABLE` (its mode unknown, never Always Ask) is what it records for a session
     whose agents' folder it cannot list or that has no agent folder, an agent folder with no
     journal it can read (none, a dangling link, one it cannot open), a ``permission.set_mode``
-    line cut short with none whole after it, and a mode by any other name (one a later Kimi
-    Code may add)."""
+    line cut short with none whole after it, a mode by any other name (one a later Kimi
+    Code may add), and anything whose reading raises, whatever it raises."""
     if not _SESSION_ID.fullmatch(session_id):
         return None
-    sessions = sorted((home / "sessions").glob(f"*/{session_id}"))
+    try:
+        sessions = sorted((home / "sessions").glob(f"*/{session_id}"))
+    except Exception:
+        return {session_id: UNREADABLE}
     if not sessions:
         return None
     modes: dict[str, str] = {}
     for session in sessions:
         try:
             agents = sorted(entry for entry in (session / "agents").iterdir() if entry.is_dir())
-        except OSError:
+        except Exception:
             agents = []
         if not agents:  # a folder it cannot list, or no agent: no journal it could read
             modes[f"{session.name}/agents"] = UNREADABLE
@@ -2434,12 +2440,12 @@ def _agreed(was: str | None, mode: str) -> str:
 
 def _journal_modes(agent: Path) -> dict[str, str]:
     """The modes ``agent``'s ``wire.jsonl`` sets, by agent id: the last, but Never Ask once set
-    (:func:`session_modes`)."""
-    from aisquare.core import regular_files  # the standard library's weight
-
+    (:func:`session_modes`). :data:`UNREADABLE` whole where reading it raises anything."""
     modes: dict[str, str] = {}
     cut = False  # the last line that names permission.set_mode is no whole record
     try:
+        from aisquare.core import regular_files  # the standard library's weight
+
         opened = regular_files.open_regular(agent / "wire.jsonl")  # a pipe: refused, not waited on
         with io.TextIOWrapper(opened, encoding="utf-8", errors="replace") as lines:
             for line in lines:
@@ -2458,8 +2464,8 @@ def _journal_modes(agent: Path) -> dict[str, str]:
                 if modes.get(key) != "auto":  # Never Ask holds: no later line loosens it
                     modes[key] = known
                 cut = False
-    except OSError:
-        return {agent.name: UNREADABLE}  # none, a dangling link, or one it cannot open
+    except Exception:  # none, a dangling link, one it cannot open, or a line it cannot read
+        return {agent.name: UNREADABLE}
     if cut and modes.get(agent.name) != "auto":
         modes[agent.name] = UNREADABLE
     return modes
@@ -2468,16 +2474,17 @@ def _journal_modes(agent: Path) -> dict[str, str]:
 def rule_missing(home: Path) -> str | None:
     """Why ``home``'s ``config.toml`` would not make Kimi Code ask about :data:`MARK`, or
     ``None`` where its ``[[permission.rules]]`` hold :data:`ASK_RULE` and Kimi Code reads them
-    (a section it cannot validate is ignored whole)."""
-    from aisquare.core import regular_files  # the standard library's weight
-
+    (a section it cannot validate is ignored whole). A file whose reading raises anything
+    cannot be read: rlx cannot be sure of it."""
     path = home / "config.toml"
     try:
+        from aisquare.core import regular_files  # the standard library's weight
+
         data = tomllib.loads(regular_files.read_regular_text(path))  # a pipe: refused at once
     except FileNotFoundError:
         return f"{path} does not exist"
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
-        return f"{path} cannot be read ({exc})"
+    except Exception as exc:  # no TOML, or more than its parser takes
+        return f"{path} cannot be read ({str(exc) or type(exc).__name__})"
     permission = data.get("permission")
     rules = permission.get("rules") if isinstance(permission, dict) else None
     if not isinstance(rules, list):
@@ -2506,10 +2513,10 @@ def _invalid_rule(rule: object) -> str | None:
     """What makes Kimi Code's schema refuse ``rule`` (``permissionRuleSchema.ts``), or None."""
     if not isinstance(rule, dict):
         return "is not a table"
-    if rule.get("decision") not in {"allow", "deny", "ask"}:
+    if rule.get("decision") not in ("allow", "deny", "ask"):  # by ==: it may be a list
         return f"has decision {rule.get('decision')!r}"
     scope = rule.get("scope", "user")
-    if scope not in {"turn-override", "session-runtime", "project", "user"}:
+    if scope not in ("turn-override", "session-runtime", "project", "user"):
         return f"has scope {scope!r}"
     pattern = rule.get("pattern")
     if not isinstance(pattern, str) or not pattern.strip():
@@ -2695,8 +2702,9 @@ def _watchdog(seconds: float, replying: threading.Lock) -> threading.Timer:
 
 def main(argv: Sequence[str]) -> int:
     """``aisquare hook kimi-asks [--config-dir <home>]``: the payload on stdin, the reply on
-    stdout. Exits 0 always: a reply it cannot make lets the call run, as Kimi Code would. At
-    :data:`WATCHDOG_SECONDS` it refuses, whatever it is doing (:func:`_watchdog`)."""
+    stdout. Exits 0 always: where it cannot make its reply, it refuses what may matter
+    (:func:`_unmade`), and a payload it cannot read. At :data:`WATCHDOG_SECONDS` it refuses,
+    whatever it is doing (:func:`_watchdog`)."""
     replying = threading.Lock()
     timer = _watchdog(WATCHDOG_SECONDS, replying)
     try:
@@ -2706,7 +2714,8 @@ def main(argv: Sequence[str]) -> int:
         timer.cancel()
 
 
-def _main(argv: Sequence[str], replying: threading.Lock) -> int:
+def _home_named(argv: Sequence[str]) -> Path | None:
+    """The Kimi Code home ``--config-dir`` names, or ``None``."""
     home: Path | None = None
     args = list(argv)
     for at, word in enumerate(args):
@@ -2714,19 +2723,43 @@ def _main(argv: Sequence[str], replying: threading.Lock) -> int:
             home = Path(args[at + 1]).expanduser()
         elif word.startswith("--config-dir="):
             home = Path(word.split("=", 1)[1]).expanduser()
+    return home
+
+
+def _unmade(payload: Mapping[str, Any], why: str) -> dict[str, Any] | None:
+    """The reply to a call whose own reply raised (``why``), from the call alone, with no file
+    read: a command :func:`findings` finds anything in, or that names ``git`` or ``gh`` at all
+    (:data:`_MENTIONS`), is refused, as is a read-only agent's file-writing tool; any other
+    runs. It asks the command Kimi Code would run, never the payload's own text, where JSON
+    spells it another way. A call it cannot tell that of is refused too."""
     try:
-        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-        payload = json.loads(raw) if raw.strip() else {}
-    except (OSError, ValueError):
-        return 0
-    if not isinstance(payload, dict):
-        return 0
+        tool = payload.get("tool_name")
+        if tool in WRITE_TOOLS:
+            return _refuse_write(str(tool)) if read_only(os.environ) else None
+        tool_input = payload.get("tool_input")
+        command = tool_input.get("command") if isinstance(tool_input, dict) else None
+        if tool != "Bash" or not isinstance(command, str):
+            return None  # nothing Kimi Code would run in a shell
+        found = findings(command) or ((UNREAD,) if _MENTIONS.search(command) else ())
+    except Exception:
+        found = (UNREAD,)
+    return _refuse(" and ".join(found), why) if found else None
+
+
+def _main(argv: Sequence[str], replying: threading.Lock) -> int:
+    reply: dict[str, Any] | None
     try:
-        reply = decide(payload, home)
-    except Exception as exc:  # a reply it could not make: refused where it may matter
-        reply = _refuse(UNREAD, f"rlx's hook failed ({type(exc).__name__}: {exc})")
-        if not _MENTIONS.search(raw):
-            reply = None
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
+        if not isinstance(payload, dict):
+            raise ValueError("it is no JSON object")
+    except Exception as exc:  # what Kimi Code would run, rlx cannot tell
+        said = f"{type(exc).__name__}: {exc}"
+        reply = _refuse(UNREAD, f"rlx's hook could not read the call Kimi Code sent it ({said})")
+    else:
+        try:
+            reply = decide(payload, _home_named(argv))
+        except Exception as exc:
+            reply = _unmade(payload, f"rlx's hook failed ({type(exc).__name__}: {exc})")
     replying.acquire()  # held to the end: the watchdog's refusal comes first, or never
     if reply is not None:
         # ASCII alone, escapes for the rest: a Windows pipe in its ANSI code page takes it

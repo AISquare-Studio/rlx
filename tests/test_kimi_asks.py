@@ -21,6 +21,7 @@ import subprocess
 import sys
 import time
 import tomllib
+from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -558,25 +559,192 @@ def test_a_compound_or_unread_command_is_asked_where_a_person_answers_and_refuse
         assert "written plainly" in reason and "no $variable" in reason
 
 
+def _replied(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    sent: dict[str, Any] | bytes,
+    home: Path | None = None,
+) -> dict[str, Any] | None:
+    """The hook's reply to what Kimi Code ``sent`` it, through its ``main``: ``None`` for none,
+    which lets the call run."""
+    raw = sent if isinstance(sent, bytes) else json.dumps(sent).encode()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw)))
+    assert kimi_asks.main([] if home is None else ["--config-dir", str(home)]) == 0
+    out = capsys.readouterr().out
+    return json.loads(out) if out else None
+
+
+#: Commands rlx asks about, in each shape a tool call may carry one: alone, under another line,
+#: indented, and with no ``git`` or ``gh`` in it.
+ASKED_SHAPES = (
+    "git push --force origin main",
+    "cd repo\ngit push --force origin main",
+    "cd repo &&\n\tgit push --force origin main",
+    "curl -X PUT https://api.github.com/repos/o/r/pulls/1/merge",
+)
+#: Commands that run unasked, in the same shapes.
+PLAIN_SHAPES = (
+    "ls -la",
+    "git status",
+    "git push origin feature",
+    "cd repo\ngit push origin feature",
+)
+
+
 def test_a_hook_that_fails_refuses_whatever_names_git_or_gh(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A reply it could not make (a bug, a surprise in the payload) refuses a command that
-    names ``git`` or ``gh`` at all, and lets the rest run, as a hook that is not there would."""
+    names ``git`` or ``gh`` at all, or that it asks about, however it is written, and lets the
+    rest run, as a hook that is not there would. It reads the command, and nothing beside it."""
 
     def broken(payload: Any, home: Any) -> None:
         raise RuntimeError("a fixture's fault")
 
     monkeypatch.setattr(kimi_asks, "decide", broken)
-    for command, refused in (("git status", True), ("gh pr view", True), ("ls -la", False)):
-        stdin = io.TextIOWrapper(io.BytesIO(json.dumps(_payload(command)).encode()))
-        monkeypatch.setattr(sys, "stdin", stdin)
-        assert kimi_asks.main([]) == 0
-        out = capsys.readouterr().out
-        if refused:
-            assert "a fixture's fault" in _refused(json.loads(out)), command
-        else:
-            assert out == "", command
+    for command in (
+        "git status",
+        "gh pr view",
+        "ls\ngit status",
+        "ls\n\tgh pr view",
+        *ASKED_SHAPES,
+    ):
+        reply = _replied(monkeypatch, capsys, _payload(command))
+        assert "a fixture's fault" in _refused(reply), command
+    for command in ("ls -la", "cd repo\n\tls", "curl https://example.com"):
+        beside = {**_payload(command), "cwd": "/work/git"}
+        assert _replied(monkeypatch, capsys, beside) is None, command
+
+
+def test_a_hook_that_fails_still_keeps_a_read_only_agent_from_writing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken(payload: Any, home: Any) -> None:
+        raise RuntimeError("a fixture's fault")
+
+    monkeypatch.setattr(kimi_asks, "decide", broken)
+    write = {**_payload("x", tool="Write"), "tool_input": {"path": "a.md", "content": "git push"}}
+    monkeypatch.delenv(kimi_asks.READ_ONLY_ENV, raising=False)
+    assert _replied(monkeypatch, capsys, write) is None
+    monkeypatch.setenv(kimi_asks.READ_ONLY_ENV, "1")
+    assert "read-only" in _refused(_replied(monkeypatch, capsys, write))
+
+
+def test_a_hook_whose_reading_of_the_command_fails_too_refuses_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def broken(command: str) -> None:
+        raise RuntimeError("a fixture's fault")
+
+    monkeypatch.setattr(kimi_asks, "findings", broken)
+    reply = _replied(monkeypatch, capsys, _payload("ls -la"), _home(tmp_path, "yolo"))
+    assert "a fixture's fault" in _refused(reply)
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [b"", b"{", b"[]", b'"git"', b"null", b"[" * 100_000, b'{"a":' * 100_000, b"1" * 5_000],
+    ids=["nothing", "cut", "a list", "text", "null", "deep lists", "deep objects", "a long number"],
+)
+def test_a_call_it_cannot_read_is_refused(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], sent: bytes
+) -> None:
+    """What Kimi Code would run is then unknown, and a hook that says nothing lets it run."""
+    reason = _refused(_replied(monkeypatch, capsys, sent))
+    assert "could not read the call Kimi Code sent it" in reason
+
+
+def _no_reader(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from aisquare import core
+
+    monkeypatch.delattr(core, "regular_files", raising=False)
+    monkeypatch.setitem(sys.modules, "aisquare.core.regular_files", None)
+
+
+def _add_to(name: str, text: str) -> Callable[[Path, pytest.MonkeyPatch], None]:
+    def damage(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        [path] = home.glob(name)
+        path.write_text(text + path.read_text(encoding="utf-8") + text, encoding="utf-8")
+
+    return damage
+
+
+_WIRE = "sessions/*/*/agents/main/wire.jsonl"
+_DEEP = "[" * 100_000
+#: What makes a reader of the hook raise, with the modes whose answer reads it.
+DAMAGE: dict[str, tuple[Callable[[Path, pytest.MonkeyPatch], None], tuple[str, ...]]] = {
+    "a journal line nested too deep": (
+        _add_to(_WIRE, f"{_DEEP}permission.set_mode\n"),
+        ("manual", "yolo", "auto"),
+    ),
+    "a journal line with too long a number": (
+        _add_to(_WIRE, f'{{"permission.set_mode": {"9" * 5_000}}}\n'),
+        ("manual", "yolo", "auto"),
+    ),
+    "a config.toml with too long a number": (
+        lambda home, _: _config(home, f"n = {'9' * 5_000}\n"),
+        ("manual", "yolo"),
+    ),
+    "a config.toml nested too deep": (
+        lambda home, _: _config(home, f"n = {_DEEP}\n"),
+        ("manual", "yolo"),
+    ),
+    "a rule whose decision is a list": (
+        lambda home, _: _config(
+            home, '[[permission.rules]]\ndecision = ["ask"]\npattern = "Read"\n', last=True
+        ),
+        ("manual", "yolo"),
+    ),
+    "no module to read a file with": (_no_reader, ("manual", "yolo", "auto")),
+}
+
+
+def _config(home: Path, text: str, last: bool = False) -> None:
+    """``text`` in the home's ``config.toml``, before what it holds, or after (``last``)."""
+    path = home / "config.toml"
+    held = path.read_text(encoding="utf-8")
+    path.write_text(f"{held}\n{text}" if last else text + held, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("name", "mode"), [(name, mode) for name, (_, modes) in DAMAGE.items() for mode in modes]
+)
+def test_a_reader_that_raises_refuses_every_command_it_asks_about(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    name: str,
+    mode: str,
+) -> None:
+    """Whatever a file of the home makes its reader raise, the hook cannot tell that anyone
+    would be asked: a command it asks about is refused in every mode, in every shape, and one
+    it does not ask about runs. The reader itself says so: the hook has not failed."""
+    home = _home(tmp_path, mode)
+    DAMAGE[name][0](home, monkeypatch)
+    for command in ASKED_SHAPES:
+        reason = _refused(_replied(monkeypatch, capsys, _payload(command), home))
+        assert "rlx's hook failed" not in reason, command
+    for command in PLAIN_SHAPES:
+        assert _replied(monkeypatch, capsys, _payload(command), home) is None, command
+
+
+def test_a_home_it_cannot_look_in_refuses_every_command_it_asks_about(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    nobodys = Path("~no-such-user-of-this-machine") / "kimi"
+    for command in ASKED_SHAPES:
+        assert _refused(_replied(monkeypatch, capsys, _payload(command), nobodys)), command
+    home = _home(tmp_path, "yolo")
+
+    def broken(self: Path, pattern: str) -> None:
+        raise ValueError("a fixture's fault")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "glob", broken)
+        assert kimi_asks.session_modes(home, SESSION) == {SESSION: kimi_asks.UNREADABLE}
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "iterdir", lambda self: broken(self, ""))
+        assert kimi_asks.UNREADABLE in (kimi_asks.session_modes(home, SESSION) or {}).values()
 
 
 def test_a_mark_the_agent_wrote_itself_is_no_way_past(tmp_path: Path) -> None:
