@@ -44,6 +44,12 @@ Known limits of the input box's reading (GS1, measured on 2.1.352), rare sizes a
   tell its own tell there (:func:`cut_box`): it stays in the box unsent, and holds the tells and
   stops after it until it is sent or cleared, or the agent stopped with ``--force``;
 - so does a tell holding a control character Claude Code writes out (U+0001 as ``^A``);
+- a tell refused at the owner's scrolled draft that ends in a dialog's rows (``\u276f 1. Yes``,
+  ``2. No``, ``Esc to cancel``) names "a menu of choices rlx can't name", or, in a pane of 11 rows
+  or fewer, "a numbered choice" or "a dialog waiting for Enter or Esc" with "close it with Esc"
+  (and Esc twice clears a draft), not the draft: nothing is typed, and the stop, the pause and the
+  captain's Enter give the draft's reason; the 9-row jam above names rlx's own tell "a menu of
+  choices" the same way;
 - a pane of 13 rows or fewer draws no mode row, so in a light theme Claude Code's own suggestion
   there reads as text rlx cannot tell, and is held;
 - in such a pane, or a narrow one, a background agent's view may show no sign of one once

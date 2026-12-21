@@ -3416,14 +3416,14 @@ def test_every_role_is_told_what_the_faint_text_is_and_how_to_read_a_pane(role: 
     pane, saying which is which or that it cannot tell, never raw ``tmux capture-pane``. Its
     command names the session's project, as every cycle's does."""
     cycle = " ".join(
-        harness.role_cycle(role, "abcd1234", fleet=lambda verb: f"aisquare fleet {verb} -P amber")
+        harness.role_cycle(role, "abcd1234", fleet=lambda verb: f"rlx fleet {verb} -P amber")
     )
     assert (
         "Faint or grey text after the \u276f in a Claude Code input box is Claude Code's own "
         "suggestion or hint, not the owner's words."
     ) in cycle
     assert (
-        "`aisquare fleet peek -P amber <label>`, which says which is which (or that it cannot "
+        "`rlx fleet peek -P amber <label>`, which says which is which (or that it cannot "
         "tell), not raw `tmux capture-pane`."
     ) in cycle
 
