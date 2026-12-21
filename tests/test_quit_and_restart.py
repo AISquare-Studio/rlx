@@ -776,6 +776,29 @@ def test_another_process_s_stop_is_seen_and_nothing_is_kept(crew: Crew) -> None:
     assert quit_choices.stop_agents().count == 5, "the question holds no lock"
 
 
+def test_the_turn_holds_the_revive_whoever_takes_it_this_app_included(crew: Crew) -> None:
+    """PK1's revive brings no agent back while a stop, restart or return of every agent runs:
+    another process's, and this one's, from any of its threads (``another_works`` leaves this
+    app's own out). The asking keeps nothing: the turn is there to take after it."""
+    from aisquare.services import revive
+
+    assert not fleet_service.quit_under_way()
+    with another_rlx_s_turn():
+        assert fleet_service.quit_under_way()
+        assert revive.held_now() == revive.QUIT_WHY
+    with quit_choices._one_at_a_time():
+        assert fleet_service.quit_under_way() and not quit_choices.another_works()
+        seen: list[bool] = []
+        beside = threading.Thread(target=lambda: seen.append(fleet_service.quit_under_way()))
+        beside.start()
+        beside.join(timeout=30)
+        assert seen == [True], "from another thread of this app"
+    assert not fleet_service.quit_under_way()
+    assert revive.held_now() is None
+    with quit_choices._one_at_a_time():
+        pass
+
+
 def test_the_captain_waits_and_comes_back_as_the_rest_do(
     crew: Crew, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1049,8 +1072,9 @@ def test_no_killed_agent_is_revived_while_the_agents_stop(
     choice: str,
 ) -> None:
     """rlx's revive of an agent killed from outside (PK1's ``services.revive``, a stand-in
-    here) is held before the first agent is told to exit, and for its minute's tail once all
-    have stopped. An agent that is refused the stop holds nothing."""
+    here) is held before the first agent is told to exit, again once the shutdown it runs has
+    left its own minute's hold, and for its minute's tail once all have stopped. An agent that
+    is refused the stop holds nothing."""
     exits = len(tmux.typed)
     held: list[tuple[str, float, bool]] = []
 
@@ -1075,7 +1099,11 @@ def test_no_killed_agent_is_revived_while_the_agents_stop(
 
     run()
 
-    assert held == [("shutting down", 600.0, False), ("shutting down", 60.0, True)]
+    assert held == [
+        ("shutting down", 600.0, False),
+        ("shutting down", 600.0, True),
+        ("shutting down", 60.0, True),
+    ]
 
 
 def test_the_revive_of_this_rlx_is_held_once_the_agents_have_stopped(crew: Crew) -> None:
@@ -1149,6 +1177,180 @@ def test_no_agent_the_quit_stopped_is_revived_once_its_hold_has_passed(
         with store_session() as store:
             live = [(row.project_id, row.label) for row in store.live_fleet_agents()]
         assert len(live) == (5 if by == "the restart" else 0) == len(set(live))
+
+
+def _killed_from_outside(crew: Crew, tmux: FakeTmux, *roles: str) -> int:  # noqa: F811
+    """The agents in ``roles`` ended by SIGTERM from outside rlx, and the listings record it:
+    how many."""
+    killed = [agent for agent in crew.agents.values() if agent.role in roles]
+    for agent in killed:
+        tmux.die(agent.pane_id, 128 + 15)
+    for where in (crew.fleet.alpha, crew.fleet.beta):
+        fleet_service.list_agents(where)
+    return len(killed)
+
+
+def _server_ends_or_runs_on(monkeypatch: pytest.MonkeyPatch, server: str) -> None:
+    """``runs on``: this rlx runs in a window of its own server, which the stop leaves."""
+    monkeypatch.setattr(quit_choices, "server_pid", lambda srv=None: None)
+    if server == "runs on":
+
+        def inside(*args: Any, **kwargs: Any) -> None:
+            raise fleet_service.InsideTheFleet("… Nothing was touched: detach …")
+
+        monkeypatch.setattr(fleet_service, "_refuse_from_inside", inside)
+
+
+def _live() -> list[str]:
+    with store_session() as store:
+        return sorted(row.label for row in store.live_fleet_agents())
+
+
+@pytest.mark.parametrize("server", ["ends", "runs on"])
+@pytest.mark.parametrize("when", ["before its first restart", "between two restarts"])
+def test_a_revive_under_way_as_the_stop_begins_starts_nothing_after_it(
+    crew: Crew,
+    tmux: FakeTmux,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    when: str,
+    server: str,
+) -> None:
+    """Both coders were killed from outside rlx, and the revive's look is bringing them back
+    when the person's *Quit rlx and stop agents* runs: before the look's first restart, or
+    between its two. The look read the hold before the stop began. It reads it again before
+    each restart, so nothing starts after the stop, whether rlx's server ends or runs on, and
+    nothing runs once the stop is over."""
+    from aisquare.services import revive
+
+    assert _killed_from_outside(crew, tmux, "coder") == 2
+    _server_ends_or_runs_on(monkeypatch, server)
+    stops: list[quit_choices.Stopped] = []
+
+    def stop() -> None:
+        if not stops:
+            stops.append(quit_choices.stop_agents())
+
+    work_over = revive._work_over
+
+    def stop_first(statuses: Any) -> Any:  # once the look has found them due
+        if when == "before its first restart":
+            stop()
+        return work_over(statuses)
+
+    def restart(*args: Any, **kwargs: Any) -> Any:
+        receipt = fleet_service.restart(*args, **kwargs)
+        if when == "between two restarts":
+            stop()
+        return receipt
+
+    monkeypatch.setattr(revive, "_work_over", stop_first)
+    look = revive.look_for_killed(
+        now=datetime.now(UTC) + revive.AFTER * 2, restart=restart, with_live=True
+    )
+
+    assert stops and not stops[0].left, "the stop ran, and stopped everything it found"
+    assert _live() == [], "nothing runs after the stop"
+    assert look.back == (1 if when == "between two restarts" else 0)
+    assert look.held == revive.SHUTDOWN_HOLD_WHY, "the stop's hold, read again"
+
+
+@pytest.mark.parametrize("server", ["ends", "runs on"])
+@pytest.mark.parametrize("met", ["its turn", "its end"])
+def test_the_menu_bar_s_stop_beside_the_service_s_revive_leaves_nothing_running(
+    crew: Crew,
+    tmux: FakeTmux,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    met: str,
+    server: str,
+) -> None:
+    """Two threads, as the service's revive and the person's menu bar run them: every agent but
+    the managers was killed from outside rlx, and the stop begins once the look has brought the
+    first back. The look's next restart meets the stop either as it has taken rlx's turn with
+    no hold yet (``its turn``), or once it is over (``its end``). Either way nothing more
+    starts, and nothing runs after the stop."""
+    from aisquare.services import revive
+
+    wait = 30.0
+    assert _killed_from_outside(crew, tmux, "coder", "reviewer") == 3
+    _server_ends_or_runs_on(monkeypatch, server)
+    first_back, stop_met, look_over = threading.Event(), threading.Event(), threading.Event()
+    hold = quit_choices._hold_the_revives
+
+    def at_its_turn(*, ending: bool = False) -> None:
+        if met == "its turn" and not stop_met.is_set():
+            stop_met.set()
+            look_over.wait(wait)  # the look's next restart, before this stop holds revives
+        hold(ending=ending)
+
+    def restart(*args: Any, **kwargs: Any) -> Any:
+        receipt = fleet_service.restart(*args, **kwargs)
+        if not first_back.is_set():
+            first_back.set()
+            stop_met.wait(wait)
+        return receipt
+
+    looks: list[Any] = []
+    stops: list[quit_choices.Stopped] = []
+
+    def service() -> None:
+        try:
+            moment = datetime.now(UTC) + revive.AFTER * 2
+            looks.append(revive.look_for_killed(now=moment, restart=restart, with_live=True))
+        finally:
+            look_over.set()
+
+    def menu_bar() -> None:
+        try:
+            if first_back.wait(wait):
+                stops.append(quit_choices.stop_agents())
+        finally:
+            stop_met.set()
+
+    monkeypatch.setattr(quit_choices, "_hold_the_revives", at_its_turn)
+    threads = [threading.Thread(target=service), threading.Thread(target=menu_bar)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(wait * 4)
+    assert not any(thread.is_alive() for thread in threads)
+
+    assert stops and looks, "both ran"
+    assert _live() == [], "nothing runs after the stop"
+    assert looks[0].back == 1, "the first, before the stop: no more"
+    turn = met == "its turn"
+    assert looks[0].held == (revive.QUIT_WHY if turn else revive.SHUTDOWN_HOLD_WHY)
+
+
+@pytest.mark.parametrize("server", ["ends", "runs on"])
+def test_the_stop_s_own_hold_outlasts_the_minute_its_shutdown_leaves(
+    crew: Crew,
+    monkeypatch: pytest.MonkeyPatch,
+    server: str,
+) -> None:
+    """The stop holds revives for longer than any stop takes, and ``fleet.shutdown``, which it
+    runs, ends with its own minute's hold. That minute is not the stop's: once the shutdown and
+    the server's end are behind it the hold still has more than a minute to go, and only the
+    stop's own end leaves its minute's tail."""
+    from aisquare.services import revive
+
+    _server_ends_or_runs_on(monkeypatch, server)
+    past_a_minute: list[bool] = []
+    waiting_or_none = quit_choices._waiting_or_none
+
+    def read_then(result: quit_choices.Stopped) -> Any:  # as the stop begins, and before its end
+        with store_session() as store:
+            later = datetime.now(UTC) + revive.SHUTDOWN_TAIL * 2
+            past_a_minute.append(revive.revive_held(store, later) is not None)
+        return waiting_or_none(result)
+
+    monkeypatch.setattr(quit_choices, "_waiting_or_none", read_then)
+    quit_choices.stop_agents()
+
+    assert past_a_minute == [True, True]
+    with store_session() as store:
+        now = datetime.now(UTC)
+        assert revive.revive_held(store, now) == revive.SHUTDOWN_HOLD_WHY
+        assert revive.revive_held(store, now + revive.SHUTDOWN_TAIL * 2) is None, "its tail"
 
 
 # --- Restart agents ------------------------------------------------------------------------------

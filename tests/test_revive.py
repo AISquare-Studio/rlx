@@ -783,6 +783,126 @@ def test_no_agent_comes_back_while_a_hold_is_in_force(
     assert _at(now, NOW + timedelta(seconds=61)).back == 1, "the hold over, it comes back"
 
 
+def _no_start_under_way() -> bool:
+    return not fleet_service.starts_under_way(datetime.now(UTC) - timedelta(minutes=5))
+
+
+def test_a_hold_taken_as_a_revive_starts_stops_it_before_its_window_opens(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shutdown or rlx's quit that begins after the look last read the hold, while the
+    restart is on its way (its last check, ``before_stop``): the start is refused as its window
+    is about to open. Nothing starts, its launch record goes, so a quit waits on no start under
+    way, and the row is given back untried: the look once the hold has passed brings it
+    back."""
+    agent = _transcribed(project, tmp_path)
+    monkeypatch.setattr(revive, "_now", lambda: NOW)
+    _kill(tmux, project, agent)
+    started = len(tmux.spawned)
+    still_to_restart = fleet_service._still_to_restart
+
+    def a_stop_begins(row: fleet_service.BulkRow) -> None:
+        still_to_restart(row)
+        revive.hold_revives(revive.SHUTDOWN_HOLD_WHY, seconds=60)
+
+    monkeypatch.setattr(fleet_service, "_still_to_restart", a_stop_begins)
+    look = _at(now, NOW + timedelta(seconds=20))
+
+    assert look.held == revive.SHUTDOWN_HOLD_WHY and look.revived == []
+    assert len(tmux.spawned) == started and _no_start_under_way()
+    with store_session() as store:
+        assert agent.id not in revive.revive_marks(store), "given back untried"
+    monkeypatch.setattr(fleet_service, "_still_to_restart", still_to_restart)
+    assert _at(now, NOW + timedelta(seconds=61)).back == 1, "the hold over, it comes back"
+
+
+def test_a_hold_taken_during_a_batch_leaves_the_rest_of_it_untried(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The look reads the hold again before each restart of its batch, whatever restarts it: a
+    hold taken once the first is back leaves the second untried, given back for the look after
+    the hold, which brings it back."""
+    agents = [_transcribed(project, tmp_path), _transcribed(project, tmp_path)]
+    monkeypatch.setattr(revive, "_now", lambda: NOW)
+    _kill(tmux, project, *agents)
+    asked: list[str] = []
+
+    def restart(*args: Any, agent_id: str, **kwargs: Any) -> Any:
+        asked.append(agent_id)
+        revive.hold_revives(revive.SHUTDOWN_HOLD_WHY, seconds=60)
+
+    now[0] = NOW + timedelta(seconds=20)
+    look = revive.look_for_killed(now=now[0], restart=restart)
+
+    assert len(asked) == 1 and look.back == 1 and look.held == revive.SHUTDOWN_HOLD_WHY
+    (untried,) = (agent.id for agent in agents if agent.id != asked[0])
+    with store_session() as store:
+        assert untried not in revive.revive_marks(store), "given back untried"
+    now[0] = NOW + timedelta(seconds=61)
+    assert revive.look_for_killed(now=now[0], restart=restart).back == 1
+    assert asked[1:] == [untried]
+
+
+def test_fleet_restart_refuses_a_revive_while_a_hold_stands_and_never_the_person_s(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = _transcribed(project, tmp_path)
+    monkeypatch.setattr(revive, "_now", lambda: NOW)
+    _kill(tmux, project, agent)
+    revive.hold_revives(revive.SHUTDOWN_HOLD_WHY, seconds=60)
+    now[0] = NOW + timedelta(seconds=20)
+    started = len(tmux.spawned)
+
+    with pytest.raises(fleet_service.RevivesHeld, match=revive.SHUTDOWN_HOLD_WHY):
+        fleet_service.restart(project, agent.label, agent_id=agent.id, spawned_by=revive.ACTOR)
+    assert len(tmux.spawned) == started and _no_start_under_way()
+
+    fleet_service.restart(project, agent.label, agent_id=agent.id)
+    assert len(tmux.spawned) == started + 1, "the person's restart is no revive"
+
+
+def test_no_agent_comes_back_while_rlx_s_quit_holds_its_turn(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+) -> None:
+    """rlx's quit, restart or return of every agent holds its turn (``quit_choices``) from
+    before it holds revives to after: in this process or another, no agent is brought back
+    meanwhile, and once it is over it is."""
+    from aisquare.services import quit_choices
+
+    agent = _transcribed(project, tmp_path)
+    _kill(tmux, project, agent)
+
+    with quit_choices._one_at_a_time():
+        assert _at(now, NOW + timedelta(seconds=20)).held == revive.QUIT_WHY
+        assert revive.held_now(now[0]) == revive.QUIT_WHY
+        with store_session() as store:
+            assert agent.id not in revive.revive_marks(store), "given back untried"
+    assert _at(now, NOW + timedelta(seconds=21)).back == 1
+
+
 def test_a_shutdown_holds_revives_while_it_runs_and_a_minute_after(
     tmux: FakeTmux,
     claude_on_path: Path,

@@ -336,6 +336,16 @@ class NoSuchAgent(FleetError):
     """No live agent with that label in this project."""
 
 
+class RevivesHeld(FleetError):
+    """A revive's start (``spawned_by`` :data:`revive.ACTOR <aisquare.services.revive.ACTOR>`)
+    while revives are held (``revive.held_now``): a shutdown or rlx's quit is taking the agents
+    down. Nothing was started; ``why`` is the hold's."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(f"not brought back: {why}")
+        self.why = why
+
+
 class CapacityRefused(FleetError):
     """A spawn the machine has no room for (#283): ``code`` says which limit.
 
@@ -7478,6 +7488,17 @@ def spawn(
         renamed = _stored_codename(project.id)
         if renamed is not None and renamed != codename:
             codename, tmux_session = renamed, session_name(renamed)
+        if spawned_by == revive.ACTOR:
+            # A revive asks once more as its window is about to open (PK1): a quit or a
+            # shutdown that began since its look read the hold is taking the agents down, and
+            # this one would start under it. Its record was written first, so a quit that
+            # began after this read waits for its row (`starts_under_way`); refused, it goes.
+            hold_why = revive.held_now(_now())
+            if hold_why is not None:
+                launch_seal.withdraw(agent_id)
+                if prompt_file is not None:
+                    delivery.discard_prompt_file(prompt_file)
+                raise RevivesHeld(hold_why)
         try:
             # Every pair is this window's alone: `spawn_window` keeps them out of
             # the session environment, so a later spawn — or a window opened by hand
@@ -21249,6 +21270,26 @@ def _beside_no_quit() -> Iterator[None]:
     finally:
         if held is not None:
             os.close(held)
+
+
+def quit_under_way() -> bool:
+    """Whether rlx's own stop, restart or return of every agent (``services.quit_choices``) runs
+    now, in any process and any thread of this one: their lock asked for shared and let go at
+    once, so the asking keeps nobody off for longer than it takes. PK1's revive asks it before
+    each restart, and brings nothing back under one. A home that takes no lock has none."""
+    try:
+        held = open_lock_file(paths.quit_choices_lock_path(), create=False)
+    except OSError:
+        return False
+    try:
+        acquire(held, wait_s=0, shared=True)
+    except TimeoutError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(held)
+    return False
 
 
 @_beside_no_quit()

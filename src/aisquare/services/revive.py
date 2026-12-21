@@ -206,21 +206,51 @@ def _label_key(row: FleetAgent) -> str:
     return f"{row.project_id}:{row.label}"
 
 
+@dataclass(frozen=True)
+class _Claim:
+    """A row's revive this looker took (:func:`_take_revive`): its own mark, and the one it
+    wrote over, if any, for :func:`_give_back`."""
+
+    mine: str
+    before: str | None
+
+
 def _claim_revive(row: FleetAgent, now: datetime) -> bool:
+    """Take ``row``'s revive for this looker (:func:`_take_revive`): whether it did."""
+    return _take_revive(row, now) is not None
+
+
+def _take_revive(row: FleetAgent, now: datetime) -> _Claim | None:
     """Take ``row``'s revive for this looker: written once, or over a held one whose hold has
-    passed, or a claim :data:`TAKE_STALE` old whose looker never finished. ``False`` when
+    passed, or a claim :data:`TAKE_STALE` old whose looker never finished. ``None`` when
     another looker has it, or it is final. A compare-and-set each way: two lookers never both
     take one row."""
     key = _CLAIM + row.id
     mine = Mark("taking", now).as_json()
     with store_session() as store:
         if store.set_meta_once(key, mine):
-            return True
+            return _Claim(mine, None)
         raw = store.get_meta(key)
         old = _decode_mark(raw) if raw is not None else None
         if raw is None or old is None or not _retakable(old, now):
-            return False
-        return store.compare_meta(key, raw, mine)
+            return None
+        return _Claim(mine, raw) if store.compare_meta(key, raw, mine) else None
+
+
+def _give_back(row: FleetAgent, claim: _Claim) -> None:
+    """Put ``row``'s revive back as it was before ``claim`` took it, untried: a hold that
+    began since the look read it stopped its restart (:func:`held_now`), and a later look
+    takes it as this one would have. Never raises: a claim not given back is taken again once
+    :data:`TAKE_STALE` old."""
+    key = _CLAIM + row.id
+    try:
+        with store_session() as store:
+            if claim.before is None:
+                store.delete_meta(key, expected=claim.mine)
+            else:
+                store.compare_meta(key, claim.mine, claim.before)
+    except Exception:
+        _log.warning("the revive of %s was not given back", row.label, exc_info=True)
 
 
 def _retakable(mark: Mark, now: datetime) -> bool:
@@ -297,6 +327,37 @@ def revive_held(store: ContextStore, now: datetime) -> str | None:
         return None
     why = data.get("why")
     return why if isinstance(why, str) and why else "held"
+
+
+QUIT_WHY = "rlx is stopping or restarting its agents"
+"""Why no agent is brought back while rlx's quit, restart or return of every agent runs."""
+HOLD_UNREAD = "the revive hold could not be read"
+
+
+def _quit_under_way() -> str | None:
+    """:data:`QUIT_WHY` while rlx's quit, restart or return of every agent runs, in this process
+    or another (``fleet.quit_under_way``), else ``None``: what it stops, a revive is not to start
+    again under it."""
+    from aisquare.services import fleet
+
+    return QUIT_WHY if fleet.quit_under_way() else None
+
+
+def held_now(now: datetime | None = None) -> str | None:
+    """Why no agent may be brought back at this moment, else ``None``: a hold in force
+    (:func:`revive_held`), or rlx's quit or restart of every agent under way. Asked again right
+    before each restart of a batch (:func:`_revive`), and by ``fleet.spawn`` as a revive's window
+    is about to open: a look's batch outlasts the moment it read the hold, and a quit or a
+    shutdown begun meanwhile is not to see the rest of it start. A store that cannot be read
+    holds it too."""
+    moment = now or _now()
+    try:
+        with store_session() as store:
+            why = revive_held(store, moment)
+    except Exception:
+        _log.warning("the revive hold could not be read", exc_info=True)
+        return HOLD_UNREAD
+    return why if why is not None else _quit_under_way()
 
 
 # --- which rows ---------------------------------------------------------------------------------
@@ -407,7 +468,8 @@ class Look:
     """What one look found and did (:func:`look_for_killed`)."""
 
     held: str | None = None
-    """Why it did nothing (a hold in force), else ``None``."""
+    """Why it did nothing, or stopped its batch partway (a hold in force, rlx's quit under
+    way: :func:`held_now`), else ``None``."""
     revived: list[Revived] = field(default_factory=list)
     notice: Notice | None = None
     """The batch's notice, when this look wrote or widened one."""
@@ -667,9 +729,20 @@ def _revive(
                 _mark_revive(row, "left", now, KILLED_AGAIN)
                 result.revived.append(Revived(project, row, "left", KILLED_AGAIN))
             continue
-        if not _claim_revive(row, now):
+        claim = _take_revive(row, now)
+        if claim is None:
             continue  # another looker has it
-        outcome = _restart_one(project, status, now, restart)
+        try:
+            # Asked again right before each restart: a quit or a shutdown that began since
+            # the look read the hold stops the rest of the batch, which waits untried.
+            why = held_now(now)
+            if why is not None:
+                raise fleet.RevivesHeld(why)
+            outcome = _restart_one(project, status, now, restart)
+        except fleet.RevivesHeld as exc:
+            _give_back(row, claim)
+            result.held = exc.why
+            break
         if outcome.outcome == "held":
             held_projects[project.id] = outcome
         result.revived.append(outcome)
@@ -697,6 +770,8 @@ def _restart_one(
             before_stop=still_dead,
             first_line=first_line(row),
         )
+    except fleet.RevivesHeld:
+        raise  # a hold that began as its window was to open: the caller gives the row back
     except fleet.CapacityRefused as exc:  # tried again on a later look, once there is room
         until = exc.retry_at or now + HELD_RETRY
         _mark_revive(row, "held", now, str(exc), until=until)
