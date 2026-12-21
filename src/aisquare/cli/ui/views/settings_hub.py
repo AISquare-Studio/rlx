@@ -76,6 +76,7 @@ from aisquare.cli.ui.views.fleet_bulk import (
     agent_toast,
     bulk_running,
     held_restarts,
+    may_not_start,
     not_started_said,
     report_toast,
 )
@@ -299,17 +300,11 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
 
     def ask(self, action: fleet_service.BulkAction) -> None:
         """The dialog for ``action``; on confirm, the action on what it showed."""
-        if self.bulk_running:
-            self.notify(
-                "agents are being restarted, stopped, paused or resumed — wait for that first",
-                severity="warning",
-                timeout=5,
-                markup=False,
-            )
+        if may_not_start(self.app):
             return
 
         def confirmed(plan: fleet_service.BulkPlan | None) -> None:
-            if plan is not None and plan.acts:
+            if plan is not None and plan.acts and not may_not_start(self.app):
                 # Restart all is a person's spawn button (AD1): each start reads the machine
                 # afresh, and a hold is said plainly, with Spawn anyway (_bulk_done).
                 press = fleet_service.PersonsPress(via=FLEET_VIA) if action == "restart" else None
@@ -373,15 +368,8 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
         only = replace(plan, rows=tuple(row for row in plan.rows if row.agent.id in ids))
 
         def _restart_held_anyway(press: fleet_service.PersonsPress) -> None:
-            if self.bulk_running:
-                self.notify(
-                    "agents are being restarted, stopped, paused or resumed — wait for that first",
-                    severity="warning",
-                    timeout=5,
-                    markup=False,
-                )
-                return
-            self._run_bulk(only, press)
+            if not may_not_start(self.app):
+                self._run_bulk(only, press)
 
         offer_spawn_anyway(
             self.app, first, not_started_said(not_started), FLEET_VIA, _restart_held_anyway
