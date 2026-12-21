@@ -73,6 +73,8 @@ DIALOGS = (
 #: A port nothing listens on: a request past loopback fails at once (Kimi Code sends loopback
 #: past its proxy, so the stub is still reached).
 DEAD_PROXY = "http://127.0.0.1:9"
+#: npm's own switch for no network (its ``offline`` setting), set for every test here.
+NPM_OFFLINE = "npm_config_offline"
 PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 
 
@@ -331,6 +333,9 @@ def kimi_kit(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Iterator[Kit]:
         for key in tuple(os.environ):
             if key.startswith("KIMI_"):
                 monkeypatch.delenv(key)
+        # npm fetches nothing for a test: a Kimi Code that installed its own update would run
+        # the rest of the suite on another release than the one asked for.
+        monkeypatch.setenv(NPM_OFFLINE, "true")
         home = outside / "k"
         monkeypatch.setenv("KIMI_CODE_HOME", str(home))
         for key, value in model_env(stub).items():

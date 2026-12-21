@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 
-from tests.run_kimi_native import E2E, unnamed_skips, waiting_skips
+import pytest
+
+from tests import run_kimi_native
+from tests.run_kimi_native import E2E, kept, unnamed_skips, waiting_skips
 from tests.test_kimi_native_e2e import WAITING, WAITING_TEST, waiting_reason
 
 WAITS = f"{WAITING_TEST}[#119]"
@@ -52,3 +55,15 @@ def test_a_waiting_step_is_taken_and_nothing_else_is() -> None:
         "opt-in",
         "unsaid",
     ]
+
+
+def test_a_kimi_code_that_updated_itself_during_the_run_fails_it_by_both_versions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CI installs one release and checks it before the run; one that installed its own update
+    meanwhile would run the rest of the tests on another, in a job named for the first."""
+    monkeypatch.setattr(run_kimi_native, "installed_version", lambda: "2.9.0")
+    kept("2.9.0")
+    monkeypatch.setattr(run_kimi_native, "installed_version", lambda: "2.10.1")
+    with pytest.raises(RuntimeError, match=r"Kimi Code 2\.9\.0 became '2\.10\.1' during the run"):
+        kept("2.9.0")

@@ -8,7 +8,9 @@ and none failed. ``--any-version`` runs on whatever ``kimi`` is installed,
 said in the log. ``--no-skips`` fails when any test skipped but a step of the end-to-end
 scenario that waits for a pull request in review (:func:`waiting_skips`: ``WAITING`` of
 ``tests/test_kimi_native_e2e``, each by its own test case and its own words), which it names in
-the log. The suite's model is a loopback stub with a fake key: no account, no login, no spend.
+the log. It checks the version again after the run (:func:`kept`): a Kimi Code that updated
+itself meanwhile fails the run, by both versions. The suite's model is a loopback stub with a
+fake key: no account, no login, no spend.
 """
 
 from __future__ import annotations
@@ -78,6 +80,16 @@ def installed_version() -> str:
     return words[-1] if words else ""
 
 
+def kept(asked: str) -> None:
+    """``RuntimeError`` unless the ``kimi`` on PATH is still ``asked`` after the run: a Kimi Code
+    that installed its own update ran the tests after that on another release."""
+    now = installed_version()
+    if now != asked:
+        raise RuntimeError(
+            f"Kimi Code {asked} became {now!r} during the run: the tests after that ran on it"
+        )
+
+
 def run(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tests.run_kimi_native")
     chosen = parser.add_mutually_exclusive_group(required=True)
@@ -107,8 +119,10 @@ def run(argv: Sequence[str] | None = None) -> int:
                 *(str(module) for module in NATIVE_MODULES),
                 f"--junitxml={report}",
             ],
-            env={**os.environ, "AISQUARE_TEST_KIMI": "1"},
+            # npm installs nothing meanwhile: no update of Kimi Code's own.
+            env={**os.environ, "AISQUARE_TEST_KIMI": "1", "npm_config_offline": "true"},
         )
+        kept(version)
         if result.returncode:
             return result.returncode
         cases = ET.parse(report).findall(".//testcase")

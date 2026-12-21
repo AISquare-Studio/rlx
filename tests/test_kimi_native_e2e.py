@@ -17,7 +17,7 @@ The steps (:data:`STEPS`), each asserting what the owner would see:
    Ask When Needed (``workspace:auto``), which steps 4 and 5 are about: an agent's own mode,
    Never Ask, asks nothing (step 10);
 2. its kickoff lands: the brief, the task in it, at the model;
-3. it claims the task with ``aisquare task claim``, unasked;
+3. it claims the task with ``rlx task claim``, unasked;
 4. an ``rm -rf`` is asked for: ``attention``, a needs-you row in ``fleet status`` and a
    permission card on Remote's page (``GET /api/needs``), the command its words;
 5. the card's quick answer, Approve once, sent as the page sends it (``POST /api/needs/answer``,
@@ -64,6 +64,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
+from aisquare.core import program
 from aisquare.core.agent_adapters import claude_kimi, get_adapter, kimi
 from aisquare.core.agent_adapters.types import screen_of
 from aisquare.core.config import load_config, save_config
@@ -110,7 +111,7 @@ READ_ONLY_REFUSAL = "rlx started this agent read-only, so its Write tool changes
 STEPS: dict[str, str] = {
     "spawn": "`fleet spawn` puts a Kimi coder on an enabled Kimi Code CLI slot, in a worktree",
     "kickoff": "its kickoff lands: the brief, its task in it, at the model",
-    "claim": "it claims its task with `aisquare task claim`, unasked",
+    "claim": "it claims its task with `rlx task claim`, unasked",
     "ask": "an `rm -rf` is asked for: a needs-you row in `fleet status`, a card on Remote's page",
     "approve": "the card's Approve once, sent through Remote's page, runs it",
     "quota": "Kimi's quota 429 parks the session limited and marks its slot",
@@ -140,11 +141,21 @@ WAITING: dict[str, Waiting] = {
 }
 """What a pull request still in review adds to the scenario once it lands, by its number."""
 
-_CLAIM = re.compile(r"`(aisquare task claim \S+ --as \S+)`")
 _TAKEN_OVER = re.compile(r"You are (\S+), taking over from a previous session")
 _ITS_TASK = re.compile(r"Your task: .*?\((tsk_\w+)\)")
-_TO_VERIFY = re.compile(r"It awaits your verification.*?`(aisquare task show \S+)`", re.S)
 _YOU_ARE = re.compile(r"You are ([\w-]+)\.")
+
+
+def _claim() -> re.Pattern[str]:
+    """The claim its kickoff quotes, by the command name rlx tells an agent (``program.word``):
+    ``rlx``, or ``aisquare`` where another ``rlx`` comes first on PATH."""
+    return re.compile(rf"`({re.escape(program.word())} task claim \S+ --as \S+)`")
+
+
+def _to_verify() -> re.Pattern[str]:
+    """The read a reviewer's kickoff quotes, by the same command name."""
+    word = re.escape(program.word())
+    return re.compile(rf"It awaits your verification.*?`({word} task show \S+)`", re.S)
 
 
 def _model(turn: Turn) -> str | None:
@@ -153,16 +164,16 @@ def _model(turn: Turn) -> str | None:
     brief quotes; a reviewer, whose brief says its task awaits its verification, reads it the
     way the brief quotes and posts its verdict as its standing cycle says, a result note
     (a task in review is nobody's to claim). Everything else is plain words."""
-    said = turn.said
+    said, word = turn.said, program.word()
     if (who := _TAKEN_OVER.search(said)) and (task := _ITS_TASK.search(said)):
         label = who[1]
         return (
-            f'[[bash aisquare note "{NOTE}" --as {label} && aisquare task review {task[1]} '
+            f'[[bash {word} note "{NOTE}" --as {label} && {word} task review {task[1]} '
             f'--note "{REVIEW}" --as {label}]]'
         )
-    if (read := _TO_VERIFY.search(said)) and (who := _YOU_ARE.search(said)):
-        return f'[[bash {read[1]} && aisquare note "{VERDICT}" --kind result --as {who[1]}]]'
-    if found := _CLAIM.search(said):
+    if (read := _to_verify().search(said)) and (who := _YOU_ARE.search(said)):
+        return f'[[bash {read[1]} && {word} note "{VERDICT}" --kind result --as {who[1]}]]'
+    if found := _claim().search(said):
         return f"[[bash {found[1]}]]"
     return None
 
@@ -476,7 +487,7 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
             drawn = tab_page["lines"]
             assert isinstance(drawn, list), tab_page
             tab = "\n".join(str(line) for line in drawn)
-            assert "taking over from a previous" in tab and "aisquare note" in tab, tab
+            assert "taking over from a previous" in tab and f"{program.word()} note" in tab, tab
             # `accounts usage`: a slot whose API is not Kimi's is read off nothing, and no token
             # is sent there (rlx asks Kimi's own hosts alone); the stub was never asked.
             usage = json.loads(_cli("accounts", "usage", "--json"))
