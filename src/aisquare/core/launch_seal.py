@@ -120,6 +120,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 import tempfile
 from collections.abc import Callable, Collection, Iterator
@@ -129,7 +130,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
 
-from aisquare.core import orchestrator, paths
+from aisquare.core import orchestrator, paths, procs
 from aisquare.core.atomic import write_replacing
 from aisquare.core.locking import holding
 from aisquare.models import LaunchSpec
@@ -201,6 +202,15 @@ class WindowPlace(BaseModel):
     down as a whole, its windows only."""
 
 
+class Starter(BaseModel):
+    """The process that runs a start, as a recycled pid cannot be (``core.procs``)."""
+
+    pid: int
+    started: str | None = None
+    """``procs.ProcessRef.started``; ``None`` where it could not be read (``ps`` is refused in
+    an agent's sandbox): the pid alone then says whether it runs."""
+
+
 class LaunchRecord(BaseModel):
     """Everything a replay of one fleet row starts outside any sandbox with."""
 
@@ -226,6 +236,10 @@ class LaunchRecord(BaseModel):
     included): who ``fleet stop <label>`` and ``fleet tell <label>`` mean, never the row's
     ``label`` column, which a sandbox can swap with another row's (review r8 of #113,
     finding 5). ``None`` in a record written before it was kept."""
+    starter: Starter | None = None
+    """The process that ran this start (:func:`this_process`): a record with no row yet is a
+    start under way while it runs, and one cut off once it is gone (:func:`starter_gone`).
+    ``None`` in a record written before it was kept, and in the census's."""
     legacy: bool = False
     """Made by the census (:func:`take_census`) for a row spawned by an aisquare that kept
     no launch records, from the row as it stood when the census took it: its window is
@@ -421,6 +435,45 @@ def recorded_windows() -> list[tuple[str, WindowPlace]]:
         except (OSError, UnicodeDecodeError, ValidationError):
             continue
         found.append((named.group(1), place))
+    return found
+
+
+def this_process() -> Starter:
+    """This process, as the :attr:`LaunchRecord.starter` of a start it runs."""
+    pid = os.getpid()
+    found = procs.inspect(pid)
+    return Starter(pid=pid, started=found.started if found is not None else None)
+
+
+def starter_gone(record: LaunchRecord) -> bool:
+    """Whether the process that ran ``record``'s start is gone for certain: its pid runs no
+    more, or is another process's by now. ``False`` wherever that cannot be told (a record
+    that names none, a process that cannot be asked about), so its start is left alone."""
+    starter = record.starter
+    if starter is None:
+        return False
+    if not procs.alive(starter.pid):
+        return True
+    if starter.started is None:
+        return False
+    found = procs.inspect(starter.pid)
+    return found is not None and found.started != starter.started
+
+
+def written_since(when: datetime) -> list[LaunchRecord]:
+    """Every launch a spawn recorded since ``when`` (:func:`write`, before it opens the window):
+    one whose row is not in the store is under way, or was cut off before it wrote it
+    (:func:`starter_gone`). By each file's own time, so only the late ones are read; one that
+    cannot be read is left out. Never raises."""
+    found: list[LaunchRecord] = []
+    with suppress(OSError):
+        for entry in seals_dir().iterdir():
+            if _RECORD_FILE.fullmatch(entry.name) is None:
+                continue
+            with suppress(OSError, UnicodeDecodeError, ValidationError):
+                if entry.stat().st_mtime >= when.timestamp():
+                    body = entry.read_text(encoding="utf-8")
+                    found.append(LaunchRecord.model_validate_json(body))
     return found
 
 

@@ -1145,10 +1145,12 @@ def not_started(why: str, *, again: bool = False) -> str:
 def _spawn_service(command: Sequence[str], out: IO[bytes]) -> subprocess.Popen[bytes]:
     """The one place an rlx service process is started (``core.spawn.SEAMS``): ``command`` in
     a session of its own, so the terminal that started it can close, its output appended to
-    ``out`` (``service.log``), and without any agent's tracing identity: a service started from
-    an agent's pane hosts the home's work, not that agent's. The suite replaces this
+    ``out`` (``service.log``), and without any agent's tracing identity or marks: a service
+    started from an agent's pane hosts the home's work, not that agent's, and its menu bar is
+    the person's (``agent_marks.persons_env``). The suite replaces this
     (``tests/conftest.py::no_real_service``): a real one outlives the test that started it."""
     from aisquare.core import spawn
+    from aisquare.services import agent_marks
 
     return subprocess.Popen(
         list(command),
@@ -1157,7 +1159,7 @@ def _spawn_service(command: Sequence[str], out: IO[bytes]) -> subprocess.Popen[b
         stderr=subprocess.STDOUT,
         start_new_session=True,
         close_fds=True,
-        env=spawn.untraced_env(),
+        env=spawn.untraced_env(agent_marks.persons_env()),
     )
 
 

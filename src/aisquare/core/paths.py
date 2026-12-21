@@ -1542,6 +1542,12 @@ def active_ping_lock_path() -> Path:
     return _in_layout(("run", "locks", "active-ping.lock"), ("active-ping.lock",))
 
 
+def quit_choices_lock_path() -> Path:
+    """The lock one stop, restart or return of every agent at a time holds
+    (``services.quit_choices``)."""
+    return _in_layout(("run", "locks", "quit-choices.lock"), ("quit-choices.lock",))
+
+
 def broker_dir(home: Path) -> Path:
     """The launches' broker folders under the home ``home``, as a sandbox's launch names it
     (``services.store_broker``): ``broker`` in either layout."""
@@ -1575,6 +1581,7 @@ MOVES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("usage-sweep.lock", ("run", "locks", "usage-sweep.lock")),
     ("usage-share.lock", ("run", "locks", "usage-share.lock")),
     ("active-ping.lock", ("run", "locks", "active-ping.lock")),
+    ("quit-choices.lock", ("run", "locks", "quit-choices.lock")),
     ("remote.json", ("remote", "remote.json")),
     ("remote-audit.log", ("remote", "audit.log")),
     ("remote-dist", ("remote", "dist")),

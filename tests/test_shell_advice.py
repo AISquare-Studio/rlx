@@ -304,7 +304,7 @@ ALLOWED: dict[str, str] = {
     "services/fleet.py::_restart_prompt": "agent: the restarted agent's first prompt",
     "services/fleet.py::_resume_prompt": "agent: the moved agent's first prompt",
     "services/fleet.py::_tell": "data: returns the command line; its callers wrap it",
-    "services/fleet.py::pause_agent": (
+    "services/fleet.py::_say_paused": (
         "agent: a stored board event (agent_paused); asq's board drops its tail (watch.shown_text)"
     ),
     "services/handoff.py::HandoffBrief._tail": "agent: the brief the agent taking over reads",

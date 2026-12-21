@@ -259,6 +259,7 @@ from aisquare.core.tmux_control import (
     StampUnknown,
     sent_stamp,
 )
+from aisquare.core.version import PRODUCT_NAME
 from aisquare.services import delivery
 from aisquare.services import fleet as fleet_service
 
@@ -271,6 +272,10 @@ NOTICE = Style(dim=True, italic=True)
 
 NO_PANE = "(no agent selected)"
 PANE_GONE = "(pane gone)"
+STOPPED_FROM_ELSEWHERE = (
+    f"{PRODUCT_NAME} is stopping or restarting every agent, from the menu bar or another window."
+)
+"""Why a pane went while another process runs that, where ``%17: (pane gone)`` says nothing."""
 TMUX_UNAVAILABLE = "(tmux unavailable)"
 INPUT_UNCONFIRMED = "(input not confirmed)"
 """The notice when tmux never said what ran of input the control client died with
@@ -2374,7 +2379,13 @@ class TerminalPane(Widget, can_focus=True):
             self.refresh()
         if toast and not self._reported_gone and self.pane_id is not None:
             self._reported_gone = True
-            if not (notice == PANE_GONE and self._replaced_by_restart()):
+            if notice == PANE_GONE and (self._replaced_by_restart() or self._quit_stops_it()):
+                pass  # said by what stops it
+            elif notice == PANE_GONE and self._stopped_from_elsewhere():
+                self.notify(
+                    f"{self.label or 'This agent'} stopped: {STOPPED_FROM_ELSEWHERE}", markup=False
+                )
+            else:
                 self.notify(f"{self.pane_id}: {notice}", severity="warning", markup=False)
         return changed
 
@@ -2402,6 +2413,22 @@ class TerminalPane(Widget, can_focus=True):
             return True
         ask = getattr(self.app, "restarting_pane", None)
         return bool(callable(ask) and ask(self.server, self.pane_id))
+
+    def _quit_stops_it(self) -> bool:
+        """Whether the *Quit…* menu's stop or restart of every agent is running: the pane going
+        is its doing, and its progress box and its toast say how it goes. ``%9: (pane gone)``
+        over that box was the first thing read at 80x24 (board 13259)."""
+        from aisquare.cli.ui import quit_menu  # it loads the fleet's quit: read once a pane goes
+
+        stops = (quit_menu.STOP_WORKER, quit_menu.RESTART_WORKER)
+        return any(w.name in stops and not w.is_finished for w in self.app.workers)
+
+    def _stopped_from_elsewhere(self) -> bool:
+        """Whether another process is stopping or restarting every agent: the menu bar, or rlx in
+        another window."""
+        from aisquare.cli.ui import quit_menu  # as :meth:`_quit_stops_it`
+
+        return quit_menu.another_works()
 
     def _repaint_rows(self, rows: set[int]) -> None:
         """Mark exactly ``rows`` dirty; Textual asks :meth:`render_line` for those alone.
