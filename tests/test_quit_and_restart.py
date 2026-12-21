@@ -1133,6 +1133,15 @@ def test_restart_agents_brings_back_those_a_quit_left_too(
 
 _NEEDS_TMUX = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 
+_BOXED_CLAUDE = """#!/bin/sh
+echo "fake claude: $*"
+printf '%s\\n' '{top}' '\u276f ' '{bottom}'
+printf '  ? for shortcuts\\033[2A\\r\\033[2C'
+read line
+""".format(top=f"{'─' * 40} stand-in ─", bottom="─" * 50)
+"""``claude_on_path``'s stand-in, at Claude Code's empty input box, the cursor on its prompt
+row: a stop types its ``/exit`` only into a box it can read (GS1)."""
+
 
 @pytest.fixture
 def fence(no_real_fleet: Any) -> Iterator[live_tmux.Fence]:
@@ -1159,6 +1168,7 @@ def test_restart_agents_starts_a_new_tmux_server_with_the_right_environment(
     the caller no longer has is gone. From the menu bar, whose own is the service's and bare,
     the one the agents had: behind a proxy every agent came back offline. An agent's marks and
     another home are never carried. The person's own server is untouched."""
+    claude_on_path.write_text(_BOXED_CLAUDE, encoding="utf-8")
     real = fleet_service.server()
     mine = _server("mine")
     # The replacement's first line goes on its command line: nothing waits for its hooks.

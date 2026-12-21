@@ -165,16 +165,20 @@ class Team:
 
 
 PROMPT = "\N{HEAVY RIGHT-POINTING ANGLE QUOTATION MARK ORNAMENT}"
+IDLE_BOX = (f"{'─' * 40} stand-in ─", PROMPT, "─" * 50, "? for shortcuts")
+"""Claude Code's input box at its prompt, empty, as the stand-in draws it: a stop types its
+``/exit`` only into a box it can read (GS1), and the next start takes one left there back."""
 CLAUDE = f"""#!/usr/bin/env perl
 $| = 1;
 while (1) {{
-    print "{PROMPT} ";
+    print "\\e[H\\e[2J{IDLE_BOX[0]}\\n{PROMPT} \\n{IDLE_BOX[2]}\\n  {IDLE_BOX[3]}\\e[2;3H";
     my $line = <STDIN>;
     exit 0 if !defined $line || $line eq "/exit\\n";
 }}
 """
 """The stand-in. Not a shell's or python's: the fleet takes either in a pane for its own
-launcher, and types nothing there."""
+launcher, and types nothing there. It draws :data:`IDLE_BOX` and leaves the cursor on its
+prompt row, so what is typed shows inside the box, as in Claude Code's."""
 
 
 def _until(condition: Callable[[], object], what: str, seconds: float = 60.0) -> None:
@@ -189,8 +193,8 @@ def _screen(agent: FleetAgent) -> list[str]:
 
 
 def _at_its_prompt(agent: FleetAgent) -> bool:
-    shown = [line for line in _screen(agent) if line.strip()]
-    return bool(shown) and shown[-1].strip() == PROMPT
+    shown = [line.strip() for line in _screen(agent) if line.strip()]
+    return shown[-len(IDLE_BOX) :] == list(IDLE_BOX)
 
 
 def _wait_for_its_prompt(agent: FleetAgent) -> None:
