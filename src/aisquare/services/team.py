@@ -4923,7 +4923,9 @@ def hook_stop_failure(
     model it retired (``claude_kimi.retired_fix``: ``k3``) adds the model to pick.
 
     A failure that was the network's (``netcheck.network_failure``: the API's name not found,
-    no route, the connection refused or lost) is folded into the session's last such line while
+    no route, the connection refused or lost; a request timed out while rlx's own check of its
+    API's host finds the network down, ``net_back.found_down``, whose line then says so:
+    ``netcheck.FOUND_DOWN``) is folded into the session's last such line while
     no turn has ended well since and its last one is under :data:`NET_FOLD_WINDOW` old: one line
     with a count, not a line a failure (NR1). It leaves the session's :data:`NET_WAIT` mark,
     which ``services.net_back`` reads to pick the agent back up once the API can be found.
@@ -4939,6 +4941,11 @@ def hook_stop_failure(
     kind = (error or "unknown").strip() or "unknown"
     text = (message or details or kind).strip()
     line = f"{kind}: {text}"
+    if kind != "rate_limit" and netcheck.timed_out(line):
+        from aisquare.services import net_back  # lazy: net_back imports this module
+
+        if net_back.found_down(session_id):  # its lookups bounded, outside the store's session
+            line = f"{line} {netcheck.FOUND_DOWN}"
     network = kind != "rate_limit" and netcheck.network_failure(line)
     with store_session() as store:
         session = store.get_session(session_id)

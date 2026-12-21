@@ -16,6 +16,13 @@ process, which loads no config's models.
 The check asks the system resolver only, as Claude Code does: no packet to the LAN (no Local
 Network prompt) and no third-party DNS server. Its route test is a UDP ``connect()``, which
 sends no packet: it fails at once when the computer has no route to the address.
+
+Known limits:
+
+- A ``NO_PROXY`` entry with a trailing dot (``api.anthropic.com.``) takes the host out of
+  Claude Code's proxy (measured on 2.1.353) but not out of :func:`agents_proxy`'s, which then
+  says ``proxied`` of an agent that goes direct, and rlx never continues it (a follow-up, from
+  the review of NR1's round 4).
 """
 
 from __future__ import annotations
@@ -86,8 +93,21 @@ NETWORK_WORDS: Final = (
     "Unable to connect to API. Check your internet connection",
 )
 """What Claude Code says of the same, where a code may be missing."""
+TIMED_OUT_WORDS: Final = ("Request timed out",)
+"""What Claude Code says of a request the API did not answer in time (2.1.353). It is the
+network's only while rlx's own check of the agent's API host fails at that moment: a link that
+stays up with nothing behind it (a captive Wi-Fi, a dead line behind the router) times out
+rather than failing. With the API's name found it is a slow API, which no continue helps
+(``team.hook_stop_failure``, ``net_back.found_down``)."""
+FOUND_DOWN: Final = "(rlx's check found the network down)"
+"""What a timed-out turn's line ends with once rlx's own check found the network down then: that
+line is the network's (:func:`network_failure`) wherever it is read, on the board and in the
+rows."""
 _CODES = re.compile(r"\b(?:" + "|".join(NETWORK_CODES) + r")\b")
-_WORDS = re.compile("|".join(re.escape(words) for words in NETWORK_WORDS), re.IGNORECASE)
+_WORDS = re.compile(
+    "|".join(re.escape(words) for words in (*NETWORK_WORDS, FOUND_DOWN)), re.IGNORECASE
+)
+_TIMED_OUT = re.compile("|".join(re.escape(words) for words in TIMED_OUT_WORDS), re.IGNORECASE)
 _NOT_THE_NETWORK = re.compile(
     r"rate_limit|auth|login|unauthori[sz]ed|credential|billing|credit|payment", re.IGNORECASE
 )
@@ -98,11 +118,20 @@ credit."""
 def network_failure(failure: str) -> bool:
     """Whether ``failure``, a ``turn_failed`` line (``<error>: <message>``), says the request
     never reached the API or lost it on the way: the network's, which comes back by itself.
-    A usage limit, an expired login, credit run out and an overloaded API are not."""
+    A usage limit, an expired login, credit run out and an overloaded API are not; a request
+    that timed out is only once rlx's own check found the network down (:data:`FOUND_DOWN`)."""
     error, _, message = failure.partition(":")
     if _NOT_THE_NETWORK.search(error):
         return False
     return bool(_CODES.search(message) or _WORDS.search(message))
+
+
+def timed_out(failure: str) -> bool:
+    """Whether ``failure``, a ``turn_failed`` line, says the API did not answer in time
+    (:data:`TIMED_OUT_WORDS`) and is not the account's: the network's only on rlx's own check
+    (:data:`FOUND_DOWN`)."""
+    error, _, message = failure.partition(":")
+    return not _NOT_THE_NETWORK.search(error) and bool(_TIMED_OUT.search(message))
 
 
 # --- the check ------------------------------------------------------------------------------------

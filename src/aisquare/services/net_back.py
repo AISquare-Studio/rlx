@@ -1,7 +1,8 @@
 """Picking agents back up after a network outage (NR1).
 
 An agent whose turn failed on the network (``core.netcheck.network_failure``: the API's name
-not found, no route, the connection refused or lost) waited at its prompt for good: nothing
+not found, no route, the connection refused or lost, or a request timed out while rlx's own
+check found the network down: :func:`found_down`) waited at its prompt for good: nothing
 retried it, and the board said only that its turn failed. Now :func:`tick_net_back`, run by the rlx
 service (``service_host.NetPart``) or, where none runs, by the app (``cli.ui.app``):
 
@@ -395,6 +396,24 @@ def _failing_on(store: ContextStore, host: str) -> bool:
             _log.warning("could not tell where %s's API is", agent.label, exc_info=True)
             return True
     return False
+
+
+def found_down(session_id: str, check: Check | None = None) -> bool:
+    """Whether rlx's own check of the API host of ``session_id``'s agent fails now (``offline`` or
+    ``stale``): what makes a turn that timed out the network's (``team.hook_stop_failure``,
+    ``netcheck.timed_out``). An agent with no live row, or whose host rlx does not know or
+    cannot read, is not checked, and neither is one behind a proxy: its timeout is not the
+    network's. Never raises."""
+    try:
+        with store_session() as store:
+            agent = store.fleet_agent_for_session(session_id)  # a live row only
+        host = api_host(agent) if agent is not None else None
+        if host is None:
+            return False
+        return (check or _check_host)(host) in (netcheck.OFFLINE, netcheck.STALE)
+    except Exception:
+        _log.warning("could not check the network for a turn that timed out", exc_info=True)
+        return False
 
 
 def has_marks(store: ContextStore) -> bool:

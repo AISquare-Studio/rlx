@@ -2098,3 +2098,112 @@ def test_the_menu_bar_flush_runs_off_its_thread_and_says_what_failed(
     monkeypatch.setenv("AISQUARE_FLEET_AGENT", "agt_1")
     shown.flush_dns()
     assert shown.error == netcheck.AGENT_REFUSED and len(run.ran) == 2
+
+
+# --- round 5: a request that timed out (the manager's ruling on tester-nr1b's 15066) ------------
+
+TIMED_OUT = (
+    "server_error",
+    "Request timed out. If the API is slow to answer, or a proxy or gateway holds responses, "
+    "set API_TIMEOUT_MS above 6000.",
+)
+
+
+@pytest.mark.parametrize(
+    ("failure", "said"),
+    [
+        (f"{TIMED_OUT[0]}: {TIMED_OUT[1]}", True),
+        ("server_error: API Error: request timed out", True),
+        ("authentication_failed: Request timed out.", False),  # the account's, whatever it says
+        (NETWORK_FAILURES[0], False),
+        ("server_error: Overloaded", False),
+    ],
+)
+def test_which_lines_say_a_request_timed_out(failure: str, said: bool) -> None:
+    assert netcheck.timed_out(failure) is said
+    assert not netcheck.network_failure(failure) or failure == NETWORK_FAILURES[0]
+    if said:
+        assert netcheck.network_failure(f"{failure} {netcheck.FOUND_DOWN}")
+
+
+@pytest.mark.parametrize("found", [netcheck.OFFLINE, netcheck.STALE])
+def test_a_turn_that_timed_out_while_rlx_s_check_fails_is_the_network_s_and_continued_once_back(
+    board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch, found: str
+) -> None:
+    """A link that stays up with nothing behind it (a captive Wi-Fi, a dead line behind the
+    router): the API hangs, the turn ends "Request timed out", and rlx's own check of its API's
+    host fails at that moment. It is the network's: its line says rlx found the network down,
+    its row says what the check says, and once rlx's check finds the API it is continued, once
+    (tester-nr1b's 15066, A; without it the agent was never continued)."""
+    panes = Panes(monkeypatch)
+    check = Counting(found)
+    monkeypatch.setattr(net_back, "_check_host", check)
+    session = _agent(board, 1)
+    _fails(session, *TIMED_OUT)
+    assert check.asked == [netcheck.API_HOST], "the hook's own check, at that moment"
+    line = _lines(board)[-1][1]
+    assert line == f"{TIMED_OUT[0]}: {TIMED_OUT[1]} {netcheck.FOUND_DOWN}"
+    assert _mark(session) is not None
+    clock[0] += timedelta(seconds=1)
+    assert net_back.tick_net_back().told == []
+    with store_session() as store:
+        read = net_back.read_net(store)
+    plain = FleetAgentStatus(agent=_row(session), state="waiting")
+    assert fleet_service._with_net(plain, line, read).net == found
+    said = {netcheck.OFFLINE: "coder-1 waits for the network",
+            netcheck.STALE: "coder-1 can't find the API: flush DNS"}  # fmt: skip
+    assert needs.failed_turn_said("coder-1", line, net=found) == said[found]
+
+    check.states = [netcheck.OK]  # the network is really back
+    clock[0] += timedelta(seconds=31)
+    assert net_back.tick_net_back().told == ["coder-1"]
+    for _ in range(3):
+        clock[0] += timedelta(seconds=31)
+        assert net_back.tick_net_back().told == []
+    assert panes.typed == [("coder-1", netcheck.CONTINUE_LINE)]
+
+
+@pytest.mark.parametrize("found", [netcheck.OK, netcheck.PROXIED])
+def test_a_turn_that_timed_out_while_rlx_s_check_finds_the_api_is_not_the_network_s(
+    board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch, found: str
+) -> None:
+    """With the API's name found, a request that timed out is a slow API or a gateway holding
+    it, which no continue helps; behind a proxy rlx judges nothing. Not the network's: no mark,
+    no outage and nothing typed, its line is Claude Code's alone, and its row says the turn
+    failed. A slow API is never an outage."""
+    check = Counting(found)
+    monkeypatch.setattr(net_back, "_check_host", check)
+    session = _agent(board, 1)
+    _fails(session, *TIMED_OUT)
+    line = _lines(board)[-1][1]
+    assert line == f"{TIMED_OUT[0]}: {TIMED_OUT[1]}"
+    assert _mark(session) is None
+    for _ in range(3):
+        clock[0] += timedelta(seconds=31)
+        assert net_back.tick_net_back(pick_up=_no_typing).told == []
+    record = _record()
+    assert check.calls == 1 and (record is None or not record.open)
+    assert (
+        needs.failed_turn_said("coder-1", line, net=None)
+        == "coder-1's turn failed: open it to retry"
+    )
+
+
+def test_a_timed_out_turn_rlx_cannot_check_is_not_the_network_s(
+    board: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent whose API host rlx does not know (not Claude Code) is not checked, nor is one
+    with no live row, nor an error that is the account's: none is the network's."""
+    check = Counting(netcheck.OFFLINE)
+    monkeypatch.setattr(net_back, "_check_host", check)
+    other = _agent(board, 1, agent="codex")
+    _fails(other, *TIMED_OUT)
+    gone = _agent(board, 2)
+    with store_session() as store:
+        store.end_fleet_agent(_row(gone).id, ended_by="stopped")
+    _fails(gone, *TIMED_OUT)
+    account = _agent(board, 3)
+    _fails(account, "authentication_failed", "Request timed out.")
+    assert check.asked == []
+    assert [_mark(each) for each in (other, gone, account)] == [None, None, None]
+    assert not any(netcheck.FOUND_DOWN in line for _, line in _lines(board))
