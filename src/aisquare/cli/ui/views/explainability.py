@@ -43,6 +43,7 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import Button, Checkbox, Input, Label, Static
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import tui_login
 from aisquare.cli.ui.views.doctor import names_a_command
 from aisquare.core import orchestrator, outbox, paths
 from aisquare.core.config import (
@@ -219,6 +220,8 @@ def _credits_row(target: ops.ResolvedTarget) -> str:
         session = iam.current_session()
     except iam.IamError:
         session = None
+    if session is None and not tui_login.TUI_LOGIN:
+        return "(unavailable)"  # no sign-in in the app to send anyone to
     if session is None:
         return "(sign in to read them on the Accounts page)"
     reading = credits_service.for_destination(session, destination)

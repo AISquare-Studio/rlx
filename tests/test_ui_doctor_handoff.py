@@ -781,6 +781,7 @@ def _starts_with_a_hand_over(
     return drive(fn)
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_a_called_off_hand_over_begins_each_start_that_stood_down_once(
     isolated_home: Path,
     tmp_path: Path,
@@ -975,6 +976,7 @@ def test_an_answer_that_lands_as_asq_closes_paints_nothing(name: str, state: Wor
     assert read == [], "an app that has stopped running is asked nothing"
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_no_start_on_asqs_own_schedule_begins_once_a_hand_over_is_pending(
     isolated_home: Path,
     tmp_path: Path,

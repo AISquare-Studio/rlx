@@ -6,8 +6,8 @@ settings* (the machine-wide settings, ``views.app_settings``), *Remote control* 
 Remote page, which ``R`` opens too: ``views.remote``, Q17; only while Remote is on, #46),
 *Experimental* (App settings again, its *Agent settings* scrolled to *Experimental*, its last
 section, Q18: one obvious way in, #41; the captain's and Remote's switches, #46), *Accounts*
-(the AISquare sign-in
-and every agent's accounts, ``views.accounts``), *Personas* (yours and the
+(every agent's accounts here, and the AISquare sign-in while ``ui.tui_login`` shows it:
+``views.accounts``), *Personas* (yours and the
 bundled ones, for every project: ``views.personas_tab`` with no project, R27), *Usage &
 stats* (what all your agents' sessions on this machine spent, ``views.usage_stats``), *Your
 week* (what got done in it, or in a month, and a card to keep, ``views.your_week``), *Agent
@@ -47,7 +47,7 @@ from textual.message import Message
 from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, tui_login
 from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.settings_kit import (
@@ -76,6 +76,7 @@ from aisquare.cli.ui.views.fleet_bulk import (
     agent_toast,
     bulk_running,
     held_restarts,
+    may_not_start,
     not_started_said,
     report_toast,
 )
@@ -88,11 +89,20 @@ FLEET_VIA = "rlx app: Settings, Fleet, Restart all"
 over auto admission's hold of one of its restarts (AD1)."""
 
 
+def accounts_about() -> str:
+    """What *Accounts* opens: every agent's accounts here (``account_agents_named``, which asks
+    an experimental agent's switch), and the AISquare sign-in only while the app shows it
+    (``ui.tui_login``, LG1)."""
+    agents = f"the {account_agents_named('and')} accounts"
+    return f"the AISquare sign-in and {agents}" if tui_login.TUI_LOGIN else agents
+
+
 def links() -> tuple[tuple[str, str, str], ...]:
     """The hub's links, top to bottom: each one's stem, its label and what it opens, said
     under the link the mouse or the keyboard is on. Asked for when the hub is drawn, never
-    built as this module is imported: the Accounts line names every agent that has accounts
-    here, and that asks an experimental agent's switch, which reads the config."""
+    built as this module is imported: the Accounts line (:func:`accounts_about`) names every
+    agent that has accounts here, which asks an experimental agent's switch, and the AISquare
+    sign-in only while the app shows it."""
     return (
         (
             "app-settings",
@@ -105,11 +115,7 @@ def links() -> tuple[tuple[str, str, str], ...]:
             "Experimental",
             "the captain and Remote, each off until you turn it on (App settings, last)",
         ),
-        (
-            "accounts",
-            "Accounts",
-            f"the AISquare sign-in and the {account_agents_named('and')} accounts",
-        ),
+        ("accounts", "Accounts", accounts_about()),
         ("personas", "Personas", "who an agent can be: browse, edit and import personas"),
         (
             "usage-stats",
@@ -302,17 +308,11 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
 
     def ask(self, action: fleet_service.BulkAction) -> None:
         """The dialog for ``action``; on confirm, the action on what it showed."""
-        if self.bulk_running:
-            self.notify(
-                "agents are being restarted, stopped, paused or resumed — wait for that first",
-                severity="warning",
-                timeout=5,
-                markup=False,
-            )
+        if may_not_start(self.app):
             return
 
         def confirmed(plan: fleet_service.BulkPlan | None) -> None:
-            if plan is not None and plan.acts:
+            if plan is not None and plan.acts and not may_not_start(self.app):
                 # Restart all is a person's spawn button (AD1): each start reads the machine
                 # afresh, and a hold is said plainly, with Spawn anyway (_bulk_done).
                 press = fleet_service.PersonsPress(via=FLEET_VIA) if action == "restart" else None
@@ -376,15 +376,8 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
         only = replace(plan, rows=tuple(row for row in plan.rows if row.agent.id in ids))
 
         def _restart_held_anyway(press: fleet_service.PersonsPress) -> None:
-            if self.bulk_running:
-                self.notify(
-                    "agents are being restarted, stopped, paused or resumed — wait for that first",
-                    severity="warning",
-                    timeout=5,
-                    markup=False,
-                )
-                return
-            self._run_bulk(only, press)
+            if not may_not_start(self.app):
+                self._run_bulk(only, press)
 
         offer_spawn_anyway(
             self.app, first, not_started_said(not_started), FLEET_VIA, _restart_held_anyway
