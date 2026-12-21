@@ -1090,6 +1090,67 @@ def test_the_revive_of_this_rlx_is_held_once_the_agents_have_stopped(crew: Crew)
         assert revive.revive_held(store, now + revive.SHUTDOWN_TAIL * 2) is None
 
 
+@pytest.mark.parametrize("by", ["outside rlx", "the stop", "the restart"])
+def test_no_agent_the_quit_stopped_is_revived_once_its_hold_has_passed(
+    crew: Crew,
+    tmux: FakeTmux,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    by: str,
+) -> None:
+    """A quit's stop or restart is rlx's own, as ``fleet shutdown`` is, and PK1's revive brings
+    back only an agent a signal from outside rlx ended. The hold is not all that keeps the
+    quit's agents down: the look here comes after it has passed, with rlx's server and every
+    window left running (this rlx runs in one of them), and each agent the quit ended ends as
+    SIGTERM would end it, status 143. Nothing is brought back, and after a restart nobody
+    twice. The same deaths with no quit (``outside rlx``) are brought back, so the look could
+    have."""
+    from aisquare.services import revive
+
+    sigterm = 128 + 15
+
+    def inside(*args: Any, **kwargs: Any) -> None:
+        raise fleet_service.InsideTheFleet("… Nothing was touched: detach …")
+
+    def typed(pane_id: str, text: str) -> None:  # the quit's /exit ends it as SIGTERM does
+        tmux._input(pane_id, "literal", text)
+        if text == "/exit":
+            tmux.die(pane_id, sigterm)
+
+    asked: list[str] = []
+
+    def restart(where: ProjectInfo, label: str, *, agent_id: str, **kwargs: Any) -> Any:
+        asked.append(agent_id)
+        raise fleet_service.FleetError("recorded, not started")
+
+    monkeypatch.setattr(fleet_service, "_refuse_from_inside", inside)
+    monkeypatch.setattr(quit_choices, "server_pid", lambda srv=None: None)
+    monkeypatch.setattr(tmux, "send_literal", typed)
+    if by == "the stop":
+        assert quit_choices.stop_agents().count == 5
+    elif by == "the restart":
+        assert len(quit_choices.restart_agents().brought.resumed) == 5
+    else:
+        for agent in crew.agents.values():
+            tmux.die(agent.pane_id, sigterm)
+    for where in (crew.fleet.alpha, crew.fleet.beta):
+        fleet_service.list_agents(where)
+    with store_session() as store:
+        rows = [store.get_fleet_agent(agent.id) for agent in crew.agents.values()]
+    assert {row.exit_status for row in rows if row is not None} == {sigterm}, "the premise"
+
+    later = datetime.now(UTC) + revive.SHUTDOWN_TAIL + revive.AFTER * 2
+    look = revive.look_for_killed(now=later, restart=restart, with_live=True)
+
+    assert look.held is None, "the quit's hold has passed"
+    if by == "outside rlx":
+        assert sorted(asked) == sorted(agent.id for agent in crew.agents.values())
+    else:
+        assert asked == [] and look.revived == []
+        with store_session() as store:
+            live = [(row.project_id, row.label) for row in store.live_fleet_agents()]
+        assert len(live) == (5 if by == "the restart" else 0) == len(set(live))
+
+
 # --- Restart agents ------------------------------------------------------------------------------
 
 
