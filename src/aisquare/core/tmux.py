@@ -75,6 +75,7 @@ Verified against tmux 3.7c (``tests/test_tmux.py`` re-verifies the live ones):
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import itertools
 import os
 import re
@@ -85,7 +86,7 @@ import subprocess
 import sys
 import time
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -409,6 +410,24 @@ def _close_fds(argv: Sequence[str]) -> bool:
     return spawn_close_fds(argv)
 
 
+_SERVERS_START_WITH: contextvars.ContextVar[Mapping[str, str] | None] = contextvars.ContextVar(
+    "rlx_tmux_servers_start_with", default=None
+)
+
+
+@contextlib.contextmanager
+def servers_start_with(env: Mapping[str, str] | None) -> Iterator[None]:
+    """For the block, in this thread: a tmux server started here takes ``env`` as its global
+    environment, in place of this process's (``None``: this process's, as ever). A server keeps
+    what its first client had, so this is how *Restart agents* hands a new one what the old one
+    held (``services.quit_choices``)."""
+    token = _SERVERS_START_WITH.set(env)
+    try:
+        yield
+    finally:
+        _SERVERS_START_WITH.reset(token)
+
+
 def _tmux(argv: Sequence[str], stdin: bytes | None, *, timeout: float | None = None) -> Completed:
     """THE seam: run one tmux invocation with the tracing identity and the team variables
     stripped (:func:`~aisquare.core.spawn.tmux_client_env`), so a server it starts holds none.
@@ -427,7 +446,7 @@ def _tmux(argv: Sequence[str], stdin: bytes | None, *, timeout: float | None = N
             list(argv),
             input=stdin,
             capture_output=True,
-            env=tmux_client_env(),
+            env=tmux_client_env(_SERVERS_START_WITH.get()),
             timeout=timeout,
             check=False,
             close_fds=_close_fds(argv),
@@ -1145,6 +1164,13 @@ def asking_server(socket: str = DEFAULT_SOCKET) -> TmuxServer:
     return TmuxServer(socket, conf=Path(os.devnull), runner=_tmux_asking)
 
 
+_EXPORTED = re.compile(
+    r'^([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"; export \1;$', re.MULTILINE | re.DOTALL
+)
+"""One variable of ``show-environment -s``: ``NAME="value"; export NAME;``, with ``"``, ``$``, a
+backquote and a backslash in the value escaped."""
+
+
 class TmuxServer:
     """A handle on one private tmux server (``-L socket``, or ``-S path``: :meth:`at`).
 
@@ -1388,6 +1414,21 @@ class TmuxServer:
         except (TmuxError, OSError):
             return None
         return line.partition("=")[2] if line.startswith(f"{variable}=") else None
+
+    def whole_environment(self) -> dict[str, str]:
+        """The server's whole global environment, for the next server to start with
+        (:func:`servers_start_with`); empty when no server answers. Read as tmux writes it for a
+        shell (``show-environment -gs``), so a value of several lines is whole. A person's
+        secrets are among them: never said, logged or kept."""
+        try:
+            said = self.run("show-environment", "-gs")
+        except (TmuxError, OSError):
+            return {}
+        return {
+            name: re.sub(r"\\(.)", r"\1", value, flags=re.DOTALL)
+            for name, value in _EXPORTED.findall(said)
+            if "\ufffd" not in value  # bytes that are no UTF-8 were lost in the reading
+        }
 
     def check_conf(self, conf: Path | None = None) -> None:
         """Prove THIS tmux accepts the configuration, or raise with tmux's complaint.
