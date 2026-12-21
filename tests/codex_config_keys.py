@@ -235,16 +235,32 @@ def features_off(args: Sequence[str]) -> list[str]:
     return [name for flag, name in itertools.pairwise(args) if flag == "--disable"]
 
 
+#: The features Codex keeps on whatever a config or ``--disable`` says, each with the feature
+#: whose tools they are. ``unified_exec``: only managed requirements switch it off
+#: (``normalize_candidate`` in Codex's ``core/src/config/managed_features.rs``, read at
+#: 0.174.0), so ``features list`` shows it on after ``--disable unified_exec`` or
+#: ``-c features.unified_exec=false`` (CI's 0.164.0, 0.166.0, 0.174.0 and 0.179.0, and
+#: 0.174.0 here). Its ``exec_command`` and ``write_stdin`` are offered only beside
+#: ``shell_tool`` (``add_shell_tools`` in ``core/src/tools/spec_plan.rs``), which rlx switches
+#: off with it.
+KEPT_ON: Mapping[str, str] = MappingProxyType({"unified_exec": "shell_tool"})
+
+
 def left_on(listed: str, features: Sequence[str]) -> list[str]:
     """Those of ``features`` that ``features list``, run with each disabled, does not show off:
     its rows are ``<name>  <stage>  <true or false>``. One at the stage ``removed`` is let
-    through: its code is gone, and Codex may show its default still (``worktrees``)."""
+    through: its code is gone, and Codex may show its default still (``worktrees``). So is one
+    of :data:`KEPT_ON` whose tools' feature is among ``features`` and shown off."""
     rows = {row.split()[0]: row.split()[1:] for row in listed.splitlines() if row.strip()}
-    return [
-        name
-        for name in features
-        if name not in rows or not (rows[name][-1] == "false" or "removed" in rows[name])
-    ]
+
+    def off(name: str) -> bool:
+        return name in rows and (rows[name][-1] == "false" or "removed" in rows[name])
+
+    def kept(name: str) -> bool:
+        tools = KEPT_ON.get(name)
+        return name in rows and tools is not None and tools in features and off(tools)
+
+    return [name for name in features if not off(name) and not kept(name)]
 
 
 def unproven(returncode: int, stderr: str, passed: str = f"-c {MADE_UP}=1") -> str | None:

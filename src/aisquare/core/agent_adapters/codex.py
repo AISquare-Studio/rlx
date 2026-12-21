@@ -219,6 +219,8 @@ SWITCHED_ONCE = (
 #: resources (``list_mcp_resources``, ``list_mcp_resource_templates``, ``read_mcp_resource``).
 #: ``worktrees`` is the TUI's (:data:`TUI_TOOLS_SERVER`): it switches that off on 0.162.1, and
 #: on 0.164.0, where the feature is "removed" and always on, it is accepted and does nothing.
+#: ``unified_exec`` is accepted and stays on from 0.164.0 (only Codex's managed requirements
+#: switch it off); its ``exec_command`` and ``write_stdin`` come only with ``shell_tool``.
 TOOL_FEATURES = (
     "shell_tool",
     "unified_exec",

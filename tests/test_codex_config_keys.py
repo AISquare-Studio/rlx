@@ -382,7 +382,8 @@ class _StandInCodex:
     list when ``checks``. ``refusal`` is what it says instead of naming the key, ``code`` what it
     then ends on (``0``: it only warns). ``features`` are
     those it knows, which ``--disable`` takes and switches off (every one it is given, for
-    ``None``); ``stuck`` are listed on whatever it is given."""
+    ``None``); ``stuck`` are listed on whatever it is given, ``unified_exec`` as a real Codex
+    keeps it (``config_keys.KEPT_ON``)."""
 
     def __init__(
         self,
@@ -392,7 +393,7 @@ class _StandInCodex:
         refusal: str | None = None,
         code: int = 1,
         features: Sequence[str] | None = ("hooks", *TOOL_FEATURES),
-        stuck: Sequence[str] = (),
+        stuck: Sequence[str] = ("unified_exec",),
     ) -> None:
         self.version, self.checks, self.refusal, self.code = version, checks, refusal, code
         self.features, self.stuck = features, stuck
@@ -452,10 +453,21 @@ def test_the_native_canary_passes_on_a_codex_that_checks_its_keys(
     [
         (("codex_hooks", *TOOL_FEATURES), (), "Unknown feature flag: hooks"),
         (("hooks", *TOOL_FEATURES[1:]), (), f"Unknown feature flag: {TOOL_FEATURES[0]}"),
-        (("hooks", *TOOL_FEATURES), ("hooks",), r"not listed as off: \['hooks'\]"),
-        (None, (), "no longer checked here"),
+        (("hooks", *TOOL_FEATURES), ("unified_exec", "hooks"), r"not listed as off: \['hooks'\]"),
+        (
+            ("hooks", *TOOL_FEATURES),
+            ("unified_exec", "shell_tool"),
+            r"not listed as off: \['shell_tool', 'unified_exec'\]",
+        ),
+        (None, ("unified_exec",), "no longer checked here"),
     ],
-    ids=["hooks-renamed", "a-tool-renamed", "hooks-still-on", "takes-any-name"],
+    ids=[
+        "hooks-renamed",
+        "a-tool-renamed",
+        "hooks-still-on",
+        "the-shell-still-on",
+        "takes-any-name",
+    ],
 )
 def test_the_native_canary_fails_on_a_codex_that_does_not_switch_off_what_rlx_disables(
     features: Sequence[str] | None,
@@ -467,6 +479,26 @@ def test_the_native_canary_fails_on_a_codex_that_does_not_switch_off_what_rlx_di
     codex = _StandInCodex("0.177.4", checks=True, features=features, stuck=stuck)
     with pytest.raises(AssertionError, match=said):
         _canary(codex, tmp_path, monkeypatch)
+
+
+#: ``codex --disable shell_tool --disable unified_exec features list``'s two rows, from the real
+#: 0.174.0: ``unified_exec`` stays on.
+REAL_ROWS = (
+    "shell_tool                               stable             false\n"
+    "unified_exec                             stable             true\n"
+)
+
+
+def test_unified_exec_left_on_is_let_through_only_beside_the_shell_tool_switched_off() -> None:
+    assert config_keys.left_on(REAL_ROWS, ["shell_tool", "unified_exec"]) == []
+    assert config_keys.left_on(REAL_ROWS, ["unified_exec"]) == ["unified_exec"]
+    shell_on = REAL_ROWS.replace("false", "true")
+    assert config_keys.left_on(shell_on, ["shell_tool", "unified_exec"]) == [
+        "shell_tool",
+        "unified_exec",
+    ]
+    without = REAL_ROWS.splitlines()[0]
+    assert config_keys.left_on(without, ["shell_tool", "unified_exec"]) == ["unified_exec"]
 
 
 def test_a_feature_codex_does_not_list_is_not_taken_for_one_it_switched_off() -> None:
