@@ -6,8 +6,8 @@ settings* (the machine-wide settings, ``views.app_settings``), *Remote control* 
 Remote page, which ``R`` opens too: ``views.remote``, Q17; only while Remote is on, #46),
 *Experimental* (App settings again, its *Agent settings* scrolled to *Experimental*, its last
 section, Q18: one obvious way in, #41; the captain's and Remote's switches, #46), *Accounts*
-(the AISquare sign-in
-and the Claude Code and Codex accounts, ``views.accounts``), *Personas* (yours and the
+(the Claude Code and Codex accounts, and the AISquare sign-in while ``ui.tui_login`` shows it:
+``views.accounts``), *Personas* (yours and the
 bundled ones, for every project: ``views.personas_tab`` with no project, R27), *Usage &
 stats* (what all your agents' sessions on this machine spent, ``views.usage_stats``), *Your
 week* (what got done in it, or in a month, and a card to keep, ``views.your_week``), *Agent
@@ -47,7 +47,7 @@ from textual.message import Message
 from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, tui_login
 from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.settings_kit import (
@@ -87,6 +87,14 @@ FLEET_VIA = "rlx app: Settings, Fleet, Restart all"
 """Where a person's *Restart all…* came from, as ``admission.jsonl`` logs a *Spawn anyway*
 over auto admission's hold of one of its restarts (AD1)."""
 
+
+def accounts_about() -> str:
+    """What *Accounts* opens: the AISquare sign-in too, only while the app shows it
+    (``ui.tui_login``)."""
+    agents = "the Claude Code and Codex accounts"
+    return f"the AISquare sign-in and {agents}" if tui_login.TUI_LOGIN else agents
+
+
 LINKS: tuple[tuple[str, str, str], ...] = (
     (
         "app-settings",
@@ -99,7 +107,7 @@ LINKS: tuple[tuple[str, str, str], ...] = (
         "Experimental",
         "the captain and Remote, each off until you turn it on (App settings, last)",
     ),
-    ("accounts", "Accounts", "the AISquare sign-in and the Claude Code and Codex accounts"),
+    ("accounts", "Accounts", accounts_about()),
     ("personas", "Personas", "who an agent can be: browse, edit and import personas"),
     (
         "usage-stats",
@@ -159,6 +167,8 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
         yield Static(Text(icons.SETTINGS_NAME), id="settings-title")
         remote = bool(getattr(self.app, "remote_on", experimental.remote_enabled()))
         for stem, label, about in LINKS:
+            if stem == "accounts":
+                about = accounts_about()  # as the switch is now, not when this was imported
             # What the newest doctor run found is so now: drawn under Doctor, hidden when clear.
             found = Note(id=DOCTOR_FOUND) if stem == "doctor" else None
             if found is not None:

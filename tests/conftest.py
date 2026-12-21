@@ -2582,6 +2582,23 @@ def remote_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def tui_login_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The AISquare login shown in the app (``ui.tui_login``, LG1), for a test of that login.
+    It ships hidden, and every other test runs as it ships."""
+    from aisquare.cli.ui import tui_login
+
+    monkeypatch.setattr(tui_login, "TUI_LOGIN", True)
+
+
+@pytest.fixture
+def tui_login_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The AISquare login hidden, as it ships: set, so its pins hold once it is shown again."""
+    from aisquare.cli.ui import tui_login
+
+    monkeypatch.setattr(tui_login, "TUI_LOGIN", False)
+
+
+@pytest.fixture
 def captain_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """The experimental captain OFF, as it ships: for a test that pins what the shell shows by
     default (main's own UI pins, written before the captain was in it). ``captain_on`` turns
