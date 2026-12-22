@@ -36,20 +36,29 @@ def uses_of(
 ) -> list[MemoryUse]:
     """``touches`` as rows for ``ContextStore.record_usage``: each with the session's role, the
     account it ran on at that moment, and the moment, never after ``now``. No query for a turn
-    that touched no memory, which is nearly every turn."""
-    touches = list(touches)
-    if not touches:
-        return []
-    from aisquare.services import usage_stats  # lazy: it imports the module that calls this
+    that touched no memory, which is nearly every turn.
 
-    session = store.get_session(session_id)
-    rows = []
-    for fact, kind, stamp in touches:
-        at = min(usage_stats._transcript_stamp(stamp) or now, now)
-        slot = runs.slot_at(at, own) if runs is not None else own
-        role = session.role if session is not None else None
-        rows.append(MemoryUse(fact, kind, session_id, project_id, role, slot, at))
-    return rows
+    None, logged, for touches it cannot make rows of: the record of memory use never costs the
+    usage record it is written with (MS1 round 2, reviewer-ms1's finding 3)."""
+    try:
+        touches = list(touches)
+        if not touches:
+            return []
+        from aisquare.services import usage_stats  # lazy: it imports the module that calls this
+
+        session = store.get_session(session_id)
+        rows = []
+        for fact, kind, stamp in touches:
+            at = min(usage_stats._transcript_stamp(stamp) or now, now)
+            slot = runs.slot_at(at, own) if runs is not None else own
+            role = session.role if session is not None else None
+            rows.append(MemoryUse(fact, kind, session_id, project_id, role, slot, at))
+        return rows
+    except Exception as exc:
+        from aisquare.services import metrics  # lazy: it imports this module
+
+        metrics.log_failure(f"memory use not recorded for {session_id}", exc)
+        return []
 
 
 class FactUse(BaseModel):

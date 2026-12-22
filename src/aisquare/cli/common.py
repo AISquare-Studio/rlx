@@ -1022,7 +1022,8 @@ def emit_memory_use(report: MemoryReport, *, unused: bool, limit: int) -> None:
     for slot, facts in sorted(accounts.items(), key=lambda item: (item[0] is None, item[0] or 0)):
         opened = sum(fact.opened > 0 for fact in facts)
         whose = f"account {slot}" if slot is not None else "shared by every account"
-        console.print(f"  {whose}: {len(facts)} facts, {opened} opened, {len(facts) - opened} not")
+        count = f"{len(facts)} fact" + ("" if len(facts) == 1 else "s")
+        console.print(f"  {whose}: {count}, {opened} opened, {len(facts) - opened} not")
     shown = [fact for fact in report.facts if not unused or not fact.opened]
     if not shown:
         console.print("Every fact has been opened.")

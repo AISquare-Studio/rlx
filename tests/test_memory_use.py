@@ -241,3 +241,170 @@ def test_a_purged_project_takes_its_record_with_it(
     with store_session() as store:
         removed = store.purge_project(use.project_id)
     assert removed["memory_use"] == 1 and _uses() == []
+
+
+# --- the record of memory use never costs the usage record (MS1 round 2) ------------------------
+
+
+def _turns() -> int:
+    with store_session() as store:
+        usage = store.session_usage(SID)
+    return usage.turns if usage is not None else 0
+
+
+def test_a_call_it_cannot_read_costs_its_turn_nothing(
+    work: Path, memory: Path, transcript: Path
+) -> None:
+    """reviewer-ms1's finding 3: a NUL in a path made the folder's listing raise ValueError, the
+    whole record failed, and every later Stop read the same bytes and failed the same way."""
+    _say(transcript, _assistant(1, "Read", {"file_path": f"{memory}/style.md"}))
+    _hook("stop", work, transcript)
+    _say(transcript, _assistant(2, *_bash("cat /x\x00y/.claude/projects/-k/memory/a-fact.md")))
+    _hook("stop", work, transcript)
+    _say(transcript, _assistant(3, "Read", {"file_path": f"{memory}/no_pushes.md"}))
+    _hook("stop", work, transcript)
+
+    assert _turns() == 3
+    # The call's own: a path no folder can have, named as written, and no harm in the record.
+    assert [Path(use.fact).name for use in _uses()] == ["style.md", "a-fact.md", "no_pushes.md"]
+
+
+def test_a_parser_that_fails_costs_the_usage_record_nothing(
+    work: Path, memory: Path, transcript: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.core.agent_adapters import claude_memory
+
+    def boom(command: str) -> list[tuple[str, str]]:
+        raise RuntimeError("a parser bug")
+
+    monkeypatch.setattr(claude_memory, "_in_command", boom)
+    _say(
+        transcript,
+        _assistant(1, *_bash(f"cat {memory}/style.md")),
+        _assistant(2, "Read", {"file_path": f"{memory}/no_pushes.md"}),
+    )
+    _hook("stop", work, transcript)
+
+    assert _turns() == 1
+    assert [Path(use.fact).name for use in _uses()] == ["no_pushes.md"], "only that call's"
+
+
+def test_rows_that_cannot_be_made_cost_the_usage_record_nothing(
+    work: Path, memory: Path, transcript: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.core import paths
+    from aisquare.services import memory_use
+
+    def boom(*args: object) -> MemoryUse:
+        raise TypeError("a row bug")
+
+    monkeypatch.setattr(memory_use, "MemoryUse", boom)
+    _say(transcript, _assistant(1, "Read", {"file_path": f"{memory}/style.md"}))
+    _hook("stop", work, transcript)
+
+    assert _turns() == 1 and _uses() == []
+    logged = (paths.log_dir() / "metrics.log").read_text(encoding="utf-8")
+    assert f"memory use not recorded for {SID}" in logged and "a row bug" in logged
+
+
+def test_one_fact_is_one_fact(work: Path) -> None:
+    """reviewer-ms1's nit 5: it said "1 facts"."""
+    key = ClaudeSharedMemory().key(work.resolve())
+    [plain] = claude_accounts.list_accounts()
+    folder = plain.config_dir / "projects" / key / "memory"
+    folder.mkdir(parents=True)
+    (folder / "alone.md").write_text("one\n", encoding="utf-8")
+    shown = CliRunner().invoke(app, ["metrics", "memory"]).stdout
+    assert "account 1: 1 fact, 0 opened, 1 not" in shown
+
+
+# --- one pass over a command, however long (MS1 round 2) ---------------------------------------
+
+#: Pieces of the commands agents write near a memory folder, and of the ones that trip a parser.
+_PIECES = (
+    "/", "a", "b", "projects/", "-k", "/memory", "memory", "claude-shared/", "~", "$HOME",
+    "${HOME}", "$", "{HOME}", "C:", "x:", " ", ";", "|", "&", "\n", "<", ">", ">>", "'", '"',
+    "*", "(", ")", ".md", "a-fact.md", "-", ".", "_", "tee ", "rm ", "mv ", "sed -i ",
+    "perl -pi ", "cat ", "projects", "/memoryx",
+)  # fmt: skip
+
+
+def _commands(count: int) -> list[str]:
+    import random
+
+    pick = random.Random(179)
+    return ["".join(pick.choice(_PIECES) for _ in range(pick.randint(1, 18))) for _ in range(count)]
+
+
+def test_the_places_are_the_ones_the_whole_pattern_finds() -> None:
+    """``_PLACE.findall`` rescanned from every slash (reviewer-ms1's finding 4); one pass must
+    find what it found."""
+    from aisquare.core.agent_adapters import claude_memory
+
+    wrong = [
+        command
+        for command in _commands(20_000)
+        if claude_memory._places(command) != claude_memory._PLACE.findall(command)
+    ]
+    assert not wrong[:5]
+
+
+def test_a_write_is_read_as_the_one_search_read_it() -> None:
+    """The search 0.10.6's first round made for a write, kept here to be read against."""
+    import re
+
+    from aisquare.core.agent_adapters import claude_memory
+
+    def searched(command: str, fact: str) -> bool:
+        name = re.escape(fact)
+        writes = claude_memory._WRITERS + r"[^;|&\n<]*(?<![\w.\-])" + name + r"\b"
+        return bool(re.search(writes, command))
+
+    wrong = [
+        command
+        for command in _commands(20_000)
+        if claude_memory._written(command, "a-fact.md") != searched(command, "a-fact.md")
+    ]
+    assert not wrong[:5]
+
+
+def test_a_writer_inside_a_facts_own_name_is_no_write(memory: Path) -> None:
+    """The one place the single pass reads otherwise: the ``rm`` of ``old-rm-notes.md``."""
+    (memory / "old-rm-notes.md").write_text("x\n", encoding="utf-8")
+    fact = f"{memory}/old-rm-notes.md"
+    assert touched(*_bash(f"diff {fact} /tmp/old-rm-notes.md")) == [(fact, "open")]
+
+
+_LONG = """
+import resource, sys
+resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
+from aisquare.core.agent_adapters.claude_memory import touched
+fact, n = sys.argv[1], 1_000_000
+for command in (
+    "echo /memory " + "a/" * (n // 2),
+    f"cat {fact} " + "> " * (n // 2),
+    f"cat {fact} " + "tee " * (n // 4),
+    f"cat {fact}; python3 -c 'x=\\"" + "QUJD/+" * (n // 6) + "\\"'",
+):
+    assert touched("Bash", {"command": command}) == [(fact, "open")] or "echo" in command
+print("read")
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="RLIMIT_CPU is POSIX's; the parser is the same code")
+def test_a_long_command_is_read_in_one_pass(memory: Path) -> None:
+    """Four commands of a megabyte each, the shapes that took seconds at 32 KB (0.10.6's first
+    round: 1.9 s, 3.3 s and 1.4 s; growing with the square of the length, hours at this size).
+    Read in one pass they take a fraction of a second. The child stops at 20 s of CPU time,
+    whatever the machine's load: no clock is read."""
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-c", _LONG, f"{memory}/style.md"],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
+    )
+    assert result.returncode == 0 and result.stdout.strip() == "read", result.stderr[-2000:]
