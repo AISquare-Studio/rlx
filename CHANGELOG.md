@@ -36,7 +36,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   else's work. Now they get the lines about their own tasks, the ones sent to them or that name
   them, decisions, and what the manager or you tell everyone. That cuts the updates they read by
   about 80%. Agents already running keep what they started with. To go back, run
-  `rlx config set fleet.roles.coder.board_context all` (and the same for `tester`).
+  `rlx config set fleet.roles.coder.board_context all` (and the same for `tester`). Once rlx
+  0.10.5 saves your settings (after a rollback, or from a window still on it), coders and
+  testers are back on every line: run `rlx config set fleet.roles.coder.board_context relevant`
+  and the same for `tester`.
 - **Agents run rlx's commands as `rlx …`.** What rlx tells an agent (its start pack, its role's
   instructions, the board's lines, a hand-off) named every command `aisquare …`, so agents
   typed that. It applies to each agent from its next prompt after the update, with nothing to
