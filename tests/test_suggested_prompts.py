@@ -1404,7 +1404,7 @@ def test_the_box_is_found_whatever_sits_under_it(key: str) -> None:
     "key", sorted(key for key in CAPTURED if key.startswith(("list-", "agentview-")))
 )
 def test_background_agents_are_counted_while_their_list_is_selected(
-    key: str, project: ProjectInfo
+    key: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
     """Round 4's review: Down from the box selects the list of background agents, and draws the
     prompt mark before ``⏺ main`` (then before an agent's row) where its indent stood. Unread,
@@ -1487,7 +1487,7 @@ COUNTED = {
 
 @pytest.mark.parametrize(("key", "running"), sorted(COUNTED.items()))
 def test_background_agents_are_counted_however_the_pane_cuts_their_list(
-    key: str, running: int, project: ProjectInfo
+    key: str, running: int, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
     """Round 6's review: nine agents scrolled the list (its head ``⏺ main      ↑ 4 more``), and
     a pane of 13 rows or fewer drew none of it: no agents counted, the box idle, and power
@@ -2110,7 +2110,7 @@ def test_a_stop_at_a_dialog_a_reader_names_kills_the_window_and_types_nothing(
 
 @pytest.mark.parametrize("key", MENU_GUESSED)
 def test_the_menu_guess_names_no_dialog_for_the_stop_or_the_captains_enter(
-    key: str, tmux: FakeTmux, project: ProjectInfo
+    key: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
     """The menu guess still keeps a tell out (an Enter there may pick a choice), but names
     nothing a stop may kill or the captain's Enter may answer: only the agent's own reader
