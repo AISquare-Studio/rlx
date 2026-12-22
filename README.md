@@ -101,21 +101,24 @@ key to restore its default.
 
 ## Accounts
 
-Each account signs in through its agent's own login, and *⚙ Settings ▸
+Each account is a numbered slot, signed in through its agent's own login. *⚙ Settings ▸
 Accounts* shows them all with their usage:
 
 ```sh
-rlx accounts add                  # a Claude Code account
-rlx accounts add --agent codex    # a Codex account, signed in with a device code
-rlx accounts order 2 1            # the order a new agent's account is picked in
-rlx accounts usage                # each account's five-hour and weekly use
+rlx accounts add                    # a Claude Code account
+rlx accounts add --agent codex      # a Codex account, signed in with a device code
+rlx accounts alias 2 work           # a name for slot 2, to use wherever you name an account
+rlx accounts usage                  # each account's five-hour and weekly use
+rlx fleet switch coder-1 --to work  # move a running agent, its session resumed there
 ```
 
-A new agent starts on the first account in that order that is under 85% used,
-or on the one with the most room when none is. An agent that hits a limit moves
-to the first such account and resumes its session there, unless the limit
-lifts within 15 minutes. When all of its own agent's accounts are full, it can
-start fresh on the other agent's, with a brief of the work.
+A new agent starts on an account under 85% used, weighed by its plan and what is left of its
+week: managers go where the week has longest to run, testers and reviewers where it resets
+soonest (`rlx config set accounts.prefer reset-soonest` sends most coders there too). The order
+you set (`rlx accounts order 2 1`) settles ties, which agent runs when you name none, and the
+account when no usage can be read. An agent that hits a limit moves to an account picked the
+same way and resumes there, unless the limit lifts within 15 minutes. When its own agent's
+accounts are all full, it can start fresh on another agent's, with a brief of the work.
 
 ### Run Claude Code on your Kimi Code subscription
 
@@ -135,9 +138,7 @@ a limit hands it over to another Kimi account you opted in (or, with
 `cross_agent_handover` on and those full, starts it fresh on another agent's account).
 Remote Control, explainability tracing and auto mode stand aside on a Kimi account (its
 agents run in `acceptEdits`).
-[Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) has the
-quota, usage, limits and cost, what stands aside and why, troubleshooting, and how to remove
-it.
+[Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) has the rest.
 
 ### Run Claude Code on Amazon Ergo
 

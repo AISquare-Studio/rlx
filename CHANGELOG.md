@@ -6,217 +6,188 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+**After upgrading, restart your agents once** (`Q` in the sidebar, then *Restart agents*): one
+already running keeps the instructions and rules it started with. If your Claude Code settings
+allow rlx's commands by name, such as `Bash(aisquare:*)`, add the same rule for `rlx`, which
+agents now type. A stop, pause or restart leaves an agent running while your unsent text is in
+its input box. The app shows no AISquare sign-in for now; `rlx login` still works.
+
 ### Added
 
-- **rlx runs Kimi Code CLI as an agent of its own, an experiment you turn on with
-  `rlx config set experimental.kimi true`.** Experimental means it is off until you turn it
-  on, and that it works, is new, and may change. It needs Kimi Code 2.9.0 or newer
-  (`npm install -g @moonshot-ai/kimi-code`), signed in with `kimi login`; then
-  `rlx agents connect kimi` wires rlx's hooks into it. `rlx fleet spawn <role> --agent kimi`,
-  or *Kimi Code (experimental)* in the Spawn dialog's Agent field, starts one in the fleet: it
-  reaches its prompt, takes its first message, joins the board, and takes `rlx fleet tell`,
-  stop and restart, which resumes the same session. It starts on K3.1 Pro, thinking high, in
-  Kimi Code's *Never Ask* mode, so it can work through a task with no one watching; the Spawn
-  dialog's Model and Permission fields, `--model` and `--permission-mode` change that. A
-  reviewer runs the same way with its Write and Edit tools refused, and its shell can still
-  change files, as a Claude Code reviewer's can. rlx types no line that starts with `/` or `!`
-  into it, as Kimi Code runs those as its own commands, and says so. Its sessions count in
-  `rlx fleet top`, `rlx metrics` and `rlx outcomes`, and read on your phone's Remote; its
-  tokens count as included in the Kimi plan. `rlx doctor` says `kimi on` while it is on, and
-  has a `kimi-version` row when Kimi Code is older than 2.9.0. While it is off, rlx offers no
-  Kimi Code agent or account, and `--agent kimi` is refused with the command that turns it on;
-  an agent already running stays on the board. If you ran rlx from the `rc/kimi-cli` branch,
-  0.10.6 answers the hooks it wrote into Kimi Code's `config.toml`, on or off, and
-  `rlx agents disconnect kimi` takes them out. Claude Code on a Kimi key isn't behind the
-  switch. [Kimi Code (native)](docs/kimi-code.md#kimi-code-native) says when to choose it over
-  Claude Code on a Kimi account, and how to set it up.
+- **Quit rlx together with its agents, or restart them all, from the app or the menu bar.**
+  Press `Q` in the sidebar, or pick *Quit…* in the command palette. *Quit rlx* leaves the
+  agents working, as `q` still does. *Quit rlx and stop agents* stops every agent and ends
+  rlx's tmux server, and the next time rlx opens each one comes back with its session resumed.
+  *Restart agents* stops them all and brings them straight back, on a new tmux server with your
+  shell's environment as it is now. The two that stop agents ask first and say how many, and an
+  agent in the middle of a turn loses only that turn. rlx's menu bar or tray icon has both too:
+  from there the agents keep the environment they had, and quitting also stops rlx's service
+  until you start it again. An agent that cannot come back yet, for want of room, say, stays
+  paused until *Resume agents* or rlx's next start. One with your unsent text in its input box
+  is left running, and named. Both are for people: no command runs them, and they refuse in an
+  agent's session. Over SSH on a Mac, *Restart agents* is greyed, as agents started there
+  cannot read the Keychain.
+- **rlx brings back agents that something outside rlx killed.** When a signal rlx did not send
+  ends an agent, rlx restarts it some 15 seconds later with its session resumed, as the machine
+  has room, and says so once: on its board, in the app, and for an hour in the menu bar icon's
+  tooltip. An agent you stopped or paused stays down, and so does one whose task is closed. One
+  killed again within 10 minutes is left for you, as a need that says to open it and resume it.
+  rlx's service does this, or the app where no service runs.
+- **Settings ▸ Your week shows what got done with your agents in a week or a month,** as a page
+  and a picture to keep. The page has the pull requests merged, the tasks done, the hours your
+  agents worked, how many of those you typed nothing in and the longest stretch without a
+  prompt, beside the period before, then what got done, project by project. *Copy summary*
+  gives it as text, and *Save picture* puts the picture in your Downloads. Sharing is folded
+  away below, for when you want it: rlx opens LinkedIn, X or Instagram with words to start
+  from, and you paste the picture and post. *Make it your own…* has an agent of yours write
+  three versions first; it opens a page only when you tell it to in its own window. rlx posts
+  nothing, and only counts your merged pull requests through `gh`, as `rlx outcomes` does. The
+  picture and the words name no project unless you turn *Name my projects* on, and with *Show
+  when I worked* off the picture does not show your hours. At a milestone, and at most once in
+  30 days, a small card points a week out: App settings ▸ Display ▸ *Point out a week worth a
+  look* turns that off.
+- **rlx runs Kimi Code CLI as an agent of its own, an experiment you turn on with `rlx config
+  set experimental.kimi true`.** Experimental means it is off until you turn it on, and that it
+  works, is new, and may change. It needs Kimi Code 2.9.0 or newer (`npm install -g
+  @moonshot-ai/kimi-code`), signed in with `kimi login`; then `rlx agents connect kimi` wires
+  rlx's hooks into it. `rlx fleet spawn <role> --agent kimi`, or *Kimi Code (experimental)* in
+  the Spawn dialog's Agent field, starts one in the fleet: it takes its first message, joins
+  the board, and takes `rlx fleet tell`, stop and restart, which resumes the same session. It
+  starts on K3.1 Pro, thinking high, in Kimi Code's *Never Ask* mode, so it can work through a
+  task with no one watching; the dialog's Model and Permission fields, `--model` and
+  `--permission-mode` change that. A reviewer runs with its Write and Edit tools refused, as a
+  Claude Code reviewer does. rlx types no line that starts with `/` or `!` into it, as Kimi
+  Code runs those as its own commands, and says so. Its sessions count in `rlx fleet top`, `rlx
+  metrics` and `rlx outcomes`, its tokens as included in the Kimi plan. While it is off, rlx
+  offers no Kimi Code agent or account of this kind, and `--agent kimi` is refused with the
+  command that turns it on; an agent already running stays on the board. If you ran rlx from
+  the `rc/kimi-cli` branch, 0.10.6 answers the hooks it wrote into Kimi Code's `config.toml`,
+  on or off, and `rlx agents disconnect kimi` takes them out. Claude Code on a Kimi key is not
+  behind the switch. [Kimi Code (native)](docs/kimi-code.md#kimi-code-native) says when to
+  choose which, and how to set it up.
 - **A native Kimi Code agent asks you before a force push, a remote branch, tag or repository
-  deleted, or a pull request merged, in the commands rlx can read (experimental).** In each
-  Kimi Code mode that asks, Kimi Code shows its own approval with the command. In *Never
-  Ask*, where nobody would answer, rlx refuses the command and tells the agent why, for the
-  rest of a session that has run in it. A command rlx cannot read well enough to be sure of,
-  or in time, is handled the same way: asking about a harmless one costs you one answer. It is a check of the commands the agent runs, not a sandbox: a
-  push from inside a script the agent wrote gets past it, so keep branch protection on the
-  branches that matter.
-- **Native Kimi Code accounts, each signed in with Kimi's own sign-in (experimental).**
-  `rlx accounts add --agent kimi`, or *Kimi Code (native, experimental)* from the ▾ beside the
-  Accounts page's add button, makes an account with its own Kimi Code home and runs Kimi
-  Code's device-code sign-in in it, on kimi.ai, or kimi.com with `--region china`. A new one
-  stays out of automatic choice until you enable it. The Accounts page and `rlx accounts list`
-  show its 5-hour window and its month, the name it signed in as and its plan; its row says
-  *experimental* under its name, as a beta kind's says *beta*. When an agent's account reaches
-  its monthly quota, rlx moves the agent to another enabled Kimi Code account with room, where
-  it starts fresh with a hand-off brief.
-- **A native Kimi Code account on a Kimi Business seat says which workspace it is on
-  (experimental).** Kimi Code's sign-in is for one workspace, your personal one or a Business
-  one. `rlx accounts list` and the Accounts page show the workspace with the plan, and
-  `rlx accounts workspace <slot>` lists the workspaces the login can move to, then opens Kimi
-  Code in that account's home so you move it with Kimi Code's own `/workspace`; rlx then says
-  where the login landed. A login whose workspace has no Kimi Code says so, with the fix, in
-  the list, its usage and `rlx doctor`, and stays out of automatic choice until that changes.
-  rlx never moves the login itself.
-  [On a Kimi Business seat](docs/kimi-code.md#on-a-kimi-business-seat) has the steps and a
-  one-minute check that the seat works.
-- **`rlx watch --restart` restarts the fleet's watcher in one step.** The Doctor's *Restart
-  the watcher* does the same. It used to offer a stop and a start as two buttons, and the
-  second was gone once you pressed the first.
+  deleted, or a pull request merged (experimental).** In each Kimi Code mode that asks, Kimi
+  Code shows its own approval with the command. In *Never Ask*, where nobody would answer, rlx
+  refuses the command and tells the agent why, for the rest of a session that has run in it. A
+  command rlx cannot read well enough to be sure of, or in time, is handled the same way, so
+  now and then it asks about a harmless one. It is a check of the commands the agent runs, not
+  a sandbox: keep branch protection on the branches that matter.
+- **Native Kimi Code accounts, each signed in with Kimi's own sign-in (experimental).** `rlx
+  accounts add --agent kimi`, or *Kimi Code (native, experimental)* from the ▾ beside the
+  Accounts page's add button, makes an account with its own Kimi Code home and runs Kimi Code's
+  device-code sign-in in it, on kimi.ai, or kimi.com with `--region china`. A new one stays out
+  of automatic choice until you enable it. The Accounts page and `rlx accounts list` show its
+  5-hour window and its month, the name it signed in as, its plan and, on a Kimi Business seat,
+  its workspace. When an agent's account reaches its monthly quota, rlx moves the agent to
+  another enabled Kimi Code account with room, where it starts fresh with a hand-off brief.
+  `rlx accounts workspace <slot>` lists the workspaces a login can move to and opens Kimi Code
+  there, so you move it with Kimi Code's own `/workspace`; rlx never moves it itself. A login
+  whose workspace has no Kimi Code says so, with the fix, and stays out of automatic choice
+  until that changes. [On a Kimi Business seat](docs/kimi-code.md#on-a-kimi-business-seat) has
+  the steps.
+- **`rlx fleet peek <label>` prints the last rows of an agent's pane,** and types nothing. Text
+  Claude Code drew in its input box itself is marked as its own, not yours (see Fixed).
 - **`rlx standby` is `rlx team standby` by a shorter name,** so a manager you tell to go on rlx
   standby can run what you said.
 
 ### Changed
 
-- **A Kimi model runs on a Kimi Code (beta) account, never on an Anthropic or a Codex one,**
-  whether a flag, a role binding or a default names it. A spawn or launch that names a Kimi
-  model and no agent (`rlx fleet spawn coder --model k3.1-pro`) runs Claude Code on an
-  enabled Kimi account. With none, it is refused before anything starts, naming your Kimi
-  account that is out of automatic choice and how to enable it, or, with none, how to add
-  one. While native Kimi Code is on, a native Kimi Code account runs it too, when it is the
-  only enabled Kimi account.
-- **While native Kimi Code is on, the Spawn dialog's Account field lists every agent's
-  accounts (experimental),** each marked by its agent, and the one you pick sets the Agent
-  field. While it is off, the field lists the picked agent's accounts, as before.
-- **While native Kimi Code is on, the sidebar's accounts line is one line for every agent
-  (experimental).** With one agent's accounts it reads `● Accounts: 6 · 80% left`; with more,
-  each agent keeps its own count and room under its mark (`● Accounts: ✻6 80% >_1 10%`), and
-  no figure blends two agents' quotas. Where the figures don't fit, it shows the counts, and
-  its hover says the figures in words. While it is off, each agent keeps its own line, as
-  before.
 - **Agents run rlx's commands as `rlx …`.** What rlx tells an agent (its start pack, its role's
   instructions, the board's lines, a hand-off) named every command `aisquare …`, so agents
-  typed that. It applies to each agent from its next prompt after the update, with nothing to
-  set up; one already running keeps its first instructions until it restarts or compacts.
+  typed that. Each agent gets the new name from its next prompt after the update, with nothing
+  to set up; one already running keeps its first instructions until it restarts or compacts.
   The AISquare sign-in and tracing commands say `rlx` too: `rlx login`, `rlx explainability`.
   `aisquare …` and `asq …` still work as before. If another program named `rlx` comes first on
   your PATH, rlx tells agents `aisquare …` instead. If your own Claude Code settings allow
   rlx's commands by name, such as `Bash(aisquare:*)`, add the same rule for `rlx`, or Claude
   Code may ask you about them.
+- **On a busy machine, a spawn you ask for says why it is held in plain words, and *Spawn
+  anyway* starts it.** The Spawn dialog, an agent's *Restart* and *Resume*, Settings ▸ Fleet ▸
+  *Restart all…* and both *Adopt* buttons read the machine again each time you press, where
+  they answered with setting names and a retry time. *Spawn anyway* goes past that hold and no
+  other limit, and only a person can press it. *Adopt* under Settings ▸ tmux asks before it
+  quits the agent in the pane, so one that is held is left running. An agent that asks for a
+  spawn waits 15 seconds at most before it may try again, whatever `busy_hold_minutes` says: a
+  longer one you saved kept the old hold in 0.10.5, and now sets only how long a burst of new
+  agents counts.
+- **Agents stop processes only by PID.** A Claude Code agent rlx starts is refused a command
+  that stops processes by name or pattern, that stops every process you own, or that stops a
+  process group not its own, and is told the way that works: `kill <pid>`, after checking its
+  command line. Where rlx cannot read which program a command runs or what it would stop, it
+  refuses too. Its role's instructions say the same, and so do a Codex agent's. It is a check
+  for an agent's mistakes, not a sandbox, and your own Claude Code sessions are untouched.
+- **The app no longer shows the AISquare sign-in, for now:** AISquare's login is moving to a
+  new service. The Accounts page opens on your coding agents' accounts, and nothing in the app
+  asks you to sign in to AISquare; no setting brings it back. If you had signed in, you still
+  are. `rlx login` and `rlx logout` work as before, and `rlx whoami` shows the current
+  project's workspace credits, which the page showed too.
+- **A Kimi model runs on a Kimi Code (beta) account, never on an Anthropic or a Codex one,**
+  whether a flag, a role binding or a default names it. A spawn or launch that names a Kimi
+  model and no agent (`rlx fleet spawn coder --model k3.1-pro`) runs Claude Code on an enabled
+  Kimi account. With none, it is refused before anything starts, naming your Kimi account that
+  is out of automatic choice and how to enable it, or how to add one. While native Kimi Code is
+  on, a native Kimi Code account runs it too, when it is the only enabled Kimi account.
+- **While native Kimi Code is on, the Spawn dialog and the sidebar show every agent's accounts
+  together (experimental).** Spawn's Account field lists them all, each marked by its agent,
+  and the one you pick sets the Agent field. The sidebar has one accounts line: `● Accounts: 6
+  · 80% left` with one agent's accounts, and with more, each agent's own count and room under
+  its mark (`● Accounts: ✻6 80% >_1 10%`), never two agents' quotas in one figure. While it is
+  off, both are as before.
 - **`rlx upgrade 0.10.4` works,** as `rlx upgrade --version 0.10.4` does.
-- **The app no longer shows the AISquare sign-in, for now:** AISquare's login is moving to a new
-  service. The Accounts page opens on your coding agents' accounts, and nothing in the app asks
-  you to sign in to AISquare. If you had signed in, you still are. `rlx login` and `rlx logout`
-  work as before, and `rlx whoami` shows your workspace credits, which the page showed too.
 
 ### Fixed
 
 - **Agents no longer take Claude Code's suggested next prompt for words you typed and did not
   send.** Claude Code draws it, and its hints, faint or grey after its prompt, and a plain copy
   of the pane shows them as typed text: managers reading another agent's pane held off, logged
-  it as your decision, or asked you to press Enter on it. `rlx fleet peek <label>` prints an
-  agent's last rows with that text written out as Claude Code's own, as `(Claude Code suggests:
-  "…", not typed)` or `(Claude Code's hint: "…", not typed)`, and says so when it cannot tell.
-  The captain's reads of a pane do the same, and every agent is told what the faint or grey
-  text is. Suggestions stay on. rlx never types into your draft, however tall it is, whatever
-  rows sit under the input box and whatever its top line says (a session you renamed, a name
-  too long for the pane, a message you recalled with Up), even a draft with a row that looks
-  like one of Claude Code's menus. A command typed in a truecolour pane
-  (`CLAUDE_CODE_TMUX_TRUECOLOR=1`), or in a custom theme that gives your commands Claude Code's
-  hint colour, now counts as your draft too, and so does a long paste you have not sent: a tell
-  no longer presses Enter on it, and still sends its own message, a long one too. It never types
-  into Claude Code's shell mode (`!`) either, where its words would run as a shell command, nor
-  into a background agent you opened in the pane, whose input box is that agent's, however
-  short the pane, long the list of agents or long the agent's name, nor into Claude Code's
-  agents screen (the left arrow on an empty box), whose input box starts a new session, and it
-  types nothing where it cannot find the input box: a tell says why and leaves the message on
-  the board. rlx and its agents never type a message that starts with `!`; what you type
-  yourself in Remote is sent as written. A stop, pause or restart no longer types `/exit` into
-  your draft, shell mode or an input box that is not the session's own: it leaves the agent
-  running and says what to do first (send or clear the text, go back to the session), then try
-  again. Where it cannot tell Claude Code's grey text from yours (a light theme with none of
-  its hints in sight), or finds no input box and no dialog it knows (the transcript view or a
-  search in it, an editor you opened from the box, a pane too short to draw the whole box), it
-  types nothing and closes nothing: it says so and names `--force`, which stops the agent as
-  before. At a dialog it knows (a permission prompt, a question), a stop closes the window
-  without typing, and says the agent's session-end note may be missing.
+  it as your decision, or asked you to press Enter on it. `rlx fleet peek` now writes that text
+  out as Claude Code's own, as `(Claude Code suggests: "…", not typed)`, and says so when it
+  cannot tell. The captain reads a pane the same way, and every agent is told what the faint
+  text is. Suggestions stay on.
+- **rlx never types into your unsent text, and a stop never types `/exit` into it.** While your
+  draft or a long paste is in Claude Code's input box, while the box is in shell mode (`!`), or
+  where rlx cannot find the session's own box (a background agent opened in the pane, the
+  agents screen, the transcript view), a tell stays on the board as a note and says why. A
+  stop, a pause or a restart then leaves the agent running and says what to do first: send or
+  clear the text, or go back to the session. Where rlx cannot tell your text from Claude Code's
+  own, or cannot read the screen, it also names `--force`, which stops the agent as before. At
+  a permission prompt or a question, a stop closes the window without typing, and says the
+  agent's session-end note may be missing. rlx and its agents never type a message that starts
+  with `!`; what you type yourself in Remote is sent as written.
 - **Claude Code 2.1.354's sessions have a cost again.** Its default model, Claude Opus 5.6, and
   Claude Sonnet 5.6 are on rlx's price list at Anthropic's list prices (the same as 5.5's), so
   `rlx fleet top`, `rlx metrics`, `rlx outcomes` and Usage & stats price their tokens. A model
-  newer than rlx's price list is now named as such in `rlx metrics stats`, `rlx metrics tokens`
-  and `rlx outcomes`, for example
-  `claude-opus-5-7 (newer than rlx's price list of 2026-12-21)`. And `rlx outcomes` names the
-  tokens it could not price instead of leaving them out of its cost without a word.
-- **A Kimi Code (beta) account no longer asks Kimi for K3, which Kimi retired on 2026-12-18.** rlx
-  stopped offering `k3` and `k3-256k`, and whatever still names one now runs `k3.1-pro`, the
-  model [Kimi's notice](https://www.kimi.com/code/docs/en/kimi-code/models.html) names in their
-  place. A `--model k3` you type says so when it launches. A role, a team profile or a Spawn
-  pick saved with one is read as `k3.1-pro` when rlx loads it: the Doctor names it until its
-  next save writes `k3.1-pro`. When Kimi refuses one of them in a session started before the
-  change, the board's line says to pick `k3.1-pro`.
-- **Every Claude Code account here now keeps Claude Code's file tools off your Amazon Ergo key,**
-  your plain `claude` included, not the Ergo account alone. rlx adds the rule to each account's
-  `settings.json` when you add an Ergo account or replace its key, and whenever it launches
-  Claude Code, so accounts you have already get it too. Your own rules stay as they are, and
-  removing the Ergo account takes rlx's out again.
-- **Removing an Amazon Ergo account is refused while any Claude Code session runs on it,** not
-  only the fleet's agents, as their next request would fail. End them first, or add `--force`.
-- **When an Amazon Ergo account's bridge is stuck, rlx says how to get it back:** end the
-  account's Claude Code sessions, then start again, and rlx starts a new bridge. It used to say
-  only to try again.
-- **An update's fixes to the Amazon Ergo bridge reach an account once its sessions end,** as rlx
-  never replaces a bridge under a running session. [Amazon Ergo](docs/amazon-ergo.md) now says
-  so: after updating, stop the account's agents and start them again.
-- **`rlx accounts list` names a Kimi Code account Kimi Code (beta), as the rest of rlx does,**
-  not Kimi (beta). The lines that name a Kimi Code or Amazon Ergo account carry the kind's
-  beta mark too: the line an add ends with, in `rlx accounts add` and on the Accounts page,
-  and the lines that say the account is out of automatic selection (under the accounts list,
-  at the end of `rlx accounts add`, and where a launch with no other account to take says so).
-- **The Accounts page names an Amazon Ergo account Amazon Ergo,** as the add menu does, until
-  you give it a name of your own, and so do an agent's header, the board and *Move to*. They
-  used to show the words "Amazon Bedrock key" there.
-- **`rlx accounts add --help` names its options plainly,** without the double backquotes it
-  printed around them.
-- **The Doctor says what a full Amazon Ergo bridge cost.** Claude Code retries a connection the
-  bridge turned away for only a few seconds, so a turn sent then may have stopped with a
-  capacity error; sending it again goes on. The Doctor used to say the 503 was simply retried.
-- **`rlx fleet capacity` says how many of the agents it counts sit on a tmux server that is not
-  running,** and that `rlx fleet reap --all --server-down` records them. They still count, as
-  they do for a spawn; it used to list them as live without a word, while `rlx fleet stop --all`
-  read them as lost. An agent whose tmux server only lost its socket file may still be running,
-  and is not among them.
-- **An Amazon Ergo account's bridge keeps running when rlx's own check of it fails on your
-  machine's side,** such as a firewall refusing a connection to it or the network saying it is
-  down. Such a failure used to end a healthy bridge and cut the turn it was answering.
-- **rlx writes down that it asked for a GitHub star before the ask shows,** and shows it only
-  once that is written. It used to write it down just after, so an rlx closed as the card
-  came up asked again the next time it opened, and one that could not write it asked every
-  time it opened instead of resting 8 days.
-- **The board's select mode (`v`) opens at the Stream's newest line every time.** Now and
-  then it opened at the oldest, most often on a busy machine.
-- **Settings ▸ Experimental scrolls to App settings' Experimental section once the tab is laid
-  out.** Now and then it scrolled before, found nothing to scroll to, and opened at the top of
-  *Agent settings* instead, most often with *Advanced* open.
-- **A suspended agent's bar stays up while its pane makes room for it.** The bar and its
-  *Resume* take rows from the agent's pane, and until tmux resized the window the pane showed
-  only its lower rows, without Claude Code's suspended line: the bar could vanish for half a
-  second as it came up, or keep blinking where rlx polls the pane, and a *Resume* pressed
-  while it was gone did nothing.
-- **After an update that failed, the next press of *Restart & update* works.** Where rlx's
-  service does not start at login, that press ended with no word of why, and left the service
-  and its menu bar icon off. When an update is refused because the service will not stop, rlx
-  now says so before it opens again, and starts the service again once it has. An update that
-  fails, or that you stop with Ctrl-C, also says whether the service runs again.
-- **`rlx upgrade` and the app's Update, run in the minutes after a release, wait for PyPI**
-  instead of ending in "the upgrade did not take effect". rlx says what it waits for and
-  tries again for up to about a minute, as the install script does. If PyPI's index is still
-  behind, it says so, leaves you on the version you have, and asks you to try again in a
-  minute.
-- **rlx says when the fleet's watcher still runs the release from before an update.** The
-  upgrade's last line, the app's note after *Restart & update* and the Doctor each name it and
-  how to restart it. A watcher keeps the release it started with until then.
-- **A message rlx types into a Codex agent waits in a narrow pane too when Codex opens a
-  question or an approval as it goes in.** The message is kept as a note, and the question stays
-  yours to answer.
-- **A numbered list with a ruled line or an arrow in it goes into a Codex agent's pane.** rlx
-  took it for a menu and left the message unsent.
-- **The captain's yes at a Codex approval is given only to a command, an edit or terminal input
-  that rlx reads whole.** Every other approval is left to you.
-- **`rlx metrics backfill`, and `rlx metrics stats` over `30d` or `lifetime`, say when Codex
-  keeps older sessions compressed,** which rlx does not read: one quiet line with how many are
-  not in the figures. Codex does this only where its own setting for it is on.
+  newer than rlx's price list is named as such in `rlx metrics stats`, `rlx metrics tokens` and
+  `rlx outcomes`, for example `claude-opus-5-7 (newer than rlx's price list of 2026-12-21)`,
+  and `rlx outcomes` names the tokens it could not price instead of leaving them out without a
+  word.
+- **A Kimi Code (beta) account no longer asks Kimi for K3, which Kimi retired on 2026-12-18.**
+  rlx stopped offering `k3` and `k3-256k`, and whatever still names one now runs `k3.1-pro`,
+  the model [Kimi's notice](https://www.kimi.com/code/docs/en/kimi-code/models.html) names in
+  their place. A `--model k3` you type says so when it launches. A role, a team profile or a
+  Spawn pick saved with one is read as `k3.1-pro` when rlx loads it: the Doctor names it until
+  its next save writes `k3.1-pro`. When Kimi refuses one of them in a session started before
+  the change, the board's line says to pick `k3.1-pro`.
+- **An update that failed no longer blocks the next one, and an update run right after a
+  release waits for PyPI.** Where rlx's service does not start at login, the next press of
+  *Restart & update* ended with no word of why, and left the service and its menu bar icon off.
+  An update refused because the service will not stop now says so before rlx opens again, and
+  one that fails, or that you stop with Ctrl-C, says whether the service runs again. In the
+  minutes after a release, `rlx upgrade` and the app's Update say what they wait for and try
+  again for up to about a minute, as the install script does, instead of ending in "the upgrade
+  did not take effect". If PyPI's index is still behind, you stay on the version you have and
+  are asked to try again in a minute. The update to 0.10.6 runs the code of the version you
+  have, so this helps from the one after it.
+- **rlx says when the fleet's watcher still runs the release from before an update,** and how
+  to restart it: the upgrade's last line, the app's note after *Restart & update* and the
+  Doctor each name it. The new `rlx watch --restart`, and the Doctor's *Restart the watcher*,
+  do it in one step. The Doctor used to offer a stop and a start as two buttons, and the second
+  was gone once you pressed the first.
 - **An agent whose worktree `rlx tidy` or `rlx fleet reap` freed restarts where it left off,**
-  on the commit it was on. A reviewer or tester that had checked out a commit was refused,
-  and so was an agent whose branch went with its worktree because it held nothing new. Its
-  first message says which branch and commit the new worktree is on, and what is not in it:
-  what git ignores, such as a virtual environment.
+  on the commit it was on. A reviewer or tester that had checked out a commit was refused, and
+  so was an agent whose branch went with its worktree because it held nothing new. Its first
+  message says which branch and commit the new worktree is on, and what is not in it: what git
+  ignores, such as a virtual environment.
 - **`rlx tidy` and `rlx fleet reap` keep a worktree with a rebase, merge or bisect under way,**
   and say so. One begun with `--autostash` holds your uncommitted changes where `git status`
   does not show them, and they went with the worktree. `rlx project fresh` counts them as
@@ -226,26 +197,87 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its seat until it wrote a new result. A task added for a role no longer keeps an idle coder
   whose own task is in review from being stopped, and a decision, a question or a result sent
   to a role wakes its finished agents, as a plain note does.
+- **A suspended agent's bar stays up while its pane makes room for it.** It could vanish for
+  half a second as it came up, or keep blinking, and a *Resume* pressed while it was gone did
+  nothing.
+- **A message to a Codex agent goes in, or waits, as it should.** In a narrow pane too, it
+  waits as a note when Codex opens a question or an approval as it goes in, and the question
+  stays yours to answer. A numbered list with a ruled line or an arrow in it is typed; rlx took
+  it for a menu and left it unsent.
+- **The captain's yes at a Codex approval is given only to a command, an edit or terminal input
+  that rlx reads whole.** Every other approval is left to you.
+- **An Amazon Ergo (beta) account's bridge is no longer ended under a running session.** A
+  failure on your machine's side when rlx checks on it, such as a firewall refusing the
+  connection or the network being down, used to end a healthy bridge and cut the turn it was
+  answering. Removing the account is refused while any Claude Code session runs on it, not only
+  the fleet's agents: end them first, or add `--force`. When the bridge is stuck, rlx says how
+  to get it back: end the account's Claude Code sessions, then start again. The Doctor says
+  that a turn sent while the bridge was full may have stopped with a capacity error, and that
+  sending it again goes on. An update's fixes to the bridge reach an account once its sessions
+  end: after updating, stop the account's agents and start them again.
+- **Kimi Code and Amazon Ergo (beta) accounts go by one name everywhere.** `rlx accounts list`
+  says Kimi Code (beta), not Kimi (beta). An Amazon Ergo account you have not named reads
+  Amazon Ergo on the Accounts page, in an agent's header, on the board and in *Move to*, where
+  it read "Amazon Bedrock key". The lines that add one of these accounts, or say it is out of
+  automatic selection, carry its beta mark, and `rlx accounts add --help` no longer prints
+  double backquotes around its options.
 - **Usage keeps the plan an account had when a moved agent's turn ran on it.** A later plan
   change, or a login that could not be read, used to change a day already counted and, with
   usage sharing on, send it again. A session you resume by hand after a fresh hand-over counts
   under its own account, not the replacement's, and the Accounts block says why its sessions
   can add up to more than the total.
+- **`rlx metrics backfill`, and `rlx metrics stats` over `30d` or `lifetime`, say when Codex
+  keeps older sessions compressed,** which rlx does not read: one quiet line with how many are
+  not in the figures. Codex does this only where its own setting for it is on.
+- **`rlx fleet capacity` says how many of the agents it counts sit on a tmux server that is not
+  running,** and that `rlx fleet reap --all --server-down` records them. They still count, as
+  they do for a spawn; it used to list them as live without a word, while `rlx fleet stop
+  --all` read them as lost. An agent whose tmux server only lost its socket file may still be
+  running, and is not among them.
+- **The board's select mode (`v`) opens at the Stream's newest line every time.** Now and then
+  it opened at the oldest, most often on a busy machine.
+- **Settings ▸ Experimental always scrolls to App settings' Experimental section.** Now and
+  then it opened at the top of *Agent settings* instead, most often with *Advanced* open.
+- **rlx asks for a GitHub star once, not again after it closed as the card came up.** It writes
+  down that it asked before the card shows, and shows it only once that is written.
 - **The Doctor and the board also name a server an ended agent left running when it renames
   itself,** as Next.js's does.
 - **On Windows, removing an unfinished persona copy looks at each folder again before it
   deletes what is in it,** and indexing a project whose packages are linked to each other with
   junctions no longer goes round them.
 
+### Security
+
+- **Every Claude Code account here now keeps Claude Code's file tools off your Amazon Ergo
+  key,** your plain `claude` included, not the Ergo account alone. rlx adds the rule to each
+  account's `settings.json` when you add an Ergo account or replace its key, and whenever it
+  launches Claude Code, so accounts you have already get it too. Your own rules stay as they
+  are, and removing the Ergo account takes rlx's out again.
+
 ### For contributors
 
+- **The app's AISquare sign-in is behind one constant,** `TUI_LOGIN` in
+  `src/aisquare/cli/ui/tui_login.py`, off in this release. It is no setting and no variable:
+  set it to `True` there and in its pin in `tests/test_tui_login.py`, and the app is as it was.
+  Its code, styles and tests all stay.
 - **A hooks file need not be JSON.** An adapter's `hooks_file` (`types.AgentHooksFile`) reads
   and writes its own format, as Kimi Code's `[[hooks]]` tables in `config.toml` keep every
-  other line of the file. An adapter's `release_stage` may be `"experimental"`, behind a
-  switch of `core/experimental.py`: `adapters()` offers it only while the switch is on, and
+  other line of the file. An adapter's `release_stage` may be `"experimental"`, behind a switch
+  of `core/experimental.py`: `adapters()` offers it only while the switch is on, and
   `get_adapter` still finds it for a record, a hook or a binding that names it. CI runs
   `tests/test_kimi_native.py` on Kimi Code 2.9.0 against a loopback model with a fake key
   (`python -m tests.run_kimi_native --version 2.9.0 --no-skips`).
+- **More CI flakes are fixed at their cause:** six UI, Remote and bridge tests wait on what
+  they read, the bulk-write storm keeps to half a Linux runner's cores, and the network guard's
+  workers try again where Windows refuses a file a sibling is replacing. The test legs other
+  than py3.12 have 35 minutes, up from 25.
+- **Tests stay off the machine they run on.** The live quit and restart tests reach no tmux
+  server but their own (`tests/live_tmux.py`), and tests that link a real tool skip a wrapper
+  kept in the real home (`tests/real_tools.py`).
+- **The native tests follow Claude Code and Codex as they release.** A Claude Code session on a
+  model newer than rlx's price list passes only where rlx names the model as unpriced, and
+  rlx's headless Codex calls switch hooks off with `--disable hooks` on a Codex that has a
+  feature of that name. `tests/test_changelog.py` pins 0.10.5's section by its digest.
 
 ## [0.10.5] - 2026-12-15
 
