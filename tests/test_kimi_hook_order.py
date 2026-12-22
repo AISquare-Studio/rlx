@@ -34,6 +34,7 @@ from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.agent_adapters.types import AgentAdapter, AgentEvent
 from aisquare.core.store import ContextStore, SqliteStore, store_session
 from aisquare.services import agent_events
+from aisquare.services import team as team_service
 from tests.test_kimi_code_adapter import KIMI, SESSION, _payload, board  # noqa: F401 - fixture
 
 SUBAGENT = "agent-0"
@@ -568,3 +569,205 @@ def test_claude_code_and_codex_subagents_are_as_before(board: Path) -> None:  # 
     with store_session() as store:
         assert store.get_meta(agent_events._OWN_TURN_OPEN + "s2-claude-code") is None
         assert store.get_meta(agent_events._OWN_TURN_OPEN + "s2-codex") is None
+
+
+# --- a turn of the session's own agent that opens with no UserPromptSubmit (review of bc40c1ef1) --
+#
+# Kimi Code 2.9.0 fires UserPromptSubmit for a prompt of the human's alone. It takes a Stop hook's
+# block (rlx's reply that keeps it going on a note that reached it while it worked), a background
+# task's end and a scheduled run each as a turn of its own, with no prompt hook: such a turn is
+# open all the same, and its subagents' hooks set the state as in any other.
+
+NOTE = "check the migration first"
+RECORDED = Path(__file__).parent / "fixtures" / "kimi_wire" / "fleet-draft-wire.jsonl"
+"""A recorded Kimi Code 2.9.0 journal: its turn 8 ends at line 154 (``step.end`` at 151, then
+``turn.ended``, its count, ``prompt.completed``), and a background command's end opens turn 9
+at line 155 (``turn.prompt``, origin ``task``), its first step at 157, with no prompt hook."""
+
+
+def _open_record(home: Path) -> str | None:
+    with store_session() as store:
+        key = agent_events.session_key(KIMI, home, SESSION)
+        return store.get_meta(agent_events._OWN_TURN_OPEN + key)
+
+
+def _a_note_reaches_it_while_it_works(board: Path, home: Path) -> None:  # noqa: F811
+    """The kickoff over, the next turn at work, and a note to its role on the board (a fleet
+    tell to a busy agent is one)."""
+    _hook(board, home, "SessionStart")
+    _hook(board, home, "UserPromptSubmit")
+    _ended(board, home, turn=0)
+    _hook(board, home, "UserPromptSubmit")
+    team_service.add_note(NOTE, to_role="coder", cwd=board)
+
+
+def _its_stop_kept_going(board: Path, home: Path) -> str:  # noqa: F811
+    """The session's own Stop of turn 1, rlx's reply: what it prints."""
+    stop = _payload("Stop", board, session_id=SESSION, turn_id=1, transcript_path=_journal(home))
+    return agent_events.handle(KIMI, stop, home)
+
+
+def _its_subagent_asks_and_is_answered(board: Path, home: Path) -> str | None:  # noqa: F811
+    _hook(board, home, "PermissionRequest", 0, agent_id=SUBAGENT, action=ASKED)
+    assert _state(home) == "attention"
+    _hook(board, home, "PermissionResult", 0, agent_id=SUBAGENT, decision="approved")
+    return _state(home)
+
+
+def test_a_note_while_it_works_keeps_its_turn_going_and_its_subagents_answer_sets_working(
+    board: Path,  # noqa: F811
+) -> None:
+    """The review's replay: a note reached the coder while it worked, so its Stop's reply keeps
+    it going (a turn of Kimi Code's own, with no UserPromptSubmit). The turn is open: its
+    subagent's approval answered sets ``working``, and the turn's own Stop then ``waiting``."""
+    home = board / "k"
+    _a_note_reaches_it_while_it_works(board, home)
+    assert NOTE in _its_stop_kept_going(board, home)
+    assert _state(home) == "working" and _open_record(home) == "1"
+    assert _its_subagent_asks_and_is_answered(board, home) == "working"
+    _ended(board, home, turn=2)
+    assert _open_record(home) == "0"
+
+
+def test_knocked_out_a_kept_going_turn_reads_closed_and_its_subagents_answer_waiting(
+    board: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same, with the Stop's reply opening no turn: the review's finding, ``waiting`` while
+    the agent works."""
+    home = board / "k"
+    _a_note_reaches_it_while_it_works(board, home)
+    with monkeypatch.context() as patched:
+        patched.setattr(agent_events, "_kept_going", lambda *args, **kwargs: None)
+        assert NOTE in _its_stop_kept_going(board, home)
+    assert _state(home) == "working" and _open_record(home) == "0"
+    assert _its_subagent_asks_and_is_answered(board, home) == "waiting"
+
+
+def _a_subagents_stop_takes_the_note_first(board: Path, home: Path) -> str:  # noqa: F811
+    """The kickoff at work with a subagent asking, a note to its role, then the subagent's own
+    Stop of turn 0 landing first: its reply carries the note, cached for the turn's number."""
+    _hook(board, home, "SessionStart")
+    _hook(board, home, "UserPromptSubmit")
+    _hook(board, home, "PermissionRequest", 0, agent_id=SUBAGENT, action=ASKED)
+    team_service.add_note(NOTE, to_role="coder", cwd=board)
+    first = _payload(
+        "Stop", board, session_id=SESSION, turn_id=0, transcript_path=_journal(home, SUBAGENT)
+    )
+    reply = agent_events.handle(KIMI, first, home)
+    assert NOTE in reply
+    return reply
+
+
+def _its_own_stop(board: Path, home: Path, turn: int) -> str:  # noqa: F811
+    own = _payload("Stop", board, session_id=SESSION, turn_id=turn, transcript_path=_journal(home))
+    return agent_events.handle(KIMI, own, home)
+
+
+def test_a_reply_given_first_to_a_subagents_stop_opens_the_sessions_turn_from_the_cache(
+    board: Path,  # noqa: F811
+) -> None:
+    """The session's own Stop of the same number is answered from the cache with that reply,
+    so it goes on with the note: its turn is open, and its subagent's answer sets ``working``."""
+    home = board / "k"
+    reply = _a_subagents_stop_takes_the_note_first(board, home)
+    assert _its_own_stop(board, home, 0) == reply
+    assert _open_record(home) == "1"
+    assert _its_subagent_asks_and_is_answered(board, home) == "working"
+
+
+def test_knocked_out_the_cached_reply_leaves_its_turn_closed(
+    board: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same with the cached reply opening no turn: ``waiting`` while it works."""
+    home = board / "k"
+    reply = _a_subagents_stop_takes_the_note_first(board, home)
+    with monkeypatch.context() as patched:
+        patched.setattr(agent_events, "_kept_going", lambda *args, **kwargs: None)
+        assert _its_own_stop(board, home, 0) == reply
+    assert _open_record(home) == "0"
+    assert _its_subagent_asks_and_is_answered(board, home) == "waiting"
+
+
+def test_a_late_redelivery_of_an_older_stop_opens_nothing(board: Path) -> None:  # noqa: F811
+    """The kept-going turn ended since (its own Stop, turn 2): the first Stop delivered again
+    answers as before, from the cache, and opens no turn, so the end stands."""
+    home = board / "k"
+    _a_note_reaches_it_while_it_works(board, home)
+    reply = _its_stop_kept_going(board, home)
+    _ended(board, home, turn=2)
+    assert _its_own_stop(board, home, 1) == reply
+    assert _open_record(home) == "0" and _state(home) == "waiting"
+
+
+def _ended_on_the_recording(board: Path, home: Path, written: int) -> list[str]:  # noqa: F811
+    """The session's own turn over with :data:`RECORDED`'s first ``written`` lines in its
+    journal; the recording's lines, to write more of."""
+    lines = RECORDED.read_text(encoding="utf-8").splitlines(keepends=True)
+    journal = Path(_journal(home))
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text("".join(lines[:written]), encoding="utf-8")
+    _hook(board, home, "SessionStart")
+    _hook(board, home, "UserPromptSubmit")
+    _ended(board, home, turn=0)
+    return lines
+
+
+def _then_written(home: Path, lines: list[str]) -> None:
+    with Path(_journal(home)).open("a", encoding="utf-8") as journal:
+        journal.write("".join(lines))
+
+
+def test_a_background_tasks_turn_opens_with_no_hook_and_its_subagents_answer_sets_working(
+    board: Path,  # noqa: F811
+) -> None:
+    """A background command's end opens a turn after the Stop, with no hook to say so: its
+    journal does. Its subagent's answer sets ``working``, and the turn reads open from then."""
+    home = board / "k"
+    lines = _ended_on_the_recording(board, home, 154)
+    assert _open_record(home) == "0"
+    _then_written(home, lines[154:157])
+    assert _its_subagent_asks_and_is_answered(board, home) == "working"
+    assert _open_record(home) == "1"
+
+
+def test_knocked_out_a_background_tasks_turn_reads_closed(
+    board: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same with the journal never read: ``waiting`` while the task's turn runs."""
+    monkeypatch.setattr(agent_events, "_begun_since_its_end", lambda *args, **kwargs: False)
+    home = board / "k"
+    lines = _ended_on_the_recording(board, home, 154)
+    _then_written(home, lines[154:157])
+    assert _its_subagent_asks_and_is_answered(board, home) == "waiting"
+    assert _open_record(home) == "0"
+
+
+def test_the_ended_turns_own_records_after_its_stop_open_no_turn(
+    board: Path,  # noqa: F811
+) -> None:
+    """The Stop read the journal before its turn's last records were written (``turn.ended``,
+    its count, ``prompt.completed``): none of them opens a turn, so a subagent's late answer
+    leaves the row ``waiting``, as in the job's race."""
+    home = board / "k"
+    lines = _ended_on_the_recording(board, home, 151)
+    _then_written(home, lines[151:154])
+    assert _its_subagent_asks_and_is_answered(board, home) == "waiting"
+    assert _open_record(home) == "0"
+
+
+def test_a_journal_that_cannot_be_read_leaves_the_end_standing(
+    board: Path,  # noqa: F811
+) -> None:
+    """No journal where the Stop named it: nothing says a turn began, so the end's state
+    stands (the job's race), never ``working`` with no Stop to come."""
+    home = board / "k"
+    _second_turn_with_a_subagent_asking(board, home)
+    _ended(board, home, turn=1)
+    with store_session() as store:
+        key = agent_events.session_key(KIMI, home, SESSION)
+        assert store.get_meta(agent_events._OWN_TURN_ENDED_AT + key) == ""
+    _hook(board, home, "PermissionResult", 0, agent_id=SUBAGENT, decision="approved")
+    assert _state(home) == "waiting"
