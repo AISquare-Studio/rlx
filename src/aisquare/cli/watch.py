@@ -861,8 +861,11 @@ def _fleet_and_silence(
 
 
 def _run_tui(interval: float, project: ProjectInfo | None = None) -> None:
+    from aisquare.core import no_fork
+
     app = _build_app_class(interval, project)()
-    app.run()
+    with no_fork.while_drawing():  # a fork on macOS can print a line over the board
+        app.run()
     for line in getattr(app, "unsaved", ()):
         stderr_console().print(f"⚠ {line}", markup=False, highlight=False)
 

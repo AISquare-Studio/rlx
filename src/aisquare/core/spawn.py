@@ -983,7 +983,7 @@ def spawn_close_fds(argv: Sequence[str]) -> bool:
     stack logging because it was not enabled.`` on fd 2, in the child, before CPython points
     the child's fd 2 at its pipe: ``capture_output`` never holds it, and asq draws on that
     fd, so each fork put a line over the panes. ``posix_spawn`` is one system call on macOS
-    and runs no handler. CPython 3.11 to 3.13 (``Popen._execute_child``) take it only for
+    and runs no handler. CPython 3.11 to 3.14 (``Popen._execute_child``) take it only for
     an executable named with a directory, ``close_fds=False`` (3.13's ``closefrom`` file
     action is glibc's, not macOS's) and none of ``cwd``, ``preexec_fn``, ``pass_fds``,
     ``start_new_session``, ``process_group``, ``user``, ``group``, ``extra_groups`` or
@@ -996,6 +996,9 @@ def spawn_close_fds(argv: Sequence[str]) -> bool:
     command that may start the fleet's server, ``core.tmux``), which keeps ``True``.
     Linux keeps ``True`` too: CPython ``vfork``s there, which runs no fork handler either,
     and Windows does not fork.
+
+    While rlx draws, ``core.no_fork`` starts every other child without a ``fork`` too, so a
+    new seam there needs no flag of its own; this one also serves the processes with no view.
     """
     import subprocess  # every caller has it already: no cost, and none here for the rest
 

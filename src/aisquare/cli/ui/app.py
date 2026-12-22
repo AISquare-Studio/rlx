@@ -6544,15 +6544,20 @@ def run_ui(**options: Any) -> None:
     Before anything, the instance gate (``instance_gate.admit``, #17): beside a live asq of
     another release this one starts nothing, unless that one quits on a yes. Passed, it is
     registered until the waits above are over, and leaves the registry before a hand-over.
+
+    All of it starts no child with ``fork`` on macOS (``no_fork.while_drawing``): each fork
+    could print a line of libmalloc's over the view.
     """
     from aisquare.cli.ui import instance_gate
+    from aisquare.core import no_fork
 
-    registration = instance_gate.admit()
-    try:
-        hand_off = _run_registered(registration, options)
-    finally:
-        if registration is not None:
-            registration.deregister()
+    with no_fork.while_drawing():
+        registration = instance_gate.admit()
+        try:
+            hand_off = _run_registered(registration, options)
+        finally:
+            if registration is not None:
+                registration.deregister()
     # The terminal is ours again, and Remote, its ngrok, the panel's writes, the phones' and
     # the pushes are done: give it to the command, whose exec skips what an exit would run.
     if hand_off is not None:

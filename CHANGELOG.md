@@ -236,6 +236,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **On Windows, removing an unfinished persona copy looks at each folder again before it
   deletes what is in it,** and indexing a project whose packages are linked to each other with
   junctions no longer goes round them.
+- **On macOS, "MallocStackLogging: can't turn off malloc stack logging" lines no longer print
+  over the fleet view or the live board, whatever rlx runs in the background.** 0.10.4
+  stopped the ones printed on every refresh; the rest came with rlx's git, `gh` and `ps` runs
+  and its connection to tmux, more of them on a busy Mac.
 
 ### For contributors
 
