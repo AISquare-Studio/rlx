@@ -447,6 +447,56 @@ class NudgePart:
         return None
 
 
+REVIVE_SECONDS = 5.0
+"""How often the agents a signal rlx did not send ended are looked for (``revive.EVERY``)."""
+REVIVE_STOP_WAIT = 20.0
+"""How long the service's stop waits for a look still restarting agents: past it the service
+ends, and the next looker takes the claims it left over (``revive.TAKE_STALE``)."""
+
+
+class RevivePart:
+    """The agents a signal rlx did not send ended (PK1, ``services.revive``), brought back every
+    :data:`REVIVE_SECONDS`, on a thread of its own (``revive.Looker``): a restart takes seconds,
+    and Remote's follow, the nudges and the tray's status may not wait on it. Its status carries
+    the last batch's notice while it is news (``notice``), which the menu bar's tooltip says."""
+
+    name = "revive"
+    every = REVIVE_SECONDS
+    first = 0.0
+
+    def __init__(
+        self,
+        looker: Any = None,
+        notice: Callable[[], str | None] | None = None,
+    ) -> None:
+        self._looker = looker
+        self._notice = notice
+
+    def start_part(self) -> None:
+        return None
+
+    def tick_part(self) -> PartHealth:
+        from aisquare.services import revive
+
+        looker = self._looker
+        if looker is None:
+            looker = self._looker = revive.Looker(revive.service_look)
+        looker.begin()
+        line = (self._notice or revive.notice_line)()
+        extra: dict[str, Any] = {"notice": line} if line else {}
+        if looker.failed:
+            return PartHealth("error", f"the last look failed: {looker.failed}", extra=extra)
+        last = looker.last
+        if last is not None and last.held:
+            return PartHealth("waiting", f"held: {last.held}", extra=extra)
+        return PartHealth("ok", "watching for agents killed from outside rlx", extra=extra)
+
+    def stop_part(self) -> None:
+        looker = self._looker
+        if looker is not None:
+            looker.wait(REVIVE_STOP_WAIT)
+
+
 POWER_SAVER_STOP_WAIT = 20.0
 """How long the service's stop waits for a power saver tick still running (a turn-off resuming
 agents, a pause in its grace): past it the service ends, and the next one takes it up."""
@@ -651,6 +701,7 @@ def default_parts() -> list[Part]:
         UsagePart(),
         NudgePart(),
         PowerSaverPart(),
+        RevivePart(),
         SweepPart(),
         ShipPart(),
         TrayPart(),
@@ -1456,6 +1507,7 @@ __all__ = [
     "Part",
     "PartHealth",
     "RemotePart",
+    "RevivePart",
     "ServiceError",
     "ServiceHost",
     "ServiceRemote",

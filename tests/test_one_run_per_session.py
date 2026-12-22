@@ -1292,10 +1292,13 @@ def _paste(command: str, tmp_path: Path) -> tuple[int, str, dict[str, str]]:
     proc = subprocess.run(
         [shell, "-c", command], capture_output=True, text=True, timeout=120, env=child_env
     )
+    # Each field up to the `]` that ends its line, as the stub prints it: the launch's
+    # --settings JSON holds `]` of its own (PK1's hook), which a capture up to the first `]`
+    # cut short, leaving the argv after it (`--session-id`) out of what was read.
     seen = {
         key: match.group(1)
         for key in ("headers", "run", "pipeline", "argv")
-        if (match := re.search(rf"{key}=\[(.*?)\]", proc.stdout, re.S))
+        if (match := re.search(rf"{key}=\[(.*?)\]\n", proc.stdout, re.S))
     }
     return proc.returncode, proc.stderr, seen
 

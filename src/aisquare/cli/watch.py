@@ -161,6 +161,8 @@ def _who(
     one unassigned) is in the text colour (:data:`ROLE_STYLE_NONE`). ``role_styles``: each
     role's style where the host has its own, as :func:`_session_lines` takes it (the board's
     theme inks, BF13)."""
+    if team_service.written_by_rlx(event):  # rlx's own line (PK1's revive): never the person's
+        return "⚙️", team_service.RLX_AUTHOR, "dim"
     if event.session_id is None:
         return "⌨️", team_service.PERSON, "dim"
     role = roles.get(event.session_id, "unassigned")

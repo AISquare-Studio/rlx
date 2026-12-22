@@ -2524,6 +2524,14 @@ class FleetAgentStatus(BaseModel):
     says so, asq's pane offers Resume and takes Enter for it, and the watcher says it is
     suspended rather than quiet. Its state is kept beside, and it is never a reason to restart
     it. Left out of every dump, as above."""
+    reviving: bool = Field(default=False, exclude=True)
+    """An exited row a signal from outside rlx ended (exit 143, 137, 129…), that rlx brings back
+    within seconds (``services.revive``): it raises no need while that is due, since rlx, not
+    the person, acts on it. Left out of every dump, as above."""
+    killed_again: bool = Field(default=False, exclude=True)
+    """An exited row killed so again within 10 minutes of rlx bringing it back
+    (``services.revive.KILLED_AGAIN``): left for the person, its need says why, and its row's
+    *Restart (resume)* brings it back. Left out of every dump, as above."""
     program_stopped: bool = Field(default=False, exclude=True)
     """A live row whose agent runs, but a program under it is stopped (``ps`` state ``T``: a job
     stopped on ``SIGTTIN``, a test that stopped its own child). The agent still reads its keys
