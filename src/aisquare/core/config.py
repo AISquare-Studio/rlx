@@ -1284,8 +1284,8 @@ class AccountsSettings(BaseModel):
     (``services.claude_accounts.balanced_pick``) — or, when every account is over it,
     takes the one with the most room left; ``default`` takes the machine default
     (#145). With accounts of more than one agent, the first in the order with room says
-    which agent a launch that names none runs (``agent_pick``, there). Usage is the
-    undocumented endpoint Claude Code's own
+    which agent a launch that names none runs (with ``prefer``'s default; ``agent_pick``,
+    there). Usage is the undocumented endpoint Claude Code's own
     ``/usage`` reads (docs/plans/claude-accounts.md §5), so ``headroom`` is best
     effort: an account whose usage cannot be read is skipped with a note, and
     when none can be read the machine default decides as before.
