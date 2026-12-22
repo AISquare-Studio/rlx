@@ -980,7 +980,14 @@ class ClaudeCodeAdapter:
         return [SYSTEM_PROMPT_FLAG, str(block)]
 
     def headless_call(
-        self, schema: Path, out: Path, model: str | None, *, home: Path, cwd: Path
+        self,
+        schema: Path,
+        out: Path,
+        model: str | None,
+        *,
+        home: Path,
+        cwd: Path,
+        version: str | None = None,
     ) -> list[str] | None:
         """``-p`` with ``--json-schema`` (the text of ``schema``, which it reads, ``OSError``
         when it cannot) and ``--output-format json``, isolated as the model probe is: no

@@ -734,6 +734,15 @@ class AgentScreen:
     chosen option can have it (round 3). Never asked before a paste, and never :meth:`drawn`
     itself: the captain's ``say`` and the hand-over's look read that, and a draft there is a
     person's. ``None``: no input is read so."""
+    view_on_screen: Callable[[Sequence[str]], bool] | None = None
+    """Whether the agent's screen (its visible rows) has the shape of a view of its own drawn in
+    place of its input, read by a mark that the pane's size does not change (Codex's
+    ``codex.view_on_screen``: its last chevron is a chosen option's, or a view's own input's).
+    What the dialog guard (``services.captain.screen.typing_refused``, TL1) asks besides a menu's
+    shape, whose options and key hint a narrow or short pane wraps and cuts. The agent's input
+    holding a numbered list can have that shape too, so it is no dialog where the input holds
+    exactly the text just pasted, or fills the pane with a part of it. ``None``: no screen is
+    read as one, a menu's shape alone is."""
     suspended_on_screen: Callable[[Sequence[str]], bool] | None = None
     """Whether the agent's screen (its visible rows) says it suspended itself and waits to be
     continued (Claude Code's ``claude_screen.suspended_showing``, CZ1). A pane's first process
@@ -1528,6 +1537,14 @@ class AgentTranscript(Protocol):
         ``projects/<folder>/<id>.jsonl``, a subagent's one level further down being no
         conversation of its own; Codex's ``sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl``).
         Reads names, opens no file; none where ``home`` cannot be listed. Never raises."""
+        ...
+
+    def compressed(self, home: Path) -> Iterator[Path]:
+        """Each transcript under config dir ``home`` that the agent keeps compressed, which this
+        reader does not read and :meth:`conversations` does not list, by the path it has when it is
+        plain (what a scan's state names it by): Codex's ``rollout-….jsonl.zst``. ``metrics stats``
+        and ``metrics backfill`` say how many sessions are not counted for it
+        (``usage_stats.compressed_sessions``). Reads names, opens no file. Never raises."""
         ...
 
     def opening(self, file: Path) -> tuple[str | None, str | None]:
@@ -2366,7 +2383,14 @@ class AgentAdapter(Protocol):
         ...
 
     def headless_call(
-        self, schema: Path, out: Path, model: str | None, *, home: Path, cwd: Path
+        self,
+        schema: Path,
+        out: Path,
+        model: str | None,
+        *,
+        home: Path,
+        cwd: Path,
+        version: str | None = None,
     ) -> list[str] | None:
         """Arguments to the agent's binary for ONE headless turn whose answer is JSON that
         the JSON Schema in the file ``schema`` describes (``persona import --engine
@@ -2377,7 +2401,9 @@ class AgentAdapter(Protocol):
         :meth:`headless_answer` reads its answer from what it printed or wrote to ``out``.
         ``None`` for an agent without such a call: the engine ladder goes on to the next
         engine; ``ValueError`` for one whose tools cannot be switched off here. Run with the
-        environment of the agent's manager account, in ``cwd``."""
+        environment of the agent's manager account, in ``cwd``. ``version`` is the binary's, as
+        its install says it (:meth:`layout_version`), ``None`` where it says none: for arguments
+        only some versions take (Codex's)."""
         ...
 
     def headless_answer(self, stdout: str, out: Path) -> object | None:

@@ -1543,6 +1543,9 @@ class UsageStats(BaseModel):
     """Every agent's price list that priced a model here, in adapter order: ``agent`` (its
     label), ``as_of`` and ``source``, as ``TokenSummary.price_lists``; a mixed team's has one
     per agent."""
+    compressed_sessions: dict[str, int] = Field(default_factory=dict)
+    """Sessions counted in no figure here because their agent keeps them compressed, by the
+    agent's label (``usage_stats.compressed_sessions``): ``metrics stats`` fills it in."""
 
 
 class DayRepo(BaseModel):

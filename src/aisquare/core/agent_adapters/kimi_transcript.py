@@ -459,6 +459,12 @@ class KimiTranscript:
                 if SESSION_ID.fullmatch(session):
                     yield session, path
 
+    def compressed(self, home: Path) -> Iterator[Path]:
+        """None: Kimi Code keeps each session's wire journal plain (2.9.0; archiving a session
+        only marks its summary). The ``.zst`` names its bundle handles are other agents' sessions
+        it imports."""
+        return iter(())
+
     def opening(self, file: Path) -> tuple[str | None, str | None]:
         """The ``cwd`` its session's ``state.json`` names (else the head's ``profile.bind``
         disclosure), and the first prompt the human typed (:func:`human_prompt`)."""
