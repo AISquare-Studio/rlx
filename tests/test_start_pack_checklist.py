@@ -12,6 +12,7 @@ Each role is asked twice: spawned for a task, and with none (its work comes from
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,6 +24,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.core import paths
+from aisquare.core.config import AppConfig, FleetRoleSettings
 from aisquare.core.entries import new_entry
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, TeamSession, TeamTask
@@ -74,6 +76,9 @@ POOL = must(
     "the open tasks it may take", r"#1 .{0,60}The assigned one", r"Another one", when="pool"
 )
 NEWS = must("what the manager last told everyone", r"manager note: carry on")
+#: A note sent to it by its session's id, as agents do write them (MS1 round 2: 7 of 4,913 lines
+#: on rlx's own board); ``relevant`` matched its role and label alone.
+BY_ID = must("a note sent to it by its session's id", rf"→ {SID}: ready for you")
 SHARED = (WHO, NOTE, UPDATES, BOARD, READ_ONLY_IS_FINE, IF_THE_HUMAN_INSISTS)
 
 VERDICTS = (
@@ -100,6 +105,7 @@ VERDICTS = (
 CHECKLIST: dict[str, tuple[Must, ...]] = {
     "coder": (
         *SHARED,
+        BY_ID,
         NEWS,
         POOL,
         CLEAN_UP,
@@ -124,6 +130,7 @@ CHECKLIST: dict[str, tuple[Must, ...]] = {
     ),
     "tester": (
         *SHARED,
+        BY_ID,
         NEWS,
         POOL,
         *VERDICTS,
@@ -169,6 +176,7 @@ CHECKLIST: dict[str, tuple[Must, ...]] = {
     ),
     "validator": (
         *SHARED,
+        BY_ID,
         CLEAN_UP,
         NEVER_MERGE,
         must("gate once, at the end", r"gate the assembled deliverable", r"once", r"not per-task"),
@@ -182,6 +190,7 @@ CHECKLIST: dict[str, tuple[Must, ...]] = {
     ),
     "ui-tester": (
         *SHARED,
+        BY_ID,
         CLEAN_UP,
         NEVER_MERGE,
         NOTHING_LEFT,
@@ -206,6 +215,7 @@ CHECKLIST: dict[str, tuple[Must, ...]] = {
     ),
     "planner": (
         *SHARED,
+        BY_ID,
         NEVER_MERGE,
         must(
             "tasks that carry contracts", rf'{RLX} task add "<title>" --role coder\|runner --detail'
@@ -322,11 +332,17 @@ def _pack(
     if role not in ("coder", "validator"):
         team_service.review_task(assigned.id, session_ref=MANAGER)
     team_service.add_note("carry on", session_ref=MANAGER)
+    team_service.add_note("ready for you", to_role=SID, session_ref=MANAGER)
     state = paths.manager_state_file(project.id)
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text("goal: the state file's own words\n", encoding="utf-8")
     with monkeypatch.context() as patch:
         patch.setenv("AISQUARE_ROLE", role)
+        # What a spawn gives each role (`fleet.roles.<role>.board_context`), unless the test
+        # says: a coder and a tester read only what concerns them, so are checked that way.
+        if not os.environ.get("AISQUARE_BOARD_CONTEXT"):
+            default = AppConfig().fleet.roles.get(role, FleetRoleSettings()).board_context
+            patch.setenv("AISQUARE_BOARD_CONTEXT", default)
         if task:
             with store_session() as store:
                 store.upsert_fleet_agent(

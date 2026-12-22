@@ -1,5 +1,5 @@
 {
-  "about": "Lines a coder was shown on real boards (26 Nov to 18 Dec 2026): each row is one line's shape, who wrote it, its kind, addressee and task, and how its text names people and tasks. The words are rewritten. The reader is coder-sky: it holds task 4, sent task 2 to review, and was never near tasks 1 and 3. 'keep' is whether it must be shown the line, and 'why' says so in words.",
+  "about": "Lines a coder was shown on real boards (26 Nov to 18 Dec 2026): each row is one line's shape, who wrote it, its kind, addressee and task, and how its text names people and tasks. The words are rewritten. The reader is coder-sky, session bbbb2222: it holds task 4, sent task 2 to review, and was never near tasks 1 and 3; task 5 is someone else's, done. 'keep' is whether it must be shown the line, and 'why' says so in words.",
   "lines": [
     {"by": "manager", "kind": "note", "to": "coder-sky", "task": null, "text": "Manager to coder-sky (#4): use the older fixture, the new one needs a login.", "keep": true, "why": "addressed to its label"},
     {"by": "manager", "kind": "note", "to": "coder", "task": null, "text": "Coders: rebase onto the new head before your next gate.", "keep": true, "why": "addressed to its role"},
@@ -15,6 +15,10 @@
     {"by": "tester", "kind": "result", "to": "manager", "task": null, "text": "PASS for task 4, seven checks, none skipped.", "keep": true, "why": "names its task as agents also write it"},
     {"by": "coder", "kind": "note", "to": "manager", "task": 3, "text": "My branch conflicts with coder-sky's in one file. I can wait for it.", "keep": true, "why": "names it, on another's task"},
     {"by": "coder", "kind": "note", "to": null, "task": null, "text": "coder-sky, may I take the parser while you are in the store?", "keep": true, "why": "names it at the very start of the text"},
+    {"by": "manager", "kind": "note", "to": "bbbb2222", "task": null, "text": "The fixture you asked about moved to the shared folder.", "keep": true, "why": "addressed to its session's short id"},
+    {"by": "coder", "kind": "note", "to": "bbbb2222-0000-0000-0000-000000000000", "task": null, "text": "Can you rebase after my merge lands?", "keep": true, "why": "addressed to its session's whole id"},
+    {"by": "manager", "kind": "question", "to": " BBBB2222 ", "task": null, "text": "Is your gate still queued?", "keep": true, "why": "its short id, padded and in capitals"},
+    {"by": "manager", "kind": "task_added", "to": "coder", "task": 1, "text": "Task one", "keep": true, "why": "a task for its role, still open"},
 
     {"by": "coder", "kind": "note", "to": "manager", "task": 3, "text": "New local head 1a2b3c4 on my branch, gate running, nothing pushed.", "keep": false, "why": "another coder's progress"},
     {"by": "coder", "kind": "note", "to": null, "task": null, "text": "My PR is restacked onto the new head, CI is green.", "keep": false, "why": "another coder's progress, to nobody"},
@@ -25,6 +29,8 @@
     {"by": "coder", "kind": "agent_exited", "to": null, "task": null, "text": "coder-9 exited (0)", "keep": false, "why": "an agent that went away"},
     {"by": "tester", "kind": "result", "to": "manager", "task": null, "text": "PASS for #41 and #45, and issue 4 of the list is closed.", "keep": false, "why": "41 and 45 are not 4"},
     {"by": "manager", "kind": "note", "to": "coder-skylark", "task": null, "text": "Manager to coder-skylark: carry on.", "keep": false, "why": "a longer label that begins with its own"},
-    {"by": "manager", "kind": "note", "to": "reviewer", "task": 1, "text": "Please read PR 30 next.", "keep": false, "why": "addressed to another role, on another's task"}
+    {"by": "manager", "kind": "note", "to": "reviewer", "task": 1, "text": "Please read PR 30 next.", "keep": false, "why": "addressed to another role, on another's task"},
+    {"by": "manager", "kind": "note", "to": "cccc3333", "task": null, "text": "Your branch is next in line.", "keep": false, "why": "addressed to another session's id"},
+    {"by": "manager", "kind": "task_added", "to": "coder", "task": 5, "text": "Task five", "keep": false, "why": "a task for its role, done long since"}
   ]
 }

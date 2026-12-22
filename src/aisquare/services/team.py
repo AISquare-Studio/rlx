@@ -425,10 +425,11 @@ def _board_act(event: TeamEvent) -> bool:
 def addressee_names(store: ContextStore, session_id: str) -> frozenset[str]:
     """The names a note reaches ``session_id`` by, lower case, as turn-end delivery reads
     them (:func:`_turn_end_delivery`): its role, the role its seat is numbered from, its
-    label, and the label of the fleet row it runs in (that row's role too: the session's)."""
+    label, the label of the fleet row it runs in (that row's role too: the session's), and its
+    session's id, whole or short (:func:`session_ids`)."""
     session = store.get_session(session_id)
     row = store.fleet_agent_for_session(session_id)
-    names: set[str] = set()
+    names: set[str] = session_ids(session_id)
     if row is not None:
         names |= {row.label, row.role or "", base_role(row.role or "")}
     if session is not None:
@@ -1198,6 +1199,13 @@ def supersedes_note(task: TeamTask | None) -> str:
 def short_id(value: str) -> str:
     """The display form of a session id (leading characters, git-style)."""
     return value[:_SHORT_ID]
+
+
+def session_ids(session_id: str) -> set[str]:
+    """What a note sent to ``session_id`` by its id names it by: the whole id, or the short one
+    the board shows. ``note --to`` takes any text, and agents write either (MS1 round 2: 7 of
+    4,913 lines on rlx's own board, 2 of them to a coder)."""
+    return {session_id, short_id(session_id)}
 
 
 def _now() -> datetime:
@@ -3586,6 +3594,13 @@ def next_task(
                 break
             # Lost the race for this one — the next loop iteration sees the
             # following todo task (the winner's claim moved this one to doing).
+        if picked is not None and session is not None and status == "review":
+            # What it was handed to check is its task on a `relevant` board (MS1 round 2):
+            # it never claims it. Never at the cost of the task it asked for.
+            try:
+                store.note_checking(session.id, picked.id)
+            except sqlite3.Error as exc:
+                _log.warning("could not note what %s checks: %s", short_id(session.id), exc)
     if event is not None:
         _record_delivery(event, board)
     return picked
@@ -3740,10 +3755,12 @@ def _board_reading(store: ContextStore, session: TeamSession) -> tuple[bool, Rel
     ``all``: every event, as before. ``none``: none — no recent updates at start, an empty
     delta with the cursor still moving; its assignment, tasks, protocol and cycle stay.
     ``relevant``, the coder's and the tester's default (MS1, #179): events on the tasks it
-    claimed, was assigned or has written of; those addressed to its role or label; those whose
-    text names its label or one of those tasks while it is open; decisions; and what a manager
-    or a person says to everyone. Chosen in the query, so forty others cannot hide one. A
-    manager reads everything, whatever the variable says: the board is its job.
+    claimed, was assigned, was handed to check or sent a line on, or has written of; those
+    addressed to its role, its label or its session's id; those whose text names its label or
+    one of those tasks while it is open; decisions; and what a manager or a person says to
+    everyone. A task added for its role only while that task is open. Chosen in the query, so
+    forty others cannot hide one. A manager reads everything, whatever the variable says: the
+    board is its job.
     """
     context = orchestrator.board_context()
     if context == "all" or session.role == MANAGER_ROLE:
@@ -3751,20 +3768,25 @@ def _board_reading(store: ContextStore, session: TeamSession) -> tuple[bool, Rel
     if context == "none":
         return False, None
     board = store.team_tasks(session.project_id)
-    tasks = {t.id for t in board if t.claimed_by == session.id}
-    tasks |= store.tasks_acted_on(session.project_id, session.id, since=session.started_at)
     # The window's row, else the one bound to the session: a Stop or a prompt asked from
     # outside its window still reads as that agent.
     named = _hook_named_row(store) or store.fleet_agent_for_session(session.id)
-    if named is not None and named.task_id:
-        tasks.add(named.task_id)
     # Its fleet label too: `fleet tell` files a note to the label, which the session row's
     # own `label` (`team join --label`) is not (sync #365).
     row_label = named.label if named is not None else ""
     labels = {name for name in (session.label or "", row_label) if name}
+    ids = session_ids(session.id)
+    tasks = {t.id for t in board if t.claimed_by == session.id}
+    tasks |= store.tasks_acted_on(
+        session.project_id, session.id, since=session.started_at, names=labels | ids
+    )
+    # A tester or a reviewer checks a task it never claims (MS1 round 2).
+    tasks |= set(store.checking(session.id))
+    if named is not None and named.task_id:
+        tasks.add(named.task_id)
     return True, Relevance(
         task_ids=tuple(sorted(tasks)),
-        names=tuple(sorted({session.role, *labels} - {""})),
+        names=tuple(sorted({session.role, *labels, *ids} - {""})),
         # A label that is only its role's word ("tester") is in half of what anyone writes.
         labels=tuple(
             sorted(name for name in labels if base_role(name) not in harness.ROLE_PROFILES)
@@ -3775,6 +3797,7 @@ def _board_reading(store: ContextStore, session: TeamSession) -> tuple[bool, Rel
             if t.id in tasks and t.number is not None and t.status in _OPEN_TASKS
         ),
         to_all=True,
+        adds_while_open=True,
     )
 
 
@@ -4523,7 +4546,7 @@ def _turn_end_delivery(
         return None
     row = store.fleet_agent_for_session(me.id)
     names = {me.role, base_role(me.role), me.label or "", row.label if row is not None else ""}
-    to = {name.strip().lower() for name in names if name.strip()}
+    to = {name.strip().lower() for name in names | session_ids(me.id) if name.strip()}
 
     def addressed(event: TeamEvent) -> bool:
         return event.kind in NOTE_KINDS and (event.to_role or "").strip().lower() in to

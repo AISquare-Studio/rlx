@@ -60,14 +60,15 @@ def _hook(name: str, work: Path, session: str, **fields: Any) -> str:
 def _team(
     monkeypatch: pytest.MonkeyPatch, work: Path, *, label: str = "coder-sky"
 ) -> dict[int, str]:
-    """The fixture's board: coder-sky holds task 4 and sent task 2 to review."""
+    """The fixture's board: coder-sky holds task 4 and sent task 2 to review; another coder's
+    task 5 is done."""
     monkeypatch.delenv("AISQUARE_BOARD_CONTEXT", raising=False)
     for role, sid in [*OTHERS.items(), ("coder", ME)]:
         with monkeypatch.context() as patch:
             patch.setenv("AISQUARE_ROLE", role)
             _hook("session-start", work, sid, source="startup")
     tasks = {}
-    for n, word in enumerate(("one", "two", "three", "four"), start=1):
+    for n, word in enumerate(("one", "two", "three", "four", "five"), start=1):
         task, _ = team_service.add_task(f"Task {word}", role="coder", session_ref=MANAGER)
         assert task.number == n
         tasks[n] = task.id
@@ -86,6 +87,8 @@ def _team(
                 created_at=datetime.now(tz=UTC),
             )
         )
+    team_service.claim_task(tasks[5], session_ref=OTHERS["coder"])
+    team_service.finish_task(tasks[5], session_ref=OTHERS["tester"])
     for n in (2, 4):
         team_service.claim_task(tasks[n], session_ref=ME)
     team_service.review_task(tasks[2], session_ref=ME)
@@ -130,7 +133,7 @@ def test_the_fixture_is_read_as_its_own_words_say(
         if shown is not line["keep"]:
             wrong.append((line["why"], line["text"]))
     assert not wrong
-    assert sum(line["keep"] for line in LINES) == 14, "the premise: the fixture is whole"
+    assert sum(line["keep"] for line in LINES) == 18, "the premise: the fixture is whole"
 
 
 def test_all_still_shows_every_line(monkeypatch: pytest.MonkeyPatch, work: Path) -> None:
@@ -151,6 +154,96 @@ def test_a_label_that_is_only_a_role_does_not_match_every_text(
     other = {"by": "tester", "kind": "note", "to": "manager", "task": None}
     seq = _emit(work, {**other, "text": "The coder of task one is done."}, {})
     assert f"#{seq} " not in _hook("user-prompt-submit", work, ME, prompt="go")
+
+
+TESTER = "ffff6666-0000-0000-0000-000000000000"
+
+
+def _tester(monkeypatch: pytest.MonkeyPatch, work: Path) -> str:
+    """A tester spawned with no task, as three of nine on rlx's own board were, beside the
+    fixture's board; task 4 is in review. Returns task 4's id."""
+    tasks = _team(monkeypatch, work)
+    team_service.review_task(tasks[4], session_ref=ME)
+    with monkeypatch.context() as patch:
+        patch.setenv("AISQUARE_ROLE", "tester")
+        _hook("session-start", work, TESTER, source="startup")
+    with store_session() as store:
+        me = store.get_session(TESTER)
+        assert me is not None
+        store.upsert_fleet_agent(
+            FleetAgent(
+                id="agt_qa",
+                project_id=me.project_id,
+                label="tester-qa",
+                role="tester",
+                pane_id="%2",
+                session_id=TESTER,
+                cwd=work,
+                created_at=datetime.now(tz=UTC),
+            )
+        )
+    _hook("user-prompt-submit", work, TESTER, prompt="go")  # read up to here
+    monkeypatch.setenv("AISQUARE_BOARD_CONTEXT", "relevant")
+    return tasks[4]
+
+
+def _shown_to_the_tester(work: Path, task: str | None, text: str) -> bool:
+    """Whether a coder's note to the manager on ``task`` reaches the tester's next prompt."""
+    note = team_service.add_note(text, task_ref=task, to_role="manager", session_ref=ME)
+    return f"#{note.seq} " in _hook("user-prompt-submit", work, TESTER, prompt="go")
+
+
+def test_a_tester_is_shown_the_task_it_was_handed_to_check(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """tester-ms1 (15618): a tester never claims what it checks, and `task next --status review`
+    recorded nothing, so the coder's new head and the reviewer's FAIL went by unseen until the
+    tester wrote on the task itself."""
+    task = _tester(monkeypatch, work)
+    assert not _shown_to_the_tester(work, task, "New local head 1a2b3c4."), "the premise"
+
+    handed = team_service.next_task(status="review", session_ref=TESTER)
+
+    assert handed is not None and handed.id == task
+    assert _shown_to_the_tester(work, task, "New local head 5d6e7f8, two fixes.")
+    assert not _shown_to_the_tester(work, None, "My own branch moved."), "and no more than that"
+
+
+@pytest.mark.parametrize("to", ["tester-qa", TESTER[:8], TESTER])
+def test_a_tester_is_shown_the_task_it_was_told_to_check(
+    monkeypatch: pytest.MonkeyPatch, work: Path, to: str
+) -> None:
+    """Told on the board, by its label or its session's id, with the task on the line."""
+    task = _tester(monkeypatch, work)
+    told = team_service.add_note("Check this one.", task_ref=task, to_role=to, session_ref=MANAGER)
+    assert f"#{told.seq} " in _hook("user-prompt-submit", work, TESTER, prompt="go")
+
+    assert _shown_to_the_tester(work, task, "New local head 5d6e7f8, two fixes.")
+
+
+def test_a_note_to_a_role_on_a_task_makes_it_no_ones_own(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """The control: a note to every tester names a task for all of them, and none checks it."""
+    task = _tester(monkeypatch, work)
+    team_service.add_note("Testers: this one is next.", task_ref=task, to_role="tester")
+    _hook("user-prompt-submit", work, TESTER, prompt="go")
+    assert not _shown_to_the_tester(work, task, "New local head 9a8b7c6.")
+
+
+@pytest.mark.parametrize("to", [ME[:8], ME, f" {ME[:8].upper()} "])
+def test_a_cold_reader_is_handed_a_note_sent_to_its_session_id_at_its_turn_end(
+    monkeypatch: pytest.MonkeyPatch, work: Path, to: str
+) -> None:
+    """reviewer-ms1 (14931): ``none``, the reviewer's default, reads no board, but a note to it
+    reaches it at its turn's end; one sent to its session's id never did."""
+    _team(monkeypatch, work)
+    monkeypatch.setenv("AISQUARE_BOARD_CONTEXT", "none")
+    team_service.add_note("Your round 2 is ready.", to_role=to, session_ref=MANAGER)
+
+    decision = team_service.hook_stop(ME, work)
+
+    assert decision is not None and "Your round 2 is ready." in decision.reason
 
 
 # --- the default -----------------------------------------------------------------------------

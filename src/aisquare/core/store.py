@@ -1921,7 +1921,11 @@ class ContextStore(Protocol):
     ) -> TeamTask | None: ...
     def task_by_number(self, project_id: str, number: int) -> TeamTask | None: ...
     def task_numbers(self, project_id: str) -> dict[str, int]: ...
-    def tasks_acted_on(self, project_id: str, session_id: str, *, since: datetime) -> set[str]: ...
+    def tasks_acted_on(
+        self, project_id: str, session_id: str, *, since: datetime, names: Collection[str] = ()
+    ) -> set[str]: ...
+    def checking(self, session_id: str) -> list[str]: ...
+    def note_checking(self, session_id: str, task_id: str) -> None: ...
     def team_tasks(
         self, project_id: str, *, status: TaskStatus | None = None
     ) -> list[TeamTask]: ...
@@ -5667,16 +5671,46 @@ class SqliteStore:
         ).fetchall()
         return [_row_to_event(row) for row in rows]
 
-    def tasks_acted_on(self, project_id: str, session_id: str, *, since: datetime) -> set[str]:
+    def tasks_acted_on(
+        self, project_id: str, session_id: str, *, since: datetime, names: Collection[str] = ()
+    ) -> set[str]:
         """The tasks ``session_id`` has written of on ``project_id``'s board since ``since``:
         claimed, sent to review, verified, reopened or noted on. Reopening a task clears its
-        claim, so the claims alone no longer name whose work came back."""
+        claim, so the claims alone no longer name whose work came back.
+
+        With ``names`` (its label, its session's id), also the tasks of the lines sent to one
+        of them since then: what it was told to look at (MS1 round 2). A tester never claims
+        the task it checks. Never a role's word: a note to every coder on a task makes it no
+        one coder's."""
+        to = sorted({name.strip().lower() for name in names if name.strip()})
+        sent = (
+            f" OR lower(trim(to_role, char(9, 10, 13, 32))) IN ({', '.join('?' * len(to))})"
+            if to
+            else ""
+        )
         rows = self._conn.execute(
             "SELECT DISTINCT task_id FROM team_event "
-            "WHERE project_id = ? AND created_at >= ? AND session_id = ? AND task_id IS NOT NULL",
-            (project_id, since.isoformat(), session_id),
+            "WHERE project_id = ? AND created_at >= ? AND task_id IS NOT NULL "
+            f"AND (session_id = ?{sent})",
+            (project_id, since.isoformat(), session_id, *to),
         ).fetchall()
         return {row["task_id"] for row in rows}
+
+    def checking(self, session_id: str) -> list[str]:
+        """The tasks ``task next`` handed ``session_id`` to check, unclaimed, oldest first
+        (:data:`CHECKING`); none for a value that will not read."""
+        raw = self.get_meta(f"{CHECKING}{session_id}")
+        try:
+            tasks = json.loads(raw) if raw else []
+        except ValueError:
+            return []
+        return [task for task in tasks if isinstance(task, str)] if isinstance(tasks, list) else []
+
+    def note_checking(self, session_id: str, task_id: str) -> None:
+        """Record that ``task next`` handed ``session_id`` the task ``task_id`` to check
+        (:data:`CHECKING`): the latest :data:`_CHECKING_KEPT` of them."""
+        kept = [task for task in self.checking(session_id) if task != task_id]
+        self.set_meta(f"{CHECKING}{session_id}", json.dumps([*kept, task_id][-_CHECKING_KEPT:]))
 
     def recent_events(
         self,
@@ -7787,12 +7821,24 @@ def _event_values(event: TeamEvent) -> tuple[object, ...]:
 
 
 _SESSION_META_KINDS: tuple[str, ...] = (
-    "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held"
+    "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held", "checking"
 )  # fmt: skip
 """The ``team_meta`` keys kept per session as ``<kind>:<session id>``: the manager's nudge
 debounce, the solo session's not-yet-briefed mark (#346), the quiet compaction's mark,
-its newest refusal and its latest arm (P1 WS-4), and the fleet row a session was before
-the row moved on (:data:`FLEET_HELD`)."""
+its newest refusal and its latest arm (P1 WS-4), the fleet row a session was before
+the row moved on (:data:`FLEET_HELD`), and the tasks it was handed to check
+(:data:`CHECKING`)."""
+
+CHECKING = "checking:"
+"""The ``team_meta`` key ``checking:<session id>``: the tasks ``task next --status review``
+handed that session without a claim, as a JSON list (MS1 round 2). A tester or a reviewer never
+claims what it checks, so its ``relevant`` board read nothing of the task until it wrote on it
+itself: the coder's new head and the reviewer's FAIL went by unseen. It goes with the session
+(:data:`_SESSION_META_KINDS`)."""
+
+_CHECKING_KEPT = 8
+"""How many of a session's :data:`CHECKING` tasks are kept: one is its own, and a pool tester
+goes through a few in a session."""
 
 FLEET_HELD = "fleet-held:"
 """The ``team_meta`` key ``fleet-held:<session id>``: the id of the fleet row that session was
@@ -7944,9 +7990,9 @@ class MemoryUse(NamedTuple):
 
 class Relevance(NamedTuple):
     """What a ``relevant`` board context keeps (P1 WS-2, #279): events on these tasks,
-    events addressed to these names (a role or a label, any case), and decisions unless
-    ``decisions`` is off: what a ``none`` agent's turn end asks for, the notes addressed to
-    it and nothing else (sync #365).
+    events addressed to these names (a role, a label or a session's id, any case), and
+    decisions unless ``decisions`` is off: what a ``none`` agent's turn end asks for, the
+    notes addressed to it and nothing else (sync #365).
 
     And what is about the agent with nothing on the row to say so (MS1, #179, measured on
     29,000 delivered lines): a text that names one of ``labels`` as a word, or one of the
@@ -7960,6 +8006,10 @@ class Relevance(NamedTuple):
     labels: tuple[str, ...] = ()
     numbers: tuple[int, ...] = ()
     to_all: bool = False
+    adds_while_open: bool = False
+    """A task added for one of ``names`` (a role) only while that task is open: in an
+    assigned coder's start, four of five updates were adds of tasks long done (MS1 round 2).
+    Its own task's add is a line on its task, and stays."""
 
 
 def _glob_text(text: str) -> str:
@@ -7981,7 +8031,13 @@ def _relevant_clause(relevant: Relevance | None) -> tuple[str, list[str]]:
     if relevant.names:
         # Trimmed as the names are: a line to "coder-1 " is coder-1's.
         to = "lower(trim(to_role, char(9, 10, 13, 32)))"
-        terms.append(f"{to} IN ({', '.join('?' * len(relevant.names))})")
+        named = f"{to} IN ({', '.join('?' * len(relevant.names))})"
+        if relevant.adds_while_open:
+            named = (
+                f"({named} AND (kind <> 'task_added' OR task_id IN (SELECT id FROM team_task "
+                "WHERE status IN ('todo', 'doing', 'review', 'blocked'))))"
+            )
+        terms.append(named)
         params += [name.strip().lower() for name in relevant.names]
     if relevant.to_all:
         terms.append(
