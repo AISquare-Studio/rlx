@@ -189,7 +189,8 @@ jobs:
     # Windows has. The coverage leg had 35 until 0.10.4, whose suite takes 22-32 minutes a
     # green py3.12 shard, and 35 cut shard 2/4 99% through, twice (runs 48817457855 and
     # 48847733638): it gets 50.
-    timeout-minutes: ${{ matrix.leg == 'py3.12' && 50 || 25 }}
+    # The others get 35: py3.13-ambient-proxy-up reached 24.2 of 25 minutes on rc, and 25 cut it 3 times.
+    timeout-minutes: ${{ matrix.leg == 'py3.12' && 50 || 35 }}
     strategy:
       fail-fast: false
       # Each leg's suite as `shards` jobs: `leg` x `shard`, each leg's settings added
