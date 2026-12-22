@@ -1402,7 +1402,14 @@ def order(
         typer.Argument(help="Accounts first to last (slot, alias or email); the rest follow."),
     ],
 ) -> None:
-    """Set the priority order — what `fleet spawn` tries first when it picks by headroom."""
+    """Set the priority order: it settles ties, and says which agent runs when you name none.
+
+    A new agent starts on an account under `accounts.switch_at` (85% used unless you change
+    it), weighed by its plan, what is left of its week and the agent's role; this order settles
+    ties. With accounts of more than one agent, the first with room says which agent a launch
+    that names none runs. When no usage can be read, an agent starts on the first of its own
+    accounts.
+    """
     try:
         arranged = accounts_service.reorder(refs)
     except accounts_service.AccountsError as exc:
