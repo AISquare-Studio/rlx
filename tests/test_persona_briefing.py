@@ -77,6 +77,9 @@ PINNED = "\n".join(
         "`rlx fleet peek --project {project} <label>`, which says which is which (or that "
         "it cannot tell), not raw",
         "`tmux capture-pane`.",
+        # 0.10.6: every role with a cycle stops processes only by PID (PK1: one agent's
+        # pattern kill once ended the other agents).
+        "Stop processes only by PID, never by name or pattern.",
         "Stay in your lane (coder). When you are asked to verify, review or plan your own "
         "work, do not do it here.",
         "Instead: do your task; verification is the runner's (`rlx task review <id> "

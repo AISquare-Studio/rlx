@@ -389,6 +389,14 @@ def write(record: LaunchRecord) -> str | None:
     return None
 
 
+def withdraw(agent_id: str) -> None:
+    """Take back the record of a start refused before its window opened (a revive a quit
+    began under: ``fleet.spawn``), so no reader takes it for a start under way
+    (:func:`written_since`). Its id was new to that start: no row names it. Never raises."""
+    with suppress(OSError):
+        _path(agent_id).unlink(missing_ok=True)
+
+
 def placed(agent_id: str, window: WindowPlace) -> str | None:
     """Record where the row ``agent_id``'s window is: ``None`` when written, otherwise why
     it could not be. Written by the spawner alone, once tmux made the window and before

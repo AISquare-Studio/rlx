@@ -2408,6 +2408,13 @@ def _maybe_dt(value: str | None) -> datetime | None:
 #: task marked done there without ``--as`` (tester-42b on #42).
 LAUNCH_AGENT_META = "launch_agent"
 
+#: The ``team_meta`` prefix of a retired assignment's record (:meth:`SqliteStore.
+#: retire_fleet_assignments`), one per row, ``<prefix><row id>`` → ``{"task", "at"}``: the
+#: task a live row was spawned for when its closing took it off the row. rlx reads it before
+#: it brings back an agent a signal ended (``services.revive``, PK1): never one whose task
+#: is done, however the task was closed.
+FLEET_RETIRED_META = "fleet:retired:"
+
 _SESSION_USAGE_COLUMNS = (
     "session_id, project_id, transcript_path, state, usage, turns, total_tokens, weighted, "
     "cost_usd, started_at, updated_at, ended_at, account_slot, account_type, repo_id, agent"
@@ -7019,10 +7026,26 @@ class SqliteStore:
         row still says what it was spawned for (review of #135, second round,
         finding 7). The agent info line shows no task at all since #267: the
         label is the tie there.
+
+        Each row it takes the task off keeps a record of it (:data:`FLEET_RETIRED_META`), in
+        the same write: a row that names no task reads as one spawned for none, and rlx
+        brought back an agent a signal ended after its task was done through the board (PK1).
         """
+        rows = [
+            str(row[0])
+            for row in self._conn.execute(
+                "SELECT id FROM fleet_agent WHERE task_id = ? AND ended_at IS NULL", (task_id,)
+            ).fetchall()
+        ]
         cursor = self._conn.execute(
             "UPDATE fleet_agent SET task_id = NULL WHERE task_id = ? AND ended_at IS NULL",
             (task_id,),
+        )
+        record = json.dumps({"task": task_id, "at": _now_iso()})
+        self._conn.executemany(
+            "INSERT INTO team_meta (key, value) VALUES (?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [(f"{FLEET_RETIRED_META}{row}", record) for row in rows],
         )
         self._commit()
         return cursor.rowcount

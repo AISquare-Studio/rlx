@@ -4883,6 +4883,19 @@ OWNER = "owner"
 """The owner, in ``aisquare board``'s text (#140): agents run that command too, and would read
 "you note: …" as their own. The agent-facing lines keep ``cli``."""
 
+RLX_AUTHOR = "rlx"
+"""The author of a line rlx wrote on its own, with no session and no person behind it: the
+batch line of the agents it brought back (PK1, ``services.revive``). Never the owner's: they
+did not write it."""
+
+RLX_ACTORS = frozenset({"revive"})
+"""The :attr:`TeamEvent.actor` of a line rlx writes on its own (``revive.ACTOR``)."""
+
+
+def written_by_rlx(event: TeamEvent) -> bool:
+    """Whether rlx wrote ``event`` on its own (:data:`RLX_ACTORS`): named :data:`RLX_AUTHOR`."""
+    return event.session_id is None and event.actor in RLX_ACTORS
+
 
 def board_name(session: TeamSession, fleet_labels: Mapping[str, str] | None = None) -> str:
     """The name asq's left pane shows for ``session``'s agent (#140): its fleet row's label
@@ -7331,7 +7344,9 @@ def event_line(
     task id → number (``store.task_numbers``), so the task reads as the board shows it. With
     ``names`` (``cli.board_names``), a person's board: ``manager added → coder: …``, and
     :data:`OWNER` for a line no session wrote (#140)."""
-    if names is not None:
+    if written_by_rlx(event):
+        who = RLX_AUTHOR
+    elif names is not None:
         who = (
             (names.get(event.session_id) or short_id(event.session_id))
             if event.session_id

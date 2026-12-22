@@ -218,7 +218,8 @@ def test_every_first_class_cycle_ends_with_its_own_lane_rule() -> None:
         assert "if the human insists" in text, role
         # the paragraph is three lines and reads only the reader's own trigger; a role
         # that works in a checkout is told to clean up first (``_CLEANUP``), and every role
-        # what Claude Code's faint suggestion is (GS1), the captain in its own words
+        # what Claude Code's faint suggestion is (GS1), the captain in its own words; and every
+        # role but the captain to stop processes by PID alone (PK1, ``PID_ONLY_LINE``), last
         cleanup = len(harness._CLEANUP) if role in harness._CLEANS_UP else 0
         said = len(
             harness._SUGGESTION_SAID_TO_THE_CAPTAIN
@@ -226,7 +227,10 @@ def test_every_first_class_cycle_ends_with_its_own_lane_rule() -> None:
             else harness._SUGGESTION_SAID
         )
         core = harness._role_cycle_core(role, "abcd1234", fleet=unscoped)
-        assert len(lines) - len(core) == cleanup + said + 3, role
+        pid = 0 if role == "captain" else 1
+        assert len(lines) - len(core) == cleanup + said + pid + 3, role
+        if pid:
+            assert lines[-4] == harness.PID_ONLY_LINE, role
         for other, (other_trigger, _) in harness._LANE.items():
             if other_trigger != trigger:
                 assert other_trigger not in text, (role, other)

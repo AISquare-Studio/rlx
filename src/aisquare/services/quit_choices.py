@@ -729,6 +729,9 @@ def _shutdown(result: Stopped, not_paused: dict[str, tuple[str, str]]) -> bool:
     except Exception as exc:
         result.fail("the shutdown", str(exc) or type(exc).__name__)
         return False
+    finally:
+        # The shutdown's end left its own minute's hold over this stop's: the stop runs on.
+        _hold_the_revives()
     paused = {agent.id for agent in result.paused}
     for agent in (*report.stopped, *(row.agent for row in report.recorded)):
         if agent.id in paused:
