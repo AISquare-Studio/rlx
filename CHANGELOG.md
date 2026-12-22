@@ -98,6 +98,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Claude Code 2.1.354's sessions have a cost again.** Its default model, Claude Opus 5.6, and
+  Claude Sonnet 5.6 are on rlx's price list at Anthropic's list prices (the same as 5.5's), so
+  `rlx fleet top`, `rlx metrics`, `rlx outcomes` and Usage & stats price their tokens. A model
+  newer than rlx's price list is now named as such in `rlx metrics stats`, `rlx metrics tokens`
+  and `rlx outcomes`, for example
+  `claude-opus-5-7 (newer than rlx's price list of 2026-12-21)`. And `rlx outcomes` names the
+  tokens it could not price instead of leaving them out of its cost without a word.
 - **A Kimi Code (beta) account no longer asks Kimi for K3, which Kimi retired on 2026-12-18.** rlx
   stopped offering `k3` and `k3-256k`, and whatever still names one now runs `k3.1-pro`, the
   model [Kimi's notice](https://www.kimi.com/code/docs/en/kimi-code/models.html) names in their
