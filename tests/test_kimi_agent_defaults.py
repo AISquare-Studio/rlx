@@ -745,6 +745,56 @@ def test_a_tell_that_opens_with_a_kimi_code_command_is_refused_and_types_nothing
     assert tmux.typed == []
 
 
+def test_a_plain_tell_to_a_waiting_kimi_code_agent_is_typed_its_box_never_read_as_claude_codes(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    kimi_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GS1's draft guard and its box checks read Claude Code's box in Claude Code's pane alone
+    (``fleet.claude_box_of``): read with Claude Code's reader, Codex's composer was a box under
+    a mark no reader knew and every tell to it was refused. A tell to a Kimi Code agent at its
+    empty prompt, Kimi Code 2.9.0's own screen in its pane, is typed and sent, its guard asking
+    the typing lease alone (``claude_box`` False)."""
+    from datetime import UTC, datetime, timedelta
+
+    on = _account(K31, K28)
+    spawned = fleet_service.spawn(
+        project, "coder", agent="kimi", worktree=False, account=str(on.slot)
+    ).agent
+    agent = spawned.model_copy(update={"session_id": "ses_kimi_told"})
+    with store_session() as store:
+        store.upsert_fleet_agent(agent)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "kimi")
+    tmux.screens[agent.pane_id] = list(KIMI_SCREENS["its empty prompt after a turn"]["rows"])
+    tmux.typed.clear()
+    real_keys = tmux.send_keys
+
+    def submit(pane_id: str, *keys: str) -> None:  # Kimi Code takes it: its prompt hook ran
+        real_keys(pane_id, *keys)
+        with store_session() as store:
+            store.mark_prompted("ses_kimi_told", datetime.now(tz=UTC) + timedelta(seconds=1))
+
+    monkeypatch.setattr(tmux, "send_keys", submit)
+    guarded: list[object] = []
+    real_guard = delivery.draft_guard
+
+    def guard(*args: Any, **kwargs: Any) -> str | None:
+        guarded.append(kwargs.get("claude_box"))
+        return real_guard(*args, **kwargs)
+
+    monkeypatch.setattr(delivery, "draft_guard", guard)
+
+    told = fleet_service.tell(project, agent.label, "carry on with the tests")
+
+    assert told.typed == "yes", told
+    assert (agent.pane_id, "paste", "carry on with the tests") in tmux.typed
+    assert (agent.pane_id, "key", "Enter") in tmux.typed
+    assert guarded == [False], "the typing lease alone, never Claude Code's box reader"
+
+
 def test_a_line_the_typing_step_itself_refuses_is_a_tell_refused_too(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
