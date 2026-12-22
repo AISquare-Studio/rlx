@@ -33,12 +33,12 @@ compaction's line and the remote's typing modes all ask it right before the past
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 
 from aisquare.core.agent_adapters import recorded_adapter
-from aisquare.core.agent_adapters.types import AgentScreen, ScreenPrompt, screen_of
+from aisquare.core.agent_adapters.types import AgentScreen, PaneText, ScreenPrompt, screen_of
 from aisquare.models import FleetAgent
-from aisquare.services.delivery import holds
+from aisquare.services.delivery import holds, holds_whole
 
 PANE_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 """Every escape a captured pane row can carry — CSI with any parameters (colon ones
@@ -104,10 +104,119 @@ def reads_prompts(agent: FleetAgent) -> bool:
 
 def prompt_showing(agent: FleetAgent, lines: Sequence[str]) -> ScreenPrompt | None:
     """The prompt at the bottom of ``agent``'s pane (``lines``, as captured), read by its own
-    agent, or ``None``."""
+    agent, or ``None``: none, or one its reader doubts (``AgentScreen.doubted_on_screen``,
+    :func:`dialog_named`). The owner's numbered draft in a box cut short by the pane read as a
+    numbered choice, and the captain's Enter and paste went in as at one (GS1's review, round
+    7)."""
     screen = _screen(agent)
     read = screen.screen_prompt if screen is not None else None
-    return read(strip_escapes(lines)) if read is not None else None
+    if read is None or screen is None:
+        return None
+    if screen.doubted_on_screen is not None and screen.doubted_on_screen(lines):
+        return None
+    return read(strip_escapes(lines))
+
+
+def pane_as_text(agent: FleetAgent, lines: Sequence[str]) -> PaneText:
+    """``agent``'s pane (``lines``, as captured) as text for one who cannot see its styles, one
+    row per row (``AgentScreen.shown_on_screen``, GS1): Claude Code's suggested next prompt
+    and its hints written out as what they are, never as words after its prompt that read as
+    typed and unsent, or why they could not be told; any other agent's rows, and one this
+    install does not know, with their escapes stripped."""
+    screen = _screen(agent)
+    read = screen.shown_on_screen if screen is not None else None
+    if read is not None:
+        return read(lines)
+    return PaneText([PANE_ESCAPES.sub("", line).rstrip() for line in lines])
+
+
+def input_unsafe(agent: FleetAgent, lines: Sequence[str]) -> str | None:
+    """Why no text may be typed into ``agent``'s own input on its pane (``lines``, as
+    captured), in plain words, or ``None`` (``AgentScreen.unsafe_on_screen``, GS1): Claude
+    Code's box in its shell mode, where typed words run as a shell command, a mark no reader
+    here knows, or no box found. Any other agent's, and one this install does not know, reads
+    none: their own readiness is what they are typed by."""
+    screen = _screen(agent)
+    read = screen.unsafe_on_screen if screen is not None else None
+    return read(lines) if read is not None else None
+
+
+def input_held(
+    agent: FleetAgent,
+    lines: Sequence[str],
+    *,
+    draft: bool = True,
+    no_box: bool = False,
+    unnamed_no_box: bool = False,
+) -> str | None:
+    """What ``agent``'s own input on its pane (``lines``, as captured) holds that a keystroke, an
+    Enter or an exit command would join or run, in plain words, or ``None`` (GS1's review, round
+    3): Claude Code's box in its shell mode, under a mark no reader here knows or one scrolled
+    out of sight, at any height (:func:`input_unsafe`), or, with ``draft``, text in its box
+    (``AgentScreen.input_on_screen``: its own suggestion and hints are no text): :data:`UNSURE_HELD`
+    where the reader could not tell that text from Claude Code's own (``PaneText.unread``: no hint
+    under the box to learn its hint colour from, in a light theme, or text in that colour read
+    as typed), :data:`DRAFT_HELD` where it could. No box found (``NO_BOX_REFUSED``) is
+    none of these unless ``no_box`` asks for it: a dialog of its own draws none, and what reads
+    dialogs reads it (:func:`typing_refused`). With ``unnamed_no_box`` it is held where no
+    dialog the agent's own reader names stands there either (:func:`modal_showing`: its
+    choosers, pickers, trust dialog, account prompt): there rlx cannot read where an exit
+    command or an Enter would go (a draft under a top row it does not know, the transcript view
+    ``ctrl+o`` opens; GS1's review, round 5). What only :func:`typing_refused`'s later guesses
+    name counts for nothing here, the menu guess (:data:`MENU_SAID`, two numbered rows near the
+    bottom) and a ``[y/N]`` line: a numbered list in the transcript view, the owner's numbered
+    message, the owner's draft in an external editor all read as a menu, and a stop killed the
+    window with the draft in it (round 6's review). Its stop and the
+    captain's Enter ask so: a plain stop never kills a window it cannot read. Remote's send-keys
+    with ``dialog_guard`` and its prompt ask with ``no_box``.
+
+    Asked only of an agent whose screen says where typed words go
+    (``AgentScreen.unsafe_on_screen``, Claude Code's), whose box reader tells a draft from a
+    dialog. Codex's composer reader reads its own dialogs' highlighted option (U+203A) as text in
+    its composer, so a Codex screen reads none here and is left to its dialog readers: its stop
+    presses its dismiss key or kills, as measured (``fleet._exit_withheld``). One this install
+    does not know reads none either."""
+    from aisquare.core.claude_screen import NO_BOX_REFUSED
+
+    screen = _screen(agent)
+    if screen is None or screen.unsafe_on_screen is None:
+        return None
+    unsafe = screen.unsafe_on_screen(lines)
+    if unsafe is not None and (no_box or unsafe != NO_BOX_REFUSED):
+        return unsafe
+    if unsafe is not None and unnamed_no_box and dialog_named(agent, lines) is None:
+        return unsafe
+    read = screen.input_on_screen if unsafe is None else None
+    if not draft or read is None or not (read(lines) or "").strip():
+        return None
+    shown = screen.shown_on_screen
+    return UNSURE_HELD if shown is not None and shown(lines).unread is not None else DRAFT_HELD
+
+
+def text_unsafe(agent: FleetAgent, text: str) -> str | None:
+    """Why ``text`` is never typed into ``agent``'s own input, in plain words, or ``None``:
+    one that starts with ``!`` turns Claude Code's empty input box into its shell mode as it is
+    pasted, and its Enter runs it as a shell command (``claude_screen.text_unsafe``, GS1).
+    Asked of an agent whose screen says where typed words go (``AgentScreen.unsafe_on_screen``,
+    Claude Code's); any other reads none."""
+    screen = _screen(agent)
+    if screen is None or screen.unsafe_on_screen is None:
+        return None
+    from aisquare.core.claude_screen import text_unsafe as starts_shell_mode
+
+    return starts_shell_mode(text)
+
+
+DRAFT_HELD = "it has unsent text in its input box"
+"""What :func:`input_held` says of a draft in the agent's input box."""
+UNSURE_HELD = "rlx cannot tell whether the text in its input box was typed"
+"""What :func:`input_held` says of text in the agent's input box that may be Claude Code's own
+suggestion or hint, not typed: in a light theme it draws its own text in its hint colour, and
+learns nothing of that colour where no hint of its own shows under the box (a pane cut short,
+the shortcuts panel open, ``ctrl+c again to exit``, the background-agent list selected; GS1's
+review, round 4). Read as a draft: nothing types over it."""
+DRAFTS = frozenset({DRAFT_HELD, UNSURE_HELD})
+"""What :func:`input_held` says of text in the agent's input box, typed or perhaps not."""
 
 
 def reads_background(agent: FleetAgent) -> bool:
@@ -170,6 +279,21 @@ def picker_showing(agent: FleetAgent, lines: Sequence[str]) -> bool:
     return read is not None and read(strip_escapes(lines))
 
 
+def dialog_named(agent: FleetAgent, lines: Sequence[str]) -> str | None:
+    """The dialog ``agent``'s own reader names on its screen (``lines``, as captured;
+    :func:`modal_showing`), where a stop may kill its window and the captain's Enter answer it,
+    or ``None``: none named, or one its reader doubts (``AgentScreen.doubted_on_screen``: Claude
+    Code's transcript search, whose keys read as a dialog's, and its input box cut short by the
+    pane, a draft's own words read as one; GS1's review, round 7). A stop killed the window and
+    the owner's draft there, and the captain's Enter was pressed."""
+    named = modal_showing(agent, lines)
+    screen = _screen(agent)
+    doubted = screen.doubted_on_screen if screen is not None else None
+    if named is not None and doubted is not None and doubted(lines):
+        return None
+    return named
+
+
 def typing_refused(agent: FleetAgent, lines: Sequence[str], typed: str | None = None) -> str | None:
     """What ``agent``'s pane (``lines``, as captured) shows that a typed line and its Enter must
     not go into, in the owner's words, or ``None`` (TL1): every write of text and an Enter asks
@@ -189,9 +313,11 @@ def typing_refused(agent: FleetAgent, lines: Sequence[str], typed: str | None = 
     Enter went into them (round 3). Before a paste (no ``typed``), a draft there counts for
     nothing: it is no place to type.
     Then the prompt its own reader names
-    (:func:`prompt_showing`: a ``[y/N]`` line, which Claude Code's ``modal`` leaves to it), and
-    any menu it cannot name (:func:`menu_showing`), for an agent this install does not know as
-    well: an Enter there picks the highlighted choice, or the default answer, for the person.
+    (:func:`prompt_showing`: a ``[y/N]`` line, which Claude Code's ``modal`` leaves to it), a view
+    the agent draws in place of its input (``AgentScreen.view_on_screen``: Codex's, at any size of
+    the pane), and any menu it cannot name (:func:`menu_showing`), for an agent this install does
+    not know as well: an Enter there picks the highlighted choice, or the default answer, for the
+    person.
     With its prompt drawn, what sits above it is its transcript, which may quote a menu, and
     nothing below a drawn prompt is a dialog. A blank screen shows nothing to answer.
     """
@@ -203,31 +329,61 @@ def typing_refused(agent: FleetAgent, lines: Sequence[str], typed: str | None = 
             return said
         if screen.drawn(rows):
             return None
-        read = screen.input_on_screen
-        if read is not None and _its_own_input(read, lines, typed):
+        if _its_own_input(screen, lines, typed):
             return None
         asked = screen.screen_prompt(rows) if screen.screen_prompt is not None else None
         if asked is not None:
             return asked.question or "a question"
+        if screen.view_on_screen is not None and screen.view_on_screen(rows):
+            return MENU_SAID
     return MENU_SAID if menu_showing(rows) else None
 
 
-def _its_own_input(
-    read: Callable[[Sequence[str]], str | None], lines: Sequence[str], typed: str | None
-) -> bool:
-    """Whether the agent's input, as ``read`` reads it off ``lines``, is its own and no dialog:
-    read empty, or, given ``typed``, holding that text and nothing else (``delivery.holds``).
+def _its_own_input(screen: AgentScreen, lines: Sequence[str], typed: str | None) -> bool:
+    """Whether the agent's input, as ``screen`` reads it off ``lines``
+    (``AgentScreen.input_on_screen``), is its own and no dialog: read empty, or, given ``typed``,
+    holding that text and nothing else (``delivery.holds``).
     Read as captured, or with up to :data:`INPUT_HINT_ROWS` rows off the end: rows an agent
     draws under its input past the footer its reader knows. Codex draws a second row under a
     draft in some modes (``Plan mode (⇧tab to cycle)``, its vim mode, ``IDE context``, ``tab to
     queue message`` while a turn runs), and 0.166.0 a right-aligned ``100% context left`` in
     place of its status row; read with them, our own text was held back (review of #940, round
-    4; CI's real 0.164.0 and 0.166.0 right after a ``/clear``, round 5)."""
+    4; CI's real 0.164.0 and 0.166.0 right after a ``/clear``, round 5).
+
+    On a screen with a view's shape (``AgentScreen.view_on_screen``), only an input holding the
+    whole text is ours: a part of it is as well what the view shows (a tell may quote one), and
+    Codex marks a text it shows in part, which is then no view's shape. It marks none under
+    ``--no-alt-screen``, where a text taller than the pane fills it from its first row
+    (:func:`_fills_the_pane`): a part is ours there, as no view starts at its chosen option.
+    Nor is it ours once the rows off the end had the view's own mark among them."""
+    read = screen.input_on_screen
+    if read is None:
+        return False
+    viewed = screen.view_on_screen
+    in_view = viewed is not None and viewed(strip_escapes(lines))
     for drop in range(INPUT_HINT_ROWS + 1):
-        held = read(_without_last(lines, drop))
-        if held == "" or (typed is not None and holds(held, typed)):
+        kept = _without_last(lines, drop)
+        if in_view and viewed is not None and not viewed(strip_escapes(kept)):
+            return False
+        held = read(kept)
+        if held == "":
+            return True
+        if typed is None or held is None:
+            continue
+        if holds_whole(held, typed):
+            return True
+        if holds(held, typed) and (not in_view or _fills_the_pane(screen, kept, held)):
             return True
     return False
+
+
+def _fills_the_pane(screen: AgentScreen, lines: Sequence[str], held: str) -> bool:
+    """Whether the input ``screen`` reads as ``held`` off ``lines`` starts on the first row drawn
+    there, others under it: without that row it reads otherwise, or none is read. (The one row of
+    a pane one row tall can be a view's chosen option.)"""
+    read = screen.input_on_screen
+    drawn = [at for at, row in enumerate(strip_escapes(lines)) if row.strip()]
+    return read is not None and len(drawn) > 1 and read(lines[drawn[0] + 1 :]) != held
 
 
 def _without_last(lines: Sequence[str], rows: int) -> list[str]:

@@ -18,6 +18,7 @@ import sqlite3
 import sys
 import sysconfig
 import tempfile
+import time
 import urllib.error
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
@@ -1972,6 +1973,13 @@ def run_owns_the_venv(
     return False
 
 
+#: How long a worker Windows refuses the ``.pth`` goes on trying, in seconds, and how often. What
+#: refuses it, a rename or a read, is over in microseconds (``paths.despite_windows_contention``),
+#: so only a run that is about to fail ever waits this long.
+_PTH_REFUSED_FOR = 10.0
+_PTH_TRIED_EVERY = 0.05
+
+
 def _place_network_guard_pth() -> None:
     """Put the ``.pth`` in a run-owned venv, whole, once (runs in parallel may each write it); in
     any other, take away one an older run left. It runs the bootstrap at its literal path
@@ -1980,9 +1988,12 @@ def _place_network_guard_pth() -> None:
     Windows refuses a rename over a file another process has open, and every interpreter that
     starts opens each ``.pth`` in ``site-packages``: xdist's workers placing it at once, or a
     sibling's child starting, refused a worker's replace with ``WinError 5`` and errored every
-    test of a Windows shard in setup (1654 errors, #6644, #6671). A refused worker goes on when
-    the ``.pth`` holds the line by then, which another worker placed whole; any other content
-    still fails the run. Its staged copy goes whatever happened, on any error too."""
+    test of a Windows shard in setup (1654 errors, #6644, #6671). For the width of a sibling's
+    rename it refuses the read too, so a refused worker that looked once saw no line and failed
+    all the same (2240 errors, WG1). It looks again and tries again for
+    :data:`_PTH_REFUSED_FOR`, and goes on once the ``.pth`` holds the line, its own or a
+    sibling's, whole. Missing or holding anything else by then, it still fails the run. Its
+    staged copy goes whatever happened, on any error too."""
     pth = network_guard_pth()
     if not run_owns_the_venv():
         with contextlib.suppress(FileNotFoundError):
@@ -1994,11 +2005,15 @@ def _place_network_guard_pth() -> None:
     temporary = pth.with_name(f".{pth.name}.{os.getpid()}")
     try:
         temporary.write_text(line, encoding="utf-8")
-        try:
-            os.replace(temporary, pth)
-        except PermissionError:
-            if not _pth_holds(pth, line):
-                raise
+        until = time.monotonic() + _PTH_REFUSED_FOR
+        while not _pth_holds(pth, line):  # never over a sibling's: one worker's is enough
+            try:
+                os.replace(temporary, pth)
+                break
+            except PermissionError:
+                if time.monotonic() >= until:
+                    raise
+            time.sleep(_PTH_TRIED_EVERY)
     finally:
         with contextlib.suppress(OSError):  # renamed away when the replace worked
             temporary.unlink()
@@ -2564,6 +2579,23 @@ def remote_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Remote OFF, as a fresh home has it: the variable set to ``0``, which wins over the
     config and the home's state."""
     monkeypatch.setenv(experimental.REMOTE_ENV, "0")
+
+
+@pytest.fixture
+def tui_login_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The AISquare login shown in the app (``ui.tui_login``, LG1), for a test of that login.
+    It ships hidden, and every other test runs as it ships."""
+    from aisquare.cli.ui import tui_login
+
+    monkeypatch.setattr(tui_login, "TUI_LOGIN", True)
+
+
+@pytest.fixture
+def tui_login_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The AISquare login hidden, as it ships: set, so its pins hold once it is shown again."""
+    from aisquare.cli.ui import tui_login
+
+    monkeypatch.setattr(tui_login, "TUI_LOGIN", False)
 
 
 @pytest.fixture

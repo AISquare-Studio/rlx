@@ -1985,6 +1985,7 @@ class ContextStore(Protocol):
     ) -> list[UsageTurnRow]: ...
     def session_runs(self, session_id: str | None = None) -> dict[str, SessionRuns]: ...
     def usage_transcripts(self) -> dict[str, str]: ...
+    def usage_files_read(self, names: Collection[str]) -> set[str]: ...
     def fleet_activity(
         self, since: datetime, until: datetime
     ) -> tuple[list[tuple[datetime, str, str | None]], list[tuple[datetime, str | None]]]: ...
@@ -2214,7 +2215,9 @@ class ContextStore(Protocol):
         paused: bool = False,
     ) -> FleetAgent | None: ...
     def mark_fleet_agent_stopped(self, agent_id: str) -> FleetAgent: ...
-    def mark_fleet_agent_paused(self, agent_id: str) -> FleetAgent | None: ...
+    def mark_fleet_agent_paused(
+        self, agent_id: str, *, over_a_stop: bool = False
+    ) -> FleetAgent | None: ...
     def forget_fleet_agent_server_start(self, agent_id: str, started: datetime) -> bool: ...
     def record_fleet_agent_branch(self, agent_id: str, branch: str | None) -> None: ...
     # The Claude account registry (v15, #145): the arrangement of the slots.
@@ -2427,6 +2430,13 @@ def _maybe_dt(value: str | None) -> datetime | None:
 #: when no session does (``services.team``'s task writes): what ``fleet_activity`` gives a
 #: task marked done there without ``--as`` (tester-42b on #42).
 LAUNCH_AGENT_META = "launch_agent"
+
+#: The ``team_meta`` prefix of a retired assignment's record (:meth:`SqliteStore.
+#: retire_fleet_assignments`), one per row, ``<prefix><row id>`` → ``{"task", "at"}``: the
+#: task a live row was spawned for when its closing took it off the row. rlx reads it before
+#: it brings back an agent a signal ended (``services.revive``, PK1): never one whose task
+#: is done, however the task was closed.
+FLEET_RETIRED_META = "fleet:retired:"
 
 _SESSION_USAGE_COLUMNS = (
     "session_id, project_id, transcript_path, state, usage, turns, total_tokens, weighted, "
@@ -5004,6 +5014,21 @@ class SqliteStore:
         ).fetchall()
         return {row["transcript_path"]: row["session_id"] for row in rows}
 
+    def usage_files_read(self, names: Collection[str]) -> set[str]:
+        """Which of the transcript file ``names`` a session row was counted from: the files its
+        scan state has read (``usage_tally.Tally.offsets``), its subagents' among them, and its
+        own transcript's. By name, as a home may be reached by another path since."""
+        wanted = set(names)
+        read: set[str] = set()
+        if not wanted:
+            return read
+        for row in self._conn.execute("SELECT transcript_path, state FROM usage_session"):
+            files = [row["transcript_path"]] if row["transcript_path"] else []
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                files += json.loads(row["state"])["offsets"]
+            read |= wanted.intersection(Path(file).name for file in files)
+        return read
+
     def unattributed_usage(self, limit: int = 5_000) -> list[SessionUsage]:
         """Sessions whose repository was never noted (recorded before it was), or whose account
         is known but not its subscription type: what the sweep has still to attribute. An
@@ -7049,10 +7074,26 @@ class SqliteStore:
         row still says what it was spawned for (review of #135, second round,
         finding 7). The agent info line shows no task at all since #267: the
         label is the tie there.
+
+        Each row it takes the task off keeps a record of it (:data:`FLEET_RETIRED_META`), in
+        the same write: a row that names no task reads as one spawned for none, and rlx
+        brought back an agent a signal ended after its task was done through the board (PK1).
         """
+        rows = [
+            str(row[0])
+            for row in self._conn.execute(
+                "SELECT id FROM fleet_agent WHERE task_id = ? AND ended_at IS NULL", (task_id,)
+            ).fetchall()
+        ]
         cursor = self._conn.execute(
             "UPDATE fleet_agent SET task_id = NULL WHERE task_id = ? AND ended_at IS NULL",
             (task_id,),
+        )
+        record = json.dumps({"task": task_id, "at": _now_iso()})
+        self._conn.executemany(
+            "INSERT INTO team_meta (key, value) VALUES (?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [(f"{FLEET_RETIRED_META}{row}", record) for row in rows],
         )
         self._commit()
         return cursor.rowcount
@@ -7233,14 +7274,20 @@ class SqliteStore:
             raise KeyError(agent_id)
         return agent
 
-    def mark_fleet_agent_paused(self, agent_id: str) -> FleetAgent | None:
+    def mark_fleet_agent_paused(
+        self, agent_id: str, *, over_a_stop: bool = False
+    ) -> FleetAgent | None:
         """Record an ENDED row as paused (``services.fleet.pause_agent``): one a listing
         recorded as died while the pause's ``/exit`` took it down. ``stopped`` with
         ``paused_at``, as a pause writes it (v42). Never over a stop, which is the owner's
-        word, nor on a live row; ``None`` when nothing was written."""
+        word, nor on a live row; ``None`` when nothing was written.
+
+        ``over_a_stop``: the stop was rlx's own quit of every agent, which brings each one back
+        (``services.quit_choices``), so a *Resume agents* finds this one too."""
+        stops = "" if over_a_stop else " AND (ended_by IS NULL OR ended_by = 'died')"
         cursor = self._conn.execute(
             "UPDATE fleet_agent SET ended_by = 'stopped', paused_at = ? "
-            "WHERE id = ? AND ended_at IS NOT NULL AND (ended_by IS NULL OR ended_by = 'died')",
+            f"WHERE id = ? AND ended_at IS NOT NULL{stops}",
             (_now_iso(), agent_id),
         )
         self._conn.commit()

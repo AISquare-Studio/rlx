@@ -427,7 +427,17 @@ def _placed(agent: FleetAgent) -> FleetAgent:
 
 
 def _type(srv: TmuxServer, agent: FleetAgent, text: str) -> None:
-    """One bracketed paste, one Enter — a tmux refusal is said, as ``fleet.tell`` says it."""
+    """One bracketed paste, one Enter — a tmux refusal is said, as ``fleet.tell`` says it.
+
+    Never a text that starts with ``!``: it turns Claude Code's empty input box into its shell
+    mode as it is pasted, and its Enter runs it as a shell command (``screen.text_unsafe``,
+    GS1's review, round 3). Refused with nothing typed, in those words."""
+    unsafe = screen.text_unsafe(agent, text)
+    if unsafe is not None:
+        raise NoReply(
+            f'nothing was typed into the captain\'s pane: {unsafe}; say it without the leading "!"',
+            timed_out=False,
+        )
     try:
         srv.paste(agent.pane_id, text)
     except TmuxError as exc:

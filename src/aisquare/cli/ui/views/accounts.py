@@ -7,7 +7,9 @@ docs/plans/claude-accounts.md. Two halves, one page:
   as a native card rather than a pane: the one-time code and the link appear
   here, the browser is opened when one can reach the user, and a thread
   worker polls (``services.device_flow``) until the approval lands or *Cancel*
-  is pressed. *Sign out* revokes and forgets, as ``aisquare logout`` does.
+  is pressed. *Sign out* revokes and forgets, as ``aisquare logout`` does. Hidden while
+  ``ui.tui_login.TUI_LOGIN`` is off, as it ships: nothing of it is drawn, the stored
+  session is not read and no credits are asked for.
 - **Coding agent accounts** — ONE table (:data:`LAYOUT`) of every agent's slots, in the
   one priority order a launch that names no agent picks its agent from (owner, PR #113):
   one aligned row per slot that ``services.claude_accounts`` knows, in priority order:
@@ -93,7 +95,7 @@ from textual.widgets import Button, Input, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.common import format_reset, local_time
-from aisquare.cli.ui import adopt_picker, icons
+from aisquare.cli.ui import adopt_picker, icons, tui_login
 from aisquare.cli.ui.save_model import UNDO_BINDING, SavesAsYouGo
 from aisquare.cli.ui.terminal import InPlaceField, TerminalPane
 from aisquare.cli.ui.ticks import while_running
@@ -2017,6 +2019,9 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._server = server
         self._read_session = session_reader
         self.sign_in_cwd = sign_in_cwd
+        self._aisquare_login = tui_login.TUI_LOGIN
+        """Whether this page has the AISquare section. Off, :attr:`session` stays ``None``,
+        which is what keeps the credits unread (:meth:`refresh_credits`)."""
         self.overview: AccountsOverview | None = None
         self.session: iam.Session | None = None
         self._credits_for: iam.Session | None = None
@@ -2067,15 +2072,16 @@ class AccountsView(SavesAsYouGo, Vertical):
     def compose(self) -> ComposeResult:
         self._add_kind = _remembered_add_kind()  # before the button is drawn: its words say it
         with VerticalScroll(id="accounts-body"):
-            yield Static(Text("AISquare", style="bold"), classes="section-title")
-            yield Static(aisquare_status_text(None), id="aisquare-status")
-            yield Static("", id="aisquare-credits")
-            yield Static("", id="aisquare-code")
-            with Horizontal(classes="actions", id="aisquare-actions"):
-                yield Button("Sign in", id="aisquare-sign-in", variant="primary")
-                yield Button("Sign out", id="aisquare-sign-out")
-                yield Button("Cancel", id="aisquare-cancel", variant="warning")
-                yield Static("", id="aisquare-outcome")
+            if self._aisquare_login:
+                yield Static(Text("AISquare", style="bold"), classes="section-title")
+                yield Static(aisquare_status_text(None), id="aisquare-status")
+                yield Static("", id="aisquare-credits")
+                yield Static("", id="aisquare-code")
+                with Horizontal(classes="actions", id="aisquare-actions"):
+                    yield Button("Sign in", id="aisquare-sign-in", variant="primary")
+                    yield Button("Sign out", id="aisquare-sign-out")
+                    yield Button("Cancel", id="aisquare-cancel", variant="warning")
+                    yield Static("", id="aisquare-outcome")
             yield Static(
                 Text("Coding agent accounts", style="bold"),
                 id="accounts-title",
@@ -2111,8 +2117,9 @@ class AccountsView(SavesAsYouGo, Vertical):
                 yield Button("Cancel sign-in", id="login-cancel", variant="warning")
 
     def on_mount(self) -> None:
-        self.query_one("#aisquare-code", Static).display = False
-        self.query_one("#aisquare-cancel", Button).display = False
+        if self._aisquare_login:
+            self.query_one("#aisquare-code", Static).display = False
+            self.query_one("#aisquare-cancel", Button).display = False
         self.query_one("#login-box", Vertical).display = False
         self.query_one("#accounts-next-row", Horizontal).display = False
         self._paint_aisquare()
@@ -2191,7 +2198,9 @@ class AccountsView(SavesAsYouGo, Vertical):
         if overview is not self.overview:  # the shell re-hands its last frame on a click
             self._settle_saved(overview)
         self.overview = overview
-        previous, self.session = self.session, self._read_session()
+        previous = self.session
+        if self._aisquare_login:
+            self.session = self._read_session()
         if not self.is_mounted:
             return
         self._paint_aisquare()
@@ -2208,6 +2217,8 @@ class AccountsView(SavesAsYouGo, Vertical):
         return self.session is not None and self.session.source == "env"
 
     def _paint_aisquare(self) -> None:
+        if not self._aisquare_login:
+            return
         busy = self._cancel_sign_in is not None
         self.query_one("#aisquare-status", Static).update(aisquare_status_text(self.session))
         signed_in = self.session is not None

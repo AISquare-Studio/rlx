@@ -517,6 +517,7 @@ def test_the_bound_goes_on_to_what_replaces_a_woken_agent(
     still, and it kept its seat for good again. Not before a turn of its own, as after the wake."""
     if by == "switch":
         fleet_suite._two_slots_with_usage(monkeypatch, work=10, personal=10)
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there (GS1)
     row, _ = _woken_reviewers(project, tmux, tmp_path)
     for slot in ("2", "3"):
         if by == "switch":

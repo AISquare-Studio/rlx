@@ -91,6 +91,20 @@ ScreenShape = Literal["trust", "chooser", "yn", "dialog"]
 
 
 @dataclass(frozen=True)
+class PaneText:
+    """An agent's pane as text for one who cannot see its styles (``AgentScreen.shown_on_screen``,
+    GS1)."""
+
+    rows: list[str]
+    """One row per row captured, its escapes stripped, and what the agent drew in its own input
+    that nobody typed written out as what it is."""
+    unread: str | None = None
+    """Why the agent's own text in its input could not be told from typed text on this screen,
+    said plainly (no input box to read, no hint to learn its hint colour from): such text then
+    stands in :attr:`rows` as drawn. ``None``: it could."""
+
+
+@dataclass(frozen=True)
 class ScreenPrompt:
     """A prompt at the bottom of the agent's screen, and the keys that answer it
     (``AgentCapabilities.screen_prompt``): what the captain's press and paste ask of a pane
@@ -690,6 +704,15 @@ class AgentScreen:
     chosen option can have it (round 3). Never asked before a paste, and never :meth:`drawn`
     itself: the captain's ``say`` and the hand-over's look read that, and a draft there is a
     person's. ``None``: no input is read so."""
+    view_on_screen: Callable[[Sequence[str]], bool] | None = None
+    """Whether the agent's screen (its visible rows) has the shape of a view of its own drawn in
+    place of its input, read by a mark that the pane's size does not change (Codex's
+    ``codex.view_on_screen``: its last chevron is a chosen option's, or a view's own input's).
+    What the dialog guard (``services.captain.screen.typing_refused``, TL1) asks besides a menu's
+    shape, whose options and key hint a narrow or short pane wraps and cuts. The agent's input
+    holding a numbered list can have that shape too, so it is no dialog where the input holds
+    exactly the text just pasted, or fills the pane with a part of it. ``None``: no screen is
+    read as one, a menu's shape alone is."""
     suspended_on_screen: Callable[[Sequence[str]], bool] | None = None
     """Whether the agent's screen (its visible rows) says it suspended itself and waits to be
     continued (Claude Code's ``claude_screen.suspended_showing``, CZ1). A pane's first process
@@ -697,6 +720,36 @@ class AgentScreen:
     has no parent in its session), so ``ps`` cannot tell it; it reads nothing until a
     ``SIGCONT``. asq's pane offers Resume while it shows (``services.suspended``). ``None``:
     the screen is not read for it, and only a process ``ps`` shows stopped is."""
+    shown_on_screen: Callable[[Sequence[str]], PaneText] | None = None
+    """The rows as captured (escapes kept) as one who cannot see their styles must read them
+    (:class:`PaneText`): escapes stripped, one row per row, and what the agent draws in its own
+    input that nobody typed written out as what it is, or why it could not be told. Claude
+    Code's ``claude_screen.shown_rows``: its suggested next prompt, drawn dim or in its hint
+    colour in its input box, as ``(Claude Code suggests: "…", not typed)``, and a hint there as
+    ``(Claude Code's hint: "…", not typed)`` (GS1). Stripped of its escapes it read as text
+    someone typed and did not send, and agents reading another's pane took it for the owner's
+    words. What ``fleet peek`` prints and the captain's ``read_pane`` hands its model
+    (``services.captain.screen.pane_as_text``). ``None``: the rows with their escapes
+    stripped, as they are."""
+    unsafe_on_screen: Callable[[Sequence[str]], str | None] | None = None
+    """Why no text may be typed into the agent's own input on this screen (the rows as
+    captured, escapes kept), in plain words, or ``None`` where it may (GS1). Claude Code's
+    ``claude_screen.box_unsafe``: its input box in its shell mode (``!`` where its prompt
+    mark stands), where typed words run as a shell command, a mark no reader here knows, or
+    no box found at all. fleet tell typed into an owner's ``!`` draft, and Claude Code ran
+    the two joined as one command. Asked where rlx types into an input it does not see ready
+    (``services.captain.screen.input_unsafe``): the fleet's ``/compact`` and its auto-stop,
+    Adopt, the captain's paste; ``services.delivery`` asks Claude Code's own before every
+    paste and every Enter. ``None``: the screen is not read for it."""
+
+    doubted_on_screen: Callable[[Sequence[str]], bool] | None = None
+    """Whether what :attr:`modal_on_screen` names on this screen (the rows as captured) may be
+    no dialog at all, but the owner's draft or a view of the agent's own (GS1's review, round 7):
+    a stop kills no window there, and the captain presses no Enter
+    (``services.captain.screen.dialog_named``). Claude Code's ``claude_screen.dialog_doubted``:
+    its transcript's search row, whose keys read as a dialog's, and its input box cut short by a
+    pane of 11 rows or fewer, a draft's own words read as one. ``None``: nothing named is
+    doubted."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else
@@ -1360,6 +1413,14 @@ class AgentTranscript(Protocol):
         ``projects/<folder>/<id>.jsonl``, a subagent's one level further down being no
         conversation of its own; Codex's ``sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl``).
         Reads names, opens no file; none where ``home`` cannot be listed. Never raises."""
+        ...
+
+    def compressed(self, home: Path) -> Iterator[Path]:
+        """Each transcript under config dir ``home`` that the agent keeps compressed, which this
+        reader does not read and :meth:`conversations` does not list, by the path it has when it is
+        plain (what a scan's state names it by): Codex's ``rollout-….jsonl.zst``. ``metrics stats``
+        and ``metrics backfill`` say how many sessions are not counted for it
+        (``usage_stats.compressed_sessions``). Reads names, opens no file. Never raises."""
         ...
 
     def opening(self, file: Path) -> tuple[str | None, str | None]:
@@ -2170,7 +2231,14 @@ class AgentAdapter(Protocol):
         ...
 
     def headless_call(
-        self, schema: Path, out: Path, model: str | None, *, home: Path, cwd: Path
+        self,
+        schema: Path,
+        out: Path,
+        model: str | None,
+        *,
+        home: Path,
+        cwd: Path,
+        version: str | None = None,
     ) -> list[str] | None:
         """Arguments to the agent's binary for ONE headless turn whose answer is JSON that
         the JSON Schema in the file ``schema`` describes (``persona import --engine
@@ -2181,7 +2249,9 @@ class AgentAdapter(Protocol):
         :meth:`headless_answer` reads its answer from what it printed or wrote to ``out``.
         ``None`` for an agent without such a call: the engine ladder goes on to the next
         engine; ``ValueError`` for one whose tools cannot be switched off here. Run with the
-        environment of the agent's manager account, in ``cwd``."""
+        environment of the agent's manager account, in ``cwd``. ``version`` is the binary's, as
+        its install says it (:meth:`layout_version`), ``None`` where it says none: for arguments
+        only some versions take (Codex's)."""
         ...
 
     def headless_answer(self, stdout: str, out: Path) -> object | None:

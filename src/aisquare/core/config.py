@@ -554,7 +554,9 @@ def split_denied_tools(args: Sequence[str]) -> tuple[set[str], list[str]]:
 
     Each value of ``--disallowedTools`` (either spelling), given with ``=`` or as the
     words after the flag up to the next option, split on spaces and commas as Claude
-    Code splits it. Nothing after a bare ``--`` is an option, so it is kept as it is.
+    Code splits it: never inside a rule's parentheses (``Bash(kill * -1)`` is one rule, as
+    its own help's ``"Bash(git *) Edit"`` is two), so a rule with spaces in it survives the
+    fold into one token (PK1). Nothing after a bare ``--`` is an option, so it is kept as it is.
     """
     denied: set[str] = set()
     kept: list[str] = []
@@ -566,16 +568,38 @@ def split_denied_tools(args: Sequence[str]) -> tuple[set[str], list[str]]:
         flag, equals, value = arg.partition("=")
         if flag in _DISALLOWED_TOOLS:
             taking = not equals
-            denied.update(re.split(r"[\s,]+", value))
+            denied.update(split_tool_list(value))
             continue
         if arg.startswith("-"):
             taking = False
         elif taking:
-            denied.update(re.split(r"[\s,]+", arg))
+            denied.update(split_tool_list(arg))
             continue
         kept.append(arg)
     denied.discard("")
     return denied, kept
+
+
+def split_tool_list(value: str) -> list[str]:
+    """``value``, a list of tools or rules, split on spaces and commas outside parentheses as
+    Claude Code splits its tool lists: ``"Edit,Write Bash(kill * -1)"`` is three."""
+    items: list[str] = []
+    current: list[str] = []
+    depth = 0
+    for char in value:
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(depth - 1, 0)
+        elif depth == 0 and (char == "," or char.isspace()):
+            if current:
+                items.append("".join(current))
+                current = []
+            continue
+        current.append(char)
+    if current:
+        items.append("".join(current))
+    return items
 
 
 def denied_tools_at(args: Sequence[str]) -> int | None:

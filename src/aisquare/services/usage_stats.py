@@ -587,6 +587,8 @@ class SweepReport:
     profiles: int = 0
     features: int = 0
     """Feature uses folded into the store."""
+    compressed_sessions: dict[str, int] = field(default_factory=dict)
+    """Sessions not counted because their agent keeps them compressed (:func:`compressed_in`)."""
     seconds: float = 0.0
     skipped: str | None = None
     """Why nothing was swept (another sweep is running, or it was swept recently)."""
@@ -701,8 +703,33 @@ def _sweep(
     report.profiles = refresh_profiles(store, seen_repos, now=now)
     report.features = feature_use.fold(store)
     _warm_facts(found, known, now)
+    report.compressed_sessions = compressed_in(store, read)
     store.set_meta(_SWEPT_KEY, (now or datetime.now(UTC)).isoformat())
     return report
+
+
+def compressed_sessions() -> dict[str, int]:
+    """:func:`compressed_in` every account home of this machine (:func:`homes`)."""
+    with store_session() as store:
+        return compressed_in(store, homes())
+
+
+def compressed_in(store: ContextStore, found_in: Iterable[Home]) -> dict[str, int]:
+    """How many sessions in the homes ``found_in`` are not counted because their agent keeps
+    them compressed (``AgentTranscript.compressed``), by the agent's label; no entry for an agent
+    with none. One counted before it was compressed is not one of them: its row keeps what it
+    spent (``store.usage_files_read``). What ``metrics stats`` and ``metrics backfill`` say
+    under their figures (CX2): nothing failed, and no one has to act."""
+    from aisquare.core.agent_adapters import get_adapter
+
+    kept: dict[str, set[str]] = {}
+    for home in found_in:
+        adapter = get_adapter(home.agent)
+        if adapter.transcript_reader is not None:
+            names = {path.name for path in adapter.transcript_reader.compressed(home.config_dir)}
+            kept.setdefault(adapter.label, set()).update(names)
+    read = store.usage_files_read({name for names in kept.values() for name in names})
+    return {label: len(names - read) for label, names in kept.items() if names - read}
 
 
 FACTS_SPAN = timedelta(days=15)

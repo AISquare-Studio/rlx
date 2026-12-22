@@ -652,22 +652,40 @@ def test_codex_reads_skills_from_the_users_agents_dir_its_home_and_the_repositor
 # --- personas: the import engine's headless call ---------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("version", "hooks_off"),
+    [
+        ("0.162.1", ["--disable", "hooks"]),
+        ("0.174.0", ["--disable", "hooks"]),
+        ("0.177.4", ["--disable", "hooks"]),
+        ("0.178.0-alpha.1", ["--disable", "hooks"]),
+        ("0.130.0", ["--disable", "hooks"]),
+        ("0.129.0-alpha.1", ["-c", "features.hooks=false"]),
+        ("0.128.0", ["-c", "features.hooks=false"]),
+        (None, ["-c", "features.hooks=false"]),
+        ("a build of its own", ["-c", "features.hooks=false"]),
+    ],
+)
 def test_codexs_headless_call_is_an_ephemeral_read_only_exec_with_its_hooks_off(
-    tmp_path: Path,
+    version: str | None, hooks_off: list[str], tmp_path: Path
 ) -> None:
     """Measured on 0.162.1 (M6, M7): ``exec --output-schema`` sends the schema as the
     request's strict ``json_schema`` format and writes the final JSON to ``-o``; with
     ``--ephemeral`` no rollout is written; ``-`` reads the prompt from stdin; and the hooks
-    a manager slot trusted fire under ``exec`` unless ``features.hooks=false``."""
+    a manager slot trusted fire under ``exec`` unless ``features.hooks=false``: its own flag
+    (FU5), except for a Codex that ends on that flag, its feature named ``codex_hooks`` up to
+    0.128.0, and one whose version is not known."""
     home = _home(tmp_path)
     (home / "config.toml").write_text(
         f'[mcp_servers.{TUI_TOOLS_SERVER}]\ncommand = "/opt/worktrees"\n', encoding="utf-8"
     )
     schema, out = tmp_path / "s.json", tmp_path / "out.json"
-    call = codex.headless_call(schema, out, "gpt-5.5-codex", home=home, cwd=tmp_path)
+    call = codex.headless_call(
+        schema, out, "gpt-5.5-codex", home=home, cwd=tmp_path, version=version
+    )
     assert call == [
         "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
-        "-c", "features.hooks=false",
+        *hooks_off,
         *(arg for feature in TOOL_FEATURES for arg in ("--disable", feature)),
         "-c", 'web_search="disabled"',
         "-c", f"mcp_servers.{TUI_TOOLS_SERVER}.enabled=false",

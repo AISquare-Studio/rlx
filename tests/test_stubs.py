@@ -93,6 +93,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "gate",
             "adopt",
             "manager-policy",
+            "peek",
         )
     ),
     ("code", "find"),

@@ -1419,7 +1419,13 @@ def log(
         return
     console = stdout_console()
     for event in events:
-        who = team_service.short_id(event.session_id) if event.session_id else "cli"
+        who = (
+            team_service.RLX_AUTHOR
+            if team_service.written_by_rlx(event)
+            else team_service.short_id(event.session_id)
+            if event.session_id
+            else "cli"
+        )
         console.print(
             f"{local_time(event.created_at):%H:%M} {who} {event.kind}: {event.text}",
             markup=False,
@@ -1494,7 +1500,13 @@ def show(
     who = (
         f"{author.label or '-'} ({author.role}) · session {team_service.short_id(author.id)}"
         if author is not None
-        else (f"session {team_service.short_id(event.session_id)}" if event.session_id else "cli")
+        else (
+            f"session {team_service.short_id(event.session_id)}"
+            if event.session_id
+            else team_service.RLX_AUTHOR
+            if team_service.written_by_rlx(event)
+            else "cli"
+        )
     )
     task = shown.task
     lines = [
