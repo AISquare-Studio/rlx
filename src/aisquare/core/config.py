@@ -1917,9 +1917,39 @@ def _with_whole_role_tables(sparse: dict[str, Any], full: dict[str, Any]) -> dic
     plain = _plain_role()
     if roles.get(plain) == _dumped(FleetRoleSettings()):
         roles = {role: table for role, table in roles.items() if role != plain}
+    roles = _without_defaults_kept_in_code(roles, sparse)
     whole = dict(sparse)
     whole["fleet"] = {**sparse.get("fleet", {}), "roles": roles}
     return whole
+
+
+#: The role settings a whole table leaves out while at today's default and set by nobody: a
+#: default this build changed and an older one reads in a way of its own (MS1 round 2). Written,
+#: a coder's and a tester's ``board_context = "relevant"`` stayed after a rollback to 0.10.5, whose
+#: narrower ``relevant`` drops what a manager tells everyone and the lines that name the agent
+#: (tester-ms1, 15618). Left out, an older build reads its own default, ``all``, and this one
+#: reads its own.
+_DEFAULTS_KEPT_IN_CODE: frozenset[tuple[str, str]] = frozenset(
+    {("coder", "board_context"), ("tester", "board_context")}
+)
+
+
+def _without_defaults_kept_in_code(roles: dict[str, Any], sparse: dict[str, Any]) -> dict[str, Any]:
+    """``roles`` (whole tables) less each :data:`_DEFAULTS_KEPT_IN_CODE` setting at its default
+    that ``sparse`` (what the person set) does not hold."""
+    fleet = sparse.get("fleet")
+    chosen = fleet.get("roles") if isinstance(fleet, dict) else None
+    defaults = _default_fleet_roles()
+    kept = dict(roles)
+    for role, key in sorted(_DEFAULTS_KEPT_IN_CODE):
+        table = kept.get(role)
+        default = defaults.get(role)
+        set_here = isinstance(chosen, dict) and key in (chosen.get(role) or {})
+        if not isinstance(table, dict) or default is None or set_here:
+            continue
+        if table.get(key) == getattr(default, key):
+            kept[role] = {name: value for name, value in table.items() if name != key}
+    return kept
 
 
 def _flat(values: dict[str, Any], prefix: str = "") -> dict[str, Any]:

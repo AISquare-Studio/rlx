@@ -13,7 +13,7 @@ import json
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 import tomli_w
@@ -291,3 +291,39 @@ def test_a_context_someone_chose_before_is_kept(tmp_path: Path) -> None:
     loaded = load_config(_config(tmp_path, 3, coder="none", tester="relevant"))
     assert loaded.fleet.roles["coder"].board_context == "none"
     assert loaded.fleet.roles["tester"].board_context == "relevant"
+
+
+def test_a_rollback_reads_its_own_default(tmp_path: Path) -> None:
+    """tester-ms1 (15618): a save wrote ``board_context = "relevant"`` into the coder's and the
+    tester's tables, which are written whole. Rolled back, 0.10.5 kept it, and read it with its
+    narrower filter, which drops what a manager tells everyone. The default lives in code now:
+    a save names it only where the person set it."""
+    target = _config(tmp_path, 3, coder="all", tester="all", reviewer="none")  # as 0.10.5 saved
+    loaded = load_config(target)
+    loaded.accounts.switch_at = 70  # any save
+    save_config(loaded, target)
+
+    roles = tomllib.loads(target.read_text(encoding="utf-8"))["fleet"]["roles"]
+    assert "board_context" not in roles["coder"] and "board_context" not in roles["tester"]
+    assert roles["reviewer"]["board_context"] == "none", "every other role's stays whole"
+    assert roles["coder"]["permission_mode"] == "auto", "and the rest of the table"
+    # 0.10.5 lays each table over its own defaults, where a coder's and a tester's was `all`.
+    older = {role: {"board_context": "all", **roles[role]} for role in ("coder", "tester")}
+    assert {role: table["board_context"] for role, table in older.items()} == {
+        "coder": "all",
+        "tester": "all",
+    }
+    assert load_config(target).fleet.roles["coder"].board_context == "relevant", "this build's"
+
+
+@pytest.mark.parametrize("context", ["relevant", "all"])
+def test_a_context_set_is_written_even_at_the_default(
+    tmp_path: Path, context: Literal["relevant", "all"]
+) -> None:
+    """``config set`` of the default's own value is a choice, and is written (CF1)."""
+    target = _config(tmp_path, 3, coder="all")
+    loaded = load_config(target)
+    loaded.fleet.roles["coder"].board_context = context
+    save_config(loaded, target, chosen=["fleet.roles.coder.board_context"])
+    roles = tomllib.loads(target.read_text(encoding="utf-8"))["fleet"]["roles"]
+    assert roles["coder"]["board_context"] == context
