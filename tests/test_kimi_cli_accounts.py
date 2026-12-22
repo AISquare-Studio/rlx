@@ -848,6 +848,7 @@ def test_a_hand_over_crosses_onto_a_kimi_slot_only_once_the_owner_enabled_it(
     """Decision 100: a Claude Code agent whose own accounts are all full crosses onto a Kimi
     Code CLI slot with room only once the owner enabled that slot; held, it is nowhere to go,
     for the hook's gate and the hand-over alike, and nothing is stopped."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     full = _claude_account("full@example.com", "tok-full", expires_in=timedelta(days=3650))
     target = _slot("roomy")
     _route(

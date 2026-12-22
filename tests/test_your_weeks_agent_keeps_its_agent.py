@@ -146,6 +146,7 @@ def test_a_restart_on_claude_code_still_works_and_keeps_its_limits(
 ) -> None:
     started = _limits(_command(tmux))
     assert started["mode"] == "dontAsk" and started["mcp"] and "hook held" in started["settings"]
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
 
     receipt = fleet_service.restart(maker.project(), held.label, fresh=True)
 
