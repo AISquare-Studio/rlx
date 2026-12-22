@@ -61,14 +61,15 @@ def _team(
     monkeypatch: pytest.MonkeyPatch, work: Path, *, label: str = "coder-sky"
 ) -> dict[int, str]:
     """The fixture's board: coder-sky holds task 4 and sent task 2 to review; another coder's
-    task 5 is done."""
+    task 5 is done; other coders hold task 6 and sent task 7 to review, which coder-sky opened
+    with `task show`."""
     monkeypatch.delenv("AISQUARE_BOARD_CONTEXT", raising=False)
     for role, sid in [*OTHERS.items(), ("coder", ME)]:
         with monkeypatch.context() as patch:
             patch.setenv("AISQUARE_ROLE", role)
             _hook("session-start", work, sid, source="startup")
     tasks = {}
-    for n, word in enumerate(("one", "two", "three", "four", "five"), start=1):
+    for n, word in enumerate(("one", "two", "three", "four", "five", "six", "seven"), start=1):
         task, _ = team_service.add_task(f"Task {word}", role="coder", session_ref=MANAGER)
         assert task.number == n
         tasks[n] = task.id
@@ -89,6 +90,10 @@ def _team(
         )
     team_service.claim_task(tasks[5], session_ref=OTHERS["coder"])
     team_service.finish_task(tasks[5], session_ref=OTHERS["tester"])
+    for n in (6, 7):
+        team_service.claim_task(tasks[n], session_ref=OTHERS["coder"])
+    team_service.review_task(tasks[7], session_ref=OTHERS["coder"])
+    team_service.show_task(tasks[7], session_ref=ME)  # a tell typed into its pane
     for n in (2, 4):
         team_service.claim_task(tasks[n], session_ref=ME)
     team_service.review_task(tasks[2], session_ref=ME)
@@ -133,7 +138,7 @@ def test_the_fixture_is_read_as_its_own_words_say(
         if shown is not line["keep"]:
             wrong.append((line["why"], line["text"]))
     assert not wrong
-    assert sum(line["keep"] for line in LINES) == 18, "the premise: the fixture is whole"
+    assert sum(line["keep"] for line in LINES) == 22, "the premise: the fixture is whole"
 
 
 def test_all_still_shows_every_line(monkeypatch: pytest.MonkeyPatch, work: Path) -> None:
@@ -231,6 +236,62 @@ def test_a_note_to_a_role_on_a_task_makes_it_no_ones_own(
     assert not _shown_to_the_tester(work, task, "New local head 9a8b7c6.")
 
 
+@pytest.mark.parametrize(
+    ("to", "text"),
+    [
+        ("tester-qa", "Manager to tester-qa (#4): round 3 is ready."),
+        (TESTER[:8], "Please check task 4 as well."),
+        (f" {TESTER.upper()} ", "Next for you: #4, then the docs."),
+    ],
+)
+def test_a_tester_is_shown_the_task_a_line_to_it_names(
+    monkeypatch: pytest.MonkeyPatch, work: Path, to: str, text: str
+) -> None:
+    """tester-ms1 (21102): 132 of the 182 notes to a tester on rlx's own board named its task in
+    the text alone, and `fleet tell`, which files a note to the label, has no --task."""
+    task = _tester(monkeypatch, work)
+    team_service.add_note(text, to_role=to, session_ref=MANAGER)
+    _hook("user-prompt-submit", work, TESTER, prompt="go")
+
+    assert _shown_to_the_tester(work, task, "New local head 5d6e7f8, two fixes.")
+
+
+@pytest.mark.parametrize("to", ["tester", "tester-qb", OTHERS["coder"][:8]])
+def test_a_task_named_to_others_is_not_the_testers(
+    monkeypatch: pytest.MonkeyPatch, work: Path, to: str
+) -> None:
+    """The control: a line to every tester, or to another agent, that names a task makes it no
+    more this tester's than a note to the role on the task does."""
+    task = _tester(monkeypatch, work)
+    team_service.add_note("Next: #4, then task 4's docs.", to_role=to, session_ref=MANAGER)
+    _hook("user-prompt-submit", work, TESTER, prompt="go")
+
+    assert not _shown_to_the_tester(work, task, "New local head 9a8b7c6.")
+
+
+def test_a_tester_is_shown_the_task_it_opened_to_check(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """A tell typed into a waiting tester's pane leaves no line on the board, and the tester's
+    first step is to read the task (MS1 round 3)."""
+    task = _tester(monkeypatch, work)
+    opened = CliRunner().invoke(app, ["task", "show", "4", "--as", TESTER])
+    assert opened.exit_code == 0, opened.output
+
+    assert _shown_to_the_tester(work, task, "New local head 5d6e7f8, two fixes.")
+
+
+def test_a_task_opened_outside_review_is_not_one_it_checks(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """The control: reading a task that waits for no check takes nothing on."""
+    _tester(monkeypatch, work)
+    opened = CliRunner().invoke(app, ["task", "show", "1", "--as", TESTER])
+    assert opened.exit_code == 0, opened.output
+
+    assert not _shown_to_the_tester(work, team_service.show_task("1").id, "Rebased task one.")
+
+
 @pytest.mark.parametrize("to", [ME[:8], ME, f" {ME[:8].upper()} "])
 def test_a_cold_reader_is_handed_a_note_sent_to_its_session_id_at_its_turn_end(
     monkeypatch: pytest.MonkeyPatch, work: Path, to: str
@@ -244,6 +305,45 @@ def test_a_cold_reader_is_handed_a_note_sent_to_its_session_id_at_its_turn_end(
     decision = team_service.hook_stop(ME, work)
 
     assert decision is not None and "Your round 2 is ready." in decision.reason
+
+
+_PIECES = (
+    *("#", "##", "#0", "task ", "TASK ", "tAsK ", "task", "subtask ", "ta\u017fk ", "tas\u212a "),
+    *("0", "1", "2", "9", "12", "07", " ", "\t", "\n", "x", "_", "-", "(", "*", "?", "[", "é", "İ"),
+)
+
+
+def test_a_line_names_the_tasks_the_relevant_query_finds() -> None:
+    """A line to an agent names the tasks the ``relevant`` query's GLOB would find in its text,
+    no more and no fewer: one reader, read in two places (MS1 round 3). Any number the GLOB
+    finds is a run of the text's digits, so those are all the numbers to ask it about."""
+    import random
+    import sqlite3
+
+    from aisquare.core.store import Relevance, _relevant_clause, task_numbers_named
+
+    rng = random.Random(179)
+    db = sqlite3.connect(":memory:")
+    try:
+        for _ in range(4000):
+            text = "".join(rng.choice(_PIECES) for _ in range(rng.randint(0, 10)))
+            digits = [run for run in "".join(c if c.isdigit() else " " for c in text).split()]
+            asked = {
+                int(run[i:j])
+                for run in digits
+                for i in range(len(run))
+                for j in range(i + 1, len(run) + 1)
+                if run[i] != "0"
+            }
+            found = set()
+            for number in asked:
+                clause, params = _relevant_clause(Relevance(numbers=(number,), decisions=False))
+                query = f"SELECT 1 FROM (SELECT ? AS text) WHERE 1 {clause}"
+                if db.execute(query, (text, *params)).fetchone():
+                    found.add(number)
+            assert task_numbers_named(text) == found, repr(text)
+    finally:
+        db.close()
 
 
 # --- the default -----------------------------------------------------------------------------

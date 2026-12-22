@@ -297,10 +297,10 @@ def list_(
 
 
 @app.command("show")
-def show(ref: TaskRef) -> None:
+def show(ref: TaskRef, as_session: SessionRef = None) -> None:
     """Show one task in full."""
     try:
-        task = team_service.show_task(ref)
+        task = team_service.show_task(ref, session_ref=as_session)
     except STORE_ERRORS as exc:
         _fail_team(exc, ref)
     stopped = team_service.stopped_because(task)

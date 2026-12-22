@@ -35,7 +35,7 @@ from datetime import UTC, datetime, timedelta
 from functools import wraps
 from pathlib import Path
 from types import EllipsisType
-from typing import Any, Concatenate, Literal, NamedTuple, ParamSpec, Protocol, TypeVar
+from typing import Any, Concatenate, Final, Literal, NamedTuple, ParamSpec, Protocol, TypeVar
 
 from aisquare.core import paths
 from aisquare.core import program as prog
@@ -5681,20 +5681,31 @@ class SqliteStore:
         With ``names`` (its label, its session's id), also the tasks of the lines sent to one
         of them since then: what it was told to look at (MS1 round 2). A tester never claims
         the task it checks. Never a role's word: a note to every coder on a task makes it no
-        one coder's."""
+        one coder's.
+
+        And the tasks those lines name in their text (:func:`task_numbers_named`), linked or
+        not: 132 of the 182 notes to a tester on rlx's own board named its task only so
+        (``Manager to tester-nr1b (#153): …``), and ``fleet tell`` files a line with no task
+        (MS1 round 3). A task named in passing only adds its lines."""
         to = sorted({name.strip().lower() for name in names if name.strip()})
-        sent = (
-            f" OR lower(trim(to_role, char(9, 10, 13, 32))) IN ({', '.join('?' * len(to))})"
-            if to
-            else ""
-        )
+        addressed = f"lower(trim(to_role, char(9, 10, 13, 32))) IN ({', '.join('?' * len(to))})"
         rows = self._conn.execute(
             "SELECT DISTINCT task_id FROM team_event "
             "WHERE project_id = ? AND created_at >= ? AND task_id IS NOT NULL "
-            f"AND (session_id = ?{sent})",
+            f"AND (session_id = ?{f' OR {addressed}' if to else ''})",
             (project_id, since.isoformat(), session_id, *to),
         ).fetchall()
-        return {row["task_id"] for row in rows}
+        acted = {row["task_id"] for row in rows}
+        if not to:
+            return acted
+        texts = self._conn.execute(
+            f"SELECT text FROM team_event WHERE project_id = ? AND created_at >= ? AND {addressed}",
+            (project_id, since.isoformat(), *to),
+        ).fetchall()
+        named = set().union(*(task_numbers_named(row["text"] or "") for row in texts))
+        if named:
+            acted |= {task for task, n in self.task_numbers(project_id).items() if n in named}
+        return acted
 
     def checking(self, session_id: str) -> list[str]:
         """The tasks ``task next`` handed ``session_id`` to check, unclaimed, oldest first
@@ -8012,6 +8023,22 @@ class Relevance(NamedTuple):
     Its own task's add is a line on its task, and stays."""
 
 
+#: How a text names a task by its number, ``#12`` and ``task 12``: what comes before the number
+#: and the character after it, as GLOB pieces matched in the text padded with a space at each
+#: end and lower-cased (SQLite's ``lower``: ASCII letters only), so its ends are edges.
+_NUMBER_SPELLINGS: Final = (("#", "[^0-9]"), ("task ", "[^0-9]"))
+
+#: :data:`_NUMBER_SPELLINGS` as one pattern, for a text read here and not in the query. No
+#: number of a task begins with 0, so ``#012`` names none, as the GLOB for ``#12`` finds none.
+_NUMBER_NAMED = re.compile(r"(?:#|task )([1-9][0-9]*)(?![0-9])", re.ASCII | re.IGNORECASE)
+
+
+def task_numbers_named(text: str) -> set[int]:
+    """The task numbers ``text`` names: exactly those whose :data:`_NUMBER_SPELLINGS` the
+    relevant query's GLOB finds in it (:func:`_relevant_clause`)."""
+    return {int(found[1]) for found in _NUMBER_NAMED.finditer(text)}
+
+
 def _glob_text(text: str) -> str:
     """``text`` as a GLOB pattern that matches it alone: a label may hold any character."""
     return re.sub(r"[*?\[]", lambda found: f"[{found[0]}]", text)
@@ -8047,7 +8074,7 @@ def _relevant_clause(relevant: Relevance | None) -> tuple[str, list[str]]:
         )
     spelt = [f"[^a-z0-9_-]{_glob_text(label.lower())}[^a-z0-9_-]" for label in relevant.labels]
     for number in relevant.numbers:
-        spelt += [f"#{number}[^0-9]", f"task {number}[^0-9]"]
+        spelt += [f"{before}{number}{after}" for before, after in _NUMBER_SPELLINGS]
     for pattern in spelt:
         terms.append("' ' || lower(text) || ' ' GLOB ?")  # padded: the text's ends are edges
         params.append(f"*{pattern}*")

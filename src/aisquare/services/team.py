@@ -3277,11 +3277,17 @@ def list_tasks_in(
 
 
 def show_task(ref: str, *, session_ref: str | None = None, cwd: Path | None = None) -> TeamTask:
-    """One task in full. Raises ``KeyError`` if nothing matches."""
+    """One task in full. Raises ``KeyError`` if nothing matches.
+
+    A task in review that a session opens is one it checks, as :func:`next_task` records
+    (MS1 round 3): a tell typed into a tester's pane leaves no line on the board, and the
+    tester's first step is to read the task."""
     _require_enabled()
     with store_session() as store:
         session = _resolve_session(store, session_ref)
         task = _own_task(store, ref, lambda: _caller_board_id(store, session, cwd))
+        if session is not None and task.status == "review":
+            _note_checking(store, session, task)
         return task
 
 
@@ -3595,15 +3601,20 @@ def next_task(
             # Lost the race for this one — the next loop iteration sees the
             # following todo task (the winner's claim moved this one to doing).
         if picked is not None and session is not None and status == "review":
-            # What it was handed to check is its task on a `relevant` board (MS1 round 2):
-            # it never claims it. Never at the cost of the task it asked for.
-            try:
-                store.note_checking(session.id, picked.id)
-            except sqlite3.Error as exc:
-                _log.warning("could not note what %s checks: %s", short_id(session.id), exc)
+            _note_checking(store, session, picked)
     if event is not None:
         _record_delivery(event, board)
     return picked
+
+
+def _note_checking(store: ContextStore, session: TeamSession, task: TeamTask) -> None:
+    """Record that ``session`` checks ``task``: what it was handed or opened to check is its
+    task on a ``relevant`` board (MS1 round 2), and it never claims it. Never at the cost of
+    the command that asked for the task."""
+    try:
+        store.note_checking(session.id, task.id)
+    except sqlite3.Error as exc:
+        _log.warning("could not note what %s checks: %s", short_id(session.id), exc)
 
 
 def block_task(ref: str, *, reason: str, session_ref: str | None = None) -> TeamTask:
@@ -3755,12 +3766,12 @@ def _board_reading(store: ContextStore, session: TeamSession) -> tuple[bool, Rel
     ``all``: every event, as before. ``none``: none — no recent updates at start, an empty
     delta with the cursor still moving; its assignment, tasks, protocol and cycle stay.
     ``relevant``, the coder's and the tester's default (MS1, #179): events on the tasks it
-    claimed, was assigned, was handed to check or sent a line on, or has written of; those
-    addressed to its role, its label or its session's id; those whose text names its label or
-    one of those tasks while it is open; decisions; and what a manager or a person says to
-    everyone. A task added for its role only while that task is open. Chosen in the query, so
-    forty others cannot hide one. A manager reads everything, whatever the variable says: the
-    board is its job.
+    claimed, was assigned, was handed or opened to check, was sent a line on or named in a line
+    to it, or has written of; those addressed to its role, its label or its session's id;
+    those whose text names its label or one of those tasks while it is open; decisions; and
+    what a manager or a person says to everyone. A task added for its role only while that
+    task is open. Chosen in the query, so forty others cannot hide one. A manager reads
+    everything, whatever the variable says: the board is its job.
     """
     context = orchestrator.board_context()
     if context == "all" or session.role == MANAGER_ROLE:
@@ -3780,7 +3791,8 @@ def _board_reading(store: ContextStore, session: TeamSession) -> tuple[bool, Rel
     tasks |= store.tasks_acted_on(
         session.project_id, session.id, since=session.started_at, names=labels | ids
     )
-    # A tester or a reviewer checks a task it never claims (MS1 round 2).
+    # A tester or a reviewer checks a task it never claims (MS1 round 2): `task next` and
+    # `task show` record it.
     tasks |= set(store.checking(session.id))
     if named is not None and named.task_id:
         tasks.add(named.task_id)
