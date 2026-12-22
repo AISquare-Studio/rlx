@@ -105,6 +105,7 @@ def test_a_restarts_and_a_switchs_window_runs_no_env_pin_of_the_servers(
     carries ``--fleet-decided`` and is run through its own ``aisquare launch`` to the argv: it
     runs what the spawn ran, with no env pin. Under M3 a Codex restart ran ``--model gpt-env``
     and ``model_reasoning_effort="low"``; with a configured model alone, the env effort."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     first, second = _two_slots(agent, monkeypatch)
     config = load_config()
     config.fleet.roles["coder"] = FleetRoleSettings(worktree=False)
@@ -173,6 +174,7 @@ def test_fleet_restart_given_a_model_and_an_effort_runs_them_and_so_does_its_nex
     (its spawn's arguments, its dialog pick, its binding's), and its ``launch_spec`` records
     them, so a plain restart after it runs them again. For Codex as for Claude Code; never the
     owner's pick (#16). Codex ran neither, and recorded ``model=None, effort=None``."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent_row = _spawn_with(project, agent, before)
     pick = model_memory.remembered(agent=agent)
     _the_servers_env_pins(agent, monkeypatch)
@@ -214,6 +216,7 @@ def test_a_restart_given_one_of_the_two_keeps_the_other_as_the_agent_ran_it(
     and given the effort alone keeps its model, wherever those came from, a Codex model its
     arguments name included (which takes the effort with it, #129 b: the effort given joins
     them); and the restart after it runs the same."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent_row = _spawn_with(project, agent, before)
     expected = (GIVEN[agent], "low") if given == "model" else (BEFORE[agent], "medium")
 
@@ -354,6 +357,7 @@ def test_a_claude_code_restart_given_any_effort_passes_it_through_as_main_does(
     has (Codex's). Claude Code's ``--effort`` is passed as it is given: ``fleet restart
     coder-1 --effort "x y"`` of a Claude Code coder stops it, starts it and passes ``--effort
     "x y"`` through, once, as main does; it is refused by nothing here."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     row = _spawn_with(project, "claude-code", "nothing")
 
     assert fleet_service.restart(project, row.label, effort="x y").was_running

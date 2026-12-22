@@ -392,8 +392,12 @@ def test_one_retry_is_kimis_alone(
         reads_box=True,
         agent_id="agt-1",
         dialog=lambda lines, typed: None,  # no dialog on its screen (TL1's guard)
+        claude_box=fleet_service.claude_box_of(get_adapter(agent)),
     )
     assert (asked["re_press"], asked["ack_grace"]) == (schedule, grace)
+    # GS1's draft guard reads Claude Code's box in Claude Code's pane alone: Kimi Code's
+    # kickoff is asked the typing lease, its box read by its own reader.
+    assert asked["claude_box"] is (agent == "claude-code")
 
 
 def test_ci_never_runs_the_opt_in_load_check() -> None:

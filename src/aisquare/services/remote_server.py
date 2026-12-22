@@ -4286,7 +4286,7 @@ def live_writes(*, clock: Callable[[], float] = time.monotonic) -> Writes:
                         f"{label}: {command} — nothing was typed",
                         audit=f"{summary} delivered=no failed=command",
                     )
-                remote_actions.action_keys_guard(target, label, agent.id)
+                remote_actions.action_keys_guard(target, label, agent.id, keys_only=not text)
             keys = remote_keys_spelled(server, agent, keys)
             exits = sum(key in EXIT_KEYS for key in keys)
             if exits and not exit_keys.exit_keys_allowed(

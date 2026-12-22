@@ -356,6 +356,7 @@ def test_a_restart_replays_no_first_prompt(
     """The restart is given its own first line (the resume line, or a hand-off from the
     board), never the first agent's message: the spec it replays holds none, and the
     replayed launch of the old command finds the old file read and gone."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     first = fleet_service.spawn(project, "coder", worktree=False, prompt="secret first words")
     old = _first_file(_command(tmux))
     assert delivery.take_prompt_file(old) == "secret first words"  # its launch read it

@@ -886,6 +886,21 @@ def test_send_types_into_a_waiting_captain_and_returns_without_waiting_for_a_rep
     assert fake.started == [] and fake.told == []
 
 
+@pytest.mark.parametrize("via", ["say", "send"])
+def test_a_text_that_starts_with_a_bang_is_never_typed_into_the_captain(
+    captain: tuple[Captain, Clock], via: str
+) -> None:
+    """GS1's review, round 3: pasted into Claude Code's empty box, a text that starts with ``!``
+    turns it into its shell mode, and the Enter runs it as a shell command. Refused, nothing
+    typed, saying why and the way on."""
+    fake, _ = captain
+    fake.present()  # type: ignore[attr-defined]
+    with pytest.raises(brain.NoReply, match='say it without the leading "!"') as caught:
+        brain.say("!ls", timeout=60) if via == "say" else brain.send("!ls")
+    assert "shell mode" in str(caught.value) and not caught.value.timed_out
+    assert fake.typed == []
+
+
 def test_send_never_types_into_the_trust_dialog_and_says_how_to_answer_it(
     captain: tuple[Captain, Clock],
 ) -> None:

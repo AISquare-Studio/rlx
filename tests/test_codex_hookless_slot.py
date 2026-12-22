@@ -266,6 +266,7 @@ def test_a_claude_code_spawn_restart_and_switch_write_nothing_in_its_home_and_re
     is not connected, the user's own after ``agents disconnect`` included, leave its
     ``settings.json`` byte for byte, and one that is no JSON refuses none of them. Before,
     each wrote aisquare's hooks into it, and the unparsable one refused the spawn."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     assert not get_adapter(core.AGENT).capabilities.hooks_before_launch
     plain = core.default_account()
     first, second = _claude_slots(monkeypatch, 10, 10)

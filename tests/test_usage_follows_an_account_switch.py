@@ -546,6 +546,7 @@ def test_a_real_fleet_switch_splits_the_session_it_resumes(
 ) -> None:
     """``fleet spawn`` on slot 2, a turn, ``fleet switch``, a turn on slot 3: the rows those
     two wrote say where each ran, and nothing here writes one."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     monkeypatch.setattr(usage_stats, "_ephemeral_roots", lambda: ())
     first = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
@@ -578,6 +579,7 @@ def test_a_real_fresh_switch_leaves_the_old_session_to_its_account(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``fleet switch --fresh`` on to slot 3, and the old session resumed by hand on slot 2."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there (GS1)
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     monkeypatch.setattr(usage_stats, "_ephemeral_roots", lambda: ())
     first = fleet_service.spawn(project, "coder", worktree=False, account="2").agent

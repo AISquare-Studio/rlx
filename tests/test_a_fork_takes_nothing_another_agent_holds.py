@@ -233,6 +233,7 @@ def test_a_typed_label_something_holds_is_refused_by_name_before_anything_is_mad
     """The owner typed the label. A live agent's was suffixed (``scout-2``) and every other
     holder's was simply taken, with whatever stood under it. Each is a refusal now, naming
     the holder, with no row, window, worktree or branch made and nothing killed."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     source = _coder(project)  # coder-1, running in the project's root
     root = project.root
     if holder == "a worktree":

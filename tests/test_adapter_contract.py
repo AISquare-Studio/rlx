@@ -1594,6 +1594,7 @@ def _hands_off(
         fakebin.executable_fake(bin_dir, name, windows="echo fake\nset /p line=", posix="read line")
     fakebin.prepend_to_path(bin_dir, monkeypatch)
     tmux = FakeTmux()
+    tmux.draws_box = tmux.box_at_once = True  # Claude Code at its idle box: a stop types /exit
     clock = FakeClock()
     monkeypatch.setattr(fleet_service, "server", lambda config=None: tmux)
     monkeypatch.setattr(fleet_service, "_sleep", clock.sleep)
@@ -2561,13 +2562,16 @@ def test_a_transcripts_records_are_its_lines_newest_first_each_at_its_offset(
     ]
 
 
-def test_the_screen_is_one_optional_reader_of_seventeen_parts() -> None:
+def test_the_screen_is_one_optional_reader_of_twenty_parts() -> None:
     """``AgentAdapter.screen``: the screen-reading capabilities are one ``AgentScreen``, each
-    of its seventeen parts optional, and none of them on ``AgentCapabilities`` any more.
+    of its twenty parts optional, and none of them on ``AgentCapabilities`` any more.
     ``suspended_on_screen`` is CZ1's; ``background_on_screen`` is AS1's: what runs in the
     background of the agent's own, as its screen counts it; ``input_on_screen`` is TL1's: its
     own input at any height, which the dialog guard reads as no dialog; ``view_on_screen`` is
-    TL2's: a view of its own where its input was, at any size of the pane.
+    TL2's: a view of its own where its input was, at any size of the pane; ``shown_on_screen``
+    is GS1's: the rows in plain text, Claude Code's suggested next prompt said as one;
+    ``unsafe_on_screen`` GS1's too: why no text may be typed into its input now;
+    ``doubted_on_screen`` GS1's: a dialog its own reader names that may be none; and
     ``composer_on_screen`` and ``paste_chip`` are #117's: what a kickoff is read back off."""
     from dataclasses import fields
 
@@ -2589,6 +2593,9 @@ def test_the_screen_is_one_optional_reader_of_seventeen_parts() -> None:
         "background_on_screen",  # AS1
         "input_on_screen",  # TL1
         "view_on_screen",  # TL2
+        "shown_on_screen",  # GS1
+        "unsafe_on_screen",  # GS1
+        "doubted_on_screen",  # GS1
         "composer_on_screen",  # #117
         "paste_chip",  # #117
     }

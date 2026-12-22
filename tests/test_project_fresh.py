@@ -890,11 +890,15 @@ def test_a_dead_pane_and_a_stray_process_go_and_only_the_new_managers_window_sta
     """On a real tmux server (the test's own: ``no_real_fleet``'s ``TMUX_TMPDIR``): the
     manager exited and its dead pane stays (``remain-on-exit``), and a coder's row was
     recorded as died while its process still runs. No row is live. After the reset the old
-    session is gone with both, the process too, and the one window is the new manager's."""
+    session is gone with both, the process too, and the one window is the new manager's. The
+    stray draws Claude Code's idle input box, as Claude Code does at rest: a stop types its
+    ``/exit`` only where it finds one, and holds anywhere else (GS1)."""
     alpha = _add(tmp_path / "alpha", "alpha-x")
     srv = fleet_service.server()
     session = fleet_service.session_name("alpha-x")
-    srv.run("new-session", "-d", "-s", session, "-n", "coder-1", "sleep 600")
+    rule = "\u2500" * 40
+    boxed = f"printf '%s\\n' '{rule}' '\u276f ' '{rule}'; sleep 600"
+    srv.run("new-session", "-d", "-s", session, "-n", "coder-1", boxed)
     _indexed(alpha, srv, session)
     srv.run("set-option", "-g", "remain-on-exit", "on")
     # The manager's window runs until the panes are listed, then is killed: a command that

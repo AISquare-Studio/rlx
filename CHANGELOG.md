@@ -98,6 +98,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Agents no longer take Claude Code's suggested next prompt for words you typed and did not
+  send.** Claude Code draws it, and its hints, faint or grey after its prompt, and a plain copy
+  of the pane shows them as typed text: managers reading another agent's pane held off, logged
+  it as your decision, or asked you to press Enter on it. `rlx fleet peek <label>` prints an
+  agent's last rows with that text written out as Claude Code's own, as `(Claude Code suggests:
+  "…", not typed)` or `(Claude Code's hint: "…", not typed)`, and says so when it cannot tell.
+  The captain's reads of a pane do the same, and every agent is told what the faint or grey
+  text is. Suggestions stay on. rlx never types into your draft, however tall it is, whatever
+  rows sit under the input box and whatever its top line says (a session you renamed, a name
+  too long for the pane, a message you recalled with Up), even a draft with a row that looks
+  like one of Claude Code's menus. A command typed in a truecolour pane
+  (`CLAUDE_CODE_TMUX_TRUECOLOR=1`), or in a custom theme that gives your commands Claude Code's
+  hint colour, now counts as your draft too, and so does a long paste you have not sent: a tell
+  no longer presses Enter on it, and still sends its own message, a long one too. It never types
+  into Claude Code's shell mode (`!`) either, where its words would run as a shell command, nor
+  into a background agent you opened in the pane, whose input box is that agent's, however
+  short the pane, long the list of agents or long the agent's name, nor into Claude Code's
+  agents screen (the left arrow on an empty box), whose input box starts a new session, and it
+  types nothing where it cannot find the input box: a tell says why and leaves the message on
+  the board. rlx and its agents never type a message that starts with `!`; what you type
+  yourself in Remote is sent as written. A stop, pause or restart no longer types `/exit` into
+  your draft, shell mode or an input box that is not the session's own: it leaves the agent
+  running and says what to do first (send or clear the text, go back to the session), then try
+  again. Where it cannot tell Claude Code's grey text from yours (a light theme with none of
+  its hints in sight), or finds no input box and no dialog it knows (the transcript view or a
+  search in it, an editor you opened from the box, a pane too short to draw the whole box), it
+  types nothing and closes nothing: it says so and names `--force`, which stops the agent as
+  before. At a dialog it knows (a permission prompt, a question), a stop closes the window
+  without typing, and says the agent's session-end note may be missing.
 - **Claude Code 2.1.354's sessions have a cost again.** Its default model, Claude Opus 5.6, and
   Claude Sonnet 5.6 are on rlx's price list at Anthropic's list prices (the same as 5.5's), so
   `rlx fleet top`, `rlx metrics`, `rlx outcomes` and Usage & stats price their tokens. A model

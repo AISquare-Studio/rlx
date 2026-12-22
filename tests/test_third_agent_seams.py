@@ -1607,6 +1607,7 @@ def _a_fleet_running_it(
             fakebin.executable_fake(bin_dir, binary, windows="set /p line=", posix="read line")
         fakebin.prepend_to_path(bin_dir, monkeypatch)
         tmux = FakeTmux()
+        tmux.draws_box = tmux.box_at_once = True  # Claude Code at its idle box: a stop types /exit
         monkeypatch.setattr(fleet_service, "server", lambda config=None: tmux)
         clock = FakeClock()
         monkeypatch.setattr(fleet_service, "_sleep", clock.sleep)
