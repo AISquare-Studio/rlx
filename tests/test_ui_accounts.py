@@ -345,7 +345,7 @@ def resets(view: AccountsView, slot: int) -> dict[str, str]:
 
 
 async def add_account_of(pilot: Pilot[None], kind: str) -> None:
-    """Add an account of ``kind`` (an agent's id, or ``account_menus.KIMI``) as a person does:
+    """Add an account of ``kind`` (an agent's id, or ``account_menus.KIMI_KEY``) as a person does:
     open *+ Add account*'s ▾ and choose its entry (#106)."""
     from textual.widgets import OptionList
 
@@ -4110,6 +4110,7 @@ def test_an_agents_mark_is_its_adapters_own_in_its_colour() -> None:
     assert {agent: (mark.plain, str(mark.style)) for agent, mark in marks.items()} == {
         "claude-code": ("✻ ", "#DF8B70"),  # textual-dark's, the default theme
         "codex": (">_", "#6BA1F8"),
+        "kimi": ("⬢ ", "#4ADE80"),  # its slots since KB2 (#111)
     }
 
 

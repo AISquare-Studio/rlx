@@ -6,6 +6,15 @@ on it as they do on any account. Its requests go to Kimi Code's Anthropic-compat
 endpoint, signed with your Kimi Code Console key, and draw on your Kimi Code membership
 quota instead of an Anthropic plan.
 
+rlx can also run Kimi Code CLI itself as a fleet agent, as an experiment you turn on. For
+work nobody watches, choose that one: see [Kimi Code (native)](#kimi-code-native).
+
+A Kimi Business seat works both ways: a key made in the Business workspace's console runs
+Claude Code on Kimi (this page), and Kimi's own sign-in runs Kimi Code CLI.
+[Kimi Code CLI agents on a Kimi Business seat](kimi-code-experimental.md) walks through the
+install, the sign-in and workspace steps, a one-minute check that the seat works, and the
+spawn.
+
 Kimi Code is a subscription, not pay-per-token billing. Every request a Kimi account makes
 counts against your membership's quota, which your other Kimi devices, the Kimi CLI and your
 other API keys share. Kimi Code starts at the Plus plan. K3.1 Pro needs Plus or higher; its
@@ -28,7 +37,9 @@ doesn't send a prompt, so an account whose plan lacks Kimi Code can still be add
 says so in its answer to the check, nothing is added. In the TUI, the ▾ beside *+ Add* on
 the Accounts page lists *Kimi Code* (Claude Code on a Kimi Code Console key), which does the
 same. Choose it once and the button itself reads *+ Add Kimi Code account*, until you choose
-another kind.
+another kind. Where native Kimi Code is on and listed there too (see
+[Kimi Code (native)](#kimi-code-native)), this entry reads
+*Kimi (Claude Code on a Kimi key, beta)*, so the two are told apart.
 
 - `--key-file PATH` reads the key from a file instead (`--key-file -` reads stdin).
 - rlx finds your region by trying kimi.ai, then kimi.com. `--region global` or
@@ -390,3 +401,426 @@ So before you roll back, remove each Kimi account (`rlx accounts remove <slot>`,
 If you keep one, make sure nothing names it after the rollback: no `--account`, role binding
 or default, and no restart of an agent that ran on it. After upgrading again, add it back
 with `rlx accounts add --kimi`.
+
+## Kimi Code (native)
+
+rlx also runs Kimi Code CLI (`kimi`, from npm's `@moonshot-ai/kimi-code`) as a fleet agent
+of its own, experimental in this release: it works, it is new, and it may change. The agent
+is then Kimi's harness, with its own tools and its own permission modes, not Claude Code.
+
+### Which one to choose
+
+- **For unattended work, choose native Kimi Code.** On a Kimi account, Claude Code's auto
+  mode stands aside (see above), so any shell command your allow rules don't cover waits
+  for a person. Kimi Code's own *Never Ask* mode, which rlx starts it in, decides every edit
+  and command itself, so an agent can work through a task with no one watching. Its *Ask
+  When Needed* mode decides the routine ones and asks about the rest.
+- **Choose Claude Code on a Kimi account** to keep Claude Code's tools, skills and
+  settings. It suits work someone is around to answer.
+
+### Set it up
+
+Native Kimi Code is experimental and off until you turn it on:
+
+```sh
+rlx config set experimental.kimi true
+```
+
+While it's off, rlx offers no Kimi Code agent or account: not in an agent picker, the Spawn
+dialog, `rlx accounts add` or the sidebar. Asking for it by name is refused with that command:
+`--agent kimi`, a role bound to it, `rlx team bind <role> --agent kimi` and
+`rlx agents connect kimi`.
+`AISQUARE_EXPERIMENTAL_KIMI=1` turns it on for one shell, and `0` turns it off there.
+`rlx doctor`'s `experimental` row says `kimi on` while it is on. Claude Code on a Kimi
+account (`rlx accounts add --kimi`, above) isn't behind the switch.
+
+The switch decides what rlx offers and starts, not what already runs. A Kimi Code agent
+that is running when you turn it off stays on the board and is handled as before: its hooks
+still report, and rlx still types no `/` or `!` line into it. A role bound to Kimi Code keeps
+its binding, and its row in the target picker says Kimi Code is off. `rlx agents disconnect
+kimi` and `rlx uninstall` take rlx's hooks out of Kimi Code, on or off.
+
+rlx drives Kimi Code 2.9.0 or newer:
+
+```sh
+npm install -g @moonshot-ai/kimi-code
+kimi login                       # signs in by a device code, in Kimi Code's own home
+rlx agents connect kimi          # rlx's hooks, in that home's config.toml: a launch needs them
+rlx doctor                       # kimi-version: the release, and whether it is new enough
+```
+
+Kimi Code keeps its login and settings in one folder: `KIMI_CODE_HOME` when your shell sets
+it, `~/.kimi-code` otherwise. rlx can also keep Kimi Code accounts of its own, each in a
+folder of its own, as it does for Claude Code:
+
+```sh
+rlx accounts add --agent kimi    # a new account, signed in by Kimi Code's device code
+rlx accounts enable <slot>       # let rlx pick it automatically too
+```
+
+The sign-in is on kimi.ai unless you add `--region china` (kimi.com). A new account stays
+out of automatic selection until you enable it; `--account <slot>` runs it before that.
+`rlx accounts list` and the Accounts page show its 5-hour and monthly windows, the name it
+signed in as and its plan; its row says *experimental* under its name. In the TUI, the ▾
+beside the Accounts page's add button lists *Kimi Code (native, experimental)* beside
+*Kimi (Claude Code on a Kimi key, beta)*. When an agent's account reaches its monthly
+quota, rlx moves the agent to another enabled Kimi Code account with room, where it starts
+fresh with a hand-off brief.
+
+### On a Kimi Business seat
+
+A Business seat works both ways. A Kimi API key made in the Business workspace's console
+runs Claude Code on Kimi (`rlx accounts add --kimi`; a Business-plan key passed rlx's live
+check on 2026-12-15). Kimi Code CLI's own sign-in runs Kimi Code natively, which the steps
+below set up.
+
+A key Kimi refuses with a 401 "The API Key appears to be invalid or may have expired" was
+made outside the Business workspace, or belongs to a seat without Kimi Code. Make the key in
+the Business workspace's console, or ask the workspace's admin for a seat that includes Kimi
+Code.
+
+A Kimi Code sign-in is for one **workspace**: your personal one, or a Kimi Business workspace
+your account is a member of. A login on the wrong one looks exactly like a seat without Kimi
+Code: Kimi names its plan Free, reports no usage, and answers every prompt with a 403, "Your
+current subscription does not have access to Kimi Code right now".
+
+1. **Sign in** with the Kimi account the seat is for, in a slot rlx keeps or in Kimi Code's
+   own home:
+
+   ```sh
+   rlx accounts add --agent kimi        # a slot of its own: `kimi login` runs in it
+   kimi login                           # or your own home: KIMI_CODE_HOME, else ~/.kimi-code
+   ```
+
+2. **See which workspace and plan the login is on.** `rlx accounts list` shows it in the plan
+   column (`Kimi Ultra · Acme Studio`, or `Kimi Free · Personal`), the Accounts page shows
+   the workspace under the plan, and `rlx accounts workspace <slot> --list` lists every
+   workspace the login can switch to (`●` marks the one it is on). `<slot>` is the login's
+   number in `rlx accounts list`. Your own home is `-3` there, once `rlx agents connect kimi`
+   has connected it.
+
+   A list with no Business line means Kimi lists no Business workspace for this login: the
+   workspace's admin hasn't invited this Kimi account, or you signed in with another one. If
+   it says the login is on "a workspace rlx could not read" and lists nothing, rlx's own read
+   of `/workspaces` failed. That says nothing about your seat, and step 3 still works: Kimi
+   Code's `/workspace` reads the list itself.
+
+3. **Switch it if it's on the wrong one**, with Kimi Code's own `/workspace`:
+
+   ```sh
+   rlx accounts workspace <slot>
+   ```
+
+   rlx opens Kimi Code in that login's home (`-3` for your own) and says the step: type
+   `/workspace`, pick your Business workspace, then leave with `/exit`. rlx then reads the
+   workspace and plan again and says what they are now. rlx never switches a login itself. The
+   switch exchanges the login's token at Kimi's sign-in service, and only Kimi Code CLI does
+   that.
+
+4. **Opt the slot in** to automatic choice when you want agents to land on it without naming
+   it: `rlx accounts enable <slot>`.
+
+**How rlx tells a login has no Kimi Code.** Either Kimi refused one of its sessions in those
+words, or the login is on its personal workspace and Kimi names its plan Free. Then
+`rlx accounts list`, `rlx accounts usage`, the Accounts page and `rlx doctor` (a
+`kimi-account-<slot>-plan` warning) say "no Kimi Code" with the fix. The fix is the switch
+when the login lists a Business workspace it isn't on. Otherwise it is the plan: ask the
+Business workspace's admin for a seat that includes Kimi Code, or move a personal account to a
+plan that includes it. An agent that hit this is shown as "has no Kimi Code", not as a failed
+turn to retry. No automatic choice takes the login until it is switched, signed in again,
+Kimi reports usage for it, or a turn ends on it. So once the admin has added Kimi Code to
+the seat, open the login with `rlx accounts run <slot>` and send one prompt. On a Business
+workspace, Kimi's plan name alone decides
+nothing: Free there is not proven to mean the seat lacks Kimi Code, so only Kimi's refusal
+of a session counts.
+
+rlx reads three things for a Kimi Code CLI login, with your login's token and rlx's own
+User-Agent: `/me` (the name and plan it shows), `/workspaces` (the workspace names, never
+their ids) and `/usages`. It never calls Kimi's sign-in or token endpoints, and never sends
+Kimi Code CLI's client id or identity headers.
+
+#### A one-minute live check
+
+On a machine with Kimi Code CLI and a Business seat. Keep the output to yourself: it names
+your account and your workspace.
+
+```sh
+rlx accounts add --agent kimi              # 1. sign in with the account the seat is for
+rlx accounts workspace <slot> --list       # 2. which workspace the login is on
+rlx accounts workspace <slot>              # 3. only if 2 has no ● on it: /workspace, pick it, /exit
+rlx accounts run <slot> -p "Reply with OK" # 4. the check
+```
+
+What each step says:
+
+- **2** prints `… is on <workspace> · plan <tier>`, then one row per workspace: `● <name> ·
+  Business workspace` for the one the login is on, `○` for the others. No Business row means
+  Kimi lists no Business workspace for this login (step 2 above says what that means). "a
+  workspace rlx could not read" means rlx's own read failed, not that there's no seat: go
+  on to 3.
+- **3** opens Kimi Code. After `/exit`, rlx prints step 2's lines again. The `●` should now be on
+  your Business workspace.
+- **4** is the only step that proves the seat. A reply (`OK`) means the seat has Kimi Code.
+  If it prints Kimi's 403, "does not have access to Kimi Code", while step 2 shows `●` on your
+  Business workspace, the seat has no Kimi Code: ask the workspace's admin. `rlx accounts
+  list` shows the plan column as `Kimi <tier> · <workspace>`. On a Business workspace neither the
+  tier nor the usage columns tell you whether the seat has Kimi Code.
+
+### Use it for agents
+
+```sh
+rlx fleet spawn coder --agent kimi --task <n>
+rlx team bind coder --agent kimi        # every coder from now on
+```
+
+In the TUI, pick *Kimi Code (experimental)* in the Spawn dialog's Agent field, or pick a
+Kimi Code account in its Account field: while native Kimi Code is on, that field lists every
+agent's accounts, each marked by its agent (⬢ for Kimi Code), and the one you pick sets the
+Agent field. The Permission field then lists Kimi Code's own modes for each rlx permission
+it can run, and hides Claude Code's *Permission mode*:
+
+| rlx permission | Kimi Code mode |
+| --- | --- |
+| `full:never`, every role's default | Never Ask (`--auto`) |
+| `read_only:never`, a reviewer's default | Read-only, Never Ask (`--auto`) |
+| `workspace:auto`, `full:auto` | Ask When Needed (`--yolo`) |
+| `read_only:auto` | Read-only, Ask When Needed (`--yolo`) |
+| `workspace:ask`, `full:ask` | Always Ask |
+| `read_only:ask` | Read-only, Always Ask |
+
+**What a Kimi agent starts with.** Where nothing says otherwise, rlx starts a Kimi agent on
+K3.1 Pro (`--model kimi-code/k3.1-pro`) in Never Ask (`--auto`). Each is a default only:
+
+- The Spawn dialog's Model and Permission fields, `rlx fleet spawn --model` and
+  `--permission-mode`, the spawn's own arguments after `--`, a role's
+  `fleet.roles.<role>.agent_args.kimi` and `fleet.roles.<role>.permission`, and
+  `[agents.models.kimi]` each win over it.
+- Kimi Code takes no thinking effort at a launch. A model runs at its home's
+  `[thinking] effort` in `config.toml`, and at the model's own default without one. K3.1
+  Pro's own default is high. Kimi Code's own default model after a `kimi login`, K2.8
+  Preview, thinks at max.
+- A home whose `config.toml` doesn't list `kimi-code/k3.1-pro` starts on its own default
+  model, and the spawn's receipt says so. Kimi Code lists the models of the account a home is
+  signed in to, and refuses to run on one it doesn't list. A restart asks the home again, and
+  so does a hand-over to another account on a quota: K3.1 Pro is rlx's default, never
+  recorded as the agent's own choice, so each start is on it only where its home lists it.
+
+**Read-only.** A reviewer's brief says never to change files, and rlx refuses the two tools
+that write them. That is not a sandbox: a Kimi reviewer can still change files through its
+shell, the same as a Claude Code reviewer, which is denied Edit and Write and keeps Bash.
+Kimi Code's own read-only state is its Plan mode, and a plan there always waits for a person
+to approve it ("Ready to build with this plan?"), in every permission mode. So rlx starts no
+agent in Plan mode. It marks a read-only agent in its environment
+(`AISQUARE_KIMI_READ_ONLY=1`), and its hook (below) refuses that agent's Write and Edit
+tools, the two Plan mode refuses. The agent is told: *rlx started this agent read-only, so
+its Write tool changes no file.* Its shell runs as its mode has it, as it does in Plan mode.
+
+Kimi Code's Never Ask runs every command, inside the workspace or not, so there is no
+`workspace:never`: `rlx fleet spawn coder --agent kimi --permission-mode workspace:never` is
+refused, and the refusal says what to use instead (`workspace:auto`, or `full:never`). Kimi
+Code starts in its home's `default_permission_mode` when no flag names a mode, so a launch
+that should ask is refused while that setting is looser than asking. The refusal names the
+file and the setting, and rlx doesn't change your home's settings itself.
+
+### What it asks you first
+
+In the commands rlx can read (see [what gets past it](#what-gets-past-it)), a native Kimi
+Code agent asks a person before any of these in Always Ask and Ask When Needed (`--yolo`),
+and is refused them in Never Ask (`--auto`), the mode it starts in, where nobody answers:
+
+- a force push: `git push --force`, `-f`, `--force-with-lease`, `--mirror`, or a `+` refspec
+  (`git push origin +main`); `gh repo sync --force`; `gh api -X PATCH` on a `git/refs/` path
+  with `force`; GraphQL's `updateRef` with `force`;
+- deleting a remote branch or tag: `git push --delete` (or `-d`), a `:` refspec
+  (`git push origin :old`, `git push origin :refs/tags/v1`), `git push --prune`,
+  `gh release delete --cleanup-tag`, `gh pr close --delete-branch` (or `-d`),
+  `gh api -X DELETE` on a `git/refs/` path, or GraphQL's `deleteRef`;
+- merging a pull request: `gh pr merge`, `gh api -X PUT` on a `pulls/<n>/merge` path, or
+  GraphQL's `mergePullRequest`, `enablePullRequestAutoMerge` or `enqueuePullRequest`;
+- deleting a whole repository: `gh repo delete`, `gh api -X DELETE repos/<owner>/<repo>`, or
+  GraphQL's `deleteRepository`;
+- merging branches on the remote through the API: a POST to `repos/<owner>/<repo>/merges`
+  or `…/merge-upstream`, or GraphQL's `mergeBranch`.
+
+`git push`'s long options count however far they're abbreviated, as git takes them (`--del`,
+`--mirr`), and `git-push` counts as `git push`. The API forms count through `curl`, `wget`,
+`http` or `xh` to `api.github.com` (or a GitHub Enterprise `/api/v3/`) as well as `gh api`,
+and GraphQL's at `graphql` or a URL that ends in `/graphql`.
+
+**Why.** None of these can be undone from the agent's side: a force push or a deleted branch
+drops other people's commits from the remote, and a merge ships the change. Claude Code
+agents get these asks from Claude Code's own auto mode. Kimi Code's Ask When Needed decides
+routine commands itself, and a `git push` is routine to it. Kimi Code's Never Ask asks
+about nothing at all.
+
+**How.** `rlx agents connect kimi`, and every launch, put two things in the home's
+`config.toml`: a `PreToolUse` hook on Bash, Write and Edit
+(`python -E -P -m aisquare hook kimi-asks`), and one `[[permission.rules]]` ask rule. Write
+and Edit go through it for a read-only agent alone (above); a home connected by an earlier
+rlx has the hook on Bash only, and its next launch adds the other two. The hook joins lines
+continued with a backslash, drops comments as a shell would, splits each command into shell
+words, and reads every command in it: after `&&`, `;`, pipes and new lines; inside `if`,
+`while`, `until`, `for`, `case`, functions, `{ }` and `( )`; in `sh -c` and `bash -c`
+(whatever options come before or after the `-c`) and other shells' `-c` (`zsh`, `ksh`,
+`mksh`, `fish`, `csh`, `tcsh`, `nu`, `xonsh`), with options given together read as that
+shell reads them (bash, sh and dash take a word for each `o`, zsh and ksh the rest of the
+word, and another shell is read both ways); in `eval`, `trap`, `$(…)` and backquotes, inside
+double quotes too; behind variable prefixes, wrappers such as `env`, `sudo`, `setsid` or
+`flock`, the string `env -S` splits, `find -exec`, `script -c`, `su -c`, `npx -c`, `watch`,
+`hyperfine`, `nix-shell --run`, and `git -C <dir>`; in what git runs for
+`git submodule foreach`, `git rebase -x`, `git bisect run` and `git filter-branch`, and the
+commands git's settings name (`GIT_SSH_COMMAND`, `GIT_EDITOR`, `GIT_PAGER` and the like, set
+before a command or exported); in the command `ssh` runs on another machine and the one its
+`ProxyCommand` runs here (and `scp`'s, `sftp`'s and `rsync -e`'s), and what `tmux` types into
+a pane or runs; in PowerShell's `-Command` and cmd's `/c`; and behind
+a launcher it has no list for, such as `uv run git push -f` or `poetry run`, from the `git`,
+`gh` or `sh -c` among its words, with what a pipe or a here-document feeds the launcher
+(`docker exec -i c sh`, `uv run python -`, and `ssh host python3 -`). It reads short options
+given together (`curl -sX DELETE`), `$'…'` quoting and brace lists (`{a,b}`) as the shell
+expands them. A program counts by its name in any case and at any path (`/usr/bin/GIT` runs
+git on macOS), and a URL's host in any case. A here-document's body is taken out of its
+command first, as a shell takes it, and read as a script of its own. It isn't a shell, so
+where it can't know, it asks (see below). When it finds one of the commands above:
+
+- In Always Ask or Ask When Needed, it puts a no-op line in front,
+  `: rlx asks a person first, a force push &&`, and the ask rule makes Kimi Code show its
+  own approval with the whole command. rlx shows the agent as needing you, and the command
+  runs only on your yes.
+- In Never Ask (`--auto`), Kimi Code would approve that ask itself, so the hook refuses the
+  command. The agent is told it wasn't run: *rlx asks a person before a force push, and
+  this Kimi Code session runs in Never Ask (--auto), where Kimi Code approves every ask
+  itself and nobody answers.* To let it through, run it yourself, or start the agent in Ask
+  When Needed or Always Ask.
+- When rlx can't be sure which mode the session runs in (a session folder or journal it
+  can't open, a line cut short, or a mode it doesn't know), or the ask rule isn't in
+  `config.toml` (a `[permission]` that writes `rules = [...]` inline can't take it), the
+  hook refuses too, and the reason names what's missing.
+- Once a session has run in Never Ask, rlx reads it as Never Ask for the rest of that
+  session, even after a switch back to asking, which rlx can't be sure Kimi Code made, and
+  whatever another of the session's records says. Two records that give one agent two other
+  modes leave its mode unknown, which is refused as above. Start a new session to be asked
+  again.
+- The no-op line works in bash and sh, which is where Kimi Code runs Bash commands: bash or
+  `/bin/sh`, and Git Bash on Windows. If `KIMI_SHELL_PATH` points Kimi Code at another
+  program on Windows, the hook refuses these commands instead.
+
+A plain `git push`, `git push origin feature`, `gh pr view` and `gh pr create` run as
+before. What it can't know is handled like the commands above, so it may ask about a
+harmless command rather than let through one it can't read:
+
+- a push word only the shell knows: `git push origin $BRANCH`, `git push "$@"`, or
+  `git push origin "$(git branch --show-current)"`. This is by design: under Never Ask such a
+  push is refused, and the agent is told to write the branch, or `HEAD`, instead;
+- code only the shell has, where the text names `git push` or `gh pr merge`/`delete`/`api`:
+  `$CMD`, `eval $CMD`, `bash -c "$CMD"`, `eval "$(printf …)"`, `source <(…)`, `bash <(…)`, a
+  shell fed by `xargs`. A program at a path under a variable, such as `"$VENV/bin/python"`,
+  counts as that program, as `./bin/python` would;
+- `git $CMD` or `gh pr $ACTION`, `xargs` or `parallel` feeding `git` or `gh`, a GraphQL
+  query read from a file, stdin, a variable or a command's output (a JSON body is read as
+  GitHub decodes it, escapes and all), a `curl` config file (`-K`), and text it can't split
+  into words that names `git` or `gh`, or an HTTP client beside GitHub's API or a write to a
+  URL in a variable. An API path is read as GitHub routes it and curl sends it:
+  percent-escapes decoded, `.` and `..` taken out, and `repositories/<id>` as the
+  repository;
+- a script fed to a shell or to another language on stdin (a pipe, a group a pipe feeds,
+  `< <(…)`, `/dev/stdin`, behind a launcher or `ssh` too), a `git config` value or a
+  `git clone -c` setting that runs a command, when the text names `git` and `push`, `gh` and
+  a merge or delete, or a write to GitHub's API; a pipe counts what the command before it
+  writes;
+- a script run from a path in a variable, or from a file the same command writes (by a
+  shell, `source`, its own path or another language), when the text of the commands that may
+  write it names `git` and `push`, `gh` and a merge or delete, or a write to GitHub's API.
+  `git` and `gh` commands are read as commands, so a plain push beside one, as in
+  `bash "$DIR/check.sh" && git push origin main`, runs;
+- a brace list in the words of a `git push`, a git setting or a `gh` command (outside the
+  text of a field, a query, a body or a title), such as `git push origin {main,dev}`: read
+  as the shell expands it, and asked about too;
+- another language's code given on its command line or in a here-document, such as
+  `python3 -c`, `perl -e`, `node -e`, `tsx -e`, `ruby -e` or `osascript -e`, and a command
+  line given to a program that runs it in a language of its own (IPython, Julia, Expect,
+  Vim, Emacs, a debugger, sqlite3's dot-commands that run one) or to a shell rlx reads only
+  roughly (`csh`, `nu`, `xonsh`), when its text names `git` and `push`, `gh` and a merge or
+  delete, or a write to GitHub's API (a method named `push`, as in JavaScript's
+  `out.push(x)`, counts only beside a force or a delete); the same for a git setting given
+  with `git -c` that runs a command;
+- an API request whose method is a variable, such as `gh api -X "$METHOD"`, on a path some
+  method rewrites or deletes;
+- a `DELETE`, `PATCH`, `PUT` or `POST` (or a body) through `curl`, `wget` or `http` to a URL
+  in a variable, such as `curl -X DELETE "$API/git/refs/heads/main"`, or through `curl` to a
+  URL it expands itself (a `{…}` set or a `[…]` range, without `-g`). Under Never Ask the
+  refusal says to write the URL out;
+- a script nested more than six deep (`eval` in `eval` in …), whatever it holds; a command
+  of more than 32,768 characters, which rlx doesn't read at all; and one that would take rlx
+  more than a few seconds to read. The hook also refuses on its own 20 seconds after it
+  starts, whatever it is doing, well before Kimi Code's 60-second limit, past which Kimi Code
+  would run the command unasked. Under Never Ask the refusal says the command is too long
+  and to run it as shorter commands;
+- a setting that makes a later plain push rewrite or delete: an alias that pushes, a
+  remote's push refspecs, or mirroring. That covers one set with `git -c`, in
+  `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_KEY_<n>`, by `git config`, or by
+  `git remote add --mirror`, a `gh alias set` whose alias would push, delete or merge, and
+  `gh alias import`;
+- shell syntax it doesn't follow (a here-document's body, a function that runs git by a
+  variable) wrapped around a risky word anywhere in the text: `push` with a force, delete,
+  mirror or prune flag, a `+`, `:` or `$` refspec, `pr merge`, `pr` with `--delete-branch`,
+  `mergePullRequest`, `deleteRef`, `updateRef`, or `git/refs` beside `DELETE` or `PATCH`.
+  So a commit message or a file written through a here-document is asked about when its
+  text spells one of these out;
+- a hook run that fails, when the command names `git` or `gh` at all or does any of the
+  above, and a call the hook can't read. The hook refuses these itself, in every mode.
+
+In Never Ask, the refusal of such a command tells the agent to write it plainly, and a plain
+command that does none of the above runs unasked. In `kimi -p` runs, Kimi Code refuses every
+ask itself, since nobody can approve one.
+
+#### What gets past it
+
+It is a check, not a sandbox. It reads the commands the agent runs, not the files they run,
+so some things still get past it: a push from inside a script the agent wrote, another
+language's code that does not spell the command out, or that reaches the program through a
+pipe or a file, an alias or a function set up by one command and used by the next (git's,
+gh's or the shell's), a command another program runs from its own settings, its own files or
+its input rather than from its words, a program it has no list for that runs a command line
+it is given (or a program option that hands its results to another program), output written
+into a command the shell starts for it, the words of a command that come after a process
+substitution in it, quoting nested inside a variable's default value, a request to GitHub's
+API through a client it doesn't know, or an agent that edits its own session's records other
+than by adding to them. So keep branch protection on the branches that matter.
+
+The hook uses only the standard library and runs before rlx's command line loads, because
+Kimi Code lets a hook that times out through. `rlx agents disconnect kimi` takes out the hook
+and the rule together, and the settings rlx's launches wrote in `config.toml` and `tui.toml`
+where you had set none: each such line is marked as rlx's, and one you changed is kept. Your
+own files keep their line endings, and a file rlx made (`config.toml` when connect made it,
+`tui.toml` and the migration marker when a launch did) is removed once nothing else is in it.
+
+### What rlx does differently for it
+
+- **Its screens.** rlx reads Kimi Code's prompt, a turn running, its approval panel and its
+  own dialogs. An approval it asks for shows the agent as needing you, in `rlx fleet ls` and
+  the TUI.
+- **Its upgrade screen.** A fleet launch turns Kimi Code's automatic update off. When Kimi's
+  service still demands a newer release, Kimi Code opens its *Upgrade Required* screen
+  before it starts, and there an Enter installs. rlx doesn't type the agent's first prompt or
+  a `fleet tell` into that screen: the agent shows as at a dialog of its own, and the choice
+  is yours, in its pane.
+- **Its commands.** rlx never types a line that opens with `/` or `!` into a Kimi Code pane:
+  those are Kimi Code's own commands. `/auto` opens a picker that the next line typed answers,
+  which changes the agent's permission mode, and `!` runs the rest in its shell. A `fleet
+  tell` of one is refused, and so is the same line from a spawn's or a restart's prompt, the
+  Remote or the captain. This stays now that rlx reads Kimi Code's screen: seeing the picker
+  doesn't make it safe to type into. To run one of its commands, type it in the agent's pane
+  yourself.
+- **Folder trust.** A fleet launch trusts the agent's folder for it, so Kimi Code doesn't ask.
+- **Its credentials.** Kimi Code passes its whole environment on to every Bash command, MCP
+  server and hook it starts. So every session rlx starts on Kimi Code leaves out the Kimi keys
+  it reads from the environment: `rlx launch` and the fleet, `rlx accounts run`, and a slot's
+  sign-in. That's `KIMI_WEB_SEARCH_API_KEY`, `KIMI_WEB_FETCH_API_KEY`, `KIMI_API_KEY`, and
+  the env-defined model whole, every `KIMI_MODEL_*` variable. They go together because
+  `KIMI_MODEL_NAME` without its `KIMI_MODEL_API_KEY` would still be Kimi Code's default model
+  and fail every turn. It holds whether your shell exported them or a role binding sets them,
+  and rlx says which it left out and that the agent runs on its home's own model. To run a
+  model of your own, put it in the home's `config.toml` (`[providers.…]`, `[models.…]`,
+  `default_model`). A file isn't handed to every command the way the environment is. The
+  agent runs on its home's own sign-in, which stays on disk and never goes into the
+  environment.

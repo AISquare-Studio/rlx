@@ -1115,6 +1115,8 @@ class CodexAdapter:
     plugin = CodexPlugin()
     hook_trust = CodexHookTrust()
     mcp_registration = CodexMcp()
+    hooks_file = None  # a JSON hooks file
+    home_mode = None  # a flag puts it in a mode that asks
     model_flags: tuple[str, ...] = MODEL_FLAGS
     effort_levels: tuple[str, ...] = REASONING_EFFORTS
     # No ``unhooked_dialog``: its dialogs after a turn (Switch to a cheaper model, Implement
@@ -1912,6 +1914,12 @@ class CodexAdapter:
                     f"its prompt: write {one_each}"
                 )
         return None
+
+    def default_model(self, home: Path | None = None) -> str | None:
+        return None  # its own default
+
+    def default_intent(self, role: str) -> PermissionIntent | None:
+        return None  # every agent's (``PermissionIntent.for_role``)
 
     def permission_args(
         self, intent: PermissionIntent, role: str, native: Sequence[str] = ()

@@ -1266,18 +1266,27 @@ def action_paste(
         )
     from aisquare.services.captain import screen as pane_screen
 
-    with prompt_origin.sent_by(prompt_origin.HUMAN):  # the phone's holder sent it
-        told = fleet_service.type_then_enter(
-            server,
-            agent.pane_id,
-            text,
-            label,
-            press="press Enter on the pad",
-            origin=prompt_origin.TELL,
-            # Read again right before the Enter: a dialog that came up as the text went in
-            # takes no Enter either (TL1).
-            dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
-        )
+    try:
+        with prompt_origin.sent_by(prompt_origin.HUMAN):  # the phone's holder sent it
+            told = fleet_service.type_then_enter(
+                server,
+                agent.pane_id,
+                text,
+                label,
+                press="press Enter on the pad",
+                agent=agent.agent,
+                origin=prompt_origin.TELL,
+                # Read again right before the Enter: a dialog that came up as the text went in
+                # takes no Enter either (TL1).
+                dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
+            )
+    except delivery.TypedCommand as exc:  # `action_type_now` asked first: its backstop
+        raise RequestError(
+            409,
+            "fleet_error",
+            f"{sent}{label}: {exc} — nothing was typed",
+            audit=trail(f"delivered=no{escape} failed=command"),
+        ) from exc
     if not isinstance(told, fleet_service.PaneWrite) and told.dialog is not None:
         raise RequestError(
             409,
@@ -1320,7 +1329,9 @@ def action_type_now(
     only at an idle prompt, and otherwise says what the agent is doing.
     ``interrupt`` sends one Escape and waits for the prompt to come back. If it does
     not, nothing is typed. By then the Escape has cut the agent's turn short, so a
-    refusal after it is audited: ``trail`` words the tell's line from how it ended.
+    refusal after it is audited: ``trail`` words the tell's line from how it ended. A line
+    the agent takes as its own command (``delivery.typed_command``) is refused in both modes
+    before any key, and audited.
     An agent whose own screen shows its empty prompt with no turn on it
     (:func:`remote_needs.needs_screen_at_rest`) has no turn to stop: its line is typed
     with no Escape, which there could be the second one, into Codex's transcript.
@@ -1342,6 +1353,16 @@ def action_type_now(
     if remote_needs.needs_dialog_open(snap):
         raise action_prompt_up(label)
     agent = action_pane_agent(snap, label)  # refused here, before the interrupt's Escape
+    # A line the agent takes as its own command (Kimi Code's `/auto`, its `!` shell), however
+    # it opens: refused before the Escape, as the paste itself would (`delivery.paste`; #110).
+    refused = delivery.typed_command(agent.agent, text)
+    if refused is not None:
+        raise RequestError(
+            409,
+            "fleet_error",
+            f"{label}: {refused} — nothing was typed",
+            audit=trail("delivered=no failed=command"),
+        )
     if action_state(snap) == "limited":
         raise RequestError(409, "agent_busy", action_busy_sentence(snap, label))
     if not interrupt:

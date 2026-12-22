@@ -697,6 +697,7 @@ def launch(
             binary=command,
             env_overrides=environment,
             account=account,
+            named_model=harness.model_arg(list(ctx.args)),
         )
     except ValueError as exc:
         _refuse_an_ambiguous_account(exc)
@@ -797,7 +798,14 @@ def launch(
     if selected.adapter.accounts is not None:
         try:
             choice = claude_accounts_service.choose(
-                account, role=role, project=project, agent=selected.adapter.id, pick=selected.pick
+                account,
+                role=role,
+                project=project,
+                agent=selected.adapter.id,
+                pick=selected.pick,
+                # A Kimi model runs on a Kimi account (decision 105): the line's, else the
+                # binding's.
+                model=harness.model_arg(line) or harness.model_arg(profile.args),
             )
         except claude_accounts_service.NoSuchAccount as exc:
             _refuse_an_ambiguous_account(exc)
@@ -903,7 +911,11 @@ def launch(
         # already: no pin of the tmux server's environment, no configured effort the spawn
         # left out, is added to them here (`agent_launch.FLEET_DECIDED_FLAG`).
         native_model = (
-            None if fleet_decided else agent_launch.launch_model_for(selected, role, arguments)
+            None
+            if fleet_decided
+            else agent_launch.launch_model_for(
+                selected, role, arguments, home=agent_launch._launch_home(selected, env)
+            )
         )
         for message in native_model.notes if native_model else []:
             stderr_console().print(message, markup=False)
@@ -1056,6 +1068,8 @@ def launch(
         )
     except ValueError as exc:
         fail(str(exc), error="agent_configuration")
+    # Last, so no part puts one back: a credential the agent would hand to every command.
+    launch_notes += agent_launch.drop_tool_child_secrets(selected.adapter, env)
     for note in launch_notes:  # what a part left as the operator's administrator set it
         stderr_console().print(note, markup=False)
     # Remote Control's flag sits between the role's and binding's arguments and the ones this

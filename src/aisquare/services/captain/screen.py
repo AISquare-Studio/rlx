@@ -355,12 +355,17 @@ def _its_own_input(screen: AgentScreen, lines: Sequence[str], typed: str | None)
     Codex marks a text it shows in part, which is then no view's shape. It marks none under
     ``--no-alt-screen``, where a text taller than the pane fills it from its first row
     (:func:`_fills_the_pane`): a part is ours there, as no view starts at its chosen option.
-    Nor is it ours once the rows off the end had the view's own mark among them."""
+    Nor is it ours once the rows off the end had the view's own mark among them.
+
+    ``AgentScreen.paste_chip``: the agent's own chip for a long paste where it draws one of
+    its own (Kimi Code's), read as the whole paste beside Claude Code's and Codex's, which
+    ``holds`` reads by itself."""
     read = screen.input_on_screen
     if read is None:
         return False
     viewed = screen.view_on_screen
     in_view = viewed is not None and viewed(strip_escapes(lines))
+    chip = screen.paste_chip
     for drop in range(INPUT_HINT_ROWS + 1):
         kept = _without_last(lines, drop)
         if in_view and viewed is not None and not viewed(strip_escapes(kept)):
@@ -374,6 +379,8 @@ def _its_own_input(screen: AgentScreen, lines: Sequence[str], typed: str | None)
             return True
         if holds(held, typed) and (not in_view or _fills_the_pane(screen, kept, held)):
             return True
+        if chip is not None and holds(held, typed, chip=chip):
+            return True  # the agent's own chip for a long paste (Kimi Code's `[paste #1 …]`)
     return False
 
 

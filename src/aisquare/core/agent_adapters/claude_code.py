@@ -269,6 +269,8 @@ class ClaudeCodeAdapter:
     accounts = ClaudeCodeAccounts(SHARE_PARTS, ClaudeSharedMemory())
     plugin = ClaudeCodePlugin()
     mcp_registration = ClaudeCodeMcp()
+    hooks_file = None  # a JSON hooks file
+    home_mode = None  # a flag puts it in a mode that asks
     screen: AgentScreen | None = AgentScreen(
         # Read in any case: 2.1.341 wrote its dialogs' key hints lower case (CC1).
         start_dialog_mark="enter to confirm",
@@ -744,10 +746,15 @@ class ClaudeCodeAdapter:
 
     def claims_model(self, model: str) -> bool:
         """Its ladders' families (``harness.model_family``: an alias, a full id, a dated or a
-        provider's id of one), and what its price table lists."""
+        provider's id of one), what its price table lists, and a Kimi model, which it runs on a
+        Kimi-backed slot (``claude_kimi.is_kimi_model``). Kimi Code CLI claims that one too, so
+        ``model_owner`` names neither, as before that agent came: ``kimi_routing`` places it
+        (decision 105)."""
         table = self.price_table
-        return harness.model_family(model) is not None or (
-            table is not None and table.price_for(model) is not None
+        return (
+            harness.model_family(model) is not None
+            or (table is not None and table.price_for(model) is not None)
+            or claude_kimi.is_kimi_model(model)
         )
 
     def role_defaults(self, role: str, *, binary: str, args: Sequence[str]) -> harness.RoleDefaults:
@@ -847,6 +854,12 @@ class ClaudeCodeAdapter:
         its model choice (``services.fleet``, #441) and the binding's beside it, and its argv
         is otherwise as it always was."""
         return list(under)
+
+    def default_model(self, home: Path | None = None) -> str | None:
+        return None  # its own default
+
+    def default_intent(self, role: str) -> PermissionIntent | None:
+        return None  # every agent's (``PermissionIntent.for_role``)
 
     def permission_args(
         self, intent: PermissionIntent, role: str, native: Sequence[str] = ()

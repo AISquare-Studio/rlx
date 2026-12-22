@@ -11,8 +11,8 @@ label, state chip, exit status). The Fleet header counts the agents live across 
 dialog asks which project — and under the separator, one
 row, *⚙ Settings* (the Settings hub: App settings, Accounts, Doctor), under it the
 ⬆ row while a newer aisquare is out (:func:`update_row_text`), and under that
-one dim status line (:func:`status_line_text`): the Claude accounts' headroom as a dot,
-and under it a dot for each other agent's accounts (Codex's). A click on that line opens
+one dim status line (:func:`status_line_text`): every agent's accounts in one count, their
+headroom as a dot (``● Accounts: 9 · 75% left``). A click on that line opens
 Accounts, where the AISquare sign-in is: the sidebar does not show it (owner, 2026-11-17).
 
 Two rules shape the code more than the layout does:
@@ -102,7 +102,8 @@ from aisquare.cli.ui.theme import (
     theme_tones,
 )
 from aisquare.cli.ui.views.accounts import agent_mark
-from aisquare.core.agent_adapters import default_binary, recorded_adapter
+from aisquare.core import experimental
+from aisquare.core.agent_adapters import adapters, default_binary, recorded_adapter
 from aisquare.core.config import PowerSaverSettings
 from aisquare.core.version import PRODUCT_LOGO
 from aisquare.models import (
@@ -120,6 +121,7 @@ from aisquare.services.project_groups import Arrangement, GroupEntry, arrange
 
 if TYPE_CHECKING:
     from aisquare.cli.ui.attach import ReturnTo
+    from aisquare.core.agent_adapters.types import AgentAdapter
     from aisquare.core.instances import Instance
 
 
@@ -964,13 +966,17 @@ def headroom_dot(
 
 
 class AgentHeadroom(NamedTuple):
-    """Another agent's accounts on the status line, on a line of their own: the word its
-    binary goes by (``codex``), the room left across them, and whether every enabled one
-    needs a login (:func:`headroom_dot`)."""
+    """One agent's accounts in the status line's count: the word its binary goes by
+    (``codex``), by which the line finds its mark, the room left across them, and whether
+    every enabled one needs a login."""
 
     name: str
     headroom: HeadroomSummary
     every_needs_login: bool = False
+
+
+ACCOUNTS_WORD = "Accounts"
+"""What the status line calls every agent's accounts together."""
 
 
 class StatusPalette(NamedTuple):
@@ -995,6 +1001,25 @@ def status_palette(theme: Theme) -> StatusPalette:
     )
 
 
+def accounts_dot(
+    listed: Sequence[HeadroomSummary], *, every_needs_login: bool = False
+) -> tuple[str, str]:
+    """The status line's one dot over every agent's accounts (``listed``, a summary an agent),
+    and its colour.
+
+    No mean across agents: a Kimi plan's room is nothing to a Claude Code agent. The dot is
+    :func:`headroom_dot` of the agent whose accounts have the LEAST room left, the one whose
+    agents stop first. Red when no account of any agent is usable because every enabled one
+    needs a login (``every_needs_login``, over them all); grey when nothing was read of any.
+    With one agent's accounts it is that agent's :func:`headroom_dot`."""
+    if every_needs_login and listed and not any(each.usable for each in listed):
+        return ("●", RED)
+    read = [each for each in listed if each.percent_left is not None]
+    if not read:
+        return HEADROOM_DOT["unknown"]
+    return headroom_dot(min(read, key=lambda each: each.percent_left or 0.0))
+
+
 def status_line_text(
     headroom: HeadroomSummary | None,
     *,
@@ -1003,28 +1028,69 @@ def status_line_text(
     more: Sequence[AgentHeadroom] = (),
     width: int | None = None,
     palette: StatusPalette | None = None,
+    marks: bool = True,
+    dark: bool = True,
+    one_line: bool = True,
 ) -> Text:
-    """``● Claude: 3 accounts · 58% left``, under *⚙ Settings*: the state in words (Q8).
+    """``● Accounts: ✻6 80% >_1 10%``, under *⚙ Settings*: every agent's accounts in one line.
 
-    No AISquare sign-in: that is on the Accounts page alone (owner, 2026-11-17). The
-    Claude dot is :func:`headroom_dot`; the count is how many accounts are usable;
-    the figure is the fleet's share LEFT (``HeadroomSummary.percent_left``, #287), in
-    the dot's colour, and absent until a reading; a ``⚠`` follows when an account
-    needs a login. ``headroom`` is ``None`` until the first summary lands. ``name`` is
-    what the first dot names its accounts by, the default agent's binary unless given.
-    Each agent in ``more`` (Codex's accounts) has a line of its own under it, read the
-    same way: ``● Codex: 1 account · 58% left``.
+    One line, not a line an agent (it read ``● Claude: 6
+    accounts`` over ``● Codex: 1 account`` over ``● Kimi: 0 accounts``). ``headroom`` is one
+    agent's accounts, ``name`` the word its binary goes by (the default agent's unless given),
+    and ``more`` every other agent's. ``headroom`` is ``None`` until the first summary lands:
+    the word alone.
 
-    ``width``, the cells the line has: `` left``, then the figure, are left out where the
-    line would not fit them, so the ellipsis never cuts the ``⚠`` (something to do) nor a
-    number in two (review of #357). In the sidebar's 28 cells, ``● Claude: 2 accounts ·
-    58% ⚠`` fits and `` left`` does not.
+    **No figure blends two agents' quotas.** Each agent's accounts keep their own count and
+    their own figure, the share LEFT across them (#287) in its own band's colour, under the
+    agent's mark (``AgentAdapter.mark``, in its colour for a theme of that darkness,
+    ``dark``): ``✻6 80%``. A figure that stands on an old reading (``HeadroomSummary.stale``:
+    an account whose token has expired, counted with what was last read of it) is drawn as
+    one, ``~80%`` in the words' tone. With one agent's accounts the line is that agent's, in
+    words: ``● Accounts: 6 · 80% left``.
+
+    The dot is :func:`accounts_dot`: the band of the agent with the least room. A ``⚠``
+    follows when an account of any agent needs a login.
+
+    ``width``, the cells the line has. With several agents' accounts, what gives way, in
+    order: the figures (``● Accounts: ✻6 >_1 ⬢2``, each agent's count alone), then the marks
+    (``● Accounts: 9``, the one count). The one count is all the line says where Display ▸
+    *Agent marks* is off (``marks``) or an agent has no mark of its own: a figure with no mark
+    beside it would be nobody's. With one agent's: `` left``, then the figure. Never the ``⚠``
+    (something to do), nor a number cut in two. In the sidebar's 28 cells two
+    agents' figures fit (``● Accounts: ✻6 80% >_1 10% ⚠``); three agents' do not, and the
+    line's hover says them (:func:`status_line_tooltip`).
+
+    ``one_line`` off: the line as 0.10.5 draws it, a line an agent (:func:`_append_agent`),
+    which is what rlx shows while native Kimi Code is off (``StatusLine``, KM1): the one line
+    came with it, and a person who has not turned it on sees 0.10.5's sidebar.
     """
     text = Text(no_wrap=True, overflow="ellipsis")
-    _append_agent(text, name or default_binary(), headroom, every_needs_login, width, palette)
-    for other in more:
-        text.append("\n")
-        _append_agent(text, other.name, other.headroom, other.every_needs_login, width, palette)
+    if not one_line:
+        _append_agent(text, name or default_binary(), headroom, every_needs_login, width, palette)
+        for other in more:
+            text.append("\n")
+            _append_agent(text, other.name, other.headroom, other.every_needs_login, width, palette)
+        return text
+    words = palette.muted if palette is not None else "dim"
+    listed = [AgentHeadroom(name or default_binary(), headroom), *more] if headroom else []
+    dot, colour = accounts_dot(
+        [each.headroom for each in listed], every_needs_login=every_needs_login
+    )
+    text.append(f"{dot} ", style=_toned(colour, palette))
+    if not listed:
+        text.append(ACCOUNTS_WORD, style=words)
+        return text
+    text.append(f"{ACCOUNTS_WORD}:", style=words)
+    warning = " ⚠" if any(each.headroom.needs_login for each in listed) else ""
+    shapes = _line_shapes(listed, words, palette, marks=marks, dark=dark)
+    fits = (
+        shape
+        for shape in shapes
+        if width is None or text.cell_len + shape.cell_len + cell_len(warning) <= width
+    )
+    text.append_text(next(fits, shapes[-1]))
+    if warning:
+        text.append(warning, style=palette.warning if palette is not None else "yellow")
     return text
 
 
@@ -1071,6 +1137,111 @@ def _append_agent(
     if warning:
         line.append(warning, style=palette.warning if palette is not None else "yellow")
     text.append_text(line)
+
+
+def _toned(colour: str, palette: StatusPalette | None, *, figure: bool = False) -> str:
+    """``colour`` as the line paints it under ``palette``: a band's dot keeps its colour, which
+    tells the bands apart (ΔE 35 from the next band's); a figure takes it made readable
+    (``ink``); and the grey of nothing read, no band of its own, is the muted tone, which reads
+    (dracula's grey was 2.85:1)."""
+    if palette is None:
+        return colour
+    if colour and not colour.startswith("#"):
+        return palette.muted
+    return palette.ink(colour) if figure else colour
+
+
+def _figure(headroom: HeadroomSummary, words: str, palette: StatusPalette | None) -> Text | None:
+    """One agent's share LEFT as the line draws it: ``80%`` in its own band's colour (#287);
+    ``~80%`` in the words' tone, never a band's, where it stands on an old reading
+    (``HeadroomSummary.stale``); ``None`` before a reading."""
+    if headroom.percent_left is None:
+        return None
+    figure = f"{round(headroom.percent_left)}%"
+    if headroom.stale:
+        return Text(f"~{figure}", style=words)
+    return Text(figure, style=_toned(headroom_dot(headroom)[1], palette, figure=True))
+
+
+def _line_shapes(
+    listed: Sequence[AgentHeadroom],
+    words: str,
+    palette: StatusPalette | None,
+    *,
+    marks: bool,
+    dark: bool,
+) -> list[Text]:
+    """What the line says after ``Accounts:``, the fullest first; the line takes the first
+    that fits (:func:`status_line_text`), and the last, the one count, where none does."""
+    total = Text(f" {sum(each.headroom.usable for each in listed)}", style=words)
+    if len(listed) == 1:
+        figure = _figure(listed[0].headroom, words, palette)
+        if figure is None:
+            return [total]
+        shapes: list[Text] = []
+        for said in (" left", ""):
+            shape = total.copy()
+            shape.append(" · ", style=words)
+            shape.append_text(figure)
+            shape.append(said, style=words)
+            shapes.append(shape)
+        return [*shapes, total]
+    glyphs = [_mark_of(each, dark) for each in listed] if marks else []
+    if not glyphs or any(glyph is None for glyph in glyphs):
+        return [total]
+    with_figures, counts = Text(), Text()
+    figured = False
+    for each, glyph in zip(listed, glyphs, strict=True):
+        assert glyph is not None
+        for shape in (with_figures, counts):
+            shape.append(" ")
+            shape.append_text(glyph)
+            shape.append(str(each.headroom.usable), style=words)
+        figure = _figure(each.headroom, words, palette)
+        if figure is not None:
+            figured = True
+            with_figures.append(" ")
+            with_figures.append_text(figure)
+    return [*([with_figures] if figured else []), counts, total]
+
+
+def _agent_named(name: str) -> AgentAdapter | None:
+    """The agent the status line was given by ``name``: its id, or the word its binary goes
+    by (``claude``, as ``FleetApp`` names an agent's accounts); ``None`` for one unknown here."""
+    return next((each for each in adapters() if name in (each.id, each.binary)), None)
+
+
+def _mark_of(each: AgentHeadroom, dark: bool) -> Text | None:
+    """The agent's own mark in its colour (``✻``, ``>_``, ``⬢``); ``None`` where it has none
+    (an agent of a later release, a fake one): the line says the one count then."""
+    adapter = _agent_named(each.name)
+    if adapter is None or adapter.mark is None:
+        return None
+    return Text(adapter.mark.glyph, style=adapter.mark.colour(dark))
+
+
+def status_line_tooltip(
+    headroom: HeadroomSummary | None, name: str | None, more: Sequence[AgentHeadroom]
+) -> str:
+    """The line's hover: each agent's accounts in words, which the line says under marks and
+    only where they fit (``Claude Code: 6 accounts, 80% left · Codex: 1 account, 10% left``),
+    an old figure as one (``about 97% left when last read``), then what a click does."""
+    opens = "Click to open Accounts."
+    if headroom is None or not more:
+        return opens
+    said: list[str] = []
+    for each in [AgentHeadroom(name or default_binary(), headroom), *more]:
+        adapter = _agent_named(each.name)
+        count = each.headroom.usable
+        part = (
+            f"{adapter.label if adapter is not None else each.name}: "
+            f"{count} {'account' if count == 1 else 'accounts'}"
+        )
+        if each.headroom.percent_left is not None:
+            left = f"{round(each.headroom.percent_left)}% left"
+            part += f", about {left} when last read" if each.headroom.stale else f", {left}"
+        said.append(part)
+    return f"{' · '.join(said)}. {opens}"
 
 
 HOME_MOVE_ROW = "Move rlx's home"
@@ -2854,8 +3025,10 @@ class StatusLine(Static):
             None,
             (),
         )
-        """What the line says: the headroom, ``every_needs_login``, the first dot's name and
-        the other agents' lines."""
+        """What the line says: one agent's headroom and the word its binary goes by, whether
+        every enabled account of every agent needs a login, and every other agent's headroom."""
+        self.marks = True
+        """Display ▸ *Agent marks*: off, the line says the one number, never a count an agent."""
 
     def show_facts(
         self,
@@ -2868,6 +3041,12 @@ class StatusLine(Static):
         self.facts = (headroom, every_needs_login, name, tuple(more))
         self.fit_line()
 
+    def show_marks(self, marks: bool) -> None:
+        """Display ▸ *Agent marks* as it is now: the line again when that changed."""
+        if marks != self.marks:
+            self.marks = marks
+            self.fit_line()
+
     def on_resize(self) -> None:
         self.fit_line()
 
@@ -2875,6 +3054,9 @@ class StatusLine(Static):
         """The line for :attr:`facts`, fitted to the cells it has now (:func:`status_line_text`'s
         ``width``); before the first layout, whole."""
         headroom, every_needs_login, name, more = self.facts
+        theme = self.app.current_theme
+        # The one line came with native Kimi Code: off, the sidebar is 0.10.5's (KM1).
+        one_line = experimental.kimi_enabled()
         self.update(
             status_line_text(
                 headroom,
@@ -2882,9 +3064,14 @@ class StatusLine(Static):
                 name=name,
                 more=more,
                 width=self.content_size.width or None,
-                palette=status_palette(self.app.current_theme),
+                palette=status_palette(theme),
+                marks=self.marks,
+                dark=theme.dark,
+                one_line=one_line,
             )
         )
+        # A Text: a hover's words are never markup (an agent's label is the adapter's own).
+        self.tooltip = Text(status_line_tooltip(headroom, name, more)) if one_line else None
         self._painted_in = self.app.theme
 
     _painted_in: str | None = None
@@ -3241,13 +3428,15 @@ class Sidebar(Vertical):
         A click, the arrows and the shell all move this one key; there is no second,
         keyboard-only highlight."""
         self.headroom: HeadroomSummary | None = None
-        """The Claude accounts' headroom the status line shows; ``None`` until the first."""
+        """The first agent's accounts' headroom (Claude Code's, where it has accounts), which
+        the status line counts with :attr:`more_headroom`; ``None`` until the first."""
         self.every_needs_login = False
-        """Whether every enabled account needs a login: the one case the dot is red for it."""
+        """Whether every enabled account, of every agent, needs a login: the one case the
+        dot is red for it."""
         self.headroom_name = default_binary()
-        """The word the first dot names its accounts by (``status_line_text``'s ``name``)."""
+        """The word :attr:`headroom`'s agent's binary goes by (``status_line_text``'s ``name``)."""
         self.more_headroom: tuple[AgentHeadroom, ...] = ()
-        """Every other agent's accounts the status line shows, each on its own line."""
+        """Every other agent's accounts, which the status line counts with :attr:`headroom`."""
         self.session_usage: Mapping[accounts_service.AccountKey, float] = {}
         """Agent and number → its window that limits, percent USED, from the last headroom
         read: the ``#N·NN%`` on the agent rows (``claude_accounts.limit_by_account``)."""
@@ -4085,9 +4274,11 @@ class Sidebar(Vertical):
         more: Sequence[AgentHeadroom] = (),
         usage: Mapping[accounts_service.AccountKey, float] | None = None,
     ) -> None:
-        """The status line's Claude dot, and one for each other agent's accounts (``more``),
-        from the usage cache (``FleetApp.refresh_headroom``), and the agent rows' session use
-        from the same read, every agent's accounts (``usage``, by agent and number:
+        """The status line's one count of every agent's accounts: ``headroom``, one agent's
+        (``name`` the word its binary goes by), and each other agent's (``more``), from the
+        usage cache (``FleetApp.refresh_headroom``); ``every_needs_login`` is whether every
+        enabled account of every agent needs a login. And the agent rows' session use from the
+        same read, every agent's accounts (``usage``, by agent and number:
         ``claude_accounts.limit_by_account``) — never from the two-second tick. With no
         ``usage``, ``headroom``'s accounts are Claude Code's and the rows show only theirs."""
         self.headroom = headroom
@@ -4129,6 +4320,8 @@ class Sidebar(Vertical):
         changed = (usage, marks) != (self.usage_shown, self.marks_shown)
         self.usage_shown, self.marks_shown = usage, marks
         self.agents_marked = self._mixed and marks
+        with contextlib.suppress(NoMatches):  # not composed yet
+            self.query_one(StatusLine).show_marks(marks)
         if changed:
             for row in self.query(AgentRow):
                 row.paint()
