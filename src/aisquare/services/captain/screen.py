@@ -33,12 +33,12 @@ compaction's line and the remote's typing modes all ask it right before the past
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.agent_adapters.types import AgentScreen, ScreenPrompt, screen_of
 from aisquare.models import FleetAgent
-from aisquare.services.delivery import holds
+from aisquare.services.delivery import holds, holds_whole
 
 PANE_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 """Every escape a captured pane row can carry — CSI with any parameters (colon ones
@@ -189,9 +189,11 @@ def typing_refused(agent: FleetAgent, lines: Sequence[str], typed: str | None = 
     Enter went into them (round 3). Before a paste (no ``typed``), a draft there counts for
     nothing: it is no place to type.
     Then the prompt its own reader names
-    (:func:`prompt_showing`: a ``[y/N]`` line, which Claude Code's ``modal`` leaves to it), and
-    any menu it cannot name (:func:`menu_showing`), for an agent this install does not know as
-    well: an Enter there picks the highlighted choice, or the default answer, for the person.
+    (:func:`prompt_showing`: a ``[y/N]`` line, which Claude Code's ``modal`` leaves to it), a view
+    the agent draws in place of its input (``AgentScreen.view_on_screen``: Codex's, at any size of
+    the pane), and any menu it cannot name (:func:`menu_showing`), for an agent this install does
+    not know as well: an Enter there picks the highlighted choice, or the default answer, for the
+    person.
     With its prompt drawn, what sits above it is its transcript, which may quote a menu, and
     nothing below a drawn prompt is a dialog. A blank screen shows nothing to answer.
     """
@@ -203,31 +205,61 @@ def typing_refused(agent: FleetAgent, lines: Sequence[str], typed: str | None = 
             return said
         if screen.drawn(rows):
             return None
-        read = screen.input_on_screen
-        if read is not None and _its_own_input(read, lines, typed):
+        if _its_own_input(screen, lines, typed):
             return None
         asked = screen.screen_prompt(rows) if screen.screen_prompt is not None else None
         if asked is not None:
             return asked.question or "a question"
+        if screen.view_on_screen is not None and screen.view_on_screen(rows):
+            return MENU_SAID
     return MENU_SAID if menu_showing(rows) else None
 
 
-def _its_own_input(
-    read: Callable[[Sequence[str]], str | None], lines: Sequence[str], typed: str | None
-) -> bool:
-    """Whether the agent's input, as ``read`` reads it off ``lines``, is its own and no dialog:
-    read empty, or, given ``typed``, holding that text and nothing else (``delivery.holds``).
+def _its_own_input(screen: AgentScreen, lines: Sequence[str], typed: str | None) -> bool:
+    """Whether the agent's input, as ``screen`` reads it off ``lines``
+    (``AgentScreen.input_on_screen``), is its own and no dialog: read empty, or, given ``typed``,
+    holding that text and nothing else (``delivery.holds``).
     Read as captured, or with up to :data:`INPUT_HINT_ROWS` rows off the end: rows an agent
     draws under its input past the footer its reader knows. Codex draws a second row under a
     draft in some modes (``Plan mode (⇧tab to cycle)``, its vim mode, ``IDE context``, ``tab to
     queue message`` while a turn runs), and 0.166.0 a right-aligned ``100% context left`` in
     place of its status row; read with them, our own text was held back (review of #940, round
-    4; CI's real 0.164.0 and 0.166.0 right after a ``/clear``, round 5)."""
+    4; CI's real 0.164.0 and 0.166.0 right after a ``/clear``, round 5).
+
+    On a screen with a view's shape (``AgentScreen.view_on_screen``), only an input holding the
+    whole text is ours: a part of it is as well what the view shows (a tell may quote one), and
+    Codex marks a text it shows in part, which is then no view's shape. It marks none under
+    ``--no-alt-screen``, where a text taller than the pane fills it from its first row
+    (:func:`_fills_the_pane`): a part is ours there, as no view starts at its chosen option.
+    Nor is it ours once the rows off the end had the view's own mark among them."""
+    read = screen.input_on_screen
+    if read is None:
+        return False
+    viewed = screen.view_on_screen
+    in_view = viewed is not None and viewed(strip_escapes(lines))
     for drop in range(INPUT_HINT_ROWS + 1):
-        held = read(_without_last(lines, drop))
-        if held == "" or (typed is not None and holds(held, typed)):
+        kept = _without_last(lines, drop)
+        if in_view and viewed is not None and not viewed(strip_escapes(kept)):
+            return False
+        held = read(kept)
+        if held == "":
+            return True
+        if typed is None or held is None:
+            continue
+        if holds_whole(held, typed):
+            return True
+        if holds(held, typed) and (not in_view or _fills_the_pane(screen, kept, held)):
             return True
     return False
+
+
+def _fills_the_pane(screen: AgentScreen, lines: Sequence[str], held: str) -> bool:
+    """Whether the input ``screen`` reads as ``held`` off ``lines`` starts on the first row drawn
+    there, others under it: without that row it reads otherwise, or none is read. (The one row of
+    a pane one row tall can be a view's chosen option.)"""
+    read = screen.input_on_screen
+    drawn = [at for at, row in enumerate(strip_escapes(lines)) if row.strip()]
+    return read is not None and len(drawn) > 1 and read(lines[drawn[0] + 1 :]) != held
 
 
 def _without_last(lines: Sequence[str], rows: int) -> list[str]:
