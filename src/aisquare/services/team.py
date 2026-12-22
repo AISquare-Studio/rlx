@@ -4761,6 +4761,11 @@ NET_FOLD_WINDOW: Final = timedelta(hours=1)
 without it, an outage would write one line for every retry that fails."""
 NET_COUNT_META: Final = "network_failures"
 """A folded ``turn_failed`` line's ``meta``: how many failures it stands for."""
+NET_STATE: Final = "net-state"
+"""``team_meta``: the network tick's record of the outage (``services.net_back.NetRecord``, as
+JSON: ``net_back.STATE_KEY``). A good turn reads only its ``open`` flag here, so the Stop hook
+imports ``services.net_back`` only while an outage is open, and loads nothing more on every
+other turn (``tests/test_remote_stays_off_the_hook_path.py``)."""
 
 
 @dataclass(frozen=True)
@@ -4862,10 +4867,25 @@ def _record_network_failure(store: ContextStore, session: TeamSession, line: str
 
 def _found_by_a_turn(store: ContextStore, session_id: str) -> None:
     """A turn ended well: its agent's API answered, which an open outage counts as that host
-    found (``services.net_back.found_by_a_turn``). One read while no outage is open."""
+    found (``services.net_back.found_by_a_turn``). One read while no outage is open, and no
+    import of ``services.net_back`` (:data:`NET_STATE`)."""
+    if not _outage_open(store.get_meta(NET_STATE)):
+        return
     from aisquare.services import net_back  # it imports this module
 
     net_back.found_by_a_turn(store, session_id)
+
+
+def _outage_open(raw: str | None) -> bool:
+    """Whether :data:`NET_STATE`'s record says an outage is open: its ``open`` flag, which a
+    record without one is. One that does not read is no outage, as ``NetRecord.loads`` has it."""
+    if not raw:
+        return False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and bool(data.get("open", True))
 
 
 def _forget_network_failure(store: ContextStore, session_id: str) -> None:

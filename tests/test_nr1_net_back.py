@@ -2207,3 +2207,39 @@ def test_a_timed_out_turn_rlx_cannot_check_is_not_the_network_s(
     assert check.asked == []
     assert [_mark(each) for each in (other, gone, account)] == [None, None, None]
     assert not any(netcheck.FOUND_DOWN in line for _, line in _lines(board))
+
+
+# --- round 6: the Stop hook's imports stay the CLI's while no outage is open -----------------
+
+
+@pytest.mark.parametrize(
+    "outage", ["none", "closed", "unreadable", "not a record", "open", "open, no flag"]
+)
+def test_a_good_turn_hands_nothing_to_net_back_while_no_outage_is_open(
+    board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch, outage: str
+) -> None:
+    """The Stop hook runs at every turn's end: while no outage is open it reads the record's
+    ``open`` flag in ``team`` and neither imports nor asks ``net_back``, so the hook loads
+    nothing beyond the CLI (``tests/test_remote_stays_off_the_hook_path.py``; tester-nr1b's
+    15711). An open record, or one written before it had the flag, still hears of the turn."""
+    asked: list[str] = []
+    monkeypatch.setattr(
+        net_back, "found_by_a_turn", lambda _store, session_id: asked.append(session_id)
+    )
+    works = _agent(board, 1)
+    stamp = clock[0]
+    stale = {netcheck.API_HOST: net_back.HostCheck(netcheck.STALE, stamp)}
+    raw = {
+        "none": None,
+        "closed": net_back.NetRecord("ep", None, stamp, open=False).dumps(),
+        "unreadable": "{not json",
+        "not a record": json.dumps(["ep"]),
+        "open": net_back.NetRecord("ep", netcheck.STALE, stamp, hosts=stale).dumps(),
+        "open, no flag": json.dumps({"episode": "ep"}),
+    }[outage]
+    assert net_back.STATE_KEY == team_service.NET_STATE == "net-state"
+    if raw is not None:
+        with store_session() as store:
+            store.set_meta(net_back.STATE_KEY, raw)
+    team_service.hook_stop(works, None)
+    assert asked == ([works] if outage.startswith("open") else [])

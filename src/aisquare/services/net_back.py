@@ -78,8 +78,9 @@ prompt but whose network failure stands (a person's retry by hand, the turn rlx'
 started). Its turn's end closes it sooner, and a turn that fails again within it is the same
 outage; past it the outage ends, so a turn that never ends (Esc, a restart on the same session)
 cannot keep it open for good."""
-STATE_KEY: Final = "net-state"
-"""``team_meta``: the episode's :class:`NetRecord`, as JSON."""
+STATE_KEY: Final = team_service.NET_STATE
+"""``team_meta``: the episode's :class:`NetRecord`, as JSON. Named in ``services.team``, whose
+good turn reads its ``open`` flag without importing this module."""
 
 
 @dataclass(frozen=True)
