@@ -205,13 +205,18 @@ def test_inotify_records_are_read_for_the_watch_and_the_files_name() -> None:
 
 
 class Button:
-    """A stand-in for the status item's button: the images it was given, in order."""
+    """A stand-in for the status item's button: the images and tooltips it was given, in
+    order."""
 
     def __init__(self) -> None:
         self.images: list[Any] = []
+        self.tooltips: list[str] = []
 
     def setImage_(self, image: Any) -> None:  # AppKit's name
         self.images.append(image)
+
+    def setToolTip_(self, text: str) -> None:  # AppKit's name
+        self.tooltips.append(text)
 
 
 def test_the_macos_button_is_redrawn_in_place_as_the_look_changes() -> None:
@@ -237,6 +242,9 @@ def test_the_macos_button_is_redrawn_in_place_as_the_look_changes() -> None:
     assert len(button.images) == 3
     delegate.check_(None)
     assert len(button.images) == 3, "unchanged: not redrawn"
+    # The tooltip follows the service's status at each look (PK1: a batch of agents brought
+    # back is said there); with none to say, it is the product's name.
+    assert button.tooltips and set(button.tooltips) == {"rlx"}
 
 
 def test_the_macos_watch_thread_hands_each_change_on(watched: tray_watch.Watch) -> None:
@@ -515,7 +523,6 @@ def test_the_macos_status_item_watches_the_config_it_was_handed(
 
     _save(colour="auto")
     button = Button()
-    button.setToolTip_ = lambda _tip: None  # type: ignore[attr-defined]
     item = SimpleNamespace(button=lambda: button, setMenu_=lambda _menu: None)
     bar = SimpleNamespace(statusItemWithLength_=lambda _length: item)
     app = SimpleNamespace(setActivationPolicy_=lambda _policy: None)

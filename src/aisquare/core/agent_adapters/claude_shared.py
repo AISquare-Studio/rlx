@@ -29,6 +29,23 @@ SHARE_PARTS: tuple[SharePart, ...] = (
 )
 
 
+_CMD_SPECIAL = str.maketrans({char: f"\\u{ord(char):04x}" for char in "|&<>^%!"})
+"""cmd.exe's special characters, each as the JSON escape that spells it. JSON has them only
+inside strings, and no escape sequence holds one, so each is replaced as it stands."""
+
+
+def settings_json(settings: Mapping[str, object]) -> str:
+    """``settings`` as the one ``--settings`` value rlx puts on Claude Code's command line:
+    JSON that spells cmd.exe's special characters as escapes (``|`` as ``\\u007c``).
+
+    On Windows a ``claude.cmd`` shim (an npm install, a stand-in) is run by cmd.exe, which
+    reads the line ``subprocess`` quotes for it: its quotes flip at every ``\\"`` of the
+    JSON, so a ``|`` inside a string (the kill guard's ``Bash|Monitor`` matcher, PK1) stood
+    outside quotes and cut the line in two, and the agent never started. Escaped, the line
+    holds none of them, and Claude Code parses the same settings."""
+    return json.dumps(dict(settings)).translate(_CMD_SPECIAL)
+
+
 class ClaudeSharedMemory:
     """Claude Code's auto-memory: ``projects/<key>/memory`` in each account, and
     ``autoMemoryDirectory`` in any settings scope, ``--settings`` included (Claude Code,
@@ -62,9 +79,9 @@ class ClaudeSharedMemory:
         out = list(args)
         for index, arg in enumerate(out[:-1]):
             if arg == "--settings":
-                out[index + 1] = json.dumps({**json.loads(out[index + 1]), **memory})
+                out[index + 1] = settings_json({**json.loads(out[index + 1]), **memory})
                 return out
-        return [*out, "--settings", json.dumps(memory)]
+        return [*out, "--settings", settings_json(memory)]
 
     def warnings(self, account: ClaudeAccount) -> list[str]:
         """Since Claude Code 2.1.280 every auto-memory write under a symlinked ``projects/``

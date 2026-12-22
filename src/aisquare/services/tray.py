@@ -137,6 +137,10 @@ class Summary:
     accounts: int | None = None
     running_count: int | None = None
     """How many run, all of them (``agents_running``): more than :attr:`agents` names."""
+    revived: str | None = None
+    """The last batch of agents killed from outside and brought back, in plain words, while
+    it is news (PK1: the service's ``revive`` part, ``notice``): a status line, and the
+    tooltip (:func:`tooltip_text`)."""
 
     @property
     def count(self) -> int:
@@ -157,6 +161,8 @@ def summary_of(record: Mapping[str, Any] | None) -> Summary:
     parts = parts if isinstance(parts, Mapping) else {}
     tray = parts.get("tray") if isinstance(parts.get("tray"), Mapping) else {}
     usage = parts.get("usage") if isinstance(parts.get("usage"), Mapping) else {}
+    revive = parts.get("revive") if isinstance(parts.get("revive"), Mapping) else {}
+    notice = revive.get("notice") if isinstance(revive, Mapping) else None
     agents = tray.get("agents") if isinstance(tray, Mapping) else None
     names = tuple(str(name) for name in agents) if isinstance(agents, list) else ()
     projects = tray.get("projects_running") if isinstance(tray, Mapping) else None
@@ -171,6 +177,7 @@ def summary_of(record: Mapping[str, Any] | None) -> Summary:
         room=_whole(room),
         accounts=_whole(accounts),
         running_count=_whole(total),
+        revived=notice if isinstance(notice, str) and notice.strip() else None,
     )
 
 
@@ -208,7 +215,16 @@ def status_lines(summary: Summary) -> list[str]:
     ]
     if summary.accounts:
         lines.append(f"Accounts with room: {summary.room or 0} of {summary.accounts}")
+    if summary.revived:
+        lines.append(summary.revived)
     return lines
+
+
+def tooltip_text(summary: Summary) -> str:
+    """What hovering over the icon says: the product's name, and the last batch of agents
+    killed from outside and brought back while it is news (PK1). The Linux tray's tooltip is
+    its status lines, which say it too."""
+    return f"{PRODUCT_NAME}\n{summary.revived}" if summary.revived else PRODUCT_NAME
 
 
 def quit_question(agents: Sequence[str], count: int | None = None) -> tuple[str, str]:
@@ -609,6 +625,10 @@ class Tray:
             return False
         self.look = look
         return True
+
+    def tooltip(self) -> str:
+        """The icon's tooltip as the service last said (:func:`tooltip_text`)."""
+        return tooltip_text(self.summary())
 
     def summary(self) -> Summary:
         """What the menu says as it opens. On Linux it holds the questions, so it counts then."""

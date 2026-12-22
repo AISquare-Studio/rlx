@@ -383,6 +383,7 @@ ALLOWED: dict[str, str] = {
     "services/remote_server.py::remote_install_hint": (
         "data: returns the install line; its callers wrap it"
     ),
+    "services/revive.py::first_line": "agent: the first prompt of an agent rlx brought back",
     "services/share/maker.py::first_message": (
         "agent: Your week's agent's brief, the two commands it may run (SHR1)"
     ),
