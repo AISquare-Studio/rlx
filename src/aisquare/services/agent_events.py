@@ -73,7 +73,8 @@ def handle(
         digest = hashlib.sha256((event.prompt or "").encode()).hexdigest()[:16]
         cached_key = f"{cached_key}:{digest}"
     pending = ""
-    if session_id and (cacheable or not adapter.capabilities.assigns_session_id):
+    rebinds = bool(session_id) and _rebinds_its_launch(adapter, event)
+    if session_id and (cacheable or not adapter.capabilities.assigns_session_id or rebinds):
         # These are exact launch tokens supplied by AISquare, never a search for
         # the newest transcript. Metadata may precede the fleet row without a race.
         with store_session() as store:
@@ -81,6 +82,8 @@ def handle(
 
             if not adapter.capabilities.assigns_session_id:
                 bind_launch_session(store, session_id, own=own_process(adapter))
+            elif rebinds:
+                bind_launch_session(store, session_id, own=True)
             if cacheable:
                 pending = json.dumps(
                     {
@@ -568,6 +571,26 @@ def _note_turn(adapter: AgentAdapter, config_dir: Path, failure: str | None) -> 
         )
         if account is not None and account.agent == adapter.id:
             accounts.profile.note_turn(account, failure, now=datetime.now(tz=UTC))
+
+
+def _rebinds_its_launch(adapter: AgentAdapter, event: AgentEvent) -> bool:
+    """Whether ``event``, a hook of an agent whose session AISquare names at launch
+    (``assigns_session_id``: Claude Code's), binds its session to the launch again where the
+    link is gone (``agent_sessions.bind_launch_session`` keeps one that is there): any hook
+    but a session's start, which binds it itself (``hooks.session_start_context``), and its
+    end, from the launch's own process (``agent_sessions.own_process``: Claude Code's pid the
+    one the launch ran as). A link a day old whose session was not seen for a day is dropped
+    (``store.expire_native_launches``), and Claude Code's next start was all that bound it
+    again: an agent woken by a prompt after a day idle was refused its own ``--as`` (SL1).
+    Codex's and Kimi Code's hooks bind it at every hook already. A hook from another
+    process, an agent one of the launch's tools started, binds nothing."""
+    if not adapter.capabilities.assigns_session_id:
+        return False
+    if event.kind in {"session_start", "session_end"}:
+        return False
+    from aisquare.core.agent_sessions import own_process
+
+    return own_process(adapter) is True
 
 
 def _with_transcript(adapter: AgentAdapter, event: AgentEvent, config_dir: Path) -> AgentEvent:

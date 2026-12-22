@@ -98,6 +98,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A Claude Code agent woken after a day idle posts to the board as itself again.** rlx drops
+  an agent's link to its session once neither has been seen for a day, and only Claude Code's
+  next session start put it back: woken by a prompt, the agent was refused its own `--as` ("not
+  this agent's own session") until it was restarted. Its next prompt now puts the link back, as
+  Codex's and Kimi Code's already did. An agent that one of its tools started still binds
+  nothing, so every agent still acts only as its own session.
 - **Agents no longer take Claude Code's suggested next prompt for words you typed and did not
   send.** Claude Code draws it, and its hints, faint or grey after its prompt, and a plain copy
   of the pane shows them as typed text: managers reading another agent's pane held off, logged
