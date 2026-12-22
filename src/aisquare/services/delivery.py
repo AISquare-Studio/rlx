@@ -81,8 +81,22 @@ started, the input box still holds the text, and no dialog is drawn."""
 LAST_WAIT = 10.0
 """The wait for an acknowledgement after the last press: 60 s in all with :data:`RE_PRESS`."""
 
-_PASTE_CHIP = re.compile(r"^\[Pasted text #\d+(?: \+\d+ lines?)?\]")
-"""What Claude Code draws in the box for a long paste, in place of its text."""
+_PASTE_CHIP = re.compile(r"^\[Pasted text #\d+(?: \+(\d+) lines?)?\]")
+"""What Claude Code draws in the box for a long paste, in place of its text: ``#N`` counts the
+session's pastes, ``+N lines`` the paste's line breaks, said where it has any (measured on
+2.1.352, GS1: ``[Pasted text #6 +5 lines]`` for six lines, ``+3 lines`` for ``a\nb\nc\n``,
+``[Pasted text #1]`` for 801 characters on one line). Which pastes it folds depends on the
+pane: over 800 characters, or of three line breaks or more, in a pane of 12 rows or more; two
+breaks at 11 rows, one at 10 and at 9 (measured, GS1's review, round 5). A short line alone is
+never folded, at any height (12, 10, 9 and 8 rows measured, round 6's review)."""
+_CHIP_OVER = 800
+"""Claude Code folds a paste of one line longer than this into its chip, ``+N lines`` unsaid
+(:data:`_PASTE_CHIP`), counted in UTF-16 units as its strings are, and a tab as four: 800
+characters on one line are drawn, 801 folded; 100 tabs and 400 other characters are drawn, and
+401 folded (2.1.352; GS1's review, round 7: a tell with tabs counted each as one, read the chip
+as the owner's, and left it to hold every tell and stop after it)."""
+_TAB_WIDTH = 4
+"""What Claude Code counts a tab as, for :data:`_CHIP_OVER`."""
 _FOLDED_PASTE = re.compile(r"\[Pasted Content (\d+) chars\](?: #\d+)?")
 """What Codex draws in its composer for a paste of more than 1000 characters, in place of its
 text: ``[Pasted Content N chars]``, ``N`` the paste's characters, `` #2`` on for a second
@@ -258,13 +272,30 @@ class Delivered:
     one its Enter would have answered (``deliver_typed``'s ``dialog``, TL1). Nothing was typed,
     or, with ``in_box``, typed and never sent: it came up as the text went in. A caller says
     what is open, never "nothing types over"."""
+    unsafe: bool = False
+    """``refused`` is the input box's or the text's own, no draft's (GS1): Claude Code's shell
+    mode, a mark no reader knows, no box found on the screen, or a text that starts with ``!``.
+    Nothing was typed, or, with ``in_box``, the text went in as the box turned to its shell
+    mode and no Enter followed; either way a caller says ``refused`` as it stands, never
+    "nothing types over" or "once the box is clear"."""
 
 
 def holds(composer: str | None, text: str) -> bool:
     """Whether the input box (``composer``, :func:`screen.input_text`) holds ``text`` as it
     was pasted and nothing else: all of it, a part of it a wrapped box shows, Claude Code's
-    chip for a long paste, or Codex's (:data:`_FOLDED_PASTE`, its count this text's). A box a
-    human cleared, or typed into, holds something else, and is never pressed again.
+    chip for a paste alone in the box, its line breaks this text's, or Codex's
+    (:data:`_FOLDED_PASTE`, its count this text's). A box a human cleared, or typed into, holds
+    something else, and is never pressed again.
+
+    A chip is ``text`` whatever its length: Claude Code folds shorter pastes in a short pane
+    (:data:`_PASTE_CHIP`), and a three-line tell read as no chip of ours at 11 rows was
+    refused as a draft, its chip left in the box to block every tell and stop after it (GS1's
+    review, round 5). Asked so only once the text is pasted: before a paste, a chip is the
+    owner's, and :func:`draft_guard` refuses it first. Claude Code counts a CRLF as two line
+    breaks (five lines so pasted said ``+8 lines``; measured). A chip that says no lines is a
+    text of one line longer than :data:`_CHIP_OVER` alone: read as any one-line text, the
+    owner's long paste of one line, made while rlx waited to press Enter again on its own short
+    tell, was taken for the tell and sent (round 6's review).
 
     Compared with the whitespace out, as the box can show it neither way: its rows are read
     joined with a space, and Claude Code wraps a word that is wider than its box inside the
@@ -275,8 +306,14 @@ def holds(composer: str | None, text: str) -> bool:
     Codex's scroll marks out, which its reader cannot tell from a text's own (:func:`_squashed`)."""
     if not composer:
         return False
-    if _PASTE_CHIP.match(composer):
-        return not _PASTE_CHIP.sub("", composer, count=1).strip()
+    chip = _PASTE_CHIP.match(composer)
+    if chip is not None:
+        alone = not composer[chip.end() :].strip()
+        breaks = text.count("\n") + text.count("\r")
+        if chip[1] is None:
+            wide = text.replace("\t", " " * _TAB_WIDTH)
+            return alone and not breaks and len(wide.encode("utf-16-le")) // 2 > _CHIP_OVER
+        return alone and int(chip[1]) == breaks
     folded = _FOLDED_PASTE.fullmatch(composer.strip())
     if folded is not None:
         return int(folded[1]) == len(text)
@@ -296,8 +333,62 @@ them off every row (``codex.input_text``), one the text ends a row with too."""
 
 
 def _squashed(text: str) -> str:
-    """``text`` as :func:`holds` compares it: no whitespace, none of :data:`_SCROLL_MARKS`."""
-    return "".join(text.split()).translate(_SCROLL_MARKS)
+    """``text`` as :func:`holds` compares it, as the input box can show it: its whitespace out,
+    its accents and characters with no width as Claude Code keeps them
+    (``prompt_origin.as_kept``), and none of :data:`_SCROLL_MARKS`. Compared as they are, a tell
+    that named a file as macOS spells it never matched the box it was in, its Enter was held, and
+    it held every tell and stop after it (GS1's review, round 8)."""
+    return "".join(prompt_origin.as_kept(text).split()).translate(_SCROLL_MARKS)
+
+
+def scrolled_with(lines: Sequence[str], text: str) -> bool:
+    """Whether Claude Code's input box on ``lines`` (the captured rows) is scrolled with its
+    mark out of sight (``screen.box_mark`` says ``""``) and its rows in sight are the end of
+    ``text``, compared with the whitespace out as :func:`holds` compares: what the box shows
+    once ``text`` is pasted into it empty and has more rows than the box may show. Claude Code
+    keeps the end in sight, where the cursor is (measured on 2.1.352: a one-line text of 560
+    characters and more at 80x24, 790 at 80x28, 80x30 and 100x24, 700 at 49x40; 520 and 500
+    fit).
+
+    Asked only right after rlx's own paste into a box :func:`deliver_typed` read empty, under
+    the prompt's mark, of a text that does not start with ``!``: there the mark scrolled out of
+    sight is the prompt's, and the text is rlx's. Read as a mark out of sight, which every
+    typing path refuses (``screen.HIDDEN_MARK_REFUSED``), the Enter was held, the text left
+    in the box, and every tell, pause and stop after it refused (GS1's review, round 7; rc's
+    next tell sent both). Anywhere else such a box is the owner's, and held as before. However
+    few characters are in sight: in a pane of 12 to 14 rows the box shows three rows, and a text
+    that ends in a blank line and ``ok`` filled them with fewer than the 40 :func:`holds` asks
+    for (round 8's review)."""
+    if screen.box_mark(lines) != "":
+        return False
+    shown = _squashed(screen.input_text(lines) or "")
+    return bool(shown) and _squashed(text).endswith(shown)
+
+
+def cut_with(lines: Sequence[str], text: str) -> bool:
+    """Whether Claude Code's input box on ``lines`` (the captured rows) is cut short by the pane,
+    its bottom rule out of sight (:func:`screen.cut_box`), and its rows in sight are ``text``,
+    compared as :func:`holds` compares: all of it under the prompt's mark, or its end where the
+    box is scrolled. A pane of 11 rows or fewer shows so any text of three rows or more.
+
+    Asked only where :func:`scrolled_with` is, right after rlx's own paste into a box read empty:
+    found no box there, rlx left its own ordinary tell in it, and every tell, pause and stop
+    after it was refused (GS1's review, round 8). Rows that only start ``text`` (a pane of 9 rows
+    hides the last) are held: what else the box holds is out of sight."""
+    cut = screen.cut_box(lines)
+    if cut is None:
+        return False
+    mark, inside = cut
+    shown, ours = _squashed(inside), _squashed(text)
+    if mark == screen.PROMPT_MARK:
+        return bool(shown) and shown == ours
+    return mark == "" and bool(shown) and ours.endswith(shown)
+
+
+def _own_box(lines: Sequence[str], text: str) -> bool:
+    """Whether the box on ``lines``, part of it out of sight, holds rlx's ``text`` right after its
+    paste (:func:`scrolled_with`, :func:`cut_with`): then it is no dialog, whatever its words."""
+    return scrolled_with(lines, text) or cut_with(lines, text)
 
 
 def _box(server: TmuxServer, pane_id: str) -> list[str] | None:
@@ -328,6 +419,7 @@ def deliver_typed(
     origin: str | None = None,
     ours: tuple[str, ...] = (),
     dialog: DialogRead | None = None,
+    claude_box: bool = True,
 ) -> Delivered:
     """Paste ``text`` into a ready pane, check it is in the input box, press Enter, and see a
     turn start; press Enter again only while it provably did not.
@@ -346,8 +438,10 @@ def deliver_typed(
 
     ``guard``, when given, is ``[fleet] draft_quiet_seconds``, and :func:`draft_guard` is
     asked first: a human's draft in the box, or a human typing, and nothing is typed
-    (``Delivered.refused``). A box that already holds exactly this text — a nudge whose
-    Enter was dropped last time — is not pasted into again: it is sent. So is one holding
+    (``Delivered.refused``); the box read there only with ``claude_box``, where the pane runs
+    Claude Code (any other agent's pane is asked the typing lease alone). A box that already
+    holds exactly this text — a nudge whose Enter was dropped last time — is not pasted into
+    again: it is sent. So is one holding
     any of ``ours``, the other words this same delivery has been typed as (the nudge an older
     rlx typed, ``core.prompt_origin.WAKE_TEXTS``, left there before an upgrade): what the box
     holds is then the text pressed, read and marked. ``re_press`` and
@@ -357,7 +451,13 @@ def deliver_typed(
     The caller has waited for the pane to be ready (``fleet._type_prompt``: Claude Code's
     input box drawn, no dialog). ``reads_box``: the pane is Claude Code's, whose box this
     module reads (:func:`screen.input_text`: its box at whatever height a long text grew it to,
-    TL1). Then:
+    TL1). Then nothing is typed (``Delivered.refused``, GS1) for a text that starts with
+    ``!``, which turns an empty box into Claude Code's shell mode as it is pasted, nor at a box
+    drawn under a mark other than the prompt's (its shell mode, where the Enter runs the box as
+    a shell command, or a mark no reader here knows), asked before the draft guard, whose words
+    for it would be a draft's; nor, after the dialog reader, at a screen where no box is found:
+    a layout no reader here knows, where the text and its Enter could land anywhere. fleet tell
+    typed into an owner's ``!`` draft, and Claude Code ran the two joined as one command. Then:
 
     1. Paste (bracketed, as every paste is).
     2. Render check: read the box every :data:`RENDER_POLL`, up to :data:`RENDER_WAIT`,
@@ -388,8 +488,11 @@ def deliver_typed(
     proves that, so one Enter is all there is, as before.
     """
     owned = (text, *(one for one in ours if one != text))
+    unsafe = _unsafe_box(server, pane_id, text) if reads_box else None
+    if unsafe is not None:
+        return Delivered(TellResult("no", unsafe), None, 0, refused=unsafe, unsafe=True)
     if guard is not None:
-        why = draft_guard(server, pane_id, ours=owned, quiet=guard)
+        why = draft_guard(server, pane_id, ours=owned, quiet=guard, claude_box=claude_box)
         if why is not None:
             return Delivered(TellResult("no", why), None, 0, refused=why)
     if dialog is not None:
@@ -398,8 +501,13 @@ def deliver_typed(
             why = f"its pane shows {showing}, where an Enter would answer it"
             return Delivered(TellResult("no", why), None, 0, refused=why, dialog=showing)
     # No box drawn is a screen this reader does not know (a layout it does not parse, a pane
-    # past its wait): nothing can prove the text still waits there, so one Enter, as before.
-    box = _composer(server, pane_id) if reads_box else None
+    # past its wait): its words could land anywhere, and nothing is typed there (GS1; one
+    # Enter went in before). A screen tmux will not show is the paste's to meet next.
+    seen = _box(server, pane_id) if reads_box else None
+    box = screen.input_text(seen) if seen is not None else None
+    if seen is not None and box is None:
+        why = screen.NO_BOX_REFUSED
+        return Delivered(TellResult("no", why), None, 0, refused=why, unsafe=True)
     reads_box = reads_box and box is not None
     left = (
         next((one for one in owned if holds(box, one)), None)
@@ -409,6 +517,11 @@ def deliver_typed(
     waiting = left is not None
     if left is not None:
         text = left  # the words in the box are what the Enter sends: read and marked as such
+    # Pasted into a box read empty under the prompt's mark (``_unsafe_box`` passed, and no
+    # text of ours or anyone's was in it): its mark scrolled out of sight is the prompt's, and
+    # rows in sight that end the text are ours (:func:`scrolled_with`), as are the text's own
+    # rows in a box the pane cuts short (:func:`cut_with`).
+    fresh = reads_box and box == "" and not waiting
     marker = prompt_origin.mark_origin(text, origin) if origin is not None else None
     pasted = (
         PaneWrite("yes", what) if waiting else pane_write(what, lambda: server.paste(pane_id, text))
@@ -419,8 +532,21 @@ def deliver_typed(
         return Delivered(pasted, None, 0)
     if reads_box:
         deadline = monotonic() + RENDER_WAIT
-        while not holds(shown := screen.input_text(_box(server, pane_id) or []), text):
+        while not (
+            holds(shown := screen.input_text(drawn := _box(server, pane_id) or []), text)
+            or (fresh and _own_box(drawn, text))
+        ):
             if monotonic() >= deadline:
+                if screen.box_mark(drawn) not in (None, screen.PROMPT_MARK):
+                    # Its box turned to Claude Code's shell mode as the text went in (the
+                    # owner's `!`): an Enter would run it as a shell command (GS1).
+                    why = (
+                        f"once {what} went in, {screen.box_unsafe(drawn)}: nothing was "
+                        f"pressed, and {what} may sit unsent in its input box"
+                    )
+                    return Delivered(
+                        TellResult("no", why), None, 0, refused=why, in_box=True, unsafe=True
+                    )
                 if shown:
                     # A human typed between the guard and the paste: their keys sit beside
                     # ours, and Enter would send both (review of #337). Nothing is pressed.
@@ -432,13 +558,15 @@ def deliver_typed(
                 break
             sleep(RENDER_POLL)
     sleep(gap)
-    if dialog is not None:
+    if dialog is not None or reads_box:
         # Right before the first Enter, the screen as it is now: a dialog that came up as the
         # text went in (a start's question, a permission prompt, Claude Code's account prompt)
         # takes the Enter for its highlighted choice, and a box no longer drawn was replaced by
         # something (TL1, review of #940). Each Enter after it is pressed straight after the
         # same reading of the screen (step 5).
-        held = held_at_the_enter(server, pane_id, dialog, text, what, reads_box=reads_box)
+        held = held_at_the_enter(
+            server, pane_id, dialog, text, what, reads_box=reads_box, fresh=fresh
+        )
         if held is not None:
             showing, why = held
             return Delivered(
@@ -463,9 +591,14 @@ def deliver_typed(
         if lines is None:
             stopped = "tmux would not show its screen"
             break
+        if fresh and _own_box(lines, text):
+            continue  # still there, part of it out of sight: no dialog, and nothing but ours
         came_up = dialog(lines, text) if dialog is not None else screen.modal_showing(lines)
         if came_up is not None:
             stopped = f"{came_up} came up"
+            break
+        if screen.box_mark(lines) not in (None, screen.PROMPT_MARK):
+            stopped = screen.box_unsafe(lines)  # its shell mode: an Enter would run it (GS1)
             break
         if not holds(screen.input_text(lines), text):
             if acked is None:  # no hook to ask: the box let go of it
@@ -503,29 +636,41 @@ def dialog_up(server: TmuxServer, pane_id: str, read: DialogRead) -> str | None:
 def held_at_the_enter(
     server: TmuxServer,
     pane_id: str,
-    read: DialogRead,
+    read: DialogRead | None,
     text: str,
     what: str,
     *,
     reads_box: bool = False,
+    fresh: bool = False,
 ) -> tuple[str | None, str] | None:
     """Why no Enter may follow the paste of ``text`` into ``pane_id``, read off its screen right
     before the Enter, or ``None``: ``(what read names, why)`` for a dialog ``read`` names, asked
     with ``text`` (the agent's own input holding it is no dialog; an Enter at anything else it
     names answers that), or ``(None, why)`` where the pane's input box is one this module reads
     (``reads_box``, drawn before the paste) and none is drawn now: something no reader names
-    took its place. Either way the text went in and may sit unsent behind it, and ``why`` says
-    so. A box still drawn, empty, is a paste not drawn yet, and its Enter is pressed as before:
-    an Enter in an empty box sends nothing. A screen tmux will not show names nothing: the Enter
-    meets that tmux."""
+    took its place; or one drawn under a mark other than the prompt's (Claude Code's shell
+    mode, :func:`screen.box_unsafe`), where the Enter would run it as a shell command (GS1).
+    Either way the text went in and may sit unsent behind it, and ``why`` says so. A box still
+    drawn, empty, is a paste not drawn yet, and its Enter is pressed as before: an Enter in an
+    empty box sends nothing. A screen tmux will not show names nothing: the Enter meets that
+    tmux. ``read`` ``None``: no dialog is read, the box alone. ``fresh``: ``text`` was pasted
+    into the box read empty under the prompt's mark, so a box scrolled with that mark out of
+    sight and the end of ``text`` in sight is ``text`` (:func:`scrolled_with`), as is one the
+    pane cuts short that shows it (:func:`cut_with`): pressed, whatever dialog its words name."""
     lines = _box(server, pane_id)
-    if lines is None:
+    if lines is None or (fresh and _own_box(lines, text)):
         return None
-    showing = read(lines, text)
+    showing = read(lines, text) if read is not None else None
     if showing is not None:
         return showing, (
             f"its pane shows {showing}, which came up as {what} went in, where an Enter would "
             f"answer it: nothing was pressed, and {what} may sit unsent in its input box"
+        )
+    mark = screen.box_mark(lines)
+    if reads_box and mark not in (None, screen.PROMPT_MARK):
+        return None, (
+            f"once {what} went in, {screen.box_unsafe(lines)}: nothing was pressed, and {what} "
+            "may sit unsent in its input box"
         )
     if reads_box and screen.input_text(lines) is None:
         return None, (
@@ -533,6 +678,24 @@ def held_at_the_enter(
             "sit unsent in it"
         )
     return None
+
+
+def _unsafe_box(server: TmuxServer, pane_id: str, text: str) -> str | None:
+    """Why ``text`` may not go into Claude Code's input box on ``pane_id`` whatever its draft
+    and its dialogs, in plain words, or ``None`` (GS1): a text that starts with its shell mark,
+    which turns an empty box into its shell mode as it is pasted (:func:`screen.text_unsafe`),
+    or a box drawn under a mark other than the prompt's (:func:`screen.box_unsafe`: its shell
+    mode, where an Enter runs the box as a shell command, or a mark no reader here knows). No
+    box found at all is :func:`deliver_typed`'s to refuse, after the dialog reader, which names
+    what stands there instead. A screen tmux will not show names nothing: the paste meets that
+    tmux next."""
+    unsafe = screen.text_unsafe(text)
+    if unsafe is not None:
+        return unsafe
+    lines = _box(server, pane_id)
+    if lines is None or screen.box_mark(lines) is None:
+        return None
+    return screen.box_unsafe(lines)
 
 
 def _composer(server: TmuxServer, pane_id: str) -> str | None:
@@ -581,7 +744,12 @@ def human_typing(
 
 
 def draft_guard(
-    server: TmuxServer, pane_id: str, *, ours: str | tuple[str, ...] | None = None, quiet: float
+    server: TmuxServer,
+    pane_id: str,
+    *,
+    ours: str | tuple[str, ...] | None = None,
+    quiet: float,
+    claude_box: bool = True,
 ) -> str | None:
     """Why typing into ``pane_id`` now would land in a human's draft, or ``None`` to go ahead.
 
@@ -592,11 +760,26 @@ def draft_guard(
     which also covers a draft the box reader cannot see — a long one wrapped past the box,
     a binary that is not Claude Code. A human at ``tmux attach`` leaves no lease; the box
     reader covers them. A screen tmux will not show is no draft.
+
+    The box is read only with ``claude_box``, where the pane runs Claude Code: its reader
+    takes any mark between two rules for its box's, and read off Codex's screen it found
+    Codex's composer (framed by rules since 0.174.0, its mark U+203A) and read its placeholder
+    as a draft, so every tell to a Codex agent was refused (GS1, CI on 0.174.0). Any other
+    agent's pane is asked the lease alone, as before GS1.
+
+    Claude Code's chip for a long paste (:data:`_PASTE_CHIP`) is a draft here whatever
+    ``ours`` holds: asked before anything is pasted, the chip cannot say whose paste it is, and
+    the owner's own, unsent, was read as the text a delivery had pasted and was sent with
+    its Enter (GS1, round 5).
     """
     if human_typing(server, pane_id, quiet=quiet):
         return "someone is typing in its pane"
+    if not claude_box:
+        return None
     composer = _composer(server, pane_id)
     owned = (ours,) if isinstance(ours, str) else (ours or ())
+    if composer and _PASTE_CHIP.match(composer):
+        return "a draft is in its input box"
     if composer and not any(holds(composer, one) for one in owned):
         return "a draft is in its input box"
     return None

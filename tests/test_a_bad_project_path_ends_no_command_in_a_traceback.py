@@ -54,6 +54,7 @@ class Fleet:
     def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.tmp_path = tmp_path
         tmux = FakeTmux()
+        tmux.draws_box = tmux.box_at_once = True  # its coder at its idle box: a stop types /exit
         monkeypatch.setattr(fleet_service, "server", lambda config=None: tmux)
         monkeypatch.setattr(
             fleet_service, "settings", lambda: FleetSettings(tmux_socket="asq-test")

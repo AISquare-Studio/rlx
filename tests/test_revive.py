@@ -299,6 +299,7 @@ def test_an_agent_rlx_or_the_person_ended_never_comes_back(
     last comes back."""
     stopped, clean, crashed, killed = (_transcribed(project, tmp_path) for _ in range(4))
     tmux.honours_exit = True
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there (GS1)
     fleet_service.stop(project, stopped.label)
     _kill(tmux, project, clean, status=0)
     _kill(tmux, project, crashed, status=1)
@@ -325,6 +326,7 @@ def test_a_stop_that_ends_its_agent_with_sigterm_is_still_a_stop(
     stop it is."""
     agent = _transcribed(project, tmp_path)
     tmux.honours_exit = False
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there (GS1)
     fleet_service.stop(project, agent.label, grace=0.0)
     with store_session() as store:
         row = store.get_fleet_agent(agent.id)

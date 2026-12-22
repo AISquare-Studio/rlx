@@ -80,6 +80,7 @@ def test_off_a_coder_may_be_labelled_captain_and_restarted_and_switched_under_it
     monkeypatch: pytest.MonkeyPatch,
     captain_off: None,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     fleet_suite._two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent = fleet_service.spawn(
         project, "coder", label="captain", worktree=False, account="2"
@@ -171,6 +172,7 @@ def test_off_a_declared_captain_in_the_home_restarts_like_any_other_role(
     """Review of #240, R2-m2: by role and board alone, a declared captain spawned into the
     home was read as the captain's leftover row and refused with captain_off(). Only a row
     launched as the captain is that."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     from aisquare.core import paths
     from aisquare.core.workspace import project_id_for
 
@@ -244,6 +246,7 @@ def test_off_fleet_spawn_of_a_declared_captain_is_an_ordinary_spawn(
     declared_captain: None,
 ) -> None:
     # Not the home, and no `--strict-mcp-config --tools ''`: both were the captain's.
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = fleet_service.spawn(project, "captain", worktree=False).agent
 
     assert agent.role == "captain" and agent.project_id == project.id

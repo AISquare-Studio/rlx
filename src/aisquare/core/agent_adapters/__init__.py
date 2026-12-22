@@ -301,7 +301,27 @@ is a person's),
 `view_on_screen` (whether its screen has the shape of a view of its own drawn in place of its
 input, read by a mark the pane's size does not change: what the same guard asks besides a
 menu's shape, whose rows a narrow or short pane wraps and cuts. Codex's
-`codex.view_on_screen`, its last chevron; `None`, Claude Code's, leaves a menu's shape alone).
+`codex.view_on_screen`, its last chevron; `None`, Claude Code's, leaves a menu's shape alone),
+`shown_on_screen` (the rows as captured, escapes kept, as one who cannot see their styles must
+read them, a `PaneText`: its `rows`, escapes stripped and what the agent draws in its own
+input that nobody typed written out as what it is, and its `unread`, why that could not be
+told when it could not; what `fleet
+peek` prints and the captain's `read_pane` hands its model, `services.captain.screen.
+pane_as_text`, GS1. Claude Code's `claude_screen.shown_rows`, its suggested next prompt, dim or
+in its hint colour in its input box, as `(Claude Code suggests: "…", not typed)`, and a hint
+there as `(Claude Code's hint: "…", not typed)`, which stripped of their escapes agents read as
+the owner's unsent words; `None`, Codex's, strips the escapes alone),
+`unsafe_on_screen` (why no text may be typed into its own input on this screen, in plain words,
+or `None` where it may, GS1: Claude Code's `claude_screen.box_unsafe`, its box in its shell
+mode, `!` where its prompt mark stands, where typed words run as a shell command, a mark no
+reader here knows, Claude Code's agents screen, or no box found; asked where rlx types into an
+input it does not see ready, `services.captain.screen.input_unsafe`; `None`, Codex's, reads
+none),
+`doubted_on_screen` (whether what `modal_on_screen` names on this screen may be no dialog at
+all, but the owner's draft or a view of the agent's own, GS1: Claude Code's
+`claude_screen.dialog_doubted`, its transcript's search row and its box cut short by the pane;
+a stop kills no window there and the captain presses no Enter, `services.captain.screen.
+dialog_named`; `None`, Codex's, doubts nothing).
 
 A `PermissionIntent` is a `write` scope (`read_only`, `workspace`, `full`) and an
 `approvals` policy (`ask`, `auto`, `never`), written `workspace:auto`

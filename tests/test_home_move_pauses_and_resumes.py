@@ -1851,6 +1851,7 @@ def test_an_agent_with_no_transcript_to_resume_is_told_the_move_s_line_after_its
     hand-off and dropped the move's own first line (the tester's NIT on #758, round 2): an
     agent cut at a question or with a draft came back with no word of what was waiting. The
     line now follows the hand-off, on its own line; one that resumes is given the line alone."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     project = _project(tmp_path, "delta")
     coder = fleet_service.spawn(project, "coder", label="coder-1", worktree=False).agent
     fleet_service.pause_agent(project, coder.label, agent_id=coder.id)

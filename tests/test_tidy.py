@@ -2607,11 +2607,12 @@ def test_a_cache_inside_a_tree_reap_judges_honours_the_callers_roots(tmp_path: P
 
 
 def test_a_real_pause_ends_its_row_stopped_and_the_pause_alone_holds_the_session(
-    tmp_path: Path, tmux: object, claude_on_path: Path, project: ProjectInfo
+    tmp_path: Path, tmux: fleet_suite.FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
     """A fleet pause ends its row ``stopped`` (stop()'s default) with ``paused_at``. With the
     board's end and that explicit end both there, the pause alone (``_held_by``) keeps the
     session's build output."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = fleet_service.spawn(project, "coder", label="coder-paused").agent
     fleet_service.pause_agent(project, "coder-paused", grace=0)
     with store_session() as store:
@@ -2636,13 +2637,14 @@ def _branches(project: ProjectInfo) -> set[str]:
 
 
 def test_tidy_keeps_a_done_agents_worktree_and_branch_and_an_explicit_reap_removes_them(
-    tmp_path: Path, tmux: object, claude_on_path: Path, project: ProjectInfo
+    tmp_path: Path, tmux: fleet_suite.FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
     """AS1 (manager, after a tidy freed three stopped agents' trees): an agent auto-stop parked
     once it finished wakes in its own worktree, so tidy, which the watcher runs by itself,
     keeps its tree and its branch while it is wakeable, and so does a reap that runs by
     itself. Beside it a coder stopped by hand loses both, as before. An explicit ``fleet reap``
     then ends the park and removes them."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     done = fleet_service.spawn(project, "coder", label="coder-done").agent
     fleet_service.pause_agent(
         project, "coder-done", grace=0, actor="auto-stop", finished="its task is in review"

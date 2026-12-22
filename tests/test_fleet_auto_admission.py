@@ -876,6 +876,7 @@ def test_a_restart_of_a_running_agent_at_the_floor_is_never_held(
 ) -> None:
     """A live 1:1 replacement frees its own seat as it starts: held after its stop, the
     agent would be lost (review of #323's rule, for the busy hold too)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     machine.busy()
     agent = _three(project)[0]
     receipt = fleet_service.restart(project, agent.label)
@@ -1112,6 +1113,7 @@ def test_a_restart_above_the_floor_is_never_held_and_counts_no_admit(
     now: list[datetime],
 ) -> None:
     """A live 1:1 replacement takes the seat it frees: no new agent, no admit."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agents = [_coder(project) for _ in range(5)]
     receipt = fleet_service.restart(project, agents[-1].label)
     assert receipt.was_running is True and receipt.started.ended_at is None
@@ -1587,6 +1589,7 @@ def test_a_resume_on_a_busy_machine_brings_back_every_agent_the_pause_stopped(
     """(a): the manager came back last, at ``busy_floor`` live, and was held: "repo is held,
     nothing started", left paused with its team running. A resume starts what the pause
     stopped, so a fourth coder is never held either; nothing new is admitted."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _team(project, coders, now)
     fleet_service.bulk("pause", projects=[project])
     assert _live(project) == []
@@ -1613,6 +1616,7 @@ def test_a_resume_on_a_calm_machine_is_never_held_by_the_burst_guard(
     """(b): manager + 5 coders, resumed 2 h after the pause. The coders' resumes took the burst
     (two above the floor) and the manager, last, was held by it. A resume records no admit:
     the next new coder has the whole burst."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _team(project, 5, now)
     fleet_service.bulk("pause", projects=[project])
     now[0] += timedelta(hours=2)
@@ -1775,6 +1779,7 @@ def test_a_paused_agent_is_no_seat_toward_the_busy_floor_as_on_main(
     """A paused agent has no window and its row is ended, so it holds no seat (its resume is
     admitted as the pause's, never auto's). Three coders, one paused, on a busy machine: a
     fourth is admitted at 2 of the floor's 3."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     first, _second, _third = _three(project)
     fleet_service.pause_agent(project, first.label, agent_id=first.id)
     machine.busy()

@@ -115,6 +115,7 @@ def test_a_restart_keeps_the_captain_on_the_home_board_under_any_hub(
 ) -> None:
     """A restart replays the board and the hub the row recorded, whoever restarts it and
     under whatever hub (main's ``_board_and_hub``)."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     home = captain_state.home_project()
     brain.start()
 

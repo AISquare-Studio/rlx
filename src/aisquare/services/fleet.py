@@ -416,6 +416,18 @@ class EndedMeanwhile(NoSuchAgent):
     """
 
 
+class ExitHeld(FleetError):
+    """A stop typed no exit command into the agent's pane, and killed nothing, because its
+    input box holds what the exit command would join or run (:func:`_exit_held`): a draft, or
+    Claude Code's shell mode, at any height; or rlx cannot read where it would go, no input box
+    found on its screen. Its message says what and the way on ("send or clear it, then try
+    again": the stop, the pause, the restart or the switch that held; ``--force`` where rlx
+    cannot read the box); the row stays live. Every stop that is not ``--force`` holds so, the
+    owner's and the automatic ones (pause, restart, a hand-over, ``shutdown``) alike: the
+    owner's unsent words are never typed over, and no window is killed in place of the exit
+    while they may stand (GS1's review, rounds 3 and 5)."""
+
+
 class FleetInterrupted(FleetError):
     """The operator interrupted ``shutdown`` mid-loop; ``report`` says how far it got.
 
@@ -1045,6 +1057,11 @@ class PlacedPane:
         Code's folder-trust question is read off (``claude_sharing.shows_trust_prompt``)."""
         return list(self.server().capture(self.pane_id).lines)
 
+    def history(self, rows: int) -> list[str]:
+        """Up to ``rows`` rows above its screen, then the screen, each with its escapes, in one
+        frame (``TmuxServer.capture_history``): what :func:`peek` reads."""
+        return list(self.server().capture_history(self.pane_id, history=rows).lines)
+
     def kill(self) -> None:
         self.server().kill_window(self.pane_id)
 
@@ -1104,6 +1121,7 @@ class PlacedPane:
         gap: float = _KEY_GAP,
         ours: tuple[str, ...] = (),
         dialog: delivery.DialogRead | None,
+        claude_box: bool,
     ) -> delivery.Delivered:
         """``delivery.deliver_typed`` into this pane, the one door's acknowledged way: ``text``
         without its control characters (:func:`_typeable`), its Enter ``gap`` after the text is
@@ -1116,7 +1134,11 @@ class PlacedPane:
         ``typing_refused``), is asked right before the paste: a dialog on the screen and
         nothing is typed, its Enter never answering it for the person (TL1); and with the text
         before each Enter. ``None`` only
-        where the caller has read the screen itself as closely and says so."""
+        where the caller has read the screen itself as closely and says so.
+
+        ``claude_box``, which every caller names too (:func:`claude_box_of`): whether the pane
+        runs Claude Code, whose input box the draft guard reads; any other agent's pane is
+        asked the typing lease alone (``delivery.draft_guard``)."""
         return delivery.deliver_typed(
             self.server(),
             self.pane_id,
@@ -1136,6 +1158,7 @@ class PlacedPane:
             origin=origin,
             ours=tuple(_typeable(one) for one in ours),
             dialog=dialog,
+            claude_box=claude_box,
         )
 
     def type_line(self, text: str, *, command: bool = False) -> None:
@@ -11413,6 +11436,16 @@ def _type_prompt(
             pane, box, notes, done, folder=folder, to=to, wait=False
         ):
             return "no", None
+        # Not up: the line waits in the pty's buffer for Claude Code to read as it starts, no
+        # box drawn yet and none to read, and no one's draft in it. Never one that starts
+        # with `!`, which Claude Code would read as its shell mode (GS1).
+        unsafe = claude_screen.text_unsafe(prompt) if box is not None else None
+        if unsafe is not None:
+            notes.append(
+                f"the prompt was NOT typed: {unsafe}. Send it once the agent is up, without "
+                f"the `!`: {_send_it_later(*to)}"
+            )
+            return "no", None
         notes.append(
             f"the agent did not come up within {PROMPT_TIMEOUT:.0f} s — prompt typed anyway"
         )
@@ -11422,11 +11455,12 @@ def _type_prompt(
         notes,
         done,
         to=to,
-        reads_box=box is not None,
+        reads_box=box is not None and ready,
         agent_id=agent_id,
         guard=guard,
         gap=_enter_gap(adapter),
         dialog=_dialog_reader(agent),
+        claude_box=claude_box_of(adapter),
     )
 
 
@@ -11441,6 +11475,16 @@ def _input_box_of(adapter: AgentAdapter | None) -> AgentScreen | None:
     return screen if screen.ready_on_screen is not None else None
 
 
+def claude_box_of(adapter: AgentAdapter | None) -> bool:
+    """Whether ``adapter``'s agent draws Claude Code's input box, read by Claude Code's own
+    reader (``AgentScreen.input_on_screen``), the one the draft guard reads a pane with
+    (``delivery.draft_guard``'s ``claude_box``); an agent this install does not know too, as
+    every pane was read before. Codex reads its composer with a reader of its own: read with
+    Claude Code's, Codex 0.174.0's composer, between two rules, was a box under a mark no
+    reader here knows and its placeholder a draft, and every tell to it was refused (GS1)."""
+    return adapter is None or screen_of(adapter).input_on_screen is claude_screen.input_text
+
+
 def _typed_prompt(
     pane: PlacedPane,
     prompt: str,
@@ -11453,6 +11497,7 @@ def _typed_prompt(
     guard: float | None = None,
     gap: float = _KEY_GAP,
     dialog: delivery.DialogRead,
+    claude_box: bool,
 ) -> tuple[Typed, bool | None]:
     """Type ``prompt`` into ``pane`` through the one door (:meth:`PlacedPane.deliver_typed`),
     and how it ended, and whether a turn started on it, a note saying so when it is not
@@ -11460,7 +11505,8 @@ def _typed_prompt(
     ``reads_box``: an agent whose input box is read (:func:`_input_box_of`), whose text is
     checked in the box and whose Enter is pressed again while the box provably holds it.
     ``dialog``: the agent's dialog guard (:func:`_dialog_reader`), asked right before the
-    paste: a dialog up then, and the prompt is not typed, the note saying what is open (TL1)."""
+    paste: a dialog up then, and the prompt is not typed, the note saying what is open (TL1).
+    ``claude_box``: the agent's input box is Claude Code's (:func:`claude_box_of`)."""
     # One store connection for the whole acknowledgement wait (`delivery.acked_reader`).
     with store_session() as store:
         delivered = pane.deliver_typed(
@@ -11474,6 +11520,7 @@ def _typed_prompt(
             origin=prompt_origin.SPAWN,
             gap=gap,
             dialog=dialog,
+            claude_box=claude_box,
         )
     if delivered.dialog is not None and delivered.in_box:
         notes.append(
@@ -11492,6 +11539,14 @@ def _typed_prompt(
         notes.append(
             f"the prompt was NOT sent: {delivered.refused}. Read its input box before you send it "
             f"again: {_send_it_later(*to)}"
+        )
+        return "no", None
+    if delivered.refused is not None and delivered.unsafe:
+        # Its box in Claude Code's shell mode, under a mark no reader knows, or not found, or
+        # a prompt that would turn it into the shell mode (GS1): said as it is.
+        notes.append(
+            f"the prompt was NOT typed: {delivered.refused}. Send it once the agent is at its "
+            f"empty prompt: {_send_it_later(*to)}"
         )
         return "no", None
     if delivered.refused is not None:
@@ -11591,10 +11646,12 @@ def _at_input_box(
     for longer than that, the accepted trade-off: the second may reach the trust question).
     The folder-trust question, which can follow it, is :func:`_past_trust_prompt`'s. A
     screen still at the notes, or at another dialog (``screen``'s :meth:`AgentScreen.modal`),
-    is not typed into: its Enter would answer the dialog. Any other screen with no box ready
-    (:meth:`AgentScreen.ready`) by the deadline is typed into as before, and the note says
-    so. A screen tmux will not show is typed as before. Without ``wait``, one look. Read off
-    the pane its launch record places (:meth:`PlacedPane.captured`).
+    is not typed into: its Enter would answer the dialog. Nor is any other screen with no box
+    ready (:meth:`AgentScreen.ready`) by the deadline: rlx types into no Claude Code pane whose
+    box it cannot find, and the note says so (GS1; it was typed into before). A screen tmux will
+    not show is typed as before. Without ``wait``, one look, and only a dialog refuses (the
+    agent not up yet: its pty's buffer takes the line). Read off the pane its launch record
+    places (:meth:`PlacedPane.captured`).
     """
     deadline = _monotonic() + (PROMPT_TIMEOUT if wait else 0.0)
     pressed = 0
@@ -11647,8 +11704,11 @@ def _at_input_box(
             if wait:
                 notes.append(
                     f"Claude Code did not draw its input box within {PROMPT_TIMEOUT:.0f} s "
-                    "— prompt typed anyway"
+                    "— the prompt was NOT typed: rlx types into no Claude Code pane whose box "
+                    "it cannot find, where its words could land anywhere. Send it once its "
+                    f"box is up: {_send_it_later(*to)}"
                 )
+                return False
             return True
         _sleep(_POLL_INTERVAL)
 
@@ -11857,6 +11917,7 @@ def _type_at_its_start(
         guard=guard,
         gap=_enter_gap(adapter),
         dialog=_dialog_reader(agent),
+        claude_box=claude_box_of(adapter),
     )
 
 
@@ -13371,13 +13432,16 @@ def tell(
                 origin=prompt_origin.TELL,
                 gap=_enter_gap(adapter),
                 dialog=_dialog_reader(agent),
+                claude_box=claude_box_of(adapter),
             )
         if done.dialog is not None:
             # A dialog came up between the look above and the paste, and nothing was typed; or
             # as the text went in (`in_box`), and no Enter followed it (TL1).
             said = _at_a_dialog(done.dialog, adapter, project, pasted=done.in_box)
             return TellResult("no", noted(said, agent))
-        if done.refused is not None and done.in_box:
+        if done.refused is not None and (done.in_box or done.unsafe):
+            # Typed and left unsent; or nothing typed for the box's or the text's own sake
+            # (GS1): either said as it stands.
             return TellResult("no", noted(done.refused, agent))
         if done.refused is not None:
             return TellResult("no", noted(f"{done.refused}, which nothing types over", agent))
@@ -14964,11 +15028,16 @@ def _stop_row(
                     "pane the fleet has no record of"
                 )
             if not force and killed is None and window is not None and not window.dead:
+                kept = _exit_held(pane, place) if place is not None else None
+                if kept is not None:
+                    raise ExitHeld(kept)
                 killed = _exit_withheld(pane, place) if place is not None else None
                 if killed is not None and dismiss_dialog and place is not None:
                     dismissed, killed = _dismissed(pane, place, killed)
                     if dismissed is not None:
                         window = _window()  # a dialog whose key quits the agent left it dead
+                if killed is None and dismissed is None and place is not None:
+                    killed = _dialog_to_exit(pane, place)
             if (
                 not force
                 and killed is None
@@ -15160,6 +15229,108 @@ def _exit_withheld(pane: PlacedPane, agent: FleetAgent) -> str | None:
         f"its pane showed {adapter.label} at a dialog or a draft, not its empty prompt, "
         f"where {adapter.exit_command} and its Enter would have answered it: its window "
         "was killed without one"
+    )
+
+
+def _dialog_to_exit(pane: PlacedPane, agent: FleetAgent) -> str | None:
+    """Why :func:`_stop_row` types no exit command into ``agent``'s pane and kills its window
+    instead, as ``--force`` does, or ``None`` to type it: Claude Code's screen shows no input box
+    but a dialog its own reader names (``captain.screen.modal_showing``: a permission prompt, a
+    question, a picker), where ``/exit`` and its Enter would answer it (GS1's review, round 4).
+    The menu guess names nothing here (``captain.screen.MENU_SAID``: a numbered list on a screen
+    with no box is as often the owner's, round 6's review).
+    The window is killed with no key pressed, and the receipt names what showed: the agent's
+    ``SessionEnd`` hook does not run, so the note it leaves on the board may be missing. No box
+    and nothing named is held before this (:func:`_exit_held`). Asked of an agent whose screen
+    says where typed words go (``AgentScreen.unsafe_on_screen``, Claude Code's) alone: another's
+    dialogs are read by :func:`_exit_withheld`. A screen tmux cannot read is no such evidence.
+    Never raises."""
+    from aisquare.core.claude_screen import NO_BOX_REFUSED
+
+    if recorded_adapter(agent.agent) is None:
+        return None
+    try:
+        rows = pane.captured()
+    except TmuxError:
+        return None
+    if pane_screen.input_unsafe(agent, rows) != NO_BOX_REFUSED:
+        return None
+    named = pane_screen.dialog_named(agent, rows)
+    if named is None:
+        return None
+    return (
+        f"its exit command could not be typed: its screen shows {named}, not its input box, so "
+        "its window was killed without one, and its session-end note may be missing"
+    )
+
+
+def _exit_held(pane: PlacedPane, agent: FleetAgent) -> str | None:
+    """Why :func:`_stop_row` neither types the exit command into ``agent``'s pane nor kills its
+    window, in the words :class:`ExitHeld` says, or ``None`` to go on
+    (``captain.screen.input_held``).
+
+    Claude Code's input box in its shell mode, or under a mark no reader here knows: ``/exit``
+    and its Enter ran there as a shell command, the owner's ``!`` draft and the exit joined
+    (``echo …/exit``, measured on 2.1.352, GS1's review, round 3). Its box at its prompt holding
+    text (its own suggestion and hints are no text): the exit joined that draft, and its Enter
+    sent both. Killing the window instead would lose the draft, so nothing is done; the owner
+    sends or clears it and tries again, or, where rlx cannot tell that text from Claude Code's own
+    (``captain.screen.UNSURE_HELD``), stops it with ``--force``. No box found on its screen and
+    no dialog its own reader names there either (``unnamed_no_box``: a screen no reader here
+    knows, the transcript view, a numbered list only the menu guess reads) is held the same
+    way, ``--force`` named: typed there, ``/exit`` and its Enter went into whatever showed; and
+    a window killed in its place took with it a draft the box reader could not find (a session
+    name too long for the pane, a draft quoting a menu: GS1's review, round 5). A plain stop
+    never kills a window it cannot read; at a dialog a reader names, :func:`_dialog_to_exit`
+    kills it. A background agent's view open is held too, its box
+    that agent's. Nor is a screen tmux cannot read any evidence. Never raises."""
+    if recorded_adapter(agent.agent) is None:
+        return None
+    try:
+        rows = pane.captured()
+    except TmuxError:
+        return None
+    from aisquare.core.claude_screen import (
+        AGENT_VIEW_REFUSED,
+        AGENTS_SCREEN_REFUSED,
+        NO_BOX_REFUSED,
+    )
+
+    held = pane_screen.input_held(agent, rows, unnamed_no_box=True)
+    if held is None:
+        return None
+    if held == AGENT_VIEW_REFUSED:
+        return (
+            f"{agent.label} was not stopped: {held}. Pick main in the agent list under its input "
+            "box, then try again; nothing was typed or killed"
+        )
+    if held == AGENTS_SCREEN_REFUSED:
+        return (
+            f"{agent.label} was not stopped: {held}. Go back to its session in its pane, then try "
+            "again; nothing was typed or killed"
+        )
+    if held == NO_BOX_REFUSED:
+        return (
+            f"rlx cannot find {agent.label}'s input box on its screen, so it cannot tell where "
+            "its exit command would go; look at its pane, then try again"
+            + prog.shell_advice(", or stop it with --force")
+            + ". Nothing was typed or killed"
+        )
+    if held == pane_screen.DRAFT_HELD:
+        return (
+            f"{agent.label} has unsent text in its input box; send or clear it, then try "
+            "again. Nothing was typed or killed"
+        )
+    if held == pane_screen.UNSURE_HELD:
+        return (
+            f"rlx cannot tell whether the text in {agent.label}'s input box is yours or Claude "
+            "Code's own suggestion; send or clear it, then try again"
+            + prog.shell_advice(", or stop it with --force")
+            + ". Nothing was typed or killed"
+        )
+    return (
+        f"{agent.label} was not stopped: {held}, and its exit command would go there. Clear "
+        "its input box, then try again; nothing was typed or killed"
     )
 
 
@@ -23085,6 +23256,7 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
                 # sent with an Enter, as today's is, never read as a person's draft (WK1).
                 ours=prompt_origin.WAKE_TEXTS,
                 dialog=_dialog_reader(manager),
+                claude_box=claude_box_of(recorded_adapter(manager.agent)),
             )
             if done.refused is not None:
                 if not store.get_meta(deferred):
@@ -23210,12 +23382,18 @@ def quiet_prompt_refusal(agent: FleetAgent) -> str | None:
     if dialog is not None:
         return f"{dialog} is showing"
     if not pane_screen.ready(placement.agent, lines):
-        return "it is not idle at its prompt"
+        # Its input box in Claude Code's shell mode, under a mark no reader knows, or not found
+        # at all, said as what it is (GS1); a box at its prompt with a turn running is busy.
+        unsafe = pane_screen.input_unsafe(placement.agent, lines)
+        return unsafe or "it is not idle at its prompt"
     if claude_screen.composer_text(lines):
         return "a draft is in its input box"
     try:
         return delivery.draft_guard(
-            pane.server(), pane.pane_id, quiet=settings().draft_quiet_seconds
+            pane.server(),
+            pane.pane_id,
+            quiet=settings().draft_quiet_seconds,
+            claude_box=claude_box_of(recorded_adapter(placement.agent.agent)),
         )
     except (TmuxError, OSError) as exc:
         return f"tmux would not show its pane ({exc})"
@@ -23243,6 +23421,7 @@ def type_line(agent: FleetAgent, text: str, *, acked: Callable[[], bool]) -> del
         origin=prompt_origin.UPKEEP,
         gap=_enter_gap(recorded_adapter(placement.agent.agent)),
         dialog=_dialog_reader(placement.agent),
+        claude_box=claude_box_of(recorded_adapter(placement.agent.agent)),
     )
 
 
@@ -23294,3 +23473,51 @@ def attach_argv(project: ProjectInfo) -> list[str]:
             "it by hand"
         )
     )
+
+
+PEEK_LINES = 40
+"""How many rows ``fleet peek`` prints when not told: a screen's worth, the captain's
+``read_pane`` default."""
+PEEK_MAX = 500
+"""The most rows ``fleet peek`` prints: its screen and history above it."""
+
+
+@dataclass(frozen=True)
+class Peek:
+    """An agent's pane as text (:func:`peek`)."""
+
+    agent: FleetAgent
+    """The row where its launch record places it."""
+    lines: list[str]
+    """Its last rows, oldest first, as its own agent shows them to a reader of plain text."""
+    unread: str | None = None
+    """Why its own text in its input could not be told from typed text, when it could not
+    (``PaneText.unread``)."""
+
+
+def peek(project: ProjectInfo, label: str, lines: int = PEEK_LINES) -> Peek:
+    """The last ``lines`` rows (1 to :data:`PEEK_MAX`) of live agent ``label``'s pane, read
+    only: nothing is typed or pressed. Read where its launch record places it
+    (:func:`resolve_place`), as every act on its pane is, and shown as its own agent shows its
+    screen to one who cannot see its styles (``captain.screen.pane_as_text``): Claude Code's
+    suggested next prompt as ``(Claude Code suggests: "…", not typed)`` and a hint in its box as
+    ``(Claude Code's hint: "…", not typed)``, never as words after its prompt, which agents
+    reading a pane with ``tmux capture-pane -p`` took for the owner's unsent words (GS1); where
+    they cannot be told, :attr:`Peek.unread` says why. Blank rows at the end are dropped.
+    :class:`NoSuchAgent` for no such live agent; :class:`FleetError` for a pane no record
+    places or tmux will not show."""
+    count = max(1, min(lines, PEEK_MAX))
+    with store_session() as store:
+        row = _live_agent(store, project, label)
+    placement = resolve_place(row)
+    if not isinstance(placement, Placed):
+        raise FleetError(f"cannot read {label}'s pane: {placement.why}")
+    try:
+        captured = placement.pane.history(count)
+    except TmuxError as exc:
+        raise FleetError(f"tmux would not show {label}'s pane ({exc})") from exc
+    shown = pane_screen.pane_as_text(placement.agent, captured)
+    rows = list(shown.rows)
+    while rows and not rows[-1].strip():
+        rows.pop()
+    return Peek(placement.agent, rows[-count:], shown.unread)
