@@ -12,8 +12,9 @@ system call, no handler. A tmux command that may start the fleet's server keeps 
 
 Seven more seams asq runs as it opens, as its pages are read and once a minute for each agent
 forked for a bare name (``git``, ``ps``), a ``cwd`` or ``close_fds``. ``core.spawn``'s
-``spawn_executable`` gives a bare name its path. What still forks is rare: a control client's
-start, and what a person asks for (a clone, a sign-in).
+``spawn_executable`` gives a bare name its path. What still forks: a control client's start,
+what a person asks for (a clone, a sign-in), and some of what asq starts by itself, such as the
+start-up Doctor's ``ps`` and ``launchctl`` and the usage sweep's ``git``.
 """
 
 from __future__ import annotations

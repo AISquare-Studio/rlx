@@ -977,7 +977,9 @@ def spawn_executable(name: str) -> str | None:
     """The ``executable`` to run ``name`` (``git``, ``ps``) by, so that :func:`spawn_close_fds`
     can keep it off ``fork`` on macOS: its path there, as a bare name forks. ``None``,
     subprocess's default, everywhere else and when it is not on ``PATH``: the call then looks
-    for it, and fails, as it did.
+    for it, and fails, as it did. Only the first match on ``PATH`` is tried: where that one
+    cannot be run (a script with no ``#!`` line, or whose interpreter is gone), the call fails,
+    where a bare name went on to the next match.
 
     The caller's ``argv`` keeps the bare name, and its ``env`` this process's ``PATH``. Looking
     costs a ``stat`` a folder, where the call itself waits on the same folders for the ``exec``.

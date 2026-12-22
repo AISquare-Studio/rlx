@@ -238,8 +238,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   junctions no longer goes round them.
 - **On macOS, fewer things rlx runs can print "MallocStackLogging: can't turn off malloc stack
   logging" over the fleet view.** 0.10.4 stopped the lines from what it runs on every refresh;
-  the git and `ps` reads it makes as it opens, as you move between pages, and once a minute
-  for each agent no longer print them either.
+  most of the git and `ps` reads it makes as it opens, as you move between pages, and once a
+  minute for each agent no longer print them either.
 
 ### For contributors
 
