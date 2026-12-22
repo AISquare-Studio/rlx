@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from aisquare.core.paths import own_folders
-from aisquare.core.spawn import git_env
+from aisquare.core.spawn import git_env, spawn_close_fds, spawn_executable
 from aisquare.core.workspace import git_argv
 
 #: What no index should read whatever the repo's ``.gitignore`` says: dependency
@@ -41,9 +41,11 @@ DEFAULT_IGNORE: tuple[str, ...] = (
 def head_sha(root: Path) -> str | None:
     """Best-effort current commit of ``root``."""
     try:
+        found = spawn_executable("git")
         result = subprocess.run(
-            git_argv("rev-parse", "HEAD"),
-            cwd=root,
+            git_argv("-C", str(root), "rev-parse", "HEAD"),  # a cwd would fork on macOS
+            executable=found,
+            close_fds=spawn_close_fds([found or "git"]),  # asked while asq draws: no fork on macOS
             stdin=subprocess.DEVNULL,  # not the MCP protocol pipe a server's tool may run under
             capture_output=True,
             text=True,

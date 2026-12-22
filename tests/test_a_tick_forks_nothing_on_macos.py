@@ -9,6 +9,11 @@ on that fd, and every tmux question put a line over the fleet view's panes.
 no ``cwd``, ``preexec_fn``, ``pass_fds`` or new session) is its ``posix_spawn`` path: one
 system call, no handler. A tmux command that may start the fleet's server keeps ``fork``
 (``core.tmux._close_fds``): the server outlives asq and would keep its inheritable fds.
+
+Seven more seams asq runs as it opens, as its pages are read and once a minute for each agent
+forked for a bare name (``git``, ``ps``), a ``cwd`` or ``close_fds``. ``core.spawn``'s
+``spawn_executable`` gives a bare name its path. What still forks is rare: a control client's
+start, and what a person asks for (a clone, a sign-in).
 """
 
 from __future__ import annotations
@@ -18,12 +23,26 @@ import subprocess
 import sys
 import textwrap
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from aisquare.core import claude_accounts, load, memory, process_table, spawn, tmux
+from aisquare.core import (
+    claude_accounts,
+    clipboard,
+    file_events,
+    ignore,
+    instance_scan,
+    load,
+    memory,
+    process_table,
+    procs,
+    spawn,
+    tmux,
+    workspace,
+)
 
 #: What keeps CPython 3.11 to 3.13 off ``posix_spawn`` (``Popen._execute_child``), besides
 #: ``close_fds`` and an executable without a directory.
@@ -88,6 +107,18 @@ def test_a_python_that_will_not_posix_spawn_keeps_the_default(
     assert spawn.spawn_close_fds(["/usr/bin/tmux", "list-panes"]) is True
 
 
+def test_a_bare_name_is_run_by_its_path_on_a_mac_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("shutil.which", {"git": "/usr/bin/git"}.get)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert spawn.spawn_executable("git") == "/usr/bin/git"
+    assert spawn.spawn_executable("no-such-tool") is None  # subprocess looks, and says so
+    for platform in ("linux", "win32", "freebsd14"):
+        monkeypatch.setattr(sys, "platform", platform)
+        assert spawn.spawn_executable("git") is None
+
+
 _TMUX = "/opt/homebrew/bin/tmux"
 _ON = [_TMUX, "-L", "asq", "-f", "/x/tmux.conf"]
 
@@ -139,6 +170,8 @@ def _record(
     return seen
 
 
+_AN_ASQ = instance_scan._Process(1, 0, timedelta(minutes=1), None, "")
+
 _SEAMS: dict[str, Callable[[], object]] = {
     "core/tmux.py::_tmux": lambda: tmux._tmux([_TMUX, "-L", "asq", "list-panes", "-a"], None),
     "core/claude_accounts.py::_ask_keychain": lambda: claude_accounts._ask_keychain("svc", "me"),
@@ -150,6 +183,14 @@ _SEAMS: dict[str, Callable[[], object]] = {
     "core/memory.py::_sysctl": lambda: memory._sysctl("hw.memsize"),
     "core/memory.py::_vm_stat": memory._vm_stat,
     "core/load.py::_notifyutil": lambda: load._notifyutil("com.apple.system.thermalpressurelevel"),
+    "core/workspace.py::git_common_root": lambda: workspace.git_common_root(Path("project")),
+    "core/ignore.py::head_sha": lambda: ignore.head_sha(Path("project")),
+    # Any program that is there: it asks first whether `ps` and `top` are, at their own paths.
+    "core/file_events.py::_run": lambda: file_events._run([sys.executable, "-A"]),
+    "core/instance_scan.py::_ps": instance_scan._ps,
+    "core/instance_scan.py::_environment": lambda: instance_scan._environment(_AN_ASQ),
+    "core/procs.py::_inspect_ps": lambda: procs._inspect_ps(1),
+    "core/clipboard.py::_ask": lambda: clipboard._ask(["ps", "-A", "-o", "pid=,ppid=,comm="]),
 }
 
 
@@ -161,6 +202,9 @@ def stand_in_tools(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(
         "shutil.which", lambda name, *args, **kwargs: str(tmp_path / "bin" / Path(name).name)
     )
+    # No /proc, which a Mac has not: `_environment` would read it on the Linux that runs this.
+    monkeypatch.setattr(instance_scan, "Path", lambda path: tmp_path / str(path).lstrip("/"))
+    monkeypatch.setattr(os, "getuid", lambda: 501, raising=False)  # Windows has none
 
 
 @pytest.mark.usefixtures("on_a_mac", "stand_in_tools")
@@ -271,3 +315,52 @@ def test_on_a_mac_a_tmux_question_puts_no_malloc_line_on_fd_2(tmp_path: Path) ->
         pytest.skip("this macOS prints no MallocStackLogging line after a fork")
     assert ran.stdout.strip() == "asked: -L asq list-panes"
     assert _LINE not in seam, seam
+
+
+@mac_only
+def test_on_a_mac_the_seams_around_a_tick_put_no_malloc_line_on_fd_2(tmp_path: Path) -> None:
+    """The git and ``ps`` reads asq makes beside its tick, for real, each with its answer: 39 of
+    the 40 lines a run of the UI with three agents printed before (the other is the tmux control
+    client's start, which needs a session of its own)."""
+    root = tmp_path / "project"
+    root.mkdir()
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    for args in (["init", "-q"], [*who, "commit", "-q", "--allow-empty", "-m", "one"]):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, timeout=30)
+    child = textwrap.dedent(
+        f"""
+        import ctypes, os, subprocess, sys
+        from pathlib import Path
+        libc = ctypes.CDLL(None)
+        if not hasattr(libc, "malloc_register_stack_logger"):
+            print("no-logger"); sys.exit(0)
+        libc.malloc_register_stack_logger()
+        from aisquare.core import clipboard, file_events, ignore, instance_scan, procs, workspace
+        subprocess.run(["true"], capture_output=True)  # the control: a fork
+        root, me = Path({str(root)!r}), instance_scan._Process(os.getpid(), 0, None, None, "")
+        answers = dict(
+            common=lambda: workspace.git_common_root(root),
+            head=lambda: ignore.head_sha(root),
+            fseventsd=lambda: file_events._run(["/bin/ps", "-A", "-o", "pid=,comm="]),
+            scan=instance_scan._ps,
+            environment=lambda: instance_scan._environment(me),
+            agent=lambda: procs._inspect_ps(os.getpid()),
+            ancestors=lambda: clipboard._ask(["ps", "-A", "-o", "pid=,ppid=,comm="]),
+        )
+        for name, ask in answers.items():
+            sys.stderr.write(f"--- {{name}} ---\\n"); sys.stderr.flush()
+            print(name, "answered" if ask() else "said nothing")
+        """
+    )
+    ran = subprocess.run(
+        [sys.executable, "-c", child], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert ran.returncode == 0, ran.stderr
+    if ran.stdout.strip() == "no-logger":
+        pytest.skip("this macOS's libmalloc has no malloc_register_stack_logger")
+    control, _, seams = ran.stderr.partition("--- common ---\n")
+    if _LINE not in control:
+        pytest.skip("this macOS prints no MallocStackLogging line after a fork")
+    names = ("common", "head", "fseventsd", "scan", "environment", "agent", "ancestors")
+    assert ran.stdout.splitlines() == [f"{name} answered" for name in names]
+    assert _LINE not in seams, seams

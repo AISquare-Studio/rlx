@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from aisquare.core import paths
+from aisquare.core.spawn import spawn_close_fds, spawn_executable
 
 PS_TIMEOUT_SECONDS = 2.0
 """The bound on the one ``ps`` the gate runs."""
@@ -148,8 +149,11 @@ def _ps() -> str | None:
         return None
     argv = ["ps", "-U", str(os.getuid()), "-ww", "-o", "pid=,ppid=,etime=,tty=,command="]
     try:
+        found = spawn_executable(argv[0])
         done = subprocess.run(
             argv,
+            executable=found,
+            close_fds=spawn_close_fds([found or argv[0]]),  # no fork on macOS
             capture_output=True,
             text=True,
             errors="replace",
@@ -228,8 +232,11 @@ def _environment(process: _Process) -> dict[str, str] | None:
         return {key: found[key] for key in ("RLX_HOME", "AISQUARE_HOME", "HOME") if key in found}
     argv = ["ps", "-E", "-ww", "-p", str(process.pid), "-o", "command="]
     try:
+        ps = spawn_executable(argv[0])
         done = subprocess.run(
             argv,
+            executable=ps,
+            close_fds=spawn_close_fds([ps or argv[0]]),  # no fork on macOS
             capture_output=True,
             text=True,
             errors="replace",

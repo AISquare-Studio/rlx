@@ -20,7 +20,7 @@ from pathlib import Path
 
 from aisquare.core import paths
 from aisquare.core.ids import PROJECT_PREFIX
-from aisquare.core.spawn import git_env
+from aisquare.core.spawn import git_env, spawn_close_fds, spawn_executable
 from aisquare.core.state_file import StateUnwritableError, read_state, update_state
 from aisquare.core.store import ContextStore
 from aisquare.models import ProjectInfo
@@ -461,8 +461,11 @@ def git_common_root(start: Path) -> Path | None:
     a relative answer that names nothing from ``start`` is read from there.
     """
     try:
+        found = spawn_executable("git")
         result = subprocess.run(
             git_argv("-C", str(start), "rev-parse", "--git-common-dir", "--show-cdup"),
+            executable=found,
+            close_fds=spawn_close_fds([found or "git"]),  # asked while asq draws: no fork on macOS
             stdin=subprocess.DEVNULL,  # an MCP server's stdin is its protocol pipe: not git's
             capture_output=True,
             text=True,
