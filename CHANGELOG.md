@@ -9,8 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 **After upgrading, restart your agents once** (`Q` in the sidebar, then *Restart agents*): one
 already running keeps the instructions and rules it started with. If your Claude Code settings
 allow rlx's commands by name, such as `Bash(aisquare:*)`, add the same rule for `rlx`, which
-agents now type. A stop, pause or restart leaves an agent running while your unsent text is in
-its input box. The app shows no AISquare sign-in for now; `rlx login` still works.
+agents now type. A stop, pause or restart leaves a Claude Code agent running while your unsent
+text is in its input box. The app shows no AISquare sign-in for now; `rlx login` still works.
 
 ### Added
 
@@ -18,15 +18,16 @@ its input box. The app shows no AISquare sign-in for now; `rlx login` still work
   Press `Q` in the sidebar, or pick *Quit…* in the command palette. *Quit rlx* leaves the
   agents working, as `q` still does. *Quit rlx and stop agents* stops every agent and ends
   rlx's tmux server, and the next time rlx opens each one comes back with its session resumed.
-  *Restart agents* stops them all and brings them straight back, on a new tmux server with your
-  shell's environment as it is now. The two that stop agents ask first and say how many, and an
-  agent in the middle of a turn loses only that turn. rlx's menu bar or tray icon has both too:
-  from there the agents keep the environment they had, and quitting also stops rlx's service
-  until you start it again. An agent that cannot come back yet, for want of room, say, stays
-  paused until *Resume agents* or rlx's next start. One with your unsent text in its input box
-  is left running, and named. Both are for people: no command runs them, and they refuse in an
-  agent's session. Over SSH on a Mac, *Restart agents* is greyed, as agents started there
-  cannot read the Keychain.
+  *Restart agents* stops them all and brings them straight back, on a new tmux server with the
+  environment rlx was opened with, not the old server's: to pick up a change in your shell,
+  open rlx from it first. The two that stop agents ask first and say how many, and an agent in
+  the middle of a turn loses only that turn. rlx's menu bar or tray icon has both too: from
+  there the agents keep the environment they had, and quitting also stops rlx's service until
+  you start it again. An agent that cannot come back yet, for want of room, say, stays paused
+  until *Resume agents* or rlx's next start. A Claude Code agent with your unsent text in its
+  input box is left running, and named. Both are for people: no command runs them, and they
+  refuse in an agent's session. Over SSH on a Mac, *Restart agents* is greyed, as agents
+  started there cannot read the Keychain.
 - **rlx brings back agents that something outside rlx killed.** When a signal rlx did not send
   ends an agent, rlx restarts it some 15 seconds later with its session resumed, as the machine
   has room, and says so once: on its board, in the app, and for an hour in the menu bar icon's
@@ -34,18 +35,19 @@ its input box. The app shows no AISquare sign-in for now; `rlx login` still work
   killed again within 10 minutes is left for you, as a need that says to open it and resume it.
   rlx's service does this, or the app where no service runs.
 - **Settings ▸ Your week shows what got done with your agents in a week or a month,** as a page
-  and a picture to keep. The page has the pull requests merged, the tasks done, the hours your
-  agents worked, how many of those you typed nothing in and the longest stretch without a
-  prompt, beside the period before, then what got done, project by project. *Copy summary*
-  gives it as text, and *Save picture* puts the picture in your Downloads. Sharing is folded
-  away below, for when you want it: rlx opens LinkedIn, X or Instagram with words to start
-  from, and you paste the picture and post. *Make it your own…* has an agent of yours write
-  three versions first; it opens a page only when you tell it to in its own window. rlx posts
-  nothing, and only counts your merged pull requests through `gh`, as `rlx outcomes` does. The
-  picture and the words name no project unless you turn *Name my projects* on, and with *Show
-  when I worked* off the picture does not show your hours. At a milestone, and at most once in
-  30 days, a small card points a week out: App settings ▸ Display ▸ *Point out a week worth a
-  look* turns that off.
+  and a picture to keep. The page has the pull requests merged, the tasks done and the hours
+  your agents worked, each beside the period before; how many of those hours you typed nothing
+  in, and the longest stretch without a prompt; then what got done, project by project. *Copy
+  summary* gives it as text, and *Save picture* puts the picture in your Downloads. Sharing is
+  folded away below, for when you want it: rlx opens LinkedIn or X with words to start from,
+  and you paste the picture and post. For an Instagram story it opens instagram.com, saves the
+  picture and copies the words, and you post it from your phone. *Make it your own…* has an
+  agent of yours write three versions first; it opens a page only when you tell it to in its
+  own window. rlx posts nothing, and only counts your merged pull requests through `gh`, as
+  `rlx outcomes` does. The picture and the words name no project unless you turn *Name my
+  projects* on, and with *Show when I worked* off the picture does not show your hours. At a
+  milestone, and at most once in 30 days, a small card points out a week or a month: App
+  settings ▸ Display ▸ *Point out a week worth a look* turns that off.
 - **rlx runs Kimi Code CLI as an agent of its own, an experiment you turn on with `rlx config
   set experimental.kimi true`.** Experimental means it is off until you turn it on, and that it
   works, is new, and may change. It needs Kimi Code 2.9.0 or newer (`npm install -g
@@ -53,18 +55,20 @@ its input box. The app shows no AISquare sign-in for now; `rlx login` still work
   rlx's hooks into it. `rlx fleet spawn <role> --agent kimi`, or *Kimi Code (experimental)* in
   the Spawn dialog's Agent field, starts one in the fleet: it takes its first message, joins
   the board, and takes `rlx fleet tell`, stop and restart, which resumes the same session. It
-  starts on K3.1 Pro, thinking high, in Kimi Code's *Never Ask* mode, so it can work through a
-  task with no one watching; the dialog's Model and Permission fields, `--model` and
-  `--permission-mode` change that. A reviewer runs with its Write and Edit tools refused, as a
-  Claude Code reviewer does. rlx types no line that starts with `/` or `!` into it, as Kimi
-  Code runs those as its own commands, and says so. Its sessions count in `rlx fleet top`, `rlx
-  metrics` and `rlx outcomes`, its tokens as included in the Kimi plan. While it is off, rlx
-  offers no Kimi Code agent or account of this kind, and `--agent kimi` is refused with the
-  command that turns it on; an agent already running stays on the board. If you ran rlx from
-  the `rc/kimi-cli` branch, 0.10.6 answers the hooks it wrote into Kimi Code's `config.toml`,
-  on or off, and `rlx agents disconnect kimi` takes them out. Claude Code on a Kimi key is not
-  behind the switch. [Kimi Code (native)](docs/kimi-code.md#kimi-code-native) says when to
-  choose which, and how to set it up.
+  starts on K3.1 Pro where the account's Kimi Code lists it, else on Kimi Code's own default,
+  thinking as its Kimi Code home is set to or else at the model's default, in Kimi Code's
+  *Never Ask* mode, so it can work through a task with no one watching; the dialog's Model and
+  Permission fields, `--model` and `--permission-mode` change that. A reviewer runs with its
+  Write and Edit tools refused, as a Claude Code reviewer does. rlx types no line that starts
+  with `/` or `!` into it, as Kimi Code runs those as its own commands, and says so. Its
+  sessions count in `rlx fleet top`, `rlx metrics` and `rlx outcomes`, its tokens as included
+  in the Kimi plan. While it is off, rlx offers no Kimi Code agent or account of this kind, and
+  `--agent kimi` is refused with the command that turns it on; an agent already running stays
+  on the board. If you ran rlx from the `rc/kimi-cli` branch, 0.10.6 answers the hooks it wrote
+  into Kimi Code's `config.toml`, on or off, and `rlx agents disconnect kimi` takes them out.
+  Claude Code on a Kimi key is not behind the switch. [Kimi Code
+  (native)](docs/kimi-code.md#kimi-code-native) says when to choose which, and how to set it
+  up.
 - **A native Kimi Code agent asks you before a force push, a remote branch, tag or repository
   deleted, or a pull request merged (experimental).** In each Kimi Code mode that asks, Kimi
   Code shows its own approval with the command. In *Never Ask*, where nobody would answer, rlx
@@ -113,9 +117,9 @@ its input box. The app shows no AISquare sign-in for now; `rlx login` still work
 - **Agents stop processes only by PID.** A Claude Code agent rlx starts is refused a command
   that stops processes by name or pattern, that stops every process you own, or that stops a
   process group not its own, and is told the way that works: `kill <pid>`, after checking its
-  command line. Where rlx cannot read which program a command runs or what it would stop, it
-  refuses too. Its role's instructions say the same, and so do a Codex agent's. It is a check
-  for an agent's mistakes, not a sandbox, and your own Claude Code sessions are untouched.
+  command line. Where what rlx cannot read could make a command one of these, it refuses too.
+  Its role's instructions say the same, and so do a Codex agent's. It is a check for an agent's
+  mistakes, not a sandbox, and your own Claude Code sessions are untouched.
 - **The app no longer shows the AISquare sign-in, for now:** AISquare's login is moving to a
   new service. The Accounts page opens on your coding agents' accounts, and nothing in the app
   asks you to sign in to AISquare; no setting brings it back. If you had signed in, you still
@@ -153,7 +157,7 @@ its input box. The app shows no AISquare sign-in for now; `rlx login` still work
   own, or cannot read the screen, it also names `--force`, which stops the agent as before. At
   a permission prompt or a question, a stop closes the window without typing, and says the
   agent's session-end note may be missing. rlx and its agents never type a message that starts
-  with `!`; what you type yourself in Remote is sent as written.
+  with `!` into Claude Code or Kimi Code; what you type yourself in Remote is sent as written.
 - **Claude Code 2.1.354's sessions have a cost again.** Its default model, Claude Opus 5.6, and
   Claude Sonnet 5.6 are on rlx's price list at Anthropic's list prices (the same as 5.5's), so
   `rlx fleet top`, `rlx metrics`, `rlx outcomes` and Usage & stats price their tokens. A model
