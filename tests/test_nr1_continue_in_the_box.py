@@ -269,6 +269,10 @@ def test_without_its_wording_a_line_in_the_box_is_a_draft_and_holds_the_continue
 
 CHIP = "[Pasted text #1 +42 lines]"
 """What Claude Code shows in its box for a person's long paste: never rlx's one short line."""
+FOLD = f"[Pasted Content {len(netcheck.CONTINUE_LINE)} chars]"
+"""Codex's fold of a paste the length of rlx's line, drawn in the box: the other callers' rule
+(``delivery.holds``) reads it as the line by its count, as since GS1 it reads no Claude Code
+chip."""
 
 
 class ServiceStopped(BaseException):
@@ -303,8 +307,10 @@ def test_the_typing_s_own_guard_and_left_check_never_take_a_chip_for_rlx_s_line(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The second place: ``type_line`` itself, past ``quiet_prompt_refusal``, with a chip in
-    the box. Nothing is pasted beside it and no Enter sends it. The control: with the other
-    callers' rule (``chips=True``), the chip reads as the line and its Enter is pressed."""
+    the box. Nothing is pasted beside it and no Enter sends it. Since GS1 the other callers'
+    rule (``chips=True``) refuses Claude Code's chip too. The control is a chip that rule reads
+    as the line, Codex's fold of the line's own length drawn in the box: under ``chips=True``
+    its Enter is pressed, so ``chips`` reaches the typing's own checks."""
     agent = _waiting_coder(tmux, project, when, monkeypatch)
     tmux.screens[agent.pane_id] = _box(CHIP)
 
@@ -322,10 +328,18 @@ def test_the_typing_s_own_guard_and_left_check_never_take_a_chip_for_rlx_s_line(
     assert tmux.typed == [], "nothing pasted beside the chip, no Enter on it"
     assert getattr(done, "refused", None) in (delivery.DRAFT_REFUSED, delivery.NOT_IN_BOX)
     typed(chips=True)
-    assert (agent.pane_id, "key", "Enter") in tmux.typed, "the premise: the old rule sends it"
+    assert tmux.typed == [], "GS1's rule: Claude Code's chip is a draft to every caller"
+    tmux.screens[agent.pane_id] = _box(FOLD)
+    done = typed(chips=False)
+    assert tmux.typed == [], "nor is the fold rlx's line"
+    assert getattr(done, "refused", None) in (delivery.DRAFT_REFUSED, delivery.NOT_IN_BOX)
+    typed(chips=True)
+    assert (agent.pane_id, "key", "Enter") in tmux.typed, "the premise: that rule sends it"
 
 
+@pytest.mark.parametrize("chip", [CHIP, FOLD], ids=["claude", "codex"])
 def test_a_chip_pasted_just_after_the_guard_looked_is_still_never_sent(
+    chip: str,
     tmux: FakeTmux,
     claude_on_path: Path,
     project: ProjectInfo,
@@ -335,9 +349,11 @@ def test_a_chip_pasted_just_after_the_guard_looked_is_still_never_sent(
     """The guard (``delivery.draft_guard``) looked a moment before the person's paste landed and
     saw nothing; then the box shows their chip. Each later look stands on its own:
     ``quiet_prompt_refusal``'s own read of the box finds a draft, and the typing's own check of
-    the box (the Enter-only resend) finds none of rlx's words, so nothing is pressed."""
+    the box (the Enter-only resend) finds none of rlx's words, so nothing is pressed. ``codex``:
+    a fold the other callers' rule reads as the line (:data:`FOLD`), so each look is NR1's own.
+    """
     agent = _waiting_coder(tmux, project, when, monkeypatch)
-    tmux.screens[agent.pane_id] = _box(CHIP)
+    tmux.screens[agent.pane_id] = _box(chip)
     monkeypatch.setattr(delivery, "draft_guard", lambda *args, **kwargs: None)
     refused = fleet_service.quiet_prompt_refusal(agent, ours=netcheck.CONTINUE_TEXTS, chips=False)
     assert refused == delivery.DRAFT_REFUSED

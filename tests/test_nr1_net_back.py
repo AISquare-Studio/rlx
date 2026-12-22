@@ -1329,21 +1329,33 @@ def test_a_line_that_keeps_failing_is_told_three_times_at_most(
     assert over is not None and not over.open
 
 
-CHIPS = ["[Pasted text #1 +42 lines]", "[Pasted text #3]"]
-"""What Claude Code shows in its box for a person's long paste, in place of its text."""
+CHIPS = {
+    "[Pasted text #1 +42 lines]": "\n".join(["line"] * 43),
+    "[Pasted text #3]": "x" * (delivery._CHIP_OVER + 1),
+}
+"""What Claude Code shows in its box for a person's long paste, in place of its text, and a
+text the other callers' rule reads it as (``delivery.holds``: its line breaks the chip's, or
+one line longer than ``_CHIP_OVER`` for a chip that says no lines)."""
 
 
-@pytest.mark.parametrize("chip", CHIPS)
+@pytest.mark.parametrize("chip", sorted(CHIPS))
 def test_a_paste_chip_is_never_rlx_s_continue(chip: str) -> None:
-    """rlx's continue is one short line, which Claude Code never folds into a chip: a chip in
-    the box is a person's own paste. Every other caller keeps reading a chip as its own long
-    text, as before (``chips=True``)."""
+    """rlx's continue is one short line, which no agent folds into a chip: a chip in the box is
+    a person's own paste. Since GS1 the other callers' rule (``chips=True``) reads a Claude Code
+    chip only as a long text, so not as this line either; ``chips=False`` still refuses a chip
+    that rule reads as its text, and Codex's fold of the line's own length, which it reads as
+    the line."""
     line = netcheck.CONTINUE_LINE
     assert len(line) < 80 and "\n" not in line
     assert not delivery.holds(chip, line, chips=False)
     assert not delivery.holds(f"{chip} ", line, chips=False)
-    assert not delivery.holds("[Pasted Content 49 chars]", line, chips=False), "Codex's either"
-    assert delivery.holds(chip, line), "the other callers' rule, unchanged"
+    assert not delivery.holds(chip, line), "GS1's rule: a chip is no short line either"
+    long = CHIPS[chip]
+    assert delivery.holds(chip, long), "the premise: the other callers' rule reads it as this"
+    assert not delivery.holds(chip, long, chips=False), "never one of rlx's words"
+    folded = f"[Pasted Content {len(line)} chars]"
+    assert delivery.holds(folded, line), "the premise: Codex's fold is read by its length"
+    assert not delivery.holds(folded, line, chips=False), "Codex's either"
     assert delivery.holds(line, line, chips=False), "rlx's own line still is"
 
 
@@ -1741,7 +1753,7 @@ def test_a_host_read_that_fails_drops_nothing(
     assert check.calls == 3
 
 
-@pytest.mark.parametrize("box", ["and then run the tests", CHIPS[0]], ids=["text", "chip"])
+@pytest.mark.parametrize("box", ["and then run the tests", sorted(CHIPS)[0]], ids=["text", "chip"])
 def test_a_line_that_never_arrived_beside_a_person_s_text_is_theirs_to_retry(
     board: str, clock: list[datetime], monkeypatch: pytest.MonkeyPatch, box: str
 ) -> None:
