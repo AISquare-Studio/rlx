@@ -60,6 +60,10 @@ def handle(
         # check: a subagent's `Stop` of the same number, landed first, answers the session's
         # own from the cache (its key is the number alone), and its end is recorded all the same.
         _end_turn(adapter, session_id, event)
+    if session_id and event.kind == "prompt":
+        # Before its `working`: a new turn of the session's own agent, whose subagents' hooks
+        # may set the state again (`_own_turn_closed`).
+        _open_turn(adapter, session_id)
     cacheable = bool(session_id and event.turn_id) and event.kind in {"prompt", "stop"}
     cached_key = f"agent-event:{session_id}:{event.kind}:{event.turn_id}:{event.stop_hook_active}"
     if event.kind == "prompt":
@@ -290,7 +294,17 @@ def _dispatch(
                 # end's record is in its own: either this lands first and the end's `waiting`
                 # follows it, or the end's record is here to read.
                 with store.transaction():
-                    if not _turn_over(adapter, session_id, event, store=store):
+                    if _turn_over(adapter, session_id, event, store=store):
+                        pass  # its own turn is over: the end's state stands
+                    elif _own_turn_closed(adapter, session_id, event, store):
+                        # A subagent's result landing after the session's own turn ended: its
+                        # approval answered, so a line still up clears, but to the end's
+                        # `waiting`, never back to `working` (CI's Kimi Code 2.9.0 job, the
+                        # subagent's PermissionResult ending 0.1 s after the session's Stop).
+                        current = store.get_session(session_id)
+                        if current is not None and current.state == "attention":
+                            store.touch_session(session_id, state="waiting")
+                    else:
                         store.touch_session(session_id, state="working")
                 store.renew_leases(session_id, harness_lease())
                 owed = _nudge_owed(adapter, store, session.project_id)
@@ -305,6 +319,42 @@ _TURN_ENDED = "turn-ended:"
 that has ended (``capabilities.orders_its_turns``). Kept across a resume: Kimi Code 2.9.0
 replays its turn count from the session's journal and goes on from it (turns 0 and 1, then 2
 and 3 after the resume), so a late result of the process before is still over after it."""
+
+
+_OWN_TURN_OPEN = "own-turn-open:"
+"""Store meta ``own-turn-open:<session id>``, for an agent that ``orders_its_turns``: ``1`` from
+a prompt of the session's own agent (a new turn of its own: Kimi Code installs no tool-start
+hook, so its ``UserPromptSubmit`` is the one) until its own turn's end is recorded
+(:func:`_end_turn`), then ``0``. While ``0``, a subagent's hook moves the row back to
+``working`` no more (:func:`_own_turn_closed`): a subagent runs inside a turn of the session's
+own agent, so one of its hooks landing after that turn ended is late, its hook process slower
+than the session's ``Stop`` (they run side by side, unwaited for)."""
+
+
+def _open_turn(adapter: AgentAdapter, session_id: str) -> None:
+    """Record that the session's own agent began a turn (:data:`_OWN_TURN_OPEN`). Never raises:
+    a record not written leaves the session as it was, its subagents' hooks free as before."""
+    if not adapter.capabilities.orders_its_turns:
+        return
+    with suppress(Exception), store_session() as store:
+        store.set_meta(_OWN_TURN_OPEN + session_id, "1")
+
+
+def _own_turn_closed(
+    adapter: AgentAdapter, session_id: str, event: AgentEvent, store: ContextStore
+) -> bool:
+    """Whether ``event`` is a subagent's hook (no hook of the session's own agent) landing after
+    the session's own agent ended its turn, with no prompt of its since
+    (:data:`_OWN_TURN_OPEN`): an agent that ``orders_its_turns`` alone. ``False`` for every
+    other agent, whose hooks it waits for and so come in order, for the session's own agent's
+    hooks (:func:`_turn_over` orders those by number), and wherever the record cannot be read
+    or was never written."""
+    if not adapter.capabilities.orders_its_turns or event.own_turn:
+        return False
+    try:
+        return store.get_meta(_OWN_TURN_OPEN + session_id) == "0"
+    except Exception:
+        return False
 
 
 def _ordered_turn(adapter: AgentAdapter, event: AgentEvent) -> int | None:
@@ -333,7 +383,9 @@ def _end_turn(adapter: AgentAdapter, session_id: str, event: AgentEvent) -> None
     """Record that ``event``'s turn of ``session_id`` is over, keeping the highest: only an end
     that says it is the session's own agent's (:func:`_ordered_turn`). A subagent's, whose
     number may pass the session's own turn, would have that turn's approvals read as over.
-    Never raises: a record not written costs the ordering of this one turn, never the hook."""
+    A new end closes the session's own turn too (:data:`_OWN_TURN_OPEN`), in the same
+    transaction. Never raises: a record not written costs the ordering of this one turn, never
+    the hook."""
     number = _ordered_turn(adapter, event)
     if number is None:
         return
@@ -341,6 +393,7 @@ def _end_turn(adapter: AgentAdapter, session_id: str, event: AgentEvent) -> None
         held = _last_turn_ended(store, session_id)
         if held is None or number > held:
             store.set_meta(_TURN_ENDED + session_id, str(number))
+            store.set_meta(_OWN_TURN_OPEN + session_id, "0")
 
 
 def _turn_over(

@@ -390,3 +390,181 @@ def test_knocked_out_a_late_permission_result_leaves_the_row_working(
     _ended(board, home)
     _hook(board, home, "PermissionResult", 0, decision="rejected")
     assert _state(home) == "working"
+
+
+# --- a subagent's late hook after the session's own turn ended (ci.yml 50996600539) ----------
+#
+# The red Kimi Code 2.9.0 job's hook log, the session's turn 1 asking a subagent to run a command:
+# the subagent's PermissionRequest (agent-0, its turn 0), refused; then, side by side, the
+# session's Stop (main, turn 1) from 50.336 to 51.422 and the subagent's PermissionResult
+# (agent-0, turn 0, rejected) from 50.418 to 51.536. The result landed last and wrote `working`:
+# a subagent's hook is no turn of the session's, so it was never read as over.
+
+
+def _second_turn_with_a_subagent_asking(board: Path, home: Path) -> None:  # noqa: F811
+    """The job's turns: the kickoff (0) over, the next turn's subagent asking."""
+    _hook(board, home, "SessionStart")
+    _hook(board, home, "UserPromptSubmit")
+    _ended(board, home, turn=0)
+    _hook(board, home, "UserPromptSubmit")
+    _hook(board, home, "PermissionRequest", 0, agent_id=SUBAGENT, action=ASKED)
+    assert _state(home) == "attention"
+    assert _feed(home)[-1:] == [f"Kimi Code asks for approval: {ASKED}"]
+
+
+@pytest.mark.parametrize("decision", ["rejected", "approved"])
+def test_a_subagents_answer_landing_after_the_sessions_stop_leaves_the_row_waiting(
+    board: Path,  # noqa: F811
+    decision: str,
+) -> None:
+    """The job's writes in the order they landed: the session's Stop of turn 1, the subagent's
+    own Stop, then its answer. The row stays ``waiting``; it read ``working`` for good."""
+    home = board / "k"
+    _second_turn_with_a_subagent_asking(board, home)
+    _ended(board, home, turn=1)
+    _stop(board, home, turn=0, agent=SUBAGENT)
+    _hook(board, home, "PermissionResult", 0, agent_id=SUBAGENT, decision=decision)
+    assert _state(home) == "waiting"
+
+
+def _the_jobs_interleaving(
+    board: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> str:
+    """The job's timeline, forced: the session's Stop begins (its end recorded at once) and is
+    held before its ``waiting``; the subagent's answer begins then (50.418, inside the Stop) and
+    is held before it reads anything; the Stop ends (51.422), then the answer (51.536). The
+    row's state after both."""
+    from aisquare.services import hooks as hooks_module
+
+    monkeypatch.setenv("AISQUARE_DB_BUSY_MS", "30000")
+    home = board / "k"
+    _second_turn_with_a_subagent_asking(board, home)
+    stop_in, answer_began, stop_done = threading.Event(), threading.Event(), threading.Event()
+    real_stopped = hooks_module.turn_stopped
+    real_decode = type(KIMI).decode_event
+
+    def stopped(*args: Any, **kwargs: Any) -> Any:
+        stop_in.set()
+        assert answer_began.wait(30), "the answer never began"
+        return real_stopped(*args, **kwargs)
+
+    def decode(self: AgentAdapter, payload: dict[str, Any]) -> AgentEvent | None:
+        if payload.get("hook_event_name") == "PermissionResult":
+            answer_began.set()
+            assert stop_done.wait(30), "the Stop never ended"
+        return real_decode(self, payload)
+
+    monkeypatch.setattr(hooks_module, "turn_stopped", stopped)
+    monkeypatch.setattr(type(KIMI), "decode_event", decode)
+    failures: list[BaseException] = []
+
+    def run(hook: Any, done: threading.Event | None = None) -> None:
+        try:
+            hook()
+        except BaseException as exc:  # pragma: no cover - reported below
+            failures.append(exc)
+        finally:
+            if done is not None:
+                done.set()
+
+    end = threading.Thread(target=run, args=(lambda: _stop(board, home, turn=1), stop_done))
+    end.start()
+    assert stop_in.wait(30), f"the Stop never reached its write: {failures}"
+    answer = threading.Thread(
+        target=run,
+        args=(
+            lambda: _hook(
+                board, home, "PermissionResult", 0, agent_id=SUBAGENT, decision="rejected"
+            ),
+        ),
+    )
+    answer.start()
+    end.join(30)
+    answer.join(30)
+    assert not end.is_alive() and not answer.is_alive(), "a hook never ended"
+    assert not failures, failures
+    return str(_state(home))
+
+
+def test_the_jobs_own_interleaving_leaves_the_row_waiting(
+    board: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ci.yml 50996600539's Kimi Code job, replayed in its order: the session's Stop of turn 1
+    and the subagent's refused answer side by side, the answer ending last. ``waiting``."""
+    assert _the_jobs_interleaving(board, monkeypatch) == "waiting"
+
+
+def test_knocked_out_the_jobs_interleaving_leaves_the_row_working(
+    board: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same, with the closed own turn never read: the job's failure, ``working``."""
+    monkeypatch.setattr(agent_events, "_own_turn_closed", lambda *args, **kwargs: False)
+    assert _the_jobs_interleaving(board, monkeypatch) == "working"
+
+
+def test_a_subagents_answer_while_the_sessions_turn_runs_sets_working_as_before(
+    board: Path,  # noqa: F811
+) -> None:
+    """The session's own turn still open: its subagent's answer sets ``working``, as it always
+    did, and the turn's Stop then ``waiting``."""
+    home = board / "k"
+    _second_turn_with_a_subagent_asking(board, home)
+    _hook(board, home, "PermissionResult", 0, agent_id=SUBAGENT, decision="approved")
+    assert _state(home) == "working"
+    _ended(board, home, turn=1)
+
+
+def test_a_subagents_late_approval_still_shows_and_its_answer_clears_it_to_waiting(
+    board: Path,  # noqa: F811
+) -> None:
+    """A subagent's approval landing after the session's own turn ended is still shown: an
+    approval is never dropped. Its answer then clears the line, to the end's ``waiting``, never
+    back to ``working``."""
+    home = board / "k"
+    _hook(board, home, "SessionStart")
+    _hook(board, home, "UserPromptSubmit")
+    _ended(board, home, turn=0)
+    _hook(board, home, "UserPromptSubmit")
+    _ended(board, home, turn=1)
+    _hook(board, home, "PermissionRequest", 0, agent_id=SUBAGENT, action=ASKED)
+    assert _state(home) == "attention"
+    assert _feed(home)[-1:] == [f"Kimi Code asks for approval: {ASKED}"]
+    _hook(board, home, "PermissionResult", 0, agent_id=SUBAGENT, decision="rejected")
+    assert _state(home) == "waiting"
+
+
+def test_the_next_prompt_opens_a_turn_whose_subagents_set_working_again(
+    board: Path,  # noqa: F811
+) -> None:
+    """Only a new turn of the session's own agent opens it again: its prompt. Then its
+    subagent's approval and answer set the state as ever."""
+    home = board / "k"
+    _second_turn_with_a_subagent_asking(board, home)
+    _ended(board, home, turn=1)
+    _hook(board, home, "PermissionResult", 0, agent_id=SUBAGENT, decision="rejected")
+    assert _state(home) == "waiting"
+    _hook(board, home, "UserPromptSubmit")
+    assert _state(home) == "working"
+    _hook(board, home, "PermissionRequest", 1, agent_id=SUBAGENT, action=ASKED)
+    assert _state(home) == "attention"
+    _hook(board, home, "PermissionResult", 1, agent_id=SUBAGENT, decision="approved")
+    assert _state(home) == "working"
+
+
+def test_claude_code_and_codex_subagents_are_as_before(board: Path) -> None:  # noqa: F811
+    """Claude Code and Codex wait for their hooks, which so come in order: no turn of theirs is
+    opened or closed, and a subagent's result is never read as late, whatever the record says."""
+    with store_session() as store:
+        for other in ("claude-code", "codex"):
+            adapter = get_adapter(other)
+            store.set_meta(agent_events._OWN_TURN_OPEN + "s-" + other, "0")
+            late = AgentEvent("tool_done", SESSION, turn_id="0", own_turn=False)
+            assert not agent_events._own_turn_closed(adapter, "s-" + other, late, store)
+    for other in ("claude-code", "codex"):
+        agent_events._open_turn(get_adapter(other), "s2-" + other)
+    with store_session() as store:
+        assert store.get_meta(agent_events._OWN_TURN_OPEN + "s2-claude-code") is None
+        assert store.get_meta(agent_events._OWN_TURN_OPEN + "s2-codex") is None
