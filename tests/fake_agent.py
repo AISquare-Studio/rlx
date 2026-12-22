@@ -346,6 +346,9 @@ class FakeTranscript:
             for path in (home / "threads").glob("*.log"):
                 yield path.stem, path
 
+    def compressed(self, home: Path) -> Iterator[Path]:
+        return iter(())  # its threads stay as they were written
+
     def opening(self, file: Path) -> tuple[str | None, str | None]:
         # A ``begin`` record names its ``dir``; the first ``heard`` is what the human typed.
         where: str | None = None
@@ -1021,7 +1024,14 @@ class FakeAgentAdapter:
         return None if "--preamble" in args else ["--preamble", text]
 
     def headless_call(
-        self, schema: Path, out: Path, model: str | None, *, home: Path, cwd: Path
+        self,
+        schema: Path,
+        out: Path,
+        model: str | None,
+        *,
+        home: Path,
+        cwd: Path,
+        version: str | None = None,
     ) -> list[str] | None:
         # Its `ask` takes the schema's file, keeps nothing, runs no hook, and prints the answer.
         model_args = ["--model", model] if model else []

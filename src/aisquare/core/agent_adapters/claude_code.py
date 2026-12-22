@@ -1,5 +1,6 @@
 """Claude Code's native integration vocabulary."""
 
+import json
 import os
 import re
 from collections.abc import Mapping, Sequence
@@ -14,14 +15,21 @@ from aisquare.core.agent_adapters.claude_screen import (
     background_tasks,
     box_drawn,
     box_idle,
+    box_unsafe,
+    dialog_doubted,
     input_text,
     modal_showing,
     picker_opened,
     prompt_showing,
     raised_dialog,
+    shown_rows,
     suspended_showing,
 )
-from aisquare.core.agent_adapters.claude_shared import SHARE_PARTS, ClaudeSharedMemory
+from aisquare.core.agent_adapters.claude_shared import (
+    SHARE_PARTS,
+    ClaudeSharedMemory,
+    settings_json,
+)
 from aisquare.core.agent_adapters.mcp_servers import ClaudeCodeMcp
 from aisquare.core.agent_adapters.types import (
     AgentCapabilities,
@@ -153,6 +161,22 @@ class ClaudeCodePlugin:
         return agents.claude_plugin_command(verb, config_dir, scope=scope, project=project)
 
 
+#: The tools whose input is a shell command, which rlx's kill guard reads before they run
+#: (:meth:`ClaudeCodeAdapter.kill_guard_settings`): Bash, and Monitor, which runs its
+#: ``command`` in the same shell environment.
+KILL_GUARD_MATCHER = "Bash|Monitor"
+#: The module the guard runs as (``python -P -m``): the standard library alone, no CLI.
+KILL_GUARD_MODULE = "aisquare.core.kill_guard"
+#: How long Claude Code gives the guard; it answers in well under a second (one ``ps`` at most).
+KILL_GUARD_TIMEOUT_SECONDS = 10
+#: The note a launch whose own arguments carry ``--settings`` prints (PK1): the hook rides in
+#: rlx's ``--settings``, which Claude Code reads once, so it is withheld, and the deny rules
+#: in ``--disallowedTools`` alone keep ``pkill`` and ``killall`` out.
+KILL_GUARD_WITHHELD = (
+    "kill guard hook withheld: the launch gives settings of its own (its deny rules stand)"
+)
+
+
 #: What ``skill_listing = "names"`` passes Claude Code: every skill description cut to one
 #: character, every name kept. ``skillListingBudgetFraction`` at its smallest (it takes any
 #: fraction above 0) cut the first request by 41 tokens on Claude Code 2.1.309; this, 2,121.
@@ -257,6 +281,9 @@ class ClaudeCodeAdapter:
         picker_on_screen=picker_opened,
         suspended_on_screen=suspended_showing,
         background_on_screen=background_tasks,
+        shown_on_screen=shown_rows,
+        unsafe_on_screen=box_unsafe,
+        doubted_on_screen=dialog_doubted,
     )
     #: ``--model`` alone: Claude Code has no ``-m`` ("unknown option '-m'").
     model_flags: tuple[str, ...] = (harness.MODEL_FLAG,)
@@ -754,8 +781,10 @@ class ClaudeCodeAdapter:
         """ONE ``--disallowedTools`` token, sorted: the role's deny set
         (``harness.denied_for``) plus every ``--disallowedTools`` already in ``args``, so
         what the operator typed (or a fleet ``extra_args``) is never handed back; and for
-        ``skill_listing = "names"``, :data:`SKILL_NAMES_SETTINGS`, unless ``args`` already
-        carry ``--settings``, which is never merged blindly (P1 WS-1, #280). A launch at
+        ``skill_listing = "names"``, :data:`SKILL_NAMES_SETTINGS`, and rlx's kill guard
+        (:meth:`kill_guard_settings`, PK1), in one ``--settings``, unless ``args`` already
+        carry ``--settings``, which is never merged blindly (P1 WS-1, #280): then both are
+        withheld, with a note each, and the deny rules alone stand. A launch at
         ultracode effort (``effort``, as ``team spawn`` resolves it, or ``--effort`` in
         ``args``) keeps ``Workflow``: ultracode IS xhigh plus workflow orchestration, which
         the default deny would have turned off without a word (review of #311). For a
@@ -777,13 +806,37 @@ class ClaudeCodeAdapter:
             notes.append("Workflow kept: effort ultracode orchestrates workflows")
         denied |= split_denied_tools(args)[0]
         flags = [f"--disallowedTools={' '.join(sorted(denied))}"] if denied else []
-        if listing == "names" and _flag_value(args, "--settings") is not None:
-            notes.append("skill_listing withheld: --settings already given")
-        elif listing == "names":
-            flags += ["--settings", SKILL_NAMES_SETTINGS]
+        if _flag_value(args, "--settings") is not None:
+            if listing == "names":
+                notes.append("skill_listing withheld: --settings already given")
+            notes.append(KILL_GUARD_WITHHELD)
+        else:
+            settings: dict[str, Any] = {}
+            if listing == "names":
+                settings.update(json.loads(SKILL_NAMES_SETTINGS))
+            settings.update(self.kill_guard_settings())
+            flags += ["--settings", settings_json(settings)]
         return harness.ToolPolicy(
             args=flags, notes=notes, denied=sorted(denied), skill_listing=listing, applied=True
         )
+
+    def kill_guard_settings(self) -> dict[str, Any]:
+        """The ``PreToolUse`` hook that keeps a fleet agent from ending other agents' processes
+        (PK1, :mod:`aisquare.core.kill_guard`): before each Bash or Monitor command, this
+        interpreter runs the guard, which refuses ``pkill``, ``killall`` and ``kill`` of a group
+        or of ``-1``, through wrappers and inside ``sh -c`` strings, where the deny rules do not
+        reach. In the launch's own ``--settings`` and never the account's ``settings.json``, so
+        it is a fleet agent's alone: a person's own session on that account runs without it.
+        The guard reads the agent's pid from :attr:`AgentCapabilities.pid_env`."""
+        from aisquare.core import agents, selfcli
+        from aisquare.core.kill_guard import PID_ENV_FLAG
+
+        argv = selfcli.argv_for([], module=KILL_GUARD_MODULE)
+        if self.capabilities.pid_env:
+            argv += [PID_ENV_FLAG, self.capabilities.pid_env]
+        command = " ".join(agents.quote_for_hook(part) for part in argv)
+        hook = {"type": "command", "command": command, "timeout": KILL_GUARD_TIMEOUT_SECONDS}
+        return {"hooks": {"PreToolUse": [{"matcher": KILL_GUARD_MATCHER, "hooks": [hook]}]}}
 
     def model_args(self, model: str | None, effort: str | None) -> list[str]:
         self.validate(model, effort)
@@ -967,7 +1020,14 @@ class ClaudeCodeAdapter:
         return [SYSTEM_PROMPT_FLAG, str(block)]
 
     def headless_call(
-        self, schema: Path, out: Path, model: str | None, *, home: Path, cwd: Path
+        self,
+        schema: Path,
+        out: Path,
+        model: str | None,
+        *,
+        home: Path,
+        cwd: Path,
+        version: str | None = None,
     ) -> list[str] | None:
         """``-p`` with ``--json-schema`` (the text of ``schema``, which it reads, ``OSError``
         when it cannot) and ``--output-format json``, isolated as the model probe is: no

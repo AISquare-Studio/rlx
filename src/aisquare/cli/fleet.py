@@ -1541,6 +1541,46 @@ def attach(project: ProjectRef = None) -> None:
         )
 
 
+@app.command("peek")
+def fleet_peek(
+    label: Annotated[str, typer.Argument(help="The agent's label, e.g. coder-1.")],
+    lines: Annotated[
+        int,
+        typer.Option(
+            "--lines",
+            "-n",
+            min=1,
+            max=fleet_service.PEEK_MAX,
+            help="How many of its last rows to print.",
+        ),
+    ] = fleet_service.PEEK_LINES,
+    project: ProjectRef = None,
+) -> None:
+    """Print the last rows of an agent's pane, read only (nothing is typed).
+
+    Text Claude Code draws in its input box itself, faint or grey, prints as what it is:
+    (Claude Code suggests: "…", not typed) for its suggested next prompt, (Claude Code's
+    hint: "…", not typed) for a hint. It is not the owner's words, and a plain capture of the
+    pane cannot tell it from text someone typed. Where rlx cannot tell them apart on a
+    screen, it says so.
+    """
+    target = _project(project)
+    try:
+        seen = fleet_service.peek(target, label, lines)
+    except fleet_service.FleetError as exc:
+        _fail_fleet(exc)
+    if get_state().json_output:
+        typer.echo(
+            json.dumps({"label": seen.agent.label, "lines": seen.lines, "unread": seen.unread})
+        )
+        return
+    console = stdout_console()
+    for row in seen.lines:
+        console.print(row, markup=False, highlight=False, emoji=False, soft_wrap=True)
+    if seen.unread is not None:
+        typer.echo(f"{seen.unread}.", err=True)
+
+
 def _reap_finished(target: ProjectInfo | None, *, dry_run: bool) -> None:
     """``fleet reap --finished``: every auto-stoppable worker, stopped when it has finished
     (P2-W1b, #283). A person asked, so it stops them with ``[fleet] auto_stop_finished``

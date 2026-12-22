@@ -304,7 +304,7 @@ ALLOWED: dict[str, str] = {
     "services/fleet.py::_restart_prompt": "agent: the restarted agent's first prompt",
     "services/fleet.py::_resume_prompt": "agent: the moved agent's first prompt",
     "services/fleet.py::_tell": "data: returns the command line; its callers wrap it",
-    "services/fleet.py::pause_agent": (
+    "services/fleet.py::_say_paused": (
         "agent: a stored board event (agent_paused); asq's board drops its tail (watch.shown_text)"
     ),
     "services/handoff.py::HandoffBrief._tail": "agent: the brief the agent taking over reads",
@@ -383,6 +383,7 @@ ALLOWED: dict[str, str] = {
     "services/remote_server.py::remote_install_hint": (
         "data: returns the install line; its callers wrap it"
     ),
+    "services/revive.py::first_line": "agent: the first prompt of an agent rlx brought back",
     "services/share/maker.py::first_message": (
         "agent: Your week's agent's brief, the two commands it may run (SHR1)"
     ),

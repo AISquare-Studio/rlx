@@ -31,6 +31,10 @@ only when rlx itself failed and a person has to act; waiting is never a need. Th
   no live manager to take it (RA6, ``FleetAgentStatus.not_restarted``): its ended row stays in
   the listing while it needs the person, so Restart has a row. It clears when a row of its
   label starts again, its task closes, or an hour after its end.
+- ``killed_again`` (PK1): an agent a signal from outside rlx ended again within 10 minutes of
+  rlx bringing it back (``FleetAgentStatus.killed_again``, ``services.revive``): left for the
+  person, its row where *Restart (resume)* is. The first such death raises nothing while rlx
+  brings it back (``FleetAgentStatus.reviving``): rlx acts, not the person.
 - ``lost`` (RA4): an agent whose pane is gone, or out of reach on another tmux server
   (``FleetAgentStatus.held``).
 - ``crashed`` (RA4): an agent whose process exited with a failing status, its window still
@@ -84,6 +88,7 @@ WAITING = "waiting"
 FAILED = "failed"
 HANDOVER = "handover"
 NOT_RESTARTED = "not_restarted"
+KILLED_AGAIN = "killed_again"
 LOST = "lost"
 CRASHED = "crashed"
 MANAGER_DOWN = "manager_down"
@@ -98,18 +103,21 @@ KINDS: tuple[str, ...] = (
     CRASHED,
     HANDOVER,
     NOT_RESTARTED,
+    KILLED_AGAIN,
 )
 """Every kind of need, in the order the lane lists them: the project's first, a whole fleet
 being the larger failure."""
 
-AGENT_KINDS: frozenset[str] = frozenset({WAITING, FAILED, HANDOVER, NOT_RESTARTED, LOST, CRASHED})
+AGENT_KINDS: frozenset[str] = frozenset(
+    {WAITING, FAILED, HANDOVER, NOT_RESTARTED, KILLED_AGAIN, LOST, CRASHED}
+)
 """The kinds one fleet row raises (:func:`agent_need`): what the sidebar's :data:`MARK` shows."""
 
 PROJECT_KINDS: frozenset[str] = frozenset({MANAGER_DOWN, FLEET_DOWN})
 """The kinds a project raises, one row for it whatever its rows say (:func:`agent_needs`)."""
 
 RINGS: frozenset[str] = frozenset(
-    {WAITING, FAILED, NOT_RESTARTED, LOST, CRASHED, MANAGER_DOWN, FLEET_DOWN}
+    {WAITING, FAILED, NOT_RESTARTED, KILLED_AGAIN, LOST, CRASHED, MANAGER_DOWN, FLEET_DOWN}
 )
 """The kinds whose arrival sounds the terminal bell (:func:`rings`), once per flip: rlx failed
 and a person must act. A failed hand-over at a usage limit counts in the card's :data:`MARK` and
@@ -209,6 +217,10 @@ def agent_need(status: FleetAgentStatus, *, now: datetime | None = None) -> str 
         return HANDOVER
     if status.not_restarted:
         return NOT_RESTARTED
+    if status.killed_again:
+        return KILLED_AGAIN
+    if status.reviving:
+        return None  # rlx brings it back within seconds: nothing for the person to do
     failed = _failure(status)
     if failed is None or _moving(status, now):
         return None
@@ -318,6 +330,12 @@ def not_restarted_said(label: str) -> str:
     return f"{label} didn't restart: open it to restart it"
 
 
+def killed_again_said(label: str) -> str:
+    """What the lane says of an agent killed again soon after rlx brought it back (PK1): its row
+    is where *Restart (resume)* is. As short as :func:`not_restarted_said`'s."""
+    return f"{label} was killed again: open it to resume it"
+
+
 def handover_said(
     label: str, *, no_room: bool, room_at: datetime | None, now: datetime | None = None
 ) -> str:
@@ -381,6 +399,8 @@ def agent_said(status: FleetAgentStatus, kind: str, *, now: datetime | None = No
         )
     if kind == NOT_RESTARTED:
         return not_restarted_said(label)
+    if kind == KILLED_AGAIN:
+        return killed_again_said(label)
     return waiting_said(status)
 
 

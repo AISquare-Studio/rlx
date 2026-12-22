@@ -3141,7 +3141,15 @@ def _siblings_hiding_hooks(adapter: AgentAdapter) -> list[Path]:
 
 
 def _live_fleet_agents() -> tuple[tuple[_LiveRow, ...], str | None]:
-    """The fleet's live rows (:class:`_LiveRow`), or why they could not be read.
+    """The fleet's live rows (:class:`_LiveRow`), or why they could not be read
+    (:func:`_live_fleet_rows`, its projects' roots left out)."""
+    rows, _roots, error = _live_fleet_rows()
+    return rows, error
+
+
+def _live_fleet_rows() -> tuple[tuple[_LiveRow, ...], tuple[str | None, ...], str | None]:
+    """The fleet's live rows (:class:`_LiveRow`), each one's project root beside it in a
+    tuple of its own, or why they could not be read.
 
     Read with a plain ``query_only`` connection, never through ``store_session``:
     that runs ``ensure_home`` (recreating ``cache/`` and ``log/``) and migrates
@@ -3155,13 +3163,13 @@ def _live_fleet_agents() -> tuple[tuple[_LiveRow, ...], str | None]:
     database = paths.db_path()
     try:
         if not database.is_file() or database.stat().st_size == 0:
-            return (), None
+            return (), (), None
     except OSError as exc:
-        return (), str(exc)
+        return (), (), str(exc)
     try:
         connection = sqlite3.connect(str(database), timeout=2.0)
     except sqlite3.Error as exc:
-        return (), str(exc) or type(exc).__name__
+        return (), (), str(exc) or type(exc).__name__
     try:
         connection.execute("PRAGMA query_only = ON")
         for recorded in _RECORDED:
@@ -3174,10 +3182,10 @@ def _live_fleet_agents() -> tuple[tuple[_LiveRow, ...], str | None]:
             break
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc):
-            return (), None  # a store from before the fleet: nothing can be live
-        return (), str(exc) or type(exc).__name__
+            return (), (), None  # a store from before the fleet: nothing can be live
+        return (), (), str(exc) or type(exc).__name__
     except sqlite3.Error as exc:
-        return (), str(exc) or type(exc).__name__
+        return (), (), str(exc) or type(exc).__name__
     finally:
         connection.close()
     shown = _shown_as(tuple((label, root) for label, _, root, *_ in rows))
@@ -3193,6 +3201,7 @@ def _live_fleet_agents() -> tuple[tuple[_LiveRow, ...], str | None]:
             )
             for label, socket_name, root, created, path, booted, started in rows
         ),
+        tuple(root for _, _, root, *_ in rows),
         None,
     )
 
@@ -3274,6 +3283,20 @@ def running_fleet() -> tuple[tuple[str, ...], int, str | None]:
     """
     live, unlistened, fleet_error = _fleet_answers()
     return tuple(label for label, _ in live), unlistened, fleet_error
+
+
+def running_fleet_tally() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """:func:`running_fleet`'s agents, and the project root of each beside it: what the menu
+    bar's *Quit rlx and stop agents* and *Restart agents* count in their question (QR1). The
+    same read and the same rule: a fleet that cannot be read counts none."""
+    rows, roots, _error = _live_fleet_rows()
+    reads = SocketReads()
+    live = [
+        (row[0], root)
+        for row, root in zip(rows, roots, strict=True)
+        if _may_run(row, reads) is not None
+    ]
+    return tuple(label for label, _ in live), tuple(root or "" for _, root in live)
 
 
 def running_remote() -> str | None:

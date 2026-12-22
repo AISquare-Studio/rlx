@@ -30,10 +30,12 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
@@ -405,6 +407,115 @@ def test_a_worker_refused_the_pth_goes_on_when_another_placed_it_whole(
     assert sorted(path.name for path in placing.parent.iterdir()) == [guard.PTH_NAME]
 
 
+def test_a_worker_refused_with_no_pth_there_yet_tries_again(
+    placing: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal is no word on the ``.pth``: a sibling's rename still under way leaves nothing to
+    read. Looked for once, the line was not there, and 2240 tests of one worker errored (WG1)."""
+    real = os.replace
+    tried: list[str | os.PathLike[str]] = []
+
+    def replace(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+        if Path(target) == placing:
+            tried.append(target)
+            if len(tried) == 1:
+                raise PermissionError(13, "Access is denied")
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", replace)
+    conftest._place_network_guard_pth()
+    assert placing.read_text(encoding="utf-8") == guard.pth_line(NETWORK_GUARD_BOOT)
+    assert len(tried) == 2
+    assert sorted(path.name for path in placing.parent.iterdir()) == [guard.PTH_NAME]
+
+
+WORKERS = 4
+
+
+def _wait_for(marks: Path, pattern: str, count: int) -> None:
+    until = time.monotonic() + 60
+    while len(list(marks.glob(pattern))) < count:
+        assert time.monotonic() < until, f"{count} {pattern} never came"
+        time.sleep(0.001)
+
+
+def _refuse_as_windows_does(pth: Path, marks: Path, me: str) -> None:
+    """In this process, what Windows does to a worker while a sibling's rename over ``pth`` is
+    under way: its own is refused, and so is a read. The rename lasts until every sibling has
+    been refused both, so each of them meets it."""
+    replace, read_text = os.replace, Path.read_text
+    renaming = marks / "renaming"
+    refused: list[bool] = []
+
+    def replacing(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+        if Path(target) != pth:
+            replace(source, target)
+            return
+        try:
+            renaming.mkdir()
+        except FileExistsError:
+            refused.append(True)
+            raise PermissionError(13, "Access is denied") from None
+        try:
+            _wait_for(marks, "refused-*", WORKERS - 1)
+            replace(source, target)
+        finally:
+            renaming.rmdir()
+
+    def reading(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path == pth and renaming.exists():
+            if refused:
+                (marks / f"refused-{me}").touch()
+            raise PermissionError(13, "Permission denied")
+        return read_text(path, *args, **kwargs)
+
+    setattr(os, "replace", replacing)  # noqa: B010 - this process is the test's own child
+    setattr(Path, "read_text", reading)  # noqa: B010
+
+
+def _place_beside_the_others(root: str, me: str) -> None:
+    """One worker of :func:`test_workers_that_place_the_pth_at_once_all_go_on`, in a process of
+    its own: in each round's folder it places the ``.pth`` as the other workers do."""
+    for race in sorted(Path(root).iterdir()):
+        pth = race / "site-packages" / guard.PTH_NAME
+        setattr(conftest, "network_guard_pth", lambda pth=pth: pth)  # noqa: B010
+        setattr(conftest, "run_owns_the_venv", lambda: True)  # noqa: B010
+        if sys.platform != "win32":
+            _refuse_as_windows_does(pth, race, me)
+        (race / f"ready-{me}").touch()
+        _wait_for(race, "ready-*", WORKERS)
+        conftest._place_network_guard_pth()
+
+
+def test_workers_that_place_the_pth_at_once_all_go_on(tmp_path: Path) -> None:
+    """xdist's workers, each a process: whichever of them Windows refuses, none fails and the line
+    is there, whole (WG1). On Windows the refusals are its own, over many rounds; elsewhere a
+    rename is never refused, so each process is refused as Windows would (one round)."""
+    races = tmp_path / "races"
+    for number in range(25 if sys.platform == "win32" else 1):
+        (races / f"{number:02}" / "site-packages").mkdir(parents=True)
+    code = f"import sys; from {__name__} import _place_beside_the_others as p; p(*sys.argv[1:])"
+    workers = [
+        subprocess.Popen(
+            [sys.executable, "-c", code, str(races), str(me)],
+            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        for me in range(WORKERS)
+    ]  # fmt: skip
+    try:
+        said = [worker.communicate(timeout=120)[0] for worker in workers]
+    finally:
+        for worker in workers:
+            worker.kill()
+            worker.wait()
+    assert [(worker.returncode, text) for worker, text in zip(workers, said, strict=True)] == (
+        [(0, "")] * WORKERS
+    )
+    for race in races.iterdir():
+        placed = race / "site-packages" / guard.PTH_NAME
+        assert placed.read_text(encoding="utf-8") == _LINE
+
+
 _LINE = guard.pth_line(NETWORK_GUARD_BOOT)
 #: What a ``.pth`` may hold that is not exactly this run's line. Each still fails the run: the
 #: line is whole or it is not the line (review of #746, minor 1).
@@ -432,12 +543,13 @@ def test_a_refused_pth_that_is_missing_or_wrong_still_fails_the_run(
     found: str | None, already: bool, placing: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Tolerated only when the line is in place, whole: a ``.pth`` missing, or holding anything
-    else, would leave a ``-E`` child unguarded, so the refusal still stands. Found there already
-    (the first read), or placed by a sibling just before the refusal (the read after it). The
-    staged copy goes all the same."""
+    else, would leave a ``-E`` child unguarded, so a refusal that lasts still stands. Found there
+    already (the first read), or placed by a sibling just before the refusal (the read after it).
+    The staged copy goes all the same."""
     if found is not None and already:
         placing.write_text(found, encoding="utf-8")
     _refused(placing, monkeypatch, sibling=None if already else found)
+    monkeypatch.setattr(conftest, "_PTH_REFUSED_FOR", 0.1)
     with pytest.raises(PermissionError):
         conftest._place_network_guard_pth()
     assert sorted(path.name for path in placing.parent.iterdir()) == (

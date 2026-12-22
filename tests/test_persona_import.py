@@ -762,6 +762,31 @@ def test_the_manager_engine_on_codex_runs_exec_and_reads_the_draft_from_its_outp
     assert progress[0] == "manager engine: codex (Codex headless, up to 180 s)"
 
 
+@pytest.mark.parametrize(
+    ("version", "hooks_off"),
+    [("0.177.4", ["--disable", "hooks"]), ("0.128.0", ["-c", "features.hooks=false"])],
+)
+def test_the_manager_engine_tells_codex_to_run_no_hooks_as_its_version_takes_it(
+    version: str,
+    hooks_off: list[str],
+    engines: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The version its install says (npm's ``package.json``) reaches the call (FU5)."""
+    stub = _codex_manager(monkeypatch, tmp_path)
+    stub.parent.mkdir()
+    (stub.parent / "package.json").write_text(json.dumps({"version": version}), encoding="utf-8")
+    runs = _runs(monkeypatch, _Completed(0))
+    runs.on_start = _codex_answers(DRAFT)
+
+    _import(str(_notes(tmp_path)), engine="manager")
+
+    [(argv, _)] = runs.calls
+    at = argv.index("read-only") + 1
+    assert argv[at : at + 2] == hooks_off, argv
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the stub codex is a POSIX shell script")
 def test_persona_import_engine_manager_runs_a_stub_codex_the_manager_is_bound_to(
     engines: None, runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -853,7 +878,14 @@ def test_a_manager_whose_agent_has_no_headless_call_is_a_reason_for_the_ladder(
 
     class _NoCall(FakeAgentAdapter):
         def headless_call(
-            self, schema: Path, out: Path, model: str | None, *, home: Path, cwd: Path
+            self,
+            schema: Path,
+            out: Path,
+            model: str | None,
+            *,
+            home: Path,
+            cwd: Path,
+            version: str | None = None,
         ) -> list[str] | None:
             return None
 

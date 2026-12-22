@@ -111,7 +111,7 @@ from aisquare.core.config import (
     replacing_the_former_reviewer_default_first,
 )
 from aisquare.core.ids import new_agent_id
-from aisquare.core.locking import holding
+from aisquare.core.locking import acquire, holding, open_lock_file
 from aisquare.core.places import APP_SETTINGS
 from aisquare.core.process_table import PaneProcesses
 from aisquare.core.spawn import TMP_KEY_ENV, git_env, untraced_env
@@ -168,6 +168,7 @@ from aisquare.services import (
     agent_tmp,
     auto_mode,
     autostop,
+    come_back,
     delivery,
     explainability_ops,
     handoff,
@@ -175,6 +176,8 @@ from aisquare.services import (
     manager_seat,
     model_memory,
     pane_idle,
+    quit_words,
+    revive,
     suspended,
 )
 from aisquare.services import claude_accounts as claude_accounts_service
@@ -337,6 +340,16 @@ class NoSuchAgent(FleetError):
     """No live agent with that label in this project."""
 
 
+class RevivesHeld(FleetError):
+    """A revive's start (``spawned_by`` :data:`revive.ACTOR <aisquare.services.revive.ACTOR>`)
+    while revives are held (``revive.held_now``): a shutdown or rlx's quit is taking the agents
+    down. Nothing was started; ``why`` is the hold's."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(f"not brought back: {why}")
+        self.why = why
+
+
 class CapacityRefused(FleetError):
     """A spawn the machine has no room for (#283): ``code`` says which limit.
 
@@ -405,6 +418,18 @@ class EndedMeanwhile(NoSuchAgent):
     Still a :class:`NoSuchAgent` to ``shutdown``, which reads it as a row that went away;
     :func:`bulk` must not read it as an agent it left alone (review of #266, round 3).
     """
+
+
+class ExitHeld(FleetError):
+    """A stop typed no exit command into the agent's pane, and killed nothing, because its
+    input box holds what the exit command would join or run (:func:`_exit_held`): a draft, or
+    Claude Code's shell mode, at any height; or rlx cannot read where it would go, no input box
+    found on its screen. Its message says what and the way on ("send or clear it, then try
+    again": the stop, the pause, the restart or the switch that held; ``--force`` where rlx
+    cannot read the box); the row stays live. Every stop that is not ``--force`` holds so, the
+    owner's and the automatic ones (pause, restart, a hand-over, ``shutdown``) alike: the
+    owner's unsent words are never typed over, and no window is killed in place of the exit
+    while they may stand (GS1's review, rounds 3 and 5)."""
 
 
 class FleetInterrupted(FleetError):
@@ -764,6 +789,10 @@ class ShutdownReport:
     that the rest of the fleet was left as it was. Rows before it are ended and
     their claims released, committed row by row, so the report is owed even
     then — it travels on :class:`FleetInterrupted` (round 5)."""
+    coming_back: bool = False
+    """The agents it ends come back (``shutdown``'s ``coming_back``), so no claim of theirs is
+    released, and no exit announced: offered to the board, the task of an agent that returns to
+    it went to another."""
     late_scan_failed: str | None = None
     """Why the final re-read of live rows did not happen (a store that refused).
     A scan that did not run cannot vouch for anything, so every project in the
@@ -1032,6 +1061,11 @@ class PlacedPane:
         Code's folder-trust question is read off (``claude_sharing.shows_trust_prompt``)."""
         return list(self.server().capture(self.pane_id).lines)
 
+    def history(self, rows: int) -> list[str]:
+        """Up to ``rows`` rows above its screen, then the screen, each with its escapes, in one
+        frame (``TmuxServer.capture_history``): what :func:`peek` reads."""
+        return list(self.server().capture_history(self.pane_id, history=rows).lines)
+
     def kill(self) -> None:
         self.server().kill_window(self.pane_id)
 
@@ -1039,6 +1073,18 @@ class PlacedPane:
         """Send the one tmux ``key`` (``Escape``), no text: a dialog's own key
         (:func:`_dismissed`). Raises ``TmuxError`` as the tmux call does."""
         self.server().send_keys(self.pane_id, key)
+
+    def start_command(self) -> str:
+        """The command tmux started in it (``#{pane_start_command}``). Raises ``TmuxError`` as
+        the tmux call does."""
+        return self.server().run(
+            "display-message", "-p", "-t", self.pane_id, "#{pane_start_command}"
+        )
+
+    def erase(self, typed: str) -> None:
+        """Take back ``typed``, read unsent in the agent's input box, one Backspace for each
+        character (:func:`undo_a_cut_off_stop`). Raises ``TmuxError`` as the tmux call does."""
+        self.server().send_keys(self.pane_id, *["BSpace"] * len(typed))
 
     def name_window(self, name: str) -> None:
         """Name this pane's window ``name`` (:func:`relabel`). Raises ``TmuxError`` as the
@@ -1081,6 +1127,7 @@ class PlacedPane:
         dialog: delivery.DialogRead | None,
         paste: bool = True,
         chips: bool = True,
+        claude_box: bool,
     ) -> delivery.Delivered:
         """``delivery.deliver_typed`` into this pane, the one door's acknowledged way: ``text``
         without its control characters (:func:`_typeable`), its Enter ``gap`` after the text is
@@ -1095,7 +1142,11 @@ class PlacedPane:
         ``typing_refused``), is asked right before the paste: a dialog on the screen and
         nothing is typed, its Enter never answering it for the person (TL1); and with the text
         before each Enter. ``None`` only
-        where the caller has read the screen itself as closely and says so."""
+        where the caller has read the screen itself as closely and says so.
+
+        ``claude_box``, which every caller names too (:func:`claude_box_of`): whether the pane
+        runs Claude Code, whose input box the draft guard reads; any other agent's pane is
+        asked the typing lease alone (``delivery.draft_guard``)."""
         return delivery.deliver_typed(
             self.server(),
             self.pane_id,
@@ -1117,6 +1168,7 @@ class PlacedPane:
             dialog=dialog,
             paste=paste,
             chips=chips,
+            claude_box=claude_box,
         )
 
     def type_line(self, text: str, *, command: bool = False) -> None:
@@ -7457,6 +7509,7 @@ def spawn(
             spec=launch_spec,
             session=session,
             label=picked,
+            starter=launch_seal.this_process(),
         )
         unrecorded = launch_seal.write(launch_record)
         if unrecorded is not None:
@@ -7468,6 +7521,17 @@ def spawn(
         renamed = _stored_codename(project.id)
         if renamed is not None and renamed != codename:
             codename, tmux_session = renamed, session_name(renamed)
+        if spawned_by == revive.ACTOR:
+            # A revive asks once more as its window is about to open (PK1): a quit or a
+            # shutdown that began since its look read the hold is taking the agents down, and
+            # this one would start under it. Its record was written first, so a quit that
+            # began after this read waits for its row (`starts_under_way`); refused, it goes.
+            hold_why = revive.held_now(_now())
+            if hold_why is not None:
+                launch_seal.withdraw(agent_id)
+                if prompt_file is not None:
+                    delivery.discard_prompt_file(prompt_file)
+                raise RevivesHeld(hold_why)
         try:
             # Every pair is this window's alone: `spawn_window` keeps them out of
             # the session environment, so a later spawn — or a window opened by hand
@@ -11382,6 +11446,16 @@ def _type_prompt(
             pane, box, notes, done, folder=folder, to=to, wait=False
         ):
             return "no", None
+        # Not up: the line waits in the pty's buffer for Claude Code to read as it starts, no
+        # box drawn yet and none to read, and no one's draft in it. Never one that starts
+        # with `!`, which Claude Code would read as its shell mode (GS1).
+        unsafe = claude_screen.text_unsafe(prompt) if box is not None else None
+        if unsafe is not None:
+            notes.append(
+                f"the prompt was NOT typed: {unsafe}. Send it once the agent is up, without "
+                f"the `!`: {_send_it_later(*to)}"
+            )
+            return "no", None
         notes.append(
             f"the agent did not come up within {PROMPT_TIMEOUT:.0f} s — prompt typed anyway"
         )
@@ -11391,11 +11465,12 @@ def _type_prompt(
         notes,
         done,
         to=to,
-        reads_box=box is not None,
+        reads_box=box is not None and ready,
         agent_id=agent_id,
         guard=guard,
         gap=_enter_gap(adapter),
         dialog=_dialog_reader(agent),
+        claude_box=claude_box_of(adapter),
     )
 
 
@@ -11410,6 +11485,16 @@ def _input_box_of(adapter: AgentAdapter | None) -> AgentScreen | None:
     return screen if screen.ready_on_screen is not None else None
 
 
+def claude_box_of(adapter: AgentAdapter | None) -> bool:
+    """Whether ``adapter``'s agent draws Claude Code's input box, read by Claude Code's own
+    reader (``AgentScreen.input_on_screen``), the one the draft guard reads a pane with
+    (``delivery.draft_guard``'s ``claude_box``); an agent this install does not know too, as
+    every pane was read before. Codex reads its composer with a reader of its own: read with
+    Claude Code's, Codex 0.174.0's composer, between two rules, was a box under a mark no
+    reader here knows and its placeholder a draft, and every tell to it was refused (GS1)."""
+    return adapter is None or screen_of(adapter).input_on_screen is claude_screen.input_text
+
+
 def _typed_prompt(
     pane: PlacedPane,
     prompt: str,
@@ -11422,6 +11507,7 @@ def _typed_prompt(
     guard: float | None = None,
     gap: float = _KEY_GAP,
     dialog: delivery.DialogRead,
+    claude_box: bool,
 ) -> tuple[Typed, bool | None]:
     """Type ``prompt`` into ``pane`` through the one door (:meth:`PlacedPane.deliver_typed`),
     and how it ended, and whether a turn started on it, a note saying so when it is not
@@ -11429,7 +11515,8 @@ def _typed_prompt(
     ``reads_box``: an agent whose input box is read (:func:`_input_box_of`), whose text is
     checked in the box and whose Enter is pressed again while the box provably holds it.
     ``dialog``: the agent's dialog guard (:func:`_dialog_reader`), asked right before the
-    paste: a dialog up then, and the prompt is not typed, the note saying what is open (TL1)."""
+    paste: a dialog up then, and the prompt is not typed, the note saying what is open (TL1).
+    ``claude_box``: the agent's input box is Claude Code's (:func:`claude_box_of`)."""
     # One store connection for the whole acknowledgement wait (`delivery.acked_reader`).
     with store_session() as store:
         delivered = pane.deliver_typed(
@@ -11443,6 +11530,7 @@ def _typed_prompt(
             origin=prompt_origin.SPAWN,
             gap=gap,
             dialog=dialog,
+            claude_box=claude_box,
         )
     if delivered.dialog is not None and delivered.in_box:
         notes.append(
@@ -11461,6 +11549,14 @@ def _typed_prompt(
         notes.append(
             f"the prompt was NOT sent: {delivered.refused}. Read its input box before you send it "
             f"again: {_send_it_later(*to)}"
+        )
+        return "no", None
+    if delivered.refused is not None and delivered.unsafe:
+        # Its box in Claude Code's shell mode, under a mark no reader knows, or not found, or
+        # a prompt that would turn it into the shell mode (GS1): said as it is.
+        notes.append(
+            f"the prompt was NOT typed: {delivered.refused}. Send it once the agent is at its "
+            f"empty prompt: {_send_it_later(*to)}"
         )
         return "no", None
     if delivered.refused is not None:
@@ -11560,10 +11656,12 @@ def _at_input_box(
     for longer than that, the accepted trade-off: the second may reach the trust question).
     The folder-trust question, which can follow it, is :func:`_past_trust_prompt`'s. A
     screen still at the notes, or at another dialog (``screen``'s :meth:`AgentScreen.modal`),
-    is not typed into: its Enter would answer the dialog. Any other screen with no box ready
-    (:meth:`AgentScreen.ready`) by the deadline is typed into as before, and the note says
-    so. A screen tmux will not show is typed as before. Without ``wait``, one look. Read off
-    the pane its launch record places (:meth:`PlacedPane.captured`).
+    is not typed into: its Enter would answer the dialog. Nor is any other screen with no box
+    ready (:meth:`AgentScreen.ready`) by the deadline: rlx types into no Claude Code pane whose
+    box it cannot find, and the note says so (GS1; it was typed into before). A screen tmux will
+    not show is typed as before. Without ``wait``, one look, and only a dialog refuses (the
+    agent not up yet: its pty's buffer takes the line). Read off the pane its launch record
+    places (:meth:`PlacedPane.captured`).
     """
     deadline = _monotonic() + (PROMPT_TIMEOUT if wait else 0.0)
     pressed = 0
@@ -11616,8 +11714,11 @@ def _at_input_box(
             if wait:
                 notes.append(
                     f"Claude Code did not draw its input box within {PROMPT_TIMEOUT:.0f} s "
-                    "— prompt typed anyway"
+                    "— the prompt was NOT typed: rlx types into no Claude Code pane whose box "
+                    "it cannot find, where its words could land anywhere. Send it once its "
+                    f"box is up: {_send_it_later(*to)}"
                 )
+                return False
             return True
         _sleep(_POLL_INTERVAL)
 
@@ -11826,6 +11927,7 @@ def _type_at_its_start(
         guard=guard,
         gap=_enter_gap(adapter),
         dialog=_dialog_reader(agent),
+        claude_box=claude_box_of(adapter),
     )
 
 
@@ -12075,7 +12177,9 @@ def _woken_for(store: ContextStore, agent: FleetAgent, *, parked: bool) -> str |
     (AS1) whose own task has closed since comes back with none. It is woken for what is
     addressed to it, or for a task it still holds (its session keeps those claims), or brought
     back by the owner's own Resume; a closed task given as its assignment refused every such
-    wake (``spawn for a task that still needs work``)."""
+    wake (``spawn for a task that still needs work``). So with one rlx's own quit or restart of
+    every agent stopped (QR1, ``services.come_back``): a reviewer that waited after its task was
+    done ran until then, so it comes back."""
     if not parked or agent.task_id is None:
         return agent.task_id
     try:
@@ -12207,6 +12311,11 @@ class _Listing:
     """The paused rows auto-stop parked (AS1, :func:`auto_parked`), by row id, each with what
     the listing says of it: :data:`DONE_DETAIL`, or :data:`DONE_CLOSED_DETAIL` once its task
     closed (:func:`_parked_rows`)."""
+    revive_marks: Mapping[str, revive.Mark] = field(default_factory=dict)
+    """Every killed row's revive mark, by row id (``services.revive``, PK1)."""
+    revive_held: bool = False
+    """Whether nothing of this project comes back now: a revive hold is in force
+    (``revive.hold_revives``: a shutdown going on), or the project is paused."""
     net: NetRead | None = None
     """The network outage's record and the sessions' network-failure marks (NR1,
     ``net_back.NetRead``), read only when a turn failed: a row whose failure was the network's
@@ -12333,6 +12442,7 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         failed_turns,
         _not_restarted(store, agents, _now()),
         _parked_rows(store, agents),
+        *_revive_reads(store, current, agents),
         net=_net_now(store) if failed_turns else None,
     )
 
@@ -12359,6 +12469,36 @@ def _with_net(status: FleetAgentStatus, failure: str, read: NetRead | None) -> F
     if detail is not None and status.detail is None:
         update["detail"] = detail
     return status.model_copy(update=update)
+
+
+def _revive_reads(
+    store: ContextStore, project: ProjectInfo, agents: Sequence[FleetAgent]
+) -> tuple[dict[str, revive.Mark], bool]:
+    """What a listing flags its killed rows by (:func:`_with_revives`): the revive marks, and
+    whether nothing comes back now: a hold in force, or the project paused (the owner's pause
+    holds rlx's starts as well, so its killed rows read crashed, never ``reviving``). The pause
+    is read only for a listing with a killed row. A store that cannot say flags nothing: the
+    rows raise the needs they always did."""
+    try:
+        marks = revive.revive_marks(store)
+        held = revive.revive_held(store, _now()) is not None
+        killed = any(
+            row.ended_by == "died" and revive.killed_by_signal(row.exit_status) for row in agents
+        )
+        return marks, held or (killed and _pause_holds_revives(store, project))
+    except sqlite3.Error:
+        return {}, False
+
+
+def _pause_holds_revives(store: ContextStore, project: ProjectInfo) -> bool:
+    """Whether ``project`` is paused, read in ``store`` as :func:`is_paused` reads it: a
+    board that cannot be read says not paused."""
+    if not orchestrator.team_enabled():
+        return False
+    try:
+        return bool(_pause_where_on(project, _team().board_signals_in(store)))
+    except Exception:
+        return False
 
 
 def _parked_rows(store: ContextStore, agents: Sequence[FleetAgent]) -> dict[str, str]:
@@ -12481,10 +12621,38 @@ def _statuses(
         for status in statuses
     ]
     statuses = _with_session_failures(statuses, listing, now, only_needed=needed)
+    statuses = _with_revives(statuses, listing, now)
     statuses = _with_suspended(statuses, placements, views)
     return _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
     )
+
+
+def _with_revives(
+    statuses: list[FleetAgentStatus], listing: _Listing, now: datetime
+) -> list[FleetAgentStatus]:
+    """``statuses``, each row a signal from outside rlx ended flagged (PK1,
+    ``revive.revive_flags``): ``reviving`` while rlx is due to bring it back, which raises no
+    need, and ``killed_again`` for one left for the person, whose need says why."""
+    newest: dict[str, FleetAgent] = {}
+    for row in listing.agents:
+        if row.label not in newest or row.created_at > newest[row.label].created_at:
+            newest[row.label] = row
+    flags = revive.revive_flags(
+        statuses,
+        listing.revive_marks,
+        {label: row.id for label, row in newest.items()},
+        now,
+        on_hold=listing.revive_held,
+    )
+    if not flags:
+        return statuses
+    return [
+        status.model_copy(update={flags[status.agent.id]: True})
+        if status.agent.id in flags
+        else status
+        for status in statuses
+    ]
 
 
 def _with_suspended(
@@ -13305,13 +13473,16 @@ def tell(
                 origin=prompt_origin.TELL,
                 gap=_enter_gap(adapter),
                 dialog=_dialog_reader(agent),
+                claude_box=claude_box_of(adapter),
             )
         if done.dialog is not None:
             # A dialog came up between the look above and the paste, and nothing was typed; or
             # as the text went in (`in_box`), and no Enter followed it (TL1).
             said = _at_a_dialog(done.dialog, adapter, project, pasted=done.in_box)
             return TellResult("no", noted(said, agent))
-        if done.refused is not None and done.in_box:
+        if done.refused is not None and (done.in_box or done.unsafe):
+            # Typed and left unsent; or nothing typed for the box's or the text's own sake
+            # (GS1): either said as it stands.
             return TellResult("no", noted(done.refused, agent))
         if done.refused is not None:
             return TellResult("no", noted(f"{done.refused}, which nothing types over", agent))
@@ -14686,6 +14857,7 @@ def _stop_row(
     reason: str | None = None,
     ended_by: EndedBy = "stopped",
     paused: bool = False,
+    comes_back: bool = False,
 ) -> StopReceipt:
     """``/exit`` the agent in ``agent``'s pane, wait ``grace`` seconds, then kill its window.
 
@@ -14742,6 +14914,10 @@ def _stop_row(
     dialog's key), and takes the mark back once the row is ended or the stop raised
     (:func:`_mark_stopping`): a listing between the ``/exit`` and the end leaves the row to
     this stop, and the needs model rings for nothing.
+
+    ``comes_back`` is rlx's own quit, which brings the agent back (``shutdown``'s
+    ``coming_back``): its session keeps its claims, and no ``agent_exited`` goes out, as nothing
+    finished.
 
     ``nudge=False`` is a RESTART's, as for :func:`_end_dead_rows`: the exit is
     still announced, but the manager is not woken for an agent that is coming
@@ -14893,11 +15069,16 @@ def _stop_row(
                     "pane the fleet has no record of"
                 )
             if not force and killed is None and window is not None and not window.dead:
+                kept = _exit_held(pane, place) if place is not None else None
+                if kept is not None:
+                    raise ExitHeld(kept)
                 killed = _exit_withheld(pane, place) if place is not None else None
                 if killed is not None and dismiss_dialog and place is not None:
                     dismissed, killed = _dismissed(pane, place, killed)
                     if dismissed is not None:
                         window = _window()  # a dialog whose key quits the agent left it dead
+                if killed is None and dismissed is None and place is not None:
+                    killed = _dialog_to_exit(pane, place)
             if (
                 not force
                 and killed is None
@@ -14991,11 +15172,12 @@ def _stop_row(
                     # bring back (#38; #274 delta review 2, m2).
                     if ended_by == "stopped":
                         current = store.mark_fleet_agent_stopped(current.id)
-                    return StopReceipt(
-                        current,
-                        *_release_or_say(store, current, why="agent stopped"),
-                        dismissed=dismissed,
+                    given = (
+                        ([], None)
+                        if comes_back
+                        else _release_or_say(store, current, why="agent stopped")
                     )
+                    return StopReceipt(current, *given, dismissed=dismissed)
                 if current is not None and exited_here and handover:
                     # A hand-over's row is one no listing ends while its mark holds
                     # (`_handed_over`), so with the mark holding, whoever ended it meanwhile
@@ -15024,7 +15206,7 @@ def _stop_row(
             released: list[TeamTask] = []
             release_failed: str | None = None
             wakes = False
-            if not handover:
+            if not handover and not comes_back:
                 released, release_failed = _release_or_say(store, ended, why="agent stopped")
                 wakes = _emit_exit(
                     store, ended, actor=actor, force=force, released=len(released), reason=reason
@@ -15088,6 +15270,108 @@ def _exit_withheld(pane: PlacedPane, agent: FleetAgent) -> str | None:
         f"its pane showed {adapter.label} at a dialog or a draft, not its empty prompt, "
         f"where {adapter.exit_command} and its Enter would have answered it: its window "
         "was killed without one"
+    )
+
+
+def _dialog_to_exit(pane: PlacedPane, agent: FleetAgent) -> str | None:
+    """Why :func:`_stop_row` types no exit command into ``agent``'s pane and kills its window
+    instead, as ``--force`` does, or ``None`` to type it: Claude Code's screen shows no input box
+    but a dialog its own reader names (``captain.screen.modal_showing``: a permission prompt, a
+    question, a picker), where ``/exit`` and its Enter would answer it (GS1's review, round 4).
+    The menu guess names nothing here (``captain.screen.MENU_SAID``: a numbered list on a screen
+    with no box is as often the owner's, round 6's review).
+    The window is killed with no key pressed, and the receipt names what showed: the agent's
+    ``SessionEnd`` hook does not run, so the note it leaves on the board may be missing. No box
+    and nothing named is held before this (:func:`_exit_held`). Asked of an agent whose screen
+    says where typed words go (``AgentScreen.unsafe_on_screen``, Claude Code's) alone: another's
+    dialogs are read by :func:`_exit_withheld`. A screen tmux cannot read is no such evidence.
+    Never raises."""
+    from aisquare.core.claude_screen import NO_BOX_REFUSED
+
+    if recorded_adapter(agent.agent) is None:
+        return None
+    try:
+        rows = pane.captured()
+    except TmuxError:
+        return None
+    if pane_screen.input_unsafe(agent, rows) != NO_BOX_REFUSED:
+        return None
+    named = pane_screen.dialog_named(agent, rows)
+    if named is None:
+        return None
+    return (
+        f"its exit command could not be typed: its screen shows {named}, not its input box, so "
+        "its window was killed without one, and its session-end note may be missing"
+    )
+
+
+def _exit_held(pane: PlacedPane, agent: FleetAgent) -> str | None:
+    """Why :func:`_stop_row` neither types the exit command into ``agent``'s pane nor kills its
+    window, in the words :class:`ExitHeld` says, or ``None`` to go on
+    (``captain.screen.input_held``).
+
+    Claude Code's input box in its shell mode, or under a mark no reader here knows: ``/exit``
+    and its Enter ran there as a shell command, the owner's ``!`` draft and the exit joined
+    (``echo …/exit``, measured on 2.1.352, GS1's review, round 3). Its box at its prompt holding
+    text (its own suggestion and hints are no text): the exit joined that draft, and its Enter
+    sent both. Killing the window instead would lose the draft, so nothing is done; the owner
+    sends or clears it and tries again, or, where rlx cannot tell that text from Claude Code's own
+    (``captain.screen.UNSURE_HELD``), stops it with ``--force``. No box found on its screen and
+    no dialog its own reader names there either (``unnamed_no_box``: a screen no reader here
+    knows, the transcript view, a numbered list only the menu guess reads) is held the same
+    way, ``--force`` named: typed there, ``/exit`` and its Enter went into whatever showed; and
+    a window killed in its place took with it a draft the box reader could not find (a session
+    name too long for the pane, a draft quoting a menu: GS1's review, round 5). A plain stop
+    never kills a window it cannot read; at a dialog a reader names, :func:`_dialog_to_exit`
+    kills it. A background agent's view open is held too, its box
+    that agent's. Nor is a screen tmux cannot read any evidence. Never raises."""
+    if recorded_adapter(agent.agent) is None:
+        return None
+    try:
+        rows = pane.captured()
+    except TmuxError:
+        return None
+    from aisquare.core.claude_screen import (
+        AGENT_VIEW_REFUSED,
+        AGENTS_SCREEN_REFUSED,
+        NO_BOX_REFUSED,
+    )
+
+    held = pane_screen.input_held(agent, rows, unnamed_no_box=True)
+    if held is None:
+        return None
+    if held == AGENT_VIEW_REFUSED:
+        return (
+            f"{agent.label} was not stopped: {held}. Pick main in the agent list under its input "
+            "box, then try again; nothing was typed or killed"
+        )
+    if held == AGENTS_SCREEN_REFUSED:
+        return (
+            f"{agent.label} was not stopped: {held}. Go back to its session in its pane, then try "
+            "again; nothing was typed or killed"
+        )
+    if held == NO_BOX_REFUSED:
+        return (
+            f"rlx cannot find {agent.label}'s input box on its screen, so it cannot tell where "
+            "its exit command would go; look at its pane, then try again"
+            + prog.shell_advice(", or stop it with --force")
+            + ". Nothing was typed or killed"
+        )
+    if held == pane_screen.DRAFT_HELD:
+        return (
+            f"{agent.label} has unsent text in its input box; send or clear it, then try "
+            "again. Nothing was typed or killed"
+        )
+    if held == pane_screen.UNSURE_HELD:
+        return (
+            f"rlx cannot tell whether the text in {agent.label}'s input box is yours or Claude "
+            "Code's own suggestion; send or clear it, then try again"
+            + prog.shell_advice(", or stop it with --force")
+            + ". Nothing was typed or killed"
+        )
+    return (
+        f"{agent.label} was not stopped: {held}, and its exit command would go there. Clear "
+        "its input box, then try again; nothing was typed or killed"
     )
 
 
@@ -15206,6 +15490,7 @@ def _stop_a_paused_agent(
         if auto_parked(store, row) is None and not _the_owners(actor, store):
             raise _paused_by_the_owner(project, row.label)
         _forget_park(store, row.id)
+        come_back.strike(store, [row.id])  # nor does rlx's next start bring it back (QR1)
         stopped = store.mark_fleet_agent_stopped(row.id)
         released, failed = _release_or_say(store, stopped, why="agent stopped")
         wakes = _emit_exit(
@@ -16022,6 +16307,8 @@ def _release_in(store: ContextStore, agent: FleetAgent, report: ShutdownReport) 
     the release, not the report — and is NAMED in it (``release_failures``),
     where a ``suppress(Exception)`` used to leave the stuck claim unmentioned.
     """
+    if report.coming_back:
+        return
     released, failed = _release_or_say(store, agent, why="fleet shutdown")
     _count_release(report, agent, released, failed)
 
@@ -16073,7 +16360,8 @@ def _record_self_exit(agent: FleetAgent, dead_status: int | None, report: Shutdo
             store.end_fleet_agent(agent.id, exit_status=dead_status, ended_by="stopped")
             ended = store.mark_fleet_agent_stopped(agent.id)
             _release_in(store, ended, report)
-            _emit_exit(store, ended)
+            if not report.coming_back:
+                _emit_exit(store, ended)
     except Exception as exc:  # a vanished row (KeyError), a locked store
         report.failed.append(ShutdownRow(agent, f"its row could not be ended ({exc})"))
         _not_down(report, agent.project_id)
@@ -16246,6 +16534,7 @@ def _shutdown_row(
             placement=placement,
             beside=beside,
             actor=actor,
+            comes_back=report.coming_back,
         )
     except NoSuchAgent as exc:
         _row_that_went_away(agent, str(exc), report)
@@ -16797,9 +17086,13 @@ def shutdown(
     grace: float = 5.0,
     forget: bool = False,
     actor: str | None = None,
+    coming_back: bool = False,
 ) -> ShutdownReport:
     """Stop this project's live agents (every project's with ``project=None``). ``actor`` is
-    who asked, on each ``agent_exited`` (:func:`stop`'s).
+    who asked, on each ``agent_exited`` (:func:`stop`'s). ``coming_back`` is rlx's own
+    quit, whose agents come back (``services.quit_choices``): every ``fleet-paused`` signal and
+    every claim stays as it is, so a project the owner paused is still paused when they do, and
+    each is on its task still.
 
     The one place a row may be ended without tmux confirming its pane died. Every
     other path — ``stop``, ``reap`` — refuses that: a server that cannot be reached
@@ -16853,7 +17146,7 @@ def shutdown(
     tmux (round 28 of #257).
     """
     config = settings()
-    report = ShutdownReport()
+    report = ShutdownReport(coming_back=coming_back)
     # Where the run is, for the one sentence an interrupt owes: every
     # KeyboardInterrupt inside this function — before the first row, during a
     # row's stop, in the kill phase, the late scan or the pause pass — raises
@@ -16861,6 +17154,9 @@ def shutdown(
     # the slow half used to escape as click's `Aborted!` with nothing printed,
     # after every row was ended and every claim released (rounds 5 to 7).
     phase = "before anything was stopped"
+    # No agent this shutdown ends is mistaken for one killed from outside and brought back
+    # (PK1): the hold lasts the shutdown, and a minute past it for the panes still dying.
+    revive.hold_revives(revive.SHUTDOWN_HOLD_WHY, seconds=revive.SHUTDOWN_HOLD.total_seconds())
     try:
         unusable = _shutdown_tmux(config, forget=forget)
         targets = _shutdown_targets(project, say=True)
@@ -16893,8 +17189,9 @@ def shutdown(
             )
             phase = "during the final scan for rows spawned during the shutdown"
             _record_late_rows(project, handled, report, config, snapshot=targets)
-            phase = "while reconciling the fleet-paused signals"
-            _clear_pause([current for current, _ in targets], report)
+            if not coming_back:
+                phase = "while reconciling the fleet-paused signals"
+                _clear_pause([current for current, _ in targets], report)
 
         try:
             for current, placements in targets:
@@ -16932,6 +17229,8 @@ def shutdown(
         # interrupt instead of being thrown away with it.
         report.interrupted = f"interrupted {phase}; the rest of the fleet was left as it was"
         raise FleetInterrupted(report) from None
+    finally:
+        revive.hold_revives(revive.SHUTDOWN_HOLD_WHY, seconds=revive.SHUTDOWN_TAIL.total_seconds())
     return report
 
 
@@ -18502,6 +18801,121 @@ def _within(path: Path, root: Path) -> bool:
     return inside == top or top in inside.parents
 
 
+def undo_a_cut_off_stop(agent: FleetAgent, state: str) -> None:
+    """Take back what a stop that was cut off left on ``agent``, for rlx's own quit of every
+    agent, killed between its steps (``services.quit_choices``, which knows the stop was its
+    own and is over).
+
+    The hand-over mark on its session (:func:`_mark_handing_over`), which refuses the next
+    stop and restart for :data:`HANDOVER_GRACE`: the session reads ``state`` again, its own
+    from before. And the exit command, typed with its Enter never sent
+    (:meth:`PlacedPane.type_line`): the next stop typed a second one behind it
+    (``/exit/exit``), which exits nothing, and a person's own Enter would have ended the
+    agent. Erased only when the box holds that command and nothing else. Never raises."""
+    if agent.session_id is not None:
+        with suppress(sqlite3.Error), store_session() as store:
+            store.unmark_handover(agent.session_id, state)
+    placement = resolve_place(agent)
+    if not isinstance(placement, Placed):
+        return
+    with suppress(TmuxError, OSError):
+        if not _its_agent(placement.agent, placement.pane.facts()):
+            return
+        left = _exit_left_typed(placement.agent, placement.pane.captured())
+        if left:
+            placement.pane.erase(left)
+
+
+def end_cut_off_starts(agent: FleetAgent, since: datetime) -> int:
+    """Close each window a start of ``agent`` left when it was cut off after it opened the
+    window and before it wrote the row; how many. For rlx's own quit and restart of every agent
+    (``services.quit_choices``), about to start ``agent`` again: that window runs a second copy
+    of it, resuming the same session, on no list, and the next start made the project a second
+    tmux session beside it.
+
+    A start is cut off when the launch record it wrote before its window, since ``since`` and
+    for this project and label, has no row in the store and the process that ran it is gone
+    (``launch_seal.starter_gone``). While that process runs the start is under way, a person's
+    *Resume* say, and is left alone: its window closed, its row would name a dead one. Asked
+    before the row is looked for, so a start that ends well in between is not taken for one cut
+    off. Never raises."""
+    closed = 0
+    with suppress(sqlite3.Error, TmuxError, OSError):
+        cut_off = [
+            record
+            for record in launch_seal.written_since(since)
+            if (record.project_id, record.label) == (agent.project_id, agent.label)
+            and launch_seal.starter_gone(record)
+        ]
+        if not cut_off:
+            return 0
+        with store_session() as store:
+            cut_off = [one for one in cut_off if store.get_fleet_agent(one.id) is None]
+            live = {row.pane_id for row in store.live_fleet_agents()} if cut_off else set()
+        for pane in _windows_of(cut_off, live) if cut_off else []:
+            pane.kill()
+            closed += 1
+    return closed
+
+
+def starts_under_way(since: datetime, *, by_others: bool = False) -> bool:
+    """Whether any start recorded ``since`` has yet to write its row, its process running: what
+    rlx's own quit (``services.quit_choices``) waits out, as a row written after its last look
+    would name a window it closed, and the agent be on no list. A start refused in a process
+    that runs on reads so too, so the caller bounds its wait. ``by_others`` leaves out those of
+    this very process."""
+    with suppress(sqlite3.Error, OSError):
+        running = [
+            one
+            for one in launch_seal.written_since(since)
+            if not launch_seal.starter_gone(one)
+            and not (by_others and one.starter is not None and one.starter.pid == os.getpid())
+        ]
+        if running:
+            with store_session() as store:
+                return any(store.get_fleet_agent(one.id) is None for one in running)
+    return False
+
+
+def _windows_of(
+    cut_off: Sequence[launch_seal.LaunchRecord], live: Collection[str]
+) -> list[PlacedPane]:
+    """The windows the ``cut_off`` starts left on today's server: each in an ``asq-`` session,
+    the fleet's own (:func:`_swept_sessions`), named with the start's label, its command naming
+    the id of its record or of its session. Never a window in a session a person opened there,
+    nor a row's in ``live``."""
+    config = settings()
+    labels = {record.label for record in cut_off}
+    named = {record.id for record in cut_off}
+    named |= {record.session.id for record in cut_off if record.session is not None}
+    found: list[PlacedPane] = []
+    for address in _shutdown_sockets([], config):
+        for session in _swept_sessions(_server_at(address, config), address, config, skip=()):
+            for window in session.panes():
+                if window.name not in labels or window.pane_id in live:
+                    continue
+                pane = PlacedPane(
+                    session.address, window.pane_id, _now(), config, window.server_started
+                )
+                if any(name in pane.start_command() for name in named):
+                    found.append(pane)
+    return found
+
+
+def _exit_left_typed(agent: FleetAgent, rows: Sequence[str]) -> str:
+    """The exit command as it sits unsent in ``agent``'s input box on the screen ``rows``, once
+    or more, or ``""``: read by the agent's own reader (``AgentScreen.input_on_screen``), else
+    off a prompt line that holds nothing else, as the menu of commands a typed ``/`` opens
+    under the box can hide its edge from that reader."""
+    command = exit_command_for(agent)
+    adapter = recorded_adapter(agent.agent)
+    reader = screen_of(adapter).input_on_screen if adapter is not None else None
+    boxes = [reader(rows)] if reader is not None else []
+    prompt = re.compile(rf"^\s*[❯›>]\s*((?:{re.escape(command)})+)\s*$")  # noqa: RUF001
+    boxes += [found[1] for row in claude_screen.strip_escapes(rows) if (found := prompt.match(row))]
+    return next((box for box in boxes if box and not box.replace(command, "")), "")
+
+
 def exit_command_for(agent: FleetAgent) -> str:
     """What ends ``agent``'s session from its prompt, the command :func:`stop` types into its
     pane: its agent's ``AgentAdapter.exit_command``, and :data:`DEFAULT_AGENT`'s for an agent
@@ -18771,6 +19185,8 @@ def restart(
         if agent_id is not None and agent.id != agent_id:
             raise _replaced(project, label, agent, agent_id)
         parked = auto_parked(store, agent) is not None
+        # Stopped by rlx's own quit or restart of every agent, and not back yet (QR1).
+        by_the_quit = come_back.on_the_list(store, agent.id)
         owners = _the_owners(spawned_by, store)
         if _paused_row(agent) and not parked and not owners:
             # An agent may not resume a paused teammate: the pause is the owner's. Auto-stop's
@@ -18802,7 +19218,8 @@ def restart(
             # `spawn`'s refusal for the task (done, dropped, gone from the board), on the
             # board the replacement will read, as `switch` asks it.
             board_and_hub = _board_and_hub(store, current, agent, session)
-            task = _task_for(store, board_and_hub[0], _woken_for(store, agent, parked=parked))
+            wanted = _woken_for(store, agent, parked=parked or by_the_quit)
+            task = _task_for(store, board_and_hub[0], wanted)
         except FleetError as exc:
             raise FleetError(f"cannot {verb} {label!r}: {exc}") from exc
         recent = _handoff_events(store, agent)
@@ -19035,13 +19452,10 @@ def restart(
         if runs_as == "manager" and not experimental.captain_role(agent.role)
         else None
     )
-    # A parked agent whose own task closed comes back for none (`_woken_for`): spawn refuses
-    # a closed task as an assignment.
-    returning = (
-        agent.model_copy(update={"task_id": None})
-        if parked and task is None and agent.task_id is not None
-        else agent
-    )
+    # A parked agent whose own task closed comes back for none (`_woken_for`), and so does one
+    # rlx's quit stopped: spawn refuses a closed task as an assignment.
+    for_none = (parked or by_the_quit) and task is None and agent.task_id is not None
+    returning = agent.model_copy(update={"task_id": None}) if for_none else agent
     try:
         receipt, resumed, more = _respawn(
             project,
@@ -19061,7 +19475,7 @@ def restart(
             ),
             spawned_by=spawned_by,
             size=size,
-            resume_prompt=first_line or _restart_prompt(agent, woken=parked),
+            resume_prompt=first_line or _restart_prompt(agent, woken=parked or for_none),
             told=first_line,
             takes_over=handed_over is not None or paused,
             # Paused, it has no process whose seat and memory its replacement takes over;
@@ -19113,11 +19527,19 @@ def restart(
             _forget_park(store, agent.id)
             if parked:
                 store.set_meta(f"{AUTO_WOKEN}{receipt.agent.id}", agent.id)
+    if by_the_quit:
+        with contextlib.suppress(Exception), store_session() as store:
+            come_back.strike(store, [agent.id])  # it is back
+    from aisquare.services import revive
+
     started = (
         "woken (it had finished and was stopped)"
         if parked
         else "resumed after a pause"
         if paused
+        # PK1: rlx's own, after a signal from outside rlx: the board says who restarted it.
+        else "brought back by rlx (a signal from outside rlx ended it)"
+        if spawned_by == revive.ACTOR
         else "restarted"
     )
     # The suppression is entered FIRST, as in `switch`: a store that cannot be opened
@@ -20374,18 +20796,72 @@ def pause_agent(
             with suppress(Exception):  # the courtesy, not the record
                 _emit_exit(store, ended, actor=actor, reason=finished, parked=True)
         elif _paused_row(ended):
-            resume = project_service.fleet_command("resume", project)
-            with suppress(Exception):  # the courtesy, not the record
-                _team()._emit(
-                    store,
-                    _board_of_row(ended),
-                    "agent_paused",
-                    f"{ended.label} paused — its claims, worktree and session are kept; "
-                    f"`{resume}` brings it back",
-                    session_id=ended.session_id,
-                    actor=actor,
-                )
+            _say_paused(store, project, ended, actor)
     return replace(receipt, agent=ended)
+
+
+def _say_paused(
+    store: ContextStore, project: ProjectInfo, ended: FleetAgent, actor: str | None
+) -> None:
+    resume = project_service.fleet_command("resume", project)
+    with suppress(Exception):  # the courtesy, not the record
+        _team()._emit(
+            store,
+            _board_of_row(ended),
+            "agent_paused",
+            f"{ended.label} paused — its claims, worktree and session are kept; "
+            f"`{resume}` brings it back",
+            session_id=ended.session_id,
+            actor=actor,
+        )
+
+
+def pause_over_a_stop(
+    agent: FleetAgent, *, held: Collection[str] = (), actor: str | None = None
+) -> FleetAgent | None:
+    """Record ``agent``, which rlx's own quit has stopped through its shutdown, as paused
+    (``services.quit_choices``): as :func:`pause_agent` leaves one, so a *Resume agents* finds
+    it, no reap takes its tree, and its claims, which that shutdown kept (``coming_back``), are
+    leased to it for as long as it waits. ``None`` when its row had not ended.
+
+    ``held`` is the tasks its session had as it was last paused. One that is free now is given
+    back: resumed, and its window closed under it a moment later, its own ``SessionEnd`` found
+    its row live and no mark on its session, and released it before the shutdown could end the
+    row (board 13546). One that another has taken since is theirs. ``actor`` is who asked, for
+    the board to say so as a pause does; ``None`` says nothing."""
+    with store_session() as store:
+        ended = store.mark_fleet_agent_paused(agent.id, over_a_stop=True)
+        if ended is not None and ended.session_id is not None:
+            with suppress(sqlite3.Error):  # the board's courtesy; the row is paused either way
+                session = store.get_session(ended.session_id)
+                if session is not None and session.ended_at is None:
+                    store.end_session(ended.session_id, release_claims=False)
+                store.renew_leases(ended.session_id, _now() + PAUSED_LEASE)
+                for task_id in held:
+                    _give_back(store, task_id, ended)
+    if ended is not None and actor is not None:
+        with suppress(Exception):  # said once it is paused, whatever becomes of the saying
+            project = project_of(ended)
+            with store_session() as store:
+                _say_paused(store, project, ended, actor)
+    return ended
+
+
+def _give_back(store: ContextStore, task_id: str, agent: FleetAgent) -> None:
+    """``task_id`` back on the paused ``agent``'s session, if nobody has it."""
+    task = store.get_task(task_id)
+    if task is None or task.status != "todo" or agent.session_id is None:
+        return
+    if store.claim_task(task_id, agent.session_id, _now() + PAUSED_LEASE):
+        with suppress(Exception):  # the courtesy, not the record
+            _team()._emit(
+                store,
+                task.project_id,
+                "task_claimed",
+                f"{task.title} (still {agent.label}'s, which comes back)",
+                session_id=agent.session_id,
+                task_id=task_id,
+            )
 
 
 # --- every agent at once: ``fleet restart|stop --all``, ``fleet pause|resume`` and Settings ▸ Fleet
@@ -20646,7 +21122,8 @@ def bulk_plan(
     agents alone (``paused``, the listing's own state for them): every other row is left
     (:data:`NOT_PAUSED`). One whose
     task is done or dropped is acted on all the same, to end its pause (``BulkRow.closes``);
-    a paused manager's is left, as a restart leaves it. A pause takes each project's manager
+    a paused manager's is left, as a restart leaves it. One rlx's own quit stopped is resumed
+    whatever its task (``services.come_back``). A pause takes each project's manager
     first, as a stop does; a resume brings it back last, as a restart does.
 
     ``projects`` keeps the plan to those projects (``fleet pause -P``, a card's menu), each
@@ -20690,6 +21167,8 @@ def bulk_plan(
         # Only the owner ends a pause (`_the_owners`): an agent's resume is refused row by row,
         # before anything is written (review of the #457 fold, m1 and m2).
         owners = action != "resume" or _the_owners(acting_session or "user", store)
+        # What rlx's own quit stopped comes back, its task closed or not (QR1).
+        by_the_quit = come_back.listed_ids(store) if action == "resume" else frozenset()
     # Each project's label heads, from the one read above (`_label_heads` for one project):
     # read again per project, a plan asked the store 1 + N times (last delta review, n6).
     heads_of: dict[str, dict[str, FleetAgent]] = {}
@@ -20717,7 +21196,9 @@ def bulk_plan(
             if managers_only:  # before the board is asked about any coder's task
                 statuses = [status for status in statuses if status.agent.role == "manager"]
             if action == "resume":
-                closed = _closed_tasks([s for s in statuses if s.state == "paused"])
+                closed = _closed_tasks(
+                    [s for s in statuses if s.state == "paused" and s.agent.id not in by_the_quit]
+                )
             else:
                 closed = _closed_tasks(statuses) if action == "restart" else {}
         except Exception as exc:  # one project's listing is its line, never the others'
@@ -20969,6 +21450,61 @@ def _closed_tasks(statuses: Sequence[FleetAgentStatus]) -> dict[str, str]:
     return closed
 
 
+class BesideAQuit(FleetError):
+    """A restart, stop, pause or resume of many agents asked for while rlx stops, restarts or
+    brings back every agent (``services.quit_choices``). Nothing was done."""
+
+    def __init__(self) -> None:
+        super().__init__(quit_words.ALREADY_WORKING)
+
+
+@contextlib.contextmanager
+def _beside_no_quit() -> Iterator[None]:
+    """Keep rlx's own stop, restart and return of every agent (``services.quit_choices``) off for
+    the block, whichever process asks for one, and refuse the block (:class:`BesideAQuit`) while
+    one runs: a *Resume agents* pressed, or ``fleet resume`` typed, during a *Restart agents*
+    started again the agents it was stopping (board 13247). Their lock, shared, so two of these
+    run beside each other as they always did. A home that takes no lock refuses nobody, and
+    Windows, where rlx runs no agents, has no shared one: the block is refused there, and keeps
+    nobody off."""
+    held: int | None = None
+    try:
+        try:
+            lock = paths.quit_choices_lock_path()
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            held = open_lock_file(lock, mode=0o600)
+            acquire(held, wait_s=0, shared=True)
+        except TimeoutError:
+            raise BesideAQuit from None
+        except OSError:
+            pass  # no lock to be had here: nobody is kept off, as before there was one
+        yield
+    finally:
+        if held is not None:
+            os.close(held)
+
+
+def quit_under_way() -> bool:
+    """Whether rlx's own stop, restart or return of every agent (``services.quit_choices``) runs
+    now, in any process and any thread of this one: their lock asked for shared and let go at
+    once, so the asking keeps nobody off for longer than it takes. PK1's revive asks it before
+    each restart, and brings nothing back under one. A home that takes no lock has none."""
+    try:
+        held = open_lock_file(paths.quit_choices_lock_path(), create=False)
+    except OSError:
+        return False
+    try:
+        acquire(held, wait_s=0, shared=True)
+    except TimeoutError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(held)
+    return False
+
+
+@_beside_no_quit()
 def bulk(
     action: BulkAction,
     *,
@@ -20996,6 +21532,9 @@ def bulk(
     resumes its session when its transcript is on disk. One agent's failure is its own
     receipt, never the end of the rest. ``on_receipt`` is called with each receipt as it is
     made, in this thread: the CLI prints it, asq toasts it.
+
+    Never beside rlx's own stop, restart or return of every agent: refused, nothing done
+    (:class:`BesideAQuit`), and those are refused while this runs.
 
     ``shown`` is the plan a person confirmed (asq's dialog). The plan is read again here
     all the same, and only the rows ``shown`` acts on are acted on: an agent started since
@@ -22758,6 +23297,7 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
                 # sent with an Enter, as today's is, never read as a person's draft (WK1).
                 ours=prompt_origin.WAKE_TEXTS,
                 dialog=_dialog_reader(manager),
+                claude_box=claude_box_of(recorded_adapter(manager.agent)),
             )
             if done.refused is not None:
                 if not store.get_meta(deferred):
@@ -22889,7 +23429,10 @@ def quiet_prompt_refusal(
     if dialog is not None:
         return f"{dialog} is showing"
     if not pane_screen.ready(placement.agent, lines):
-        return "it is not idle at its prompt"
+        # Its input box in Claude Code's shell mode, under a mark no reader knows, or not found
+        # at all, said as what it is (GS1); a box at its prompt with a turn running is busy.
+        unsafe = pane_screen.input_unsafe(placement.agent, lines)
+        return unsafe or "it is not idle at its prompt"
     held = claude_screen.composer_text(lines)
     if held and not any(delivery.holds(held, one, chips=chips) for one in ours):
         return delivery.DRAFT_REFUSED
@@ -22900,6 +23443,7 @@ def quiet_prompt_refusal(
             ours=ours or None,
             quiet=settings().draft_quiet_seconds,
             chips=chips,
+            claude_box=claude_box_of(recorded_adapter(placement.agent.agent)),
         )
     except (TmuxError, OSError) as exc:
         return f"tmux would not show its pane ({exc})"
@@ -22959,6 +23503,7 @@ def type_line(
         dialog=_dialog_reader(placement.agent),
         paste=paste,
         chips=chips,
+        claude_box=claude_box_of(recorded_adapter(placement.agent.agent)),
     )
 
 
@@ -23010,3 +23555,51 @@ def attach_argv(project: ProjectInfo) -> list[str]:
             "it by hand"
         )
     )
+
+
+PEEK_LINES = 40
+"""How many rows ``fleet peek`` prints when not told: a screen's worth, the captain's
+``read_pane`` default."""
+PEEK_MAX = 500
+"""The most rows ``fleet peek`` prints: its screen and history above it."""
+
+
+@dataclass(frozen=True)
+class Peek:
+    """An agent's pane as text (:func:`peek`)."""
+
+    agent: FleetAgent
+    """The row where its launch record places it."""
+    lines: list[str]
+    """Its last rows, oldest first, as its own agent shows them to a reader of plain text."""
+    unread: str | None = None
+    """Why its own text in its input could not be told from typed text, when it could not
+    (``PaneText.unread``)."""
+
+
+def peek(project: ProjectInfo, label: str, lines: int = PEEK_LINES) -> Peek:
+    """The last ``lines`` rows (1 to :data:`PEEK_MAX`) of live agent ``label``'s pane, read
+    only: nothing is typed or pressed. Read where its launch record places it
+    (:func:`resolve_place`), as every act on its pane is, and shown as its own agent shows its
+    screen to one who cannot see its styles (``captain.screen.pane_as_text``): Claude Code's
+    suggested next prompt as ``(Claude Code suggests: "…", not typed)`` and a hint in its box as
+    ``(Claude Code's hint: "…", not typed)``, never as words after its prompt, which agents
+    reading a pane with ``tmux capture-pane -p`` took for the owner's unsent words (GS1); where
+    they cannot be told, :attr:`Peek.unread` says why. Blank rows at the end are dropped.
+    :class:`NoSuchAgent` for no such live agent; :class:`FleetError` for a pane no record
+    places or tmux will not show."""
+    count = max(1, min(lines, PEEK_MAX))
+    with store_session() as store:
+        row = _live_agent(store, project, label)
+    placement = resolve_place(row)
+    if not isinstance(placement, Placed):
+        raise FleetError(f"cannot read {label}'s pane: {placement.why}")
+    try:
+        captured = placement.pane.history(count)
+    except TmuxError as exc:
+        raise FleetError(f"tmux would not show {label}'s pane ({exc})") from exc
+    shown = pane_screen.pane_as_text(placement.agent, captured)
+    rows = list(shown.rows)
+    while rows and not rows[-1].strip():
+        rows.pop()
+    return Peek(placement.agent, rows[-count:], shown.unread)

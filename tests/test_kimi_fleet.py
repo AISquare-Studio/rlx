@@ -956,6 +956,7 @@ def test_fleet_switch_between_two_kimi_slots_resumes_the_session(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     kimi, _anthropic = _kimi_and_anthropic(monkeypatch)
     other = _kimi(_slot("kimi-two@example.com", "tok-kimi-two"))
     agent, transcript = _running(project, kimi.slot, tmp_path)
@@ -985,6 +986,7 @@ def test_a_switch_with_no_to_off_a_removed_kimi_slot_goes_to_the_other_kimi_slot
     with Kimi slot 4 free. Now the chooser reads the record as the switch does (``ran_on``):
     it moves to slot 4, and the hook's question agrees there is somewhere to go only while
     a Kimi slot is."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     kimi, anthropic = _kimi_and_anthropic(monkeypatch)
     other = _kimi(_slot("kimi-two@example.com", "tok-kimi-two"))
     assert claude_kimi.set_auto(other, True)
@@ -1349,6 +1351,7 @@ def test_a_restart_onto_another_providers_account_starts_fresh_and_says_why(
 ) -> None:
     """The Spawn dialog's take-over names an account: onto another provider's it does not
     resume, as a Codex thread onto another home does not; its Kimi slot removed since, too."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     kimi, anthropic = _kimi_and_anthropic(monkeypatch)
     agent, transcript = _running(project, kimi.slot, tmp_path)
     if slot_gone:
@@ -1373,6 +1376,7 @@ def test_a_restart_on_its_own_kimi_slot_resumes_the_same_session(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     kimi, _anthropic = _kimi_and_anthropic(monkeypatch)
     agent, transcript = _running(project, kimi.slot, tmp_path)
 

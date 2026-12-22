@@ -42,7 +42,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
@@ -234,7 +234,7 @@ from aisquare.cli.ui.views.fleet_bulk import (
     ConfirmBulk,
     agent_toast,
     applicable,
-    bulk_running,
+    may_not_start,
     report_toast,
 )
 from aisquare.cli.ui.views.project import ProjectView
@@ -275,6 +275,7 @@ from aisquare.services import (
     install_route,
     net_back,
     project_groups,
+    revive,
     service_host,
 )
 from aisquare.services import fleet as fleet_service
@@ -300,6 +301,7 @@ STOP_MODULE = "aisquare.cli.ui.stop"
 ONBOARD_MODULE = "aisquare.cli.ui.views.onboard"
 SETTINGS_HUB_MODULE = "aisquare.cli.ui.views.settings_hub"
 WELCOME_MODULE = "aisquare.cli.ui.views.welcome"
+QUIT_MENU_MODULE = "aisquare.cli.ui.quit_menu"
 
 
 def _opened(module: str) -> bool:
@@ -409,6 +411,10 @@ frame's read."""
 FLUSH_WORKER = "flush-dns"
 """The thread worker that runs *Flush DNS* (NR1, ``FleetApp.action_flush_dns``): the system's
 password prompt waits for the person."""
+REVIVE_WORKER = "revive-look"
+"""The thread worker that brings back the agents a signal rlx did not send ended, where no rlx
+service hosts the look (PK1, ``FleetApp._look_for_killed``): a restart takes seconds, never
+inside the frame's read."""
 HEADROOM_WORKER = "sidebar-headroom"
 """The thread worker that reads the status line's headroom (``FleetApp.refresh_headroom``)."""
 HOUSEKEEPING_SECONDS = 30.0
@@ -694,6 +700,13 @@ class _FleetRead:
     power_saver_due: bool = False
     """Whether this asq takes power saver's tick now (:func:`_power_saver_frame`), in a worker
     of its own the paint starts (``FleetApp._tick_power_saver``)."""
+    revive_due: bool = False
+    """Whether this asq looks for agents a signal rlx did not send ended now (PK1,
+    :func:`_revive_frame`): no rlx service hosting the look, at most every
+    ``revive.EVERY`` seconds, in a worker the paint starts (``FleetApp._look_for_killed``)."""
+    revive_notice: revive.Notice | None = None
+    """The last batch of killed agents while it is news (``revive.latest_notice``), which asq
+    says once (``FleetApp._say_revived``); ``None`` when there is none, or the read did not ask."""
     power_saver_saves: int | None = None
     """How many times this asq had saved power saver's switch (``FleetApp._power_saver_saves``:
     the bottom bar's toggle, App settings' switch) when the read began: a save after it is newer
@@ -742,6 +755,7 @@ def _read_frame(
     )
     read = replace(_read_captain(read), captain_asked=True) if captain else read
     power_saver, due = _power_saver_frame(enforce=service is None and not first)
+    revive_due, notice = _revive_frame(enforce=service is None and not first)
     return replace(
         read,
         asqs=asqs,
@@ -749,7 +763,26 @@ def _read_frame(
         silence=settings_service.silence_setting(),
         power_saver=power_saver,
         power_saver_due=due,
+        revive_due=revive_due,
+        revive_notice=notice,
     )
+
+
+def _revive_frame(*, enforce: bool) -> tuple[bool, revive.Notice | None]:
+    """Whether this asq looks for killed agents now (PK1), and the last batch's notice. The look
+    is the rlx service's (``service_host.RevivePart``); with none hosting it, an asq takes it,
+    the same pick as the held-back nudges and power saver (#32), at most once every
+    ``revive.EVERY`` seconds in this process (:func:`revive.tui_look_due`), and only when the
+    store holds a killed agent to look at (``revive.worth_a_look``): no worker and no read
+    otherwise. Not on Windows, where rlx runs no agents. Never raises."""
+    due = False
+    if enforce and sys.platform != "win32":
+        with contextlib.suppress(Exception):
+            due = revive.tui_look_due() and revive.worth_a_look()
+    notice: revive.Notice | None = None
+    with contextlib.suppress(Exception):
+        notice = revive.current_notice()
+    return due, notice
 
 
 def _power_saver_frame(*, enforce: bool) -> tuple[PowerSaverSettings | None, bool]:
@@ -997,15 +1030,29 @@ class ShellFooter(Footer):
     palette's key is 101 cells, so at exactly 100 the key covered ``r refresh``'s padding (the
     tester of #553, round 3): the footer is narrow up to and including 100 columns."""
 
+    QUIT_MENU_FROM = 120
+    """Columns from which the footer lists ``Q quit…`` (QR1's quit menu): the padded row with
+    it and the palette's key is about 111 cells, so under 120 it is left out, where it would
+    push ``r refresh`` off at 80 and under the palette's key at 101. ``Q`` works at every
+    width, and the help and the palette list it."""
+
+    _quit_menu_shown = True
+
     def on_resize(self, event: events.Resize) -> None:
         narrow = event.size.width < self.NARROW_BELOW
         self.compact = narrow
-        if self.show_command_palette == narrow:
+        quit_menu = event.size.width >= self.QUIT_MENU_FROM
+        if self.show_command_palette == narrow or self._quit_menu_shown != quit_menu:
             self.show_command_palette = not narrow
+            self._quit_menu_shown = quit_menu
             self.call_after_refresh(self.recompose)
 
     async def recompose(self) -> None:
         await super().recompose()
+        if not self._quit_menu_shown:
+            for key in list(self.query_children(FooterKey)):
+                if key.action == "quit_menu":
+                    await key.remove()
         helps = [key for key in self.query_children(FooterKey) if key.action == "help"]
         if helps and self.children and self.children[0] is not helps[0]:
             self.move_child(helps[0], before=0)
@@ -1161,6 +1208,7 @@ class HelpScreen(ModalScreen[None]):
             ),
             ("F1", "command palette"),
             ("q", "quit — from the sidebar; inside a pane every key goes to the agent"),
+            ("Q", "quit rlx, quit rlx and stop agents, or restart agents — from the sidebar"),
             ("?", "this help — from anywhere but an agent's pane"),
         ):
             text.append(f"  {key:<11}", style="bold cyan")
@@ -1782,6 +1830,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # Its own action: live wherever focus is, but an agent's pane (`check_action`), where
         # `q` and `w` stay the sidebar's (the validator's F15).
         Binding("ctrl+q", "quit_anywhere", "quit", show=False),
+        # The ways out (QR1): quit, quit and stop agents, restart agents. `q` keeps its meaning.
+        Binding("Q", "quit_menu", "quit…", key_display="Q"),
         Binding("w", "welcome", "welcome"),
         Binding("home", "home", "home", show=False),
         Binding("plus", "add_project", "add project", key_display="+"),
@@ -1795,6 +1845,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
     SIDEBAR_ACTIONS: ClassVar[frozenset[str]] = frozenset(
         {
             "quit",
+            "quit_menu",
             "pick_theme",
             "remote_panel",
             "refresh_now",
@@ -1825,6 +1876,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         scope: Collection[str] | None = None,
         sharing: usage_sharing.Sharing | None = None,
         star: bool = False,
+        bring_back: Callable[..., object] | None = None,
     ) -> None:
         super().__init__()
         register_themes(self)  # rlx, offered and restored like every built-in theme
@@ -1889,6 +1941,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """The newer release the ⬆ row offers; ``None`` while none is (``check_release``)."""
         self.after_update = after_update
         """Opened by ``upgrade --one-click``: reattach the agents the press recorded."""
+        self._bring_back = bring_back
+        """Asked once, at the start, off the UI thread: bring back the agents a *Quit rlx and
+        stop agents* stopped (``quit_choices.bring_back_waiting``, QR1). ``None`` in an app
+        a test builds without one."""
         self._release_asked_at = 0.0
         """When the release check was last asked (``time.monotonic``): the housekeeping tick
         asks again once ``updates.ASK_EVERY_SECONDS`` have passed (:meth:`_housekeeping`)."""
@@ -1945,6 +2001,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """The newest outage's record (NR1), as the last frame read it."""
         self._net_said: set[tuple[str, str]] = set()
         """Each outage's states (episode, state) this asq has toasted: once each."""
+        self._revive_worker: Worker[object] | None = None
+        self._revive_said: set[str] = set()
+        """The batches of killed agents this asq has said, each as what became of it
+        (``revive.Notice.said_as``, ``FleetApp._say_revived``)."""
+        self._opened_at = datetime.now(UTC)
+        """When this asq started: a batch from before it is not news to say."""
         """The headroom read in flight, or the last one; only one runs at a time."""
         self._headroom_owed = False
         """A headroom read was asked for while one ran: read once more after it."""
@@ -2136,6 +2198,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # hourly ask (`services.updates`).
         if self.after_update:
             self._reattach()
+        if self._bring_back is not None:
+            from aisquare.cli.ui import quit_menu
+
+            quit_menu.start_bring_back(self, self._bring_back)
         self._say_restart_after_update()
         if self._star is not None:
             self._star.star_opened()  # its good moments, from here on (ST1)
@@ -2253,6 +2319,22 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             exit_on_error=False,
         )
 
+    def _look_for_killed(self) -> None:
+        """The look for agents a signal rlx did not send ended (PK1,
+        ``revive.look_for_killed``), where no rlx service hosts it, in a thread worker of its
+        own (:data:`REVIVE_WORKER`): a restart takes seconds, which never hold up the sidebar's
+        read. None while one still runs; a look that fails is the next one's to try."""
+        running = self._revive_worker
+        if running is not None and not running.is_finished:
+            return
+        self._revive_worker = self.run_worker(
+            revive.look_for_killed,
+            name=REVIVE_WORKER,
+            group=REVIVE_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
+
     def _follow_net(self, record: net_back.NetRecord | None) -> None:
         """An outage as the frame read it (NR1): each state toasted once an outage (offline, then
         stale), and "back" only after one of them was; *Flush DNS* in the palette while stale."""
@@ -2303,6 +2385,17 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             severity="information" if back else "warning",
             timeout=10,
         )
+
+    def _say_revived(self, notice: revive.Notice) -> None:
+        """A batch of killed agents rlx brought back, said once (PK1): ``9 agents were killed at
+        11:01; rlx brought them back.`` Not one from before this asq started, which the person
+        could not have missed here; one that leaves an agent for the person as a warning."""
+        if notice.said_as in self._revive_said or notice.at < self._opened_at:
+            return
+        self._revive_said.add(notice.said_as)
+        whole = not notice.left and notice.back >= notice.killed
+        severity: SeverityLevel = "information" if whole else "warning"
+        self.notify(notice.in_words(), severity=severity, timeout=10, markup=False)
 
     async def on_remote_switched(self, event: RemoteSwitched) -> None:
         """Settings' *Remote* box (#46): all that :attr:`remote_on` gates, at once, with no
@@ -2677,6 +2770,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def get_system_commands(self, screen: Screen[Any]) -> Iterable[SystemCommand]:
         yield from super().get_system_commands(screen)
+        yield SystemCommand(
+            "Quit…",
+            "Quit rlx, quit rlx and stop agents, or restart agents (Q)",
+            self.action_quit_menu,
+        )
         if self.remote_on:
             yield SystemCommand(
                 "Remote control",
@@ -2940,6 +3038,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self._follow_net(read.net)
             if read.net_due:
                 self._tick_net()
+        if read.revive_due:
+            self._look_for_killed()
+        if read.revive_notice is not None:
+            self._say_revived(read.revive_notice)
         if read.asqs is not None:  # read beside the store, so said whatever the store said
             mine = instances.this_instance()
             sidebar.show_instances(read.asqs, None if mine is None else mine.id)
@@ -3413,6 +3515,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """
         if not self.is_running:
             return
+        if _opened(QUIT_MENU_MODULE):
+            from aisquare.cli.ui import quit_menu
+
+            if quit_menu.worker_done(self, event):
+                return
         if event.worker.name == PROJECT_REMOVE_WORKER:
             self._project_removal(event)
             return
@@ -4333,23 +4440,18 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         (:class:`ConfirmBulk`, which reads that project's agents), then ``fleet pause`` or
         ``fleet resume`` of the project on what it showed, off the UI thread, a toast per agent
         as it is done and one that sums it up — Settings ▸ Fleet's, for one project. Never
-        beside another restart, stop, pause or resume of many agents (``bulk_running``)."""
+        beside another restart, stop, pause or resume of many agents, the *Quit…* menu's
+        included (``fleet_bulk.may_not_start``)."""
         project = self.snapshot.project(event.project_id) if self.snapshot else None
         if project is None:
             self.notify("that project is no longer listed", severity="warning", timeout=4)
             return
-        if bulk_running(self):
-            self.notify(
-                "agents are being restarted, stopped, paused or resumed — wait for that first",
-                severity="warning",
-                timeout=5,
-                markup=False,
-            )
+        if may_not_start(self):
             return
         action, target = event.action, project
 
         def confirmed(plan: fleet_service.BulkPlan | None) -> None:
-            if plan is None or not plan.acts or bulk_running(self):
+            if plan is None or not plan.acts or may_not_start(self):
                 return
 
             def tell(receipt: fleet_service.BulkReceipt) -> None:
@@ -5937,12 +6039,21 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """
         from aisquare.cli.ui.views.fleet_bulk import BULK_WORKER
 
-        running = self._work_running({BULK_WORKER: _writing_workers()[BULK_WORKER]})
+        writers = _writing_workers()
+        many = (BULK_WORKER, *_quit_menu_words())
+        running = self._work_running({name: writers[name] for name in many})
         if running is not None:
             self.notify(f"{running} is still running — quit when it ends", severity="warning")
             return
         self.quit_line = quit_line(len(self._live_agents()))
         await super().action_quit()
+
+    def action_quit_menu(self) -> None:
+        """``Q`` and the palette's *Quit…*: quit rlx, quit rlx and stop agents, or restart the
+        agents (QR1, ``cli.ui.quit_menu``). ``q`` keeps its meaning: this is the second step."""
+        from aisquare.cli.ui import quit_menu
+
+        quit_menu.open_menu(self, self.action_quit)
 
     quit_line: str | None = None
     """What the terminal is told once the screen is gone (Q12): the agents that go on running
@@ -6194,6 +6305,14 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return store.list_projects()
 
 
+def _quit_menu_words() -> dict[str, str]:
+    """The *Quit…* menu's writing workers (QR1), in a toast's words: its stop and restart of
+    every agent, and the start's return of the agents its last quit stopped."""
+    from aisquare.cli.ui import quit_menu
+
+    return quit_menu.WORKER_WORDS
+
+
 def _writing_workers() -> dict[str, str]:
     """Every worker that writes when someone asks it to, by name, in a toast's words.
 
@@ -6269,6 +6388,7 @@ def _writing_workers() -> dict[str, str]:
         agent.MOVE_WORKER: "an agent's move to another account",
         suspended_bar.RESUME_WORKER: "a suspended agent's resume",
         fleet_bulk.BULK_WORKER: "a restart, stop, pause or resume of many agents",
+        **_quit_menu_words(),
         tmux_page.ACT_WORKER: "Settings ▸ tmux's close or adopt of a window",
         accounts.SIGN_OUT_WORKER: "an AISquare sign-out",
         accounts.COMPLETE_WORKER: "a Claude sign-in",
@@ -6304,6 +6424,7 @@ def _waited_reads() -> dict[str, str]:
         board,
         fresh,
         persona_dialogs,
+        quit_menu,
         remote_workers,
         spawn,
         terminal,
@@ -6341,6 +6462,7 @@ def _waited_reads() -> dict[str, str]:
         POWER_SAVER_WORKER: "power saver's tick",
         NET_WORKER: "the network check",
         FLUSH_WORKER: "the DNS flush",
+        REVIVE_WORKER: "bringing back agents killed from outside rlx",
         doctor.ROUTE_WORKER: "how rlx was installed",
         accounts.USAGE_WORKER: "the accounts' usage",
         accounts.CREDITS_WORKER: "the workspaces' credits",
@@ -6354,6 +6476,7 @@ def _waited_reads() -> dict[str, str]:
         board.LABELS_WORKER: "a board's account names",
         board.HISTORY_WORKER: "a board's task history",
         fleet_bulk.PLAN_WORKER: "Settings ▸ Fleet's read of the running agents",
+        quit_menu.PLAN_WORKER: "the Quit menu's read of the running agents",
         resources.SAMPLE_WORKER: "Agent resources' read of the agents",
         tmux_page.READ_WORKER: "Settings ▸ tmux's read of the windows",
         app_settings.ACCOUNTS_WORKER: "App settings' accounts",
@@ -6524,13 +6647,18 @@ def _run_registered(
     # thread worker beside the reads the UI tests time (Windows CI on bff5c05e). So does the
     # start's record of the release it runs, which says once after an update to restart agents,
     # the start of rlx's service when it is meant to run and none does (SV2), and the star
-    # engine (ST1), whose look asks gh: no test asks it unless it passes one.
+    # engine (ST1), whose look asks gh: no test asks it unless it passes one. So does the
+    # return of the agents rlx's last quit stopped (QR1), which restarts agents.
+    from aisquare.services import quit_choices
+
     app = FleetApp(
         **{
             "release_check": updates_service.check_for_release,
             "restart_check": updates_service.restart_after_update,
             "star": True,
             "service_start": service_host.start_when_meant,
+            # The agents a "Quit rlx and stop agents" stopped come back (QR1).
+            "bring_back": quit_choices.bring_back_waiting,
             **options,
         }
     )

@@ -424,6 +424,7 @@ def test_the_old_label_says_whether_the_renamed_agent_runs_is_paused_or_has_ende
     """R17's G, from the rename rig (ev/c/04): the old label's pointer follows the renamed
     agent through all three of its states. A pause ends its row but not the agent, which a
     resume brings back under its new name: it read ``which has since ended`` while paused."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _coder(project, label="coder-1")
     fleet_service.relabel(project, "coder-1", "login fix")
 
@@ -476,6 +477,7 @@ def test_a_label_taken_from_an_ended_agent_is_the_renamed_agents_for_every_looku
 ) -> None:
     """The label's ended rows from before the rename are another agent's history: retired,
     every newest-row lookup of ``login-fix`` is the renamed coder's, live or ended."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder, tester = _taken_from_an_ended_agent(project)
     assert tester.label == "~login-fix" and tester.ended_at is not None
     with store_session() as store:
@@ -701,6 +703,7 @@ def test_a_cli_rename_names_who_asked_on_the_board(
 def test_a_renamed_worktree_agent_keeps_its_tree_through_restart_spawn_stop_and_reap(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = fleet_service.spawn(project, "coder", label="coder-1", worktree=True).agent
     tree = coder.cwd
     trees = project.root / fleet_service.settings().worktree_dir
@@ -744,6 +747,7 @@ def test_a_take_over_of_a_renamed_worktree_agent_keeps_its_tree(
 ) -> None:
     """A take-over as another role keeps its source's tree: renamed, that tree is still under
     today's ``worktree_dir``, so the take-over goes ahead there."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = fleet_service.spawn(project, "coder", label="coder-1", worktree=True).agent
     fleet_service.relabel(project, "coder-1", "login fix")
     receipt = fleet_service.hand_off(project, "login-fix", mode="take_over", role="tester")
