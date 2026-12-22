@@ -220,6 +220,8 @@ CHECKLIST: dict[str, tuple[Must, ...]] = {
         ),
         must("re-add only what is open", r"re-(?:emit|add) only what is", r"open"),
         must("record choices", rf'{RLX} note "…" --kind decision --as {SID}'),
+        # The protocol said it to every role until MS1 moved it into the cycles (round 2).
+        must("close a task", rf"{RLX} task done <id> [^`]*--as {SID}"),
         must("twice reopened is its own", r"reopened twice", r"re-spec or split"),
         must("UI tasks are browser steps", r'"UI: …"', r"browser steps", r"URL"),
         must(
@@ -249,6 +251,10 @@ CHECKLIST: dict[str, tuple[Must, ...]] = {
         must("a ui-tester, told where", r"- ui-tester: ", r"branch or worktree", r"URL to open"),
         must("a reviewer per PR", r"- reviewer: once a PR exists"),
         must("the final gate", r"- validator: once every task is done", r"single final gate"),
+        # A manager closes most of a board's tasks: 149 of the last 195 task_done on rlx's own
+        # (reviewer-ms1, 14931). Lost from its pack in MS1's first round, which this missed.
+        must("close a task", rf"{RLX} task done <id> [^`]*--as {SID}"),
+        must("send one back, with reasons", rf'{RLX} task reopen <id> --reason "[^"]*" --as {SID}'),
         must("steer", r"fleet tell --project \S+ <label>", r"re-spec or split"),
         must("the pause", r"`fleet-paused` signal"),
         must(

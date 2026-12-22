@@ -1653,7 +1653,8 @@ def _role_cycle_core(
             "already known or ruled out · acceptance criteria the runner can execute ·",
             "boundaries (what NOT to touch). Re-emitting an open task is safe, but a done",
             "or dropped task's title adds a new one: re-emit only what is open. Record choices:",
-            f'`{rlx} note "…" --kind decision --as {sid}`. A task reopened twice is',
+            f'`{rlx} note "…" --kind decision --as {sid}`. Close a finished task:',
+            f"`{rlx} task done <id> --as {sid}`. A task reopened twice is",
             "yours again: re-spec or split it instead of letting it bounce. Anything a user",
             'SEES is a task titled "UI: …" whose acceptance criteria are browser steps — URL,',
             "login, action, expected text/pixels/request — so the ui-tester can run them.",
@@ -1735,9 +1736,12 @@ def _role_cycle_core(
             '`--prompt "<branch or worktree to check + the URL to open>"`.',
             "- reviewer: once a PR exists. No `--task` needed.",
             "- validator: once every task is done: the single final gate.",
-            "Board updates reach you every turn: reopen with reasons, "
-            f'`{fleet("tell")} <label> "…"` to steer, re-spec or split what bounces. Spawn '
-            f"nothing while the `{paused}` signal is set.",
+            # Said with its command (MS1 round 2): the protocol says `task done` only to a role
+            # with no cycle, and a manager closes most of a board's tasks (149 of 195).
+            f"Board updates reach you every turn. Close a finished task: `{rlx} task done <id> "
+            f'--as {sid}`; send one back with reasons: `{rlx} task reopen <id> --reason "…" '
+            f'--as {sid}`. `{fleet("tell")} <label> "…"` to steer; re-spec or split what bounces. '
+            f"Spawn nothing while the `{paused}` signal is set.",
             f"An agent that hits its {noun} usage limit shows `limited` on the board. With "
             '`on_limit = "switch"` (the default) the fleet moves a limited agent itself; act on '
             f"`handover_failed`, not on `limited`: `{fleet('switch')} <label> --as {sid}` moves it "
