@@ -292,6 +292,43 @@ def test_a_task_opened_outside_review_is_not_one_it_checks(
     assert not _shown_to_the_tester(work, team_service.show_task("1").id, "Rebased task one.")
 
 
+@pytest.mark.parametrize(
+    ("status", "shown"),
+    [
+        ("todo", True),
+        ("doing", True),
+        ("review", True),
+        ("blocked", True),
+        ("done", False),
+        ("dropped", False),
+    ],
+)
+def test_a_task_added_for_its_role_is_shown_while_the_task_is_open(
+    monkeypatch: pytest.MonkeyPatch, work: Path, status: str, shown: bool
+) -> None:
+    """tester-ms1 (21102): with ``review`` left out of the open statuses every test still
+    passed. Another coder's task, added for every coder, reaches this one while it is open."""
+    tasks = _team(monkeypatch, work)
+    three, other = tasks[3], OTHERS["coder"]
+    if status != "todo" and status != "dropped":
+        team_service.claim_task(three, session_ref=other)
+    if status == "review":
+        team_service.review_task(three, session_ref=other)
+    elif status == "blocked":
+        team_service.block_task(three, reason="waits on CI", session_ref=other)
+    elif status == "done":
+        team_service.finish_task(three, session_ref=OTHERS["tester"])
+    elif status == "dropped":
+        team_service.drop_task(three, session_ref=MANAGER)
+    assert team_service.show_task(three).status == status, "the premise"
+    monkeypatch.setenv("AISQUARE_BOARD_CONTEXT", "relevant")
+    add = {"by": "manager", "kind": "task_added", "to": "coder", "task": 3, "text": "Task three"}
+
+    seq = _emit(work, add, tasks)
+
+    assert (f"#{seq} " in _hook("user-prompt-submit", work, ME, prompt="go")) is shown
+
+
 @pytest.mark.parametrize("to", [ME[:8], ME, f" {ME[:8].upper()} "])
 def test_a_cold_reader_is_handed_a_note_sent_to_its_session_id_at_its_turn_end(
     monkeypatch: pytest.MonkeyPatch, work: Path, to: str
