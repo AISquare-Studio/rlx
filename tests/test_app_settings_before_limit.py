@@ -21,11 +21,14 @@ from textual.pilot import Pilot
 from textual.widgets import Collapsible, Input, Label, Select, Static
 from textual.widgets._tooltip import Tooltip
 
+from aisquare.cli.ui.settings_kit import SettingRow
 from aisquare.cli.ui.views.app_settings import (
     AGENT_ADVANCED,
     BEFORE_LIMIT_MODES,
     BEFORE_LIMIT_TIP,
     PICK_LINE_TIP,
+    PREFER_HELP,
+    PREFER_MODES,
     AppSettingsView,
 )
 from aisquare.core.config import AccountsSettings, load_config, overrides, save_config
@@ -35,6 +38,7 @@ from tests.test_ui_app_settings import AppHost, _config_toml, drive, settle
 
 BEFORE_LIMIT = "#accounts-before-limit"
 PICK_LINE = "#accounts-switch-at"
+PREFER = "#accounts-prefer"
 
 
 async def _advanced(pilot: Pilot[None], host: AppHost) -> None:
@@ -156,6 +160,24 @@ def test_the_threshold_row_says_it_is_where_new_agents_pick_not_a_switch() -> No
     assert seen["saved"] == ["Saved the line new agents pick under · Undo: ctrl+z"]
     assert "the line new agents pick under must be between 1 and 100" in seen["refused"]
     assert load_config().accounts.switch_at == 70, "a refused value never reaches the writer"
+
+
+def test_prefer_says_what_a_pick_weighs_never_the_order() -> None:
+    """``prefer``'s default took the first account in the order until 0.10.2, and its row went on
+    saying so: since then a pick weighs each account's plan and week, and the order settles ties
+    (``claude_accounts.balanced_pick``). The row's help says whose account it decides."""
+    annotation = AccountsSettings.model_fields["prefer"].annotation
+    assert [value for _label, value in PREFER_MODES] == list(get_args(annotation))
+    assert not [label for label, _value in PREFER_MODES if "order" in label or "first" in label]
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> tuple[tuple[str, str], str]:
+        await _advanced(pilot, host)
+        row = next(row for row in host.query(SettingRow) if row.query(PREFER))
+        return _shown(host, PREFER), row.help_text
+
+    shown, helped = drive(scenario)
+    assert shown == ("priority", "the most left, plan and week")
+    assert helped == PREFER_HELP
 
 
 @pytest.mark.parametrize("tip", [PICK_LINE_TIP, BEFORE_LIMIT_TIP], ids=["line", "before"])

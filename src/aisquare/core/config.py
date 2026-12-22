@@ -1278,11 +1278,14 @@ class AccountsSettings(BaseModel):
     ``pick`` is how a launch chooses an account when nothing names one (no
     ``--account``, no role binding, no project default): ``headroom``, the
     default, reads each enabled, signed-in account's
-    usage and takes, in priority order, the first one under ``switch_at``
-    percent of the fuller of its two windows (five-hour and weekly) — or, when
-    every account is over it, the one with the most room left; ``default`` takes
-    the machine default (#145). Usage is the
-    undocumented endpoint Claude Code's own
+    usage and weighs those under ``switch_at`` percent of the fuller of their two
+    windows (five-hour and weekly) by plan, what is left of the week, the agents
+    already on them and the new agent's role, the priority order settling ties
+    (``services.claude_accounts.balanced_pick``) — or, when every account is over it,
+    takes the one with the most room left; ``default`` takes the machine default
+    (#145). With accounts of more than one agent, the first in the order with room says
+    which agent a launch that names none runs (with ``prefer``'s default; ``agent_pick``,
+    there). Usage is the undocumented endpoint Claude Code's own
     ``/usage`` reads (docs/plans/claude-accounts.md §5), so ``headroom`` is best
     effort: an account whose usage cannot be read is skipped with a note, and
     when none can be read the machine default decides as before.
@@ -1291,8 +1294,8 @@ class AccountsSettings(BaseModel):
     limit (Claude Code's ``StopFailure`` hook, error ``rate_limit``): ``wait``
     marks the row ``limited`` and wakes the manager, and leaves Claude Code's own
     wait-and-continue-at-reset in place; ``switch``, the default, also hands the
-    agent over — ``aisquare fleet switch`` — to the account with the most headroom,
-    unless the limit resets within ``wait_if_reset_within_minutes`` (a reset ten
+    agent over — ``aisquare fleet switch`` — to an account under ``switch_at``, weighed the
+    same way, unless the limit resets within ``wait_if_reset_within_minutes`` (a reset ten
     minutes away is cheaper than a cold start elsewhere). With no other enabled,
     signed-in account to go to, ``switch`` is ``wait``
     (``services.claude_accounts.somewhere_to_hand_over``). ``switch_at`` doubles as
@@ -1313,13 +1316,16 @@ class AccountsSettings(BaseModel):
     ``wait_if_reset_within_minutes`` are waited for, as after a limit, in both modes
     (``services.hooks.check_before_limit``).
 
-    ``prefer`` orders the accounts under ``switch_at`` (#277): ``priority``, the default,
-    takes the first in the operator's order, rank 1 (the machine default, #406) first;
-    ``reset-soonest`` takes the one whose weekly window resets first, priority breaking
-    ties, so a week's allowance is spent before it lapses rather than draining accounts
-    with days still to run. It applies to a launch's headroom pick and to a hand-over's;
-    under ``pick = "default"`` the preferred account, rank 1, decides and ``prefer`` is
-    not read. The week is the shared seven-day window's reset, for every
+    ``prefer`` says which account under ``switch_at`` most coders go to (#277), and a launch
+    with no role: ``priority``, the default, the one with the most left by plan and week (its
+    name is from when it took the first in the operator's order); ``reset-soonest`` the one
+    whose weekly window resets first, so a week's allowance is spent before it lapses rather
+    than draining accounts with days still to run. Managers, and a coder whose task another
+    waits on, go where the week has longest to run, testers and reviewers where it resets
+    soonest, whatever it says (``agent_tier``, there). Where the pick is between agents,
+    ``priority`` is the first in the order with room. It applies to a launch's headroom pick
+    and to a hand-over's; under ``pick = "default"`` the preferred account, rank 1, decides
+    and ``prefer`` is not read. The week is the shared seven-day window's reset, for every
     agent: a family week (Opus, Sonnet) only ever makes an account read fuller.
 
     ``cross_agent_handover``, on by default, lets a limit's hand-over cross agents once the
