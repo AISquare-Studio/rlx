@@ -346,7 +346,9 @@ keeps the agent going (:func:`_kept_going`, the reply given fresh or from the ca
 hook at all: Kimi Code 2.9.0 fires ``UserPromptSubmit`` for a prompt of the human's alone, and
 takes a Stop hook's block, a background task's end and a scheduled run each as a turn of its
 own (``kimi_transcript``). Those last are read off the session's transcript when a subagent's
-hook finds the turn closed (:data:`_OWN_TURN_ENDED_AT`)."""
+hook finds the turn closed (:data:`_OWN_TURN_ENDED_AT`). An ``Interrupt`` (it names no agent)
+and a ``StopFailure`` close no turn, so a subagent's late answer after either still sets
+``working``, as before."""
 
 _OWN_TURN_ENDED_AT = "own-turn-ended-at:"
 """Store meta ``own-turn-ended-at:<session id>``: where the session's own transcript stood when

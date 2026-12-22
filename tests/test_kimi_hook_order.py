@@ -771,3 +771,30 @@ def test_a_journal_that_cannot_be_read_leaves_the_end_standing(
         assert store.get_meta(agent_events._OWN_TURN_ENDED_AT + key) == ""
     _hook(board, home, "PermissionResult", 0, agent_id=SUBAGENT, decision="approved")
     assert _state(home) == "waiting"
+
+
+def test_a_copy_of_the_ended_turns_stop_after_the_next_prompt_closes_nothing(
+    board: Path,  # noqa: F811
+) -> None:
+    """Only a new end, a higher number, closes the session's own turn: its turn 0's Stop again,
+    landing after the next prompt opened turn 1, leaves that turn open, and its subagent's
+    answer sets ``working``."""
+    home = board / "k"
+    _hook(board, home, "SessionStart")
+    _hook(board, home, "UserPromptSubmit")
+    _ended(board, home, turn=0)
+    _hook(board, home, "UserPromptSubmit")
+    assert _open_record(home) == "1"
+    _stop(board, home, turn=0)
+    assert _open_record(home) == "1"
+    assert _its_subagent_asks_and_is_answered(board, home) == "working"
+
+
+def test_a_session_with_no_record_reads_open_as_before(board: Path) -> None:  # noqa: F811
+    """A session no prompt or end was recorded for (one that ran before this record existed,
+    resumed at its prompt): nothing says its turn is closed, so its subagent's answer sets
+    ``working``, as it always did."""
+    home = board / "k"
+    _hook(board, home, "SessionStart", source="resume")
+    assert _state(home) == "waiting" and _open_record(home) is None
+    assert _its_subagent_asks_and_is_answered(board, home) == "working"
