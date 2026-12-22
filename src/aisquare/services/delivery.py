@@ -302,7 +302,8 @@ def holds(composer: str | None, text: str) -> bool:
     word (a long path, a URL), so a space was read where there is none; and where it wraps
     at a space, it draws none. Compared with each run of whitespace read as one space, a tell
     holding such a word read as a human's draft beside ours, and was never sent: measured on
-    Claude Code 2.1.318, as 0.9.2 read it too (#95, the manager's tell to a busy coder)."""
+    Claude Code 2.1.318, as 0.9.2 read it too (#95, the manager's tell to a busy coder). And with
+    Codex's scroll marks out, which its reader cannot tell from a text's own (:func:`_squashed`)."""
     if not composer:
         return False
     chip = _PASTE_CHIP.match(composer)
@@ -320,12 +321,24 @@ def holds(composer: str | None, text: str) -> bool:
     return shown == ours or (len(shown) >= min(len(ours), 40) and shown in ours)
 
 
+def holds_whole(composer: str | None, text: str) -> bool:
+    """Whether the input box (``composer``) shows all of ``text`` and nothing else, compared as
+    :func:`holds` compares: never a part of it, and no chip for it."""
+    return bool(composer) and _squashed(composer or "") == _squashed(text)
+
+
+_SCROLL_MARKS = str.maketrans("", "", "\u2191\u2193")
+"""The arrows Codex draws at the right edge of a box that shows a text in part. Its reader takes
+them off every row (``codex.input_text``), one the text ends a row with too."""
+
+
 def _squashed(text: str) -> str:
-    """``text`` as the input box can show it: its whitespace out (:func:`holds`), and its accents
-    and characters with no width as Claude Code keeps them (``prompt_origin.as_kept``). Compared
-    as they are, a tell that named a file as macOS spells it never matched the box it was in, its
-    Enter was held, and it held every tell and stop after it (GS1's review, round 8)."""
-    return "".join(prompt_origin.as_kept(text).split())
+    """``text`` as :func:`holds` compares it, as the input box can show it: its whitespace out,
+    its accents and characters with no width as Claude Code keeps them
+    (``prompt_origin.as_kept``), and none of :data:`_SCROLL_MARKS`. Compared as they are, a tell
+    that named a file as macOS spells it never matched the box it was in, its Enter was held, and
+    it held every tell and stop after it (GS1's review, round 8)."""
+    return "".join(prompt_origin.as_kept(text).split()).translate(_SCROLL_MARKS)
 
 
 def scrolled_with(lines: Sequence[str], text: str) -> bool:

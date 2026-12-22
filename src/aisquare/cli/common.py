@@ -19,7 +19,7 @@ from rich import box
 from rich.table import Table
 from rich.text import Text
 
-from aisquare.core import paths
+from aisquare.core import paths, pricing
 from aisquare.core import program as prog
 from aisquare.core.claude_accounts import format_reset as _format_reset
 from aisquare.core.config import AppConfig
@@ -933,8 +933,8 @@ def emit_token_summary(summary: TokenSummary) -> None:
         console.print(f"{whose}prices as of {listed['as_of']}: {listed['source']}")
     if summary.unpriced_models:
         console.print(
-            f"⚠ {summary.unpriced_tokens:,} tokens on unpriced models "
-            f"({', '.join(summary.unpriced_models)}) are in the raw totals only"
+            f"⚠ {summary.unpriced_tokens:,} tokens on unpriced models are in the raw totals "
+            f"only: {', '.join(map(pricing.unpriced_name, summary.unpriced_models))}"
         )
     for note in sorted(set(summary.included_models.values())):
         names = sorted(name for name, said in summary.included_models.items() if said == note)

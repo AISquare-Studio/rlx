@@ -4605,7 +4605,17 @@ def test_real_codex_takes_every_config_key_rlx_passes_it_without_a_word(tmp_path
     key, reads every config layer and builds the whole config, and starts no model, server or
     turn. A refusal, or a line on stderr about ``-c`` or naming one of the keys, fails here,
     naming the key and the place. ``tests/test_codex_config_keys.py`` pins the same keys
-    against Codex 0.177.4's list without a Codex."""
+    against Codex 0.177.4's list without a Codex.
+
+    And from 0.175.0 a made-up key must be refused there and named (CX3): the day
+    ``features list`` stops checking ``-c`` keys, every real one would pass it unread.
+
+    The features the headless call switches off with ``--disable`` for this very version,
+    ``hooks`` among them, are asked the same way, as one whose name Codex does not know stops it
+    too: each must be listed, and off, and a made-up one refused and named. Codex keeps
+    ``unified_exec`` on whatever it is given (``config_keys.KEPT_ON``), so that one passes
+    listed on only beside ``shell_tool`` listed off, which its tools need: the request then
+    offers neither (the test after this one)."""
     binary = shutil.which("codex")
     assert binary, "AISQUARE_TEST_CODEX requires an installed Codex"
     home = config_keys.codex_home(tmp_path)
@@ -4614,16 +4624,47 @@ def test_real_codex_takes_every_config_key_rlx_passes_it_without_a_word(tmp_path
     env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENAI_", "CODEX_"))}
     env["CODEX_HOME"] = str(home)
     passed = config_keys.emitted(home, workspace, tmp_path)
+    empty = {site for site, values in passed.items() if not values}
+    assert empty == {"codex.CodexAdapter.settings_layer"}, f"nothing to ask Codex of: {empty}"
     failures = []
+
+    def ask(values: list[str], flag: str = "-c") -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [binary, *(arg for value in values for arg in (flag, value)), "features", "list"],
+            cwd=workspace, env=env, capture_output=True, text=True, timeout=120,
+            stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+
     try:
+        version = subprocess.run(
+            [binary, "--version"], env=env, capture_output=True, text=True, timeout=60,
+            stdin=subprocess.DEVNULL,
+        ).stdout.strip()  # fmt: skip
+        if config_keys.refuses_unknown(version):
+            refused = ask([f"{config_keys.MADE_UP}=1"])
+            why = config_keys.unproven(refused.returncode, refused.stderr)
+            assert why is None, f"{version}: {why}. The keys below are no longer checked here"
+        headless = get_adapter("codex").headless_call(
+            tmp_path / "answer.schema.json", tmp_path / "answer.json", None,
+            home=home, cwd=workspace, version=version.rpartition(" ")[2],
+        )  # fmt: skip
+        features = config_keys.features_off(headless or ())
+        assert "hooks" in features, f"{version}: the headless call disables {features}"
+        refused = ask([config_keys.MADE_UP], "--disable")
+        why = config_keys.unproven(
+            refused.returncode, refused.stderr, f"--disable {config_keys.MADE_UP}"
+        )
+        assert why is None, f"{version}: {why}. The features below are no longer checked here"
+        off = ask(features, "--disable")
+        on = config_keys.left_on(off.stdout, features)
+        assert off.returncode == 0 and not on, (
+            f"{version}, given --disable {', '.join(features)}: exit {off.returncode}, not listed "
+            f"as off: {on}, stderr {off.stderr.strip()!r}"
+        )
         for site, values in passed.items():
             if not values:
                 continue
-            done = subprocess.run(
-                [binary, *(arg for value in values for arg in ("-c", value)), "features", "list"],
-                cwd=workspace, env=env, capture_output=True, text=True, timeout=120,
-                stdin=subprocess.DEVNULL,
-            )  # fmt: skip
+            done = ask(values)
             if (
                 done.returncode == 0
                 and done.stdout.strip()
@@ -4640,6 +4681,116 @@ def test_real_codex_takes_every_config_key_rlx_passes_it_without_a_word(tmp_path
     finally:
         _stop_app_servers(home)
     assert not failures, "Codex refused or spoke of -c keys rlx passes it:\n" + "\n".join(failures)
+
+
+class _Offered(BaseHTTPRequestHandler):
+    """A loopback Responses provider whose every turn answers ``{"ok": true}``. Each request
+    lands in ``server.requests``."""
+
+    def do_POST(self) -> None:
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if not self.path.endswith("/responses"):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+            return
+        self.server.requests.append(json.loads(raw))  # type: ignore[attr-defined]
+        _answer(self, _message('{"ok": true}'))
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def _tools_offered(request: dict[str, Any]) -> set[str]:
+    """Every tool a Responses request from Codex offers, by name, wherever it puts one: its
+    ``tools``; an ``additional_tools`` input item's, each namespace's own among them, which is
+    where 0.164.0 to 0.179.0 put them for their own models; and each tool nested in a
+    code-mode ``exec``, whose description declares it under a heading of its name."""
+    found: set[str] = set()
+    listed = list(request.get("tools", []))
+    for item in request.get("input", []):
+        if item.get("type") == "additional_tools":
+            listed += item.get("tools", [])
+    while listed:
+        tool = listed.pop()
+        listed += tool.get("tools", [])
+        name = tool.get("name") or tool.get("type")
+        found.add(str(name))
+        if name == "exec":
+            found |= set(re.findall(r"^### `([^`]+)`", tool.get("description", ""), re.M))
+    return found
+
+
+#: The tools of ``unified_exec``.
+UNIFIED_EXEC_TOOLS = {"exec_command", "write_stdin"}
+
+
+@pytest.mark.skipif(os.environ.get("AISQUARE_TEST_CODEX") != "1", reason="opt-in native Codex test")
+def test_real_codex_offers_the_headless_call_no_command_though_it_keeps_unified_exec_on(
+    tmp_path: Path,
+) -> None:
+    """The headless call (``headless_call``, a persona's draft) as rlx makes it for this very
+    version, run against a loopback provider: it answers, and its request offers none of
+    :data:`UNIFIED_EXEC_TOOLS` (:func:`_tools_offered`). Codex keeps ``unified_exec`` on
+    whatever it is given (``config_keys.KEPT_ON``), and offers its tools only beside
+    ``shell_tool``, which the call switches off. Measured on 0.164.0, 0.166.0, 0.174.0 and
+    0.179.0: with ``shell_tool`` left on, the code-mode ``exec`` declares both."""
+    binary = shutil.which("codex")
+    assert binary, "AISQUARE_TEST_CODEX requires an installed Codex"
+    home = tmp_path / "codex"
+    workspace = tmp_path / "workspace"
+    for made in (home, workspace):
+        made.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENAI_", "CODEX_"))}
+    env["CODEX_HOME"] = str(home)
+    schema = tmp_path / "answer.schema.json"
+    schema.write_text(
+        json.dumps(
+            {
+                "type": "object",
+                "properties": {"ok": {"type": "boolean"}},
+                "required": ["ok"],
+                "additionalProperties": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "answer.json"
+    adapter = get_adapter("codex")
+    with ThreadingHTTPServer(("127.0.0.1", 0), _Offered) as provider:
+        provider.requests = []  # type: ignore[attr-defined]
+        thread = threading.Thread(target=provider.serve_forever, daemon=True)
+        thread.start()
+        try:
+            (home / "config.toml").write_text(
+                'model_provider = "local"\n[model_providers.local]\nname = "Local fixture"\n'
+                f'wire_api = "responses"\nbase_url = "http://127.0.0.1:{provider.server_port}/v1"\n'
+                "requires_openai_auth = false\n",
+                encoding="utf-8",
+            )
+            version = subprocess.run(
+                [binary, "--version"], env=env, capture_output=True, text=True, timeout=60,
+                stdin=subprocess.DEVNULL,
+            ).stdout.strip()  # fmt: skip
+            call = adapter.headless_call(
+                schema, out, None, home=home, cwd=workspace, version=version.rpartition(" ")[2]
+            )
+            assert call is not None
+            done = subprocess.run(
+                [binary, *call], input="Say ok.", cwd=workspace, env=env, capture_output=True,
+                text=True, timeout=180,
+            )  # fmt: skip
+        finally:
+            provider.shutdown()
+            thread.join(timeout=2)
+            _stop_app_servers(home)
+    requests: list[dict[str, Any]] = provider.requests  # type: ignore[attr-defined]
+    assert done.returncode == 0, f"{version}: {done.stdout}{done.stderr}"
+    assert adapter.headless_answer(done.stdout, out) == {"ok": True}, done.stdout
+    assert requests, f"{version}: no request reached the provider"
+    offered = set().union(*map(_tools_offered, requests))
+    assert offered, f"{version}: no tool read off the request, so none of its places is read"
+    assert not offered & UNIFIED_EXEC_TOOLS, f"{version}, the headless call offered {offered}"
 
 
 #: Codex's flags that move a rollout's lines where rlx's Codex reader does not look, each off

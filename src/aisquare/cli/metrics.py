@@ -24,6 +24,7 @@ from aisquare.cli.common import (
     refuse_conflicting_scope,
 )
 from aisquare.cli.usage_render import (
+    emit_compressed_note,
     emit_sharing_status,
     emit_ship_report,
     emit_usage_stats,
@@ -171,10 +172,13 @@ def stats(
                 err=True,
             )
     result = usage_stats.stats(range_)
+    result.compressed_sessions = usage_stats.compressed_sessions()
     if get_state().json_output:
         typer.echo(json.dumps(result.model_dump(mode="json")))
         return
     emit_usage_stats(result)
+    if range_ in ("30d", "lifetime"):  # a shorter one has no session idle for the week it takes
+        emit_compressed_note(result.compressed_sessions)
 
 
 def _shows_progress() -> bool:
@@ -213,6 +217,7 @@ def backfill() -> None:
         + (f", {report.failed} unreadable" if report.failed else "")
         + f" — {report.turns} turns recorded in {report.seconds:.1f}s"
     )
+    emit_compressed_note(report.compressed_sessions)
 
 
 # --- opt-in anonymous usage sharing (docs/usage-telemetry.md) ----------------------------------

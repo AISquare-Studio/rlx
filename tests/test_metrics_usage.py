@@ -206,7 +206,7 @@ def test_metrics_tokens_sums_the_projects_sessions(
     assert payload["weighted_tokens"] == pytest.approx(2 * 480)
     assert payload["tools"] == {"Edit": 1, "Read": 1}
     assert payload["sessions_with_edit"] == 1
-    assert payload["prices_as_of"] == "2026-10-06"
+    assert payload["prices_as_of"] == "2026-12-21"
     table = runner.invoke(app, ["metrics", "tokens"])
     assert "cost-weighted" in table.stdout
     assert "saved" not in table.stdout
