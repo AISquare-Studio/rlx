@@ -235,20 +235,19 @@ def _runs_on_its_slot(ran: str | None, key: str) -> bool:
 
 
 def _recorded_host(ran: str | None) -> str | None:
-    """The host a session's record alone places: an Ergo route's Region (its Bedrock runtime), a
-    Kimi record that names its region; ``None`` for one that does not say."""
+    """The host a session's record alone places, read off its provider's row
+    (``claude_provider.Provider.base_url``): an Ergo route's Region (its Bedrock runtime), a
+    Kimi record that names its region; ``None`` for one that does not say, or names a place or
+    a provider rlx does not know."""
     from aisquare.core.agent_adapters import claude_provider
 
     if ran is None:
         return None
     name, _, place = ran.partition("@")
     region = place.partition("/")[0]
-    if name == claude_provider.ERGO and region:
-        url = claude_provider.bedrock_url(region)
-        return None if url is None else claude_provider.host(url)
-    if name == claude_provider.KIMI and region in claude_provider.REGIONS:
-        return claude_provider.host(claude_provider.REGIONS[region])
-    return None
+    row = claude_provider.provider_row(name)
+    url = row.base_url(region) if row is not None and region else None
+    return None if url is None else claude_provider.host(url)
 
 
 def _api_host_or_none(agent: FleetAgent) -> str | None:

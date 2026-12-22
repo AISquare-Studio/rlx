@@ -605,6 +605,31 @@ def test_each_agent_s_api_host_is_its_own(board: str) -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("recorded", "host"),
+    [
+        ("kimi@china", "api.kimi.com"),
+        ("kimi@global", "api.kimi.ai"),
+        ("kimi@nowhere", None),
+        ("kimi", None),
+        ("ergo@eu-west-1/us", "bedrock-runtime.eu-west-1.amazonaws.com"),
+        ("ergo@us-west-2/global", BEDROCK),
+        ("ergo@not-a-region/global", None),
+        ("ergo", None),
+        ("another@global", None),
+    ],
+)
+def test_a_record_alone_places_its_host_by_its_provider_s_row(
+    recorded: str, host: str | None, board: str
+) -> None:
+    """A session whose slot no longer says where it runs is placed by its record alone, through
+    its provider's row (``claude_provider.Provider.base_url``), so no shared code decides by a
+    provider's name: Kimi's region, Ergo's Region, each place rlx does not know, and a
+    provider with no row."""
+    spec = LaunchSpec(binary="claude", provider=recorded)
+    assert net_back.api_host(_row(_agent(board, 1, spec=spec))) == host
+
+
 def test_the_row_says_its_own_host_s_state_or_why_rlx_won_t_retry_it(board: str) -> None:
     stamp = datetime.now(UTC)
     record = net_back.NetRecord(
