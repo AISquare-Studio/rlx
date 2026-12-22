@@ -33,6 +33,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Claude Code 2.1.354's sessions have a cost again.** Its default model, Claude Opus 5.6, and
+  Claude Sonnet 5.6 are on rlx's price list at Anthropic's list prices (the same as 5.5's), so
+  `rlx fleet top`, `rlx metrics`, `rlx outcomes` and Usage & stats price their tokens. A model
+  newer than rlx's price list is now named as such in `rlx metrics stats`, `rlx metrics tokens`
+  and `rlx outcomes`, for example
+  `claude-opus-5-7 (newer than rlx's price list of 2026-12-21)`. And `rlx outcomes` names the
+  tokens it could not price instead of leaving them out of its cost without a word.
 - **A Kimi Code account no longer asks Kimi for K3, which Kimi retired on 2026-12-18.** rlx
   stopped offering `k3` and `k3-256k`, and whatever still names one now runs `k3.1-pro`, the
   model [Kimi's notice](https://www.kimi.com/code/docs/en/kimi-code/models.html) names in their
@@ -101,6 +108,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **rlx says when the fleet's watcher still runs the release from before an update.** The
   upgrade's last line, the app's note after *Restart & update* and the Doctor each name it and
   how to restart it. A watcher keeps the release it started with until then.
+- **A message rlx types into a Codex agent waits in a narrow pane too when Codex opens a
+  question or an approval as it goes in.** The message is kept as a note, and the question stays
+  yours to answer.
+- **A numbered list with a ruled line or an arrow in it goes into a Codex agent's pane.** rlx
+  took it for a menu and left the message unsent.
+- **The captain's yes at a Codex approval is given only to a command, an edit or terminal input
+  that rlx reads whole.** Every other approval is left to you.
+- **`rlx metrics backfill`, and `rlx metrics stats` over `30d` or `lifetime`, say when Codex
+  keeps older sessions compressed,** which rlx does not read: one quiet line with how many are
+  not in the figures. Codex does this only where its own setting for it is on.
 - **An agent whose worktree `rlx tidy` or `rlx fleet reap` freed restarts where it left off,**
   on the commit it was on. A reviewer or tester that had checked out a commit was refused,
   and so was an agent whose branch went with its worktree because it held nothing new. Its

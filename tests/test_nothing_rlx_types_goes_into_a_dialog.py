@@ -247,7 +247,8 @@ def test_every_captured_dialog_is_refused_and_no_other_capture_is(agent: str) ->
     for its input). And every other capture, not only those ready for a line, is refused by
     nothing but its ``modal``: Claude Code's highlighted list over a running turn among them.
     A draft is checked as the text just pasted, before its Enter (round 2 read Codex's composer
-    holding it as a menu): before a paste a draft is no place to type (round 4)."""
+    holding it as a menu): before a paste a draft is no place to type (round 4). Codex's agent
+    command center is a list too: an Enter there opens the task it highlights (TL2)."""
     row = _row(None if agent == "claude-code" else agent)
     screen = screen_of(get_adapter(agent))
     dialogs = _fixture("dialogs", agent)
@@ -265,6 +266,8 @@ def test_every_captured_dialog_is_refused_and_no_other_capture_is(agent: str) ->
     drafts = 0
     for shown in others:  # every one: a draft, and a list above a running turn among them
         expected = shown.get("modal")  # the rating survey over a ready box, named as before
+        if "agent command center" in shown["what"]:
+            expected = pane_screen.MENU_SAID
         held = screen.input_on_screen(shown["rows"]) if screen.input_on_screen else None
         if "draft" in shown["what"]:
             assert held, shown["what"]

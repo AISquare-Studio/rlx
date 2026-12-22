@@ -1519,6 +1519,9 @@ class UsageStats(BaseModel):
     """Every agent's price list that priced a model here, in adapter order: ``agent`` (its
     label), ``as_of`` and ``source``, as ``TokenSummary.price_lists``; a mixed team's has one
     per agent."""
+    compressed_sessions: dict[str, int] = Field(default_factory=dict)
+    """Sessions counted in no figure here because their agent keeps them compressed, by the
+    agent's label (``usage_stats.compressed_sessions``): ``metrics stats`` fills it in."""
 
 
 class DayRepo(BaseModel):
@@ -1603,6 +1606,10 @@ class OutcomeEffort(BaseModel):
     cost reads (``included in the Kimi plan``): in ``tokens``, never in ``cost_usd``. Left out
     of a dump when there are none: a machine with no Kimi slot prints 0.10.3's ``--json
     outcomes``."""
+    unpriced: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Tokens on models no list prices and no plan includes, by model: in ``tokens``, never in
+    ``cost_usd``, and said by name (``pricing.unpriced_name``) so a week on a model newer than
+    rlx's price list never reads as a cost of $0. Left out of a dump when there are none."""
 
 
 class OutcomeDirection(BaseModel):

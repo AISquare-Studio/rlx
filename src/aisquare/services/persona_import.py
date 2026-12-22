@@ -274,7 +274,14 @@ def draft_with_manager(
         out = Path(scratch) / "answer.json"
         try:
             schema.write_text(json.dumps(DRAFT_SCHEMA), encoding="utf-8")
-            call = adapter.headless_call(schema, out, model, home=config_dir, cwd=home)
+            call = adapter.headless_call(
+                schema,
+                out,
+                model,
+                home=config_dir,
+                cwd=home,
+                version=adapter.layout_version(shutil.which(binary) or binary),
+            )
         except OSError as exc:
             raise EngineUnavailable(
                 f"manager engine: cannot write its schema ({exc.strerror or exc})"
