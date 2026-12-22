@@ -812,7 +812,10 @@ def _fleet_model_status(selected: agent_launch.ResolvedAgent, role: str) -> dict
         args = fleet_extra_args(selected.adapter, settings.extra_args, settings.agent_args)
         row["agent_args"] = args
         arguments = agent_launch.prepare_arguments(selected, [*selected.profile.args, *args])
-        resolution = agent_launch.launch_model_for(selected, role, arguments, env_pins=False)
+        # What a fleet spawn resolves before its account, and so its home, is chosen.
+        resolution = agent_launch.launch_model_for(
+            selected, role, arguments, env_pins=False, any_home=True
+        )
         runs, why = fleet.spawn_choice(role, agent=selected.adapter.id)
         row.update(
             resolves_to=runs.model or "",
@@ -1193,9 +1196,10 @@ def bind(
         str | None,
         typer.Option(
             "--account",
-            help="Account this role launches under, one of its agent's own (Claude Code or "
-            "Codex): a slot, alias or email (see `rlx accounts`). Wins over the "
-            "agent's home in --env (CLAUDE_CONFIG_DIR, CODEX_HOME).",
+            help="Account this role launches under, one of its agent's own "
+            f"({claude_accounts_core.account_agents_named()}): a slot, alias or email (see "
+            "`rlx accounts`). Wins over the agent's home in --env "
+            f"({claude_accounts_core.account_homes_named()}).",
             metavar="ACCOUNT",
         ),
     ] = None,

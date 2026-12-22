@@ -270,7 +270,10 @@ _OUT_OF_CREDIT = re.compile(r"billing|credit|payment", re.IGNORECASE)
 def failed_turn_said(label: str, failure: str, *, provider: str | None = None) -> str:
     """What the lane says of ``label``'s failed turn (``failure``: its ``turn_failed`` line,
     ``<error>: <message>``): what happened, and the one thing to do, read off the error alone
-    (the message is the API's, and may say anything). A login that expired is signed in again
+    (the message is the API's, and may say anything), but for Kimi's own words for a plan without
+    Kimi Code, a login on the wrong workspace or plan (``core.kimi_accounts.refused_words``),
+    which no retry mends and the agent's view says the fix of. A login that expired is signed in
+    again
     in its pane; credit run out is mended on another account, as its Move does; anything else
     (overloaded, a server error) is tried again. Short enough that the lane draws its row whole
     at 100 columns, its key's words too, for a label of up to 10 characters.
@@ -279,7 +282,12 @@ def failed_turn_said(label: str, failure: str, *, provider: str | None = None) -
     its launch spec's ``LaunchSpec.provider``) has no login to sign in again: the key was
     refused, and a new one goes in on the Accounts page (its row's *Replace key*). A sign-in in
     its pane would put an Anthropic login into the slot (RR1 of 0.10.3, MINOR 8)."""
-    error = failure.split(":", 1)[0].strip()
+    from aisquare.core import kimi_accounts
+
+    error, _, said = failure.partition(":")
+    error = error.strip()
+    if kimi_accounts.refused_words(said):  # Kimi's words for a plan without Kimi Code
+        return f"{label} has no Kimi Code: open it to see why"
     if _SIGNED_OUT.search(error):
         found = claude_provider.provider_row(provider) if provider is not None else None
         if found is not None:

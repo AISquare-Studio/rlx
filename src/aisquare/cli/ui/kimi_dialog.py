@@ -79,7 +79,7 @@ class KimiAddScreen(ProviderAddScreen):
     the box opens chosen on it, its region and model shown, the key field focused."""
 
     PROVIDER = provider_core.KIMI
-    PREFIX = "kimi"
+    PREFIX = provider_core.KIMI  # its widgets' ids (#kimi-key): the provider's own word
     AUTO_FOCUS = "#kimi-key"
     KEY_LABEL = "Kimi Code key"
     KEY_PLACEHOLDER = "sk-kimi-… (from the Kimi Code Console)"

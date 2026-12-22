@@ -8,6 +8,55 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **rlx runs Kimi Code CLI as an agent of its own, an experiment you turn on with
+  `rlx config set experimental.kimi true`.** Experimental means it is off until you turn it
+  on, and that it works, is new, and may change. It needs Kimi Code 2.9.0 or newer
+  (`npm install -g @moonshot-ai/kimi-code`), signed in with `kimi login`; then
+  `rlx agents connect kimi` wires rlx's hooks into it. `rlx fleet spawn <role> --agent kimi`,
+  or *Kimi Code (experimental)* in the Spawn dialog's Agent field, starts one in the fleet: it
+  reaches its prompt, takes its first message, joins the board, and takes `rlx fleet tell`,
+  stop and restart, which resumes the same session. It starts on K3.1 Pro, thinking high, in
+  Kimi Code's *Never Ask* mode, so it can work through a task with no one watching; the Spawn
+  dialog's Model and Permission fields, `--model` and `--permission-mode` change that. A
+  reviewer runs the same way with its Write and Edit tools refused, and its shell can still
+  change files, as a Claude Code reviewer's can. rlx types no line that starts with `/` or `!`
+  into it, as Kimi Code runs those as its own commands, and says so. Its sessions count in
+  `rlx fleet top`, `rlx metrics` and `rlx outcomes`, and read on your phone's Remote; its
+  tokens count as included in the Kimi plan. `rlx doctor` says `kimi on` while it is on, and
+  has a `kimi-version` row when Kimi Code is older than 2.9.0. While it is off, rlx offers no
+  Kimi Code agent or account, and `--agent kimi` is refused with the command that turns it on;
+  an agent already running stays on the board. If you ran rlx from the `rc/kimi-cli` branch,
+  0.10.6 answers the hooks it wrote into Kimi Code's `config.toml`, on or off, and
+  `rlx agents disconnect kimi` takes them out. Claude Code on a Kimi key isn't behind the
+  switch. [Kimi Code (native)](docs/kimi-code.md#kimi-code-native) says when to choose it over
+  Claude Code on a Kimi account, and how to set it up.
+- **A native Kimi Code agent asks you before a force push, a remote branch, tag or repository
+  deleted, or a pull request merged, in the commands rlx can read (experimental).** In each
+  Kimi Code mode that asks, Kimi Code shows its own approval with the command. In *Never
+  Ask*, where nobody would answer, rlx refuses the command and tells the agent why, for the
+  rest of a session that has run in it. A command rlx cannot read well enough to be sure of,
+  or in time, is handled the same way: asking about a harmless one costs you one answer. It is a check of the commands the agent runs, not a sandbox: a
+  push from inside a script the agent wrote gets past it, so keep branch protection on the
+  branches that matter.
+- **Native Kimi Code accounts, each signed in with Kimi's own sign-in (experimental).**
+  `rlx accounts add --agent kimi`, or *Kimi Code (native, experimental)* from the ▾ beside the
+  Accounts page's add button, makes an account with its own Kimi Code home and runs Kimi
+  Code's device-code sign-in in it, on kimi.ai, or kimi.com with `--region china`. A new one
+  stays out of automatic choice until you enable it. The Accounts page and `rlx accounts list`
+  show its 5-hour window and its month, the name it signed in as and its plan; its row says
+  *experimental* under its name, as a beta kind's says *beta*. When an agent's account reaches
+  its monthly quota, rlx moves the agent to another enabled Kimi Code account with room, where
+  it starts fresh with a hand-off brief.
+- **A native Kimi Code account on a Kimi Business seat says which workspace it is on
+  (experimental).** Kimi Code's sign-in is for one workspace, your personal one or a Business
+  one. `rlx accounts list` and the Accounts page show the workspace with the plan, and
+  `rlx accounts workspace <slot>` lists the workspaces the login can move to, then opens Kimi
+  Code in that account's home so you move it with Kimi Code's own `/workspace`; rlx then says
+  where the login landed. A login whose workspace has no Kimi Code says so, with the fix, in
+  the list, its usage and `rlx doctor`, and stays out of automatic choice until that changes.
+  rlx never moves the login itself.
+  [On a Kimi Business seat](docs/kimi-code.md#on-a-kimi-business-seat) has the steps and a
+  one-minute check that the seat works.
 - **`rlx watch --restart` restarts the fleet's watcher in one step.** The Doctor's *Restart
   the watcher* does the same. It used to offer a stop and a start as two buttons, and the
   second was gone once you pressed the first.
@@ -16,6 +65,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A Kimi model runs on a Kimi Code (beta) account, never on an Anthropic or a Codex one,**
+  whether a flag, a role binding or a default names it. A spawn or launch that names a Kimi
+  model and no agent (`rlx fleet spawn coder --model k3.1-pro`) runs Claude Code on an
+  enabled Kimi account. With none, it is refused before anything starts, naming your Kimi
+  account that is out of automatic choice and how to enable it, or, with none, how to add
+  one. While native Kimi Code is on, a native Kimi Code account runs it too, when it is the
+  only enabled Kimi account.
+- **While native Kimi Code is on, the Spawn dialog's Account field lists every agent's
+  accounts (experimental),** each marked by its agent, and the one you pick sets the Agent
+  field. While it is off, the field lists the picked agent's accounts, as before.
+- **While native Kimi Code is on, the sidebar's accounts line is one line for every agent
+  (experimental).** With one agent's accounts it reads `● Accounts: 6 · 80% left`; with more,
+  each agent keeps its own count and room under its mark (`● Accounts: ✻6 80% >_1 10%`), and
+  no figure blends two agents' quotas. Where the figures don't fit, it shows the counts, and
+  its hover says the figures in words. While it is off, each agent keeps its own line, as
+  before.
 - **Agents run rlx's commands as `rlx …`.** What rlx tells an agent (its start pack, its role's
   instructions, the board's lines, a hand-off) named every command `aisquare …`, so agents
   typed that. It applies to each agent from its next prompt after the update, with nothing to
@@ -69,7 +134,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and `rlx outcomes`, for example
   `claude-opus-5-7 (newer than rlx's price list of 2026-12-21)`. And `rlx outcomes` names the
   tokens it could not price instead of leaving them out of its cost without a word.
-- **A Kimi Code account no longer asks Kimi for K3, which Kimi retired on 2026-12-18.** rlx
+- **A Kimi Code (beta) account no longer asks Kimi for K3, which Kimi retired on 2026-12-18.** rlx
   stopped offering `k3` and `k3-256k`, and whatever still names one now runs `k3.1-pro`, the
   model [Kimi's notice](https://www.kimi.com/code/docs/en/kimi-code/models.html) names in their
   place. A `--model k3` you type says so when it launches. A role, a team profile or a Spawn
@@ -171,6 +236,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **On Windows, removing an unfinished persona copy looks at each folder again before it
   deletes what is in it,** and indexing a project whose packages are linked to each other with
   junctions no longer goes round them.
+
+### For contributors
+
+- **A hooks file need not be JSON.** An adapter's `hooks_file` (`types.AgentHooksFile`) reads
+  and writes its own format, as Kimi Code's `[[hooks]]` tables in `config.toml` keep every
+  other line of the file. An adapter's `release_stage` may be `"experimental"`, behind a
+  switch of `core/experimental.py`: `adapters()` offers it only while the switch is on, and
+  `get_adapter` still finds it for a record, a hook or a binding that names it. CI runs
+  `tests/test_kimi_native.py` on Kimi Code 2.9.0 against a loopback model with a fake key
+  (`python -m tests.run_kimi_native --version 2.9.0 --no-skips`).
 
 ## [0.10.5] - 2026-12-15
 

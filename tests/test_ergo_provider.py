@@ -1247,6 +1247,49 @@ def test_removing_an_ergo_slot_forgets_its_bridge_and_its_key(
     assert not key.exists()
 
 
+def test_an_ergo_only_machine_leaves_an_ergo_key_bedrock_refused_out_of_automatic_choice(
+    fake_home: Path, bridge: Bridge
+) -> None:
+    """``auto_pickable`` skips its store read on a machine with no provider-backed slot, and
+    asks ``is_provided``, Ergo's too: asked ``is_kimi`` (a mutant that survived the test of
+    #993, NIT-2), a machine whose only provider-backed slot is Ergo's returned before the read,
+    and a key Bedrock refused stayed in every automatic pick."""
+    from aisquare.core.store import store_session
+    from aisquare.models import ClaudeUsage, UsageCause
+
+    claude = core.create_account(core.AGENT)
+    ergo = _slot()
+    claude_kimi.set_auto(ergo, True)  # opted in: only its refused key keeps it out
+    assert not provider.is_kimi(ergo) and provider.is_provided(ergo)
+    assert service.auto_pickable([claude, ergo]) == [claude, ergo]  # the control
+    with store_session() as store:
+        refused = ClaudeUsage(available=False, cause=UsageCause.key_refused)
+        service._remember_refusals(store, [ergo], {ergo.slot: refused})
+    assert service.auto_pickable([claude, ergo]) == [claude]
+    assert service.auto_pickable([ergo]) == []
+
+
+def test_an_ergo_slot_with_no_reading_now_keeps_its_place_as_a_kimi_one_does(
+    fake_home: Path, bridge: Bridge
+) -> None:
+    """NIT-5 of the test of #993: the "unread, but room" rule of ``headroom_decision``
+    (``_UNREAD_ROOM``) asks ``is_provided``, not ``is_kimi``. An Ergo slot's limits come from
+    the errors its sessions hit, as a Kimi one's (its throttles are limit marks, passed over
+    before the rule), so a reading that fails to come is no reason to pass it over. Ergo's own
+    reader is a local scan that yields no such cause today, so nothing told the two apart:
+    this reading is injected."""
+    from aisquare.models import ClaudeUsage, UsageCause
+
+    ergo = _slot()
+    claude_kimi.set_auto(ergo, True)
+    unread = ClaudeUsage(available=False, cause=UsageCause.unreachable, reason="no network")
+    decision = service.headroom_decision(
+        [ergo], switch_at=80, known={service.account_key(ergo): unread}, least_bad=False
+    )
+    assert decision.account is not None and decision.account.slot == ergo.slot, decision.notes
+    assert any("no limit mark: counted as having room" in note for note in decision.notes)
+
+
 @pytest.mark.parametrize("sessions", [1, 2])
 def test_removing_an_ergo_slot_claude_code_sessions_run_on_is_refused_unless_forced(
     fake_home: Path, bridge: Bridge, monkeypatch: pytest.MonkeyPatch, sessions: int

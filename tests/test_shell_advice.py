@@ -95,6 +95,9 @@ ALLOWED: dict[str, str] = {
     "core/agent_adapters/codex_usage.py::_item": (
         "data: a usage trace's label: aisquare's context (a noun) found in a message"
     ),
+    "core/agent_adapters/kimi_usage.py::_count": (
+        "data: a usage trace's label: aisquare's context (a noun) found in a message"
+    ),
     "core/agent_adapters/codex.py::<module>": (
         "data: a third party's install line; asq links the install page instead (R13a)"
     ),
@@ -103,6 +106,12 @@ ALLOWED: dict[str, str] = {
     ),
     "core/agent_adapters/codex.py::_aimed": (
         "data: returns a command line aimed at an account's home"
+    ),
+    "core/agent_adapters/kimi.py::KimiAdapter": (
+        "data: a third party's install line; asq links the install page instead (R13a)"
+    ),
+    "core/agent_adapters/kimi.py::KimiAdapter.lasting_installs": (
+        "data: an install's removal command, carried in its record"
     ),
     "core/claude_accounts.py::<module>": (
         "data: a third party's install line; asq links the install page instead (R13a)"

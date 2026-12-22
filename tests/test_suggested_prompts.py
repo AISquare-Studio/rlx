@@ -2756,6 +2756,7 @@ def test_rlx_types_its_message_over_a_suggestion_and_sends_only_its_own() -> Non
         "%1",
         "start on tsk_1",
         "the agent",
+        agent=None,  # a Claude Code pane, as a record from before adapters
         press="press Enter in its pane",
         acked=lambda: bool(pane.sent),
         reads_box=True,
@@ -2807,6 +2808,7 @@ def test_rlxs_own_paste_folded_in_a_short_pane_is_sent(key: str, text: str) -> N
         "%1",
         text,
         "the agent",
+        agent=None,  # a Claude Code pane, as a record from before adapters
         press="press Enter in its pane",
         acked=lambda: bool(pane.sent),
         reads_box=True,
@@ -2909,6 +2911,7 @@ def _deliver(pane: Any, text: str, guard: float | None = 5) -> delivery.Delivere
         "%1",
         text,
         "the agent",
+        agent=None,  # a Claude Code pane, as a record from before adapters
         press="press Enter in its pane",
         acked=lambda: bool(pane.sent),
         reads_box=True,
@@ -3078,6 +3081,7 @@ def test_a_scrolled_box_that_held_a_draft_before_the_paste_is_held() -> None:
         "%1",
         _told(key),
         "the agent",
+        agent=None,  # a Claude Code pane, as a record from before adapters
         press="press Enter in its pane",
         acked=lambda: bool(pane.sent),
         reads_box=True,
@@ -3113,6 +3117,7 @@ def test_the_press_again_loop_keeps_pressing_rlxs_own_scrolled_tell() -> None:
         "%1",
         text,
         "the agent",
+        agent=None,  # a Claude Code pane, as a record from before adapters
         press="press Enter in its pane",
         acked=lambda: bool(pane.sent),
         reads_box=True,
@@ -3149,6 +3154,7 @@ def test_no_enter_follows_a_paste_into_a_box_that_turned_to_shell_mode() -> None
         "%1",
         "start on tsk_1",
         "the agent",
+        agent=None,  # a Claude Code pane, as a record from before adapters
         press="press Enter in its pane",
         acked=lambda: bool(pane.sent),
         reads_box=True,
@@ -3193,6 +3199,7 @@ def test_no_enter_follows_when_the_box_turns_to_shell_mode_right_before_it() -> 
         "%1",
         "start on tsk_1",
         "the agent",
+        agent=None,  # a Claude Code pane, as a record from before adapters
         press="press Enter in its pane",
         acked=lambda: False,
         reads_box=True,
@@ -3240,6 +3247,7 @@ def test_enter_is_never_pressed_again_once_the_box_turned_to_shell_mode() -> Non
         "%1",
         "start on tsk_1",
         "the agent",
+        agent=None,  # a Claude Code pane, as a record from before adapters
         press="press Enter in its pane",
         acked=lambda: False,
         reads_box=True,
