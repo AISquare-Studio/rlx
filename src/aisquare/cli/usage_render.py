@@ -90,8 +90,8 @@ def emit_usage_stats(stats: UsageStats) -> None:
             console.print(f"{feature.name:<34} {feature.count:>6,}")
     if stats.unpriced_models:
         console.print(
-            f"\n⚠ no list price for {', '.join(stats.unpriced_models)}: in the token totals, "
-            "not in the cost"
+            f"\n⚠ no list price for {', '.join(map(pricing.unpriced_name, stats.unpriced_models))}"
+            ": in the token totals, not in the cost"
         )
     console.print(Text(f"\n{_prices_dated(stats)}", style="dim"))
 
