@@ -406,6 +406,7 @@ def deliver_typed(
     origin: str | None = None,
     ours: tuple[str, ...] = (),
     dialog: DialogRead | None = None,
+    claude_box: bool = True,
 ) -> Delivered:
     """Paste ``text`` into a ready pane, check it is in the input box, press Enter, and see a
     turn start; press Enter again only while it provably did not.
@@ -424,8 +425,10 @@ def deliver_typed(
 
     ``guard``, when given, is ``[fleet] draft_quiet_seconds``, and :func:`draft_guard` is
     asked first: a human's draft in the box, or a human typing, and nothing is typed
-    (``Delivered.refused``). A box that already holds exactly this text — a nudge whose
-    Enter was dropped last time — is not pasted into again: it is sent. So is one holding
+    (``Delivered.refused``); the box read there only with ``claude_box``, where the pane runs
+    Claude Code (any other agent's pane is asked the typing lease alone). A box that already
+    holds exactly this text — a nudge whose Enter was dropped last time — is not pasted into
+    again: it is sent. So is one holding
     any of ``ours``, the other words this same delivery has been typed as (the nudge an older
     rlx typed, ``core.prompt_origin.WAKE_TEXTS``, left there before an upgrade): what the box
     holds is then the text pressed, read and marked. ``re_press`` and
@@ -476,7 +479,7 @@ def deliver_typed(
     if unsafe is not None:
         return Delivered(TellResult("no", unsafe), None, 0, refused=unsafe, unsafe=True)
     if guard is not None:
-        why = draft_guard(server, pane_id, ours=owned, quiet=guard)
+        why = draft_guard(server, pane_id, ours=owned, quiet=guard, claude_box=claude_box)
         if why is not None:
             return Delivered(TellResult("no", why), None, 0, refused=why)
     if dialog is not None:
@@ -728,7 +731,12 @@ def human_typing(
 
 
 def draft_guard(
-    server: TmuxServer, pane_id: str, *, ours: str | tuple[str, ...] | None = None, quiet: float
+    server: TmuxServer,
+    pane_id: str,
+    *,
+    ours: str | tuple[str, ...] | None = None,
+    quiet: float,
+    claude_box: bool = True,
 ) -> str | None:
     """Why typing into ``pane_id`` now would land in a human's draft, or ``None`` to go ahead.
 
@@ -740,6 +748,12 @@ def draft_guard(
     a binary that is not Claude Code. A human at ``tmux attach`` leaves no lease; the box
     reader covers them. A screen tmux will not show is no draft.
 
+    The box is read only with ``claude_box``, where the pane runs Claude Code: its reader
+    takes any mark between two rules for its box's, and read off Codex's screen it found
+    Codex's composer (framed by rules since 0.174.0, its mark U+203A) and read its placeholder
+    as a draft, so every tell to a Codex agent was refused (GS1, CI on 0.174.0). Any other
+    agent's pane is asked the lease alone, as before GS1.
+
     Claude Code's chip for a long paste (:data:`_PASTE_CHIP`) is a draft here whatever
     ``ours`` holds: asked before anything is pasted, the chip cannot say whose paste it is, and
     the owner's own, unsent, was read as the text a delivery had pasted and was sent with
@@ -747,6 +761,8 @@ def draft_guard(
     """
     if human_typing(server, pane_id, quiet=quiet):
         return "someone is typing in its pane"
+    if not claude_box:
+        return None
     composer = _composer(server, pane_id)
     owned = (ours,) if isinstance(ours, str) else (ours or ())
     if composer and _PASTE_CHIP.match(composer):

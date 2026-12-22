@@ -1110,6 +1110,7 @@ class PlacedPane:
         gap: float = _KEY_GAP,
         ours: tuple[str, ...] = (),
         dialog: delivery.DialogRead | None,
+        claude_box: bool,
     ) -> delivery.Delivered:
         """``delivery.deliver_typed`` into this pane, the one door's acknowledged way: ``text``
         without its control characters (:func:`_typeable`), its Enter ``gap`` after the text is
@@ -1122,7 +1123,11 @@ class PlacedPane:
         ``typing_refused``), is asked right before the paste: a dialog on the screen and
         nothing is typed, its Enter never answering it for the person (TL1); and with the text
         before each Enter. ``None`` only
-        where the caller has read the screen itself as closely and says so."""
+        where the caller has read the screen itself as closely and says so.
+
+        ``claude_box``, which every caller names too (:func:`claude_box_of`): whether the pane
+        runs Claude Code, whose input box the draft guard reads; any other agent's pane is
+        asked the typing lease alone (``delivery.draft_guard``)."""
         return delivery.deliver_typed(
             self.server(),
             self.pane_id,
@@ -1142,6 +1147,7 @@ class PlacedPane:
             origin=origin,
             ours=tuple(_typeable(one) for one in ours),
             dialog=dialog,
+            claude_box=claude_box,
         )
 
     def type_line(self, text: str, *, command: bool = False) -> None:
@@ -11432,6 +11438,7 @@ def _type_prompt(
         guard=guard,
         gap=_enter_gap(adapter),
         dialog=_dialog_reader(agent),
+        claude_box=claude_box_of(adapter),
     )
 
 
@@ -11446,6 +11453,16 @@ def _input_box_of(adapter: AgentAdapter | None) -> AgentScreen | None:
     return screen if screen.ready_on_screen is not None else None
 
 
+def claude_box_of(adapter: AgentAdapter | None) -> bool:
+    """Whether ``adapter``'s agent draws Claude Code's input box, read by Claude Code's own
+    reader (``AgentScreen.input_on_screen``), the one the draft guard reads a pane with
+    (``delivery.draft_guard``'s ``claude_box``); an agent this install does not know too, as
+    every pane was read before. Codex reads its composer with a reader of its own: read with
+    Claude Code's, Codex 0.174.0's composer, between two rules, was a box under a mark no
+    reader here knows and its placeholder a draft, and every tell to it was refused (GS1)."""
+    return adapter is None or screen_of(adapter).input_on_screen is claude_screen.input_text
+
+
 def _typed_prompt(
     pane: PlacedPane,
     prompt: str,
@@ -11458,6 +11475,7 @@ def _typed_prompt(
     guard: float | None = None,
     gap: float = _KEY_GAP,
     dialog: delivery.DialogRead,
+    claude_box: bool,
 ) -> tuple[Typed, bool | None]:
     """Type ``prompt`` into ``pane`` through the one door (:meth:`PlacedPane.deliver_typed`),
     and how it ended, and whether a turn started on it, a note saying so when it is not
@@ -11465,7 +11483,8 @@ def _typed_prompt(
     ``reads_box``: an agent whose input box is read (:func:`_input_box_of`), whose text is
     checked in the box and whose Enter is pressed again while the box provably holds it.
     ``dialog``: the agent's dialog guard (:func:`_dialog_reader`), asked right before the
-    paste: a dialog up then, and the prompt is not typed, the note saying what is open (TL1)."""
+    paste: a dialog up then, and the prompt is not typed, the note saying what is open (TL1).
+    ``claude_box``: the agent's input box is Claude Code's (:func:`claude_box_of`)."""
     # One store connection for the whole acknowledgement wait (`delivery.acked_reader`).
     with store_session() as store:
         delivered = pane.deliver_typed(
@@ -11479,6 +11498,7 @@ def _typed_prompt(
             origin=prompt_origin.SPAWN,
             gap=gap,
             dialog=dialog,
+            claude_box=claude_box,
         )
     if delivered.dialog is not None and delivered.in_box:
         notes.append(
@@ -11875,6 +11895,7 @@ def _type_at_its_start(
         guard=guard,
         gap=_enter_gap(adapter),
         dialog=_dialog_reader(agent),
+        claude_box=claude_box_of(adapter),
     )
 
 
@@ -13325,6 +13346,7 @@ def tell(
                 origin=prompt_origin.TELL,
                 gap=_enter_gap(adapter),
                 dialog=_dialog_reader(agent),
+                claude_box=claude_box_of(adapter),
             )
         if done.dialog is not None:
             # A dialog came up between the look above and the paste, and nothing was typed; or
@@ -23118,6 +23140,7 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
                 # sent with an Enter, as today's is, never read as a person's draft (WK1).
                 ours=prompt_origin.WAKE_TEXTS,
                 dialog=_dialog_reader(manager),
+                claude_box=claude_box_of(recorded_adapter(manager.agent)),
             )
             if done.refused is not None:
                 if not store.get_meta(deferred):
@@ -23251,7 +23274,10 @@ def quiet_prompt_refusal(agent: FleetAgent) -> str | None:
         return "a draft is in its input box"
     try:
         return delivery.draft_guard(
-            pane.server(), pane.pane_id, quiet=settings().draft_quiet_seconds
+            pane.server(),
+            pane.pane_id,
+            quiet=settings().draft_quiet_seconds,
+            claude_box=claude_box_of(recorded_adapter(placement.agent.agent)),
         )
     except (TmuxError, OSError) as exc:
         return f"tmux would not show its pane ({exc})"
@@ -23279,6 +23305,7 @@ def type_line(agent: FleetAgent, text: str, *, acked: Callable[[], bool]) -> del
         origin=prompt_origin.UPKEEP,
         gap=_enter_gap(recorded_adapter(placement.agent.agent)),
         dialog=_dialog_reader(placement.agent),
+        claude_box=claude_box_of(recorded_adapter(placement.agent.agent)),
     )
 
 

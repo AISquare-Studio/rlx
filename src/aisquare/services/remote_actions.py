@@ -87,6 +87,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, TypeVar
 
 from aisquare.core import prompt_origin
+from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.services import delivery, remote_needs, remote_server
 from aisquare.services.remote_server import RequestError
 
@@ -1227,7 +1228,11 @@ def action_paste(
     # Never over a human's draft (P0-W2, #276): a draft in its input box, or someone typing
     # in its pane in asq, and nothing is pasted (`delivery.draft_guard`).
     held = delivery.draft_guard(
-        server, agent.pane_id, quiet=fleet_service.settings().draft_quiet_seconds
+        server,
+        agent.pane_id,
+        quiet=fleet_service.settings().draft_quiet_seconds,
+        # Claude Code's box read only in Claude Code's pane: a Codex composer is no draft (GS1).
+        claude_box=fleet_service.claude_box_of(recorded_adapter(agent.agent)),
     )
     if held is not None:
         raise RequestError(

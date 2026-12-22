@@ -520,6 +520,7 @@ def test_a_spawns_prompt_whose_paste_meets_a_dialog_says_it_may_sit_unsent(
         to=(project, agent.label),
         reads_box=True,
         dialog=fleet_service._dialog_reader(agent),
+        claude_box=True,
     )
 
     assert typed == ("no", None) and [k for _p, k, _t in tmux.typed] == ["paste"]
@@ -1580,6 +1581,7 @@ def test_a_spawns_typed_prompt_is_not_typed_into_a_dialog_and_the_note_says_whic
         to=(project, agent.label),
         reads_box=True,
         dialog=fleet_service._dialog_reader(agent),
+        claude_box=True,
     )
 
     assert typed == ("no", None) and tmux.typed == []
