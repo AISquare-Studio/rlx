@@ -1606,6 +1606,10 @@ class OutcomeEffort(BaseModel):
     cost reads (``included in the Kimi plan``): in ``tokens``, never in ``cost_usd``. Left out
     of a dump when there are none: a machine with no Kimi slot prints 0.10.3's ``--json
     outcomes``."""
+    unpriced: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Tokens on models no list prices and no plan includes, by model: in ``tokens``, never in
+    ``cost_usd``, and said by name (``pricing.unpriced_name``) so a week on a model newer than
+    rlx's price list never reads as a cost of $0. Left out of a dump when there are none."""
 
 
 class OutcomeDirection(BaseModel):
