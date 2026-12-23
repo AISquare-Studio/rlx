@@ -325,7 +325,8 @@ _PIECES = (
     "/", "a", "b", "projects/", "-k", "/memory", "memory", "claude-shared/", "~", "$HOME",
     "${HOME}", "$", "{HOME}", "C:", "x:", " ", ";", "|", "&", "\n", "<", ">", ">>", "'", '"',
     "*", "(", ")", ".md", "a-fact.md", "-", ".", "_", "tee ", "rm ", "mv ", "sed -i ",
-    "perl -pi ", "cat ", "projects", "/memoryx",
+    "perl -pi ", "cat ", "projects", "/memoryx", "/projects/-k/memory", "projects/-k/memory/",
+    "/claude-shared/memory/x", "~/.claude/projects/-k/memory",
 )  # fmt: skip
 
 
@@ -341,11 +342,10 @@ def test_the_places_are_the_ones_the_whole_pattern_finds() -> None:
     find what it found."""
     from aisquare.core.agent_adapters import claude_memory
 
-    wrong = [
-        command
-        for command in _commands(20_000)
-        if claude_memory._places(command) != claude_memory._PLACE.findall(command)
-    ]
+    commands = _commands(20_000)
+    found = sum(bool(claude_memory._PLACE.findall(command)) for command in commands)
+    assert found > 1_000, "the pieces find some: round 2's found 2 of 20,000"
+    wrong = [c for c in commands if claude_memory._places(c) != claude_memory._PLACE.findall(c)]
     assert not wrong[:5]
 
 
@@ -408,3 +408,156 @@ def test_a_long_command_is_read_in_one_pass(memory: Path) -> None:
         check=False,
     )
     assert result.returncode == 0 and result.stdout.strip() == "read", result.stderr[-2000:]
+
+
+# --- a Windows agent's paths (MS1, CI of PR 1020) ------------------------------------------------
+# Windows CI wrote this file's own commands with C:\ paths, and the reader, which knew "/" alone,
+# missed every fact of the shell (4 tests). These run on every system as on Windows: the reader
+# asks sys.platform at each call, and the folder a command names on Windows is listed by a stand-in.
+
+_WIN = r"C:\Users\me\.claude\projects\C--Users-me-repo\memory"
+_WIN_FACTS = frozenset({"run-tests-first.md", "no_pushes.md", "style.md", "MEMORY.md"})
+
+
+@pytest.fixture
+def on_windows(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """``sys.platform`` is ``win32``, and :data:`_WIN`, however it is spelt, lists
+    :data:`_WIN_FACTS`. Returns the folders the reader listed."""
+    import sys
+
+    from aisquare.core.agent_adapters import claude_memory
+
+    listed: list[str] = []
+
+    def facts(folder: str, fold: bool = False) -> frozenset[str]:
+        listed.append(folder)
+        same = folder.replace("\\", "/").casefold() == _WIN.replace("\\", "/").casefold()
+        return _WIN_FACTS if same and fold else frozenset()
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(claude_memory, "_facts", facts)
+    return listed
+
+
+def test_a_windows_path_is_read_with_either_slash_a_drive_and_any_case(
+    on_windows: list[str],
+) -> None:
+    forward = _WIN.replace("\\", "/")
+    upper = r"C:\Users\Me\.Claude\Projects\C--Users-me-repo\Memory"
+    cases: list[tuple[tuple[str, dict[str, str]], list[tuple[str, str]]]] = [
+        (_bash(f'cat "{_WIN}\\style.md"'), [(f"{_WIN}/style.md", "open")]),
+        (_bash(f"cat {_WIN}/style.md"), [(f"{_WIN}/style.md", "open")]),  # as Path joins it
+        (_bash(f"cat {forward}/style.md"), [(f"{forward}/style.md", "open")]),
+        (_bash(f'cat "{upper}\\STYLE.MD"'), [(f"{upper}/style.md", "open")]),  # the same folder
+        (_bash(f'cat "{_WIN}\\Other.MD"'), [(f"{_WIN}/Other.MD", "open")]),  # not one it lists
+        (_bash(f'cat "{_WIN}\\Style.md"'), [(f"{_WIN}/style.md", "open")]),  # the folder's own name
+        (("Read", {"file_path": f"{upper}\\Style.MD"}), [(f"{upper}\\Style.MD", "open")]),
+        (("Edit", {"file_path": f"{_WIN}\\style.md"}), [(f"{_WIN}\\style.md", "edit")]),
+        (_bash(f"cat > \"{_WIN}\\style.md\" <<'EOF'\nx\nEOF"), [(f"{_WIN}/style.md", "edit")]),
+        (_bash(f'echo more >> "{_WIN}\\Style.md"'), [(f"{_WIN}/style.md", "edit")]),
+        (_bash(f'cat "{_WIN}\\style.md" "{forward}/STYLE.md"'), [(f"{_WIN}/style.md", "open")]),
+        (_bash(f'cat "{_WIN}\\memory.md"'), []),  # the index, in any case
+        (("Read", {"file_path": f"{_WIN}\\Memory.MD"}), []),
+    ]
+    for (name, given), expected in cases:
+        assert touched(name, given) == expected, given
+
+
+def test_a_windows_folder_named_by_a_variable_or_cd_is_listed(on_windows: list[str]) -> None:
+    git_bash = "/c/Users/me/.claude/projects/C--Users-me-repo/memory"
+    drive = "C:/Users/me/.claude/projects/C--Users-me-repo/memory"
+    cases: list[tuple[str, list[tuple[str, str]]]] = [
+        (f'cd "{_WIN}" && head -20 Run-Tests-First.md', [(f"{_WIN}/run-tests-first.md", "open")]),
+        (
+            f'M="{_WIN}"; cat "$M\\run-tests-first.md" $M/no_pushes.md',
+            [(f"{_WIN}/no_pushes.md", "open"), (f"{_WIN}/run-tests-first.md", "open")],
+        ),
+        (
+            f"cd {git_bash}; for f in run-tests-first no_pushes; do cat $f.md; done",
+            [(f"{drive}/no_pushes.md", "open"), (f"{drive}/run-tests-first.md", "open")],
+        ),
+        (f"cat {git_bash}/style.md", [(f"{drive}/style.md", "open")]),
+        (f'M="{_WIN}"; echo x >> $M/STYLE.md', [(f"{_WIN}/style.md", "edit")]),
+    ]
+    for command, expected in cases:
+        assert touched(*_bash(command)) == expected, command
+    # Git Bash hands an agent Windows' own home too, as $USERPROFILE: it is the home's folder.
+    tail = r"\.claude\projects\C--Users-me-repo\memory"
+    for variable in ("$USERPROFILE", "${USERPROFILE}"):
+        home = f"{os.path.expanduser('~')}{tail}"
+        said = touched(*_bash(f'cat "{variable}{tail}\\style.md"'))
+        assert said == [(f"{home}/style.md", "open")], variable
+    assert drive in on_windows, "Git Bash's /c is listed as drive C:"
+
+
+@pytest.mark.parametrize("system", ["darwin", "linux"])
+def test_a_windows_spelling_is_no_fact_elsewhere(
+    system: str, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off Windows a ``\\`` in a shell's word is an escape and a path is as Claude Code writes it:
+    each spelling the Windows tests read is nothing here, and /c stays /c."""
+    import sys
+
+    monkeypatch.setattr(sys, "platform", system)
+    # With "/" alone, so each case reads the same on a Windows runner, whose own paths have "\\".
+    plain = memory.as_posix()
+    upper = (memory.parents[2] / "Projects" / memory.parent.name / "Memory").as_posix()
+    for name, given in [
+        _bash(f'cat "{_WIN}\\style.md"'),
+        _bash(f"cat {upper}/style.md"),
+        _bash(f"cd {plain} && cat Style.md"),
+        ("Read", {"file_path": f"{plain}/style.MD"}),
+    ]:
+        assert touched(name, given) == [], given
+    git_bash = "/c/Users/me/.claude/projects/C--Users-me-repo/memory/style.md"
+    assert touched(*_bash(f"cat {git_bash}")) == [(git_bash, "open")]
+    assert touched(*_bash(f"cd {plain} && cat style.md")) == [(f"{plain}/style.md", "open")]
+
+
+#: Pieces of a Windows agent's commands besides the ones above: either slash, a drive, any case.
+_WINDOWS_PIECES = (
+    *_PIECES, "\\", "C:\\", "Projects\\", "\\memory", "\\Memory", "MEMORY", "Claude-Shared\\",
+    "/c/", "A-Fact.MD", "a-fact.md", "\\projects\\-k\\memory", "/Projects/-k/Memory",
+    "\\claude-shared\\memory\\x", "C:\\u\\projects\\-k\\Memory\\", "$USERPROFILE",
+    "${USERPROFILE}", "USERPROFILE", "{USERPROFILE}",
+)  # fmt: skip
+
+
+def _windows_commands(count: int) -> list[str]:
+    import random
+
+    pick = random.Random(1020)
+    return [
+        "".join(pick.choice(_WINDOWS_PIECES) for _ in range(pick.randint(1, 18)))
+        for _ in range(count)
+    ]
+
+
+def test_on_windows_the_places_are_the_ones_the_whole_pattern_finds() -> None:
+    from aisquare.core.agent_adapters import claude_memory
+
+    whole = claude_memory._WINDOWS.place
+    commands = _windows_commands(20_000)
+    assert sum(bool(whole.findall(command)) for command in commands) > 1_000, "the pieces find some"
+    wrong = [c for c in commands if claude_memory._places(c, fold=True) != whole.findall(c)]
+    assert not wrong[:5]
+
+
+def test_on_windows_a_write_is_read_as_the_one_search_read_it_in_any_case() -> None:
+    import re
+
+    from aisquare.core.agent_adapters import claude_memory
+
+    def searched(command: str, fact: str) -> bool:
+        name = f"(?i:{re.escape(fact)})"
+        writes = claude_memory._WRITERS + r"[^;|&\n<]*(?<![\w.\-])" + name + r"\b"
+        return bool(re.search(writes, command))
+
+    commands = _windows_commands(20_000)
+    assert any(claude_memory._written(c, "a-fact.md", fold=True) for c in commands if "A-Fact" in c)
+    wrong = [
+        c
+        for c in commands
+        if claude_memory._written(c, "a-fact.md", fold=True) != searched(c, "a-fact.md")
+    ]
+    assert not wrong[:5]
