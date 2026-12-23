@@ -4324,7 +4324,7 @@ def test_an_unreadable_account_says_why_in_words_across_its_usage_and_the_fix_on
                 "kept": cells(view, 2)["session"],
                 "after": after,
                 "scroll": view.query_one("#accounts-table").scroll_x,
-                "header": [shown(cell) for cell in header.query(Static)][:3],
+                "header": [shown(cell) for cell in header.query(Static) if cell.display][:3],
             }
 
     out = asyncio.run(run())

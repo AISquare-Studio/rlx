@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 import pytest
 from textual.pilot import Pilot
@@ -20,15 +20,23 @@ from textual.widgets import Checkbox, Select, Static
 
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import AppSettingsSelected
-from aisquare.cli.ui.views.accounts import AUTO_USAGE_LABEL, AccountsView
+from aisquare.cli.ui.views import accounts as accounts_view
+from aisquare.cli.ui.views.accounts import (
+    AUTO_USAGE_LABEL,
+    AccountsHeader,
+    AccountsTable,
+    AccountsView,
+)
 from aisquare.core import paths
 from aisquare.core.config import load_config
 from aisquare.models import AccountsOverview, ClaudeAccount, ClaudeUsage
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import settings as settings_service
 from tests.test_ui_accounts import (  # noqa: F401 - the autouse fixtures, by name
+    _arranged,
     _overview,
     _status,
+    accounts_read,
     fleet_app,
     no_network,
     no_real_tmux,
@@ -40,6 +48,7 @@ from tests.test_ui_agent_mark_contrast import contrast
 from tests.test_ui_app_settings import AppHost, _config_toml
 from tests.test_ui_app_settings import drive as drive_form
 from tests.test_ui_app_settings import settle as settle_form
+from tests.ui_workers import settle_until
 
 T = TypeVar("T")
 
@@ -77,14 +86,20 @@ def scripted(no_network: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(accounts_service, "_now", lambda: NOW)
 
 
-def _run(scenario: Callable[[Pilot[None]], Awaitable[T]]) -> T:
-    """``scenario`` against a mounted app at 120 columns whose Accounts reader answers the
-    three accounts; each call a fresh start of the app, on the one home."""
-    frame = _frame()
+def _run(
+    scenario: Callable[[Pilot[None]], Awaitable[T]],
+    *,
+    size: tuple[int, int] = WIDE,
+    frames: list[AccountsOverview] | None = None,
+) -> T:
+    """``scenario`` against a mounted app at 120 columns (or ``size``) whose Accounts reader
+    answers the three accounts (or ``frames``' first, as it is then); each call a fresh start of
+    the app, on the one home."""
+    frames = frames if frames is not None else [_frame()]
 
     async def run() -> T:
-        app = FleetApp(refresh_seconds=3600, doctor=lambda: [], accounts=lambda: frame)
-        async with app.run_test(size=WIDE) as pilot:
+        app = FleetApp(refresh_seconds=3600, doctor=lambda: [], accounts=lambda: frames[0])
+        async with app.run_test(size=size) as pilot:
             await settle(app)
             return await scenario(pilot)
 
@@ -211,6 +226,130 @@ def test_the_tick_and_its_line_read_whole_at_120_columns(theme: str) -> None:
     assert AUTO_USAGE_LABEL in label and label_inside
     assert line == ON_LINE and line_inside
     assert low == []
+
+
+# --------------------------------------------------------------------- the order on the page
+
+
+def _starts(view: AccountsView) -> list[str]:
+    """How the header and each row start, as drawn left to right: *↑*/*↓* or the place."""
+    lines = [view.query_one(AccountsHeader), *(r.query_one(".account-line") for r in view.rows())]
+    said = []
+    for line in lines:
+        cells = [each for each in line.children if each.display and each.region.width]
+        count = 1 if cells[0].has_class("auto-place") else 2
+        words = [str(getattr(c, "label", "")) or shown(cast(Static, c)) for c in cells[:count]]
+        said.append(" ".join(words))
+    return said
+
+
+def _table(view: AccountsView) -> dict[str, object]:
+    """The table as the person sees it: its rows' accounts, how each line starts, where each
+    row's name starts, the note above it, and whether it is the narrow one."""
+    return {
+        "rows": [each.slot for each in view.rows()],
+        "starts": _starts(view),
+        "names": {each.cell("name").region.x for each in view.rows()},
+        "top": view.query_one(AccountsTable).region.y,
+        "note": shown(view.query_one("#accounts-order", Static)),
+        "narrow": view.query_one(AccountsTable).narrow,
+    }
+
+
+@pytest.mark.parametrize(("size", "narrow"), [((190, 50), False), ((120, 40), True)])
+def test_on_the_arrows_give_way_to_the_places_and_off_they_are_back(
+    size: tuple[int, int], narrow: bool
+) -> None:
+    """On, the rows sort by the tick's order and each starts with its place where its arrows
+    were, nothing beside or above it moved; off, the arrows and the stored order are back."""
+
+    async def go(pilot: Pilot[None]) -> dict[str, dict[str, object]]:
+        view = await _read(pilot)
+        seen = {"before": _table(view)}
+        for step, on in (("on", True), ("off", False)):
+            _tick(view).value = on
+            await settle(fleet_app(pilot))
+            await pilot.pause()
+            seen[step] = _table(view)
+        return seen
+
+    seen = _run(go, size=size)
+    arrows = ["↑ ↓"] * 4
+    assert seen["before"] == {
+        "rows": [1, 2, 3],
+        "starts": arrows,
+        "names": seen["before"]["names"],
+        "top": seen["before"]["top"],
+        "note": accounts_view.ORDER_NOTE,
+        "narrow": narrow,
+    }
+    assert seen["on"] == {
+        "rows": [3, 2, 1],
+        "starts": ["use", "1", "2", "3"],
+        "names": seen["before"]["names"],
+        "top": seen["before"]["top"],
+        "note": accounts_view.AUTO_ORDER_NOTE,
+        "narrow": narrow,
+    }
+    assert seen["off"] == seen["before"]
+
+
+def test_an_account_not_used_now_has_a_dash_last_and_its_hover_says_why() -> None:
+    """Disabled in the next frame, the first account loses its place at once, with no usage
+    read; its hover says why."""
+    frames = [_frame()]
+    statuses = list(frames[0].accounts)
+
+    async def go(pilot: Pilot[None]) -> tuple[list[str], list[int], list[str | None]]:
+        app = fleet_app(pilot)
+        view = await _read(pilot)
+        _tick(view).value = True
+        await settle(app)
+        frames[0] = _overview(*statuses[:2], _arranged(statuses[2], disabled=True))
+        app.refresh_accounts()
+        await accounts_read(app)
+        await settle_until(app, lambda: view.rows()[0].slot != 3)
+        tips = [each.query_one(".auto-place", Static).tooltip for each in view.rows()]
+        return _starts(view), [each.slot for each in view.rows()], [str(tip) for tip in tips]
+
+    starts, rows, tips = _run(go, frames=frames)
+    assert (starts, rows) == (["use", "1", "2", "—"], [2, 1, 3])
+    assert tips == [
+        "Used first",
+        "Used when those above have no room, or have their share of agents",
+        "Not used now: it is disabled",
+    ]
+
+
+def test_on_the_arrows_move_nothing_and_say_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A press that lands as the tick goes on (the arrows are gone once the page has read it)
+    writes no order; off, the same press moves the account."""
+    moved: list[tuple[str, str]] = []
+
+    def move(ref: str, direction: str) -> list[Any]:
+        moved.append((ref, direction))
+        return []
+
+    monkeypatch.setattr(accounts_service, "move", move)
+
+    async def go(pilot: Pilot[None]) -> list[tuple[str, list[tuple[str, str]]]]:
+        app = fleet_app(pilot)
+        view = await _read(pilot)
+        seen = []
+        for on in (True, False):
+            _tick(view).value = on
+            await settle(app)
+            row = view.row_of(2)
+            assert row is not None
+            view.act_on_row(row, "up")  # what a press sent before the arrows went comes to
+            await settle(app)
+            await pilot.pause()
+            seen.append((shown(view.query_one("#accounts-notice", Static)), list(moved)))
+        return seen
+
+    on, off = _run(go)
+    assert on == (accounts_view.AUTO_ORDER_MOVE, [])
+    assert off == ("✓ slot 2 moved up in the priority order", [("2", "up")])
 
 
 # --------------------------------------------------------------------------- App settings

@@ -189,6 +189,42 @@ def test_consecutive_launches_fill_the_soonest_week_to_its_share_then_the_next(
     assert taken == picks
 
 
+def test_the_accounts_fill_to_the_line_in_the_order_then_one_by_one_towards_full(
+    fake_home: Path,
+    work: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner's rule (2026-12-23), as launches one after another, each using 10% of its
+    account's week: the week that resets soonest fills to the 85% line, then the next, and once
+    every account is past it, each launch goes to the one with the most left, up to 100%."""
+    weeks = {2: 40.0, 3: 60.0, 4: 72.0}
+    hours = {2: 96, 3: 10, 4: 48}
+    _accounts(monkeypatch, {slot: ("max 5x", 0.0, weeks[slot], hours[slot]) for slot in weeks})
+    _person_on_the_plain_claude()
+    settings_service.set_auto_usage(True)
+    usage = service.http_get
+    assert isinstance(usage, _Usage)
+    taken: list[int] = []
+    left: list[dict[int, float]] = []
+    while min(weeks.values()) < 98:
+        monkeypatch.setattr(service, "_now", lambda: NOW + timedelta(minutes=2 * len(taken)))
+        for slot, week in weeks.items():
+            answer = usage.by_token[f"tok-{slot}"]
+            assert isinstance(answer, dict)
+            answer["seven_day"]["utilization"] = week
+        source, slot, notes = _launch(work)
+        assert source == "headroom" and slot is not None, notes
+        left.append(dict(weeks))
+        taken.append(slot)
+        weeks[slot] = min(100.0, weeks[slot] + 10.0)
+    # To the line in the order: 3 (resets in 10 h) at 60, 70, 80; 4 (48 h) at 72, 82; then 2.
+    assert taken[:10] == [3, 3, 3, 4, 4, 2, 2, 2, 2, 2]
+    assert left[10] == {2: 90.0, 3: 90.0, 4: 92.0}, "every one is past the line, none is spent"
+    # Then the most left each time, a tie by the order, until all are at 100%.
+    assert taken[10:] == [2, 3, 4]
+    assert weeks == {2: 100.0, 3: 100.0, 4: 100.0}
+
+
 def test_a_launch_passes_over_a_week_whose_five_hours_are_nearly_used(
     fake_home: Path,
     work: ProjectInfo,  # noqa: F811

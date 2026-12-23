@@ -63,12 +63,12 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, NamedTuple, TypeVar
 
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as core
@@ -113,6 +113,7 @@ from aisquare.models import (
     UsageCause,
     UsageSample,
     UsageTrend,
+    UsageWindow,
     WeekReset,
     session_and_week,
 )
@@ -6012,6 +6013,9 @@ class Seat:
     session_resets_at: datetime | None = None
     """When its open five-hour window resets; ``None`` with no window open, or none read.
     Only the tick's order reads it (:func:`stalling`)."""
+    span: str = WEEK_WINDOW
+    """What the window :attr:`week_resets_at` is of is called in a sentence (``week``, a Kimi
+    Code plan's ``month window``)."""
 
     @property
     def agents(self) -> int:
@@ -6085,12 +6089,16 @@ def _runway(seat: Seat, now: datetime) -> float:
 
 
 def _reset_words(resets_at: datetime | None, now: datetime) -> str | None:
-    """``resets Sat``, or ``resets in 5h 10m`` within a day; ``None`` when unknown."""
+    """``resets Sat``, or ``resets in 5h 10m`` within a day; past a week (a month's), where a
+    weekday would name the wrong one, ``resets 9 Jan``. ``None`` when unknown."""
     if resets_at is None:
         return None
     if resets_at - now < timedelta(days=1):
         return f"resets {core.format_reset(resets_at, now=now, clock=False)}"
-    return f"resets {resets_at.astimezone().strftime('%a')}"
+    when = resets_at.astimezone()
+    if resets_at - now >= _WEEK:
+        return f"resets {when.day} {when.strftime('%b')}"
+    return f"resets {when.strftime('%a')}"
 
 
 AUTO_PLAN_SHARE = 0.25
@@ -6137,9 +6145,39 @@ def _soonest_first(seats: Sequence[Seat], units: Mapping[int, float]) -> set[int
 
 
 def _week_left_words(seat: Seat, now: datetime) -> str:
-    """``its week resets in 5h 10m with 40% left``, ``its week resets Sat with 55% left``."""
+    """``its week resets in 5h 10m with 40% left``, ``its week resets Sat with 55% left``. With
+    no week, ``its month window resets 9 Jan``: what is left there is the fullest window's."""
     resets = _reset_words(seat.week_resets_at, now) or "resets"
+    if seat.span != WEEK_WINDOW:
+        return f"its {seat.span} {resets}"
     return f"its week {resets} with {max(0.0, 100.0 - seat.week_used):.0f}% left"
+
+
+_NEVER = datetime.max.replace(tzinfo=UTC)
+
+
+def _to_the_minute(when: datetime) -> datetime:
+    """A reset as the tick's order compares it. The endpoint's jitters by under a second from
+    one read to the next (``core.format_reset``), so weeks that reset together would trade
+    places at every read, and the rows of the Accounts page with them."""
+    return (when + timedelta(seconds=30)).replace(second=0, microsecond=0)
+
+
+def _auto_key(
+    seat: Seat, first: Collection[int], units: Mapping[int, float], now: datetime
+) -> tuple[bool, bool, bool, datetime, float]:
+    """What the tick's order sorts a seat by, before the priority order: one with no room left
+    (past the person's reserve) after every one with some, then the order's own rules.
+    ``first`` is :func:`_soonest_first`'s. The pick's (:func:`_auto_placement`, among seats
+    with room alone), and the Accounts page's places (:func:`auto_places`)."""
+    resets = seat.week_resets_at if seat.slot in first else None
+    return (
+        units[seat.slot] <= 0,
+        stalling(seat, now),
+        resets is None,
+        _to_the_minute(resets) if resets is not None else _NEVER,
+        -round(units[seat.slot] / (seat.load + 1), 9),
+    )
 
 
 def balanced_pick(
@@ -6225,19 +6263,8 @@ def _auto_placement(
     their fair share), and the reason it gives."""
     order = {seat.slot: index for index, seat in enumerate(seats)}
     first = _soonest_first(seats, units)
-    never = datetime.max.replace(tzinfo=UTC)
-
-    def key(seat: Seat) -> tuple[bool, bool, datetime, float, int]:
-        ranked = seat.slot in first
-        return (
-            stalling(seat, now),
-            not ranked,
-            (seat.week_resets_at or never) if ranked else never,
-            -round(units[seat.slot] / (seat.load + 1), 9),
-            order[seat.slot],
-        )
-
-    best = min(within, key=key)
+    never = _NEVER
+    best = min(within, key=lambda seat: (*_auto_key(seat, first, units, now), order[seat.slot]))
     words = []
     sooner = [
         seat
@@ -6341,16 +6368,31 @@ def balance_for(
     )
 
 
+def _long_window(reading: ClaudeUsage) -> UsageWindow | None:
+    """The window whose reset an account is ordered by: its week, else the longest it has (a
+    Kimi Code plan's month), the fullest of those as long. Never the fullest whatever its
+    length: a Kimi account 40% into its five hours and 20% into its month read as resetting
+    in three hours, and went first for it."""
+    week = reading.window(WEEK_WINDOW)
+    if week is not None and week.used_percent is not None:
+        return week
+    return max(
+        reading.windows,
+        key=lambda each: (each.minutes or 0, each.used_percent or 0.0),
+        default=None,
+    )
+
+
 def _week_of(reading: ClaudeUsage, family: str | None) -> tuple[float, datetime | None]:
     """The percent of its week ``reading`` says is USED, and when the week resets: its week
-    window's, ``family``'s week when fuller; for an agent of other windows, the one that limits."""
+    window's, ``family``'s week when fuller. For an agent of other windows, the percent of the
+    one that limits, and the reset of the longest (:func:`_long_window`)."""
     week = reading.window(WEEK_WINDOW)
     used = week.used_percent if week is not None else None
-    resets = week.resets_at if week is not None else None
     if used is None:
-        limiting = reading.limiting
         used = headroom_percent(reading) or 0.0
-        resets = limiting.resets_at if limiting is not None else None
+    longest = _long_window(reading)
+    resets = longest.resets_at if longest is not None else None
     own = family_week(reading, family)
     if own is not None and own[1] > used:
         used = own[1]
@@ -6369,6 +6411,7 @@ def seat_of(
     """``account``'s :class:`Seat`, from its ``reading``, its ``plan`` (``accounts list``'s
     words) and ``balance``."""
     used, resets = _week_of(reading, family)
+    longest = _long_window(reading)
     return Seat(
         slot=account.slot,
         plan_units=plan_units(plan, account.agent),
@@ -6378,6 +6421,7 @@ def seat_of(
         live=balance.live.get(account_key(account), {}),
         human=account.slot == balance.human and core.kind(account.agent).reserves_for_person,
         session_resets_at=reading.session_resets_at,
+        span=_window_words(longest.name) if longest is not None else WEEK_WINDOW,
     )
 
 
@@ -6450,6 +6494,9 @@ AUTO_USAGE_UNREAD = (
     "No account's usage could be read just now, so launches take the first account in your order."
 )
 AUTO_USAGE_FULL = "Every account is nearly full: launches take the one with the most room left."
+AUTO_USAGE_LIMITED = (
+    "Every account is at a limit: launches take the first account in your order until one resets."
+)
 AUTO_USAGE_SAME_RESET = (
     "Every week resets at the same time, so agents spread by the room each account has."
 )
@@ -6490,11 +6537,16 @@ def auto_usage_line(
         and (reading := readings.get(account.slot)) is not None
         and (percent := headroom_percent(reading)) is not None
     ]
+    # A pay-per-token slot, or one whose provider reports no figures: room, but unmeasured, so
+    # a pick takes it only with no measured account under the line.
+    unlimited = next(
+        (a for a in enabled if a.agent == agent and _room_unmeasured(a, readings.get(a.slot))), None
+    )
     if not measured:
-        return AUTO_USAGE_UNREAD
+        return AUTO_USAGE_UNREAD if unlimited is None else _no_limit_words(unlimited, labels)
     under = [account for account, percent in measured if percent < settings.switch_at]
     if not under:
-        return AUTO_USAGE_FULL
+        return AUTO_USAGE_FULL if unlimited is None else _no_limit_words(unlimited, labels)
     names = {
         account.slot: (labels or {}).get(account.slot) or core.default_label(account.slot)
         for account in under
@@ -6506,13 +6558,22 @@ def auto_usage_line(
     placed = balanced_pick(seats, "normal", now=moment, auto=True, names=names)
     by_slot = {seat.slot: seat for seat in seats}
     best = by_slot[placed.slot] if placed.slot is not None else seats[0]
-    ranked = [seat for seat in seats if seat.slot in _soonest_first(seats, placed.units)]
+    first = _soonest_first(seats, placed.units)
+    ranked = [seat for seat in seats if seat.slot in first]
     name = names[best.slot]
+    top = min(seats, key=lambda seat: _auto_key(seat, first, placed.units, moment))
+    if top is not best and top.agents > placed.shares[top.slot] + 1e-9:
+        # The page's rows say who is first (:func:`auto_places`); this, why it is not next.
+        return (
+            f"{_sentence_start(names[top.slot], top.slot)} is first, but has its fair share of "
+            f"agents: using {name} meanwhile."
+        )
     if stalling(best, moment):
         return f"Using {name} first, though its five hours are nearly used."
-    if best.slot not in {seat.slot for seat in ranked}:
+    if best.slot not in first:
         return f"Using {name} first: it has the most room for another agent."
-    if len(ranked) > 1 and len({seat.week_resets_at for seat in ranked}) == 1:
+    together = {_to_the_minute(seat.week_resets_at) for seat in ranked if seat.week_resets_at}
+    if len(ranked) > 1 and len(together) == 1:
         return AUTO_USAGE_SAME_RESET
     never = datetime.max.replace(tzinfo=UTC)
     ends = best.week_resets_at or never
@@ -6527,7 +6588,7 @@ def auto_usage_line(
             else ""
         )
         return (
-            f"{_sentence_start(names[passed.slot], passed.slot)}'s week resets first, "
+            f"{_sentence_start(names[passed.slot], passed.slot)}'s {passed.span} resets first, "
             f"but its five hours are nearly used{until}: using {name} meanwhile."
         )
     return f"Using {name} first: {_week_left_words(best, moment)}."
@@ -6541,39 +6602,201 @@ def _sentence_start(name: str, slot: int) -> str:
     return name[:1].upper() + name[1:]
 
 
+def _no_limit_words(account: ClaudeAccount, labels: Mapping[int, str] | None) -> str:
+    """The line where a pick takes an account with room and no figure (:func:`_room_unmeasured`)."""
+    name = (labels or {}).get(account.slot) or core.default_label(account.slot)
+    return f"Using {name}: no account whose usage can be read has room."
+
+
+def _room_unmeasured(account: ClaudeAccount, reading: ClaudeUsage | None) -> bool:
+    """Whether :func:`headroom_decision` counts ``account`` as having room though ``reading``
+    gives no percent: a pay-per-token slot, or one whose limits come from its sessions' errors
+    and whose provider gave no figures now (:data:`_UNREAD_ROOM`)."""
+    if reading is None or headroom_percent(reading) is not None:
+        return False
+    if reading.available:
+        return reading.spend is not None
+    return reading.cause in _UNREAD_ROOM and (
+        claude_provider.is_provided(account) or core.kind(account.agent).limits_from_errors
+    )
+
+
+@dataclass(frozen=True)
+class AutoPlace:
+    """Where automatic usage management puts an account now (:func:`auto_places`)."""
+
+    place: int | None
+    """1 for the first an agent goes to; ``None`` while it takes no agent."""
+    why: str = ""
+    """Why it takes none now, in words after *Not used now:*."""
+
+
+class AutoUsage(NamedTuple):
+    """What the Accounts page shows of the tick (:func:`read_auto_usage`)."""
+
+    settings: AccountsSettings
+    line: str
+    places: Mapping[AccountKey, AutoPlace]
+    """Every account's place, off: none."""
+
+
+def _auto_standing(
+    status: ClaudeAccountStatus,
+    reading: ClaudeUsage | None,
+    *,
+    pickable: Collection[AccountKey],
+    marks: Mapping[AccountKey, Sequence[LimitMark]],
+    switch_at: int,
+    now: datetime,
+) -> tuple[str, ClaudeUsage | None]:
+    """Why no automatic pick takes ``status``'s account now, or ``""`` and the reading one weighs
+    it by: :func:`headroom_decision`'s candidates, from what the page holds, nothing asked. A
+    kept reading older than a launch's minute counts only where it proves the account full."""
+    account = status.account
+    if account.disabled:
+        return "it is disabled", None
+    if not core.auto_selectable(account):
+        return "it is held out of automatic picks until you press Enable", None
+    if not status.signed_in:
+        return "it is not signed in", None
+    if account_key(account) not in pickable:
+        return "its provider refuses its key or its plan", None
+    mark = next((each for each in marks_on(account, marks) if each.blocks(None)), None)
+    if mark is not None:
+        return f"at its {mark.describe(now=now)}", None
+    if reading is None:
+        return "its usage has not been read yet", None
+    taken = reading.fetched_at
+    fresh = taken is not None and taken >= now - timedelta(seconds=PICK_MAX_AGE_SECONDS)
+    if is_kept(reading) and not (fresh and not _has_reset(reading, now)):
+        bound = _floor(reading, now)
+        least = headroom_percent(bound) if bound is not None else None
+        if least is not None and least >= switch_at:
+            return "", bound
+        reading = ClaudeUsage(available=False, cause=reading.cause)
+    if headroom_percent(reading) is None and not _room_unmeasured(account, reading):
+        return "its usage could not be read just now", None
+    return "", reading
+
+
+def auto_places(
+    statuses: Sequence[ClaudeAccountStatus],
+    standings: Mapping[AccountKey, tuple[str, ClaudeUsage | None]],
+    *,
+    switch_at: int,
+    balances: Mapping[str, Balance],
+    now: datetime,
+) -> dict[AccountKey, AutoPlace]:
+    """Every account's place in the tick's order, as the Accounts page numbers its rows: the
+    order :func:`headroom_decision` takes them in with no agent running, so it moves only when a
+    reading does, never at a spawn. ``standings`` is :func:`_auto_standing`'s, ``balances`` each
+    agent's (:func:`balance_for`), for the account the person uses.
+
+    Among one agent's accounts, those under ``switch_at`` go by :func:`_auto_key`; then one with
+    room and no figure (:func:`_room_unmeasured`); and only with neither, those over the line,
+    the one with the most left first. An agent runs on its own accounts alone, so each agent's
+    are weighed apart, and the one list holds them by the same rule."""
+    places: dict[AccountKey, AutoPlace] = {}
+    ranks: list[tuple[tuple[Any, ...], AccountKey]] = []
+    for agent in dict.fromkeys(status.account.agent for status in statuses):
+        seats: dict[AccountKey, Seat] = {}
+        unmeasured: list[tuple[int, AccountKey]] = []
+        over: list[tuple[float, int, AccountKey]] = []
+        order = {account_key(status.account): i for i, status in enumerate(statuses)}
+        for status in statuses:
+            key = account_key(status.account)
+            if status.account.agent != agent:
+                continue
+            why, reading = standings[key]
+            percent = headroom_percent(reading) if reading is not None else None
+            if reading is None:
+                places[key] = AutoPlace(None, why)
+            elif percent is None:
+                unmeasured.append((order[key], key))
+            elif percent >= switch_at:
+                over.append((percent, order[key], key))
+            else:
+                seat = seat_of(
+                    status.account, reading, balance=balances[agent], plan=status.subscription
+                )
+                seats[key] = replace(seat, live={})
+        units = seats_units(list(seats.values()))
+        first = _soonest_first(list(seats.values()), units)
+        ranks += [((0, *_auto_key(s, first, units, now), order[k]), k) for k, s in seats.items()]
+        ranks += [((1, at), key) for at, key in unmeasured]
+        for percent, at, key in over:
+            if seats or unmeasured:
+                why = f"{percent:.0f}% used: past {switch_at}%, it waits until the others are too"
+                places[key] = AutoPlace(None, why)
+            else:
+                ranks.append(((2, percent, at), key))
+    for number, (_rank, key) in enumerate(sorted(ranks), start=1):
+        places[key] = AutoPlace(number)
+    return places
+
+
 def read_auto_usage(
     statuses: Sequence[ClaudeAccountStatus],
     readings: Mapping[AccountKey, ClaudeUsage],
     *,
     now: datetime | None = None,
-) -> tuple[AccountsSettings, str]:
-    """``[accounts]`` as the file holds it now, and :func:`auto_usage_line` for ``statuses``
-    (the Accounts page's rows, in the order) and ``readings`` (the readings it shows, by
-    :data:`AccountKey`): the live fleet read only while the tick is on (:func:`balance_for`).
-    The page's read, off its UI thread. An unreadable file reads as the defaults
+) -> AutoUsage:
+    """``[accounts]`` as the file holds it now, :func:`auto_usage_line` and :func:`auto_places`
+    for ``statuses`` (the Accounts page's rows, in the order) and ``readings`` (the readings it
+    shows, by :data:`AccountKey`): the live fleet and the limit marks read only while the tick is
+    on. The page's read, off its UI thread. An unreadable file reads as the defaults
     (:func:`accounts_settings`).
 
-    The accounts weighed are those an automatic pick may take (:func:`auto_pickable`), as a
-    launch's account rung weighs them, of the agent the order puts first. Within one agent's
-    accounts the number is the account, so theirs are numbered for :func:`auto_usage_line`, as
-    :func:`usage_shares` numbers them (#106)."""
+    The line and the places weigh the accounts an automatic pick may take (:func:`_auto_standing`),
+    as a launch's account rung weighs them; the line, those of the agent the order puts first.
+    Within one agent's accounts the number is the account, so theirs are numbered for
+    :func:`auto_usage_line`, as :func:`usage_shares` numbers them (#106)."""
     settings = accounts_settings()
     if not settings.auto_usage:
-        return settings, auto_usage_line([], {}, settings, balance=Balance(), plans={})
-    enabled = [a for a in auto_pickable([s.account for s in statuses]) if not a.disabled]
+        line = auto_usage_line([], {}, settings, balance=Balance(), plans={})
+        return AutoUsage(settings, line, {})
+    moment = now or _now()
+    accounts = [status.account for status in statuses]
+    pickable = {account_key(account) for account in auto_pickable(accounts)}
+    marks = limit_marks(now=moment)
+    standings = {
+        account_key(status.account): _auto_standing(
+            status,
+            readings.get(account_key(status.account)),
+            pickable=pickable,
+            marks=marks,
+            switch_at=settings.switch_at,
+            now=moment,
+        )
+        for status in statuses
+    }
+    balances = {
+        agent: balance_for(
+            None,
+            accounts=[a for a in accounts if a.agent == agent and account_key(a) in pickable],
+            now=now,
+        )
+        for agent in dict.fromkeys(account.agent for account in accounts)
+    }
+    places = auto_places(
+        statuses, standings, switch_at=settings.switch_at, balances=balances, now=moment
+    )
+    enabled = [a for a in accounts if account_key(a) in pickable and not a.disabled]
     agent = enabled[0].agent if enabled else None
     own = [account for account in enabled if account.agent == agent]
     mine = [status for status in statuses if status.account.agent == agent]
+    if own and all(any(m.blocks(None) for m in marks_on(a, marks)) for a in own):
+        return AutoUsage(settings, AUTO_USAGE_LIMITED, places)
     line = auto_usage_line(
         own,
-        {a.slot: readings[account_key(a)] for a in own if account_key(a) in readings},
+        {a.slot: found for a in own if (found := standings[account_key(a)][1]) is not None},
         settings,
-        balance=balance_for(None, accounts=own, now=now) if own else Balance(),
+        balance=balances[agent] if agent is not None else Balance(),
         plans={status.account.slot: status.subscription for status in mine},
         labels=display_labels(mine),
         now=now,
     )
-    return settings, line
+    return AutoUsage(settings, line, places)
 
 
 @dataclass(frozen=True)
