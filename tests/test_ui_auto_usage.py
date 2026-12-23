@@ -250,7 +250,7 @@ def _table(view: AccountsView) -> dict[str, object]:
         "rows": [each.slot for each in view.rows()],
         "starts": _starts(view),
         "names": {each.cell("name").region.x for each in view.rows()},
-        "top": view.query_one(AccountsTable).region.y,
+        "note rows": view.query_one("#accounts-order", Static).region.height,
         "note": shown(view.query_one("#accounts-order", Static)),
         "narrow": view.query_one(AccountsTable).narrow,
     }
@@ -261,7 +261,8 @@ def test_on_the_arrows_give_way_to_the_places_and_off_they_are_back(
     size: tuple[int, int], narrow: bool
 ) -> None:
     """On, the rows sort by the tick's order and each starts with its place where its arrows
-    were, nothing beside or above it moved; off, the arrows and the stored order are back."""
+    were, nothing beside it moved and the note above no taller; off, the arrows and the stored
+    order are back."""
 
     async def go(pilot: Pilot[None]) -> dict[str, dict[str, object]]:
         view = await _read(pilot)
@@ -279,7 +280,7 @@ def test_on_the_arrows_give_way_to_the_places_and_off_they_are_back(
         "rows": [1, 2, 3],
         "starts": arrows,
         "names": seen["before"]["names"],
-        "top": seen["before"]["top"],
+        "note rows": seen["before"]["note rows"],
         "note": accounts_view.ORDER_NOTE,
         "narrow": narrow,
     }
@@ -287,7 +288,7 @@ def test_on_the_arrows_give_way_to_the_places_and_off_they_are_back(
         "rows": [3, 2, 1],
         "starts": ["use", "1", "2", "3"],
         "names": seen["before"]["names"],
-        "top": seen["before"]["top"],
+        "note rows": seen["before"]["note rows"],
         "note": accounts_view.AUTO_ORDER_NOTE,
         "narrow": narrow,
     }

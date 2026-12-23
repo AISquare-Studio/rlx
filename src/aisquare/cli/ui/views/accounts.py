@@ -176,8 +176,8 @@ AUTO_ORDER_NOTE = (
     "Automatic usage management sets the order: 1 is used first, the next once it is full or "
     "has its share of agents. — is not used now."
 )
-"""What the table's order means while the tick is on, in :data:`ORDER_NOTE`'s place: no longer
-than it, so ticking moves nothing under it."""
+"""What the table's order means while the tick is on, in :data:`ORDER_NOTE`'s place, and in no
+more rows than it."""
 AUTO_ORDER_MOVE = (
     "Automatic usage management is on, so rlx sets the order. Untick it to move an account."
 )
