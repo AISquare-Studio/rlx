@@ -62,6 +62,9 @@ SHARED: dict[str, tuple[int, str]] = {
     # Models of what a sandboxed agent may write: read TMPDIR on purpose, and agree with the
     # agent because its launch sets the launcher's own TMPDIR first (agent_tmp.prepare).
     "core/agent_adapters/codex.py": (2, "Codex's writable roots: /tmp and $TMPDIR"),
+    # Codex's own rendezvous: its sandbox keeps its mount registry in the real /tmp, never
+    # TMPDIR, so every process reads the one Codex wrote.
+    "core/agent_adapters/codex_mounts.py": (1, "Codex's mount registry: the real /tmp"),
     "services/store_broker.py": (3, "the dirs the broker does not hold read-only"),
     "core/sandbox_roots.py": (1, "temp roots are not recorded as repositories"),
     # The per-agent directory itself, and the rules around it.

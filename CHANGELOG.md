@@ -236,6 +236,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **On Windows, removing an unfinished persona copy looks at each folder again before it
   deletes what is in it,** and indexing a project whose packages are linked to each other with
   junctions no longer goes round them.
+- **A sandboxed Codex 0.180 agent on Linux can record a check's report as evidence again:** the
+  empty files Codex 0.180 keeps in the checkout while a command runs no longer count as a change.
 
 ### For contributors
 
