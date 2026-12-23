@@ -35,7 +35,7 @@ from datetime import UTC, datetime, timedelta
 from functools import wraps
 from pathlib import Path
 from types import EllipsisType
-from typing import Any, Concatenate, Literal, NamedTuple, ParamSpec, Protocol, TypeVar
+from typing import Any, Concatenate, Final, Literal, NamedTuple, ParamSpec, Protocol, TypeVar
 
 from aisquare.core import paths
 from aisquare.core import program as prog
@@ -1523,6 +1523,24 @@ CREATE TABLE IF NOT EXISTS account_rank (
 # recorded Codex rows before the column (review r28 of #113, m1). One neither names keeps
 # NULL, which reads as the default agent's, only where the store never recorded another.
 _SCHEMA_V50 = ""
+# v51: what an agent did with its own memory (MS1, #179): a row each time a session opened or
+# wrote one of the facts its agent keeps on disk (Claude Code's auto-memory), read by the Stop
+# hook off the transcript bytes it reads for usage anyway. Local, shown by `rlx metrics memory`
+# and shared with nobody: the opt-in usage share names its tables and this is none of them. No
+# foreign key, as the usage tables have none: a purge deletes by ``project_id``.
+_SCHEMA_V51 = """
+CREATE TABLE IF NOT EXISTS memory_use (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    fact          TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    session_id    TEXT NOT NULL,
+    project_id    TEXT NOT NULL,
+    role          TEXT,
+    account_slot  INTEGER,
+    at            TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS memory_use_fact ON memory_use (fact, at);
+"""
 # Ordered migrations; index i upgrades the db from user_version i to i+1.
 _MIGRATIONS = (
     _SCHEMA_V1,
@@ -1575,6 +1593,7 @@ _MIGRATIONS = (
     _SCHEMA_V48,
     _SCHEMA_V49,
     _SCHEMA_V50,
+    _SCHEMA_V51,
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 
@@ -1679,6 +1698,7 @@ _PRODUCTS: dict[int, _Products] = {
     47: _Products(columns=(("claude_usage", "windows", "TEXT"),)),
     48: _Products(("account_rank",)),
     49: _Products(columns=(("usage_session", "agent", "TEXT"),)),
+    50: _Products(("memory_use", "memory_use_fact")),
 }
 
 _PROJECT_COLUMNS = (
@@ -1901,6 +1921,11 @@ class ContextStore(Protocol):
     ) -> TeamTask | None: ...
     def task_by_number(self, project_id: str, number: int) -> TeamTask | None: ...
     def task_numbers(self, project_id: str) -> dict[str, int]: ...
+    def tasks_acted_on(
+        self, project_id: str, session_id: str, *, since: datetime, names: Collection[str] = ()
+    ) -> set[str]: ...
+    def checking(self, session_id: str) -> list[str]: ...
+    def note_checking(self, session_id: str, task_id: str) -> None: ...
     def team_tasks(
         self, project_id: str, *, status: TaskStatus | None = None
     ) -> list[TeamTask]: ...
@@ -1948,7 +1973,9 @@ class ContextStore(Protocol):
         previous_state: str | None,
         metric_counts: tuple[int, int, int] | None = None,
         more_turns: Sequence[TurnUsage] = (),
+        memory: Sequence[MemoryUse] = (),
     ) -> bool: ...
+    def memory_uses(self) -> list[MemoryUse]: ...
     def session_usages(
         self,
         *,
@@ -3234,6 +3261,7 @@ class SqliteStore:
                 "metric",
                 "usage_turn",
                 "usage_session",
+                "memory_use",
                 "brief",
             ):
                 if table in removed:
@@ -4633,6 +4661,7 @@ class SqliteStore:
         previous_state: str | None,
         metric_counts: tuple[int, int, int] | None = None,
         more_turns: Sequence[TurnUsage] = (),
+        memory: Sequence[MemoryUse] = (),
     ) -> bool:
         """Write a scan's result as ONE transaction; ``False`` when another writer won.
 
@@ -4644,7 +4673,8 @@ class SqliteStore:
         calls) fill the CI test bed's columns on the ``metric`` row the turn closed: the
         transcript is the evidence those columns were waiting for. ``more_turns`` are
         the further turn rows of a scan that read several (the sweep's), written with
-        ``turn``.
+        ``turn``. ``memory`` is what the same bytes say of the agent's own memory, in the same
+        transaction: counted once, as the usage is.
 
         The account, repository and agent the session ran in are written once known and never
         unset: a later record that does not know them leaves what an earlier one did.
@@ -4712,11 +4742,22 @@ class SqliteStore:
                         "WHERE trace_id = ?",
                         (*metric_counts, row.trace_id),
                     )
+            self._conn.executemany(
+                f"INSERT INTO memory_use ({_MEMORY_USE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(*use[:-1], use.at.isoformat()) for use in memory],
+            )
             self._conn.commit()
         except BaseException:
             self._conn.rollback()
             raise
         return True
+
+    def memory_uses(self) -> list[MemoryUse]:
+        """Every recorded use of a fact, oldest first."""
+        rows = self._conn.execute(
+            f"SELECT {_MEMORY_USE_COLUMNS} FROM memory_use ORDER BY at, id"
+        ).fetchall()
+        return [MemoryUse(**{**dict(row), "at": datetime.fromisoformat(row["at"])}) for row in rows]
 
     def session_usages(
         self,
@@ -5647,6 +5688,58 @@ class SqliteStore:
             ),
         ).fetchall()
         return [_row_to_event(row) for row in rows]
+
+    def tasks_acted_on(
+        self, project_id: str, session_id: str, *, since: datetime, names: Collection[str] = ()
+    ) -> set[str]:
+        """The tasks ``session_id`` has written of on ``project_id``'s board since ``since``:
+        claimed, sent to review, verified, reopened or noted on. Reopening a task clears its
+        claim, so the claims alone no longer name whose work came back.
+
+        With ``names`` (its label, its session's id), also the tasks of the lines sent to one
+        of them since then: what it was told to look at (MS1 round 2). A tester never claims
+        the task it checks. Never a role's word: a note to every coder on a task makes it no
+        one coder's.
+
+        And the tasks those lines name in their text (:func:`task_numbers_named`), linked or
+        not: 132 of the 182 notes to a tester on rlx's own board named its task only so
+        (``Manager to tester-nr1b (#153): …``), and ``fleet tell`` files a line with no task
+        (MS1 round 3). A task named in passing only adds its lines."""
+        to = sorted({name.strip().lower() for name in names if name.strip()})
+        addressed = f"lower(trim(to_role, char(9, 10, 13, 32))) IN ({', '.join('?' * len(to))})"
+        rows = self._conn.execute(
+            "SELECT DISTINCT task_id FROM team_event "
+            "WHERE project_id = ? AND created_at >= ? AND task_id IS NOT NULL "
+            f"AND (session_id = ?{f' OR {addressed}' if to else ''})",
+            (project_id, since.isoformat(), session_id, *to),
+        ).fetchall()
+        acted = {row["task_id"] for row in rows}
+        if not to:
+            return acted
+        texts = self._conn.execute(
+            f"SELECT text FROM team_event WHERE project_id = ? AND created_at >= ? AND {addressed}",
+            (project_id, since.isoformat(), *to),
+        ).fetchall()
+        named = set().union(*(task_numbers_named(row["text"] or "") for row in texts))
+        if named:
+            acted |= {task for task, n in self.task_numbers(project_id).items() if n in named}
+        return acted
+
+    def checking(self, session_id: str) -> list[str]:
+        """The tasks ``task next`` handed ``session_id`` to check, unclaimed, oldest first
+        (:data:`CHECKING`); none for a value that will not read."""
+        raw = self.get_meta(f"{CHECKING}{session_id}")
+        try:
+            tasks = json.loads(raw) if raw else []
+        except ValueError:
+            return []
+        return [task for task in tasks if isinstance(task, str)] if isinstance(tasks, list) else []
+
+    def note_checking(self, session_id: str, task_id: str) -> None:
+        """Record that ``task next`` handed ``session_id`` the task ``task_id`` to check
+        (:data:`CHECKING`): the latest :data:`_CHECKING_KEPT` of them."""
+        kept = [task for task in self.checking(session_id) if task != task_id]
+        self.set_meta(f"{CHECKING}{session_id}", json.dumps([*kept, task_id][-_CHECKING_KEPT:]))
 
     def recent_events(
         self,
@@ -7758,13 +7851,24 @@ def _event_values(event: TeamEvent) -> tuple[object, ...]:
 
 _SESSION_META_KINDS: tuple[str, ...] = (
     "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held",
-    "net-wait",
+    "net-wait", "checking",
 )  # fmt: skip
 """The ``team_meta`` keys kept per session as ``<kind>:<session id>``: the manager's nudge
 debounce, the solo session's not-yet-briefed mark (#346), the quiet compaction's mark,
 its newest refusal and its latest arm (P1 WS-4), the fleet row a session was before
-the row moved on (:data:`FLEET_HELD`), and its turn that failed on the network (NR1,
-``team.NET_WAIT``)."""
+the row moved on (:data:`FLEET_HELD`), its turn that failed on the network (NR1,
+``team.NET_WAIT``), and the tasks it was handed to check (:data:`CHECKING`)."""
+
+CHECKING = "checking:"
+"""The ``team_meta`` key ``checking:<session id>``: the tasks ``task next --status review``
+handed that session without a claim, as a JSON list (MS1 round 2). A tester or a reviewer never
+claims what it checks, so its ``relevant`` board read nothing of the task until it wrote on it
+itself: the coder's new head and the reviewer's FAIL went by unseen. It goes with the session
+(:data:`_SESSION_META_KINDS`)."""
+
+_CHECKING_KEPT = 8
+"""How many of a session's :data:`CHECKING` tasks are kept: one is its own, and a pool tester
+goes through a few in a session."""
 
 FLEET_HELD = "fleet-held:"
 """The ``team_meta`` key ``fleet-held:<session id>``: the id of the fleet row that session was
@@ -7896,15 +8000,67 @@ class GroupSettings(NamedTuple):
     """Live agents across the group's members and parent; ``0`` is no cap."""
 
 
+_MEMORY_USE_COLUMNS = "fact, kind, session_id, project_id, role, account_slot, at"
+
+
+class MemoryUse(NamedTuple):
+    """One time a session opened or wrote a fact of its agent's own memory (``memory_use``)."""
+
+    fact: str
+    """The fact's file."""
+    kind: str
+    """``open`` or ``edit`` (``core.usage.MemoryKind``)."""
+    session_id: str
+    project_id: str
+    """The project the SESSION ran in; whose memory it is, the file's path says."""
+    role: str | None
+    account_slot: int | None
+    at: datetime
+
+
 class Relevance(NamedTuple):
     """What a ``relevant`` board context keeps (P1 WS-2, #279): events on these tasks,
-    events addressed to these names (a role or a label, any case), and decisions unless
-    ``decisions`` is off: what a ``none`` agent's turn end asks for, the notes addressed to
-    it and nothing else (sync #365)."""
+    events addressed to these names (a role, a label or a session's id, any case), and
+    decisions unless ``decisions`` is off: what a ``none`` agent's turn end asks for, the
+    notes addressed to it and nothing else (sync #365).
+
+    And what is about the agent with nothing on the row to say so (MS1, #179, measured on
+    29,000 delivered lines): a text that names one of ``labels`` as a word, or one of the
+    tasks ``numbers`` (``#12``, ``task 12``), which is how agents write of each other's work;
+    and, with ``to_all``, a note to nobody in particular from a manager, the captain, a
+    person or rlx itself: how a manager says what everyone must do."""
 
     task_ids: tuple[str, ...] = ()
     names: tuple[str, ...] = ()
     decisions: bool = True
+    labels: tuple[str, ...] = ()
+    numbers: tuple[int, ...] = ()
+    to_all: bool = False
+    adds_while_open: bool = False
+    """A task added for one of ``names`` (a role) only while that task is open: in an
+    assigned coder's start, four of five updates were adds of tasks long done (MS1 round 2).
+    Its own task's add is a line on its task, and stays."""
+
+
+#: How a text names a task by its number, ``#12`` and ``task 12``: what comes before the number
+#: and the character after it, as GLOB pieces matched in the text padded with a space at each
+#: end and lower-cased (SQLite's ``lower``: ASCII letters only), so its ends are edges.
+_NUMBER_SPELLINGS: Final = (("#", "[^0-9]"), ("task ", "[^0-9]"))
+
+#: :data:`_NUMBER_SPELLINGS` as one pattern, for a text read here and not in the query. No
+#: number of a task begins with 0, so ``#012`` names none, as the GLOB for ``#12`` finds none.
+_NUMBER_NAMED = re.compile(r"(?:#|task )([1-9][0-9]*)(?![0-9])", re.ASCII | re.IGNORECASE)
+
+
+def task_numbers_named(text: str) -> set[int]:
+    """The task numbers ``text`` names: exactly those whose :data:`_NUMBER_SPELLINGS` the
+    relevant query's GLOB finds in it (:func:`_relevant_clause`)."""
+    return {int(found[1]) for found in _NUMBER_NAMED.finditer(text)}
+
+
+def _glob_text(text: str) -> str:
+    """``text`` as a GLOB pattern that matches it alone: a label may hold any character."""
+    return re.sub(r"[*?\[]", lambda found: f"[{found[0]}]", text)
 
 
 def _relevant_clause(relevant: Relevance | None) -> tuple[str, list[str]]:
@@ -7921,8 +8077,26 @@ def _relevant_clause(relevant: Relevance | None) -> tuple[str, list[str]]:
     if relevant.names:
         # Trimmed as the names are: a line to "coder-1 " is coder-1's.
         to = "lower(trim(to_role, char(9, 10, 13, 32)))"
-        terms.append(f"{to} IN ({', '.join('?' * len(relevant.names))})")
+        named = f"{to} IN ({', '.join('?' * len(relevant.names))})"
+        if relevant.adds_while_open:
+            named = (
+                f"({named} AND (kind <> 'task_added' OR task_id IN (SELECT id FROM team_task "
+                "WHERE status IN ('todo', 'doing', 'review', 'blocked'))))"
+            )
+        terms.append(named)
         params += [name.strip().lower() for name in relevant.names]
+    if relevant.to_all:
+        terms.append(
+            "(kind IN ('note', 'question') AND COALESCE(to_role, '') = '' AND (session_id IS NULL "
+            "OR session_id IN (SELECT id FROM team_session "
+            "WHERE role GLOB 'manager*' OR role = 'captain')))"
+        )
+    spelt = [f"[^a-z0-9_-]{_glob_text(label.lower())}[^a-z0-9_-]" for label in relevant.labels]
+    for number in relevant.numbers:
+        spelt += [f"{before}{number}{after}" for before, after in _NUMBER_SPELLINGS]
+    for pattern in spelt:
+        terms.append("' ' || lower(text) || ' ' GLOB ?")  # padded: the text's ends are edges
+        params.append(f"*{pattern}*")
     if not terms:
         return "AND 0 ", []  # keeps nothing: no task, no name, no decisions
     return f"AND ({' OR '.join(terms)}) ", params

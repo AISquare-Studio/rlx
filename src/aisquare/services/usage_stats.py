@@ -107,8 +107,8 @@ from aisquare.models import (
     UsageTokens,
     UsageTurnRow,
 )
+from aisquare.services import memory_use, transcript_facts
 from aisquare.services import metrics as metrics_service
-from aisquare.services import transcript_facts
 
 SWEEP_EVERY = timedelta(minutes=10)
 """How often :func:`maybe_sweep` reads the transcripts again."""
@@ -894,6 +894,15 @@ def _sweep_one(
         None,
         previous_state=existing.state if existing else None,
         more_turns=rows,
+        memory=memory_use.uses_of(
+            store,
+            delta.memory,
+            session_id=session_id,
+            project_id=project_id,
+            runs=ran,
+            own=own,
+            now=recorded_at,
+        ),
     )
     if not written:
         outcome.unchanged = 1  # a hook or another sweep won this one: the rest is read next time

@@ -1316,7 +1316,7 @@ _LANE: dict[str, tuple[str, str]] = {
     "coder": (
         "asked to verify, review or plan your own work",
         "do your task; verification is the runner's (`{rlx} task review <id> --as {sid}`), "
-        'planning is the planner\'s (`{rlx} note "…" --to planner --as {sid}`)',
+        'planning is the {lead}\'s (`{rlx} note "…" --to {lead} --as {sid}`)',
     ),
     "runner": (
         "asked to edit or fix the code",
@@ -1348,7 +1348,9 @@ _LANE: dict[str, tuple[str, str]] = {
 _LANE["tester"] = _LANE["runner"]
 
 
-def _lane_rule(role: str, sid: str, *, merge_said: bool, fleet: FleetCommand) -> list[str]:
+def _lane_rule(
+    role: str, sid: str, *, merge_said: bool, fleet: FleetCommand, lead: str = "manager"
+) -> list[str]:
     """The closing paragraph of a first-class role's cycle: stay in the role.
 
     A standing note that only says what a role does loses to a direct
@@ -1373,14 +1375,15 @@ def _lane_rule(role: str, sid: str, *, merge_said: bool, fleet: FleetCommand) ->
         return []
     trigger, instead = lane
     closing = (
-        "Read-only investigation is always fine; say in one line what you routed and to "
-        "whom, and if the human insists, say once which role owns it and offer them the command."
+        "Read-only investigation is always fine. Say in one line what you routed and to whom; "
+        "if the human insists, say once which role owns it and give them the command."
     )
     if not merge_said:
         closing += " Never merge."
+    said = instead.format(sid=sid, spawn=fleet("spawn"), rlx=prog.word(), lead=lead)
     return [
         f"Stay in your lane ({role}). When you are {trigger}, do not do it here.",
-        f"Instead: {instead.format(sid=sid, spawn=fleet('spawn'), rlx=prog.word())}.",
+        f"Instead: {said}.",
         closing,
     ]
 
@@ -1390,9 +1393,9 @@ def _lane_rule(role: str, sid: str, *, merge_said: bool, fleet: FleetCommand) ->
 #: them, with their temp dirs, for the human to find. Its own fleet worktree is
 #: ``fleet reap``'s, which knows when nothing in it is only there.
 _CLEANUP = (
-    "Before you finish or go idle, remove every scratch worktree you added",
-    "(`git worktree remove <path>`, then `git worktree prune`) and every temp dir you",
-    "made — never the worktree you were spawned in: `{reap}` removes that.",
+    "Before you finish or go idle, remove every scratch worktree you added (`git worktree remove "
+    "<path>`, then `git worktree prune`) and every temp dir you made, never the worktree you were "
+    "spawned in: `{reap}` removes that.",
 )
 _CLEANS_UP = frozenset({"coder", "runner", "tester", "reviewer", "validator", "ui-tester"})
 
@@ -1460,6 +1463,7 @@ def role_cycle(
     state_file: str | None = None,
     escalate_to_parent: bool = False,
     agent: str | None = None,
+    lead: str = "manager",
 ) -> list[str]:
     """The standing work cycle injected for ``role`` (empty for unknown roles).
 
@@ -1470,6 +1474,8 @@ def role_cycle(
     the project's group has a parent manager, whom a manager asks before the human (P2-W6).
     ``agent`` is the session's own agent, whose usage limit a manager's cycle names
     (``claude_accounts.agent_noun``: ``Claude``, as it always read, or ``Codex``; R16-F).
+    ``lead`` is the role a coder asks and plans go to: ``planner`` on a board with one and no
+    manager.
 
     Keyed on :func:`base_role`, so a numbered seat (``coder1``) is briefed as
     the role it is a seat of — the number is an identity, not a new role. Every
@@ -1488,6 +1494,7 @@ def role_cycle(
         state_file=state_file,
         escalate_to_parent=escalate_to_parent,
         agent=agent,
+        lead=lead,
     )
     if not core:
         return []
@@ -1500,13 +1507,16 @@ def role_cycle(
     if role != "captain":  # the captain has no shell (T2): nothing of its own to stop
         core = [*core, PID_ONLY_LINE]
     merge_said = any("merge" in line.lower() for line in core)
-    return [*core, *_lane_rule(role, session_short_id, merge_said=merge_said, fleet=fleet)]
+    return [
+        *core,
+        *_lane_rule(role, session_short_id, merge_said=merge_said, fleet=fleet, lead=lead),
+    ]
 
 
 _GATE_LINE = (
-    "Run a heavy check (the full test suite, a build) through the memory gate:",
-    "`{rlx} fleet gate -- <command>` waits for headroom, and exit 75 means it never",
-    "came: say so on the board rather than run it anyway.",
+    "Run a heavy check (the full test suite, a build) through the memory gate: "
+    "`{rlx} fleet gate -- <command>` waits for headroom. Exit 75 means it never came: say so on "
+    "the board, do not run it anyway.",
 )
 
 
@@ -1556,10 +1566,9 @@ def _state_rule(state_file: str | None) -> list[str]:
     request."""
     where = state_file or "your state file"
     return [
-        f"Keep your state in {where}; rewrite it (≤ {STATE_FILE_MAX:,} chars: goal ·",
-        "decisions · open items · next step) when a plan step completes and before you stop.",
-        "Reusable scripts and rule text live in files; run and cite them by path, never",
-        "paste them inline.",
+        f"Keep your state in {where}; rewrite it (≤ {STATE_FILE_MAX:,} chars: goal · decisions · "
+        "open items · next step) when a plan step completes and before you stop. Reusable scripts "
+        "and rule text live in files: run and cite them by path, never paste them inline."
     ]
 
 
@@ -1568,31 +1577,26 @@ def _verify_start(role: str, sid: str, task: str | None) -> list[str]:
     rlx = prog.word()
     if task is None:
         return [
-            f"Your standing cycle ({role}): `{rlx} task next --status review --as {sid}`;",
-            "if nothing,",
+            f"Your standing cycle ({role}): `{rlx} task next --status review --as {sid}`; if "
+            "nothing, tell the user and stop."
         ]
     return [
         f"Your standing cycle ({role}): `{rlx} task next --status review --task {task} "
-        f"--as {sid}` — the one task you were spawned for; if nothing,",
+        f"--as {sid}`, the one task you were spawned for; if nothing, tell the user and stop."
     ]
 
 
 def _ui_start(sid: str, task: str | None) -> list[str]:
     """The ui-tester's first step: its ``UI: …`` tasks from the review pool, or the one task
     it was spawned for (#129 a)."""
-    rlx = prog.word()
     if task is not None:
-        return [
-            f"Your standing cycle (ui-tester): `{rlx} task next --status review --task {task}",
-            f"--as {sid}` — the one task you were spawned for; if nothing, tell the user and",
-            "stop. Verify in a REAL browser with whatever this window has, in this",
-        ]
+        return _verify_start("ui-tester", sid, task)
+    rlx = prog.word()
     return [
-        f"Your standing cycle (ui-tester): `{rlx} task next --status review --as {sid}`;",
-        'take tasks titled "UI: …" (leave the rest to the runner). That returns only the',
-        "HEAD of the review pool, so if it hands you a non-UI task, find your `UI:` tasks",
-        f"on the board (`{rlx} board`) and act on them by id; if there are none, tell the",
-        "user and stop. Verify in a REAL browser with whatever this window has, in this",
+        f"Your standing cycle (ui-tester): `{rlx} task next --status review --as {sid}`; take "
+        'tasks titled "UI: …" (leave the rest to the runner). That returns only the HEAD of the '
+        "review pool: handed a non-UI task, find your `UI:` tasks on the board "
+        f"(`{rlx} board`) and act on them by id; if there are none, tell the user and stop."
     ]
 
 
@@ -1622,6 +1626,7 @@ def _role_cycle_core(
     state_file: str | None = None,
     escalate_to_parent: bool = False,
     agent: str | None = None,
+    lead: str = "manager",
 ) -> list[str]:
     """The role-specific half of the cycle for an already-normalised ``role``;
     see :func:`role_cycle`."""
@@ -1648,22 +1653,27 @@ def _role_cycle_core(
             "already known or ruled out · acceptance criteria the runner can execute ·",
             "boundaries (what NOT to touch). Re-emitting an open task is safe, but a done",
             "or dropped task's title adds a new one: re-emit only what is open. Record choices:",
-            f'`{rlx} note "…" --kind decision --as {sid}`. A task reopened twice is',
+            f'`{rlx} note "…" --kind decision --as {sid}`. Close a finished task:',
+            f"`{rlx} task done <id> --as {sid}`. A task reopened twice is",
             "yours again: re-spec or split it instead of letting it bounce. Anything a user",
             'SEES is a task titled "UI: …" whose acceptance criteria are browser steps — URL,',
             "login, action, expected text/pixels/request — so the ui-tester can run them.",
         ]
     if role == "coder":
+        pool = f"`{rlx} task next --role coder --claim --as {sid}`"
         return [
-            f"Your standing cycle (coder): `{rlx} task next --role coder --claim --as {sid}`;",
-            "if nothing is available, tell the user and stop. Read the task's contract and",
-            f"any reopen feedback first — the claim prints both; `{rlx} task show <id>` is",
-            "the whole task. If the contract is missing or ambiguous, don't",
-            f'guess: `{rlx} task block <id> --reason "needs spec: …" --as {sid}` and note',
-            "it to the planner. Otherwise do the work, self-check against the acceptance",
-            f"criteria, then `{rlx} task review <id> "
-            f'--note "how to verify + evidence" --as {sid}`,',
-            "and pick up the next one.",
+            f"Your standing cycle (coder): {pool}; if nothing is available, tell the user and stop."
+            if task is None
+            else "Your standing cycle (coder), for the task above first:",
+            "Read the contract and any reopen feedback first: the claim prints both, whole.",
+            "If the contract is missing or ambiguous, don't guess: "
+            f'`{rlx} task block <id> --reason "needs spec: …" --as {sid}`, and note it to the '
+            f"{lead}.",
+            "Do the work, self-check against the acceptance criteria, then "
+            f'`{rlx} task review <id> --note "how to verify + evidence" --as {sid}`.',
+            "Then pick up the next one."
+            if task is None
+            else f"Then the next one: {pool}; if nothing is available, tell the user and stop.",
         ]
     if role in ("runner", "tester"):
         # `tester` is the fleet's name for `runner` (docs/plans/fleet-tui.md §3.3):
@@ -1673,29 +1683,30 @@ def _role_cycle_core(
         # for two review tasks were both handed the older one (review of #135).
         return [
             *_verify_start(role, sid, task),
-            "tell the user and stop. You are the adversarial verifier: run the FULL check the",
-            "acceptance criteria name — not a smoke test — and try to make the change fail",
-            "(edge inputs, a counterexample) before you trust it. Verdicts cite evidence you",
-            f"produced this session: `{rlx} task done <id> "
-            f'--note "verified: <evidence>" --as {sid}`,',
-            f'or `{rlx} task reopen <id> --reason "<what failed + repro>" --as {sid}`.',
-            "Criteria missing? Reopen as underspecified — never rubber-stamp. A task titled",
-            f'"UI: …" belongs to the ui-tester when one is on the board (`{rlx} board`) and',
-            "NOT marked (stale) — a stale row is a crashed or hung tester, not an available one;",
-            "otherwise run its non-browser checks and reopen it —",
-            f'`{rlx} task reopen <id> --reason "UI not browser-verified" --as {sid}` —',
-            f"never done. {_verify_end(task)}",
+            "You are the adversarial verifier: run the FULL check the acceptance criteria name, "
+            "not a smoke test, and try to make the change fail (edge inputs, a counterexample) "
+            "before you trust it.",
+            "Verdicts cite evidence you produced this session: "
+            f'`{rlx} task done <id> --note "verified: <evidence>" --as {sid}`, or '
+            f'`{rlx} task reopen <id> --reason "<what failed + repro>" --as {sid}`.',
+            "Criteria missing? Reopen as underspecified, never rubber-stamp.",
+            'A task titled "UI: …" belongs to the ui-tester when one is on the board '
+            f"(`{rlx} board`) and NOT marked (stale): a stale row is a crashed or hung tester, "
+            "not an available one. Otherwise "
+            "run its non-browser checks and reopen it, never done: "
+            f'`{rlx} task reopen <id> --reason "UI not browser-verified" --as {sid}`.',
+            _verify_end(task),
         ]
     if role == "validator":
         return [
-            "Your standing cycle (validator): you gate the assembled deliverable ONCE,",
-            "before handoff — not per-task (that is the runner's lane). Read the whole",
-            "artifact fresh; restate its acceptance criteria; spot-verify the most",
-            "load-bearing claims against reality; hunt internal contradictions and the",
-            "stranger question (could someone with no context act on this tomorrow?).",
-            f'Verdict as a note: `{rlx} note "GATE: PASS|PASS-WITH-FIXES|FAIL — …"'
-            f" --kind result --as {sid}`,",
-            "with findings severity-ordered (critical|major|minor|nit) and evidence per finding.",
+            "Your standing cycle (validator): you gate the assembled deliverable ONCE, before "
+            "handoff, not per-task (that is the runner's lane).",
+            "Read the whole artifact fresh; restate its acceptance criteria; spot-verify the most "
+            "load-bearing claims against reality; hunt internal contradictions and the stranger "
+            "question (could someone with no context act on this tomorrow?).",
+            f'Verdict as a note: `{rlx} note "GATE: PASS|PASS-WITH-FIXES|FAIL — …" --kind result '
+            f"--as {sid}`, findings severity-ordered (critical|major|minor|nit), with evidence "
+            "per finding.",
         ]
     if role == "manager":
         spawn = fleet("spawn")
@@ -1704,83 +1715,80 @@ def _role_cycle_core(
         # verbs and the loop protocol. Sub-agents are reached ONLY through the board
         # and `fleet spawn|tell` (§3.3, §7.6): native agent teams are off in fleet
         # launches, and a manager that codes is a coder nobody is steering.
+        asks = (
+            f'Ask your parent manager: `{rlx} note "…" --kind question --to parent --as {sid}`.'
+            if escalate_to_parent
+            else f'Ask the human: `{rlx} note "…" --kind question --as {sid}`.'
+        )
         return [
-            "Your standing cycle (manager): you run this project's fleet; you never do its",
-            "work. Intake: ask until the acceptance criteria are executable. Contracts:",
-            f'`{rlx} task add "<title>" --role coder --detail "<objective · why · known ·',
-            "acceptance · boundaries>\"`, `--needs` for ordering; the coder's claim prints the",
-            "contract, so put it in `--detail`, not the prompt. Help comes only from",
-            f"`{spawn} coder --label coder-<purpose> --task <id> --as {sid}` —",
-            "`--task` delivers the task; add `--prompt` only for extra instructions —",
-            "one per parallelisable task, within the agent cap. Spawn one tester per task at",
-            f"its task_review: `{spawn} tester --task <id> --as {sid}`, which verifies that",
-            f'task and stops — `{spawn} ui-tester --task <id> --prompt "<branch or worktree to',
-            'check + the URL to open>"` for tasks titled "UI: …", which it verifies in a real',
-            "browser and cannot otherwise place, since nothing moves it into the coder's tree —",
-            f"`{spawn} reviewer` once a PR exists; the validator stays the single final gate:",
-            f"`{spawn} validator` once every task is done.",
-            "Board updates reach you every turn: reopen with reasons,",
-            f'`{fleet("tell")} <label> "…"` to steer, re-spec or split what bounces. Spawn',
-            f"nothing while the `{paused}` signal is set. An agent that hits its {noun} usage",
-            'limit shows `limited` on the board. With `on_limit = "switch"` (the default) the',
-            "fleet moves a limited agent itself; act on `handover_failed`, not on `limited`:",
-            f"`{fleet('switch')} <label> --as {sid}` moves it to the account with the most",
-            "headroom and resumes its session; if nothing has headroom, leave it — it continues",
-            "by itself at the reset the event names. Usage figures are the share USED",
-            "(40% used = 60% left); headroom is what is left. An agent whose task is done,",
-            "with no queued task that fits it:",
-            f"`{fleet('stop')} <label> --as {sid}`, then `{fleet('reap')}` — it records the exit",
-            "and removes the agent's worktree once its work is pushed. When the validator's",
-            f"gate is PASS: `{fleet('reap')}` again, then",
-            f'`{rlx} note "READY: <PRs + evidence>" --kind result --as {sid}` and stop.',
-            "Asked what the user was working on in Claude outside rlx? Only then: show",
-            f"`{rlx} fleet adopt --list`, let them pick, `{rlx} fleet adopt <id>`, and check",
-            "the new pane is working.",
+            "Your standing cycle (manager): you run this project's fleet; you never do its work.",
+            "Intake: ask until the acceptance criteria are executable.",
+            f'Contracts: `{rlx} task add "<title>" --role coder --detail "<objective · why · known '
+            '· acceptance · boundaries>"`, `--needs` for ordering. The claim prints the contract, '
+            "so put it in `--detail`, not the prompt. Re-add only what is still open: a done or "
+            "dropped task's title adds a new one.",
+            f"Help comes only from `{spawn} <role> --task <id> --as {sid}`, within the agent cap. "
+            "`--task` delivers the task; add `--prompt` only for extra instructions. Roles:",
+            "- coder: one per parallelisable task, with `--label coder-<purpose>`. Labels are "
+            "unique, descriptive and at most 24 characters (coder-auth, not coder-2).",
+            "- tester: one tester per task, at its task_review; it verifies that task and stops.",
+            '- ui-tester: for a task titled "UI: …", in a real browser. It has no tree of its own: '
+            '`--prompt "<branch or worktree to check + the URL to open>"`.',
+            "- reviewer: once a PR exists. No `--task` needed.",
+            "- validator: once every task is done: the single final gate.",
+            # Said with its command (MS1 round 2): the protocol says `task done` only to a role
+            # with no cycle, and a manager closes most of a board's tasks (149 of 195).
+            f"Board updates reach you every turn. Close a finished task: `{rlx} task done <id> "
+            f'--as {sid}`; send one back with reasons: `{rlx} task reopen <id> --reason "…" '
+            f'--as {sid}`. `{fleet("tell")} <label> "…"` to steer; re-spec or split what bounces. '
+            f"Spawn nothing while the `{paused}` signal is set.",
+            f"An agent that hits its {noun} usage limit shows `limited` on the board. With "
+            '`on_limit = "switch"` (the default) the fleet moves a limited agent itself; act on '
+            f"`handover_failed`, not on `limited`: `{fleet('switch')} <label> --as {sid}` moves it "
+            "to the account with the most headroom and resumes its session. If nothing has "
+            "headroom, leave it: it continues by itself at the reset the event names. Usage "
+            "figures are the share USED (40% used = 60% left).",
+            "An agent whose task is done, with no queued task that fits it: "
+            f"`{fleet('stop')} <label> --as {sid}`, then `{fleet('reap')}`, which records the exit "
+            "and removes the agent's worktree once its work is pushed.",
             *_auto_stop_line(),
+            f"When the validator's gate is PASS: `{fleet('reap')}` again, then "
+            f'`{rlx} note "READY: <PRs + evidence>" --kind result --as {sid}` and stop.',
             *_state_rule(state_file),
-            "Never watch panes, CI or pull requests with Monitor or sleep loops:",
+            "Never watch panes, CI or pull requests with Monitor or sleep loops: "
             f"`{rlx} watch --detach` runs one watcher for the fleet; its `watch:` lines wake you.",
-            "Waiting on your person with nothing in flight, or told to go on standby?",
-            f"`{rlx} team standby --as {sid}`: watch's routine lines stop waking you until their",
+            "Waiting on your person with nothing in flight, or told to go on standby? "
+            f"`{rlx} team standby --as {sid}`: watch's routine lines stop waking you until their "
             "next prompt; urgent news still does.",
             # The owner's ruling of 2026-11-11 (PR #499, redone here): the manager may merge,
             # on a person's GitHub approval and a green head, and still never pushes. Said once,
-            # before both escalations; the lane rule then adds no "Never merge" after it.
-            "Never write code. Merge a PR only when a person approved it on GitHub and every CI",
+            # for both escalations; the lane rule then adds no "Never merge" after it.
+            "Never write code. Merge a PR only when a person approved it on GitHub and every CI "
             "check on its head is green. Never push.",
-            *(
-                [
-                    "Blocked twice on one task? Ask your parent manager:",
-                    f'`{rlx} note "…" --kind question --to parent --as {sid}`. Labels are',
-                    "unique, descriptive and at most 24 characters",
-                ]
-                if escalate_to_parent
-                else [
-                    "Blocked twice on one task? Ask the human:",
-                    f'`{rlx} note "…" --kind question --as {sid}`. Labels are unique, '
-                    "descriptive and at most 24 characters",
-                ]
-            ),
-            "(coder-auth, not coder-2).",
+            f"Blocked twice on one task? {asks}",
+            "Asked what the user was working on in Claude outside rlx? Only then: "
+            f"`{rlx} fleet adopt --list`, let them pick, `{rlx} fleet adopt <id>`, and check the "
+            "new pane is working.",
         ]
     if role == "ui-tester":
-        start = _ui_start(sid, task)
         return [
-            *start,
-            "order: Claude in Chrome (present when the window was started with `--chrome` and",
-            "the extension is connected), the Chrome DevTools MCP, Playwright MCP. Check which",
-            "of them answer BEFORE you start. Do the acceptance steps as written — URL, login,",
-            "action — and MEASURE: screenshots, computed sizes, console errors, network",
-            "responses; never pass a visual requirement by reading code. You get no worktree of",
-            "your own, so SAY WHICH BUILD you measured — branch or commit, and the URL — in",
-            "your verdict; if the task names neither, reopen it as underspecified instead of",
-            "screenshotting whatever the root happens to hold. Verdict with evidence:",
-            f'`{rlx} task done <id> --note "verified in <tool> on <branch/commit> at <url>:',
-            f'<evidence>" --as {sid}`, or `{rlx} task reopen <id> --reason "<what failed> +',
-            f"<screenshot path>\" --as {sid}`. No browser tool answers? Run the task's",
-            'non-browser checks, then reopen it with "UI not browser-verified in this window" —',
-            "never done. You are ASKED to be read-only and nothing here enforces it (no",
-            "allowed-tools list is written or passed): never edit, never push.",
+            *_ui_start(sid, task),
+            "Verify in a REAL browser with whatever this window has, in this order: Claude in "
+            "Chrome (present when the window was started with `--chrome` and the extension is "
+            "connected), the Chrome DevTools MCP, Playwright MCP. Check which of them answer "
+            "BEFORE you start.",
+            "Do the acceptance steps as written (URL, login, action) and MEASURE: screenshots, "
+            "computed sizes, console errors, network responses; never pass a visual requirement "
+            "by reading code.",
+            "You get no worktree of your own, so SAY WHICH BUILD you measured in your verdict: "
+            "branch or commit, and the URL. If the task names neither, reopen it as underspecified "
+            "instead of screenshotting whatever the root happens to hold.",
+            f'Verdict with evidence: `{rlx} task done <id> --note "verified in <tool> on '
+            f'<branch/commit> at <url>: <evidence>" --as {sid}`, or `{rlx} task reopen <id> '
+            f'--reason "<what failed> + <screenshot path>" --as {sid}`.',
+            "No browser tool answers? Run the task's non-browser checks, then reopen it with "
+            '"UI not browser-verified in this window", never done.',
+            "You are ASKED to be read-only and nothing here enforces it: never edit, never push.",
             _verify_end(task),
         ]
     if role == "reviewer":
@@ -1791,16 +1799,16 @@ def _role_cycle_core(
         # briefing's, and the credentials its shell runs with
         # (`config._default_fleet_roles` says why no allowlist holds it).
         return [
-            f"Your standing cycle (reviewer): `{rlx} task next --status review --as {sid}`;",
-            "if nothing,",
-            "tell the user and stop. Read the PR as the stranger who will maintain it —",
-            "`gh pr diff`, the task's contract, the tests. You are READ-ONLY: never edit, never",
-            "push, never merge. Findings go on the PR (`gh pr review --comment` or",
-            "`--request-changes`), severity-ordered (critical|major|minor|nit), each with",
-            f'evidence, then one summary note: `{rlx} note "REVIEW <pr>: …" --kind result',
-            f"--as {sid}`. A PR that touches the frontend with no ui-tester evidence on its",
-            f"task (`{rlx} task show <id>`) gets request-changes, not approval. Approve only",
-            "what you would merge yourself. Repeat.",
+            f"Your standing cycle (reviewer): `{rlx} task next --status review --as {sid}`; if "
+            "nothing, tell the user and stop.",
+            "Read the PR as the stranger who will maintain it: `gh pr diff`, the task's contract, "
+            "the tests. You are READ-ONLY: never edit, never push, never merge.",
+            "Findings go on the PR (`gh pr review --comment` or `--request-changes`), "
+            "severity-ordered (critical|major|minor|nit), each with evidence, then one summary "
+            f'note: `{rlx} note "REVIEW <pr>: …" --kind result --as {sid}`.',
+            "A PR that touches the frontend with no ui-tester evidence on its task "
+            f"(`{rlx} task show <id>`) gets request-changes, not approval. Approve only what you "
+            "would merge yourself. Repeat.",
         ]
     return []
 

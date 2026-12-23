@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **See which of their own memories your agents use.** Claude Code agents save notes to
+  themselves, per account and project. rlx now counts each time an agent opens or edits one, and
+  `rlx metrics memory` lists them: how often each was opened, by which roles, and when. Add
+  `--unused` for the ones nobody has opened yet. It counts from this release on, the counts stay
+  on your machine, and rlx never reads, changes or hides a note.
 - **rlx runs Kimi Code CLI as an agent of its own, an experiment you turn on with
   `rlx config set experimental.kimi true`.** Experimental means it is off until you turn it
   on, and that it works, is new, and may change. It needs Kimi Code 2.9.0 or newer
@@ -65,6 +70,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Agents start with shorter, clearer instructions.** rlx tells each agent every rule once, in
+  plain sentences with each command whole. An agent started for a task is no longer listed
+  everyone else's tasks and sessions, claiming a task is the one place its contract is printed,
+  and a coder's questions go to the manager instead of a planner most teams do not have. On the
+  same board a coder's, a tester's and a reviewer's start is about a third shorter. Nothing an
+  agent must be told was dropped.
+- **What you told rlx to remember can be for some roles only:** `rlx context roles <id> manager`
+  gives an entry to managers, and to the sessions you start yourself. Entries stay everyone's
+  until you do. Agents are also no longer told what rlx noted when it added the project, such as
+  "Has a Makefile", which they see at once.
+- **Coders and testers are now told only what concerns them.** Each message used to bring every
+  line the team had written since the last one, and on real boards 9 in 10 were about somebody
+  else's work. Now they get the lines about their own tasks, the ones sent to them or that name
+  them, decisions, and what the manager or you tell everyone. That cuts the updates they read by
+  about 80%. Agents already running keep what they started with. To go back, run
+  `rlx config set fleet.roles.coder.board_context all` (and the same for `tester`). Once rlx
+  0.10.5 saves your settings (after a rollback, or from a window still on it), coders and
+  testers are back on every line: run `rlx config set fleet.roles.coder.board_context relevant`
+  and the same for `tester`.
 - **A Kimi model runs on a Kimi Code (beta) account, never on an Anthropic or a Codex one,**
   whether a flag, a role binding or a default names it. A spawn or launch that names a Kimi
   model and no agent (`rlx fleet spawn coder --model k3.1-pro`) runs Claude Code on an
@@ -98,6 +122,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A manager on a busy board starts with its whole briefing again.** Claude Code shows only a
+  2 KB preview of anything over 10,000 characters that rlx hands it at the start of a session,
+  and a manager's briefing could be twice that, so the manager often started without its open
+  tasks and its instructions. Every role's now fits. The instructions always come whole. Lists
+  that do not fit say how many lines were left out and which command shows them, and a
+  manager's own notes (`state.md`) come last, after its tasks.
 - **Agents no longer take Claude Code's suggested next prompt for words you typed and did not
   send.** Claude Code draws it, and its hints, faint or grey after its prompt, and a plain copy
   of the pane shows them as typed text: managers reading another agent's pane held off, logged

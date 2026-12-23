@@ -11,7 +11,7 @@ from typing import NamedTuple
 from aisquare.core.config import load_config
 from aisquare.core.editor import edit_text
 from aisquare.core.entries import new_entry
-from aisquare.core.injection import build_block, record_injection
+from aisquare.core.injection import ROLE_TAG, build_block, for_role, record_injection
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.workspace import active_project, current_project
 from aisquare.models import ContextEntry, ExportFormat, Pool, ProjectInfo
@@ -132,6 +132,25 @@ def edit_entry(entry_id: str) -> ContextEntry:
         return store.update(entry.id, text=edited)
 
 
+def set_entry_roles(entry_id: str, roles: list[str]) -> ContextEntry:
+    """Keep an entry for the sessions of ``roles`` alone, or for every role's when there are
+    none (``injection.for_role``). Its other tags stay. ``ValueError`` for a name that is no
+    role, so a typo does not keep an entry from everyone."""
+    from aisquare.core import harness
+
+    known = [*harness.ROLE_PROFILES, harness.PLAIN_ROLE]
+    wrong = sorted(set(roles) - set(known))
+    if wrong:
+        raise ValueError(f"no such role: {', '.join(wrong)} (roles: {', '.join(known)})")
+    with store_session() as store:
+        entry = store.get(entry_id)
+        if entry is None:
+            raise KeyError(entry_id)
+        kept = [tag for tag in entry.tags if not tag.startswith(ROLE_TAG)]
+        tags = [*kept, *(f"{ROLE_TAG}{role}" for role in sorted(set(roles)))]
+        return store.update(entry.id, tags=tags)
+
+
 def remove_entry(entry_id: str) -> None:
     """Delete a context entry."""
     with store_session() as store:
@@ -148,7 +167,7 @@ def preview() -> str:
     """Return the context block that would be injected right now (no side effects)."""
     with store_session() as store:
         project = pool_project(store)
-        entries = store.entries(project_id=project.id)
+        entries = for_role(store.entries(project_id=project.id), None)
     return build_block(entries, project)
 
 

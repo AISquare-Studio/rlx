@@ -16,26 +16,73 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from aisquare.core import paths
+from aisquare.core import program as prog
 from aisquare.core.version import PRODUCT_NAME
 from aisquare.models import ContextEntry, InjectionRecord, ProjectInfo
 
+PREFERENCES_CAP = 3_600
+"""The most a session start gives the saved entries, in UTF-8 bytes: they come before the board,
+and a start over Claude Code's 10,000-character limit reaches the agent as a 2 KB preview
+(``services.team.START_CAP``)."""
 
-def build_block(entries: list[ContextEntry], project: ProjectInfo) -> str:
-    """Render in-scope ``entries`` into the Markdown context block for an agent."""
+
+def build_block(
+    entries: list[ContextEntry], project: ProjectInfo, *, room: int | None = None
+) -> str:
+    """Render in-scope ``entries`` into the Markdown context block for an agent, in at most
+    ``room`` UTF-8 bytes when one is given: an entry that does not fit is its first words and
+    the command that shows it whole, and the last line counts those there was no room to name."""
     user = [entry for entry in entries if entry.pool == "user"]
     project_entries = [entry for entry in entries if entry.pool == "project"]
     lines = [f"# Context (via {PRODUCT_NAME})", ""]
+    heading = f"## Project: {project.root.name or project.id}"
+    if room is None:
+        bullets = {entry.id: _bullet(entry.text) for entry in entries}
+        rest = ""
+    else:
+        frame = "\n".join([*lines, "## Your preferences", "", heading, "", ""])
+        bullets, rest = _within([*user, *project_entries], room - _size(frame))
     if user:
         lines.append("## Your preferences")
-        lines += [_bullet(entry.text) for entry in user]
+        lines += [bullets[entry.id] for entry in user if entry.id in bullets]
         lines.append("")
     if project_entries:
-        lines.append(f"## Project: {project.root.name or project.id}")
-        lines += [_bullet(entry.text) for entry in project_entries]
+        lines.append(heading)
+        lines += [bullets[entry.id] for entry in project_entries if entry.id in bullets]
         lines.append("")
+    if rest:
+        lines += [rest, ""]
     if not user and not project_entries:
         lines += ["_No saved context yet._", ""]
     return "\n".join(lines).rstrip("\n") + "\n"
+
+
+ROLE_TAG = "role:"
+"""A saved entry's tag for a role it is for (``role:manager``): ``rlx context roles``."""
+
+ONBOARD_SOURCE = "onboard"
+"""The source of the entries a project's onboarding writes ("Has a Makefile …")."""
+
+
+def entry_roles(entry: ContextEntry) -> list[str]:
+    """The roles ``entry`` is for, sorted; none for an entry that is every role's."""
+    return sorted(tag[len(ROLE_TAG) :] for tag in entry.tags if tag.startswith(ROLE_TAG))
+
+
+def for_role(entries: list[ContextEntry], role: str | None) -> list[ContextEntry]:
+    """``entries`` as a session start of ``role`` is given them (MS1, #179): less those kept for
+    other roles, and less what onboarding noted of the project, which an agent sees in its first
+    listing of the folder ("Python project (pyproject.toml)."). A session with no role is a
+    person's own, and is given every entry they saved."""
+    from aisquare.core.harness import base_role  # lazy: the harness loads far more than this
+
+    mine = base_role(role) if role else None
+    return [
+        entry
+        for entry in entries
+        if entry.source != ONBOARD_SOURCE
+        and (mine is None or not (roles := entry_roles(entry)) or mine in roles)
+    ]
 
 
 _WHITESPACE = re.compile(r"\s+")
@@ -88,6 +135,39 @@ def without_loaded_preferences(
         or not (wanted := _lines(entry.text))
         or not any(_holds_whole_lines(lines, wanted) for lines in files)
     ]
+
+
+def _size(text: str) -> int:
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
+_FIRST_WORDS = 120
+
+
+def _within(entries: list[ContextEntry], room: int) -> tuple[dict[str, str], str]:
+    """Each entry's bullet by id, in at most ``room`` with the line that counts the ones left
+    out (empty when none is). The short ones are kept whole before a long one is cut."""
+
+    def rest(left_out: int) -> str:
+        return f"… {left_out} more saved: `{prog.word()} context list`" if left_out else ""
+
+    room -= _size(rest(len(entries))) + 2
+    whole = {entry.id: _bullet(entry.text) for entry in entries}
+    named = {
+        entry.id: _bullet(
+            f"{' '.join(entry.text.split())[:_FIRST_WORDS].rstrip()} … → "
+            f"`{prog.word()} context show {entry.id}`"
+        )
+        for entry in entries
+    }
+    bullets: dict[str, str] = {}
+    for entry in sorted(entries, key=lambda entry: _size(whole[entry.id])):
+        for bullet in (whole[entry.id], named[entry.id]):
+            if _size(bullet) + 1 <= room:
+                bullets[entry.id] = bullet
+                room -= _size(bullet) + 1
+                break
+    return bullets, rest(len(entries) - len(bullets))
 
 
 def _bullet(text: str) -> str:

@@ -18,6 +18,7 @@ from aisquare.cli.common import (
     fail,
     resolve_pool,
 )
+from aisquare.core.injection import entry_roles
 from aisquare.core.store import AmbiguousIdError
 from aisquare.models import ExportFormat
 from aisquare.services import context as context_service
@@ -88,6 +89,27 @@ def edit(entry_id: EntryId) -> None:
     except (KeyError, AmbiguousIdError) as exc:
         _fail_lookup(entry_id, exc)
     emit_entry(entry, verb="updated")
+
+
+@app.command("roles")
+def roles(
+    entry_id: EntryId,
+    names: Annotated[
+        list[str] | None,
+        typer.Argument(metavar="[ROLE]...", help="The roles it is for; none: every role."),
+    ] = None,
+) -> None:
+    """Give an entry to the agents of some roles only: manager, coder, tester, agent and the rest.
+
+    A session you start yourself still gets it. With no role named, every role gets it again.
+    """
+    try:
+        entry = context_service.set_entry_roles(entry_id, names or [])
+    except (KeyError, AmbiguousIdError) as exc:
+        _fail_lookup(entry_id, exc)
+    except ValueError as exc:
+        fail(str(exc), error="unknown_role", ref=entry_id)
+    emit_entry(entry, verb=f"for {', '.join(entry_roles(entry)) or 'every role'}")
 
 
 @app.command("remove")
