@@ -460,12 +460,13 @@ def git_common_root(start: Path) -> Path | None:
     So the same call asks ``--show-cdup``, the way from ``start`` up to that top level, and
     a relative answer that names nothing from ``start`` is read from there.
     """
+    argv = git_argv("-C", str(start), "rev-parse", "--git-common-dir", "--show-cdup")
     try:
-        found = spawn_executable("git")
+        found = spawn_executable(argv[0])
         result = subprocess.run(
-            git_argv("-C", str(start), "rev-parse", "--git-common-dir", "--show-cdup"),
+            argv,
             executable=found,
-            close_fds=spawn_close_fds([found or "git"]),  # asked while asq draws: no fork on macOS
+            close_fds=spawn_close_fds([found or argv[0]]),  # asked as asq draws: no fork on macOS
             stdin=subprocess.DEVNULL,  # an MCP server's stdin is its protocol pipe: not git's
             capture_output=True,
             text=True,

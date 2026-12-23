@@ -40,12 +40,13 @@ DEFAULT_IGNORE: tuple[str, ...] = (
 
 def head_sha(root: Path) -> str | None:
     """Best-effort current commit of ``root``."""
+    argv = git_argv("-C", str(root), "rev-parse", "HEAD")  # a cwd would fork on macOS
     try:
-        found = spawn_executable("git")
+        found = spawn_executable(argv[0])
         result = subprocess.run(
-            git_argv("-C", str(root), "rev-parse", "HEAD"),  # a cwd would fork on macOS
+            argv,
             executable=found,
-            close_fds=spawn_close_fds([found or "git"]),  # asked while asq draws: no fork on macOS
+            close_fds=spawn_close_fds([found or argv[0]]),  # asked as asq draws: no fork on macOS
             stdin=subprocess.DEVNULL,  # not the MCP protocol pipe a server's tool may run under
             capture_output=True,
             text=True,
