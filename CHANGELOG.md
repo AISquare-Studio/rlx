@@ -36,6 +36,17 @@ again after you return: Changed, below, has the two commands.
   tooltip. An agent you stopped or paused stays down, and so does one whose task is closed. One
   killed again within 10 minutes is left for you, as a need that says to open it and resume it.
   rlx's service does this, or the app where no service runs.
+- **rlx picks your Claude Code agents back up after a network outage.** An agent whose turn
+  failed because the network was down used to wait at its prompt until you came. Now it reads
+  *waits for the network*, and once rlx finds the agent's API again, looking at most every 30
+  seconds, it types "The network is back. Continue where you left off." into it: once for each
+  failed turn, three times at most while no turn ends well, and never into a dialog or beside
+  your unsent text. After an outage a computer can go on remembering the API as not found, for
+  up to 75 minutes on a Mac, though your browser works. rlx says so and, on macOS and Windows,
+  offers *Flush DNS* in the command palette (`F1`) and in its menu bar or tray icon; macOS asks
+  for your password, and only a person can run it. `rlx doctor --live` looks for this too.
+  Behind a proxy, and for an agent that is not Claude Code, rlx cannot tell, so the agent is
+  left for you to retry. rlx's service does this, or the app where no service runs.
 - **Settings ▸ Your week shows what got done with your agents in a week or a month,** as a page
   and a picture to keep. The page has the pull requests merged, the tasks done and the hours
   your agents worked, each beside the period before; how many of those hours you typed nothing
@@ -265,6 +276,10 @@ again after you return: Changed, below, has the two commands.
   usage sharing on, send it again. A session you resume by hand after a fresh hand-over counts
   under its own account, not the replacement's, and the Accounts block says why its sessions
   can add up to more than the total.
+- **App settings and `rlx accounts order --help` say how an account is picked since 0.10.2.**
+  *Under the line, prefer* reads *the most left, plan and week* by default, where it read *the
+  first in priority order*, and its help says whose account it decides. The order settles ties,
+  and says which agent runs when you name none (with `prefer`'s default).
 - **`rlx metrics backfill`, and `rlx metrics stats` over `30d` or `lifetime`, say when Codex
   keeps older sessions compressed,** which rlx does not read: one quiet line with how many are
   not in the figures. Codex does this only where its own setting for it is on.
