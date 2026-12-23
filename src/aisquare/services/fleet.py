@@ -49,7 +49,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType, ModuleType
-from typing import Any, Literal, NoReturn, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, TypeVar
 
 from aisquare.core import agents as agent_core
 from aisquare.core import (
@@ -61,6 +61,7 @@ from aisquare.core import (
     harness,
     launch_seal,
     login_session,
+    netcheck,
     orchestrator,
     paths,
     personas,
@@ -197,6 +198,9 @@ from aisquare.services.delivery import pane_write as pane_write
 from aisquare.services.delivery import pane_writes as pane_writes
 from aisquare.services.delivery import pasted_unsent as pasted_unsent
 from aisquare.services.delivery import prompt_typed_json as prompt_typed_json
+
+if TYPE_CHECKING:
+    from aisquare.services.net_back import NetRead
 
 FLEET_ROLES: tuple[str, ...] = ("manager", "coder", "tester", "reviewer", "validator", "ui-tester")
 """The fleet's own roles (§3.3). Any harness or ``team bind`` role is accepted too."""
@@ -1128,6 +1132,8 @@ class PlacedPane:
         gap: float = _KEY_GAP,
         ours: tuple[str, ...] = (),
         dialog: delivery.DialogRead | None,
+        paste: bool = True,
+        chips: bool = True,
         ack_grace: float = 0.0,
         claude_box: bool,
     ) -> delivery.Delivered:
@@ -1138,7 +1144,9 @@ class PlacedPane:
         recorded by (``core.prompt_origin``), whichever agent runs here, and ``agent`` is that
         agent as its launch record says: a line it takes as its own command is refused
         (``delivery.TypedCommand``), nothing typed. ``ours``, the other words the same
-        delivery was typed as, sent and not typed again when left in the box.
+        delivery was typed as, sent and not typed again when left in the box; ``paste=False``,
+        only that: a box holding none of them is typed nothing. ``chips=False``: none of them is
+        ever a paste chip (``delivery.holds``).
 
         ``dialog``, which every caller names (:func:`_dialog_reader`: the pane's own agent's
         ``typing_refused``), is asked right before the paste: a dialog on the screen and
@@ -1169,6 +1177,8 @@ class PlacedPane:
             origin=origin,
             ours=tuple(_typeable(one) for one in ours),
             dialog=dialog,
+            may_paste=paste,
+            chips=chips,
             ack_grace=ack_grace,
             claude_box=claude_box,
         )
@@ -12468,6 +12478,11 @@ class _Listing:
     revive_held: bool = False
     """Whether nothing of this project comes back now: a revive hold is in force
     (``revive.hold_revives``: a shutdown going on), or the project is paused."""
+    net: NetRead | None = None
+    """The network outage's record and the sessions' network-failure marks (NR1,
+    ``net_back.NetRead``), read only when a turn failed: a row whose failure was the network's
+    says what the newest check of its own API's host found, or that rlx's continue sits in its
+    box (``net_back.row_net``: ``FleetAgentStatus.net`` and its ``detail``)."""
 
 
 NOT_RESTARTED_WINDOW = timedelta(hours=1)
@@ -12579,17 +12594,43 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
     ]
     # What else needs the person on a row (RA3, RA6): a turn that failed on an API error, and a
     # hand-over that stopped its agent and could not start the replacement.
+    failed_turns = _failed_turns(store, agents, {**by_id, **sessions})
     return _Listing(
         current,
         agents,
         sessions,
         by_id,
         _team().handover_failures(store, live),
-        _failed_turns(store, agents, {**by_id, **sessions}),
+        failed_turns,
         _not_restarted(store, agents, _now()),
         _parked_rows(store, agents),
         *_revive_reads(store, current, agents),
+        net=_net_now(store) if failed_turns else None,
     )
+
+
+def _net_now(store: ContextStore) -> NetRead:
+    """The network outage's record and the marks (NR1), for the rows whose turn failed on the
+    network."""
+    from aisquare.services import net_back  # lazy: read only when a turn failed
+
+    return net_back.read_net(store)
+
+
+def _with_net(status: FleetAgentStatus, failure: str, read: NetRead | None) -> FleetAgentStatus:
+    """``status`` with its failed turn (RA3), and, for one that was the network's (NR1), what its
+    own API's host is found to be (``net_back.row_net``): ``net``, and the row's words in its
+    ``detail`` where it has none (it waits for the network; rlx won't retry it, and why; rlx's
+    continue sits in its box)."""
+    if not netcheck.network_failure(failure):
+        return status.model_copy(update={"turn_failed": failure, "net": None})
+    from aisquare.services import net_back  # lazy: only for a turn that failed on the network
+
+    net, detail = net_back.row_net(status.agent, read)
+    update: dict[str, Any] = {"turn_failed": failure, "net": net}
+    if detail is not None and status.detail is None:
+        update["detail"] = detail
+    return status.model_copy(update=update)
 
 
 def _revive_reads(
@@ -12902,7 +12943,7 @@ def _with_session_failures(
             and session.state == "waiting"
             and session.id in listing.failed_turns
         ):
-            status = status.model_copy(update={"turn_failed": listing.failed_turns[session.id]})
+            status = _with_net(status, listing.failed_turns[session.id], listing.net)
         flagged.append(status)
     return flagged
 
@@ -23619,7 +23660,9 @@ def send_deferred_nudges(targets: Sequence[FleetAgent]) -> int:
     )
 
 
-def quiet_prompt_refusal(agent: FleetAgent) -> str | None:
+def quiet_prompt_refusal(
+    agent: FleetAgent, *, ours: tuple[str, ...] = (), chips: bool = True
+) -> str | None:
     """Why typing into ``agent``'s pane now could land somewhere but an empty, idle input
     box, or ``None`` (P1 WS-4's quiet compaction, #281).
 
@@ -23629,7 +23672,11 @@ def quiet_prompt_refusal(agent: FleetAgent) -> str | None:
     box: a human's half-typed draft is the one thing a ``/compact`` must never be typed
     into. Then P0-W2's own guard (:func:`delivery.draft_guard`), which adds someone typing
     into the pane in ``asq`` within ``[fleet] draft_quiet_seconds``. Never raises: a row no
-    record places, or tmux that cannot answer, is a refusal too.
+    record places, or tmux that cannot answer, is a refusal too. ``ours``: the words rlx itself
+    typed into this box before (NR1's continue, ``netcheck.CONTINUE_TEXTS``), which are no
+    draft when they are all it holds: its Enter sends them (:func:`type_line`). ``chips=False``:
+    none of ``ours`` is ever a paste chip, so a box showing one holds a person's paste, a draft
+    (``delivery.holds``).
     """
     placement = resolve_place(agent)
     if not isinstance(placement, Placed):
@@ -23651,26 +23698,58 @@ def quiet_prompt_refusal(agent: FleetAgent) -> str | None:
         # at all, said as what it is (GS1); a box at its prompt with a turn running is busy.
         unsafe = pane_screen.input_unsafe(placement.agent, lines)
         return unsafe or "it is not idle at its prompt"
-    if claude_screen.composer_text(lines):
-        return "a draft is in its input box"
+    held = claude_screen.composer_text(lines)
+    if held and not any(delivery.holds(held, one, chips=chips) for one in ours):
+        return delivery.DRAFT_REFUSED
     try:
         return delivery.draft_guard(
             pane.server(),
             pane.pane_id,
+            ours=ours or None,
             quiet=settings().draft_quiet_seconds,
+            chips=chips,
             claude_box=claude_box_of(recorded_adapter(placement.agent.agent)),
         )
     except (TmuxError, OSError) as exc:
         return f"tmux would not show its pane ({exc})"
 
 
-def type_line(agent: FleetAgent, text: str, *, acked: Callable[[], bool]) -> delivery.Delivered:
+def box_text_of(agent: FleetAgent) -> str | None:
+    """What ``agent``'s Claude Code input box holds, read only (``claude_screen.composer_text``:
+    ``""`` for an empty box), or ``None`` where it cannot be told: a row no record places, a
+    pane that does not run it, tmux that cannot answer, no box drawn. Nothing is typed or
+    pressed (NR1: a continue rlx gave up on, which the person may clear instead of sending)."""
+    placement = resolve_place(agent)
+    if not isinstance(placement, Placed):
+        return None
+    pane = placement.pane
+    try:
+        if not _its_agent(placement.agent, pane.facts()):
+            return None
+        lines = pane.captured()
+    except (TmuxError, OSError):
+        return None
+    return claude_screen.composer_text(lines)
+
+
+def type_line(
+    agent: FleetAgent,
+    text: str,
+    *,
+    acked: Callable[[], bool],
+    ours: tuple[str, ...] = (),
+    paste: bool = True,
+    chips: bool = True,
+) -> delivery.Delivered:
     """Type one line into ``agent``'s pane, where its launch record places it, and press
     Enter, through the first message's own verified delivery
     (:meth:`PlacedPane.deliver_typed`): pasted, seen in the box, Enter pressed again only
     while the box provably still holds it. The caller asked :func:`quiet_prompt_refusal`
     first, and P0-W2's guard (``guard=``) asks again right before the paste, and refuses the
-    Enter when a human's text appeared beside it. A row no record places is typed nothing."""
+    Enter when a human's text appeared beside it. A row no record places is typed nothing.
+    ``ours``: the other words this line was typed as, sent with an Enter when the box holds
+    them, never typed again beside them; ``paste=False``: only that, nothing pasted;
+    ``chips=False``: neither it nor ``ours`` is ever a paste chip (``delivery.holds``)."""
     placement = resolve_place(agent)
     if not isinstance(placement, Placed):
         why = f"its pane is not placed ({placement.why})"
@@ -23679,15 +23758,25 @@ def type_line(agent: FleetAgent, text: str, *, acked: Callable[[], bool]) -> del
     if refused is not None:
         return delivery.Delivered(TellResult("no", refused), None, 0, refused=refused)
     try:
-        return _delivered_line(placement, agent.label, text, acked)
+        return _delivered_line(
+            placement, agent.label, text, acked, ours=ours, paste=paste, chips=chips
+        )
     except delivery.TypedCommand as exc:
         return delivery.Delivered(TellResult("no", str(exc)), None, 0, refused=str(exc))
 
 
 def _delivered_line(
-    placement: Placed, label: str, text: str, acked: Callable[[], bool]
+    placement: Placed,
+    label: str,
+    text: str,
+    acked: Callable[[], bool],
+    *,
+    ours: tuple[str, ...],
+    paste: bool,
+    chips: bool,
 ) -> delivery.Delivered:
-    """:func:`type_line`'s delivery, into the pane its record places."""
+    """:func:`type_line`'s delivery, into the pane its record places, with its ``ours``,
+    ``paste`` and ``chips``."""
     return placement.pane.deliver_typed(
         text,
         label,
@@ -23699,7 +23788,10 @@ def _delivered_line(
         guard=settings().draft_quiet_seconds,
         origin=prompt_origin.UPKEEP,
         gap=_enter_gap(recorded_adapter(placement.agent.agent)),
+        ours=ours,
         dialog=_dialog_reader(placement.agent),
+        paste=paste,
+        chips=chips,
         claude_box=claude_box_of(recorded_adapter(placement.agent.agent)),
     )
 
