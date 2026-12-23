@@ -31,7 +31,8 @@ install where it is ("Nothing to upgrade", exit 0 — docs/plans/one-line-instal
 §3.9.1); ``tests/test_lifecycle_upgrade.py`` holds both modules to that.
 
 The outside world is reached through four functions here and nowhere else —
-:func:`open_url` (the network, for :func:`fetch_latest`), :func:`run_installer`,
+:func:`open_url` (the network, for :func:`fetch_latest` and :func:`index_serves`),
+:func:`run_installer`,
 :func:`run_captured` and :func:`exec_replace` (processes) — so a test replaces
 them and never starts uv or touches PyPI; :func:`find_uv` is the one PATH
 lookup, for the same reason. The process ones are registered spawn seams
@@ -43,7 +44,8 @@ while it is still running, so a later import of anything in that environment
 would load the new version's module into the old process, or fail outright. The
 one exception is the PyPI lookup's network modules, imported inside it to keep
 them off the path every command pays to start (``tests/test_iam_single_reader.py``,
-the hooks included). That is safe because the lookup runs before any installer:
+the hooks included). That is safe because the lookup runs before any installer, and
+:func:`index_serves`, which can run after one, only where that lookup answered:
 ``core.tls`` and what it loads (``truststore``, ``certifi``, #403) live in the tool
 environment uv replaces, unlike the standard-library ones, so they must be, and
 are, imported before it is replaced.
@@ -93,6 +95,16 @@ ROUTES = (UV_TOOL, EDITABLE, LOCAL_SOURCE, UVX, PIPX, HOMEBREW, VENV, SYSTEM)
 _UV_CACHE_ENVIRONMENTS = re.compile(r"(?:archive|environments)-v\d+")
 
 PYPI_JSON_URL = f"https://pypi.org/pypi/{DISTRIBUTION}/json"
+PYPI_SIMPLE_URL = f"https://pypi.org/simple/{DISTRIBUTION}/"
+"""The index uv installs from. It can trail :data:`PYPI_JSON_URL` by minutes after a publish
+(:func:`index_serves`)."""
+PYPI_SIMPLE_ACCEPT = (
+    "application/vnd.pypi.simple.v1+json, application/vnd.pypi.simple.v1+html;q=0.2, "
+    "text/html;q=0.01"
+)
+"""uv's own Accept header: PyPI's CDN keeps a copy of the page for each, so another header could
+be answered from a newer copy than the one uv reads (install.sh's ``PYPI_SIMPLE_ACCEPT``, held
+equal by the tests)."""
 LOOKUP_TIMEOUT_SECONDS = 5.0
 
 INSTALLER_ONE_LINER = "curl -fsSL https://aisquare.studio/rlx/install.sh | sh"
@@ -389,6 +401,29 @@ def fetch_latest(
         return found
     verdict, shown = _verdict(_requires(pin, releases, info, uploaded_before), python)
     return replace(found, pin_requires=shown) if verdict is False else found
+
+
+def index_serves(version: str, timeout: float = LOOKUP_TIMEOUT_SECONDS) -> bool | None:
+    """Whether PyPI's index, the one uv installs from, has a wheel of ``version`` yet;
+    ``None`` when it does not answer. Never raises. Asked as uv asks it.
+
+    After an installer ran, unlike :func:`fetch_latest`, and it imports nothing new then: an
+    upgrade waits for the index only over a release that lookup named, so the network modules
+    are in memory already (the module docstring)."""
+    from http.client import HTTPException
+    from urllib.error import URLError
+    from urllib.request import Request
+
+    request = Request(
+        PYPI_SIMPLE_URL,
+        headers={"Accept": PYPI_SIMPLE_ACCEPT, "User-Agent": f"{DISTRIBUTION}/{__version__}"},
+    )
+    try:
+        with open_url(request, timeout=timeout) as response:
+            page = response.read().decode("utf-8", "replace")
+    except (URLError, HTTPException, OSError, TimeoutError, ValueError):
+        return None
+    return f"{DISTRIBUTION.replace('-', '_')}-{version}-" in page
 
 
 def _newest(

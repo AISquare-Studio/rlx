@@ -24,6 +24,7 @@ from aisquare.core import (
     code_index,
     experimental,
     harness,
+    netcheck,
     orchestrator,
     paths,
     tls,
@@ -33,8 +34,8 @@ from aisquare.core import program as prog
 from aisquare.core import tmux as tmux_core
 from aisquare.core.agent_adapters import adapter_for_binary, adapters, get_adapter
 from aisquare.core.agent_adapters.mcp_servers import DEVTOOLS_COMMAND, DEVTOOLS_NAME
-from aisquare.core.agent_adapters.types import AgentAdapter, PluginInstall
-from aisquare.core.config import RETIRED_SECTIONS, load_config, retired_sections
+from aisquare.core.agent_adapters.types import AgentAdapter, PluginInstall, older_than_least
+from aisquare.core.config import RETIRED_SECTIONS, load_config, retired_models, retired_sections
 from aisquare.core.injection import load_last
 from aisquare.core.keys import EXTENDED_MINIMUM
 from aisquare.core.spawn import (
@@ -172,6 +173,8 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # Only for a home from before 0.10.2 that no upgrade has moved yet (#31).
             *_optional(_check_home_layout()),
             _check_config(),
+            # Only while a setting still names a model its provider retired (Kimi's K3).
+            *_optional(_check_retired_models()),
             _check_database(),
             _check_claude_code(cwd),
             *_check_other_agents(cwd),
@@ -221,6 +224,7 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # warns from 2 GB. Absent on other platforms, and where it cannot be read.
             *_optional(_check_file_events()),
             _check_watcher(),
+            *_optional(_check_left_behind()),
             # Beside the watcher, whose periodic tidy frees what it counts (#60). Late: it warns
             # at 1 GB to free, which never pushes an urgent row out of the sidebar's first three.
             _check_disk(),
@@ -241,6 +245,9 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # Only while a key the CLI minted is owed a revocation (#142); --live
             # tries each again first — one request per key, on the API that minted it.
             *_optional(_minted_keys_check(live)),
+            # Three name lookups through the system resolver at most, so --live only (NR1):
+            # before the TLS row, which cannot reach a name the Mac remembers as not found.
+            *_live_only(live, _check_api_dns),
             # One TLS handshake, nothing sent, so --live only. Before the headroom row,
             # whose every reading fails the same way when this one does.
             *_live_only(live, _check_tls),
@@ -249,8 +256,9 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             *_other_accounts_headroom_checks(live),
             # Leaves the machine (one usage request per account), so --live only (#146).
             *_live_only(live, _claude_account_headroom_check),
-            # One row per slot whose model provider is not Anthropic (a Kimi-backed slot): its
-            # key file offline, its endpoint, key and model --live (one GET of /models).
+            # One row per slot whose model provider is not Anthropic: a Kimi-backed slot's key
+            # file offline, its endpoint, key and model --live (one GET of /models); an Ergo
+            # slot's key file, Region and profile, offline (its bridge has a row of its own).
             *_provider_slot_checks(live),
             # One balance request per destination workspace (#143), so --live only.
             *_live_only(live, _workspace_credits_check),
@@ -425,10 +433,14 @@ def _sandbox_path_check(cwd: Path | None = None) -> DoctorCheck | None:
 
 
 def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
-    """A Kimi-backed slot's row (``agent_adapters.claude_kimi.doctor_row``): key file present
-    and 0600, and with ``live`` the endpoint reachable, the key accepted and the pinned model
-    listed by its ``/models``. Nothing for a machine with none; never the key."""
-    from aisquare.core.agent_adapters import claude_kimi
+    """A provider-backed slot's row. A Kimi-backed slot's (``agent_adapters.claude_kimi.
+    doctor_row``): key file present and 0600, and with ``live`` the endpoint reachable, the key
+    accepted and the pinned model listed by its ``/models``. An Amazon Ergo slot's
+    (``agent_adapters.claude_ergo.doctor_row``): key file present and 0600, its Region and
+    profile; its Bedrock bridge only where the bridge's own row (``ergo-bridge-slot-<n>``) is
+    silent: never started, or its status not to be read (``services.provider_bridge.state``, no
+    request). Nothing for a machine with none; never the key."""
+    from aisquare.core.agent_adapters import claude_ergo, claude_kimi, claude_provider
 
     try:
         accounts = claude_accounts_core.all_managed_accounts()
@@ -437,7 +449,12 @@ def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
     fetch = claude_accounts_service.http_get if live else None
     rows: list[DoctorCheck] = []
     for account in accounts:
-        row = claude_kimi.doctor_row(account, fetch=fetch)
+        if claude_provider.is_ergo(account):
+            from aisquare.services import provider_bridge
+
+            row = claude_ergo.doctor_row(account, bridge=provider_bridge.state(account))
+        else:
+            row = claude_kimi.doctor_row(account, fetch=fetch)
         if row is None:
             continue
         if row.ok:
@@ -446,6 +463,29 @@ def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
             # The words are claude_kimi's, read where they are set (tests/test_asq_names_no_command)
             ui_fix = _capitalized(row.ui_fix) if row.ui_fix else None
             rows.append(_fail(row.name, row.detail, row.fix or "see the detail", ui_fix=ui_fix))
+    rows.extend(_bedrock_bridge_checks(accounts))
+    return rows
+
+
+def _bedrock_bridge_checks(accounts: Sequence[ClaudeAccount]) -> list[DoctorCheck]:
+    """An Amazon Ergo slot's bridge (``services.bedrock_bridge.doctor``): running or not, its
+    port, and Bedrock's last error. Only for a slot that has had a bridge; never the key."""
+    from aisquare.services.bedrock_bridge import doctor as bridge_doctor
+
+    rows: list[DoctorCheck] = []
+    for account in accounts:
+        try:
+            row = bridge_doctor.row(account.config_dir, account.slot)
+        except OSError:
+            continue
+        if row is None:
+            continue
+        if row.ok:
+            rows.append(_ok(row.name, row.detail))
+        else:
+            # Plain words, no command: asq's Doctor shows the same fix (R13).
+            fix = row.fix or "see the detail"
+            rows.append(_fail(row.name, row.detail, fix, ui_fix=_capitalized(fix)))
     return rows
 
 
@@ -464,6 +504,12 @@ def _ok(name: str, detail: str, *, offer: str | None = None) -> DoctorCheck:
     """A passing row; ``offer`` is an optional improvement asq's Doctor makes a quiet button
     of (``DoctorCheck.offer``, #15), never a problem."""
     return DoctorCheck(name=name, status=CheckStatus.ok, detail=detail, offer=offer)
+
+
+def _notice(name: str, detail: str, says: str) -> DoctorCheck:
+    """A row worth seeing though nothing failed (``DoctorCheck.notice``): ``says``, in plain
+    words, what the person can do about it, if anything."""
+    return DoctorCheck(name=name, status=CheckStatus.ok, detail=detail, fix=says, notice=True)
 
 
 def _warn(name: str, detail: str, fix: str, *, ui_fix: str | None = None) -> DoctorCheck:
@@ -835,6 +881,31 @@ def _check_config() -> DoctorCheck:
     return _ok("config", "config.toml is valid")
 
 
+def _check_retired_models() -> DoctorCheck | None:
+    """A notice while a setting still names a model its provider retired (Kimi's ``k3`` and
+    ``k3-256k``, on 2026-12-18: ``claude_kimi.RETIRED``): each such model and what runs in its
+    place, and where it is still named: config.toml (``config.retired_models``) and the last
+    Spawn pick (``model_memory.retired_picks``, asked only of a store that is there), each
+    read as the replacement until its next save writes it. A slot's own record is its row's
+    (``claude_kimi.doctor_row``). ``None`` for none, so the row is gone once each is written."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    places = [(f"config.toml's {where}", named) for where, named in retired_models()]
+    # Only a store that is there: a diagnosis must not create the home it reads.
+    if paths.aisquare_home().is_dir() and paths.db_path().exists():
+        places += [("the last Spawn pick", kept) for kept, _ in model_memory.retired_picks()]
+    if not places:
+        return None
+    models = dict.fromkeys(m.strip() for _, named in places for m in named.split(","))
+    said = "; ".join(claude_kimi.retired_said(model) for model in models)
+    where = ", ".join(f"{place} ({named})" for place, named in places)
+    return _notice(
+        "retired models",
+        f"{said}. Still named by {where}",
+        "nothing to do: each runs its replacement now, and its next save records it",
+    )
+
+
 def _uncreated_home(name: str) -> DoctorCheck | None:
     """``None`` when the store can be opened without bringing a home into being.
 
@@ -1015,12 +1086,14 @@ def _check_database() -> DoctorCheck:
         return _fail(
             "database",
             "; ".join([lacks, *costs]),
-            f"{why}keep a copy ({keep}) and report this line, with the output of "
-            f"`{prog.word()} --version`, at {_ISSUES_URL}",
+            f"{why}keep a copy ({keep}), with {database.name}-wal and {database.name}-shm beside "
+            "it when they are there, as the newest writes are in them, and report this line, "
+            f"with the output of `{prog.word()} --version`, at {_ISSUES_URL}",
             # The app's Doctor shows a fix naming no command as it is: this one's copy and
             # version are the shell's (#79, reviewer #5120).
-            ui_fix=f"{why}keep a copy of {database}, and report this row, with the version of "
-            f"rlx you run, at {_ISSUES_URL}",
+            ui_fix=f"{why}keep a copy of {database}, with {database.name}-wal and "
+            f"{database.name}-shm beside it when they are there, as the newest writes are in "
+            f"them, and report this row, with the version of rlx you run, at {_ISSUES_URL}",
         )
     marker = paths.truncation_marker_path()
     if marker.exists():
@@ -1784,18 +1857,20 @@ def _agent_accounts_checks(agent: str) -> list[DoctorCheck]:
     """
     kind = claude_accounts_core.kind(agent)
     managed = claude_accounts_core.managed_accounts(agent)
+    refusals = _account_plan_checks(agent)
     if not managed:
         defaults = _account_default_checks(agent) if _arranges_an_agent_account(agent) else []
-        return [*defaults, *_account_limit_checks(agent)]
+        return [*refusals, *defaults, *_account_limit_checks(agent)]
     statuses = [claude_accounts_service.describe(account) for account in managed]
     parts = [
         f"{status.account.slot} {status.identity.email if status.identity else 'not signed in'}"
+        + _plan_said(status)
         for status in statuses
     ]
     detail = f"{len(statuses)} added beside the {kind.plain_label}: " + " · ".join(parts)
     unsigned = _unsigned_refs(statuses)
     name = f"{agent}-accounts"
-    rest = [*_account_default_checks(agent), *_account_limit_checks(agent)]
+    rest = [*refusals, *_account_default_checks(agent), *_account_limit_checks(agent)]
     if unsigned:
         sign_in = " ".join(("", *kind.sign_in_args()))
         return [
@@ -1808,6 +1883,40 @@ def _agent_accounts_checks(agent: str) -> list[DoctorCheck]:
             *rest,
         ]
     return [_ok(name, detail), *_optional(_accounts_sharing_check(agent, managed)), *rest]
+
+
+def _plan_said(status: ClaudeAccountStatus) -> str:
+    """`` (Ultra · Acme)``: a Kimi Code CLI login's plan and the workspace it is on, once read;
+    ``""`` for every other slot."""
+    if status.workspace is None:
+        return ""
+    return f" ({status.subscription or 'plan unread'} · {status.workspace})"
+
+
+def _account_plan_checks(agent: str) -> list[DoctorCheck]:
+    """A warning for each of ``agent``'s logins, its plain home's among them, that its service
+    will not serve on its plan or workspace (``SlotProfile.refused``: a Kimi Code CLI login whose
+    workspace has no Kimi Code, which no automatic choice takes), with the fix: the switch to
+    the Business workspace it lists, else the plan. Nothing for an agent that keeps no profile.
+    Reads the slots' files alone (what the last usage read, sign-in or refused session left)."""
+    if claude_accounts_core.kind(agent).profile is None:
+        return []
+    checks: list[DoctorCheck] = []
+    accounts = [a for a in claude_accounts_core.list_accounts() if a.agent == agent]
+    for status in claude_accounts_service.describe_all(accounts):
+        refused = status.refused
+        if refused is None:
+            continue
+        who = status.identity.email if status.identity else "not signed in"
+        checks.append(
+            _warn(
+                f"{agent}-account-{status.account.slot}-plan",
+                f"{status.label} ({who}){_plan_said(status)}: {refused.short} — {refused.why}; "
+                "no automatic choice takes it",
+                refused.fix,
+            )
+        )
+    return checks
 
 
 def _arranges_an_agent_account(agent: str) -> bool:
@@ -2475,6 +2584,44 @@ def _claude_account_backoff_checks() -> list[DoctorCheck]:
 _TLS_PROBE_HOST = "api.anthropic.com"
 
 
+def _check_api_dns() -> DoctorCheck:
+    """``--live`` only (NR1): whether :data:`_TLS_PROBE_HOST` can be found from here, as Claude
+    Code finds it (``netcheck.api_dns_state``, the system resolver). After an outage the Mac can
+    keep it as not found for up to 75 minutes while every other name works: every agent's turn
+    then fails, and a DNS flush (or Wi-Fi off and on) is what clears it. The shell's fix names
+    the flush's command; asq's says what to do without one (R13). Behind a proxy, which looks
+    the name up itself, nothing is judged: the row says the check is skipped, and warns of
+    nothing."""
+    state = netcheck.api_dns_state(host=_TLS_PROBE_HOST)
+    where = netcheck.computer()
+    if state == netcheck.OK:
+        return _ok("api-dns", f"{_TLS_PROBE_HOST} is found")
+    if state == netcheck.PROXIED:
+        return _ok(
+            "api-dns",
+            f"skipped: requests to {_TLS_PROBE_HOST} go through a proxy, which looks the name up",
+        )
+    if state == netcheck.OFFLINE:
+        return _warn(
+            "api-dns",
+            f"no name could be found: {where} looks offline",
+            "Agents whose turn failed on the network are picked up once it is back",
+        )
+    return _warn(
+        "api-dns",
+        f"{where} still remembers {_TLS_PROBE_HOST} as not found, from an outage",
+        (
+            "Flush the DNS cache: sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder; "
+            "or turn Wi-Fi off and on"
+            if sys.platform == "darwin"
+            else "Flush the DNS cache: ipconfig /flushdns; or turn Wi-Fi off and on"
+            if sys.platform == "win32"
+            else "Turn Wi-Fi off and on, or flush the DNS cache"
+        ),
+        ui_fix="Turn Wi-Fi off and on, so it forgets",
+    )
+
+
 def _check_tls() -> DoctorCheck:
     """``--live`` only: a verified handshake to :data:`_TLS_PROBE_HOST` through ``core.tls``.
 
@@ -2745,7 +2892,7 @@ def _workspace_credits_check() -> DoctorCheck | None:
         return _warn(
             "workspace-credits",
             f"could not read the balance of {names} — {summary}",
-            "Sign in again (aisquare login) or check the API; the row reads once it answers",
+            f"Sign in again ({prog.word()} login) or check the API; the row reads once it answers",
             ui_fix="Sign in again on the Accounts page; the row reads once the API answers",
         )
     return _ok("workspace-credits", summary)
@@ -2776,9 +2923,9 @@ def _minted_keys_check(live: bool) -> DoctorCheck | None:
     except Exception:  # the database row says why the store is broken; this adds nothing
         return None
     if owed:
-        fix = destinations.REVOKE_RETRY
+        fix = destinations.shell_revoke_retry()
         if not live:
-            fix = "Run aisquare doctor --live to try again now — " + fix
+            fix = f"Run {prog.word()} doctor --live to try again now — " + fix
         return _warn("minted-keys", destinations.describe_owed(owed), fix)
     if revoked:
         return _ok(
@@ -3311,8 +3458,9 @@ def _check_fleet_capacity() -> DoctorCheck:
         f"{head.available_mb} MB available" if head.available_mb is not None else "memory unread"
     )
     budget = f" of {report.max_agents_total}" if report.max_agents_total else ""
+    window = fleet_service.span_said(report.busy_hold_minutes)  # 15 s, never 0.25 min
     burst = (  # in words, never the setting's name (R13): the app's Doctor shows this row
-        f"at most {report.busy_burst} new agents per {report.busy_hold_minutes:g} min in a "
+        f"at most {report.busy_burst} new agents per {window} in a "
         f"project running {report.busy_floor} or more"
         if report.busy_burst
         else "no limit on new agents in a project while the machine is calm"
@@ -3338,18 +3486,19 @@ def _check_fleet_capacity() -> DoctorCheck:
 
 
 def _check_file_events() -> DoctorCheck | None:
-    """``file events`` (#92): the memory macOS's file-event service, fseventsd, holds. It
-    keeps what it grows to until it restarts: 11 GB on the owner's Mac after ten days up, with
-    swap full and every busy hold saying only "memory pressure warn". Warns from
-    ``file_events.WARN_BYTES`` (2 GB). The fix restarts it, which only the Mac's owner can do
-    (sudo; macOS starts it again at once), so the shell's fix says who runs it and asq says it
-    in rlx's words (R13). ``None`` (no row) off macOS, or when ``ps`` cannot read it."""
+    """``file events`` (#92, FS1): the memory macOS's file-event service, fseventsd, holds,
+    compressed memory counted. It keeps what it grows to until it restarts: 63 GB on one Mac
+    after eight days up, with swap full. Warns from ``file_events.WARN_BYTES`` (1 GB). The fix
+    restarts it, which takes the Mac's administrator (macOS starts it again at once): at a
+    shell the Mac's owner runs it, and asq's Doctor has a button for it, *Free it*, which macOS
+    asks about in its own dialog (``services.file_events.free``; its button,
+    ``onboarding.fix_commands``). ``None`` (no row) off macOS, or when it cannot be read."""
     from aisquare.core import file_events
 
-    found = file_events.resident_bytes()
+    found = file_events.footprint_bytes()
     if found is None:
         return None
-    name = "file events"
+    name = file_events.CHECK
     held = file_events.size_said(found)
     if not file_events.heavy(found):
         return _ok(
@@ -3359,15 +3508,46 @@ def _check_file_events() -> DoctorCheck | None:
         )
     return _warn(
         name,
-        f"macOS's file-event service ({file_events.SERVICE}) is using {held} of memory, and "
-        "keeps it until it restarts",
+        f"macOS's file-event service ({file_events.SERVICE}) is using {held} of memory. It is a "
+        "known macOS problem: after days of activity the service keeps memory it no longer needs "
+        "until it restarts",
         "sudo killall fseventsd, which the Mac's owner runs in a terminal of their own (no agent "
         "runs sudo): macOS starts it again at once, and Spotlight or Time Machine may look over "
         "the disk again",
         ui_fix=(
-            "It gives the memory back when it restarts, which needs this Mac's administrator, so "
-            "rlx never does it itself; restarting the Mac does it too"
+            "Press Free it, below: it restarts the service, which gives the memory back. macOS "
+            "asks for this Mac's administrator first, in its own dialog, and rlx never sees the "
+            "password. Spotlight or Time Machine may look over the disk again"
         ),
+    )
+
+
+def _check_left_behind() -> DoctorCheck | None:
+    """``left behind by agents`` (FS1): the background processes ended agents started that still
+    run (``services.leftovers``), each by its program, its number and how long it has run. rlx
+    ends none of them, so the row has no button and names no command: whether one is in use by
+    now is the person's to know. A notice, never a warning: nothing failed, and one may be left
+    on purpose. ``None`` (no row) where no watcher has noted anything, or the processes cannot
+    be read."""
+    from aisquare.services import leftovers
+
+    name = "left behind by agents"
+    try:
+        left = leftovers.found_now(datetime.now(UTC))
+        if left is None:
+            return None
+        if not left:
+            return _ok(name, "0 processes: nothing an ended agent started still runs")
+        with store_session() as store:
+            rows = {each.project: store.get_project(each.project) for each in left}
+    except Exception:  # a look that fails says nothing: the store's own rows say what is wrong
+        return None
+    names = {project: row.root.name for project, row in rows.items() if row is not None}
+    return _notice(
+        name,
+        leftovers.row_said(left, names),
+        "rlx lists them and ends none, as one may be in use by now. One you know is not needed "
+        "can be ended in Activity Monitor, or your system's own list of processes, by its number",
     )
 
 
@@ -3491,7 +3671,10 @@ def _last_start(why: str) -> str:
 def _check_watcher() -> DoctorCheck:
     """``fleet watcher``: whether ``aisquare watch`` runs for this home, and how old its
     last look is (P2-W2, #284). Warn when it runs but has not looked for three intervals: a
-    manager told to wait for ``watch:`` lines would wait for nothing. Read-only."""
+    manager told to wait for ``watch:`` lines would wait for nothing. And when it runs another
+    release than this one, as one started before an update does until it is restarted: an
+    update's fixes to what it does (the agents it stops and wakes, tidy) wait for that, and
+    nothing said so. Read-only."""
     name = "fleet watcher"
     try:
         if (uncreated := _uncreated_home(name)) is not None:
@@ -3515,14 +3698,22 @@ def _check_watcher() -> DoctorCheck:
         return _warn(
             name,
             f"running (pid {found.pid}), {looked}",
-            f"{prog.word()} watch --stop; then {prog.word()} watch --detach",
+            f"{prog.word()} watch --restart",
+        )
+    if (old := found.left_on(__version__)) is not None:
+        return _warn(
+            name,
+            f"running (pid {found.pid}) on {old}, and this is {release_name(__version__)}: it "
+            f"keeps the release it started with until it is restarted; {looked}",
+            f"{prog.word()} watch --restart",
         )
     return _ok(name, f"running (pid {found.pid}), {looked}")
 
 
 def _check_disk() -> DoctorCheck:
     """``disk`` (#60, the owner's disk tidy, item 4): what rlx's folders take (the agents'
-    worktrees, the build output in them, the sessions' temp) and what tidy would free. Warns at
+    worktrees, the build output in them, the sessions' temp), pytest's runs in the system temp
+    apart from them (OA6's A7; none counted on native Windows), and what tidy would free. Warns at
     ``tidy.RECEIPT_BYTES`` (1 GB) to free, at a folder it cannot read, or where the last
     periodic pass could not free a path (OA6, ruled on NIT 2 of its review: rlx failed, and a
     person may have to act; the row is passive, never the lane or the bell). On native Windows
@@ -3620,6 +3811,13 @@ def _disk_detail(use: DiskUse) -> str:
     would free, now or as of the last pass (local time). A size the look never reached is
     said so, never as "at least 0 B" (reviewer #4085, NIT 1).
 
+    pytest's runs in the system temp (OA6's A7) are said apart from rlx's folders, after them,
+    where there are any (review of #872, NIT 6: they are not rlx's): "; pytest's runs in the
+    system temp take 13.0 GB", and with a limit, that they count with rlx's folders, the two
+    against it, and where tidy deletes, when rlx frees them: ", which count with them: 15.0 GB
+    of their 10.0 GB limit (rlx frees the ended runs while over it)". rlx's folders' own size
+    is then said without the limit, which the two are read against together.
+
     With a limit (OA6), the size is said against it: "rlx's folders take 63.0 GB of their
     25.0 GB limit". Over it is said by the numbers alone. Where tidy deletes it is no warning:
     nothing failed. On native Windows with a limit it is the row's warning, in place of the
@@ -3637,16 +3835,18 @@ def _disk_detail(use: DiskUse) -> str:
 
     whole, trees = use.use_whole, use.trees_whole
     limit = size_text(use.limit) if use.limit is not None else None
+    runs, own = use.pytest_runs, use.total - use.pytest_runs
+    against = limit if not runs else None  # with runs, the limit is said of the two together
     if not (trees or use.worktrees):
         sizes = "rlx's folders: not reached in time"
         if limit is not None:
             sizes += f"; their limit is {limit}"
     else:
         head = (
-            f"rlx's folders take {amount(use.total, whole)}"
-            + (f" of their {limit} limit" if limit is not None else "")
-            if whole or use.total
-            else "rlx's folders" + (f" (their limit is {limit})" if limit is not None else "")
+            f"rlx's folders take {amount(own, whole)}"
+            + (f" of their {against} limit" if against is not None else "")
+            if whole or own
+            else "rlx's folders" + (f" (their limit is {against})" if against is not None else "")
         )
         caches = (
             f" (build caches {amount(use.build_caches, trees)} of it)"
@@ -3660,6 +3860,15 @@ def _disk_detail(use: DiskUse) -> str:
             f"{head}: worktrees {amount(use.worktrees, trees)}{caches}, session and agent temp "
             f"{temp}"
         )
+        # A7: pytest's runs, where there are any, apart from rlx's folders (#872, NIT 6);
+        # measured last. With a limit, the two against it, and when rlx frees them (rule 6).
+        if runs:
+            sizes += f"; pytest's runs in the system temp take {amount(runs, whole)}"
+            if limit is not None:
+                both = amount(use.total, whole)
+                sizes += f", which count with them: {both} of their {limit} limit"
+                if tidy.DELETES:
+                    sizes += " (rlx frees the ended runs while over it)"
     if not whole and use.counted is not None and use.counted_said is not None:
         sizes += f"; the last full count was {size_text(use.counted)} {use.counted_said}"
     if use.limit is not None and not tidy.DELETES:
@@ -3762,7 +3971,7 @@ def _check_anthropic_routing(server: explainability_ops.FleetServer | None = Non
                 "no gateway address or extra headers for Anthropic set anywhere an agent here "
                 "reads, so they reach Anthropic directly",
             )
-        kimi = {id(s): said for s in foreign if (said := _kimi_endpoint(s)) is not None}
+        kimi = {id(s): said for s in foreign if (said := _provider_endpoint(s)) is not None}
         parts: list[str] = []
         gateways = [s for s in foreign if id(s) not in kimi]
         if gateways:
@@ -3775,7 +3984,7 @@ def _check_anthropic_routing(server: explainability_ops.FleetServer | None = Non
     said = "; ".join(  # each place in words, as the ok row says it (R13): the app shows this row
         f"{_place(s)}: {s.base_url or 'our identity headers'} ({why[s.verdict]})" for s in stale
     )
-    fixes = [explainability_ops.RESET_COMMAND] + [  # the shell's: the app shows its own way
+    fixes = [explainability_ops.reset_command()] + [  # the shell's: the app shows its own way
         s.fix for s in stale if s.kind == "process" or s.verdict == "unparsable"
     ]
     ui_fix = None
@@ -3806,6 +4015,24 @@ def _place(source: explainability_ops.RoutingSource) -> str:
     if source.kind == "tmux":
         return "the fleet tmux server's environment"
     return source.where
+
+
+def _provider_endpoint(source: explainability_ops.RoutingSource) -> str | None:
+    """How the routing row names a URL that is a provider-backed slot's own, never an
+    operator's gateway: Kimi Code's endpoint (:func:`_kimi_endpoint`), or an Amazon Ergo slot's
+    Bedrock bridge on loopback in that slot's own settings (``Amazon Ergo · us-west-2 · global
+    profile (Bedrock) for account 9: http://127.0.0.1:53211 in <its settings.json> (the slot's
+    own Bedrock bridge)``). ``None`` for any other URL."""
+    found = _kimi_endpoint(source)
+    if found is not None or source.kind != "settings" or source.path is None:
+        return found
+    from aisquare.services import account_provider
+
+    routed = account_provider.of_home(claude_accounts_core.AGENT, source.path.parent)
+    if routed is None or not routed.provider.spec.bridged or not source.base_url:
+        return None
+    at = f"{source.base_url} in {_place(source)}"
+    return f"{routed.provider.place_label} for {routed.name}: {at} (the slot's own Bedrock bridge)"
 
 
 def _kimi_endpoint(source: explainability_ops.RoutingSource) -> str | None:
@@ -4559,20 +4786,26 @@ def _check_code_index(cwd: Path | None = None) -> DoctorCheck:
 
 
 def _experimental_check() -> DoctorCheck:
-    """``experimental: captain off, remote on``: both switches of Settings' *Experimental*
-    (#46), each with what decides it when that is not the config alone.
+    """``experimental: captain off, remote on``: the switches of Settings' *Experimental*
+    (#46), each with what decides it when that is not the config alone; and native Kimi Code's
+    (``core.experimental``, the config's alone), ``kimi on``, while it is on.
 
-    Ok either way: off is how each ships (``core.experimental``). While one is off, the row
-    says how to turn it on: by command at a shell, by Settings in rlx (R13).
+    Ok either way: off is how each ships. While the captain or Remote is off, the row says how
+    to turn it on: by command at a shell, by Settings in rlx (R13). Native Kimi Code off, the
+    row is 0.10.5's word for word (KM1): a person who never turned it on is told of it by the
+    release notes and its guide, not by the Doctor.
     """
     captain = experimental.captain_enabled()
     remote = experimental.remote_enabled()
+    kimi = experimental.kimi_enabled()
     detail = (
         f"captain {_switch_state(captain, experimental.captain_forced(), experimental.CAPTAIN_ENV)}"
         f", remote {_switch_state(remote, experimental.remote_forced(), experimental.REMOTE_ENV)}"
     )
     if remote and experimental.remote_forced() is None and _remote_undecided():
         detail += " (set up before it had a switch)"
+    if kimi:
+        detail += f", kimi {_switch_state(kimi, experimental.kimi_forced(), experimental.KIMI_ENV)}"
     if not (captain and remote):
         names = [name for name, on in (("captain", captain), ("remote", remote)) if not on]
         detail += prog.detail_advice(
@@ -4861,7 +5094,7 @@ def _check_remote_control(
     fix = (
         "Remote Control needs Claude Code on a Claude.ai login (Pro, Max, Team or "
         "Enterprise) talking to the Anthropic API: unbind the base URL or the token from "
-        "these roles, or turn tracing off, which `aisquare explainability disable` does for "
+        f"these roles, or turn tracing off, which `{prog.word()} explainability disable` does for "
         "every launch on this machine, not for these roles alone"
     )
     if source == "on the fleet server" and any(source in blocker for blocker in blockers):
@@ -5326,6 +5559,37 @@ def _found_here(adapter: AgentAdapter, detected: bool) -> bool:
         return True
 
 
+def _least_version_check(adapter: AgentAdapter) -> DoctorCheck | None:
+    """``<agent>-version``: an installed agent that names the oldest release AISquare drives
+    (``capabilities.least_version``, Kimi Code's 2.9.0) against the one on PATH, read from its
+    install's layout (``layout_version``; no process is started). An older one warns, with its
+    install route to upgrade, as tmux's floor does: AISquare reads its screens, hooks and
+    modes as that release draws and runs them. ``None`` for an agent with no floor or none on
+    PATH (its not-detected row says so)."""
+    least = adapter.capabilities.least_version
+    found = agent_core.on_path(adapter.id) if least is not None else None
+    if least is None or found is None:
+        return None
+    name = f"{adapter.id}-version"
+    version = adapter.layout_version(found)
+    if version is None:
+        return _ok(
+            name,
+            f"{adapter.label} at {found} — version not readable, so untested against the "
+            f"{least} minimum",
+        )
+    if older_than_least(adapter.capabilities, version):
+        return _warn(
+            name,
+            f"{adapter.label} {version} is too old — rlx drives {least} or newer; its "
+            "screens, hooks and permission modes may not be what rlx reads",
+            f"Upgrade it: {adapter.install_hint}",
+            ui_fix=f"Upgrade {adapter.label} as {adapter.install_page} says, then re-run the "
+            "checks",
+        )
+    return _ok(name, f"{adapter.label} {version} at {found} ({least} or newer)")
+
+
 @agent_core.inspection_snapshot()
 def _check_other_agents(cwd: Path | None = None) -> list[DoctorCheck]:
     from aisquare.core.agent_adapters import adapters
@@ -5345,6 +5609,9 @@ def _check_other_agents(cwd: Path | None = None) -> list[DoctorCheck]:
     for adapter in adapters():
         if adapter.capabilities.own_doctor_check:
             continue  # its own check includes detailed timeout/version checks
+        floor = _least_version_check(adapter)
+        if floor is not None:
+            checks.append(floor)
         info = agent_core.detect(adapter.id)
         sites = {site.config_dir: site for site in agent_core.hook_sites(adapter.id)}
         configured = selected is not None and selected.adapter.id == adapter.id

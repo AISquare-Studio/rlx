@@ -21,7 +21,7 @@ import re
 import shutil
 import string
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
 import pytest
@@ -31,6 +31,7 @@ from textual._xterm_parser import XTermParser
 from aisquare.core.keys import (
     CHARACTERLESS_KEYS,
     CHORDS,
+    COMMAND_MOVES,
     CTRL_PUNCTUATION,
     ESC_INTRODUCERS,
     EXTENDED_MINIMUM,
@@ -222,6 +223,63 @@ def test_legacy_alt_b_and_alt_f_are_ctrl_arrows_to_the_parser(parsed: Parse) -> 
     ctrl+right (iTerm's natural-editing keys) before this table sees them."""
     assert arrived("\x1bb", parsed) == [key("C-Left")]
     assert arrived("\x1bf", parsed) == [key("C-Right")]
+
+
+def test_option_arrows_reach_claude_code_as_its_word_moves(parsed: Parse) -> None:
+    """macOS Terminal.app sends Option+←/→ as ``ESC b`` / ``ESC f``, which the parser reads
+    as ctrl+left / ctrl+right; a kitty-protocol or xterm-style terminal sends alt on the
+    arrow, and some a real ctrl+arrow. Claude Code moves by a word on ``M-b`` / ``M-f`` only
+    (its Alt+B / Alt+F), so its spelling sends every one of them as those; Codex reads
+    ctrl and alt on an arrow as its word moves, so it gets them as they are. The plain and
+    the shifted arrows are untouched, for both."""
+    from aisquare.core.agent_adapters import get_adapter
+
+    claude = get_adapter("claude-code").key_spellings
+    codex = get_adapter("codex").key_spellings
+
+    def sent(sequence: str, spellings: Mapping[str, str]) -> list[Translation | Drop]:
+        return [
+            translate(e.key, e.character, printable=e.is_printable, spellings=spellings)
+            for e in parsed(sequence)
+        ]
+
+    for sequence, word, codex_name in (
+        ("\x1bb", "M-b", "C-Left"),
+        ("\x1bf", "M-f", "C-Right"),
+        ("\x1b[1;3D", "M-b", "M-Left"),
+        ("\x1b[1;3C", "M-f", "M-Right"),
+        ("\x1b[1;5D", "M-b", "C-Left"),
+        ("\x1b[1;5C", "M-f", "C-Right"),
+    ):
+        assert sent(sequence, claude) == [key(word)], sequence
+        assert sent(sequence, codex) == [key(codex_name)], sequence
+    for sequence, name in (
+        ("\x1b[D", "Left"),
+        ("\x1b[C", "Right"),
+        ("\x1b[1;2D", "S-Left"),
+        ("\x1b[1;6C", "C-S-Right"),
+        ("\x1b[1;4D", "M-S-Left"),
+    ):
+        assert sent(sequence, claude) == [key(name)] == sent(sequence, codex), sequence
+
+
+def test_cmd_left_and_right_are_the_lines_start_and_end(parsed: Parse) -> None:
+    """A kitty-protocol terminal that leaves Cmd+←/→ to the program reports super+left /
+    super+right: on a Mac those go to the line's start and end, and travel as ``C-a`` /
+    ``C-e``, which is what iTerm2's natural-editing keys and Ghostty send for the same two
+    chords themselves (the parser reads those as ctrl+a / ctrl+e). Terminal.app sends
+    nothing for them. Every other Cmd chord is still a command, a shifted one too."""
+    assert dict(COMMAND_MOVES) == {"super+left": "C-a", "super+right": "C-e"}
+    assert arrived("\x1b[1;9D", parsed) == [key("C-a")]
+    assert arrived("\x1b[1;9C", parsed) == [key("C-e")]
+    assert arrived("\x01", parsed) == [key("C-a")], "iTerm2's and Ghostty's own Cmd+←"
+    assert arrived("\x05", parsed) == [key("C-e")]
+    assert arrived("\x1b[1;10D", parsed) == [Drop("command")], "shift+super+left"
+    for chord in ("super+up", "super+down", "super+enter", "hyper+left", "super+shift+left"):
+        assert translate(chord, None, printable=False) == Drop("command"), chord
+    assert translate("super+left", None, printable=False, spellings={"C-a": "Home"}) == key(
+        "Home"
+    ), "an agent's own spelling applies to the move as to any key"
 
 
 def test_a_legacy_alt_shift_letter_keeps_its_case_unless_it_is_an_introducer(

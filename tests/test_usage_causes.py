@@ -97,6 +97,19 @@ CAUSES: dict[UsageCause, tuple[str, str | None]] = {
         "re-add its key: rlx accounts add --kimi --slot 2 (until then no automatic choice "
         "takes it)",
     ),
+    # A Kimi-backed slot whose key Kimi takes and whose plan has no Kimi Code: never a re-key.
+    UsageCause.plan_refused: (
+        "Kimi says the account's plan has no Kimi Code access (HTTP 403): Kimi said \"Your "
+        'current subscription does not have access to Kimi Code right now."',
+        "move the Kimi account to a plan that includes Kimi Code (a Kimi Business member needs "
+        "a seat that includes it); until Kimi answers it again no automatic choice takes it",
+    ),
+    # A Kimi-backed slot whose key Kimi took, and whose read it would not answer: its words why.
+    UsageCause.turned_away: (
+        "Kimi took the key and would not answer (HTTP 403): Kimi said \"We're unable to verify "
+        'your membership benefits at this time."',
+        None,
+    ),
 }
 
 Answer = tuple[int, bytes] | tuple[int, bytes, Mapping[str, str]]
@@ -154,6 +167,16 @@ def _reading(
     if cause is UsageCause.key_refused:  # a Kimi-backed slot whose key Kimi refuses
         _kimi_backed(account)
         return read((401, b'{"error":{"type":"invalid_authentication_error"}}'))
+    if cause is UsageCause.plan_refused:  # a Kimi-backed slot on a plan without Kimi Code
+        _kimi_backed(account)
+        said = "Your current subscription does not have access to Kimi Code right now."
+        body = {"error": {"type": "permission_error", "message": said}, "type": "error"}
+        return read((403, json.dumps(body).encode()))
+    if cause is UsageCause.turned_away:  # a Kimi-backed slot whose read Kimi would not answer
+        _kimi_backed(account)
+        said = "We're unable to verify your membership benefits at this time."
+        body = {"error": {"type": "permission_denied_error", "message": said}}
+        return read((403, json.dumps(body).encode()))
     if cause is UsageCause.token_refreshing:  # a fake Claude Code whose refresh does not take
         _sign_in(account, "two@example.com", expires_in=timedelta(hours=-1))
         monkeypatch.setattr(service, "_token_refresh_command", lambda _agent: ["claude"])
@@ -199,7 +222,7 @@ def test_every_cause_has_a_row_here_and_in_the_one_table_of_fixes() -> None:
 def test_every_cause_reads_with_its_reason_and_its_fix_or_says_there_is_none(
     cause: UsageCause, fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    account = core.create_account()
+    account = core.create_account(core.AGENT)
     reason, fix = CAUSES[cause]
     reading = _reading(cause, account, monkeypatch)
 
@@ -220,6 +243,31 @@ def test_every_cause_reads_with_its_reason_and_its_fix_or_says_there_is_none(
     assert problem_tooltip(status, reading, now=NOW) == f"{shown}\n{said}"
     # `accounts list --usage` and `accounts usage`: no hover, so the two on one line.
     assert service.explain_usage(reading) == f"{reason}; {said}"
+
+
+def test_a_kimi_code_cli_logins_plan_refusal_reads_with_its_own_reason_and_fix(
+    fake_home: Path,
+) -> None:
+    """``plan_refused`` off a Kimi Code CLI login whose workspace has no Kimi Code (#5): its own
+    reason and fix, the plan here (a personal-only Free login), the switch where a Business
+    workspace is listed (tests/test_kimi_business_workspace.py). The table above reads the
+    cause off a Kimi-backed Claude Code slot (#958)."""
+    from tests.test_kimi_business_workspace import KimiApi, _login
+    from tests.test_kimi_cli_accounts import _sign_in as _kimi_sign_in
+
+    account = core.create_account("kimi")
+    _kimi_sign_in(account.config_dir, "dev", expires_at=NOW + timedelta(days=3))
+    reading = service.usage(
+        account, now=NOW, fetch=KimiApi({"dev": _login("free", "personal_only")})
+    )
+    reason = "no Kimi Code: it is on your personal workspace, whose plan is Free"
+    fix = "move the Kimi account to a plan that includes Kimi Code"
+
+    assert not reading.available
+    assert (reading.cause, reading.reason, reading.fix) == (UsageCause.plan_refused, reason, fix)
+    status = service.describe(account)
+    assert problem_tooltip(status, reading, now=NOW) == f"{reason}\nfix: {fix}"
+    assert service.explain_usage(reading) == f"{reason}; fix: {fix}"
 
 
 def test_a_rate_limits_fix_says_when_reads_resume_and_without_a_time_that_they_do() -> None:

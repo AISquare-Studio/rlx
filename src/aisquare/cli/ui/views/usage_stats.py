@@ -173,6 +173,10 @@ def repos_table(stats: UsageStats) -> Table:
     return table
 
 
+MOVED_NOTE = "A session that moved to another account counts under each."
+"""Under the Accounts block where its sessions add up to more than there were."""
+
+
 def accounts_table(stats: UsageStats) -> Table:
     accounts = stats.accounts
     plans = ", ".join(f"{count} {kind}" for kind, count in accounts.by_type.items())
@@ -196,6 +200,9 @@ def accounts_table(stats: UsageStats) -> Table:
             fmt.percent(row.share),
             str(row.sessions),
         )
+    if sum(row.sessions for row in accounts.rows) > stats.sessions:
+        table.caption = MOVED_NOTE
+        table.caption_justify = "left"
     return table
 
 

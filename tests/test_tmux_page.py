@@ -15,7 +15,7 @@ import os
 import socket
 import sys
 from collections.abc import Awaitable, Callable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar
@@ -27,11 +27,13 @@ from textual.pilot import Pilot
 from textual.widgets import Button, Collapsible, ContentSwitcher, DataTable, Static
 
 from aisquare.cli.ui import persona_dialogs
+from aisquare.cli.ui.busy_hold import BusyHoldScreen
 from aisquare.cli.ui.sidebar import AgentSelected
 from aisquare.cli.ui.terminal import TerminalPane
 from aisquare.cli.ui.views import tmux_page
 from aisquare.cli.ui.views.tmux_page import (
     ACT_WORKER,
+    TMUX_ADOPT_VIA,
     ConfirmPaneScreen,
     PaneScreen,
     TmuxView,
@@ -517,20 +519,37 @@ def _plan(world: World, pane: str) -> adopt_service.PanePlan:
 class AdoptSpy:
     planned: list[tuple[int, ...]]
     adopted: list[tuple[str, str]]
+    admitted: list[tuple[str, str, fleet_service.PersonsPress | None, int]] = field(
+        default_factory=list
+    )
+    """Each admission asked (``fleet.ask_admission``, AD1): project, role, press, and how many
+    keys had been typed into the panes by then."""
+    pressed: list[fleet_service.PersonsPress | None] = field(default_factory=list)
+    """The press each adopt was made with."""
+    refusals: list[fleet_service.FleetError] = field(default_factory=list)
+    """What admission answers, one per ask, before it admits."""
 
 
 @pytest.fixture
 def adopt_spy(world: World, tmux: PagedTmux, monkeypatch: pytest.MonkeyPatch) -> AdoptSpy:
     """The adopt service, spied on: its plan for the claude pane, and the adopt itself. Its
-    holder is alive until ``/exit`` was typed into that pane."""
+    holder is alive until ``/exit`` was typed into that pane. The fleet's admission, asked
+    before anything is typed (AD1), admits unless a test gives it ``refusals``."""
     spy = AdoptSpy([], [])
 
     def plan_pane(pids: Sequence[int], *, processes: object = None) -> adopt_service.PanePlan:
         spy.planned.append(tuple(pids))
         return _plan(world, world.claude)
 
-    def adopt(ref: str, *, role: str = "coder", label: str | None = None) -> Any:
+    def adopt(
+        ref: str,
+        *,
+        role: str = "coder",
+        label: str | None = None,
+        press: fleet_service.PersonsPress | None = None,
+    ) -> Any:
         spy.adopted.append((ref, role))
+        spy.pressed.append(press)
         adopted = world.agent.model_copy(
             update={"id": "agt_adopted", "label": "coder-2", "session_id": SESSION}
         )
@@ -539,9 +558,21 @@ def adopt_spy(world: World, tmux: PagedTmux, monkeypatch: pytest.MonkeyPatch) ->
     def alive(pid: int) -> bool:  # until /exit was typed, into whichever pane it adopts
         return not any(entry[1:] == ("literal", "/exit") for entry in tmux.typed)
 
+    def ask_admission(
+        project: ProjectInfo,
+        role: str = "coder",
+        *,
+        press: fleet_service.PersonsPress | None = None,
+    ) -> list[str]:
+        spy.admitted.append((project.id, role, press, len(tmux.typed)))
+        if spy.refusals:
+            raise spy.refusals.pop(0)
+        return []
+
     monkeypatch.setattr(adopt_service, "plan_pane", plan_pane)
     monkeypatch.setattr(adopt_service, "adopt", adopt)
     monkeypatch.setattr(tmux_panes, "_alive", alive)
+    monkeypatch.setattr(fleet_service, "ask_admission", ask_admission)
     return spy
 
 
@@ -560,6 +591,44 @@ def test_adopt_quits_the_agent_in_its_pane_then_resumes_its_conversation(
     assert receipt.closed and tmux.kills == [("pane", world.claude)], "its dead pane, alone"
     assert tmux.killed == [world.claude] and receipt.kept == ()
     assert all(entry[0] == world.claude for entry in tmux.typed), "no other pane typed into"
+
+
+HELD = fleet_service.BusyHeld(
+    "This computer is busy right now, and alpha already has 3 agents running.",
+    "Another agent may slow everything down.",
+    "cpu load 3.86 per CPU, busy from 1 per CPU · 3 running · the first 3 always start",
+    kind="busy",
+)
+"""Auto admission's hold of a person's press, as ``fleet`` says it (AD1)."""
+
+
+def test_adopt_asks_the_fleets_admission_before_it_types_anything(
+    world: World, tmux: PagedTmux, adopt_spy: AdoptSpy
+) -> None:
+    """AD1 (review, finding 7): admission was asked after the agent quit, so a hold left it
+    stopped and not adopted. It is asked first now, with the person's press: held or refused,
+    nothing is typed and the agent runs on; admitted, the adopt is that press's too."""
+    claude = _by_pane(tmux_panes.read())[world.claude]
+    plan = tmux_panes.plan_adopt(claude)
+    press = fleet_service.PersonsPress(via=TMUX_ADOPT_VIA)
+    adopt_spy.refusals.append(HELD)
+    with pytest.raises(fleet_service.BusyHeld):
+        tmux_panes.adopt(claude, plan, press=press)
+    assert adopt_spy.admitted == [(world.project.id, "coder", press, 0)]
+    assert tmux.typed == [] and adopt_spy.adopted == [] and tmux.killed == []
+    adopt_spy.refusals.append(
+        fleet_service.CapacityRefused(
+            "capacity_project", "alpha already runs 6 agents (max_agents_per_project = 6)"
+        )
+    )
+    with pytest.raises(PaneRefused, match="nothing was quit: Claude Code runs on in ") as no:
+        tmux_panes.adopt(claude, plan, press=press)
+    assert "max_agents_per_project = 6" in str(no.value)
+    assert tmux.typed == [] and adopt_spy.adopted == []
+    tmux_panes.adopt(claude, plan, press=press)
+    assert adopt_spy.admitted[-1] == (world.project.id, "coder", press, 0), "before any key"
+    assert (world.claude, "literal", "/exit") in tmux.typed
+    assert adopt_spy.pressed == [press]
 
 
 def test_adopt_refuses_when_the_pane_holds_another_conversation_now_and_types_nothing(
@@ -792,6 +861,83 @@ def test_adopt_asks_first_naming_the_window_and_its_project_then_quits_and_resum
     assert adopt_spy.adopted == [(str(_plan(world, world.claude).transcript), "coder")]
 
 
+@pytest.mark.parametrize("answer", ["held", "capped"])
+def test_an_adopt_held_after_the_agent_quit_says_it_quit_and_where_to_adopt_it(
+    world: World,
+    tmux: PagedTmux,
+    adopt_spy: AdoptSpy,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+) -> None:
+    """AD1: admitted when asked, then held by the spawn's own fresh reading once the agent had
+    quit (the machine busy in between), or refused (the cap reached meanwhile: review round 2,
+    finding 4). The page's box would say "nothing was quit", which is untrue by then: it says
+    the agent quit, and where its conversation can be adopted."""
+    claude = _by_pane(tmux_panes.read())[world.claude]
+    plan = tmux_panes.plan_adopt(claude)
+    capped = fleet_service.CapacityRefused(
+        "capacity_project", "alpha already runs 6 agents (max_agents_per_project = 6)"
+    )
+    refusal: fleet_service.FleetError = HELD if answer == "held" else capped
+
+    def held_adopt(ref: str, **_: object) -> Any:
+        adopt_spy.adopted.append((ref, "coder"))
+        raise refusal
+
+    monkeypatch.setattr(adopt_service, "adopt", held_adopt)
+    with pytest.raises(PaneRefused) as no:
+        tmux_panes.adopt(claude, plan, press=fleet_service.PersonsPress(via=TMUX_ADOPT_VIA))
+    said = str(no.value)
+    assert not isinstance(no.value, fleet_service.CapacityRefused)
+    first = HELD.headline if answer == "held" else f"{capped} — "
+    assert said.startswith(first), said
+    assert "had already quit, so its conversation was not adopted" in said, said
+    assert "adopt it from Accounts, Adopt a conversation (" in said, said
+    assert "nothing was quit" not in said.lower(), said
+    assert (world.claude, "literal", "/exit") in tmux.typed
+
+
+def test_a_held_adopt_is_said_in_plain_words_with_spawn_anyway_and_the_agent_runs_on(
+    world: World, tmux: PagedTmux, adopt_spy: AdoptSpy
+) -> None:
+    """AD1 (review, finding 1): Adopt is a person's spawn button. Held, the page says so as the
+    Spawn dialog does, two plain lines and the numbers dim, that nothing was quit, and offers
+    Spawn anyway, which adopts as the person's choice; never the agents' text in a toast."""
+    adopt_spy.refusals.append(HELD)
+
+    async def go(
+        pilot: Pilot[None], view: TmuxView
+    ) -> tuple[list[str], list[tuple[str, str, str]]]:
+        await _highlight(pilot, view, world.claude)
+        await pilot.press("a")
+        await settle_until(view.app, lambda: isinstance(view.app.screen, ConfirmPaneScreen))
+        await pilot.click("#tmux-confirm-yes")
+        await settle_until(
+            view.app, lambda: isinstance(view.app.screen, BusyHoldScreen), group=ACT_WORKER
+        )
+        box = view.app.screen
+        said = [_text(box.query_one(f"#busy-hold-{part}", Static)) for part in PARTS]
+        typed = list(tmux.typed)
+        await pilot.click("#busy-hold-anyway")
+        await settle_until(view.app, lambda: adopt_spy.adopted, group=ACT_WORKER)
+        await settle_page(view.app)
+        return said, typed
+
+    (said, details, left), typed = _drive(tmux_panes.read, go)
+    assert said == f"{HELD.headline}\n{HELD.consequence}"
+    assert details == HELD.details
+    assert left.startswith("Nothing was quit: Claude Code runs on in "), left
+    assert typed == [], "held: nothing typed, it runs on"
+    [first, second] = [press for _project, _role, press, _typed in adopt_spy.admitted]
+    assert first == fleet_service.PersonsPress(via=TMUX_ADOPT_VIA)
+    assert second == fleet_service.PersonsPress(anyway=True, via=TMUX_ADOPT_VIA)
+    assert adopt_spy.pressed == [second], "the adopt is Spawn anyway's"
+    assert (world.claude, "literal", "/exit") in tmux.typed
+
+
+PARTS = ("said", "details", "left")
+
+
 def test_open_shows_an_agents_view_and_any_other_window_in_a_terminal_pane(
     world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -963,16 +1109,23 @@ def test_a_live_row_no_record_places_keeps_its_pane_from_stop_and_adopt(
     [
         (REAL_CHOOSER, "asking: a numbered choice"),  # Enter would pick "1. Yes"
         ([TOP_RULE, f"{MARK} half a thought", RULE, INPUT_BOX[3]], "a draft"),
-        ([], "busy, not at its empty prompt"),  # nothing drawn: no prompt to type at
+        # Nothing drawn: no input box to type into (GS1; it read as busy before).
+        ([], "cannot find Claude Code's input box on its screen"),
+        # Claude Code's shell mode, a draft in it or none: /exit would run as a command.
+        ([TOP_RULE, "! ls -la", RULE, "  ! for shell mode"], "shell mode"),
+        ([TOP_RULE, "!\xa0", RULE, "  ! for shell mode"], "shell mode"),
+        ([TOP_RULE, "% probe", RULE, INPUT_BOX[3]], 'starts with "%"'),
     ],
-    ids=["permission-chooser", "draft", "no-prompt"],
+    ids=["permission-chooser", "draft", "no-prompt", "shell-draft", "bare-shell", "unknown-mark"],
 )
 def test_adopt_types_nothing_into_a_dialog_a_draft_or_a_screen_with_no_prompt(
     world: World, tmux: PagedTmux, adopt_spy: AdoptSpy, screen: list[str], refusal: str
 ) -> None:
     """Review of #565, finding 2: Claude Code reads no empty prompt off its screen, so Adopt
     typed /exit and its Enter into whatever it showed. Its screen must read ready, with
-    nothing a line must not go into and no draft; anything else is the human's to finish."""
+    nothing a line must not go into and no draft; anything else is the human's to finish. A
+    box in Claude Code's shell mode, under a mark no reader knows, or not found at all is
+    said as what it is (GS1)."""
     claude = _by_pane(tmux_panes.read())[world.claude]
     plan = tmux_panes.plan_adopt(claude)
     tmux.screens[world.claude] = list(screen)

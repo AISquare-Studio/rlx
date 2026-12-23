@@ -1642,6 +1642,21 @@ def test_what_is_not_a_crash(fleet: Fleet) -> None:
     assert [item.kind for item in _scan(fleet)] == []
 
 
+@pytest.mark.parametrize("label", ["coder-1", "manager"])
+def test_an_agent_rlx_is_bringing_back_is_no_crash_and_no_manager_down(label: str) -> None:
+    """PK1: an agent a signal from outside rlx ended (exit 143) is rlx's to bring back within
+    seconds (``FleetAgentStatus.reviving``): no push for the person meanwhile. Once rlx stops
+    acting on it the same row is reported as before."""
+    role = "manager" if label == "manager" else "coder"
+    killed = _row(label, role=role, ended=NOW - timedelta(seconds=10), exit_status=143)
+    reported = _one(_scan(Fleet(ended=[killed], tasks={})))
+    assert reported.kind == ("manager_down" if role == "manager" else "crashed")
+    reviving = _status(killed, "exited").model_copy(update={"reviving": True})
+    listed = _sources(Fleet(agents=[reviving], ended=[killed]))
+    listed = replace(listed, has_live_agents=lambda project_id: True)  # as revive.flagged_in
+    assert scan_needs_you(listed, now=NOW, dismissed=()) == []
+
+
 def test_a_manager_that_crashed_is_reported_with_its_exit_code() -> None:
     manager = _row("manager", role="manager", ended=NOW - timedelta(minutes=5), exit_status=3)
     item = _one(_scan(Fleet(ended=[manager])))
@@ -3302,6 +3317,8 @@ class FakeTmux:
         return SimpleNamespace(
             dead=False,
             dead_status=None,
+            width=120,
+            height=40,
             current_command=self.command,
             server_started=self.started,
             last_output=datetime.fromtimestamp(int(epoch), tz=UTC) if epoch else None,

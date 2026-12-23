@@ -11,8 +11,13 @@ reads busy (``services.fleet``):
   task waited for a CPU, busy at ``busy_cpu_psi``.
 - **Memory**: :func:`aisquare.core.memory.headroom`'s pressure, busy at ``busy_memory``.
   While it is at warn or worse on macOS, the reading also names the file-event service when
-  it holds 2 GB or more (:mod:`aisquare.core.file_events`, #92): the one process on the
+  it holds 1 GB or more (:mod:`aisquare.core.file_events`, #92): the one process on the
   owner's Mac that held 11 GB while every hold said only "memory pressure warn".
+- **Power saver** (PS1): while the person's power saver is on and rlx is over its CPU or
+  memory limit (``services.power_saver``), read there and handed to :func:`evaluate` first
+  by ``fleet capacity``, which names it ahead of the machine's own. A spawn reads it on its
+  own (``fleet._admit_by_power_saver``): it holds an agent's spawn at any count, never the
+  person's.
 - **Thermal**: on macOS, the thermal pressure level the kernel posts
   (``notifyutil -g com.apple.system.thermalpressurelevel``: 0 nominal, 1 moderate,
   2 heavy, 3 trapping, 4 sleeping; no root), busy at ``busy_thermal``. Elsewhere there is
@@ -29,7 +34,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -183,9 +188,17 @@ def _notifyutil(key: str) -> str | None:
     )
     if binary is None:
         return None
+    from aisquare.core.spawn import spawn_close_fds
+
+    argv = [binary, "-g", key]
     try:
         completed = subprocess.run(
-            [binary, "-g", key], capture_output=True, text=True, timeout=5, check=False
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            close_fds=spawn_close_fds(argv),  # asked while asq draws: no fork on macOS
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -203,11 +216,11 @@ def read(thresholds: Thresholds) -> Reading:
 
 
 def file_events_held(head: memory.Headroom) -> int | None:
-    """fseventsd's resident size, read only while memory pressure is at warn or worse: the
-    one time a hold would name it, so a calm machine's every read costs no ``ps``."""
+    """fseventsd's footprint, read only while memory pressure is at warn or worse: the one
+    time a hold would name it, so a calm machine's every read costs no ``ps`` or ``top``."""
     if head.pressure not in ("warn", "critical"):
         return None
-    return file_events_core.resident_bytes()
+    return file_events_core.footprint_bytes()
 
 
 def evaluate(
@@ -217,12 +230,18 @@ def evaluate(
     thresholds: Thresholds,
     *,
     file_events: int | None = None,
+    first: Sequence[Signal] = (),
 ) -> Reading:
     """The readings against ``thresholds``: one signal each, in the order a hold names them.
     Linux's CPU pressure is listed only where the kernel has it. ``file_events``: fseventsd's
-    resident bytes (:func:`aisquare.core.file_events.resident_bytes`), which the memory
-    signal names from :data:`~aisquare.core.file_events.WARN_BYTES` (#92)."""
-    signals = list(cpu_signals(load, thresholds))
+    footprint (:func:`aisquare.core.file_events.footprint_bytes`), which the memory
+    signal names from :data:`~aisquare.core.file_events.WARN_BYTES` (#92).
+
+    ``first``: signals read elsewhere that go before the machine's own, so ``fleet capacity``
+    names them first: power saver's (PS1, ``services.power_saver.busy_signal``), which is the
+    person's own limit on rlx and says why better than a load average would."""
+    signals = list(first)
+    signals.extend(cpu_signals(load, thresholds))
     signals.append(_memory_signal(head, thresholds.memory, file_events))
     signals.append(_thermal_signal(heat, thresholds.thermal))
     return Reading(tuple(signals))
@@ -262,8 +281,7 @@ def _memory_signal(head: memory.Headroom, at: str, held: int | None = None) -> S
     if head.psi_some_avg10 is not None:
         value += f" (PSI some avg10 {head.psi_some_avg10:g})"
     if held is not None and file_events_core.heavy(held):
-        said = file_events_core.size_said(held)
-        value += f" ({file_events_core.SERVICE}, macOS's file-event service, holds {said})"
+        value += f" ({file_events_core.holds_said(held)})"
     if at == "off":
         return Signal("memory pressure", value, threshold, "off")
     if head.pressure == "unknown":

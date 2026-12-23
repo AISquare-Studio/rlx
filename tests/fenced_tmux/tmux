@@ -1,0 +1,19 @@
+#!/bin/sh
+# The only tmux a live test's processes find: first on their PATH (tests/live_tmux.py), and kept
+# here, in the repository, so that it stands when the test's own folder is gone. It runs the real
+# tmux for a socket named by path (-S) in that folder, while the folder is there, and refuses
+# everything else: -L, no socket at all, and any other path. tmux itself falls back to the
+# person's own server once TMUX_TMPDIR names a folder that is gone.
+if [ "$#" -eq 1 ] && [ "$1" = -V ] && [ -n "${RLX_TEST_TMUX_REAL:-}" ]; then
+    exec "$RLX_TEST_TMUX_REAL" -V
+fi
+if [ "$#" -ge 2 ] && [ "$1" = -S ] && [ -n "${RLX_TEST_TMUX_FOLDER:-}" ] &&
+    [ -n "${RLX_TEST_TMUX_REAL:-}" ] && [ "${2%/*}" = "$RLX_TEST_TMUX_FOLDER" ] &&
+    [ -d "$RLX_TEST_TMUX_FOLDER" ]; then
+    exec "$RLX_TEST_TMUX_REAL" "$@"
+fi
+echo "refused: a live test's process asked tmux for another server: $*" >&2
+if [ -n "${RLX_TEST_TMUX_REFUSED:-}" ]; then
+    printf '%s\n' "$*" >>"$RLX_TEST_TMUX_REFUSED" 2>/dev/null
+fi
+exit 97

@@ -20,7 +20,7 @@ from textual.color import Color
 from textual.geometry import Region
 from textual.widgets import Button, Input, Select, Static
 
-from aisquare.cli.ui.account_menus import KIMI
+from aisquare.cli.ui.account_menus import KIMI_KEY
 from aisquare.cli.ui.kimi_dialog import (
     ADD_ANOTHER,
     FIND_REGION,
@@ -29,7 +29,7 @@ from aisquare.cli.ui.kimi_dialog import (
     added_words,
     kimi_slots_listed,
 )
-from aisquare.core.agent_adapters import claude_provider
+from aisquare.core.agent_adapters import claude_kimi, claude_provider
 from aisquare.models import AccountProvider, ClaudeAccount, ClaudeAccountStatus
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import kimi_slots
@@ -138,6 +138,42 @@ def test_a_key_kimi_refuses_keeps_the_box_open_and_says_why(
     assert open_and_ready and answers == []
 
 
+def test_a_plan_without_kimi_code_keeps_the_box_open_and_says_the_plan_never_a_new_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kimi took the key and said the plan has no Kimi Code (task #2, A3): the box says so in the
+    service's words, in the refusal's ink, with the plan's fix and never a new key's, and stays
+    open on what was typed."""
+    words = "Your current subscription does not have access to Kimi Code right now."
+    plan = f'{claude_kimi.PLAN_REFUSED} (api.kimi.ai): Kimi said "{words}" — {claude_kimi.PLAN_FIX}'
+
+    def add(key: str, **kwargs: Any) -> kimi_slots.KimiAdded:
+        raise kimi_slots.NoKimiCode(plan)
+
+    monkeypatch.setattr(kimi_slots, "add", add)
+
+    async def run() -> tuple[str, bool, bool, list[object]]:
+        app = Host()
+        async with app.run_test() as pilot:
+            screen = app.screen
+            assert isinstance(screen, KimiAddScreen)
+            screen.query_one("#kimi-key", Input).value = FAKE_KEY
+            await pilot.click("#kimi-add")
+            await settle_page(app)
+            status = screen.query_one("#kimi-status", Static)
+            still = app.screen is screen
+            enabled = not screen.query_one("#kimi-add", Button).disabled
+            return _shown(status), status.has_class("-refused"), still and enabled, app.answers
+
+    said, refused_ink, open_and_ready, answers = asyncio.run(run())
+    assert said.endswith(f"{plan}. Nothing was added."), said
+    assert refused_ink
+    for wrong in ("refused the key", "re-add", "new key", "Replace key"):
+        assert wrong not in said, (wrong, said)
+    assert FAKE_KEY not in said
+    assert open_and_ready and answers == []
+
+
 def test_an_empty_key_asks_kimi_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[str] = []
     monkeypatch.setattr(kimi_slots, "add", lambda key, **kw: asked.append(key))
@@ -204,8 +240,12 @@ def test_the_boxs_refusal_is_in_the_themes_own_error_ink(
 
 
 def test_the_pages_line_for_an_added_and_a_refreshed_slot() -> None:
-    assert added_words(_added(8)) == "✓ added Kimi account 8 (global · k3.1-pro)"
-    assert added_words(_added(8, refreshed=True)).startswith("✓ replaced the key of Kimi account 8")
+    """The kind as the add menu names it, its beta mark on it (reviewer-fu2, round 1, NIT 6):
+    ``Kimi Code key (beta)`` beside native Kimi Code (KM1)."""
+    kind = claude_provider.KIMI_ROW.shown
+    assert added_words(_added(8)) == f"✓ added {kind} account 8 (global · k3.1-pro)"
+    refreshed = added_words(_added(8, refreshed=True))
+    assert refreshed.startswith(f"✓ replaced the key of {kind} account 8"), refreshed
 
 
 def test_the_accounts_page_opens_it_from_the_add_menus_kimi_entry() -> None:
@@ -214,7 +254,7 @@ def test_the_accounts_page_opens_it_from_the_add_menus_kimi_entry() -> None:
     async def run(pilot: Any) -> tuple[bool, bool]:
         view = await open_accounts(pilot)
         own_button = bool(view.query("#claude-add-kimi"))
-        await add_account_of(pilot, KIMI)
+        await add_account_of(pilot, KIMI_KEY)
         return own_button, isinstance(pilot.app.screen, KimiAddScreen)
 
     assert drive(run) == (False, True)

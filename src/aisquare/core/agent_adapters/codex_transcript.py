@@ -275,6 +275,17 @@ class CodexTranscript:
                 if named := _ROLLOUT_NAME.match(path.name):
                     yield named.group(1), path
 
+    def compressed(self, home: Path) -> Iterator[Path]:
+        """``rollout-….jsonl.zst``: Codex, where its ``local_thread_store_compression`` is on (off
+        by default through 0.177.4), or a client asks it to, rewrites a rollout idle for seven
+        days so (``codex-rs/rollout/src/compression.rs``), and back under its plain name before it
+        writes to it again. One with its plain file beside it is read there."""
+        with suppress(OSError):
+            for path in (home / "sessions").glob("*/*/*/rollout-*.jsonl.zst"):
+                plain = path.with_suffix("")
+                if _ROLLOUT_NAME.match(plain.name) and not plain.exists():
+                    yield plain
+
     def opening(self, file: Path) -> tuple[str | None, str | None]:
         """The ``cwd`` its ``session_meta`` names, and the first ``user`` message that is not
         Codex's own context (:func:`_own`: AGENTS.md, ``<environment_context>``…)."""
@@ -1448,8 +1459,7 @@ def _user_fact(text: str, stamp: str) -> TranscriptFact | None:
         return TranscriptFact(stamp, FACT_CONTINUATION) if _STOP_HOOK_RUN.search(hook[1]) else None
     if not text.strip() or _own(text):
         return None
-    wake = " ".join(text.split()) == prompt_origin.WAKE_TEXT
-    return TranscriptFact(stamp, FACT_PROMPT, "wake" if wake else "text")
+    return TranscriptFact(stamp, FACT_PROMPT, "wake" if prompt_origin.is_wake(text) else "text")
 
 
 _SCRIPT_TOOL = "exec"

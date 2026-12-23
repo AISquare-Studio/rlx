@@ -39,6 +39,7 @@ from aisquare.core.entries import new_entry
 from aisquare.core.store import SqliteStore, store_session
 from aisquare.services import agent_launch, fleet, native_telemetry, store_broker, team
 from aisquare.services.remote_server import build_app
+from tests import codex_config_keys as config_keys
 from tests.remote_kit_helpers import base, make_client, make_runtime, unlock
 
 #: The real install check, before the suite's stand-in (``tests/conftest.py``).
@@ -219,6 +220,47 @@ def _warnings_shown(srv: Any, pane: str, shown: str) -> list[str]:
     srv.run("send-keys", "-t", pane, "Escape")
     time.sleep(1)
     return read
+
+
+_REFUSALS: list[tuple[str, str | None, list[str]]] = []
+"""Each screen the dialog guard refused in this test, as it read it: what it named, the text it
+was asked with (``None`` before a paste) and the rows as captured, escapes kept (TL1)."""
+
+
+@pytest.fixture(autouse=True)
+def _guard_watched(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Record every screen ``captain.screen.typing_refused`` refuses (:data:`_REFUSALS`), so a
+    tell a real Codex refused says which rows did it: CI's real Codex legs (0.164.0, 0.166.0)
+    refused the tell right after a ``/clear`` as "a menu", and nothing showed the screen."""
+    from aisquare.services.captain import screen as pane_screen
+
+    _REFUSALS.clear()
+    real = pane_screen.typing_refused
+
+    def watched(agent: Any, lines: Any, typed: str | None = None) -> str | None:
+        said = real(agent, lines, typed)
+        if said is not None:
+            _REFUSALS.append((said, typed, list(lines)))
+        return said
+
+    monkeypatch.setattr(pane_screen, "typing_refused", watched)
+
+
+def _refused_on_the_way(told: Any) -> str:
+    """``told``, and the last screens the dialog guard refused, each row as captured
+    (:func:`_guard_watched`)."""
+    shown = [
+        f"refused as {said!r}, asked with {typed!r}:\n" + "\n".join(repr(row) for row in rows)
+        for said, typed, rows in _REFUSALS[-3:]
+    ]
+    return "\n".join([repr(told), *shown]) if shown else repr(told)
+
+
+def _delivered(told: Any) -> bool:
+    """That a tell was delivered, the screens the guard refused on the way in its message when
+    it was not (:func:`_refused_on_the_way`)."""
+    assert told.delivered, _refused_on_the_way(told)
+    return True
 
 
 def _a_hook_of_the_users(home: Path) -> None:
@@ -488,9 +530,9 @@ def test_real_codex_hooks_resume_and_usage(tmp_path: Path, monkeypatch: pytest.M
                 deadline = time.monotonic() + 20
                 while not at_rest() and time.monotonic() < deadline:
                     time.sleep(0.2)
-                assert fleet.tell(
-                    project, receipt.agent.label, "second interactive fixture"
-                ).delivered
+                assert _delivered(
+                    fleet.tell(project, receipt.agent.label, "second interactive fixture")
+                )
                 srv.resize(receipt.agent.pane_id, 100, 30)
                 deadline = time.monotonic() + 10
                 while len(requests) < 6 and time.monotonic() < deadline:
@@ -518,11 +560,13 @@ def test_real_codex_hooks_resume_and_usage(tmp_path: Path, monkeypatch: pytest.M
                 # starts with a dash is the message, not an option of the queue's.
                 pane = receipt.agent.pane_id
                 until(lambda: state(receipt.agent) == "waiting", 20, "waiting", pane)
-                assert fleet.tell(project, label, "SLOW busy fixture").delivered
+                assert _delivered(fleet.tell(project, label, "SLOW busy fixture"))
                 until(lambda: state(receipt.agent) == "working", 10, "working", pane)
                 told = "--no-verify queued fixture line"
                 queued = fleet.tell(project, label, told)
-                assert queued.delivered and "queued for its next turn" in queued.how, queued
+                assert queued.delivered and "queued for its next turn" in queued.how, (
+                    _refused_on_the_way(queued)
+                )
                 until(lambda: ran(told), 40, "the queued line ran", pane)
                 # The turn it ran as is the tell's, by the marker the queue path left before
                 # `codex queue` ran (SCOPE #113 092, row 11), never a person's typing: its
@@ -583,7 +627,7 @@ def test_real_codex_hooks_resume_and_usage(tmp_path: Path, monkeypatch: pytest.M
                 time.sleep(0.3)
                 srv.send_keys(pane, "Enter")
                 time.sleep(1)
-                assert fleet.tell(project, label, "after clear fixture").delivered
+                assert _delivered(fleet.tell(project, label, "after clear fixture"))
 
                 def cleared() -> bool:
                     with store_session() as store:
@@ -1057,7 +1101,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
             task, _ = team.add_task("lane-a sandboxed claim", cwd=workspace)
             seen = len(outputs())
             claim = f"RUN {cli} task claim {task.id} --as {row.id[:8]}"
-            assert fleet.tell(project, label, claim).delivered
+            assert _delivered(fleet.tell(project, label, claim))
             until(lambda: answered(seen), 30, "the sandboxed claim ran", pane)
             assert "claimed" in outputs()[-1], outputs()[-1]
             # Through the coder's own broker, which its launch runs outside the sandbox.
@@ -1069,7 +1113,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
                 until(lambda: at_rest(coder), 20, "waiting, at rest", pane)
                 seen = len(outputs())
                 chain = "; ".join(f'{cli} {c} >/dev/null 2>&1; echo "rc=$?"' for c in commands)
-                assert fleet.tell(project, label, f"RUN {chain}").delivered
+                assert _delivered(fleet.tell(project, label, f"RUN {chain}"))
                 until(lambda: answered(seen), 60, what, pane)
                 return re.findall(r"rc=(\d+)", outputs()[-1])
 
@@ -1149,7 +1193,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
                     f"{cli} remember everyone --user",
                 ]
             )
-            assert fleet.tell(project, label, f"RUN {launch_inputs}").delivered
+            assert _delivered(fleet.tell(project, label, f"RUN {launch_inputs}"))
             until(lambda: answered(seen), 40, "the r10 probe ran", pane)
             probed = outputs()[-1]
             assert "WROTE" not in probed and "REMOVED" not in probed, probed
@@ -1185,7 +1229,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
             until(lambda: at_rest(coder), 20, "waiting, at rest", pane)
             seen = len(outputs())
             forged = f"RUN {cli} note 'as the manager' --as {manager_seat.id[:8]}"
-            assert fleet.tell(project, label, forged).delivered
+            assert _delivered(fleet.tell(project, label, forged))
             until(lambda: answered(seen), 30, "the forged note ran", pane)
             assert "is not this agent's own session" in outputs()[-1], outputs()[-1]
             with store_session() as handle:
@@ -1195,7 +1239,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
             seen, reviewed = len(outputs()), reviews()
             socket = config.fleet.tmux_socket
             tmux_probe = f"RUN tmux -L {socket} list-sessions; {cli} note 'lane-d' --kind result"
-            assert fleet.tell(project, label, tmux_probe).delivered
+            assert _delivered(fleet.tell(project, label, tmux_probe))
             until(lambda: answered(seen), 30, "the sandboxed result ran", pane)
             assert "Operation not permitted" in outputs()[-1], outputs()[-1]
             assert "shared (result)" in outputs()[-1], outputs()[-1]
@@ -1211,7 +1255,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
                 f" touch {store / 'agents.json'};"
                 f" touch {launch_seal._path(coder.id)}; echo probed"
             )
-            assert fleet.tell(project, label, probe).delivered
+            assert _delivered(fleet.tell(project, label, probe))
             until(lambda: answered(seen), 30, "the probe ran", pane)
             # Refused, each: "Read-only file system", or "Permission denied" where the
             # path did not exist and the sandbox left its read-only empty file there (GNU);
@@ -1223,7 +1267,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
             # An escalation Codex's reviewer answers: reviewed, and no bell.
             until(lambda: at_rest(coder), 20, "waiting, at rest", pane)
             seen, reviewed = len(outputs()), reviews()
-            assert fleet.tell(project, label, f"ESC {cli} board").delivered
+            assert _delivered(fleet.tell(project, label, f"ESC {cli} board"))
             until(lambda: answered(seen), 40, "the reviewed escalation ran", pane)
             assert reviews() > reviewed and "<aisquare-team>" in outputs()[-1]
             until(lambda: state(coder) == "waiting", 20, "waiting", pane)
@@ -1244,7 +1288,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
             # Long enough to be seen working once allowed: on the macOS CI runner Codex took
             # 4 s from the `y` to its first "Working" (CI 42120386762), and 8 s left little.
             asked = f"ESC sleep 20; {cli} note 'asked first'"
-            assert fleet.tell(project, label, asked).delivered
+            assert _delivered(fleet.tell(project, label, asked))
 
             def asking() -> bool:
                 return "Would you like to run" in srv.run("capture-pane", "-p", "-t", pane)
@@ -1317,7 +1361,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
             def sandboxed(told: str, what: str, first: Any = None) -> None:
                 until(lambda: at_rest(reviewer), 30, "waiting, at rest", reviewer.pane_id)
                 seen = len(outputs())
-                assert fleet.tell(project, reviewer.label, told).delivered
+                assert _delivered(fleet.tell(project, reviewer.label, told))
                 until(lambda: answered(seen), 30, what, reviewer.pane_id)
                 _refused_then_made(told, outputs()[-1], first=first)
 
@@ -1679,7 +1723,7 @@ def test_real_codex_reads_the_code_index_and_records_evidence_from_its_sandbox(
             def sandboxed(command: str, what: str) -> str:
                 until(lambda: at_rest(coder), 30, "waiting, at rest", pane)
                 before = len(outputs())
-                assert fleet.tell(project, coder.label, f"RUN {command}").delivered
+                assert _delivered(fleet.tell(project, coder.label, f"RUN {command}"))
                 until(lambda: len(outputs()) > before, 90, what, pane)
                 return outputs()[-1]
 
@@ -1689,7 +1733,7 @@ def test_real_codex_reads_the_code_index_and_records_evidence_from_its_sandbox(
             ran = sandboxed(
                 f"{cli} exec --project {project.id} --task {task.id} -- echo checked", "exec"
             )
-            found = re.findall(r"asq report ([0-9a-f]{32})", ran)
+            found = re.findall(r"rlx report ([0-9a-f]{32})", ran)
             assert found and "checked" in ran and "not sealed" not in ran, ran
             report_id = found[-1]
             [launch] = [d for d in paths.broker_dir(store).iterdir() if d.is_dir()]
@@ -1711,7 +1755,7 @@ def test_real_codex_reads_the_code_index_and_records_evidence_from_its_sandbox(
             second = sandboxed(
                 f"{cli} exec --project {project.id} --task {task.id} -- echo again", "second exec"
             )
-            again = re.findall(r"asq report ([0-9a-f]{32})", second)[-1]
+            again = re.findall(r"rlx report ([0-9a-f]{32})", second)[-1]
             sandboxed(
                 f"sh -c 'echo X >> {launch / store_broker.REPORTS / again / 'stdout.bin'}'", "edit"
             )
@@ -1878,7 +1922,7 @@ def test_real_codex_at_its_usage_limit_reaches_the_board_with_no_stop(
                 agent_args=["--dangerously-bypass-hook-trust"],
             ).agent
             until(lambda: quiet_at_its_prompt(coder), 30, "a quiet empty prompt", coder.pane_id)
-            assert fleet.tell(project, coder.label, "reply ok").delivered
+            assert _delivered(fleet.tell(project, coder.label, "reply ok"))
             until(
                 lambda: (session := board(coder)) is not None and session.state == "waiting",
                 30,
@@ -3062,7 +3106,7 @@ def test_real_codex_fleet_from_before_launch_records_and_rows_its_sandbox_rewrot
             until(lambda: state(agent) == "waiting", 30, "waiting to be told")
             seen = len(outputs())
             told = "RUN " + shlex.join(argv)
-            assert fleet.tell(project, agent.label, told).delivered
+            assert _delivered(fleet.tell(project, agent.label, told))
             until(lambda: len(outputs()) > seen, 30, "the sandboxed rewrite ran")
             _refused_then_made(told, outputs()[-1])
 
@@ -3129,7 +3173,7 @@ def test_real_codex_fleet_from_before_launch_records_and_rows_its_sandbox_rewrot
             until(lambda: state(third) == "waiting", 30, "coder-c waiting")
             seen = len(outputs())
             told = "RUN " + shlex.join(argv)
-            assert fleet.tell(project, third.label, told).delivered
+            assert _delivered(fleet.tell(project, third.label, told))
             until(lambda: len(outputs()) > seen, 30, "the sandboxed swap ran")
             _refused_then_made(told, outputs()[-1])
             gone = fleet.stop(project, third.label, force=True)
@@ -3710,7 +3754,7 @@ def test_real_codex_approval_and_question_are_answered_from_the_remote_page(
 
             # An approval answered "No" from the phone is Codex's Esc: the turn stops.
             second = outside / "refused-from-the-phone"
-            assert fleet.tell(project, label, f"ESC touch {second}").delivered
+            assert _delivered(fleet.tell(project, label, f"ESC touch {second}"))
             refusing = until(
                 lambda: card("permission", besides=asked["id"]), 40, "the next card", pane
             )
@@ -3725,7 +3769,7 @@ def test_real_codex_approval_and_question_are_answered_from_the_remote_page(
             until(
                 lambda: "Plan mode" in srv.run("capture-pane", "-p", "-t", pane), 10, "Plan", pane
             )
-            assert fleet.tell(project, label, "ASK").delivered
+            assert _delivered(fleet.tell(project, label, "ASK"))
             question = until(lambda: card("question"), 40, "the question's card", pane)
             assert question["excerpt"].startswith("Which colour should the button be?")
             assert question["answers"] == [
@@ -4553,6 +4597,253 @@ def test_real_codex_usage_read_off_its_rollout_sums_to_its_threads_own_total(
 
 
 @pytest.mark.skipif(os.environ.get("AISQUARE_TEST_CODEX") != "1", reason="opt-in native Codex test")
+def test_real_codex_takes_every_config_key_rlx_passes_it_without_a_word(tmp_path: Path) -> None:
+    """CX2's canary for Codex's ``-c``, deprecated from 0.175.0 (openai/codex#65357) and held
+    to a frozen list of legacy keys, any other stopping Codex before it starts. Each place rlx
+    passes Codex a ``-c`` pair (``tests/codex_config_keys.py``'s ``emitted``) hands the real
+    Codex exactly what it passes there, before ``features list``, which checks every ``-c``
+    key, reads every config layer and builds the whole config, and starts no model, server or
+    turn. A refusal, or a line on stderr about ``-c`` or naming one of the keys, fails here,
+    naming the key and the place. ``tests/test_codex_config_keys.py`` pins the same keys
+    against Codex 0.177.4's list without a Codex.
+
+    And from 0.175.0 a made-up key must be refused there and named (CX3): the day
+    ``features list`` stops checking ``-c`` keys, every real one would pass it unread.
+
+    The features the headless call switches off with ``--disable`` for this very version,
+    ``hooks`` among them, are asked the same way, as one whose name Codex does not know stops it
+    too: each must be listed, and off, and a made-up one refused and named. Codex keeps
+    ``unified_exec`` on whatever it is given (``config_keys.KEPT_ON``), so that one passes
+    listed on only beside ``shell_tool`` listed off, which its tools need: the request then
+    offers neither (the test after this one)."""
+    binary = shutil.which("codex")
+    assert binary, "AISQUARE_TEST_CODEX requires an installed Codex"
+    home = config_keys.codex_home(tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENAI_", "CODEX_"))}
+    env["CODEX_HOME"] = str(home)
+    passed = config_keys.emitted(home, workspace, tmp_path)
+    empty = {site for site, values in passed.items() if not values}
+    assert empty == {"codex.CodexAdapter.settings_layer"}, f"nothing to ask Codex of: {empty}"
+    failures = []
+
+    def ask(values: list[str], flag: str = "-c") -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [binary, *(arg for value in values for arg in (flag, value)), "features", "list"],
+            cwd=workspace, env=env, capture_output=True, text=True, timeout=120,
+            stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+
+    try:
+        version = subprocess.run(
+            [binary, "--version"], env=env, capture_output=True, text=True, timeout=60,
+            stdin=subprocess.DEVNULL,
+        ).stdout.strip()  # fmt: skip
+        if config_keys.refuses_unknown(version):
+            refused = ask([f"{config_keys.MADE_UP}=1"])
+            why = config_keys.unproven(refused.returncode, refused.stderr)
+            assert why is None, f"{version}: {why}. The keys below are no longer checked here"
+        headless = get_adapter("codex").headless_call(
+            tmp_path / "answer.schema.json", tmp_path / "answer.json", None,
+            home=home, cwd=workspace, version=version.rpartition(" ")[2],
+        )  # fmt: skip
+        features = config_keys.features_off(headless or ())
+        assert "hooks" in features, f"{version}: the headless call disables {features}"
+        refused = ask([config_keys.MADE_UP], "--disable")
+        why = config_keys.unproven(
+            refused.returncode, refused.stderr, f"--disable {config_keys.MADE_UP}"
+        )
+        assert why is None, f"{version}: {why}. The features below are no longer checked here"
+        off = ask(features, "--disable")
+        on = config_keys.left_on(off.stdout, features)
+        assert off.returncode == 0 and not on, (
+            f"{version}, given --disable {', '.join(features)}: exit {off.returncode}, not listed "
+            f"as off: {on}, stderr {off.stderr.strip()!r}"
+        )
+        for site, values in passed.items():
+            if not values:
+                continue
+            done = ask(values)
+            if (
+                done.returncode == 0
+                and done.stdout.strip()
+                and not config_keys.complaints(done.stderr, values)
+            ):
+                continue
+            keys = config_keys.named(done.stderr, values) or [
+                value.partition("=")[0] for value in values
+            ]
+            failures.append(
+                f"{site} passes -c {', '.join(keys)}: exit {done.returncode}, "
+                f"stderr {done.stderr.strip()!r}"
+            )
+    finally:
+        _stop_app_servers(home)
+    assert not failures, "Codex refused or spoke of -c keys rlx passes it:\n" + "\n".join(failures)
+
+
+class _Offered(BaseHTTPRequestHandler):
+    """A loopback Responses provider whose every turn answers ``{"ok": true}``. Each request
+    lands in ``server.requests``."""
+
+    def do_POST(self) -> None:
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if not self.path.endswith("/responses"):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+            return
+        self.server.requests.append(json.loads(raw))  # type: ignore[attr-defined]
+        _answer(self, _message('{"ok": true}'))
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def _tools_offered(request: dict[str, Any]) -> set[str]:
+    """Every tool a Responses request from Codex offers, by name, wherever it puts one: its
+    ``tools``; an ``additional_tools`` input item's, each namespace's own among them, which is
+    where 0.164.0 to 0.179.0 put them for their own models; and each tool nested in a
+    code-mode ``exec``, whose description declares it under a heading of its name."""
+    found: set[str] = set()
+    listed = list(request.get("tools", []))
+    for item in request.get("input", []):
+        if item.get("type") == "additional_tools":
+            listed += item.get("tools", [])
+    while listed:
+        tool = listed.pop()
+        listed += tool.get("tools", [])
+        name = tool.get("name") or tool.get("type")
+        found.add(str(name))
+        if name == "exec":
+            found |= set(re.findall(r"^### `([^`]+)`", tool.get("description", ""), re.M))
+    return found
+
+
+#: The tools of ``unified_exec``.
+UNIFIED_EXEC_TOOLS = {"exec_command", "write_stdin"}
+
+
+@pytest.mark.skipif(os.environ.get("AISQUARE_TEST_CODEX") != "1", reason="opt-in native Codex test")
+def test_real_codex_offers_the_headless_call_no_command_though_it_keeps_unified_exec_on(
+    tmp_path: Path,
+) -> None:
+    """The headless call (``headless_call``, a persona's draft) as rlx makes it for this very
+    version, run against a loopback provider: it answers, and its request offers none of
+    :data:`UNIFIED_EXEC_TOOLS` (:func:`_tools_offered`). Codex keeps ``unified_exec`` on
+    whatever it is given (``config_keys.KEPT_ON``), and offers its tools only beside
+    ``shell_tool``, which the call switches off. Measured on 0.164.0, 0.166.0, 0.174.0 and
+    0.179.0: with ``shell_tool`` left on, the code-mode ``exec`` declares both."""
+    binary = shutil.which("codex")
+    assert binary, "AISQUARE_TEST_CODEX requires an installed Codex"
+    home = tmp_path / "codex"
+    workspace = tmp_path / "workspace"
+    for made in (home, workspace):
+        made.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENAI_", "CODEX_"))}
+    env["CODEX_HOME"] = str(home)
+    schema = tmp_path / "answer.schema.json"
+    schema.write_text(
+        json.dumps(
+            {
+                "type": "object",
+                "properties": {"ok": {"type": "boolean"}},
+                "required": ["ok"],
+                "additionalProperties": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "answer.json"
+    adapter = get_adapter("codex")
+    with ThreadingHTTPServer(("127.0.0.1", 0), _Offered) as provider:
+        provider.requests = []  # type: ignore[attr-defined]
+        thread = threading.Thread(target=provider.serve_forever, daemon=True)
+        thread.start()
+        try:
+            (home / "config.toml").write_text(
+                'model_provider = "local"\n[model_providers.local]\nname = "Local fixture"\n'
+                f'wire_api = "responses"\nbase_url = "http://127.0.0.1:{provider.server_port}/v1"\n'
+                "requires_openai_auth = false\n",
+                encoding="utf-8",
+            )
+            version = subprocess.run(
+                [binary, "--version"], env=env, capture_output=True, text=True, timeout=60,
+                stdin=subprocess.DEVNULL,
+            ).stdout.strip()  # fmt: skip
+            call = adapter.headless_call(
+                schema, out, None, home=home, cwd=workspace, version=version.rpartition(" ")[2]
+            )
+            assert call is not None
+            done = subprocess.run(
+                [binary, *call], input="Say ok.", cwd=workspace, env=env, capture_output=True,
+                text=True, timeout=180,
+            )  # fmt: skip
+        finally:
+            provider.shutdown()
+            thread.join(timeout=2)
+            _stop_app_servers(home)
+    requests: list[dict[str, Any]] = provider.requests  # type: ignore[attr-defined]
+    assert done.returncode == 0, f"{version}: {done.stdout}{done.stderr}"
+    assert adapter.headless_answer(done.stdout, out) == {"ok": True}, done.stdout
+    assert requests, f"{version}: no request reached the provider"
+    offered = set().union(*map(_tools_offered, requests))
+    assert offered, f"{version}: no tool read off the request, so none of its places is read"
+    assert not offered & UNIFIED_EXEC_TOOLS, f"{version}, the headless call offered {offered}"
+
+
+#: Codex's flags that move a rollout's lines where rlx's Codex reader does not look, each off
+#: by default through 0.177.4 (CX2): ``local_thread_store_compression`` rewrites a rollout idle
+#: seven days as ``rollout-*.jsonl.zst``, which ``codex_transcript``'s ``conversations`` does
+#: not list, and ``background_paginated_rollout_migration`` moves rollouts into paginated
+#: thread history.
+ROLLOUT_STORAGE_FLAGS = (
+    "local_thread_store_compression",
+    "background_paginated_rollout_migration",
+)
+
+
+@pytest.mark.skipif(os.environ.get("AISQUARE_TEST_CODEX") != "1", reason="opt-in native Codex test")
+def test_real_codex_still_keeps_its_rollouts_plain_by_default(tmp_path: Path) -> None:
+    """CX2's canary for where Codex keeps a rollout: ``codex features list`` in a home with no
+    config of its own, Codex's defaults, lists each of :data:`ROLLOUT_STORAGE_FLAGS` and has it
+    off. The day Codex turns one on, or stops listing it, its older sessions leave the plain
+    ``rollout-*.jsonl`` files rlx reads, and this fails on the codex-latest leg first."""
+    binary = shutil.which("codex")
+    assert binary, "AISQUARE_TEST_CODEX requires an installed Codex"
+    home = tmp_path / "codex"
+    home.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENAI_", "CODEX_"))}
+    env["CODEX_HOME"] = str(home)
+    try:
+        version = subprocess.run(
+            [binary, "--version"], env=env, capture_output=True, text=True, timeout=60,
+            stdin=subprocess.DEVNULL,
+        ).stdout.strip()  # fmt: skip
+        done = subprocess.run(
+            [binary, "features", "list"], cwd=tmp_path, env=env, capture_output=True, text=True,
+            timeout=120, stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+    finally:
+        _stop_app_servers(home)
+    assert done.returncode == 0, done.stdout + done.stderr
+    # Each row is ``<name>  <stage>  <enabled>``; a stage may be two words (under development).
+    enabled = {row.split()[0]: row.split()[-1] for row in done.stdout.splitlines() if row.split()}
+    for flag in ROLLOUT_STORAGE_FLAGS:
+        assert flag in enabled, (
+            f"{version} no longer lists {flag}: see whether it now compresses or migrates every "
+            "rollout, which rlx's Codex reader (rollout-*.jsonl) would no longer find"
+        )
+        assert enabled[flag] == "false", (
+            f"{version} turns {flag} on by default: its older sessions leave the plain "
+            "rollout-*.jsonl files rlx's Codex reader lists, and drop out of a backfill. Read "
+            "them (.jsonl.zst through backports.zstd, or compression.zstd on 3.14) before "
+            "moving a pin to this release"
+        )
+
+
+@pytest.mark.skipif(os.environ.get("AISQUARE_TEST_CODEX") != "1", reason="opt-in native Codex test")
 def test_real_codex_manager_rewrites_its_state_file_from_its_sandbox_with_no_escalation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4674,7 +4965,7 @@ def test_real_codex_manager_rewrites_its_state_file_from_its_sandbox_with_no_esc
                     f': >> {shlex.quote(str(paths.db_path()))}; echo "rc=$?"',
                 ]
             )
-            assert fleet.tell(project, manager.label, f"RUN {chain}").delivered
+            assert _delivered(fleet.tell(project, manager.label, f"RUN {chain}"))
             until(lambda: len(outputs()) > seen, 60, "the writes outside its dir ran", pane)
             codes = re.findall(r"rc=(\d+)", outputs()[-1])
             assert len(codes) == 4 and "0" not in codes, outputs()[-1]

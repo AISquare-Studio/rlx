@@ -23,6 +23,7 @@ it starts and to reopen — never pass — a UI task it could not open in a brow
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -130,7 +131,7 @@ def test_the_briefing_can_reach_past_the_head_of_the_review_pool() -> None:
     """
     text = " ".join(harness.role_cycle(ROLE, "abcd1234", fleet=unscoped))
     assert "HEAD of the review pool" in text
-    assert "aisquare board" in text and "by id" in text
+    assert "rlx board" in text and "by id" in text
 
 
 def test_the_briefing_does_not_claim_an_enforcement_it_does_not_have() -> None:
@@ -728,16 +729,19 @@ def test_doctor_parses_each_claude_json_once(
     (b / ".claude.json").write_text(json.dumps({"projects": {str(tmp_path): {}}}))
     config_dirs(a, b)
     reads: list[Path] = []
-    real = Path.read_text
 
-    def counting(self: Path, *args: Any, **kwargs: Any) -> str:
+    def counting(real: Any) -> Any:
         # Counted at the file, not at any helper: the whole finding is that two
         # helpers each read the same file through their own call.
-        if self.name == ".claude.json":
-            reads.append(self)
-        return real(self, *args, **kwargs)
+        def counted(path: Any, *args: Any, **kwargs: Any) -> Any:
+            if isinstance(path, Path) and path.name == ".claude.json":
+                reads.append(path)
+            return real(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", counting)
+        return counted
+
+    monkeypatch.setattr(Path, "read_text", counting(Path.read_text))
+    monkeypatch.setattr(os, "open", counting(os.open))  # how regular_files opens one
 
     check = diagnostics._check_browser_tools(tmp_path)
 
@@ -1005,7 +1009,7 @@ def test_the_register_hint_keeps_the_selected_target(
     explainability_service.store_api_key("wk-test")
     result = runner.invoke(app, ["explainability", "register", "--target", "prod"])
     assert result.exit_code == 0, result.output
-    assert "aisquare explainability register --target prod --role" in result.output
+    assert "rlx explainability register --target prod --role" in result.output
     assert "--target stg" not in result.output
 
 

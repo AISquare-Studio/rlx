@@ -492,7 +492,9 @@ def planned_move() -> Plan | None:
         )
     if layout == paths.NEW:
         old = Path.home() / paths.OLD_HOME_NAME
-        if not named and root.is_dir() and old.is_dir() and not old.is_symlink():
+        # ~/.aisquare the move's link to ~/.rlx is no second home: a junction on Windows
+        # without Developer Mode, which is_symlink says is none (JF1).
+        if not named and root.is_dir() and old.is_dir() and not _a_link(old):
             raise MigrationRefused(
                 f"both {paths.shown(old)} and {paths.shown(root)} are here: rlx uses "
                 f"{paths.shown(root)}, and {paths.shown(old)} is left as it is"
@@ -1701,7 +1703,7 @@ def resume_line(pause: Pause, agent: PausedAgent) -> str:
     whether its step was cut (:attr:`PausedAgent.cut`), and what it was waiting on when it was
     (:attr:`PausedAgent.waiting_on`): never "Nothing was cut" for one paused at a question or a
     draft, which nobody answered and nobody sent."""
-    check = "check it (re-read `aisquare board` and `git status`) and redo it if it did not"
+    check = f"check it (re-read `{prog.word()} board` and `git status`) and redo it if it did not"
     if agent.waiting_on == "question":
         return (
             f"You are {agent.label}: rlx paused you at {pause.at}, in the middle of a step, to "
@@ -1722,7 +1724,7 @@ def resume_line(pause: Pause, agent: PausedAgent) -> str:
         return (
             f"You are {agent.label}: rlx paused you at {pause.at}, in the middle of a step, to "
             "move its home, and has resumed your session after the move. That step may not "
-            "have finished: check it (re-read `aisquare board` and `git status`) and redo it "
+            f"have finished: check it (re-read `{prog.word()} board` and `git status`) and redo it "
             "if it did not, then carry on where you left off."
         )
     return (
@@ -2886,7 +2888,7 @@ def _link_old_home(journal: Journal) -> None:
     if journal.named:
         return
     old, new = Path(journal.old_root), Path(journal.new_root)
-    if os.path.lexists(old) and (old.is_symlink() or _a_junction(old)):
+    if os.path.lexists(old) and _a_link(old):
         journal.linked = True
         return
     if os.path.lexists(old):
@@ -2910,9 +2912,16 @@ def _link_old_home(journal: Journal) -> None:
     journal.linked = True
 
 
-def _a_junction(path: Path) -> bool:
-    is_junction = getattr(os.path, "isjunction", None)
-    return bool(is_junction(path)) if is_junction is not None else False
+def _a_link(path: Path) -> bool:
+    """Whether ``path`` is a symbolic link or a Windows junction, by its own ``lstat``
+    (:func:`paths.is_link_or_junction`): what :func:`_link_old_home` leaves at ``~/.aisquare``,
+    a junction where Windows makes no symbolic link (no Developer Mode). A junction is told by
+    its reparse tag, which Python 3.11's ``lstat`` has too, where ``os.path.isjunction`` is
+    3.12's (JF1). ``False`` where it cannot be looked at, as ``os.path.islink`` says."""
+    try:
+        return paths.is_link_or_junction(os.lstat(path))
+    except (OSError, ValueError):
+        return False
 
 
 def _make_junction(target: Path, link: Path) -> bool:
@@ -3038,9 +3047,12 @@ def _roll_back_move(journal: Journal | None = None) -> bool:
 
 
 def _undo_link(journal: Journal) -> None:
-    """The link ``~/.aisquare`` → ``~/.rlx`` removed, when the move made it."""
+    """The link ``~/.aisquare`` → ``~/.rlx`` removed, when the move made it: one the journal
+    says it made, or, after a crash between making it and writing that down, the link or
+    junction (:func:`_a_link`) at ``~/.aisquare`` once the root was renamed. ``os.unlink``
+    removes a junction as it does a link (JF1)."""
     old_root = Path(journal.old_root)
-    if journal.linked or (not journal.named and journal.flipped and old_root.is_symlink()):
+    if journal.linked or (not journal.named and journal.flipped and _a_link(old_root)):
         with contextlib.suppress(FileNotFoundError):
             old_root.unlink()
         journal.linked = False
@@ -3177,7 +3189,8 @@ def cache_size() -> int:
     """How many bytes this home's cache holds (``paths.cache_dir``): regenerable, so the move
     offers to drop it (the owner's brief, must-handle 5). Links are not followed."""
     total = 0
-    for directory, _dirs, files in os.walk(paths.cache_dir()):
+    for directory, dirs, files in os.walk(paths.cache_dir()):
+        dirs[:] = paths.own_folders(directory, dirs)
         for name in files:
             with contextlib.suppress(OSError):
                 total += os.lstat(os.path.join(directory, name)).st_size

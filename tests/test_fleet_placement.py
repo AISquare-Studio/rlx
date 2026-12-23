@@ -141,8 +141,7 @@ ACTS: dict[str, dict[str, str]] = {
             "ever to END that row: a sandbox that wrote it could end its row itself"
         ),
         "type_then_enter": (
-            "types into the pane its caller names: a placed pane's "
-            "(`PlacedPane.type_then_enter`), or the pane of an agent a listing placed "
+            "types into the pane its caller names: the pane of an agent a listing placed "
             "(Remote's paste, its row through `placed_row`)"
         ),
         "pane_is_the_agent": (
@@ -251,6 +250,10 @@ MINTS: dict[tuple[str, str], str | None] = {
     ("_indexed_sessions", "PlacedSession"): "place.session_id",
     ("_legacy_panes", "PlacedPane"): "place.pane_id",
     ("_recordless_pane", "PlacedPane"): "window.pane_id",
+    # The window of a start that was cut off before its row (QR1): listed by tmux in an `asq-`
+    # session of today's server, its command naming a launch record whose starting process is
+    # gone (`launch_seal.starter_gone`). The store only ever spares one.
+    ("_windows_of", "PlacedPane"): "window.pane_id",
     ("PlacedPane.holding_session", "PlacedSession"): "session_id",
     ("_listed_session", "PlacedSession"): "name",
     ("_address", "_Address"): None,

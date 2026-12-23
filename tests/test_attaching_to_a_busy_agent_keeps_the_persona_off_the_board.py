@@ -173,6 +173,7 @@ def test_whatever_keeps_the_briefing_from_being_typed_nothing_is_filed_in_its_pl
     _board_session(agent, obstacle if obstacle in ("working", "attention") else "waiting")
     if obstacle == "tmux":
         tmux.set_command(agent.pane_id, "claude")
+        tmux.draws_box = True  # at Claude Code's box, where tmux is what fails (GS1)
         tmux.fail_input = True
 
     receipt = fleet_service.attach_persona(project, "coder-1", "skeptic")

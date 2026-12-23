@@ -79,6 +79,7 @@ def tmux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeTmux:
 
 @pytest.fixture
 def fleet(tmux: FakeTmux, tmp_path: Path) -> Fleet:
+    tmux.draws_box = tmux.box_at_once = True  # each at its idle box: a stop types /exit there
     alpha, beta = _project(tmp_path, "alpha"), _project(tmp_path, "beta")
     agents: dict[str, FleetAgent] = {}
     for project, name in ((alpha, "alpha"), (beta, "beta")):

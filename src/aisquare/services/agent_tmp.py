@@ -186,14 +186,17 @@ def prepare(
 
 def _make(directory: Path) -> None:
     """``directory`` and the root above it, each a real directory of this user's, ``0700``.
-    A link, a file or someone else's directory in either place is refused (``OSError``)."""
+    A link, a Windows junction, a file or someone else's directory in either place is refused
+    (``OSError``). A junction's ``lstat`` is a directory's, so a check of ``S_ISDIR`` alone
+    took one for the folder, and the agent's temp folder was where it leads
+    (:func:`paths.is_folder_of_its_own`, JF2)."""
     directory.parent.parent.mkdir(parents=True, exist_ok=True)  # the home
     for each in (directory.parent, directory):
         with contextlib.suppress(FileExistsError):
             each.mkdir(mode=0o700)
         info = each.lstat()
-        if not stat.S_ISDIR(info.st_mode):
-            raise OSError(f"{each} is not a directory of its own (a link or a file)")
+        if not paths.is_folder_of_its_own(info):
+            raise OSError(f"{each} is not a directory of its own (a link, a junction or a file)")
         getuid = getattr(os, "getuid", None)
         if getuid is not None and info.st_uid != getuid():
             raise OSError(f"{each} belongs to another user")
@@ -243,10 +246,13 @@ def ended_dirs(store: ContextStore | None = None, *, now: datetime | None = None
 
 
 def _real_dir(path: Path) -> bool:
+    """A folder of its own: never a link, nor a Windows junction, whose ``lstat`` is a
+    folder's (:func:`paths.is_link_or_junction`, JF1)."""
     try:
-        return stat.S_ISDIR(path.lstat().st_mode)
+        info = path.lstat()
     except OSError:
         return False
+    return stat.S_ISDIR(info.st_mode) and not paths.is_link_or_junction(info)
 
 
 def _agent_gone(
@@ -267,6 +273,18 @@ def _agent_gone(
     except OSError:
         return False
     return now - made >= ORPHAN_AGE
+
+
+def fleet_agent_gone(key: str, row: FleetAgent, now: datetime) -> bool:
+    """Whether the fleet agent ``key`` was minted for has ended for good: ``row``, its newest,
+    ended, not paused, at least :data:`GRACE` ago (a hand-over's or a restart's replacement
+    has the key by then), and its process runs no more."""
+    owner = read_owner(key)
+    if owner is not None and (owner.kind != "fleet" or _owner_runs(owner)):
+        return False
+    if row.ended_at is None or row.paused_at is not None:
+        return False
+    return now - row.ended_at >= GRACE
 
 
 def _owner_runs(owner: Owner) -> bool:
@@ -298,7 +316,9 @@ def sweep_ended(store: ContextStore | None = None, *, now: datetime | None = Non
 def remove_dir(directory: Path) -> bool:
     """Remove one agent directory and its owner record: only a real directory directly under
     ``<home>/tmp`` whose name is a key. What the agent left read-only is made writable first
-    (never through a link), so nothing stays behind for good. Whether it is gone."""
+    (never through a link or a junction), so nothing stays behind for good. ``shutil.rmtree``
+    never goes through one either: it removes a link or junction it meets, never what it
+    points at. Whether it is gone."""
     root = paths.agent_tmp_root()
     if directory.parent != root or not is_key(directory.name) or not _real_dir(directory):
         return False
@@ -313,17 +333,32 @@ def remove_dir(directory: Path) -> bool:
 def _writable_within(top: Path) -> None:
     """Give this user write and search on every directory under ``top``, and write on every
     file on Windows (where a read-only file cannot be deleted), before removal. A link is
-    never followed nor changed: ``os.walk`` does not descend into one, and each is skipped."""
+    never followed nor changed, nor is a Windows junction (:func:`paths.is_link_or_junction`):
+    each is skipped, and the walk never goes into one, so nothing outside ``top`` is touched.
+    ``os.walk(followlinks=False)`` alone would go into a junction: it asks ``islink``, which
+    says a junction is none (JF1)."""
+
+    def linked(path: str) -> bool:
+        try:
+            return paths.is_link_or_junction(os.lstat(path))
+        except OSError:
+            return True  # what cannot be looked at is not changed
+
+    def change(path: str, mode: int) -> None:
+        with contextlib.suppress(OSError):
+            os.chmod(path, mode)
 
     def own(path: str, mode: int) -> None:
-        with contextlib.suppress(OSError):
-            if not os.path.islink(path):
-                os.chmod(path, mode)
+        if not linked(path):
+            change(path, mode)
 
-    own(str(top), stat.S_IRWXU)
+    if linked(str(top)):
+        return
+    change(str(top), stat.S_IRWXU)
     for here, dirs, files in os.walk(top, followlinks=False):
-        for name in dirs:
-            own(os.path.join(here, name), stat.S_IRWXU)
+        dirs[:] = [name for name in dirs if not linked(os.path.join(here, name))]
+        for name in dirs:  # each looked at just above
+            change(os.path.join(here, name), stat.S_IRWXU)
         if sys.platform == "win32":
             for name in files:
                 own(os.path.join(here, name), stat.S_IREAD | stat.S_IWRITE)

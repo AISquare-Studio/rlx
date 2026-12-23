@@ -36,6 +36,7 @@ from typing import Literal, Protocol
 from pydantic import TypeAdapter, ValidationError
 
 from aisquare.core import agents as agent_core
+from aisquare.core import file_events as file_events_core
 from aisquare.core import program, selfcli
 from aisquare.core.agent_adapters import adapters, default_adapter, get_adapter
 from aisquare.core.agent_adapters.mcp_servers import DEVTOOLS_COMMAND, DEVTOOLS_NAME
@@ -428,6 +429,8 @@ def onboard(
             "nothing was registered that we can name"
         )
     project = report.project
+    if project is None:  # init registers nothing only under --no-project, never passed here
+        return failed("init exited 0 but registered no project")
     verb = "already initialized" if report.already_initialized else "initialized"
     say(f"✓ {verb} — project {project.id} at {project.root}")
     for note in report.notes:
@@ -530,6 +533,12 @@ PANE_FIXES: tuple[_PaneFix, ...] = (
 )
 
 
+FREE_FILE_EVENTS: tuple[str, ...] = ("free", "file-events")
+"""*Free it* on the Doctor's ``file events`` row (FS1): macOS's file-event service restarted,
+behind macOS's own administrator dialog (``services.file_events.free``). Not a command of
+rlx's: an agent could run one, and the dialog is only ever the person's to ask for."""
+
+
 #: The doctor hints that become buttons. ``init`` is deliberately absent — from
 #: the UI that is the Onboard flow, not a fix. Extending this table is the whole review
 #: surface for "what can one click run".
@@ -561,8 +570,10 @@ KNOWN_FIXES: tuple[_KnownFix, ...] = (
     _KnownFix(
         "fleet switch", ("fleet", "switch"), "machine", valued=frozenset({"--project"}), label=True
     ),
-    # The watcher (the fleet-watcher row): stopped first when it stopped looking, then started
-    # in the fleet's own tmux, where it outlives asq.
+    # The watcher (the fleet-watcher row), when it stopped looking or keeps a release from before
+    # an update: stopped and started in the fleet's own tmux, where it outlives asq, in one
+    # press. In two, the first made the row pass, and the second was no longer there.
+    _KnownFix("watch --restart", ("watch", "--restart"), "machine"),
     _KnownFix("watch --stop", ("watch", "--stop"), "machine"),
     _KnownFix("watch --detach", ("watch", "--detach"), "machine"),
     # rlx's service (the service row, SV1): started in the background, through the OS where it
@@ -614,11 +625,17 @@ class FixCommand:
     """A pane fix whose ``argv`` is another tool's whole command, not ours."""
     quiet: bool = False
     """Offered on an OK row (``DoctorCheck.offer``): an improvement, never a problem."""
+    in_app: bool = False
+    """asq does it itself (:data:`FREE_FILE_EVENTS`): there is no command of ours for it, so
+    ``argv`` only names it, and nothing but a person's click runs it."""
 
     @property
     def label(self) -> str:
         """The command as the fix it came from prints it, quoted for this shell, with the word
-        hints start with (``core.program.words``); another tool's as it is."""
+        hints start with (``core.program.words``); another tool's as it is; what asq does
+        itself by its title, as it has no command."""
+        if self.in_app:
+            return self.title
         if self.foreign:
             return command_line(list(self.argv))
         return program.words(*self.argv)
@@ -644,12 +661,16 @@ class FixCommand:
             return "Fix what the checks can"
         if head == ("fleet", "switch"):
             return f"Move {self.argv[-1]} to an account with room"
+        if self.argv == ("watch", "--restart"):
+            return "Restart the watcher"
         if self.argv == ("watch", "--stop"):
             return "Stop the watcher"
         if self.argv == ("watch", "--detach"):
             return "Start the watcher"
         if self.argv == ("service", "start"):
             return f"Start {PRODUCT_NAME}'s service"
+        if self.argv == FREE_FILE_EVENTS:
+            return "Free it"
         if self.pane:
             for known in PANE_FIXES:
                 if known.command == self.argv:
@@ -771,6 +792,17 @@ def fix_commands(checks: Iterable[DoctorCheck]) -> list[FixCommand]:
                     quiet=ok,
                 )
             )
+    fixes.extend(
+        FixCommand(
+            check=check.name,
+            argv=FREE_FILE_EVENTS,
+            scope="machine",
+            source=check.fix or "",
+            in_app=True,
+        )
+        for check in checks
+        if check.name == file_events_core.CHECK and check.status is not CheckStatus.ok
+    )
     panes = pane_available()
     for check in checks:
         if not panes:  # no pane can open here: no button that would only fail
@@ -859,6 +891,11 @@ def apply_fix(fix: FixCommand, cwd: Path | None, *, run: Runner = selfcli.run) -
         )
     if fix.pane:
         return FixResult(fix=fix, returncode=None, reason="it runs in a pane of its own, in rlx")
+    if fix.in_app:
+        from aisquare.services import file_events
+
+        why = file_events.free()
+        return FixResult(fix=fix, returncode=0 if why is None else None, reason=why)
     result, asked = _invoke(run, ["--json", *fix.argv], cwd)
     if result is None:
         return FixResult(fix=fix, returncode=None, reason=asked)

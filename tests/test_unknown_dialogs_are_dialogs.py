@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -73,6 +74,8 @@ BUSY = {
     "working-mid-turn": shots.REAL_WORKING,
     "a-list-mid-turn": shots.MID_TURN_LIST,
     "working-quoting-a-chooser": shots.WORKING_QUOTING,
+    "working-quoting-2-1-341s-lower-case-words": shots.WORKING_QUOTING_2_1_341,
+    "a-reply-quoting-2-1-341s-lower-case-words-over-the-box": shots.REPLY_QUOTING_2_1_341,
     "idle": shots.REAL_IDLE,
 }
 """Screens that are no dialog, however much they look like one."""
@@ -387,10 +390,37 @@ def test_a_pane_still_printing_is_not_read_and_one_read_holds_until_it_prints_ag
     assert tmux.captured.count(agent.pane_id) == 2, "read again once it printed"
 
 
+@pytest.mark.parametrize("side", ["width", "height"])
+def test_a_resized_pane_s_dialog_is_read_again_though_it_printed_nothing(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+    side: str,
+) -> None:
+    """A resize lays the screen out anew and is no output: tmux's activity time does not move
+    (``test_a_real_tmux_says_both_in_one_listing``). A dialog cut off by a small pane, and so
+    read as none, is seen once the pane is larger, whichever side grew (#104)."""
+    agent = _held(tmux, project, ["?", ""])
+    _later(monkeypatch, QUIET)
+    assert [fleet_service.list_agents(project)[0].state for _ in range(2)] == ["waiting"] * 2
+    assert tmux.captured.count(agent.pane_id) == 1, "the premise: read once, as no dialog"
+
+    printed, facts = tmux.output_at[agent.pane_id], tmux.facts[agent.pane_id]
+    tmux.screens[agent.pane_id] = list(shots.TEACH_AUTO_MODE)
+    grown = {side: getattr(facts, side) + 20}
+    tmux.facts[agent.pane_id] = replace(facts, **grown)
+
+    assert [fleet_service.list_agents(project)[0].state for _ in range(2)] == ["attention"] * 2
+    assert tmux.output_at[agent.pane_id] == printed, "it printed nothing"
+    assert tmux.captured.count(agent.pane_id) == 2, "one look at each size"
+
+
 def _pickers() -> dict[str, list[str]]:
     """Every real capture of a Claude Code picker the suite holds (``fixtures/agent_screens``:
     ``/model``, ``/config``, ``/resume``, ``/permissions``, ``/hooks``, ``/memory``,
-    ``/status``, ``/theme`` and ``/help``, 2.1.318 and 2.1.327, 50x12 to 120x40), by a short
+    ``/status``, ``/theme`` and ``/help``, 2.1.318 and 2.1.327, 50x12 to 120x40; and CI's
+    ``/config`` and ``/hooks`` of 2.1.341, whose key hints are lower case, CC1), by a short
     id: what the person opens with a slash command."""
     found: dict[str, list[str]] = {}
     for n, (what, rows) in enumerate(_captures().items(), start=1):
@@ -403,10 +433,11 @@ def _pickers() -> dict[str, list[str]]:
 PICKERS = _pickers()
 
 
-def test_the_suite_holds_29_real_picker_captures_and_the_reader_names_each() -> None:
-    """The premise of the two below (review of #774: 29 of 29 flipped): each picker is a
-    dialog a typed line must not go into, and none is one Claude Code put up by itself."""
-    assert len(PICKERS) == 29
+def test_the_suite_holds_31_real_picker_captures_and_the_reader_names_each() -> None:
+    """The premise of the two below (review of #774: 29 of 29 flipped; 2.1.341's two since,
+    CC1): each picker is a dialog a typed line must not go into, and none is one Claude Code
+    put up by itself."""
+    assert len(PICKERS) == 31
     for rows in PICKERS.values():
         assert claude_screen.modal_showing(rows) is not None
         assert claude_screen.raised_dialog(rows) is None
@@ -450,8 +481,12 @@ def test_a_picker_the_person_opened_is_no_need_and_rings_no_bell(
 
 
 def _asks_with_a_yes(rows: Sequence[str]) -> bool:
+    """A chooser with a Yes among its options, as the fleet reads one (``_asked_of_the_person``):
+    the yes the captain may press, or (CC1) a first Yes that says more than this one call."""
     asked = claude_screen.prompt_showing(rows)
-    return asked is not None and asked.shape == "chooser" and asked.yes_key is not None
+    if asked is None or asked.shape != "chooser":
+        return False
+    return asked.yes_key is not None or asked.yes_option is not None
 
 
 PERMISSION_CHOOSERS = {what: rows for what, rows in _captures().items() if _asks_with_a_yes(rows)}
@@ -465,7 +500,13 @@ A_YES_WORDED_ANEW = [
     " Esc to cancel",
 ]
 """A chooser whose one Yes says more than "Yes": a Yes is read by its first word, so no wording
-of it the suite has not seen yet turns a question into no need (the manager on #7996)."""
+of it the suite has not seen yet turns a question into no need (the manager on #7996). It is
+none the captain presses (CC1): it is the person's, a need all the same."""
+A_YES_WORDED_ANEW_UNDER_AN_EDGE = [shots.A_YES_CHOOSER_UNDER_AN_EDGE[0], *A_YES_WORDED_ANEW]
+"""Made up (CC1): :data:`A_YES_WORDED_ANEW` under a panel's edge, as
+``shots.A_YES_CHOOSER_UNDER_AN_EDGE`` is drawn (#7998). No yes the captain may press, and a
+question all the same, read by its first Yes as drawn (``ScreenPrompt.yes_option``): never a
+picker the person opened."""
 
 MCP = claude_screen.MCP_SERVERS_SAID
 THEME = claude_screen.FIRST_RUN_THEME_SAID
@@ -588,6 +629,9 @@ ASKED_BEFORE_ANY_HOOK = {
     "(reconstructed) 'Yes, allow all edits during this session'": shots.ALLOW_ALL_EDITS,
     "(made up) a dialog rlx knows nothing of": shots.A_DIALOG_NOBODY_KNOWS,
     "(made up) a chooser with a Yes under a panel's edge": shots.A_YES_CHOOSER_UNDER_AN_EDGE,
+    "(made up) a chooser whose one Yes says more, under a panel's edge": (
+        A_YES_WORDED_ANEW_UNDER_AN_EDGE
+    ),
     "(made up) a dialog rlx knows nothing of under a stray edge": (
         shots.A_DIALOG_NOBODY_KNOWS_UNDER_A_STRAY_EDGE
     ),
@@ -601,36 +645,40 @@ ASKED_BEFORE_ANY_HOOK = {
 }
 """What still needs the person before an agent's first hook (``fleet._start_dialog``): any
 dialog its screen names but a picker the person opened (RA9b). A question Claude Code asks (its
-5 permission choosers, and one whose Yes is worded anew), the RA9 dialogs it puts up by itself,
+7 permission choosers, and one whose Yes is worded anew), the RA9 dialogs it puts up by itself,
 its folder-trust question, its questions at its start (:data:`START_QUESTIONS`), and a dialog
 rlx knows nothing of: unknown defaults to a need. The screens marked so are RECONSTRUCTED (the
 tester of #805's) or made up, not captured."""
 
 
-def test_the_choosers_with_a_yes_are_its_five_permission_choosers_and_no_picker() -> None:
+def test_the_choosers_with_a_yes_are_its_seven_permission_choosers_and_no_picker() -> None:
     """The premise of the two below (RA9b): the captures that ask with a Yes are the suite's
-    five permission choosers, and no picker asks so (``/model``'s models say no Yes; the rest
-    are no chooser at all)."""
-    assert len(PERMISSION_CHOOSERS) == 5, list(PERMISSION_CHOOSERS)
+    seven permission choosers (2.1.341's two since, CC1), and no picker asks so (``/model``'s
+    models say no Yes; the rest are no chooser at all)."""
+    assert len(PERMISSION_CHOOSERS) == 7, list(PERMISSION_CHOOSERS)
     for what in PERMISSION_CHOOSERS:
         assert "permission chooser" in what or "first option is No" in what, what
     for picker, rows in PICKERS.items():
         assert not _asks_with_a_yes(rows), picker
     assert _asks_with_a_yes(A_YES_WORDED_ANEW), "a Yes worded anew is still one"
+    for rows in (A_YES_WORDED_ANEW, A_YES_WORDED_ANEW_UNDER_AN_EDGE):
+        asked = claude_screen.prompt_showing(rows)
+        assert asked is not None and asked.yes_key is None, "none the captain presses (CC1)"
+        assert _asks_with_a_yes(rows)
 
 
 def test_a_picker_is_told_by_its_panel_edge_or_one_of_the_two_shapes_with_none() -> None:
     """RA9b (MAJOR 1, ruled on #8169): before an agent's first hook, any dialog the reader names
-    is a need but a picker the person opened (``claude_screen.picker_opened``). 27 of the 29
+    is a need but a picker the person opened (``claude_screen.picker_opened``). 29 of the 31
     real picker captures show the panel's edge; the other two are 2.1.318's ``/config``
     scrolled past it and the model picker's ``Select a model``. Every capture is a picker for
-    it exactly when it is one of the 29, and none is a question at Claude Code's start."""
+    it exactly when it is one of the 31, and none is a question at Claude Code's start."""
     edged = [
         what
         for what, rows in PICKERS.items()
         if any(claude_screen.PANEL_EDGE.match(row) for row in claude_screen.strip_escapes(rows))
     ]
-    assert len(edged) == 27, edged
+    assert len(edged) == 29, edged
     edgeless = {what: PICKERS[what] for what in PICKERS if what not in edged}
     assert any(rows == shots.MODEL_PICKER for rows in edgeless.values()), edgeless
     assert any("↑ to tabs" in rows[-1] for rows in edgeless.values()), edgeless
@@ -682,7 +730,7 @@ def test_a_dialog_under_a_stray_edge_or_title_in_the_transcript_is_no_picker(scr
 
 
 def test_every_real_picker_stays_one_under_a_stray_row_and_over_a_rule_left_under_it() -> None:
-    """RA9c: each of the 29 real picker captures is still a picker under a transcript holding a
+    """RA9c: each of the 31 real picker captures is still a picker under a transcript holding a
     stray edge or a lone ``Select model`` row and a reply (a picker's panel holds no transcript
     row, so the reply is above it). NIT 2 (the tester of #805, seq 8337): and over a rule left on
     its last row, as 2.1.318 leaves the top rule of the box a dialog was drawn over (its
@@ -721,10 +769,11 @@ def test_every_real_picker_stays_one_with_a_row_wrapped_before_one_of_its_dots()
     status line, the transcript's, and the panel's edge above it as the transcript's too: 13 of
     the 29 real pickers, re-wrapped at the widths that do so, read no picker, a need before the
     first hook, where RA9b read them right. A ``·`` is the transcript's only as a live spinner,
-    so each real picker stays one, any one of its rows wrapped before any one of its dots: 61
-    wraps of 24 pickers (the other five have no dot off their edge)."""
+    so each real picker stays one, any one of its rows wrapped before any one of its dots: 66
+    wraps of 26 pickers (the other five have no dot off their edge; 2.1.341's ``/config`` and
+    ``/hooks`` added five, CC1)."""
     wrapped = {what: _wrapped_before_a_dot(rows) for what, rows in PICKERS.items()}
-    assert (sum(map(len, wrapped.values())), sum(map(bool, wrapped.values()))) == (61, 24)
+    assert (sum(map(len, wrapped.values())), sum(map(bool, wrapped.values()))) == (66, 26)
     for what, screens in wrapped.items():
         for rows in screens:
             assert claude_screen.picker_opened(rows), (what, rows)
@@ -957,7 +1006,7 @@ def test_a_quiet_turn_s_tick_takes_one_capture_for_both_reads(
 ) -> None:
     """Review of #774, NIT 4: a quiet ``working`` row is asked whether its box is idle (#123)
     and whether a dialog Claude Code put up holds it (RA9). One capture serves both on a
-    tick, and the dialog read is not taken again while the pane prints nothing."""
+    tick, and neither read is taken again while the pane prints nothing (#104)."""
     agent = _coder(project)
     _board_session(agent, "working")
     tmux.set_command(agent.pane_id, "claude")
@@ -967,7 +1016,7 @@ def test_a_quiet_turn_s_tick_takes_one_capture_for_both_reads(
     assert fleet_service.list_agents(project)[0].state == "attention"
     assert tmux.captured.count(agent.pane_id) == 1, "one capture for both reads"
     assert fleet_service.list_agents(project)[0].state == "attention"
-    assert tmux.captured.count(agent.pane_id) == 2, "the idle read's; the dialog read held"
+    assert tmux.captured.count(agent.pane_id) == 1, "and neither again: nothing was printed"
 
 
 def test_the_session_rating_survey_over_a_ready_box_is_no_need(

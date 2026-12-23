@@ -248,13 +248,14 @@ def _choose(
 
 def test_app_settings_shows_the_tick_as_the_third_prefer_and_picking_by_room() -> None:
     """On, with ``pick = "default"`` stored: *prefer* shows the tick and *launches pick* shows
-    the room, what launches do. Another prefer ticks it off; Undo puts all three back."""
+    the room, what launches do. Another prefer ticks it off, kept in the file as the person's
+    choice (CF1); Undo puts all three back."""
     settings_service.set_value("accounts.pick", "default")
     settings_service.set_auto_usage(True)
     seen = drive_form(_choose("accounts-prefer", "reset-soonest"))
     assert seen["opened"] == ("auto", "headroom")
     assert seen["chosen"] == (
-        {"pick": "default", "prefer": "reset-soonest"},
+        {"pick": "default", "prefer": "reset-soonest", "auto_usage": False},
         ("reset-soonest", "default"),
     )
     assert seen["said"] == "Saved under the line, prefer · Undo: ctrl+z"
@@ -265,7 +266,7 @@ def test_app_settings_the_default_account_ticks_it_off_and_undo_ticks_it_on() ->
     settings_service.set_auto_usage(True)
     seen = drive_form(_choose("accounts-pick", "default"))
     assert seen["opened"] == ("auto", "headroom")
-    assert seen["chosen"] == ({"pick": "default"}, ("priority", "default"))
+    assert seen["chosen"] == ({"pick": "default", "auto_usage": False}, ("priority", "default"))
     assert seen["undone"] == ({"auto_usage": True}, ("auto", "headroom"))
 
 

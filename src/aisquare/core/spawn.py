@@ -56,6 +56,10 @@ otherwise inherit a live identity:
     our own. A background worker of ours is not an agent session and has no
     business wearing one's identity; it also outlives the pane whose hook
     started it, which is the whole point of detaching it.
+  * ``services/bedrock_bridge/lifecycle.py::_spawn`` — an Amazon Ergo slot's
+    local bridge to Bedrock, detached. It talks to a model on Claude Code's
+    behalf but is no session: one bridge serves every agent on the slot and
+    outlives each, so it wears no agent's identity.
   * ``services/claude_accounts.py::_run_token_refresh`` — ``claude mcp get``
     of a server no one has, on an account whose token went stale: Claude
     Code's own startup refreshes the token. No model request; a chore on the
@@ -86,6 +90,10 @@ narrowing their environment would be change without a reason:
   * ``core/clipboard.py::write`` — the platform's clipboard tool (``pbcopy``,
     ``clip.exe``, ``wl-copy``, ``xclip``, ``xsel``), handed a copy's text on
     stdin. No model.
+  * ``core/clipboard.py::_run_picture`` — the same for a picture (``osascript``,
+    PowerShell, ``wl-copy``, ``xclip``): the share card's PNG. No model.
+  * ``core/folders.py::_run_show`` — ``open -R``, ``explorer /select`` or ``xdg-open``:
+    the file manager on a picture the person saved. No model.
   * ``core/clipboard.py::_ask`` — ``tmux show-environment SSH_CONNECTION`` in the
     user's own tmux, and ``ps`` for this process's ancestors: whether the session
     is remote. Strings, no model.
@@ -101,11 +109,21 @@ narrowing their environment would be change without a reason:
     A listing, no model.
   * ``core/instance_scan.py::_environment`` — ``ps -E -p <pid>`` on macOS and the BSDs: one
     such asq's ``AISQUARE_HOME``/``HOME``, whether it runs on this home (#21). No model.
-  * ``core/process_table.py::ps_text`` — ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=``: every
-    process at once, for ``fleet top`` and asq's Agent resources page. A listing, no model.
-  * ``core/file_events.py::_ps`` — ``ps -A -o rss=,comm=`` on macOS: the resident size of
-    the file-event service, fseventsd, for the Doctor, a busy hold's reason and the watcher
-    (#92). A listing, no model.
+  * ``core/process_table.py::ps_text`` — ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,state=,comm=``:
+    every process at once, for ``fleet top``, asq's Agent resources page, a stopped agent's tree
+    (``services.suspended``) and auto-stop's look for an agent's own running work (AS1). A
+    listing, no model.
+  * ``core/file_events.py::_run`` — ``ps -A -o pid=,ppid=,uid=,comm=`` then ``top -l 1 -pid
+    <pid>`` on macOS: the footprint of the file-event service, fseventsd, for the Doctor, a
+    busy hold's reason, power saver and the watcher (#92, FS1). A listing and a size, no model.
+  * ``services/file_events.py::_ask_macos`` — ``osascript`` on macOS: the Doctor's *Free it*,
+    fseventsd restarted behind macOS's own administrator dialog (FS1). One fixed line, only
+    ever from a person's click. No model.
+  * ``services/leftovers.py::_ps`` — ``ps -U <uid>``: this user's processes, for the
+    background processes an ended agent left running, which rlx says and never ends (FS1). A
+    listing, no model.
+  * ``services/power_saver.py::_run_quietly`` — ``ionice -c3`` (and ``-c0`` back) on the
+    agents' processes, power saver's idle I/O class on Linux (PS1). The OS's tool, no model.
   * ``cli/watch.py::action_open_transcript`` — a pager/viewer on a file.
   * ``cli/ui/terminal.py::wsl_path`` — ``wslpath -u`` on a Windows path pasted into a
     pane under WSL (#288). A path converter, no model.
@@ -185,7 +203,8 @@ those agents run.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 #: The HEADER half of a tracing identity — the routing the wiring sets, and the
@@ -368,6 +387,12 @@ SEAMS: dict[str, Seam] = {
         "whose hook started it",
         strips_identity=True,
     ),
+    "aisquare/services/bedrock_bridge/lifecycle.py::_spawn": Seam(
+        EXCLUDED,
+        "an Amazon Ergo slot's detached bridge to Bedrock (EG1): it serves every agent on the "
+        "slot and outlives each, so it is no session and wears no agent's identity",
+        strips_identity=True,
+    ),
     "aisquare/services/explainability.py::_start_root_worker": Seam(
         EXCLUDED,
         "a detached `aisquare explainability post-root` of ours (#129 e) — it posts a "
@@ -479,7 +504,15 @@ SEAMS: dict[str, Seam] = {
     "aisquare/services/tray.py::_spawn_rlx": Seam(
         EXCLUDED,
         "the tray's Restart rlx and Quit rlx: a detached `rlx service restart` or `stop`, since "
-        "either stops the service and the service stops the tray; aisquare's own command (#34)",
+        "either stops the service and the service stops the tray; and its Power saver item, a "
+        "detached `rlx power-saver on` or `off` (PS1); aisquare's own command (#34)",
+        strips_identity=True,
+    ),
+    "aisquare/core/netcheck.py::_run_flush": Seam(
+        EXCLUDED,
+        "Flush DNS (NR1): the OS's own DNS flush (`osascript`'s password prompt over "
+        "`dscacheutil` and `killall -HUP mDNSResponder` on macOS, `ipconfig /flushdns` on "
+        "Windows), which a person runs from the app or the menu bar; never a model process",
         strips_identity=True,
     ),
     "aisquare/services/service_login.py::_service_manager": Seam(
@@ -527,6 +560,12 @@ SEAMS: dict[str, Seam] = {
     "aisquare/core/clipboard.py::write": Seam(
         EXCLUDED, "the platform's clipboard tool, handed a copy's text on stdin; no model"
     ),
+    "aisquare/core/clipboard.py::_run_picture": Seam(
+        EXCLUDED, "the platform's clipboard tool, handed the share card's picture; no model"
+    ),
+    "aisquare/core/folders.py::_run_show": Seam(
+        EXCLUDED, "the platform's file manager, shown a picture the person saved; no model"
+    ),
     "aisquare/core/clipboard.py::_ask": Seam(
         EXCLUDED, "`tmux show-environment` and `ps`, asking whether the session is remote"
     ),
@@ -550,13 +589,25 @@ SEAMS: dict[str, Seam] = {
         "`ps -E -p <pid>` on macOS and the BSDs: one asq's AISQUARE_HOME and HOME, whether it "
         "runs on this home (#21). No model",
     ),
+    "aisquare/core/kill_guard.py::_process_groups": Seam(
+        EXCLUDED,
+        "`ps -A -o pid=,ppid=,pgid=`: which processes are in the group an agent asks to kill, "
+        "for rlx's kill guard (PK1), which lets an agent signal only a group of its own. A "
+        "listing, no model",
+    ),
     "aisquare/core/process_table.py::ps_text": Seam(
         EXCLUDED,
-        "`ps -A -o pid=,ppid=,pcpu=,rss=,etime=`: every process at once, for `fleet top` and "
-        "asq's Agent resources page. A listing, no model",
+        "`ps -A -o pid=,ppid=,pcpu=,rss=,etime=,state=,comm=`: every process at once, for `fleet "
+        "top`, asq's Agent resources page, a stopped agent's tree and auto-stop's look for an "
+        "agent's own running work (AS1). A listing, no model",
     ),
     "aisquare/cli/watch.py::action_open_transcript": Seam(
         EXCLUDED, "a pager/viewer on a transcript file"
+    ),
+    "aisquare/services/power_saver.py::_run_quietly": Seam(
+        EXCLUDED,
+        "`ionice -c3 -p <pids>` and `-c0`: power saver's idle I/O class for the agents' "
+        "processes on Linux, and back (PS1). The OS's own tool, never a model process",
     ),
     "aisquare/cli/ui/terminal.py::wsl_path": Seam(
         EXCLUDED, "`wslpath -u` on a Windows path pasted into a pane under WSL; no model"
@@ -691,11 +742,23 @@ SEAMS: dict[str, Seam] = {
         "(#283); no model",
         strips_identity=True,
     ),
-    "aisquare/core/file_events.py::_ps": Seam(
+    "aisquare/core/file_events.py::_run": Seam(
         EXCLUDED,
-        "`ps -A -o rss=,comm=` (macOS): the resident size of macOS's file-event service, "
-        "fseventsd, for the Doctor, a busy hold's reason and the watcher (#92); numbers and "
-        "names, no model",
+        "`ps -A -o pid=,ppid=,uid=,comm=` and `top -l 1 -pid <pid>` (macOS): the footprint of "
+        "macOS's file-event service, fseventsd, for the Doctor, a busy hold's reason, power "
+        "saver and the watcher (#92, FS1); numbers and names, no model",
+        strips_identity=True,
+    ),
+    "aisquare/services/file_events.py::_ask_macos": Seam(
+        EXCLUDED,
+        "`osascript` (macOS): the Doctor's Free it, fseventsd restarted behind macOS's own "
+        "administrator dialog (FS1); one fixed line, from a person's click, no model",
+        strips_identity=True,
+    ),
+    "aisquare/services/leftovers.py::_ps": Seam(
+        EXCLUDED,
+        "`ps -U <uid>`: this user's processes, for the background processes an ended agent "
+        "left running, which rlx says and never ends (FS1); a listing, no model",
         strips_identity=True,
     ),
     "aisquare/core/load.py::_notifyutil": Seam(
@@ -915,3 +978,34 @@ def tmux_client_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
         if outer:
             client["TMPDIR"] = outer
     return client
+
+
+def spawn_close_fds(argv: Sequence[str]) -> bool:
+    """The ``close_fds`` that starts ``argv`` without a ``fork`` on macOS: ``False`` there, so
+    CPython takes ``posix_spawn``; ``True``, the default, everywhere else.
+
+    A forked child runs the parent's fork handlers before it reaches ``exec``. On macOS,
+    once the process has a malloc stack logger (macOS can turn one on by itself, as under
+    memory pressure), libmalloc's handler prints ``MallocStackLogging: can't turn off malloc
+    stack logging because it was not enabled.`` on fd 2, in the child, before CPython points
+    the child's fd 2 at its pipe: ``capture_output`` never holds it, and asq draws on that
+    fd, so each fork put a line over the panes. ``posix_spawn`` is one system call on macOS
+    and runs no handler. CPython 3.11 to 3.13 (``Popen._execute_child``) take it only for
+    an executable named with a directory, ``close_fds=False`` (3.13's ``closefrom`` file
+    action is glibc's, not macOS's) and none of ``cwd``, ``preexec_fn``, ``pass_fds``,
+    ``start_new_session``, ``process_group``, ``user``, ``group``, ``extra_groups`` or
+    ``umask``: a caller passes none of those. A bare name (``ps``) forks as before, with
+    ``close_fds`` as before.
+
+    Not closing them hands the child every INHERITABLE descriptor this process holds:
+    Python makes none (PEP 446), so only what the process itself was started with. Fine
+    for a child that ends with its answer; never for one that may outlive us (a tmux
+    command that may start the fleet's server, ``core.tmux``), which keeps ``True``.
+    Linux keeps ``True`` too: CPython ``vfork``s there, which runs no fork handler either,
+    and Windows does not fork.
+    """
+    import subprocess  # every caller has it already: no cost, and none here for the rest
+
+    if sys.platform != "darwin" or not getattr(subprocess, "_USE_POSIX_SPAWN", False):
+        return True
+    return not (argv and os.path.dirname(argv[0]))

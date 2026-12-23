@@ -7,11 +7,13 @@ on PATH answers to the name before ours does. A hint that says ``rlx …`` then 
 to that program. So the word comes from this one place, :func:`word`, which says ``rlx``
 only while the ``rlx`` a shell finds first is this install's own, and ``aisquare`` otherwise.
 
-Every user-facing line that names a command takes its first word from here: a literal
-``rlx …`` or ``aisquare …`` outside this module is what ``tests/test_program_name.py``'s
-guard fails on, except where the line names what really runs (a hook's command line, the
-agents' protocol). The product's name in prose ("rlx is quitting") is the plain word, as
-``core.version.PRODUCT_NAME`` is: it names the product, not a command to type.
+Every line that names a command takes its first word from here, whether a person reads it or
+an agent does (the start pack, the role cycles, the update lines: RX1; before 0.10.6 they said
+``aisquare``, and agents ran what they read). A literal ``rlx …`` or ``aisquare …`` outside
+this module is what ``tests/test_program_name.py``'s guard fails on, except where the line
+names what really runs (a hook's command line). The product's name in prose ("rlx is
+quitting") is the plain word, as ``core.version.PRODUCT_NAME`` is: it names the product, not a
+command to type.
 """
 
 from __future__ import annotations
@@ -34,10 +36,6 @@ COMMAND = "rlx"
 """The word a hint's command starts with while it runs this install (:func:`word`)."""
 FALLBACK = "aisquare"
 """The word it starts with otherwise: the name this install has always answered to."""
-PROTOCOL = "aisquare"
-"""The word the agents' protocol text names its commands with (the start pack, the role
-cycles, the commands an agent is told to run): unchanged by the rename (#135, Q9), and the
-same command either way."""
 PRINTED = (COMMAND, FALLBACK)
 """Every word a printed command can start with. ``services.onboarding`` reads the doctor's
 hints back into buttons, so it matches each of these."""
@@ -204,7 +202,6 @@ __all__ = [
     "FALLBACK",
     "IN_APP_ENV",
     "PRINTED",
-    "PROTOCOL",
     "at_a_shell",
     "detail_advice",
     "enter_app",

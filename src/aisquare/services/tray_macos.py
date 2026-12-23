@@ -4,7 +4,8 @@ Through pyobjc's AppKit, in the ``tray`` extra, as an accessory app: no Dock ico
 of its own. A status item with a menu opens it on any click, and the menu bar has no
 double-click, so *Open rlx* is the menu's first item (the ruling on #34, Q2). The menu is
 rebuilt when it is about to open (``menuNeedsUpdate:``), from the service's status: nothing
-polls while it is closed. *Quit rlx…* asks in an alert that names the agents it leaves.
+polls while it is closed. *Quit rlx…* asks in an alert that names the agents it leaves, and
+*Quit rlx and stop agents…* and *Restart agents…* (QR1) in one that counts the agents they stop.
 
 The glyph is ``core.glyph``'s PNG at 18 pt, 1x and 2x, in ``[tray] colour``, and a template
 when that is ``auto`` (macOS then paints it as its other menu bar icons, dark on a light bar
@@ -39,6 +40,8 @@ from AppKit import (
     NSApplication,
     NSApplicationActivationPolicyAccessory,
     NSBitmapImageRep,
+    NSControlStateValueOff,
+    NSControlStateValueOn,
     NSImage,
     NSMenu,
     NSMenuItem,
@@ -49,9 +52,8 @@ from Foundation import NSData, NSObject, NSTimer
 from PyObjCTools import AppHelper
 
 from aisquare.core import glyph
-from aisquare.core.version import PRODUCT_NAME
 from aisquare.services import tray_watch
-from aisquare.services.tray import QUIT, QUIT_NOW, Look, MenuItem, Tray
+from aisquare.services.tray import ASKS, QUIT, Look, MenuItem, Tray
 
 _log = logging.getLogger(__name__)
 
@@ -112,6 +114,8 @@ def menu_item(row: MenuItem, target: Any) -> Any:
     item.setTarget_(target)
     item.setRepresentedObject_(row.action)
     item.setEnabled_(row.action is not None or bool(row.children))
+    if row.checked is not None:  # a check item: power saver's (PS1)
+        item.setState_(NSControlStateValueOn if row.checked else NSControlStateValueOff)
     if row.children:
         sub = NSMenu.new()
         sub.setAutoenablesItems_(False)
@@ -121,13 +125,14 @@ def menu_item(row: MenuItem, target: Any) -> Any:
     return item
 
 
-def asked(tray: Tray) -> bool:
-    """*Quit rlx…*'s alert: whether the person chose to quit."""
-    title, detail = tray.question()
+def asked(tray: Tray, action: str = QUIT) -> bool:
+    """The alert of a row that asks first (``tray.ASKS``: *Quit rlx…*, *Quit rlx and stop
+    agents…*, *Restart agents…*): whether the person said yes."""
+    question = tray.question_for(action)
     alert = NSAlert.new()
-    alert.setMessageText_(title)
-    alert.setInformativeText_(detail)
-    alert.addButtonWithTitle_(f"Quit {PRODUCT_NAME}")
+    alert.setMessageText_(question.title)
+    alert.setInformativeText_(question.detail)
+    alert.addButtonWithTitle_(question.button)
     alert.addButtonWithTitle_("Cancel")
     NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
     return bool(alert.runModal() == NSAlertFirstButtonReturn)
@@ -138,15 +143,17 @@ class _Menu(NSObject):  # type: ignore[misc]
 
     def menuNeedsUpdate_(self, menu: Any) -> None:
         follow_config(self.tray, self.button)
+        if self.button is not None:
+            self.button.setToolTip_(self.tray.tooltip())
         menu.removeAllItems()
         for row in self.tray.items():
             menu.addItem_(menu_item(row, self))
 
     def clicked_(self, sender: Any) -> None:
         action = sender.representedObject()
-        if action == QUIT:
-            if asked(self.tray):
-                self.tray.act(QUIT_NOW)
+        if action in ASKS:
+            if asked(self.tray, str(action)):
+                self.tray.act(ASKS[str(action)])
             return
         if action:
             self.tray.act(str(action))
@@ -155,6 +162,10 @@ class _Menu(NSObject):  # type: ignore[misc]
         if os.getppid() != self.parent:  # the service died without stopping this tray
             AppHelper.stopEventLoop()
             return
+        # The tooltip says the last batch of agents killed from outside and brought back
+        # (PK1), as the service's status has it: read with the parent's check, no timer more.
+        if self.button is not None:
+            self.button.setToolTip_(self.tray.tooltip())
         follow_config(self.tray, self.button)  # should the watch have missed it, or be gone
 
 
@@ -182,7 +193,7 @@ class MacTray:
         watch = tray_watch.config_watch(tray.config) if tray.config is not None else None
         tray.follow_config()  # after the watch is set: a change since the service read it
         button.setImage_(menu_bar_image(tray.look))
-        button.setToolTip_(PRODUCT_NAME)
+        button.setToolTip_(tray.tooltip())
         menu = NSMenu.new()
         menu.setAutoenablesItems_(False)
         menu.setDelegate_(delegate)

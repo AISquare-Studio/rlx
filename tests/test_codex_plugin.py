@@ -38,6 +38,7 @@ import pytest
 from aisquare.core import agents as agent_core
 from aisquare.core.agent_adapters import codex as codex_adapter
 from aisquare.core.agent_adapters import get_adapter
+from tests.real_tools import real_tool
 from tests.test_claude_plugin import (
     LAUNCHER as CLAUDE_LAUNCHER,
 )
@@ -229,7 +230,7 @@ def machine(tmp_path: Path) -> Machine:
     tools = tmp_path / "tools"
     tools.mkdir()
     for needed in ("grep", "mkdir", "date", "mv", "rm"):
-        found = shutil.which(needed)
+        found = real_tool(needed)
         assert found is not None, f"the launcher needs {needed}"
         (tools / needed).symlink_to(found)
     log = tmp_path / "log"
@@ -600,6 +601,7 @@ def test_the_front_page_offers_the_codex_plugin() -> None:
         "blob/main/docs/usage-telemetry.md",
         "blob/main/docs/multi-instance.md",
         "blob/main/docs/kimi-code.md",  # Kimi Code accounts (task #94): a page of its own
+        "blob/main/docs/amazon-ergo.md",  # Amazon Ergo accounts (EG2): a page of its own
     )
     for page in mains_own:  # main's pages: docs/ holds them alone, none of this line's
         readme = readme.replace(page, "")

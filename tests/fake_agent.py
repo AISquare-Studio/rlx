@@ -70,6 +70,7 @@ from aisquare.core.agent_adapters.types import (
     SharedMemory,
     SharePart,
     SkillDirs,
+    SlotProfile,
     TelemetryReader,
     TranscriptFact,
     TurnsScan,
@@ -346,6 +347,9 @@ class FakeTranscript:
             for path in (home / "threads").glob("*.log"):
                 yield path.stem, path
 
+    def compressed(self, home: Path) -> Iterator[Path]:
+        return iter(())  # its threads stay as they were written
+
     def opening(self, file: Path) -> tuple[str | None, str | None]:
         # A ``begin`` record names its ``dir``; the first ``heard`` is what the human typed.
         where: str | None = None
@@ -569,6 +573,14 @@ class FakeAccounts:
 
     browser_sign_in_hint = ""
 
+    opt_in = False  # every slot of it is an automatic pick's from the start
+    limits_from_errors = False  # its readings are its limits
+    regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
+    profile: SlotProfile | None = None  # its own login file names its person
+
+    def prepare_slot(self, home: Path, region: str | None) -> None:
+        return None
+
     def refresh_args(self) -> tuple[str, ...]:
         return ()  # no quiet refresh: a stale token reads as it is
 
@@ -650,9 +662,13 @@ class FakeAgentAdapter:
     exit_command = "/quit"
     dismiss_key = "C-g"
     key_spellings: Mapping[str, str] = {"M-Enter": "C-o"}
+    #: Its own, unlike Claude Code's: the pane sends what the adapter says (CZ1).
+    undo_key: str | None = "M-u"
     accounts = FakeAccounts()
     plugin = None
     mcp_registration = None
+    hooks_file = None  # a JSON hooks file
+    home_mode = None  # a flag puts it in a mode that asks
     telemetry_reader: TelemetryReader | None = None
     transcript_reader: AgentTranscript | None = FakeTranscript()
     price_table: PriceTable | None = PRICES
@@ -864,6 +880,12 @@ class FakeAgentAdapter:
     def merged_args(self, under: Sequence[str], over: Sequence[str]) -> list[str]:
         return without_options_named(under, over, once=(("--model",), ("--effort",)))
 
+    def default_model(self, home: Path | None = None) -> str | None:
+        return None  # its own default
+
+    def default_intent(self, role: str) -> PermissionIntent | None:
+        return None  # every agent's (``PermissionIntent.for_role``)
+
     def permission_args(
         self, intent: PermissionIntent, role: str, native: Sequence[str] = ()
     ) -> PermissionArgs:
@@ -972,6 +994,16 @@ class FakeAgentAdapter:
         at = next((i for i, word in enumerate(args) if word == "--thread"), None)
         return args[at + 1] if at is not None and at + 1 < len(args) else None
 
+    def confined_args(
+        self, commands: Sequence[str], *, files: Sequence[Path], ask: str
+    ) -> list[str] | None:
+        return None
+
+    def confined_reply(
+        self, payload: Mapping[str, Any], commands: Sequence[str], *, files: Sequence[Path]
+    ) -> str:
+        raise NotImplementedError("it is never confined")
+
     def queue_args(self, native_session_id: str, message: str) -> list[str] | None:
         return ["inbox", native_session_id, message]
 
@@ -996,6 +1028,9 @@ class FakeAgentAdapter:
     def unattended_env(self) -> Mapping[str, str]:
         return {"FAKE_AGENT_NO_TIPS": "1"}  # its tip of the day waits for a key
 
+    def account_move_env(self) -> Mapping[str, str]:
+        return {}
+
     def telemetry_args(self, endpoint: str, *, keep_out: Sequence[str] = ()) -> LaunchPart:
         return LaunchPart()
 
@@ -1006,7 +1041,14 @@ class FakeAgentAdapter:
         return None if "--preamble" in args else ["--preamble", text]
 
     def headless_call(
-        self, schema: Path, out: Path, model: str | None, *, home: Path, cwd: Path
+        self,
+        schema: Path,
+        out: Path,
+        model: str | None,
+        *,
+        home: Path,
+        cwd: Path,
+        version: str | None = None,
     ) -> list[str] | None:
         # Its `ask` takes the schema's file, keeps nothing, runs no hook, and prints the answer.
         model_args = ["--model", model] if model else []

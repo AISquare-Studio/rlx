@@ -35,6 +35,25 @@ def test_cache_reads_use_the_models_own_discount() -> None:
     assert pricing.cost_usd("claude-sonnet-5-5", million_read) == pytest.approx(0.10)
     assert pricing.cost_usd("claude-opus-5-5", million_read) == pytest.approx(0.20)
     assert pricing.cost_usd("claude-fable-5-1", million_read) == pytest.approx(0.25)
+    assert pricing.cost_usd("claude-fable-5-2", million_read) == pytest.approx(0.20)
+
+
+@pytest.mark.parametrize("model", ["claude-fable-5-2", "claude-mythos-5-2"])
+def test_fable_and_mythos_5_2_are_priced_at_their_list_rates(model: str) -> None:
+    """$8 / $40 per MTok, cache reads $0.20, writes $10 (5 minutes) and $16 (1 hour): the
+    claude-api skill bundled with Claude Code 2.1.340 (cached 2026-11-03). Claude Code names
+    the model with its context window, which prices as the bare id."""
+    million = 1_000_000
+    tokens = RequestTokens(
+        input=million,
+        cache_write_5m=million,
+        cache_write_1h=million,
+        cache_read=million,
+        output=million,
+    )
+    assert pricing.cost_usd(model, tokens) == pytest.approx(8.0 + 10.0 + 16.0 + 0.20 + 40.0)
+    assert pricing.cost_usd(f"{model}[1m]", tokens) == pricing.cost_usd(model, tokens)
+    assert pricing.weighted_tokens(model, RequestTokens(output=1)) == pytest.approx(5.0)
 
 
 def test_haiku_5_5_bills_a_long_prompt_at_the_long_rate() -> None:
@@ -74,5 +93,96 @@ def test_a_model_the_table_does_not_have_is_unpriced_not_guessed() -> None:
 
 
 def test_the_table_says_when_it_was_true() -> None:
-    assert pricing.PRICES_AS_OF == "2026-10-06"
-    assert "claude-api skill" in pricing.PRICES_SOURCE
+    assert pricing.PRICES_AS_OF == "2026-12-21"
+    assert "platform.claude.com/docs/en/about-claude/pricing" in pricing.PRICES_SOURCE
+
+
+#: Claude Code 2.1.354 on the loopback stub (CP1, 2026-12-21): its ``modelUsage.costUSD`` for one
+#: request of 1,200 input and 30 output tokens, and of each with 1M tokens more of one kind.
+CLAUDE_CODE_2_1_354_BILLED = {
+    "claude-opus-5-6": (
+        0.0054,
+        {"cache_read": 0.2054, "cache_write_5m": 5.0054, "cache_write_1h": 8.0054},
+    ),
+    "claude-sonnet-5-6": (
+        0.0027,
+        {"cache_read": 0.1027, "cache_write_5m": 2.5027, "cache_write_1h": 4.0027},
+    ),
+}
+
+
+@pytest.mark.parametrize("model", sorted(CLAUDE_CODE_2_1_354_BILLED))
+def test_claude_code_2_1_354s_new_models_cost_what_it_billed_for_each(model: str) -> None:
+    """2.1.354 asks for ``claude-opus-5-6`` by default, and names ``claude-sonnet-5-6``. Each is
+    priced at the pricing page's rates, which are what Claude Code itself billed, by every kind
+    of token: input, output, cache reads, and both cache writes."""
+    plain, more = CLAUDE_CODE_2_1_354_BILLED[model]
+    base = RequestTokens(input=1_200, output=30)
+    assert pricing.price_for(model) is not None
+    assert pricing.cost_usd(model, base) == pytest.approx(plain, abs=1e-12)
+    for kind, billed in more.items():
+        tokens = RequestTokens(input=1_200, output=30, **{kind: 1_000_000})
+        assert pricing.cost_usd(model, tokens) == pytest.approx(billed, abs=1e-12), kind
+    assert not pricing.newer_than_list(model)
+
+
+@pytest.mark.parametrize(
+    ("model", "newer"),
+    [
+        ("claude-opus-5-7", True),  # past the list's newest Opus, 5.6
+        ("claude-opus-6", True),
+        ("claude-sonnet-5-7", True),
+        ("claude-haiku-5-6", True),  # past Haiku 5.5
+        ("claude-fable-5-3", True),
+        ("us.anthropic.claude-opus-5-7", True),  # a platform's id of one
+        ("claude-opus-5-7[1m]", True),
+        ("claude-opus-5-7-20270101", True),
+        ("claude-opus-5-6", False),  # listed: priced, so not unpriced at all
+        ("claude-sonnet-5-5", False),
+        ("claude-opus-4-5", False),  # older than the list's newest Opus: plain unpriced
+        ("claude-opus-4-9", False),
+        ("claude-3-opus", False),  # an id of another shape
+        ("claude-nonesuch-9", False),  # a family the list does not have
+        ("gpt-nonesuch-9", False),
+        ("global.amazon.ergo-1.0", False),
+    ],
+)
+def test_a_model_is_newer_than_the_list_only_past_every_listed_one_of_its_family(
+    model: str, newer: bool
+) -> None:
+    assert pricing.newer_than_list(model) is newer
+
+
+def test_an_unpriced_model_newer_than_the_list_is_named_as_such() -> None:
+    """How every usage view names an unpriced model (CP1): a new Claude Code's model says rlx's
+    list is behind, by its date; any other keeps its bare id."""
+    assert pricing.unpriced_name("claude-opus-5-7") == (
+        f"claude-opus-5-7 (newer than rlx's price list of {pricing.PRICES_AS_OF})"
+    )
+    assert pricing.unpriced_name("claude-opus-4-5") == "claude-opus-4-5"
+    assert pricing.unpriced_name("gpt-nonesuch-9") == "gpt-nonesuch-9"
+
+
+@pytest.mark.parametrize(
+    ("model", "priced", "cost", "passes"),
+    [
+        ("claude-opus-5-6", True, 0.01, True),  # a listed model, priced
+        ("claude-opus-5-6", False, 0.0, False),  # a listed model left unpriced: a fault
+        ("claude-opus-5-7", False, 0.0, True),  # newer than the list: counted, unpriced
+        ("claude-opus-5-7", True, 0.01, False),  # newer, yet priced: nothing could have
+        ("claude-opus-4-5", False, 0.0, False),  # older, unlisted: still a fault
+    ],
+)
+def test_the_native_tests_rule_accepts_unpriced_only_for_a_model_newer_than_the_list(
+    model: str, priced: bool, cost: float, passes: bool
+) -> None:
+    """``test_claude_native_transcript``'s check of a real session's usage (CP1)."""
+    from aisquare.core.usage import ModelUsage
+    from tests.test_claude_native_transcript import priced_unless_newer
+
+    totals = ModelUsage(requests=1, input=1_200, output=30, cost_usd=cost, priced=priced)
+    if passes:
+        priced_unless_newer(model, totals)
+    else:
+        with pytest.raises(AssertionError):
+            priced_unless_newer(model, totals)

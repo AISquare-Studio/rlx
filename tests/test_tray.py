@@ -18,6 +18,7 @@ import shutil
 import signal
 import stat
 import sys
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -27,12 +28,14 @@ from jeepney import DBusAddress, HeaderFields, MessageType, new_method_call
 from textual.pilot import Pilot
 from textual.widgets import Select, Switch, TabbedContent
 
+from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import AppSettingsSelected
 from aisquare.cli.ui.views.app_settings import PREFERENCES_TAB
 from aisquare.cli.ui.views.settings_tray import TrayToggle, terminal_options
 from aisquare.core import paths, selfcli, terminal_app
 from aisquare.core.config import AppConfig, TraySettings, load_config, save_config
 from aisquare.services import service_host, service_tray, tray, tray_linux
+from aisquare.services import settings as settings_service
 from aisquare.services.service_tray import TrayPart, why_no_tray
 from aisquare.services.tray import (
     OPEN,
@@ -49,6 +52,7 @@ from aisquare.services.tray import (
     summary_of,
     terminal_argv,
 )
+from tests import toast_log
 from tests.test_ui_shell import drive, fleet_app, settle
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
@@ -134,12 +138,14 @@ def test_the_menu_opens_rlx_first_then_restarts_quits_and_says_how_things_are() 
         ("Open rlx", OPEN),
         ("Restart rlx", RESTART),
         ("Quit rlx…", QUIT),
+        ("Quit rlx and stop agents…", tray.QUIT_AND_STOP),
+        ("Restart agents…", tray.RESTART_AGENTS),
         ("", None),
         ("2 agents running", None),
         ("Accounts with room: 2 of 3", None),
     ]
     assert rows[0].default and not any(row.default for row in rows[1:])
-    assert rows[3].separator
+    assert rows[5].separator
 
 
 def test_on_linux_quit_is_a_submenu_that_asks() -> None:
@@ -375,6 +381,8 @@ def test_the_tray_process_draws_with_what_the_service_hands_it(
     config it follows (#93)."""
     backend = Backend()
     monkeypatch.setattr(tray, "backend_for", lambda platform=None: backend)
+    counted = service_tray.Counted(["coder-9 (now)"], 1, (1, 1))
+    monkeypatch.setattr(tray, "running_agents", lambda: counted)
     status = tmp_path / "status.json"
     status.write_text(json.dumps(_status(AGENTS)), encoding="utf-8")
     argv = ["--icon", "mark", "--colour", "white", "--terminal", "kitty"]
@@ -383,7 +391,10 @@ def test_the_tray_process_draws_with_what_the_service_hands_it(
     ((shown, look),) = backend.ran
     assert (look, shown.terminal, shown.folder) == (Look("mark", "white"), "kitty", Path("/f"))
     assert shown.config == Path("/c/config.toml")
+    shown.platform = "darwin"
     assert shown.summary().agents == tuple(AGENTS), "the status file the service named"
+    shown.platform = "linux"  # its menu asks as it opens, so it counts then
+    assert shown.summary().agents == ("coder-9 (now)",)
     monkeypatch.setattr(tray, "backend_for", lambda platform=None: service_tray.EXIT_NO_HOST)
     assert tray.main([]) == service_tray.EXIT_NO_HOST
 
@@ -815,6 +826,8 @@ def test_the_menu_is_laid_out_and_its_clicks_act() -> None:
         "Open rlx",
         "Restart rlx",
         "Quit rlx…",
+        "Quit rlx and stop agents…",
+        "Restart agents…",
         "-",
         "2 agents running",
         "Accounts with room: 2 of 3",
@@ -856,7 +869,7 @@ def test_the_menu_is_laid_out_and_its_clicks_act() -> None:
         (children[1][0], "clicked", ("s", ""), 0),
     )
     assert recorder.acted == [RESTART, QUIT_NOW]
-    status_line = rows[4][0]
+    status_line = rows[6][0]
     (prop,) = _replies(
         item,
         tray_linux.MENU_PATH,
@@ -905,7 +918,15 @@ def test_the_terminal_choices_keep_the_one_the_file_names() -> None:
     assert terminal_options("tilix", "linux")[-1] == ("tilix", "tilix")
 
 
-def test_the_tray_switches_are_kept_as_they_change_and_ctrl_z_takes_them_back() -> None:
+def test_the_tray_switches_are_kept_as_they_change_and_ctrl_z_takes_them_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each switch is kept as it changes, said in a toast, and ctrl+z takes the last back.
+    The toasts are read as posted (``tests.toast_log``): seven actions outlast a 3 s "Undone"
+    and a 5 s "Saved" on a loaded runner, and reading the app's own list after them found the
+    colour's gone (Windows CI runs 47935602103, 47993688310 and 48266090622)."""
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
+
     async def go(pilot: Pilot[None]) -> dict[str, object]:
         app = fleet_app(pilot)
         app.post_message(AppSettingsSelected())
@@ -938,7 +959,7 @@ def test_the_tray_switches_are_kept_as_they_change_and_ctrl_z_takes_them_back() 
             toggle.query_one("#tray-icon", Select).value,
             toggle.query_one("#tray-colour", Select).value,
         )
-        seen["toasts"] = [n.message for n in app._notifications]
+        seen["toasts"] = list(posted)
         return seen
 
     seen = drive(go, notifications=True, size=(100, 40))
@@ -952,6 +973,42 @@ def test_the_tray_switches_are_kept_as_they_change_and_ctrl_z_takes_them_back() 
     assert isinstance(toasts, list), toasts
     for what in ("the tray's icon", "the tray's colour"):
         assert any(what in str(t) for t in toasts), (what, toasts)
+
+
+def test_ctrl_z_of_a_tray_choice_unsets_a_first_one_and_keeps_one_the_file_held() -> None:
+    """CF1: the icon was set at its default before (the person's), the colour never was. Each
+    changed and taken back: the icon is put back and stays set, the colour is not set again."""
+    settings_service.set_value("tray.icon", "backslash")
+
+    async def go(pilot: Pilot[None]) -> tuple[dict[str, object], dict[str, object]]:
+        app = fleet_app(pilot)
+        app.post_message(AppSettingsSelected())
+        await settle(app)
+        app.query_one("#app-settings-tabs", TabbedContent).active = PREFERENCES_TAB
+        await settle(app)
+        toggle = app.query_one(TrayToggle)
+        icon = toggle.query_one("#tray-icon", Select)
+        icon.focus()
+        icon.value = "mark"
+        await settle(app)
+        toggle.query_one("#tray-colour", Select).value = "white"
+        await settle(app)
+        changed = dict(_tray_table())
+        for _ in range(2):
+            await pilot.press("ctrl+z")
+            await settle(app)
+        return changed, dict(_tray_table())
+
+    changed, undone = drive(go, size=(100, 40))
+    assert changed == {"icon": "mark", "colour": "white"}
+    assert undone == {"icon": "backslash"}
+
+
+def _tray_table() -> dict[str, object]:
+    """``[tray]`` as the file holds it: nothing, when it holds none."""
+    table = tomllib.loads(paths.config_path().read_text(encoding="utf-8")).get("tray", {})
+    assert isinstance(table, dict)
+    return table
 
 
 def test_the_part_follows_the_file(tmp_path: Path) -> None:
@@ -1045,21 +1102,36 @@ def test_the_macos_menu_is_built_from_the_rows_with_the_quit_alert_asked_first(
         "Open rlx",
         "Restart rlx",
         "Quit rlx…",
+        "Quit rlx and stop agents…",
+        "Restart agents…",
         "",
         "1 agent running",
         "Accounts with room: 2 of 3",
     ]
-    assert not menu.itemAtIndex_(4).isEnabled() and menu.itemAtIndex_(0).isEnabled()
-    answers = iter([False, True])
+    assert not menu.itemAtIndex_(6).isEnabled() and menu.itemAtIndex_(0).isEnabled()
+    shown.working = "3 of 8 agents stopped"  # a stop or a restart of every agent runs (QR1)
+    delegate.menuNeedsUpdate_(menu)
+    assert [bool(menu.itemAtIndex_(i).isEnabled()) for i in range(5)] == [True] + [False] * 4
+    assert str(menu.itemAtIndex_(5).title()) == "3 of 8 agents stopped"
+    shown.working = None
+    delegate.menuNeedsUpdate_(menu)
+    answers = iter([False, True, True, True])
     asked: list[str] = []
 
-    def ask(tray_shown: Tray) -> bool:
-        asked.append(tray_shown.question()[0])
+    def ask(tray_shown: Tray, action: str = QUIT) -> bool:
+        asked.append(tray_shown.question_for(action).title)
         return next(answers)
 
     monkeypatch.setattr(tray_macos, "asked", ask)
     delegate.clicked_(menu.itemAtIndex_(2))  # Quit, cancelled
     delegate.clicked_(menu.itemAtIndex_(2))  # Quit, confirmed
+    delegate.clicked_(menu.itemAtIndex_(3))  # Quit and stop agents, confirmed (QR1)
+    delegate.clicked_(menu.itemAtIndex_(4))  # Restart agents, confirmed (QR1)
     delegate.clicked_(menu.itemAtIndex_(0))  # Open
-    assert asked == ["Quit rlx?", "Quit rlx?"]
-    assert shown.acted == [QUIT_NOW, OPEN]
+    assert asked == [
+        "Quit rlx?",
+        "Quit rlx?",
+        "Stop 1 agent and quit rlx?",
+        "Restart 1 agent?",
+    ], "a status with no project count counts the agents alone"
+    assert shown.acted == [QUIT_NOW, tray.QUIT_AND_STOP_NOW, tray.RESTART_AGENTS_NOW, OPEN]

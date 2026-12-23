@@ -75,17 +75,19 @@ Verified against tmux 3.7c (``tests/test_tmux.py`` re-verifies the live ones):
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import itertools
 import os
 import re
 import shutil
+import signal
 import socket as socket_module
 import stat
 import subprocess
 import sys
 import time
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -93,7 +95,7 @@ from typing import Literal, NamedTuple
 
 from aisquare.core import paths
 from aisquare.core.memory import _sysctl
-from aisquare.core.spawn import tmux_client_env
+from aisquare.core.spawn import spawn_close_fds, tmux_client_env
 
 DEFAULT_SOCKET = "asq"
 MIN_VERSION = (3, 2)
@@ -273,7 +275,21 @@ _FACTS_FIELDS = (
     SIZE_OWNER_OPTION,
     "pane_title",
 )
-_FACTS_FORMAT = _SEP.join(f"#{{{name}}}" for name in _FACTS_FIELDS)
+#: ``pane_dead_status`` as the facts and the window listing ask for it: the exit status, then
+#: after a colon the signal that ended the process (``pane_dead_signal``, tmux 3.3 and later).
+#: tmux fills one or the other: the status only for a process that exited (``WIFEXITED``), so an
+#: agent ended by a signal it did not catch (``kill -9``) read as no status at all, and its end
+#: could not be told from a pane whose status had not landed yet. Read as one number
+#: (:func:`_dead_status`): the status, else 128 plus the signal, as a shell reports it (PK1).
+#: An older tmux expands the unknown name to nothing, and reads as it always did.
+_DEAD_STATUS_FORMAT = "#{pane_dead_status}:#{pane_dead_signal}"
+
+
+def _field_format(name: str) -> str:
+    return _DEAD_STATUS_FORMAT if name == "pane_dead_status" else f"#{{{name}}}"
+
+
+_FACTS_FORMAT = _SEP.join(_field_format(name) for name in _FACTS_FIELDS)
 _WINDOW_FIELDS = (
     "window_id",
     "window_name",
@@ -283,8 +299,11 @@ _WINDOW_FIELDS = (
     "pane_current_command",
     "window_activity_flag",
     "start_time",
+    "pane_pid",
+    "pane_width",
+    "pane_height",
 )
-_WINDOW_FORMAT = _SEP.join(f"#{{{name}}}" for name in _WINDOW_FIELDS)
+_WINDOW_FORMAT = _SEP.join(_field_format(name) for name in _WINDOW_FIELDS)
 #: :meth:`TmuxServer.every_window`'s line: the session (its name, then tmux's own id for it), a
 #: window as above, and when the window last produced output
 #: (``services.fleet._activity_times``'s field).
@@ -378,6 +397,51 @@ class Completed:
 Runner = Callable[[Sequence[str], bytes | None], Completed]
 """How commands run: the real :func:`_tmux`, or a fake in tests."""
 
+#: The tmux commands that start a server when none is running (tmux's ``CMD_STARTSERVER``),
+#: and their aliases. tmux also takes a command by any prefix of its name that is no other's.
+_STARTS_SERVER = ("new-session", "attach-session", "start-server")
+_STARTS_SERVER_ALIASES = frozenset({"new", "attach", "start"})
+
+
+def _close_fds(argv: Sequence[str]) -> bool:
+    """``close_fds`` for one tmux run (:func:`_tmux`): :func:`~aisquare.core.spawn.spawn_close_fds`,
+    so the questions asked on every tick start no ``fork`` on macOS and print nothing over
+    the fleet view; ``True``, a ``fork`` as before, when a word could be a command that
+    starts a server.
+
+    That server outlives the client and this process, and one started without
+    ``close_fds`` keeps every inheritable descriptor this process holds until it exits
+    (measured on 3.8: the write end of a pipe handed down stayed open until
+    ``kill-server``). Every word is looked at, not only the command's: a word that is no
+    command costs only that run's ``fork``. A word ending in tmux's separator
+    (``new-session;``) is read as the command it ends.
+    """
+    for word in argv[1:]:
+        name = word.removesuffix(_ARGV_SEPARATOR)
+        if name in _STARTS_SERVER_ALIASES or (
+            name and any(full.startswith(name) for full in _STARTS_SERVER)
+        ):
+            return True
+    return spawn_close_fds(argv)
+
+
+_SERVERS_START_WITH: contextvars.ContextVar[Mapping[str, str] | None] = contextvars.ContextVar(
+    "rlx_tmux_servers_start_with", default=None
+)
+
+
+@contextlib.contextmanager
+def servers_start_with(env: Mapping[str, str] | None) -> Iterator[None]:
+    """For the block, in this thread: a tmux server started here takes ``env`` as its global
+    environment, in place of this process's (``None``: this process's, as ever). A server keeps
+    what its first client had, so this is how *Restart agents* hands a new one what the old one
+    held (``services.quit_choices``)."""
+    token = _SERVERS_START_WITH.set(env)
+    try:
+        yield
+    finally:
+        _SERVERS_START_WITH.reset(token)
+
 
 def _tmux(argv: Sequence[str], stdin: bytes | None, *, timeout: float | None = None) -> Completed:
     """THE seam: run one tmux invocation with the tracing identity and the team variables
@@ -388,7 +452,8 @@ def _tmux(argv: Sequence[str], stdin: bytes | None, *, timeout: float | None = N
     everything: a binary that vanished between ``which`` and ``exec`` is
     :class:`TmuxUnavailable`; a server that stops answering (``timeout``,
     :data:`_COMMAND_TIMEOUT` unless given) is :class:`TmuxTimedOut`, and any other
-    OS refusal :class:`TmuxError`.
+    OS refusal :class:`TmuxError`. On macOS it starts with no ``fork`` unless it may start
+    a server (:func:`_close_fds`).
     """
     timeout = _COMMAND_TIMEOUT if timeout is None else timeout
     try:
@@ -396,9 +461,10 @@ def _tmux(argv: Sequence[str], stdin: bytes | None, *, timeout: float | None = N
             list(argv),
             input=stdin,
             capture_output=True,
-            env=tmux_client_env(),
+            env=tmux_client_env(_SERVERS_START_WITH.get()),
             timeout=timeout,
             check=False,
+            close_fds=_close_fds(argv),
         )
     except FileNotFoundError as exc:
         raise TmuxUnavailable(f"tmux is not runnable: {exc}") from exc
@@ -834,6 +900,15 @@ class WindowInfo:
     one answer a tick reads the whole server from): tmux's own id for the session the
     window was made in (``$3``), which it keeps whatever the session is renamed to; the
     one handle on it no name another session could take reaches."""
+    pid: int | None = None
+    """The pid tmux started in the pane (``#{pane_pid}``), asked in the same ``list-panes``:
+    what a listing reads a stopped agent's tree from (``services.suspended``, CZ1) at no
+    tmux call of its own. ``None`` when tmux did not say, and on a spawned window."""
+    size: tuple[int, int] | None = None
+    """The pane's columns and rows, asked in the same ``list-panes``. A resize lays the screen
+    out anew and is no output: tmux's activity time does not move for it (measured on 3.8), so
+    a listing that remembers what a screen said needs both (``services.fleet._look_once``).
+    ``None`` as :attr:`pid` is."""
 
 
 @dataclass(frozen=True)
@@ -856,11 +931,64 @@ def _int(value: str, default: int = 0) -> int:
         return default
 
 
+def _size(width: str, height: str) -> tuple[int, int] | None:
+    """A pane's columns and rows as a listing says them; ``None`` when either is not said."""
+    columns, rows = _optional_int(width), _optional_int(height)
+    return None if columns is None or rows is None else (columns, rows)
+
+
 def _optional_int(value: str) -> int | None:
     try:
         return int(value)
     except ValueError:
         return None
+
+
+def _dead_status(value: str) -> int | None:
+    """A dead pane's status as :data:`_DEAD_STATUS_FORMAT` says it: the exit status, else 128
+    plus the signal that ended the process (``143`` for SIGTERM, ``137`` for SIGKILL), else
+    ``None`` (alive, or the status not landed yet). A bare number, as a listing written by
+    hand says it, is the exit status."""
+    exited, _, signalled = value.partition(":")
+    status = _optional_int(exited)
+    if status is not None:
+        return status
+    killed = _signal_number(signalled)
+    return 128 + killed if killed is not None and killed > 0 else None
+
+
+_POSIX_SIGNALS = {
+    "HUP": 1,
+    "INT": 2,
+    "QUIT": 3,
+    "ILL": 4,
+    "TRAP": 5,
+    "ABRT": 6,
+    "KILL": 9,
+    "SEGV": 11,
+    "PIPE": 13,
+    "ALRM": 14,
+    "TERM": 15,
+}
+"""The signals whose numbers POSIX fixes, the same on macOS and Linux, by tmux's name for each:
+read from here, not ``signal``, which has no SIGKILL on Windows' Python."""
+
+
+def _signal_number(said: str) -> int | None:
+    """``#{pane_dead_signal}`` as a number: tmux says the signal's name (``term`` on macOS's
+    tmux 3.8, from the system's own table), or its number where it knows no name. A name POSIX
+    numbers is read from :data:`_POSIX_SIGNALS`, any other in this machine's table, which is
+    tmux's own (the server runs here)."""
+    said = said.strip()
+    if not said:
+        return None
+    if said.isdigit():
+        return int(said)
+    name = said.upper().removeprefix("SIG")
+    if name in _POSIX_SIGNALS:
+        return _POSIX_SIGNALS[name]
+    number = getattr(signal, f"SIG{name}", None)
+    return int(number) if isinstance(number, int) else None
 
 
 def _epoch(epoch: str) -> datetime | None:
@@ -887,7 +1015,7 @@ def _facts(line: str) -> PaneFacts:
         alternate_on=values["alternate_on"] == "1",
         history_size=_int(values["history_size"]),
         dead=values["pane_dead"] == "1",
-        dead_status=_optional_int(values["pane_dead_status"]),
+        dead_status=_dead_status(values["pane_dead_status"]),
         in_mode=values["pane_in_mode"] == "1",
         current_command=values["pane_current_command"],
         title=values["pane_title"],
@@ -1096,6 +1224,13 @@ def asking_server(socket: str = DEFAULT_SOCKET) -> TmuxServer:
     handle at a recorded socket (:meth:`TmuxServer.at`) keeps both.
     """
     return TmuxServer(socket, conf=Path(os.devnull), runner=_tmux_asking)
+
+
+_EXPORTED = re.compile(
+    r'^([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"; export \1;$', re.MULTILINE | re.DOTALL
+)
+"""One variable of ``show-environment -s``: ``NAME="value"; export NAME;``, with ``"``, ``$``, a
+backquote and a backslash in the value escaped."""
 
 
 class TmuxServer:
@@ -1341,6 +1476,21 @@ class TmuxServer:
         except (TmuxError, OSError):
             return None
         return line.partition("=")[2] if line.startswith(f"{variable}=") else None
+
+    def whole_environment(self) -> dict[str, str]:
+        """The server's whole global environment, for the next server to start with
+        (:func:`servers_start_with`); empty when no server answers. Read as tmux writes it for a
+        shell (``show-environment -gs``), so a value of several lines is whole. A person's
+        secrets are among them: never said, logged or kept."""
+        try:
+            said = self.run("show-environment", "-gs")
+        except (TmuxError, OSError):
+            return {}
+        return {
+            name: re.sub(r"\\(.)", r"\1", value, flags=re.DOTALL)
+            for name, value in _EXPORTED.findall(said)
+            if "\ufffd" not in value  # bytes that are no UTF-8 were lost in the reading
+        }
 
     def check_conf(self, conf: Path | None = None) -> None:
         """Prove THIS tmux accepts the configuration, or raise with tmux's complaint.
@@ -1690,11 +1840,13 @@ class TmuxServer:
                     name=values["window_name"],
                     pane_id=values["pane_id"],
                     dead=values["pane_dead"] == "1",
-                    dead_status=_optional_int(values["pane_dead_status"]),
+                    dead_status=_dead_status(values["pane_dead_status"]),
                     current_command=values["pane_current_command"],
                     activity=values["window_activity_flag"] == "1",
                     server_started=_epoch(values["start_time"]),
                     session_id=session_id,
+                    pid=_optional_int(values["pane_pid"]),
+                    size=_size(values["pane_width"], values["pane_height"]),
                 )
             )
         return windows
@@ -2279,7 +2431,7 @@ class ForeignServer:
                     window_name=values["window_name"],
                     pane_id=values["pane_id"],
                     dead=values["pane_dead"] == "1",
-                    dead_status=_optional_int(values["pane_dead_status"]),
+                    dead_status=_dead_status(values["pane_dead_status"]),
                     current_command=values["pane_current_command"],
                 )
             )

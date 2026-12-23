@@ -678,6 +678,7 @@ def adopt(
     role: str = "coder",
     config: FleetSettings | None = None,
     listed: Callable[[], list[Process]] | None = None,
+    press: fleet_service.PersonsPress | None = None,
 ) -> AdoptReceipt:
     """Adopt ``pane``'s agent as ``plan`` (the one the confirm showed) says: quit it at its
     exit command, wait for it to let its conversation go, and resume that conversation in an
@@ -687,7 +688,15 @@ def adopt(
     conversation, with every refusal of adopt's still clear (``adopt.plan_pane``), and at its
     empty prompt, where the exit command and its Enter answer nothing else (a dialog's
     default, a draft the command would join). :class:`PaneRefused` or ``adopt.AdoptRefused``
-    otherwise, with nothing typed."""
+    otherwise, with nothing typed.
+
+    And the fleet's admission (``fleet.ask_admission``, with ``press``, the person's press of
+    *Adopt*, AD1): asked after it, the agent was quit first, and a hold left it stopped and
+    not adopted. Held, ``fleet.BusyHeld`` as it is (the page offers *Spawn anyway*); refused
+    otherwise, :class:`PaneRefused` saying so. Either way nothing is typed: it runs on. Held
+    or refused after all once it has quit (the spawn checks again: the machine busy since,
+    the cap reached, memory short), :class:`PaneRefused` says it quit, and where its
+    conversation can be adopted from."""
     config = config or fleet_service.settings()
     now, srv = _again(pane, config, listed)
     _require_adoptable(now)
@@ -698,6 +707,14 @@ def adopt(
             "nothing was quit"
         )
     _refuse_unless_at_its_prompt(now, fresh, srv)
+    try:
+        fleet_service.ask_admission(fresh.project, role, press=press)
+    except fleet_service.BusyHeld:
+        raise  # said in the person's words by the page, with Spawn anyway
+    except fleet_service.FleetError as exc:
+        raise PaneRefused(
+            f"{exc} — nothing was quit: {fresh.agent_label} runs on in {now.where}"
+        ) from exc
     srv.send_literal(now.pane_id, fresh.exit_command)
     _sleep(_KEY_GAP)
     srv.send_keys(now.pane_id, "Enter")
@@ -709,7 +726,18 @@ def adopt(
                 f"its {fresh.exit_command}: nothing was adopted, and it is left running"
             )
         _sleep(_POLL)
-    spawned = adopt_service.adopt(str(fresh.transcript), role=role)
+    try:
+        spawned = adopt_service.adopt(str(fresh.transcript), role=role, press=press)
+    except fleet_service.FleetError as exc:
+        # Refused since the ask, seconds ago (the spawn checks again: the machine busy, the
+        # cap reached, memory short): the agent has quit, so the page's "nothing was quit"
+        # would be untrue. Its conversation is whole, and adoptable from Accounts.
+        said = f"{exc.headline} " if isinstance(exc, fleet_service.BusyHeld) else f"{exc} — "
+        raise PaneRefused(
+            f"{said}{fresh.agent_label} in {now.where} had already quit, so its conversation "
+            "was not adopted: adopt it from Accounts, Adopt a conversation "
+            f"({fresh.conversation.session_id[:8]})"
+        ) from exc
     return AdoptReceipt(spawned, fresh, _close_if_dead(now, srv), now.siblings)
 
 
@@ -742,6 +770,14 @@ def _refuse_unless_at_its_prompt(pane: Pane, plan: adopt_service.PanePlan, srv: 
             "then adopt"
         )
     if not reader.ready(screen):
+        # Its input box in Claude Code's shell mode, under a mark no reader knows, or not found
+        # at all, said as what it is (GS1): nothing is typed there.
+        unsafe = reader.unsafe_on_screen(lines) if reader.unsafe_on_screen is not None else None
+        if unsafe is not None:
+            raise PaneRefused(
+                f"{pane.where}: {unsafe}, so nothing is typed into it. Open it, clear its input "
+                "there, then adopt"
+            )
         raise PaneRefused(
             f"{pane.where} shows {adapter.label} busy, not at its empty prompt: open it, "
             "finish there, then adopt"

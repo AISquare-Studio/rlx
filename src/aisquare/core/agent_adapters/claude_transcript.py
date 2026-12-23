@@ -209,6 +209,10 @@ class ClaudeTranscript:
             for path in (home / "projects").glob("*/*.jsonl"):
                 yield path.stem, path
 
+    def compressed(self, home: Path) -> Iterator[Path]:
+        """None: Claude Code compresses no transcript."""
+        return iter(())
+
     def opening(self, file: Path) -> tuple[str | None, str | None]:
         """The ``cwd`` an entry records, and the first ``user`` entry's text that is no meta
         line, sidechain, tool result or command wrapper (``<command-name>…``)."""
@@ -976,7 +980,7 @@ def _user_fact(line: bytes) -> tuple[str, FactKind, str] | None:
         return None  # "… for tool use": the denial beside it is the fact
     if not claude_usage._is_prompt(entry):
         return None
-    if " ".join(text.split()) == prompt_origin.WAKE_TEXT:
+    if prompt_origin.is_wake(text):
         return stamp, FACT_PROMPT, "wake"
     if prompt_origin.only_task_notifications(text):
         return stamp, FACT_PROMPT, "notice"

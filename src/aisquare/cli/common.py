@@ -19,7 +19,7 @@ from rich import box
 from rich.table import Table
 from rich.text import Text
 
-from aisquare.core import paths
+from aisquare.core import paths, pricing
 from aisquare.core import program as prog
 from aisquare.core.claude_accounts import format_reset as _format_reset
 from aisquare.core.config import AppConfig
@@ -415,7 +415,8 @@ def _say_keys_still_live(owed: list[PendingRevocation]) -> None:
     from aisquare.services import destinations  # lazy: the explainability modules
 
     stdout_console().print(
-        f"  ⚠ {destinations.describe_owed(owed)} — {destinations.REVOKE_RETRY}", markup=False
+        f"  ⚠ {destinations.describe_owed(owed)} — {destinations.shell_revoke_retry()}",
+        markup=False,
     )
 
 
@@ -542,16 +543,18 @@ def emit_setup(report: SetupReport) -> None:
     console = stdout_console()
     verb = "already initialized" if report.already_initialized else "initialized"
     console.print(f"✓ rlx {verb} at {report.home}")
-    console.print(
-        f"  project: {report.project.root.name or report.project.id} ({report.project.id})"
-    )
+    project = report.project
+    if project is None:
+        console.print("  no project registered")
+    else:
+        console.print(f"  project: {project.root.name or project.id} ({project.id})")
     if report.onboarded:
         console.print(f"  onboarded {report.onboarded} context entries")
     for note in report.notes:
         console.print(f"  note: {note}")
 
 
-def emit_config(config: AppConfig) -> None:
+def emit_config(config: AppConfig, *, yours: Mapping[str, Any] | None = None) -> None:
     """Render the full config — JSON under ``--json``, TOML otherwise.
 
     ``exclude_none`` on the TOML side for the reason ``save_config`` states:
@@ -564,11 +567,34 @@ def emit_config(config: AppConfig) -> None:
 
     JSON keeps its nulls: it can express them, and a consumer indexing a key
     would rather read ``null`` than a ``KeyError``.
+
+    ``yours``, what the user's file sets (``settings.overrides``): named in TOML comments
+    after the values, so the output still parses and each value reads as yours or the
+    system default's (CF1). The JSON keeps its shape: ``config list --overrides`` is yours.
     """
     if get_state().json_output:
         typer.echo(config.model_dump_json())
+        return
+    typer.echo(tomli_w.dumps(config.model_dump(mode="json", exclude_none=True)), nl=False)
+    if yours is None:
+        return
+    keys = _dotted_keys(yours)
+    if keys:
+        typer.echo(f"\n# yours, set in your config file: {', '.join(keys)}")
+        typer.echo("# every other value is the system default")
     else:
-        typer.echo(tomli_w.dumps(config.model_dump(mode="json", exclude_none=True)), nl=False)
+        typer.echo("\n# every value is the system default: your config file sets none")
+
+
+def _dotted_keys(values: Mapping[str, Any], prefix: str = "") -> list[str]:
+    """Every value in ``values`` by its dotted key, in order; an empty table by its own."""
+    keys: list[str] = []
+    for key, value in values.items():
+        if isinstance(value, Mapping) and value:
+            keys.extend(_dotted_keys(value, f"{prefix}{key}."))
+        else:
+            keys.append(f"{prefix}{key}")
+    return keys
 
 
 def emit_config_overrides(overrides: Mapping[str, Any]) -> None:
@@ -586,12 +612,19 @@ def emit_config_overrides(overrides: Mapping[str, Any]) -> None:
         typer.echo("# no overrides: every setting is at its system default")
 
 
-def emit_config_reset(config: Path, backup: Path | None) -> None:
-    """Report ``config reset``: where the user's file went, or that there was nothing to reset."""
+def emit_config_reset(config: Path, backup: Path | None, *, power_saver_kept: bool = False) -> None:
+    """Report ``config reset``: where the user's file went, or that there was nothing to reset;
+    and, from a fleet agent's environment, that ``[power_saver]`` stayed as it was (PS1)."""
     if get_state().json_output:
-        payload = {"config": str(config), "reset": backup is not None, "backup": None}
+        payload: dict[str, Any] = {
+            "config": str(config),
+            "reset": backup is not None,
+            "backup": None,
+        }
         if backup is not None:
             payload["backup"] = str(backup)
+        if power_saver_kept:
+            payload["power_saver_kept"] = True
         typer.echo(json.dumps(payload))
     elif backup is None:
         stdout_console().print(
@@ -602,6 +635,10 @@ def emit_config_reset(config: Path, backup: Path | None) -> None:
         stdout_console().print(
             f"✓ every setting is back at its system default; your file is kept as {backup}"
         )
+        if power_saver_kept:
+            from aisquare.services.settings import POWER_SAVER_KEPT
+
+            stdout_console().print(f"note: {POWER_SAVER_KEPT}")
 
 
 def emit_config_value(key: str, value: str) -> None:
@@ -896,8 +933,8 @@ def emit_token_summary(summary: TokenSummary) -> None:
         console.print(f"{whose}prices as of {listed['as_of']}: {listed['source']}")
     if summary.unpriced_models:
         console.print(
-            f"⚠ {summary.unpriced_tokens:,} tokens on unpriced models "
-            f"({', '.join(summary.unpriced_models)}) are in the raw totals only"
+            f"⚠ {summary.unpriced_tokens:,} tokens on unpriced models are in the raw totals "
+            f"only: {', '.join(map(pricing.unpriced_name, summary.unpriced_models))}"
         )
     for note in sorted(set(summary.included_models.values())):
         names = sorted(name for name, said in summary.included_models.items() if said == note)
@@ -1055,6 +1092,8 @@ def emit_status(report: StatusReport) -> None:
 
 
 _CHECK_SYMBOL = {CheckStatus.ok: "✓", CheckStatus.warn: "⚠", CheckStatus.fail: "✗"}
+NOTICE_SYMBOL = "•"
+"""A row worth seeing though nothing failed (``DoctorCheck.notice``)."""
 
 
 def emit_doctor(checks: list[DoctorCheck]) -> None:
@@ -1082,8 +1121,9 @@ def emit_doctor(checks: list[DoctorCheck]) -> None:
         # An agent's row is named by its id; a beta agent's carries its mark, here and on
         # asq's Doctor page, never in the JSON (install.sh reads a row's name and detail).
         name = check.name + stage_mark_of(check.name)
-        console.print(f"{_CHECK_SYMBOL[check.status]} {name}: {check.detail}")
-        if check.fix and check.status is not CheckStatus.ok:
+        symbol = NOTICE_SYMBOL if check.notice else _CHECK_SYMBOL[check.status]
+        console.print(f"{symbol} {name}: {check.detail}")
+        if check.fix and (check.notice or check.status is not CheckStatus.ok):
             console.print(f"    → {check.fix}")
 
 
@@ -1098,7 +1138,10 @@ def home_blocker() -> Path | None:
 
     A DANGLING SYMLINK counts as a blocker: ``exists()`` follows links and says
     no, but ``mkdir`` still refuses with ``FileExistsError``, so treating it as
-    "nothing there" would send exactly that case back to a traceback.
+    "nothing there" would send exactly that case back to a traceback. So does a
+    dangling Windows junction, which ``is_symlink()`` says is no link: the walk
+    went past it and the refusal named the home instead (JF2). Anything there by
+    its own ``lstat`` (``lexists``) that is no directory is what is in the way.
 
     Cheap by construction (a handful of stats, no mkdir) and never raises, so it
     is safe to consult from an exception handler.
@@ -1108,7 +1151,7 @@ def home_blocker() -> Path | None:
         try:
             if candidate.is_dir():
                 return None
-            if candidate.exists() or candidate.is_symlink():
+            if os.path.lexists(candidate):
                 return candidate
         except OSError:  # an unstattable ancestor is not a diagnosis we can make
             return None
@@ -1276,6 +1319,7 @@ def fail(
     hint: str | None = None,
     detail: str | None = None,
     exit_code: int = 1,
+    mark: str = "✗",
 ) -> NoReturn:
     """Report a runtime error and exit.
 
@@ -1293,6 +1337,9 @@ def fail(
     only people who will ever see it are reading ``--json``. Caught by
     ``coder3`` while implementing a message whose whole purpose was to stop an
     operator looking at the wrong directory.
+
+    ``mark`` starts the human line: ``·`` for a run that did not do what was asked though
+    nothing went wrong (an upgrade whose release PyPI does not serve yet).
     """
     if get_state().json_output:
         payload = {"error": error}
@@ -1310,7 +1357,7 @@ def fail(
         # one actionable token in the sentence, gone. Every other fail message
         # interpolates user-controlled text (paths, refs, role names, config
         # values), so this was a class of silent mangling, not one bad string.
-        stderr_console().print(f"✗ {message}", markup=False)
+        stderr_console().print(f"{mark} {message}", markup=False)
     raise typer.Exit(exit_code)
 
 

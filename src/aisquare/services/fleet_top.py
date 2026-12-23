@@ -30,7 +30,7 @@ import contextlib
 import functools
 import os
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -396,6 +396,55 @@ def _pane_pids(rows: list[FleetAgent], locate: ServerOf) -> tuple[dict[str, _Pan
     return by_row, unanswered
 
 
+def own_work_running(
+    agent: FleetAgent,
+    *,
+    root: int | None,
+    table: process_table.Table | None,
+    lines: Sequence[str] | None,
+) -> str | None:
+    """Why ``agent`` has work of its own running, which a stop or a pause would kill, or
+    ``None`` when nothing runs: the one predicate auto-stop (AS1) and power saver (PS1) ask.
+
+    - **Its screen.** Where its agent's screen counts its background work
+      (``AgentScreen.background_on_screen``: Claude Code's footer, ``1 shell``, ``1 monitor``,
+      ``1 background agent``), asked of ``lines``, the pane as captured. An agent whose screen
+      shows no such count is read by its tree alone.
+    - **Its tree.** A process its tools started, under the pane's process ``root``, in the one
+      ``ps`` read ``table`` (``process_table.Table.own_work``): a shell directly under the agent
+      and whatever runs below it (a ``pytest``, ``fleet gate``, a build). The agent's binary, its
+      MCP servers and its own helpers are not work.
+
+    Fail closed: a screen that could not be captured (``lines`` ``None``) or shows no footer,
+    no ``ps`` read (``table`` ``None``), no root, or a tree that cannot be told apart each
+    answer a reason, so the caller keeps the agent."""
+    from aisquare.services.captain import screen  # lazy: the captain's package reads the fleet
+
+    if screen.reads_background(agent):
+        if lines is None:
+            return "its screen could not be read"
+        shown = screen.background_showing(agent, lines)
+        if shown is None:
+            return "its footer could not be read (no input box drawn)"
+        if shown:
+            return f"its screen shows {', '.join(shown)} running"
+    if table is None:
+        return "the process table could not be read"
+    if root is None:
+        return "its pane's process could not be found"
+    names = {Path(agent.binary).name} if agent.binary else set()
+    work = table.own_work(root, agent_names=names)
+    if work is None:
+        return "its pane's processes could not be told apart"
+    if work:
+        busiest = next(
+            (proc for proc in reversed(work) if proc.name not in process_table.SHELLS), work[-1]
+        )
+        more = f" and {len(work) - 1} more" if len(work) > 1 else ""
+        return f"{busiest.name or 'a process'} (pid {busiest.pid}){more} runs in its pane"
+    return None
+
+
 def _account(slot: int | None, labels: dict[int, str]) -> str | None:
     """The slot's alias, else its built-in name, as ``fleet ls`` names it
     (``core.claude_accounts.slot_name``: every agent's plain home by its own name, ``plain
@@ -403,6 +452,53 @@ def _account(slot: int | None, labels: dict[int, str]) -> str | None:
     if slot is None:
         return None
     return labels.get(slot) or accounts_core.slot_name(slot)
+
+
+def agent_roots(rows: list[FleetAgent], server_of: ServerOf | None = None) -> dict[str, int]:
+    """Row id → the pid its tmux pane started, for each of ``rows`` its launch record places
+    (``fleet.placed_row``: its server, socket and pane the record's, never the store's, as
+    every act of the fleet's) and whose pane its server holds now: the roots of the trees
+    :func:`sample` charges, read the same way (one ``list-panes`` per server; a row that
+    predates its server holds none of its panes). A row no record places, one rewritten in
+    the store, one whose server did not answer, or whose pane is gone or dead, is left out.
+    What power saver (PS1) measures, lowers and pauses by."""
+    if not rows:
+        return {}
+    if server_of is None:
+        config = fleet_service.settings()
+        server_of = functools.partial(fleet_service.server_of, config=config)
+    placed: list[FleetAgent] = []
+    for row in rows:
+        try:
+            placed.append(fleet_service.placed_row(row))
+        except Exception:  # no record, or the row rewritten: never acted on
+            continue
+    panes, _unanswered = _pane_pids(placed, server_of)
+    roots: dict[str, int] = {}
+    for agent in placed:
+        found = panes.get(agent.id)
+        if found is None or agent.pane_id not in found.pids:
+            continue
+        if fleet_service._outlived(agent, found.server_started):
+            continue
+        pid = found.pids[agent.pane_id]
+        if pid is not None:
+            roots[agent.id] = pid
+    return roots
+
+
+def agent_rss_kb(agent: FleetAgent, table: process_table.Table, root: int) -> int:
+    """The resident memory of the agent itself: its pane's tree (:meth:`process_table.Table.tree`)
+    less its own work's (:meth:`process_table.Table.own_work`, what :func:`own_work_running`
+    reads), which a pause would not free for good. Power saver (PS1) ranks the agents it may
+    pause by it. The whole tree's when the work cannot be told apart; ``0`` for a root ``ps``
+    does not list."""
+    use = table.tree(root)
+    if use is None:
+        return 0
+    names = {Path(agent.binary).name} if agent.binary else set()
+    work = table.own_work(root, agent_names=names) or []
+    return max(0, use.rss_kb - sum(proc.rss_kb for proc in work))
 
 
 def _agent_use(

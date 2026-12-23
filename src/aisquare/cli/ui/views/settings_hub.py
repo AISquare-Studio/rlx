@@ -1,14 +1,16 @@
 """The Settings hub: what *⚙ Settings* in the sidebar opens.
 
-Nine links, each a button with one line saying what is behind it — *App
+Ten links, each a button, and what is behind it said in the page's panel at the bottom, for
+the link under the mouse or the keyboard (SU2, ``settings_kit.HelpPanel``) — *App
 settings* (the machine-wide settings, ``views.app_settings``), *Remote control* (the one
 Remote page, which ``R`` opens too: ``views.remote``, Q17; only while Remote is on, #46),
 *Experimental* (App settings again, its *Agent settings* scrolled to *Experimental*, its last
 section, Q18: one obvious way in, #41; the captain's and Remote's switches, #46), *Accounts*
-(the AISquare sign-in
-and the Claude Code and Codex accounts, ``views.accounts``), *Personas* (yours and the
+(every agent's accounts here, and the AISquare sign-in while ``ui.tui_login`` shows it:
+``views.accounts``), *Personas* (yours and the
 bundled ones, for every project: ``views.personas_tab`` with no project, R27), *Usage &
-stats* (what all your agents' sessions on this machine spent, ``views.usage_stats``), *Agent
+stats* (what all your agents' sessions on this machine spent, ``views.usage_stats``), *Your
+week* (what got done in it, or in a month, and a card to keep, ``views.your_week``), *Agent
 resources* (what each live agent consumes, ``views.resources``), *tmux* (every window on rlx's
 tmux server, ``views.tmux_page``) and *Doctor* (the checks, which opening it runs). A link posts
 the message the app routes (*Remote control* and *tmux* show their pages themselves); the pages
@@ -20,7 +22,11 @@ project, and *Pause all…* and *Resume all…*, ``fleet pause --all`` and ``fle
 (``views.fleet_bulk``). Each asks first, in a dialog that lists who. The action then runs off
 the UI thread, with a toast per agent as it is done and one that sums it up. Every button is
 greyed while it runs. Each of the four is a ``GuardedButton`` (``click_guard``): a click
-that reaches it before the page is painted under the pointer opens nothing.
+that reaches it before the page is painted under the pointer opens nothing. *Restart all…* is
+a person's spawn button (AD1): each restart reads the machine afresh, and the ones a busy
+machine held are said once, plainly, with *Spawn anyway* for them (``busy_hold``).
+
+Only what is so is drawn under a link: what the newest doctor run found, under *Doctor*.
 
 Remote control and the Captain box were sections of this page (#33), then App settings'
 tabs (#41). Remote is one page of its own now; the Captain box ends App settings' first tab.
@@ -29,19 +35,29 @@ tabs (#41). Remote is one page of its own now; the Captain box ends App settings
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 from typing import ClassVar
 
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import VerticalScroll
 from textual.message import Message
 from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui import icons
+from aisquare.cli.ui import icons, tui_login
+from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.click_guard import GuardedButton
+from aisquare.cli.ui.settings_kit import (
+    ButtonRow,
+    ExplainsSettings,
+    HelpPanel,
+    Note,
+    Section,
+    SettingRow,
+)
 from aisquare.cli.ui.sidebar import (
     AccountsSelected,
     AppSettingsSelected,
@@ -49,6 +65,7 @@ from aisquare.cli.ui.sidebar import (
     PersonasSelected,
     ResourcesSelected,
     UsageStatsSelected,
+    YourWeekSelected,
     doctor_badge,
 )
 from aisquare.cli.ui.views import tmux_page
@@ -58,43 +75,76 @@ from aisquare.cli.ui.views.fleet_bulk import (
     ConfirmBulk,
     agent_toast,
     bulk_running,
+    held_restarts,
+    may_not_start,
+    not_started_said,
     report_toast,
 )
 from aisquare.core import experimental
+from aisquare.core.claude_accounts import account_agents_named
 from aisquare.services import fleet as fleet_service
 
-LINKS: tuple[tuple[str, str, str], ...] = (
-    (
-        "app-settings",
-        "App settings",
-        "agent settings (roles, the fleet, accounts' rules) and your preferences",
-    ),
-    ("remote", "Remote control", "the fleet on your phone: a link, its QR code and a password"),
-    (
-        "experimental",
-        "Experimental",
-        "the captain and Remote, each off until you turn it on (App settings, last)",
-    ),
-    ("accounts", "Accounts", "the AISquare sign-in and the Claude Code and Codex accounts"),
-    ("personas", "Personas", "who an agent can be: browse, edit and import personas"),
-    (
-        "usage-stats",
-        "Usage & stats",
-        "tokens, cost, repositories and accounts across all your agents' sessions",
-    ),
-    (
-        "resources",
-        "Agent resources",
-        "CPU, memory, processes and tokens of every running agent, live while open",
-    ),
-    (
-        "tmux",
-        "tmux",
-        "every window on rlx's tmux server: open one, close or adopt what no agent owns",
-    ),
-    ("doctor", "Doctor", "the checks — they run when the page opens"),
-)
-"""The hub's links, top to bottom: each one's id stem, label and line of description."""
+FLEET_VIA = "rlx app: Settings, Fleet, Restart all"
+"""Where a person's *Restart all…* came from, as ``admission.jsonl`` logs a *Spawn anyway*
+over auto admission's hold of one of its restarts (AD1)."""
+
+
+def accounts_about() -> str:
+    """What *Accounts* opens: every agent's accounts here (``account_agents_named``, which asks
+    an experimental agent's switch), and the AISquare sign-in only while the app shows it
+    (``ui.tui_login``, LG1)."""
+    agents = f"the {account_agents_named('and')} accounts"
+    return f"the AISquare sign-in and {agents}" if tui_login.TUI_LOGIN else agents
+
+
+def links() -> tuple[tuple[str, str, str], ...]:
+    """The hub's links, top to bottom: each one's stem, its label and what it opens, said
+    under the link the mouse or the keyboard is on. Asked for when the hub is drawn, never
+    built as this module is imported: the Accounts line (:func:`accounts_about`) names every
+    agent that has accounts here, which asks an experimental agent's switch, and the AISquare
+    sign-in only while the app shows it."""
+    return (
+        (
+            "app-settings",
+            "App settings",
+            "agent settings (roles, the fleet, accounts' rules) and your preferences",
+        ),
+        ("remote", "Remote control", "the fleet on your phone: a link, its QR code and a password"),
+        (
+            "experimental",
+            "Experimental",
+            "the captain and Remote, each off until you turn it on (App settings, last)",
+        ),
+        ("accounts", "Accounts", accounts_about()),
+        ("personas", "Personas", "who an agent can be: browse, edit and import personas"),
+        (
+            "usage-stats",
+            "Usage & stats",
+            "tokens, cost, repositories and accounts across all your agents' sessions",
+        ),
+        (
+            "your-week",
+            "Your week",
+            "what you got done with rlx this week or month, and a card of it to keep",
+        ),
+        (
+            "resources",
+            "Agent resources",
+            "CPU, memory, processes and tokens of every running agent, live while open",
+        ),
+        (
+            "tmux",
+            "tmux",
+            "every window on rlx's tmux server: open one, close or adopt what no agent owns",
+        ),
+        ("doctor", "Doctor", "the checks — they run when the page opens"),
+    )
+
+
+"""The hub's links, top to bottom: each one's id stem, label and what it opens (the panel's)."""
+
+DOCTOR_FOUND = "hub-doctor-found"
+"""The line under *Doctor*: what the newest doctor run found, while it found something."""
 
 FLEET_ACTIONS: tuple[tuple[fleet_service.BulkAction, str], ...] = (
     ("restart", "Restart all…"),
@@ -103,23 +153,19 @@ FLEET_ACTIONS: tuple[tuple[fleet_service.BulkAction, str], ...] = (
     ("resume", "Resume all…"),
 )
 """The Fleet section's buttons, ``#fleet-<action>-all``: each action and its label."""
-FLEET_ABOUT = (
-    "each lists every project's agents, all ticked: untick the ones to leave. Pause keeps "
-    "each one's claim, worktree and session; Resume brings back exactly the paused ones"
-)
+FLEET_ABOUT = "Untick an agent to skip it. Paused agents keep their work; Resume brings them back."
 
 
-class SettingsHubView(VerticalScroll, can_focus=False):
-    """Settings: a title, then one link per :data:`LINKS` with what it opens."""
+class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
+    """Settings: a title, then one link per :func:`links`; what the one under the mouse or the
+    keyboard opens, in the panel at the bottom (SU2)."""
 
     DEFAULT_CSS = """
     SettingsHubView { padding: 1 2; }
-    SettingsHubView #settings-title { height: 1; text-style: bold; margin-bottom: 1; }
-    SettingsHubView .hub-link { width: 18; margin: 0 2 0 0; }
-    SettingsHubView .hub-row { height: auto; margin-bottom: 1; }
-    SettingsHubView .hub-about { width: 1fr; padding: 0 0; color: $text-muted; }
-    SettingsHubView #hub-fleet-title { height: 1; text-style: bold; margin: 1 0 1 0; }
-    SettingsHubView #hub-fleet-buttons { height: auto; }
+    SettingsHubView #settings-title { height: 1; text-style: bold; }
+    SettingsHubView .hub-row { height: auto; margin: 1 0 0 0; }
+    SettingsHubView .hub-link { width: 18; }
+    SettingsHubView #settings-help { dock: bottom; }
     """
 
     BINDINGS: ClassVar = [
@@ -130,29 +176,50 @@ class SettingsHubView(VerticalScroll, can_focus=False):
     def compose(self) -> ComposeResult:
         yield Static(Text(icons.SETTINGS_NAME), id="settings-title")
         remote = bool(getattr(self.app, "remote_on", experimental.remote_enabled()))
-        for stem, label, about in LINKS:
+        for stem, label, about in links():
+            # What the newest doctor run found is so now: drawn under Doctor, hidden when clear.
+            found = Note(id=DOCTOR_FOUND) if stem == "doctor" else None
+            if found is not None:
+                found.display = False
+            row = SettingRow(
+                None,
+                Button(label, id=f"hub-{stem}", classes="hub-link", compact=True),
+                help=about,
+                status=found,
+                id=f"hub-{stem}-row",
+                classes="hub-row",
+            )
             # Remote's only while it is on (#46): off, there is nothing of it to open.
-            with Vertical(classes="hub-row", id=f"hub-{stem}-row") as row:
-                row.display = stem != "remote" or remote
-                yield Button(label, id=f"hub-{stem}", classes="hub-link", compact=True)
-                yield Static(Text(about), classes="hub-about", id=f"hub-{stem}-about")
-        yield Static(Text("Fleet"), id="hub-fleet-title")
-        with Vertical(classes="hub-row"):
-            with Horizontal(id="hub-fleet-buttons"):
-                for action, label in FLEET_ACTIONS:
-                    yield GuardedButton(
+            row.display = stem != "remote" or remote
+            yield row
+        yield Section("Fleet", id="hub-fleet-title")
+        yield SettingRow(
+            None,
+            ButtonRow(
+                *(
+                    GuardedButton(
                         label,
                         id=f"fleet-{action}-all",
                         classes="hub-link fleet-action",
-                        compact=True,
                         variant="error" if action == "stop" else "default",
                     )
-            yield Static(Text(FLEET_ABOUT), classes="hub-about", id="hub-fleet-about")
+                    for action, label in FLEET_ACTIONS
+                ),
+                id="hub-fleet-buttons",
+            ),
+            help=FLEET_ABOUT,
+            id="hub-fleet-row",
+            classes="hub-row",
+        )
+        yield HelpPanel(id="settings-help")
 
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)
         self._action: fleet_service.BulkAction = "restart"
         """What the Fleet worker running (or last run) does: its error toast's verb."""
+        self._plan: fleet_service.BulkPlan | None = None
+        """The plan the Fleet worker running (or last run) acts on: its held restarts' rows,
+        for *Spawn anyway* (AD1)."""
 
     def on_mount(self) -> None:
         self._paint_fleet()
@@ -164,11 +231,10 @@ class SettingsHubView(VerticalScroll, can_focus=False):
 
     def show_findings(self, failing: int, warning: int) -> None:
         """What the newest doctor run found, under the Doctor link; nothing when all clear."""
-        about = Text(next(line for stem, _, line in LINKS if stem == "doctor"))
         badge = doctor_badge(failing, warning)
-        if badge:
-            about.append(f" · the last run found {badge}")
-        self.query_one("#hub-doctor-about", Static).update(about)
+        found = self.query_one(f"#{DOCTOR_FOUND}", Static)
+        found.update(Text(f"the last run found {badge}" if badge else ""))
+        found.display = bool(badge)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         stem = (event.button.id or "").removeprefix("hub-")
@@ -188,6 +254,7 @@ class SettingsHubView(VerticalScroll, can_focus=False):
             "accounts": AccountsSelected(),
             "personas": PersonasSelected(),
             "usage-stats": UsageStatsSelected(),
+            "your-week": YourWeekSelected(),
             "resources": ResourcesSelected(),
             "doctor": DoctorSelected(None),
         }.get(stem)
@@ -215,7 +282,7 @@ class SettingsHubView(VerticalScroll, can_focus=False):
 
     def focus_first(self) -> None:
         """Put the keyboard on the first link, as the page opens from the keyboard."""
-        self.query_one(f"#hub-{LINKS[0][0]}", Button).focus()
+        self.query_one(f"#hub-{links()[0][0]}", Button).focus()
 
     # --- Fleet: every running agent at once ------------------------------------------
 
@@ -241,23 +308,23 @@ class SettingsHubView(VerticalScroll, can_focus=False):
 
     def ask(self, action: fleet_service.BulkAction) -> None:
         """The dialog for ``action``; on confirm, the action on what it showed."""
-        if self.bulk_running:
-            self.notify(
-                "agents are being restarted, stopped, paused or resumed — wait for that first",
-                severity="warning",
-                timeout=5,
-                markup=False,
-            )
+        if may_not_start(self.app):
             return
 
         def confirmed(plan: fleet_service.BulkPlan | None) -> None:
-            if plan is not None and plan.acts:
-                self._run_bulk(plan)
+            if plan is not None and plan.acts and not may_not_start(self.app):
+                # Restart all is a person's spawn button (AD1): each start reads the machine
+                # afresh, and a hold is said plainly, with Spawn anyway (_bulk_done).
+                press = fleet_service.PersonsPress(via=FLEET_VIA) if action == "restart" else None
+                self._run_bulk(plan, press)
 
         self.app.push_screen(ConfirmBulk(action), confirmed)
 
-    def _run_bulk(self, plan: fleet_service.BulkPlan) -> None:
-        """``fleet_service.bulk`` on the plan the dialog showed, off the UI thread.
+    def _run_bulk(
+        self, plan: fleet_service.BulkPlan, press: fleet_service.PersonsPress | None = None
+    ) -> None:
+        """``fleet_service.bulk`` on the plan the dialog showed, off the UI thread, with the
+        person's ``press`` for a restart (AD1).
 
         Each receipt comes back onto the UI thread as it is made (:meth:`_agent_done`). A
         toast that cannot be shown (asq quitting) costs the toast, never the agents after
@@ -265,6 +332,7 @@ class SettingsHubView(VerticalScroll, can_focus=False):
         """
         app, action = self.app, plan.action
         self._action = action
+        self._plan = plan
 
         def tell(receipt: fleet_service.BulkReceipt) -> None:
             with contextlib.suppress(Exception):
@@ -272,7 +340,7 @@ class SettingsHubView(VerticalScroll, can_focus=False):
 
         self.run_worker(
             lambda: fleet_service.bulk(
-                action, managers_only=plan.managers_only, shown=plan, on_receipt=tell
+                action, managers_only=plan.managers_only, shown=plan, on_receipt=tell, press=press
             ),
             name=BULK_WORKER,
             group=BULK_WORKER,
@@ -292,3 +360,25 @@ class SettingsHubView(VerticalScroll, can_focus=False):
         refresh = getattr(self.app, "refresh_data", None)
         if callable(refresh):
             refresh()
+        report = event.worker.result
+        if event.state is WorkerState.SUCCESS and isinstance(report, fleet_service.BulkReport):
+            self._offer_held(report)
+
+    def _offer_held(self, report: fleet_service.BulkReport) -> None:
+        """The restarts auto admission held (AD1), said once as the agent's own *Restart* says
+        one (``busy_hold``): the first hold's words, which agents were not started, and *Spawn
+        anyway*, which restarts those alone as the person's choice."""
+        not_started, plan = held_restarts(report), self._plan
+        first = not_started[0].held if not_started else None
+        if first is None or plan is None:
+            return
+        ids = {receipt.agent.id for receipt in not_started}
+        only = replace(plan, rows=tuple(row for row in plan.rows if row.agent.id in ids))
+
+        def _restart_held_anyway(press: fleet_service.PersonsPress) -> None:
+            if not may_not_start(self.app):
+                self._run_bulk(only, press)
+
+        offer_spawn_anyway(
+            self.app, first, not_started_said(not_started), FLEET_VIA, _restart_held_anyway
+        )

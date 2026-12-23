@@ -16,6 +16,7 @@ from textual.containers import Vertical
 from textual.widgets import Input
 
 from aisquare.cli.ui.save_model import UNDO_BINDING, CommitInput, SavesAsYouGo
+from tests import toast_log
 
 
 class Page(SavesAsYouGo, Vertical):
@@ -141,7 +142,11 @@ def test_the_value_on_disk_put_back_takes_the_refusal_line_away() -> None:
 
 
 def test_ctrl_z_takes_the_page_s_changes_back_last_first() -> None:
+    """Five toasts from five actions, read as each is posted (``tests.toast_log``): read from
+    the app's list at the end, a 3 s "Undone" can be gone on a loaded runner."""
+
     async def go(pilot: Any, app: Host, page: Page) -> dict[str, Any]:
+        said = toast_log.record(app)
         field = page.query_one(CommitInput)
         field.focus()
         for value in ("one", "two"):
@@ -157,7 +162,7 @@ def test_ctrl_z_takes_the_page_s_changes_back_last_first() -> None:
         seen["twice"] = (page.disk, field.value)
         await pilot.press("ctrl+z")  # nothing left
         await pilot.pause()
-        seen["toasts"] = [n.message for n in app._notifications]
+        seen["toasts"] = list(said)
         return seen
 
     seen = drive(go)
@@ -276,6 +281,7 @@ def test_an_undo_whose_change_went_stale_is_dropped_and_the_older_one_follows() 
     from aisquare.cli.ui.save_model import STALE
 
     async def go(pilot: Any, app: Host, page: Page) -> tuple[list[str], list[str]]:
+        said = toast_log.record(app)  # the first ctrl+z's warning, kept past the second
         undone: list[str] = []
         page.kept("the older", lambda: undone.append("the older"))
         page.kept("the stale", lambda: STALE)
@@ -284,7 +290,7 @@ def test_an_undo_whose_change_went_stale_is_dropped_and_the_older_one_follows() 
         await pilot.pause()
         await pilot.press("ctrl+z")
         await pilot.pause()
-        return undone, [n.message for n in app._notifications]
+        return undone, list(said)
 
     undone, toasts = drive(go)
     assert undone == ["the older"], "the second ctrl+z reached the older change"

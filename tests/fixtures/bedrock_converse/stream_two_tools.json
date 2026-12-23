@@ -1,0 +1,21 @@
+{
+  "about": "ConverseStream, Amazon Ergo: reasoning, a line of text, then two tool calls whose input arrives as partial JSON split mid-token, stopReason tool_use, a cache write in the usage.",
+  "stream": [
+    {"event": "messageStart", "payload": {"role": "assistant"}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": "Read both files first."}}}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"signature": "RXJnb1NpZ25hdHVyZS1maXh0dXJlLTAwMg=="}}}},
+    {"event": "contentBlockStop", "payload": {"contentBlockIndex": 0}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 1, "delta": {"text": "I'll read both."}}},
+    {"event": "contentBlockStop", "payload": {"contentBlockIndex": 1}},
+    {"event": "contentBlockStart", "payload": {"contentBlockIndex": 2, "start": {"toolUse": {"toolUseId": "tooluse_ergo_fixture_a", "name": "Read"}}}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 2, "delta": {"toolUse": {"input": "{\"file_pa"}}}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 2, "delta": {"toolUse": {"input": "th\": \"/work/a.py\"}"}}}},
+    {"event": "contentBlockStop", "payload": {"contentBlockIndex": 2}},
+    {"event": "contentBlockStart", "payload": {"contentBlockIndex": 3, "start": {"toolUse": {"toolUseId": "tooluse_ergo_fixture_b", "name": "Read"}}}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 3, "delta": {"toolUse": {"input": "{\"file_path\": \"/wo"}}}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 3, "delta": {"toolUse": {"input": "rk/b.py\", \"limit\": 20}"}}}},
+    {"event": "contentBlockStop", "payload": {"contentBlockIndex": 3}},
+    {"event": "messageStop", "payload": {"stopReason": "tool_use"}},
+    {"event": "metadata", "payload": {"usage": {"inputTokens": 3000, "outputTokens": 88, "totalTokens": 5136, "cacheReadInputTokens": 0, "cacheWriteInputTokens": 2048}, "metrics": {"latencyMs": 2100}}}
+  ]
+}

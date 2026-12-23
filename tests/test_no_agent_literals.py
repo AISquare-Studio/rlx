@@ -49,15 +49,18 @@ from typing import Any, Literal
 
 import pytest
 
-from aisquare.core.agent_adapters import adapters
+from aisquare.core.agent_adapters import registered
 from aisquare.core.agent_adapters.types import AgentAdapter
 from tests.test_adapter_contract import SYNTHETIC
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "aisquare"
 PACKAGE = Path("core") / "agent_adapters"
 #: Every agent whose words the guard reads: the registered ones, and the synthetic ones the
-#: suites register (``tests.test_adapter_contract.SYNTHETIC``).
-AGENTS: tuple[AgentAdapter, ...] = (*adapters(), *(cls() for cls in SYNTHETIC))
+#: suites register (``tests.test_adapter_contract.SYNTHETIC``). Every registered one, whatever
+#: its switch (``registered``, not ``adapters``): native Kimi Code's words are in the tree with
+#: its switch off too, so the guard reads the same tree the same way either way (m2 of the
+#: review of #993: the suite with the switch off).
+AGENTS: tuple[AgentAdapter, ...] = (*registered(), *(cls() for cls in SYNTHETIC))
 
 
 def _home_variables(adapter: AgentAdapter) -> set[str]:
@@ -72,11 +75,12 @@ def _home_variables(adapter: AgentAdapter) -> set[str]:
 
 
 def _slot_variables(adapter: AgentAdapter) -> set[str]:
-    """The variables its launch slots set: its label's, its unattended session's, its
-    telemetry's."""
+    """The variables its launch slots set: its label's, its unattended session's, every fleet
+    window's for a session moved between its accounts, its telemetry's."""
     return {
         *adapter.label_args("label").env,
         *adapter.unattended_env(),
+        *adapter.account_move_env(),
         *adapter.telemetry_args("http://127.0.0.1:9/v1/logs").env,
     }
 
@@ -167,6 +171,11 @@ OPTION_CALLS = frozenset({"Option", "Argument"})
 #: every process it starts, its hooks included, by its ``AgentCapabilities.process_env``
 #: (Claude Code's ``CLAUDECODE``), beside every agent's launch and tool-shell marks
 #: (``core.spawn.run_agents``). The literal it spelled went with SCOPE #113 092's row 11 lane.
+#:
+#: Kimi Code (KB1, #110) keeps its hooks in its ``config.toml`` (its ``settings_name``), a name
+#: aisquare's own home file and Codex's config share: the five lines marked ``config.toml``
+#: spelled it before it came, each for aisquare's home or Codex's, and count as Claude Code's
+#: ``settings.json`` lines did above.
 BASELINE: dict[str, dict[Shape, int]] = {
     "cli/fleet.py": {"flag": 1},
     "cli/hook.py": {"binary": 3},
@@ -174,14 +183,19 @@ BASELINE: dict[str, dict[Shape, int]] = {
     "core/agents.py": {"env": 2, "dir": 13},  # + the status line's entry in settings.json
     "core/claude_accounts.py": {"binary": 1, "env": 3, "dir": 4},
     "core/claude_sharing.py": {"env": 7, "dir": 1},
+    "core/codex_sharing.py": {"dir": 1},  # config.toml, Codex's
     "core/codex_accounts.py": {"binary": 1, "env": 1, "dir": 3},
+    "core/kimi_accounts.py": {"binary": 1, "env": 1, "dir": 3},  # as Codex's (#111)
     "core/config.py": {"flag": 3},
     "core/harness.py": {"env": 30, "dir": 1, "flag": 6},  # + MODEL_FLAG and EFFORT_FLAG
+    "core/paths.py": {"dir": 1},  # config.toml, aisquare's home's
     "core/spawn.py": {"env": 1},
-    "services/diagnostics.py": {"env": 5, "dir": 4},  # + the remote control row (#289)
+    "core/workspace.py": {"dir": 1},  # config.toml, aisquare's home's
+    "services/diagnostics.py": {"env": 5, "dir": 5},  # + the remote control row (#289), config.toml
     "services/explainability.py": {"env": 4},
     "services/explainability_ops.py": {"env": 1, "dir": 4},
     "services/first_run.py": {"dir": 1},
+    "services/lifecycle.py": {"dir": 1},  # config.toml, aisquare's home's
     "services/store_broker.py": {"flag": 1},
     "statusline.py": {"binary": 1, "env": 1},  # asq-statusline wraps Claude Code's (#287)
 }

@@ -60,6 +60,7 @@ def test_a_take_over_to_persona_none_briefs_no_persona_at_its_next_start(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     source = _coder(project, persona="skeptic")
     sid = source.session_id or ""
     _on_disk(source, tmp_path)  # a transcript, so the take-over resumes this session
@@ -89,6 +90,7 @@ def test_a_resumed_restart_whose_persona_no_longer_resolves_records_and_briefs_n
     named a persona the receipt said it started without. ``_respawn`` sets the resumed
     session's persona before the window starts (e171262b, from #240's review), which
     covers this path too; pinned here for it."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     tempo = project.root / ".aisquare" / "personas" / "tempo" / "SKILL.md"
     tempo.parent.mkdir(parents=True)
     tempo.write_text("---\nname: tempo\ndescription: A tempo.\n---\nKeep tempo.\n", "utf-8")
@@ -118,6 +120,7 @@ def test_a_take_over_that_keeps_the_persona_still_briefs_it(
 ) -> None:
     """The control: the dialog sends ``None`` for the persona it shows, and the resumed
     session keeps it."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     source = _coder(project, persona="skeptic")
     sid = source.session_id or ""
     _on_disk(source, tmp_path)

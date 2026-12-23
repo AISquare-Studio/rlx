@@ -40,6 +40,7 @@ from typing import Any, Concatenate, Literal, NamedTuple, ParamSpec, Protocol, T
 from aisquare.core import paths
 from aisquare.core import program as prog
 from aisquare.core.ids import new_prompt_id
+from aisquare.core.session_runs import SessionRun, SessionRuns
 from aisquare.models import (
     CLAIM_KEEPING_STATUSES,
     CLOSED_STATUSES,
@@ -1959,7 +1960,9 @@ class ContextStore(Protocol):
     def usage_turn_rows(
         self, since: datetime | None, until: datetime | None
     ) -> list[UsageTurnRow]: ...
+    def session_runs(self, session_id: str | None = None) -> dict[str, SessionRuns]: ...
     def usage_transcripts(self) -> dict[str, str]: ...
+    def usage_files_read(self, names: Collection[str]) -> set[str]: ...
     def fleet_activity(
         self, since: datetime, until: datetime
     ) -> tuple[list[tuple[datetime, str, str | None]], list[tuple[datetime, str | None]]]: ...
@@ -1998,6 +2001,9 @@ class ContextStore(Protocol):
         self, writes: Sequence[tuple[TeamEvent, str, dict[str, Any]]]
     ) -> list[TeamEvent]: ...
     def add_team_event(self, event: TeamEvent) -> TeamEvent: ...
+    def fold_team_event(
+        self, seq: int, *, text: str, created_at: datetime, meta: dict[str, object]
+    ) -> bool: ...
     def add_brief(
         self, brief_id: str, project_id: str, data: str, created_at: datetime, event: TeamEvent
     ) -> tuple[int, TeamEvent]: ...
@@ -2095,6 +2101,7 @@ class ContextStore(Protocol):
     def fleet_agents(self, project_id: str, *, live_only: bool = False) -> list[FleetAgent]: ...
     def live_fleet_agent_ids_written(self, project_id: str) -> list[str]: ...
     def live_fleet_agents(self) -> list[FleetAgent]: ...
+    def has_fleet_agent_rows(self) -> bool: ...
     def fleet_label_heads(self, project_id: str | None = None) -> list[FleetAgent]: ...
     def fleet_agents_ended_since(self, project_id: str, since: datetime) -> list[FleetAgent]: ...
     def fleet_live_counts(self, since: datetime) -> dict[str, int]: ...
@@ -2188,7 +2195,9 @@ class ContextStore(Protocol):
         paused: bool = False,
     ) -> FleetAgent | None: ...
     def mark_fleet_agent_stopped(self, agent_id: str) -> FleetAgent: ...
-    def mark_fleet_agent_paused(self, agent_id: str) -> FleetAgent | None: ...
+    def mark_fleet_agent_paused(
+        self, agent_id: str, *, over_a_stop: bool = False
+    ) -> FleetAgent | None: ...
     def forget_fleet_agent_server_start(self, agent_id: str, started: datetime) -> bool: ...
     def record_fleet_agent_branch(self, agent_id: str, branch: str | None) -> None: ...
     # The Claude account registry (v15, #145): the arrangement of the slots.
@@ -2401,6 +2410,13 @@ def _maybe_dt(value: str | None) -> datetime | None:
 #: when no session does (``services.team``'s task writes): what ``fleet_activity`` gives a
 #: task marked done there without ``--as`` (tester-42b on #42).
 LAUNCH_AGENT_META = "launch_agent"
+
+#: The ``team_meta`` prefix of a retired assignment's record (:meth:`SqliteStore.
+#: retire_fleet_assignments`), one per row, ``<prefix><row id>`` → ``{"task", "at"}``: the
+#: task a live row was spawned for when its closing took it off the row. rlx reads it before
+#: it brings back an agent a signal ended (``services.revive``, PK1): never one whose task
+#: is done, however the task was closed.
+FLEET_RETIRED_META = "fleet:retired:"
 
 _SESSION_USAGE_COLUMNS = (
     "session_id, project_id, transcript_path, state, usage, turns, total_tokens, weighted, "
@@ -4738,7 +4754,11 @@ class SqliteStore:
 
     def usage_turn_rows(self, since: datetime | None, until: datetime | None) -> list[UsageTurnRow]:
         """The turn rows recorded in ``[since, until)`` (either end open), oldest first, each
-        with the account and repository its session ran under: the dashboard's raw material."""
+        with the account it ran on and the repository its session ran in: the dashboard's raw
+        material. The account is the one the session's fleet row of that moment names
+        (:meth:`session_runs`), so a session moved to another account is split where it moved;
+        without one, the session's own. A turn on another account than the session's carries no
+        subscription type: the one recorded is the session's account's."""
         clauses: list[str] = []
         params: list[Any] = []
         if since is not None:
@@ -4755,18 +4775,69 @@ class SqliteStore:
             f"{where}ORDER BY t.recorded_at, t.id",
             tuple(params),
         ).fetchall()
-        return [
-            UsageTurnRow(
-                session_id=row["session_id"],
-                repo_id=row["repo_id"],
-                recorded_at=datetime.fromisoformat(row["recorded_at"]),
-                usage=_json_object(row["usage"]),
-                account_slot=row["account_slot"],
-                account_type=row["account_type"],
-                agent=row["agent"],
+        runs = self.session_runs() if rows else {}
+        never = SessionRuns()
+        turns: list[UsageTurnRow] = []
+        for row in rows:
+            recorded_at = datetime.fromisoformat(row["recorded_at"])
+            own = row["account_slot"]
+            slot = runs.get(row["session_id"], never).slot_at(recorded_at, own)
+            turns.append(
+                UsageTurnRow(
+                    session_id=row["session_id"],
+                    repo_id=row["repo_id"],
+                    recorded_at=recorded_at,
+                    usage=_json_object(row["usage"]),
+                    account_slot=slot,
+                    account_type=row["account_type"] if slot == own else None,
+                    agent=row["agent"],
+                )
             )
-            for row in rows
-        ]
+        return turns
+
+    def session_runs(self, session_id: str | None = None) -> dict[str, SessionRuns]:
+        """Each session the fleet ran → the accounts it ran on and from when
+        (``core.session_runs``), or ``session_id``'s alone; a session no row names is left out.
+
+        A row's session is its own column, else the one its launch bound (``fleet-session:``),
+        as :meth:`fleet_agent_for_session` reads it; and the one it has left since for another
+        (a ``/clear`` after the move), which :data:`FLEET_HELD` keeps. Not the one a fresh
+        hand-over only took the claims of, which its launch spec names
+        (``LaunchSpec.took_over``): that process never ran it."""
+        owned = (
+            "COALESCE(session_id, (SELECT value FROM team_meta "
+            "WHERE key = 'fleet-session:' || fleet_agent.id))"
+        )
+        if session_id is None:
+            which, held = f"{owned} IS NOT NULL", "held.key >= ? AND held.key < ?"
+            params: tuple[Any, ...] = (
+                len(FLEET_HELD) + 1,
+                FLEET_HELD,
+                _just_past(FLEET_HELD),
+            )
+        else:
+            which, held = f"{owned} = ?", "held.key = ?"
+            params = (session_id, len(FLEET_HELD) + 1, f"{FLEET_HELD}{session_id}")
+        found: dict[str, list[SessionRun]] = {}
+        for row in self._conn.execute(
+            "SELECT owned, account_slot, created_at, agent FROM ("
+            f"SELECT {owned} AS owned, account_slot, created_at, agent, launch_spec "
+            f"FROM fleet_agent WHERE {which} UNION ALL "
+            "SELECT substr(held.key, ?), ran.account_slot, ran.created_at, ran.agent, "
+            "ran.launch_spec "
+            "FROM team_meta AS held JOIN fleet_agent AS ran ON ran.id = held.value "
+            f"WHERE {held}) "
+            # As the spec is written (compact JSON): a quote inside an argument is escaped there,
+            # so only the field itself reads so, and no spec is parsed to ask.
+            "WHERE instr(COALESCE(launch_spec, ''), '\"took_over\":\"' || owned || '\"') = 0",
+            params,
+        ).fetchall():
+            found.setdefault(str(row["owned"]), []).append(
+                SessionRun(
+                    datetime.fromisoformat(row["created_at"]), row["account_slot"], row["agent"]
+                )
+            )
+        return {owner: SessionRuns(runs) for owner, runs in found.items()}
 
     def fleet_activity(
         self, since: datetime, until: datetime
@@ -4908,6 +4979,21 @@ class SqliteStore:
             "WHERE transcript_path IS NOT NULL"
         ).fetchall()
         return {row["transcript_path"]: row["session_id"] for row in rows}
+
+    def usage_files_read(self, names: Collection[str]) -> set[str]:
+        """Which of the transcript file ``names`` a session row was counted from: the files its
+        scan state has read (``usage_tally.Tally.offsets``), its subagents' among them, and its
+        own transcript's. By name, as a home may be reached by another path since."""
+        wanted = set(names)
+        read: set[str] = set()
+        if not wanted:
+            return read
+        for row in self._conn.execute("SELECT transcript_path, state FROM usage_session"):
+            files = [row["transcript_path"]] if row["transcript_path"] else []
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                files += json.loads(row["state"])["offsets"]
+            read |= wanted.intersection(Path(file).name for file in files)
+        return read
 
     def unattributed_usage(self, limit: int = 5_000) -> list[SessionUsage]:
         """Sessions whose repository was never noted (recorded before it was), or whose account
@@ -5410,6 +5496,21 @@ class SqliteStore:
         )
         self._commit()
         return event.model_copy(update={"seq": cursor.lastrowid})
+
+    def fold_team_event(
+        self, seq: int, *, text: str, created_at: datetime, meta: dict[str, object]
+    ) -> bool:
+        """Rewrite event ``seq``'s text, time and details in place: one agent's repeated
+        network failures folded into its one line, with a count (NR1,
+        ``team.hook_stop_failure``). Its seq stays, so a reader already past it (a cursor, the
+        gateway's spool) is not handed it again; its time is the newest failure's, which the
+        fleet's failed-turn read compares with the session's last hook. Whether it was there."""
+        cursor = self._conn.execute(
+            "UPDATE team_event SET text = ?, created_at = ?, meta = ? WHERE seq = ?",
+            (text, created_at.astimezone(UTC).isoformat(), json.dumps(meta, sort_keys=True), seq),
+        )
+        self._commit()
+        return cursor.rowcount == 1
 
     def get_event(self, event_id: str) -> TeamEvent | None:
         """One event by exact id — the write path's post-commit read-back."""
@@ -6588,6 +6689,12 @@ class SqliteStore:
         ).fetchall()
         return [str(row[0]) for row in rows]
 
+    def has_fleet_agent_rows(self) -> bool:
+        """Whether any fleet row was ever written in this home: ended ones, and ones whose
+        project row is gone, included. Whether the home has held an agent, for its first-run
+        mark (``services.first_run_mark``, ON1)."""
+        return self._conn.execute("SELECT 1 FROM fleet_agent LIMIT 1").fetchone() is not None
+
     def live_fleet_agents(self) -> list[FleetAgent]:
         """Every live fleet row, in every project, forgotten ones' included, oldest first.
 
@@ -6871,15 +6978,19 @@ class SqliteStore:
         :meth:`_bound_fleet_agent` reads it, and moves into the column.
 
         The session it leaves is recorded as the row's (:data:`FLEET_HELD`), for the board
-        to name it as the agent once no row is recorded against it (#140).
+        to name it as the agent once no row is recorded against it (#140). One a fresh
+        hand-over goes BACK to, resumed in its own pane, it runs from now on: its spec stops
+        saying that it never did (``LaunchSpec.took_over``, :meth:`session_runs`).
         """
+        took = f'"took_over":"{session_id}"' if previous != session_id else ""
         try:
             cursor = self._conn.execute(
-                "UPDATE fleet_agent SET session_id = ? "
+                "UPDATE fleet_agent SET session_id = ?, "
+                "launch_spec = replace(launch_spec, ?, '\"took_over\":null') "
                 "WHERE id = ? AND ended_at IS NULL AND COALESCE(session_id, "
                 "(SELECT value FROM team_meta WHERE key = 'fleet-session:' || fleet_agent.id)) "
                 "IS ?",
-                (session_id, agent_id, previous),
+                (session_id, took, agent_id, previous),
             )
             if cursor.rowcount != 1:
                 self._rollback()
@@ -6933,10 +7044,26 @@ class SqliteStore:
         row still says what it was spawned for (review of #135, second round,
         finding 7). The agent info line shows no task at all since #267: the
         label is the tie there.
+
+        Each row it takes the task off keeps a record of it (:data:`FLEET_RETIRED_META`), in
+        the same write: a row that names no task reads as one spawned for none, and rlx
+        brought back an agent a signal ended after its task was done through the board (PK1).
         """
+        rows = [
+            str(row[0])
+            for row in self._conn.execute(
+                "SELECT id FROM fleet_agent WHERE task_id = ? AND ended_at IS NULL", (task_id,)
+            ).fetchall()
+        ]
         cursor = self._conn.execute(
             "UPDATE fleet_agent SET task_id = NULL WHERE task_id = ? AND ended_at IS NULL",
             (task_id,),
+        )
+        record = json.dumps({"task": task_id, "at": _now_iso()})
+        self._conn.executemany(
+            "INSERT INTO team_meta (key, value) VALUES (?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [(f"{FLEET_RETIRED_META}{row}", record) for row in rows],
         )
         self._commit()
         return cursor.rowcount
@@ -7117,14 +7244,20 @@ class SqliteStore:
             raise KeyError(agent_id)
         return agent
 
-    def mark_fleet_agent_paused(self, agent_id: str) -> FleetAgent | None:
+    def mark_fleet_agent_paused(
+        self, agent_id: str, *, over_a_stop: bool = False
+    ) -> FleetAgent | None:
         """Record an ENDED row as paused (``services.fleet.pause_agent``): one a listing
         recorded as died while the pause's ``/exit`` took it down. ``stopped`` with
         ``paused_at``, as a pause writes it (v42). Never over a stop, which is the owner's
-        word, nor on a live row; ``None`` when nothing was written."""
+        word, nor on a live row; ``None`` when nothing was written.
+
+        ``over_a_stop``: the stop was rlx's own quit of every agent, which brings each one back
+        (``services.quit_choices``), so a *Resume agents* finds this one too."""
+        stops = "" if over_a_stop else " AND (ended_by IS NULL OR ended_by = 'died')"
         cursor = self._conn.execute(
             "UPDATE fleet_agent SET ended_by = 'stopped', paused_at = ? "
-            "WHERE id = ? AND ended_at IS NOT NULL AND (ended_by IS NULL OR ended_by = 'died')",
+            f"WHERE id = ? AND ended_at IS NOT NULL{stops}",
             (_now_iso(), agent_id),
         )
         self._conn.commit()
@@ -7624,19 +7757,22 @@ def _event_values(event: TeamEvent) -> tuple[object, ...]:
 
 
 _SESSION_META_KINDS: tuple[str, ...] = (
-    "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held"
+    "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held",
+    "net-wait",
 )  # fmt: skip
 """The ``team_meta`` keys kept per session as ``<kind>:<session id>``: the manager's nudge
 debounce, the solo session's not-yet-briefed mark (#346), the quiet compaction's mark,
-its newest refusal and its latest arm (P1 WS-4), and the fleet row a session was before
-the row moved on (:data:`FLEET_HELD`)."""
+its newest refusal and its latest arm (P1 WS-4), the fleet row a session was before
+the row moved on (:data:`FLEET_HELD`), and its turn that failed on the network (NR1,
+``team.NET_WAIT``)."""
 
 FLEET_HELD = "fleet-held:"
 """The ``team_meta`` key ``fleet-held:<session id>``: the id of the fleet row that session was
 before the row moved to another (a ``/clear``, a hand-over:
 :meth:`SqliteStore.adopt_fleet_agent_session`). The board names such a session as that row
-is labelled (:meth:`SqliteStore.fleet_labels_for_sessions`, #140); nothing else reads it. It
-goes with the session (:data:`_SESSION_META_KINDS`)."""
+is labelled (:meth:`SqliteStore.fleet_labels_for_sessions`, #140), and the usage figures count
+its turns under the account that row ran on (:meth:`SqliteStore.session_runs`). It goes with
+the session (:data:`_SESSION_META_KINDS`)."""
 
 
 def _just_past(prefix: str) -> str:
@@ -7676,17 +7812,21 @@ session they run (``core.agent_sessions``, keyed by launch id and by row id) and
 alias (``session-alias:<provisional id>``)."""
 
 _FLEET_META: tuple[str, ...] = (
+    "autostop-woken:",
+    "fleet-left:",
     "first-prompt:",
     "fleet-session:",
     "fleet-stopped:",
     "launch-refused:",
 )
 """The ``team_meta`` keys kept per fleet row as ``<prefix><agent id>``: what a spawn's first
-message was given as (``services.fleet.FIRST_PROMPT_META``), the row's session binding, the
-mark the stop that ended the row took (``services.fleet._end_store_ended``) and the reason of
-the launch record's refusal its board was last told (``services.fleet._say_refused``). They
-go with the row (:func:`_fleet_meta_terms`): nothing else expires a ``first-prompt:``,
-``fleet-stopped:`` or ``launch-refused:`` key."""
+message was given as (``services.fleet.FIRST_PROMPT_META``), that the row is an auto-stopped
+agent's, woken (``services.fleet.AUTO_WOKEN``), the commit its worktree was left on
+(``services.fleet.LEFT_ON``), the row's session binding, the mark the stop that ended the row
+took (``services.fleet._end_store_ended``) and the reason of the launch record's refusal its
+board was last told (``services.fleet._say_refused``). They go with the row
+(:func:`_fleet_meta_terms`): nothing else expires an ``autostop-woken:``, ``fleet-left:``,
+``first-prompt:``, ``fleet-stopped:`` or ``launch-refused:`` key."""
 
 _PROJECT_META: tuple[str, ...] = ("signal/{}/*", "nudge-owed:{}", "broker-refused:{}:*")
 """The ``team_meta`` keys kept per project, as GLOBs of its id: its signals, the nudge a board
@@ -7779,7 +7919,9 @@ def _relevant_clause(relevant: Relevance | None) -> tuple[str, list[str]]:
         terms.append(f"task_id IN ({', '.join('?' * len(relevant.task_ids))})")
         params += relevant.task_ids
     if relevant.names:
-        terms.append(f"lower(to_role) IN ({', '.join('?' * len(relevant.names))})")
+        # Trimmed as the names are: a line to "coder-1 " is coder-1's.
+        to = "lower(trim(to_role, char(9, 10, 13, 32)))"
+        terms.append(f"{to} IN ({', '.join('?' * len(relevant.names))})")
         params += [name.strip().lower() for name in relevant.names]
     if not terms:
         return "AND 0 ", []  # keeps nothing: no task, no name, no decisions
@@ -8334,3 +8476,68 @@ def store_session() -> Iterator[ContextStore]:
         yield store
     finally:
         store.close()
+
+
+class KeptOpen:
+    """One idle connection to the store, held by a process that lasts (the watcher), so that
+    every other process's look at the store leaves its ``-wal`` and ``-shm`` files alone.
+
+    SQLite folds the log back in and deletes both files when the LAST connection closes, and
+    the next open makes them again. rlx's processes open the store for one look at a time,
+    about four times a second with a fleet at work, and each look, even one that only reads,
+    cost macOS's file-event service a batch of changes: 320,000 a day, of the some 8 million
+    it can take before it stops freeing memory (``core.file_events``, FS1). With one connection
+    held, 50 reads made 2 batches instead of 50.
+
+    **It changes nothing.** It never writes a row (``query_only``) and holds no read open, so a
+    checkpoint never waits for it. It closes as any connection does: while others are open that
+    does nothing, and as the last one SQLite folds the log into the store and deletes it, so a
+    store no one has open is whole in its own file. While it is held the newest writes may be in
+    ``-wal`` alone, as they are whenever the store is open: the three files are one set, to
+    copy or put back together. A store put in the old one's place is held in its stead at the
+    next :meth:`keep`, and the old one's close leaves the new one's files alone. None is held on
+    Windows, where an open file cannot be replaced.
+
+    The process that holds one must never open the store's file itself (``open``, a copy):
+    closing it would drop the connection's locks (sqlite.org/howtocorrupt.html, 2.2)."""
+
+    def __init__(self) -> None:
+        self._connection: sqlite3.Connection | None = None
+        self._file: tuple[int, int] | None = None
+
+    def keep(self) -> bool:
+        """Hold the store that is at its path now, if it is not held already: whether one is.
+        Never makes a store, and never raises: holding none only costs the batches."""
+        if sys.platform == "win32":
+            return False
+        database = paths.db_path()
+        try:
+            found = database.stat()
+        except OSError:
+            self.close()
+            return False
+        file = (found.st_dev, found.st_ino)
+        if self._connection is not None and self._file == file:
+            return True
+        self.close()
+        if found.st_size == 0:
+            return False  # truncated: the next open says so and rebuilds it (open_store)
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = sqlite3.connect(
+                f"{database.as_uri()}?mode=rw", uri=True, timeout=1.0, check_same_thread=False
+            )
+            connection.execute("PRAGMA query_only = ON")
+            connection.execute("SELECT count(*) FROM sqlite_master").fetchone()  # opens the log
+        except (sqlite3.Error, ValueError):
+            if connection is not None:
+                connection.close()
+            return False
+        self._connection, self._file = connection, file
+        return True
+
+    def close(self) -> None:
+        """Let go of it. The last to close the store leaves it whole in its own file."""
+        held, self._connection, self._file = self._connection, None, None
+        if held is not None:
+            held.close()

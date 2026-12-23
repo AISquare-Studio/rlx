@@ -662,7 +662,8 @@ def test_the_dots_show_on_the_highlighted_and_the_hovered_row_alone(
         await pilot.pause()
         seen["manager hovered"] = drawn(row_for(app, MANAGER)).endswith(MENU_GLYPH)
         row = row_for(app, CODER)
-        await pilot.click(row, offset=(row.region.width - 1, 0))  # its last cell: the ⋯
+        # The ⋯'s last cell: the row's own padding follows it (SB1), as a group header's does.
+        await pilot.click(row, offset=(row.content_region.right - row.region.x - 1, 0))
         await settle(app)
         seen["clicked"] = type(app.screen).__name__
         return seen

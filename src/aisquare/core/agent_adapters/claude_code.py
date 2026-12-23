@@ -1,5 +1,6 @@
 """Claude Code's native integration vocabulary."""
 
+import json
 import os
 import re
 from collections.abc import Mapping, Sequence
@@ -9,16 +10,26 @@ from types import MappingProxyType
 from typing import Any
 
 from aisquare.core import harness, paths, pricing
-from aisquare.core.agent_adapters import claude_kimi
+from aisquare.core.agent_adapters import claude_kimi, confined
 from aisquare.core.agent_adapters.claude_screen import (
+    background_tasks,
     box_drawn,
     box_idle,
+    box_unsafe,
+    dialog_doubted,
+    input_text,
     modal_showing,
     picker_opened,
     prompt_showing,
     raised_dialog,
+    shown_rows,
+    suspended_showing,
 )
-from aisquare.core.agent_adapters.claude_shared import SHARE_PARTS, ClaudeSharedMemory
+from aisquare.core.agent_adapters.claude_shared import (
+    SHARE_PARTS,
+    ClaudeSharedMemory,
+    settings_json,
+)
 from aisquare.core.agent_adapters.mcp_servers import ClaudeCodeMcp
 from aisquare.core.agent_adapters.types import (
     AgentCapabilities,
@@ -77,6 +88,10 @@ _SYSTEM_PROMPT_FLAGS = (SYSTEM_PROMPT_FLAG, "--append-system-prompt")
 #: read", so an OAuth-bound manager account could not pay.
 _HEADLESS_HEAD = ("--tools", "", "--max-turns", "1", "--output-format", "json")
 _HEADLESS_TAIL = ("--no-session-persistence", "--settings", "{}", "--strict-mcp-config")
+
+CONFINED_SECONDS = 600
+"""How long a confined session waits for rlx's word on a tool call (:meth:`confined_args`): Claude
+Code lets a call go on when its hook runs out of time, so far longer than a busy machine takes."""
 #: Claude Code's Homebrew cask, offered on macOS after the native installer.
 BREW_COMMAND = "brew install --cask claude-code"
 #: The memory files Claude Code reads in each folder from a session's cwd up to the root,
@@ -144,6 +159,22 @@ class ClaudeCodePlugin:
         from aisquare.core import agents
 
         return agents.claude_plugin_command(verb, config_dir, scope=scope, project=project)
+
+
+#: The tools whose input is a shell command, which rlx's kill guard reads before they run
+#: (:meth:`ClaudeCodeAdapter.kill_guard_settings`): Bash, and Monitor, which runs its
+#: ``command`` in the same shell environment.
+KILL_GUARD_MATCHER = "Bash|Monitor"
+#: The module the guard runs as (``python -P -m``): the standard library alone, no CLI.
+KILL_GUARD_MODULE = "aisquare.core.kill_guard"
+#: How long Claude Code gives the guard; it answers in well under a second (one ``ps`` at most).
+KILL_GUARD_TIMEOUT_SECONDS = 10
+#: The note a launch whose own arguments carry ``--settings`` prints (PK1): the hook rides in
+#: rlx's ``--settings``, which Claude Code reads once, so it is withheld, and the deny rules
+#: in ``--disallowedTools`` alone keep ``pkill`` and ``killall`` out.
+KILL_GUARD_WITHHELD = (
+    "kill guard hook withheld: the launch gives settings of its own (its deny rules stand)"
+)
 
 
 #: What ``skill_listing = "names"`` passes Claude Code: every skill description cut to one
@@ -221,19 +252,40 @@ class ClaudeCodeAdapter:
     #: Esc answers its permission prompt No and closes its selectors.
     dismiss_key = "Escape"
     #: Every key means what tmux names it: shift+tab cycles the permission mode, alt+p
-    #: switches the model, shift+enter is a newline (``C-j`` on a tmux too old for it).
-    key_spellings: Mapping[str, str] = MappingProxyType({})
+    #: switches the model, shift+enter is a newline (``C-j`` on a tmux too old for it), and
+    #: so is alt+enter (``M-Enter``, ``ESC CR``: macOS Option+Enter). Bar the word moves: it
+    #: moves by a word on ``M-b`` / ``M-f`` (its Alt+B / Alt+F), and ctrl or alt on an arrow
+    #: is sent as those. macOS Terminal.app's Option+←/→ are ``ESC b`` / ``ESC f``, which
+    #: Textual reads as ctrl+left / ctrl+right, so they reached it as ``C-Left`` / ``C-Right``
+    #: and the cursor stayed put.
+    key_spellings: Mapping[str, str] = MappingProxyType(
+        {"C-Left": "M-b", "C-Right": "M-f", "M-Left": "M-b", "M-Right": "M-f"}
+    )
+    #: Its ``chat:undo`` (Ctrl+_; its keybindings docs list Ctrl+Shift+- too), which the
+    #: fleet UI's pane sends for ctrl+z (CZ1). Measured on 2.1.340 in a scratch tmux:
+    #: ``C-_`` took back the text just typed, and ``C-z`` printed "Claude Code is
+    #: suspended" and stopped reading its prompt until a ``SIGCONT``.
+    undo_key: str | None = "C-_"
     accounts = ClaudeCodeAccounts(SHARE_PARTS, ClaudeSharedMemory())
     plugin = ClaudeCodePlugin()
     mcp_registration = ClaudeCodeMcp()
+    hooks_file = None  # a JSON hooks file
+    home_mode = None  # a flag puts it in a mode that asks
     screen: AgentScreen | None = AgentScreen(
-        start_dialog_mark="Enter to confirm",
+        # Read in any case: 2.1.341 wrote its dialogs' key hints lower case (CC1).
+        start_dialog_mark="enter to confirm",
         screen_prompt=prompt_showing,
         ready_on_screen=box_idle,
         prompt_on_screen=box_drawn,
+        input_on_screen=input_text,
         modal_on_screen=modal_showing,
         unhooked_dialog=raised_dialog,
         picker_on_screen=picker_opened,
+        suspended_on_screen=suspended_showing,
+        background_on_screen=background_tasks,
+        shown_on_screen=shown_rows,
+        unsafe_on_screen=box_unsafe,
+        doubted_on_screen=dialog_doubted,
     )
     #: ``--model`` alone: Claude Code has no ``-m`` ("unknown option '-m'").
     model_flags: tuple[str, ...] = (harness.MODEL_FLAG,)
@@ -348,13 +400,15 @@ class ClaudeCodeAdapter:
     #: Anthropic's list prices, the table ``core.pricing`` keeps (``PRICES_SOURCE``), by
     #: reference until the shared code prices through this slot alone.
     #: A Kimi-backed slot's models are none of them: included in the Kimi plan, never priced
-    #: (``claude_kimi.INCLUDED``, its source and date there).
+    #: (``claude_kimi.INCLUDED``, its source and date there). An Amazon Ergo slot's profiles
+    #: are in the table at Bedrock's list, and cite it (``pricing.ergo_list``), never Anthropic's.
     price_table: PriceTable | None = PriceTable(
         pricing.PRICES_AS_OF,
         pricing.PRICES_SOURCE,
         MappingProxyType(pricing.PRICES),
         pricing.canonical_model,
         included=claude_kimi.included_note,
+        own_list=pricing.ergo_list,
     )
 
     @property
@@ -580,6 +634,76 @@ class ClaudeCodeAdapter:
             f"mcp__{server}__*",
         ]
 
+    def confined_args(
+        self, commands: Sequence[str], *, files: Sequence[Path], ask: str
+    ) -> list[str] | None:
+        """``--tools`` names the only tools there are, ``--allowedTools`` what of them runs
+        without asking: ``Bash(<command>:*)`` each, and ``Edit(//<file>)``, the rule every tool
+        that writes a file answers to. ``--strict-mcp-config`` with no config loads no server.
+
+        Those rules are added to the account's ``permissions.allow``, never in its place
+        (measured on 2.1.347: a ``Bash(touch:*)`` there ran). So ``ask`` is a ``PreToolUse`` hook
+        of this session's ``--settings``, whose no outranks every allow. It is on where the
+        account's settings switch hooks off; a policy of an organisation's that runs its own hooks
+        alone runs neither this one nor any other of rlx's.
+
+        ``includeGitInstructions`` off keeps git out of what the session is told at its start. In a
+        home kept in git that was the whole repository's: its changed files' names, its last
+        commits' subjects and the git user's name (measured on 2.1.347). Claude Code finds that
+        repository by itself, whatever ``GIT_CEILING_DIRECTORIES`` says (measured too), and a
+        repository of the folder's own would stop a ``git add`` of the home around it."""
+        import json
+
+        allowed = [f"Bash({command}:*)" for command in commands]
+        allowed += [f"Edit(/{file.as_posix()})" for file in files]
+        held = {"type": "command", "command": ask, "timeout": CONFINED_SECONDS}
+        settings = {
+            "disableAllHooks": False,
+            "includeGitInstructions": False,
+            "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [held]}]},
+        }
+        return [
+            "--strict-mcp-config",
+            "--tools",
+            "Bash,Read,Write,Edit",
+            "--allowedTools",
+            ",".join(allowed),
+            "--settings",
+            json.dumps(settings),
+        ]
+
+    def confined_reply(
+        self, payload: Mapping[str, Any], commands: Sequence[str], *, files: Sequence[Path]
+    ) -> str:
+        """A ``PreToolUse`` decision: ``deny``, with the reason the model reads. It says nothing
+        of a call that may go on, so ``--allowedTools`` still has to allow it."""
+        import json
+
+        tool, given = payload.get("tool_name"), payload.get("tool_input")
+        asked = given if isinstance(given, dict) else {}
+        if tool == "Bash":
+            held = confined.is_one_of_these_commands(asked.get("command"), commands)
+        else:
+            held = tool in ("Read", "Write", "Edit") and confined.is_one_of_these_files(
+                asked.get("file_path"), files, payload.get("cwd")
+            )
+        if held:
+            return ""
+        runs = " or ".join(f"`{command} ...`" for command in commands)
+        names = " or ".join(file.name for file in files)
+        why = (
+            f"rlx holds this session to {runs}, as plain words alone, and to {names} in its folder"
+        )
+        return json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": why,
+                }
+            }
+        )
+
     def instruction_files(self, home: Path, cwd: Path | None) -> tuple[Path, ...]:
         """Its config dir's ``CLAUDE.md``, then in each folder from ``cwd`` (resolved) up to
         the filesystem's root its ``CLAUDE.md``, ``CLAUDE.local.md`` and ``.claude/CLAUDE.md``:
@@ -622,10 +746,15 @@ class ClaudeCodeAdapter:
 
     def claims_model(self, model: str) -> bool:
         """Its ladders' families (``harness.model_family``: an alias, a full id, a dated or a
-        provider's id of one), and what its price table lists."""
+        provider's id of one), what its price table lists, and a Kimi model, which it runs on a
+        Kimi-backed slot (``claude_kimi.is_kimi_model``). Kimi Code CLI claims that one too, so
+        ``model_owner`` names neither, as before that agent came: ``kimi_routing`` places it
+        (decision 105)."""
         table = self.price_table
-        return harness.model_family(model) is not None or (
-            table is not None and table.price_for(model) is not None
+        return (
+            harness.model_family(model) is not None
+            or (table is not None and table.price_for(model) is not None)
+            or claude_kimi.is_kimi_model(model)
         )
 
     def role_defaults(self, role: str, *, binary: str, args: Sequence[str]) -> harness.RoleDefaults:
@@ -659,8 +788,10 @@ class ClaudeCodeAdapter:
         """ONE ``--disallowedTools`` token, sorted: the role's deny set
         (``harness.denied_for``) plus every ``--disallowedTools`` already in ``args``, so
         what the operator typed (or a fleet ``extra_args``) is never handed back; and for
-        ``skill_listing = "names"``, :data:`SKILL_NAMES_SETTINGS`, unless ``args`` already
-        carry ``--settings``, which is never merged blindly (P1 WS-1, #280). A launch at
+        ``skill_listing = "names"``, :data:`SKILL_NAMES_SETTINGS`, and rlx's kill guard
+        (:meth:`kill_guard_settings`, PK1), in one ``--settings``, unless ``args`` already
+        carry ``--settings``, which is never merged blindly (P1 WS-1, #280): then both are
+        withheld, with a note each, and the deny rules alone stand. A launch at
         ultracode effort (``effort``, as ``team spawn`` resolves it, or ``--effort`` in
         ``args``) keeps ``Workflow``: ultracode IS xhigh plus workflow orchestration, which
         the default deny would have turned off without a word (review of #311). For a
@@ -682,13 +813,37 @@ class ClaudeCodeAdapter:
             notes.append("Workflow kept: effort ultracode orchestrates workflows")
         denied |= split_denied_tools(args)[0]
         flags = [f"--disallowedTools={' '.join(sorted(denied))}"] if denied else []
-        if listing == "names" and _flag_value(args, "--settings") is not None:
-            notes.append("skill_listing withheld: --settings already given")
-        elif listing == "names":
-            flags += ["--settings", SKILL_NAMES_SETTINGS]
+        if _flag_value(args, "--settings") is not None:
+            if listing == "names":
+                notes.append("skill_listing withheld: --settings already given")
+            notes.append(KILL_GUARD_WITHHELD)
+        else:
+            settings: dict[str, Any] = {}
+            if listing == "names":
+                settings.update(json.loads(SKILL_NAMES_SETTINGS))
+            settings.update(self.kill_guard_settings())
+            flags += ["--settings", settings_json(settings)]
         return harness.ToolPolicy(
             args=flags, notes=notes, denied=sorted(denied), skill_listing=listing, applied=True
         )
+
+    def kill_guard_settings(self) -> dict[str, Any]:
+        """The ``PreToolUse`` hook that keeps a fleet agent from ending other agents' processes
+        (PK1, :mod:`aisquare.core.kill_guard`): before each Bash or Monitor command, this
+        interpreter runs the guard, which refuses ``pkill``, ``killall`` and ``kill`` of a group
+        or of ``-1``, through wrappers and inside ``sh -c`` strings, where the deny rules do not
+        reach. In the launch's own ``--settings`` and never the account's ``settings.json``, so
+        it is a fleet agent's alone: a person's own session on that account runs without it.
+        The guard reads the agent's pid from :attr:`AgentCapabilities.pid_env`."""
+        from aisquare.core import agents, selfcli
+        from aisquare.core.kill_guard import PID_ENV_FLAG
+
+        argv = selfcli.argv_for([], module=KILL_GUARD_MODULE)
+        if self.capabilities.pid_env:
+            argv += [PID_ENV_FLAG, self.capabilities.pid_env]
+        command = " ".join(agents.quote_for_hook(part) for part in argv)
+        hook = {"type": "command", "command": command, "timeout": KILL_GUARD_TIMEOUT_SECONDS}
+        return {"hooks": {"PreToolUse": [{"matcher": KILL_GUARD_MATCHER, "hooks": [hook]}]}}
 
     def model_args(self, model: str | None, effort: str | None) -> list[str]:
         self.validate(model, effort)
@@ -699,6 +854,12 @@ class ClaudeCodeAdapter:
         its model choice (``services.fleet``, #441) and the binding's beside it, and its argv
         is otherwise as it always was."""
         return list(under)
+
+    def default_model(self, home: Path | None = None) -> str | None:
+        return None  # its own default
+
+    def default_intent(self, role: str) -> PermissionIntent | None:
+        return None  # every agent's (``PermissionIntent.for_role``)
 
     def permission_args(
         self, intent: PermissionIntent, role: str, native: Sequence[str] = ()
@@ -834,6 +995,26 @@ class ClaudeCodeAdapter:
         captain's pane mid-conversation, where nothing may type and no phone can answer."""
         return MappingProxyType({"CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"})
 
+    def account_move_env(self) -> Mapping[str, str]:
+        """``CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1``: its own switch for its account prompt, on
+        every fleet window, a switched agent's among them.
+
+        Each session's transcript records who began it, ``{"type": "session-owner",
+        "accountUuid", "organizationUuid", "sessionId"}``, copied from the ``oauthAccount`` of
+        the config dir's ``.claude.json``. From 2.1.339, a resume under another login (rlx's
+        ``fleet switch`` and the usage-limit hand-over run ``--resume <transcript>`` with
+        another slot's ``CLAUDE_CONFIG_DIR``) stops at "This session belongs to another
+        account", ``Started as`` and ``Logged in as`` over Exit Claude Code (the highlighted
+        answer), Change login and a copy under the new login, until a person answers. The
+        variable turns that prompt off, and the session goes on as itself: its id, and its
+        transcript, which the new slot keeps appending to where it is (measured on 2.1.341
+        with two scratch logins: the resume wrote no owner of its own, so every later resume
+        of it is asked again, and the variable is on every window, not only a move's). 2.1.341
+        stops ``-p`` the same way, for which the variable or ``--allow-account-switch`` lets it
+        go on. Read from the process environment (a project's ``.claude/settings.json`` cannot
+        set it); a version before the prompt ignores it."""
+        return MappingProxyType({"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1"})
+
     def telemetry_args(self, endpoint: str, *, keep_out: Sequence[str] = ()) -> LaunchPart:
         return LaunchPart()  # no native telemetry: its traffic goes through the proxy
 
@@ -852,7 +1033,14 @@ class ClaudeCodeAdapter:
         return [SYSTEM_PROMPT_FLAG, str(block)]
 
     def headless_call(
-        self, schema: Path, out: Path, model: str | None, *, home: Path, cwd: Path
+        self,
+        schema: Path,
+        out: Path,
+        model: str | None,
+        *,
+        home: Path,
+        cwd: Path,
+        version: str | None = None,
     ) -> list[str] | None:
         """``-p`` with ``--json-schema`` (the text of ``schema``, which it reads, ``OSError``
         when it cannot) and ``--output-format json``, isolated as the model probe is: no

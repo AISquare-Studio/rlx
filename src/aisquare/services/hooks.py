@@ -134,7 +134,8 @@ def session_start_context(
                 own=own_process(adapter) if adapter is not None else None,
             )
         project = active_project(store, cwd)
-        entries = store.entries(project_id=project.id)
+        # Your week's own agent is given what the app listed and no more (``services.share.maker``).
+        entries = [] if paths.in_your_week(cwd) else store.entries(project_id=project.id)
         recorded = project_service.tracked(store, project)
         stored = store.get_project(project.id) is not None
     # Not what the agent loads itself: a CLAUDE.md section `agents connect` imported rode
@@ -211,6 +212,26 @@ def _observe(
             home=account or _home_of(agent),
             own=own_process(adapter) if adapter is not None else None,
         )
+
+
+def observe_stop(
+    session_id: str,
+    agent: str,
+    native_session_id: str | None,
+    transcript_path: str | None,
+    account: str | None,
+) -> None:
+    """What a ``Stop`` handed of its session, for its row's launch record, as a start or a
+    prompt hands it (:func:`_observe`): an agent that names its transcript only at its turn's
+    end (Kimi Code's ``Stop``, whose ``transcript_path`` its start and prompt never carry)
+    has it recorded there too, so a restart resumes it. Merged with what the record holds
+    (``core.launch_seal``): nothing an earlier hook said is lost. The board session takes it
+    too where it names none (``team.hook_transcript``): Remote's Transcript tab, its
+    needs-you scan and ``metrics ledger`` read it there. Never raises."""
+    if transcript_path:
+        _observe(session_id, agent, native_session_id, transcript_path, account)
+        with suppress(Exception):
+            team_service.hook_transcript(session_id, transcript_path)
 
 
 def _home_of(agent: str) -> str | None:
@@ -544,8 +565,15 @@ def turn_failed(
         return
     if notice is None and (error or "").strip() == "rate_limit":
         # A Kimi-backed slot's quota names no time: its reading on record does, once, for the
-        # plan and the board alike.
-        notice = _provider_notice(session_id, message)
+        # plan and the board alike. An Ergo slot's throttle lifts a minute on. Words that name
+        # no window are read off the session's own transcript, its newest turn's error (Kimi
+        # Code's wire.jsonl); a wire that names none either leaves the window the slot's usage
+        # shows spent, or a short mark.
+        notice = (
+            _provider_notice(session_id, message)
+            or _transcript_notice(agent, transcript_path)
+            or _unnamed_notice(session_id, agent)
+        )
     plan = _plan_hand_over(session_id, error=error, message=message, notice=notice)
     if plan is not None and plan.go and not hand_over:
         plan = _HandOverPlan(plan.agent, go=False)
@@ -588,13 +616,26 @@ def _provider_notice(
     session_id: str, message: str | None
 ) -> claude_accounts_core.LimitNotice | None:
     """``claude_accounts.provider_limit_notice`` for the slot the session runs on, read as
-    :func:`_plan_hand_over` reads it; ``None`` for a message that is no Kimi quota, without a
+    :func:`_plan_hand_over` reads it; ``None`` for a message that is no Kimi quota or Ergo
+    throttle, without a
     store read. Best effort: a store that cannot be read leaves the plain parse to decide."""
-    from aisquare.core.agent_adapters import claude_kimi
+    from aisquare.core.agent_adapters import claude_ergo, claude_kimi
 
-    if claude_kimi.limit_window(message) is None:
+    if claude_kimi.limit_window(message) is None and claude_ergo.limit_window(message) is None:
         return None
+    slot, whose = _limited_slot(session_id)
+    # On the hook's own clock, as `_plan_hand_over` weighs the reset against it.
+    return claude_accounts_service.provider_limit_notice(
+        slot, message, now=datetime.now(tz=UTC), agent=whose
+    )
+
+
+def _limited_slot(session_id: str) -> tuple[int | None, str | None]:
+    """The slot the session runs on and whose it is, as :func:`_plan_hand_over` marks it: the
+    fleet row's agent, else the session's (another agent may hold the same number). Best
+    effort: ``(None, None)`` when the store cannot be read."""
     slot: int | None = None
+    whose: str | None = None
     with contextlib.suppress(sqlite3.Error), store_session() as store:
         session = store.get_session(session_id)
         if session is not None:
@@ -602,8 +643,44 @@ def _provider_notice(
             slot = claude_accounts_service.leaving_slot(
                 agent.account_slot if agent is not None else None, session.account
             )
-    # On the hook's own clock, as `_plan_hand_over` weighs the reset against it.
-    return claude_accounts_service.provider_limit_notice(slot, message, now=datetime.now(tz=UTC))
+            whose = (agent.agent if agent is not None else None) or session.agent
+    return slot, whose
+
+
+def _unnamed_notice(session_id: str, agent: str | None) -> claude_accounts_core.LimitNotice | None:
+    """A ``rate_limit`` neither its words nor its transcript put a window to, on an agent whose
+    limits come from its errors (``AgentAccounts.limits_from_errors``: Kimi Code's): the
+    window the slot's usage shows spent, else a short mark
+    (``claude_accounts.unnamed_limit_notice``), so the slot is marked all the same. ``None``
+    for every other agent, without a store read (Claude Code's message names its reset)."""
+    try:
+        if not agent or not claude_accounts_core.kind(agent).limits_from_errors:
+            return None
+    except ValueError:
+        return None
+    slot, whose = _limited_slot(session_id)
+    try:
+        return claude_accounts_service.unnamed_limit_notice(
+            slot, agent=whose or agent, now=datetime.now(tz=UTC)
+        )
+    except Exception:  # a hook never fails on a mark it could not make
+        return None
+
+
+def _transcript_notice(
+    agent: str | None, transcript_path: str | None
+) -> claude_accounts_core.LimitNotice | None:
+    """The usage limit ``agent``'s reader finds at the end of the session's transcript
+    (``AgentAccounts.limit_from_transcript``): Kimi Code's, a ``turn.ended`` its quota failed;
+    ``None`` for every agent that reports its limit in the hook itself (Claude Code's always
+    reads none) and for an agent with no slots or no transcript. Best effort: a transcript that
+    cannot be read is no limit."""
+    if not agent or not transcript_path:
+        return None
+    try:
+        return claude_accounts_core.kind(agent).limit_from_transcript(Path(transcript_path))
+    except Exception:
+        return None
 
 
 @dataclass(frozen=True)
@@ -1019,7 +1096,8 @@ def _before_limit_agent(
         agent,
         project,
         slot,
-        harness.model_family(session.model),
+        # Its model not on record, every family's week counts (``UNKNOWN_FAMILY``).
+        claude_accounts_service.session_family(agent.agent, session.model),
         _transcript_of(session, transcript_path),
         reader,
     )

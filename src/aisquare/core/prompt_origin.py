@@ -27,7 +27,7 @@ removed by the next :func:`mark_origin`. A text a busy agent's own queue holds
 (``AgentAdapter.queue_args``) is submitted only once the turn before it ends, however long that
 runs, so its marker (``queued``) waits past :data:`MAX_AGE` for as long as the agent whose queue
 holds it runs (its ``holder``), up to :data:`QUEUED_MAX_AGE`. With no marker, the fleet's nudge
-(:data:`WAKE_TEXT`) is still a wake.
+(:func:`is_wake`: today's line, or the one an older rlx typed) is still a wake.
 
 **Who authored it.** ``wake``, ``upkeep``, ``continuation`` and ``notice`` are ``agent`` by kind
 (:data:`AGENT_KINDS`): no person writes them, whatever process sends them. A ``tell`` and a
@@ -87,9 +87,23 @@ HUMAN_TYPED = f"{HUMAN}:{TYPED}"
 AGENT_CONTINUATION = f"{AGENT}:{CONTINUATION}"
 AGENT_NOTICE = f"{AGENT}:{NOTICE}"
 
-WAKE_TEXT = "aisquare: board update — read the delta above."
+WAKE_TEXT = "rlx: board update — read the delta above."
 """The one line the fleet's nudge types (``services.fleet.NUDGE_TEXT``, held equal by a test):
 said here so that the hook and the transcript scan read it without importing the fleet."""
+
+LEGACY_WAKE_TEXT = "aisquare: board update — read the delta above."
+"""The line the nudge typed before it said the product's name (0.10.3 and earlier): still in
+the transcripts written then, and typed by a watcher running an older rlx until it restarts."""
+
+WAKE_TEXTS = (WAKE_TEXT, LEGACY_WAKE_TEXT)
+"""Every line that reads as the fleet's nudge (:func:`is_wake`): today's, and the one before."""
+
+
+def is_wake(prompt: str | None) -> bool:
+    """Whether ``prompt`` is the fleet's nudge, today's or the one before (:data:`WAKE_TEXTS`),
+    its whitespace folded as the input box folds it."""
+    return prompt is not None and " ".join(prompt.split()) in WAKE_TEXTS
+
 
 MAX_AGE = timedelta(minutes=30)
 """How long a marker waits for its prompt: a spawn's first message is submitted once Claude Code
@@ -147,10 +161,41 @@ def origin_markers_dir() -> Path:
     return paths.run_dir() / "origin"
 
 
+_NOT_KEPT = frozenset({"Cf", "Cc"})
+"""The Unicode categories of characters Claude Code drops from a paste, or draws nothing for
+(:func:`as_kept`): a zero-width space or joiner, a byte-order mark, a soft hyphen, a direction
+mark, a bell."""
+_STANDS_FOR_ONE = "\ufffd"
+"""What its input box shows for a character that sets or ends a run's direction (U+2068, U+202A):
+left out with them."""
+
+
+def as_kept(text: str) -> str:
+    """``text`` as two copies of it compare once Claude Code had one: its characters with no
+    width out (:data:`_NOT_KEPT`, :data:`_STANDS_FOR_ONE`, the marks that pick an emoji's form)
+    and composed (NFC), its whitespace as it was. Claude Code 2.1.352 draws, and submits, a letter
+    and its combining accent (as macOS spells a file's name) as one letter, and a zero-width
+    space not at all (GS1, measured)."""
+    import unicodedata  # lazy: every hook imports this module
+
+    kept = (
+        char
+        for char in text
+        if char.isspace()
+        or not (
+            char == _STANDS_FOR_ONE
+            or unicodedata.category(char) in _NOT_KEPT
+            or "\ufe00" <= char <= "\ufe0f"
+        )
+    )
+    return unicodedata.normalize("NFC", "".join(kept))
+
+
 def origin_digest(text: str) -> str:
     """The marker's name for ``text``: whitespace folded, so a paste the input box re-wrapped is
-    the same text."""
-    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()[:32]
+    the same text, and compared as Claude Code keeps it (:func:`as_kept`), so a tell with an
+    accent macOS spells in two characters is still the tell, not a prompt a person typed."""
+    return hashlib.sha256(" ".join(as_kept(text).split()).encode()).hexdigest()[:32]
 
 
 def origin_sender() -> str:
@@ -313,13 +358,13 @@ def origin_of_prompt(
 ) -> str:
     """The origin of the turn ``prompt`` starts: its marker's, else ``agent:notice`` for Claude
     Code's own notice (``notice``, the caller's reading: :func:`only_task_notifications`), else
-    ``agent:wake`` for the fleet's nudge (:data:`WAKE_TEXT`), else a person typed it."""
+    ``agent:wake`` for the fleet's nudge (:func:`is_wake`), else a person typed it."""
     marked = take_origin(prompt, now=now)
     if marked is not None:
         return marked
     if notice:
         return AGENT_NOTICE
-    if prompt is not None and " ".join(prompt.split()) == WAKE_TEXT:
+    if is_wake(prompt):
         # The fleet's nudge, its marker taken by another wake or gone stale: no person types
         # it, and the report's inference reads it so too.
         return compose_origin(AGENT, WAKE)

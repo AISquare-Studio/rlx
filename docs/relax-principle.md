@@ -42,9 +42,10 @@ for the whole sentence it says the short form (`needs.short_said`), which keeps 
 | `waiting` | an agent | the agent waits in its pane on a human gate, read off the fleet's derived state `attention`: a permission prompt, an MCP form, a Codex approval, an auto-mode refusal (RA2). It clears as soon as the pane moves on after a grant, not at the turn's end. Also a gate held before or outside a turn, where no hook runs (RA8, RA9): Claude Code's folder-trust question or Security notes, a Codex dialog before its first hook, a dialog Claude Code's screen reader does not know, and a first message no turn took. | yes | ● (`needs.MARK`) | `coder-1` waits for you in its pane; for a held gate, what holds it: "asks for folder trust: open it to answer", "shows Security notes: open it to go on", "is at a dialog: open it to answer", "asks to teach auto mode: open it", "is at a dialog rlx doesn't know: open it", "missed its message: open it to resend" |
 | `failed` | an agent | its turn ended on an API error (a login that expired, credit run out, the API overloaded past Claude Code's retries) and it has waited at its prompt since: nothing retries it (RA3). It clears with the next turn's first hook. | yes | ❗ | `coder-1`'s login expired: open it to sign in / `coder-1` is out of credit: open it to move it / `coder-1`'s turn failed: open it to retry |
 | `lost` | an agent | its pane is gone, or out of reach on another tmux server (RA4). Not for a row a stop or a hand-over is ending, and not once a newer row of its label took over. | yes | ✗ | `coder-1` is lost: open it to restart it (out of reach: "is out of reach: open it to see why") |
-| `crashed` | an agent | its process exited with a failing status and its window still stands, and nobody asked it to stop (RA4). Not a clean exit 0, a stop by the person or its manager, or a pause. | yes | ◌ (`icons.EXITED_ICON`) | `coder-1` crashed: open it to restart it |
+| `crashed` | an agent | its process exited with a failing status and its window still stands, and nobody asked it to stop (RA4). Not a clean exit 0, a stop by the person or its manager, or a pause; nor, while rlx brings it back, a death by a signal from outside rlx (PK1, below). | yes | ◌ (`icons.EXITED_ICON`) | `coder-1` crashed: open it to restart it |
 | `handover` | an agent | it is at its usage limit, its automatic hand-over failed, and there is no reset to resume at (#104). It counts in the marks and has its row, but has never rung. | no | ⊘ (`icons.NOT_MOVED_ICON`) | `coder-1` couldn't be moved: open it to move it |
 | `not_restarted` | an agent | a hand-over stopped it and its replacement did not start, with no live manager to take it (RA6). Its ended row stays in the listing while this holds, so Restart has a row; it clears when a row of its label starts again, its task closes, or an hour after its end. | yes | ◌ (`icons.EXITED_ICON`) | `coder-1` didn't restart: open it to restart it |
+| `killed_again` | an agent | a signal from outside rlx ended it (exit 143, 137, 129…) within 10 minutes of rlx bringing it back from the same (PK1): rlx brings an agent back so at most once in 10 minutes, and leaves this one to the person. Its row's Restart (resume) brings it back. | yes | ◌ (`icons.EXITED_ICON`) | `coder-1` was killed again: open it to resume it |
 
 ### Never a need
 
@@ -67,6 +68,11 @@ Each of these is rlx at work, or another agent's to act on. None takes a row, a 
   reset does;
 - an agent the person or its manager stopped, a clean exit 0, a paused agent, and the row a stop
   or a hand-over is ending;
+- an agent a signal from outside rlx ended (exit 143, 137, 129…: another agent's `pkill`), which
+  rlx resumes itself after 15 seconds, as Restart does (PK1). Its row asks nothing meanwhile, nor
+  while the burst guard holds its turn for room; one notice says the batch ("9 agents were killed
+  at 11:01; rlx brought them back.") in asq, the menu bar's tooltip and the board. A restart that
+  refuses, a death seen too late, or one during a shutdown is `crashed` as before;
 - a read that failed outright (a store locked for a moment fails it as well as tmux would): its
   host says so in a quiet notice.
 
@@ -87,6 +93,21 @@ While it is on:
 What needs the person does not change, and the bell compares the rows as they are
 (`needs.frame`). So turning silence off brings each dot back without ringing for a flip the bell
 already saw.
+
+### Critical needs still show while silenced (SM1)
+
+The switch under the bell's in App settings ▸ Display (`[ui] critical_while_silenced`, off by
+default, so silence is as above) lets the critical needs through silence: `needs.CRITICAL`, every
+kind but `waiting`, where an agent waits on the person and nothing broke. While silence is on
+with it ticked:
+- a critical need rings the bell once when it starts, if its kind is in `needs.RINGS` (so a
+  failed hand-over never does, as with silence off);
+- the project's card and its group's header draw the dot while a critical need stands;
+- an agent waiting on the person stays silent, as in silence: no bell, no dot, no lane row;
+- the toggle keeps its struck-through icon, and its words say "critical only".
+
+`needs.heard_kinds` says what each choice hears. The bell remembers every frame whatever it
+hears, so turning silence off, or changing the choice, rings for nothing it already saw.
 
 ## The calm dot (OA3)
 
@@ -146,6 +167,32 @@ For testers, a hidden command shows and resets the state: `rlx star status` (wit
 object, including whether rlx may ask now and why not) and `rlx star reset` (`--now` also takes
 the first use 3 days back and lifts the 2 minutes, so the next good moment asks).
 
+## Your week, pointed out (SHR1)
+
+Like the star ask, never a need: no bell, no needs-you row or mark, no phone push, no tray badge.
+A small card in the corner says what got done in a week and has three answers: *See your week*,
+*Not now*, *Don't ask again*. It says nothing of sharing, which is a folded part of the page.
+
+It shows only at a milestone, found when the agents have come to rest or 2 minutes after rlx opened
+with none at work, and then at your next key or click, so never while you are away: the most
+agent-hours of any week (with 3 weeks before it to beat), a round number of agent-hours in all (100,
+250, 500…), a month just over, or your first full week. Each milestone is said once. And only when
+all of these hold: the setting is on; at least 30 days have passed since the last one, and 7 since
+the star ask; rlx first saw this home at least a week ago; silence mode and power saver are off;
+nothing needs you; no dialog is open. *Not now* rests it 30 days, a second in a row 180, and after a
+third rlx does not point it out again. No answer rests it 30 days and counts for nothing.
+
+The figures are read from this machine alone, and nothing is sent: what rlx knows of the answers
+stays in `share/share.json` in rlx's home. Opening the page (⚙ Settings ▸ Your week) counts your
+merged pull requests through `gh`.
+
+**The agent of *Make it your own*** is started by a click and opens nothing by itself: a page opens
+only in a turn you started by typing in its pane, with a message that tells it to and says nothing
+else (*post it on LinkedIn*), within 10 minutes. When it has made something, one toast says so.
+
+**Turning it off.** *Don't ask again* on the card, or App settings ▸ Display ▸ *Point out a week worth
+a look* (`[ui] offer_your_week`). The page stays in Settings.
+
 ## A pull request that adds a kind
 
 1. **Is it a need?** Did rlx itself fail, and must a person act? If an agent merely waits, or
@@ -161,7 +208,8 @@ the first use 3 days back and lifts the 2 minutes, so the next good moment asks)
    command. Check it whole at 100 columns and its short form at 70 to 80.
 5. **Draw it calmly.** The needs-you dot, or the mark the sidebar's row already shows for that
    state, in theme-derived colours. No new badge, highlight, count or unread mark.
-6. **Say what silence does with it** (`needs.drawn`).
+6. **Say what silence does with it** (`needs.drawn`), and whether its critical-only choice
+   still hears it: every kind is critical (`needs.CRITICAL`) unless taken out there by name.
 7. **Add its row to the table above.** `tests/test_relax_principle_doc.py` fails for a kind in
    the code that this page does not name, and for a row whose "Rings" or "Raised by" disagrees
    with `needs.RINGS`, `needs.AGENT_KINDS` or `needs.PROJECT_KINDS`.

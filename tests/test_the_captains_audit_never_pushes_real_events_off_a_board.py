@@ -288,20 +288,29 @@ def test_the_watch_board_feed_leaves_the_audit_out_on_its_first_read_and_on_ever
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch, work_dir: Path
 ) -> None:
     """``aisquare board --watch`` with the tui extra is ``cli.ui.board.BoardPanel``: its first
-    read is the newest 400, every tick after it a page past the last seq it showed."""
+    read is the newest 400, every tick after it a page past the last seq it showed.
+
+    Each read asks for the app's fleet read, a thread (``board -w``'s ``FLEET_WORKER``), and
+    the test leaves ``run_test`` only once it has landed. Left running, it landed while
+    ``run_test``'s shutdown was removing the panel's children, with the panel itself still
+    mounted: the team block was gone when the rows were drawn (``NoMatches '#sessions'``,
+    py3.12 CI 48494464308). ``board -w`` itself quits through ``exit``, which sets the
+    return code its fleet read checks first (``_board_shown``); ``run_test`` sets none."""
     pytest.importorskip("textual", reason="the [tui] extra is not installed")
+    from tests.ui_workers import settle_page
+
     project = _a_board_the_owner_asked_the_captain_about(runner, monkeypatch, work_dir)
 
     async def drive() -> tuple[list[str], list[str]]:
         app_cls = watch_ui._build_app_class(interval=60.0)
         async with app_cls().run_test(size=(120, 40)) as pilot:
-            await pilot.pause()
+            await settle_page(pilot.app)
             board = pilot.app.board
             first = [event.kind for event in board._events_by_id.values()]
             _the_owner_asks_the_captain(project, 2)
             team_service.add_note("late news", kind="note", session_ref=CODER)
             board.refresh_data()
-            await pilot.pause()
+            await settle_page(pilot.app)  # the fleet read the refresh started, landed
             return first, [event.kind for event in board._events_by_id.values()]
 
     first, later = asyncio.run(drive())

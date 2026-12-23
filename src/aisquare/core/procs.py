@@ -27,6 +27,7 @@ Linux and Windows are read from their documented interfaces and run by CI's legs
 
 from __future__ import annotations
 
+import itertools
 import os
 import subprocess
 import sys
@@ -57,6 +58,16 @@ class ProcInfo(NamedTuple):
     """The executable's path where the platform gives one, else its name. ``""``: unknown."""
 
 
+class Invocation(NamedTuple):
+    """What a process was started with, as the kernel keeps it: each argument and each variable
+    apart, so a space, or an argument that looks like a variable, never moves a boundary."""
+
+    argv: tuple[str, ...]
+    env: dict[str, str]
+    """Empty where the kernel shows none: macOS shows no one that of its own programs
+    (``/bin/bash``, ``/usr/bin/tail``)."""
+
+
 Inspect = Callable[[int], ProcInfo | None]
 
 
@@ -82,6 +93,63 @@ def inspect(pid: int) -> ProcInfo | None:
         return None
 
 
+def invocation(pid: int) -> Invocation | None:
+    """What this user's process ``pid`` was started with; ``None`` when it cannot be told
+    (gone, another user's, Windows). Never an exception, and nothing is run to ask."""
+    if pid <= 0:
+        return None
+    try:
+        if sys.platform == "darwin":
+            return parse_procargs(_procargs(pid))
+        if sys.platform.startswith("linux"):
+            words = (Path("/proc") / str(pid) / "cmdline").read_bytes().rstrip(b"\0")
+            environ = (Path("/proc") / str(pid) / "environ").read_bytes()
+            return _invocation(words.split(b"\0"), environ.split(b"\0"))
+    except Exception:
+        return None
+    return None
+
+
+def parse_procargs(data: bytes | None) -> Invocation | None:
+    """macOS's ``KERN_PROCARGS2``: the count of arguments, the program's path filled with NULs to
+    whole 8-byte words, then each argument and each variable, all ended by a NUL; an empty one
+    ends the variables, and the kernel's own words for the process follow.
+
+    A program that renames itself (``process.title`` in Node) writes the name over its arguments
+    and NULs over the rest of them, so the empty words before the first variable end nothing."""
+    if not data or len(data) < 4:
+        return None
+    count = int.from_bytes(data[:4], sys.byteorder)
+    path, _, _ = data[4:].partition(b"\0")
+    # by the fill's own length: stripping the NULs would take an empty first argument's too
+    words = data[4 + len(path) + 8 - len(path) % 8 :].split(b"\0")
+    rest = itertools.dropwhile(lambda word: not word, words[count:])
+    # The first of the kernel's own words is what follows where there is no variable at all.
+    environ = itertools.takewhile(lambda word: word and not word.startswith(b"ptr_munge="), rest)
+    return _invocation(words[:count], list(environ))
+
+
+def _invocation(argv: list[bytes], environ: list[bytes]) -> Invocation:
+    pairs = (os.fsdecode(pair).partition("=") for pair in environ if b"=" in pair)
+    return Invocation(tuple(map(os.fsdecode, argv)), {name: value for name, _, value in pairs})
+
+
+def _procargs(pid: int) -> bytes | None:
+    """``sysctl kern.procargs2.<pid>``, which the kernel answers of this user's own processes."""
+    import ctypes  # here, not at module scope: every hook imports this module
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    name = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    size = ctypes.c_size_t(0)
+    if libc.sysctl(name, 3, None, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0:
+        return None
+    buffer = ctypes.create_string_buffer(size.value + 4096)  # it may have grown since
+    size.value = len(buffer)
+    if libc.sysctl(name, 3, buffer, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0:
+        return None
+    return buffer.raw[: size.value]
+
+
 _STILL_ACTIVE = 259
 """``GetExitCodeProcess``'s answer for a process that has not exited."""
 
@@ -91,7 +159,13 @@ def alive(pid: int) -> bool:
     ``CTRL_C_EVENT`` there, sent to the console group ``pid`` is in (rc/p3's Windows leg: adopt,
     asked about the test runner's own pid, interrupted the whole suite). A process this user may
     not look at is someone else's, alive. Where a pid is recycled, a live answer says only that
-    *a* process has it: callers that must not wait on a stranger add an age."""
+    *a* process has it: callers that must not wait on a stranger add an age.
+
+    One that ended and whose parent has not read its exit (a zombie) does not run, though
+    signal 0 reaches it (:func:`_ended_unread`). The service a failed one-click update starts
+    again is a child of the process that then becomes the app, which never reads the exit of a
+    child it did not start: the next update asked that service to stop, it did, and the wait
+    for it read it as alive until it gave up."""
     if pid <= 0:
         return False
     if sys.platform == "win32":
@@ -104,7 +178,39 @@ def alive(pid: int) -> bool:
         return True  # someone else's process, alive
     except OSError:
         return False
-    return True
+    return not _ended_unread(pid)
+
+
+_SHORT_INFO = 13
+"""``PROC_PIDT_SHORTBSDINFO``: ``proc_pidinfo``'s short answer, its fourth word the status."""
+_SHORT_INFO_BYTES = 64
+_SZOMB = 5
+"""``<sys/proc.h>``'s status of a process that ended and waits for its parent."""
+
+
+def _ended_unread(pid: int) -> bool:
+    """Whether ``pid`` is a zombie: ended, its exit not read by its parent. ``False`` wherever
+    it cannot be told, so that a process is never called gone on a guess."""
+    try:
+        if sys.platform == "darwin":
+            import ctypes  # here, not at module scope: every hook imports this module
+
+            words = (ctypes.c_uint32 * (_SHORT_INFO_BYTES // 4))()
+            # The argument 1 asks for a zombie too, which the call says nothing of otherwise.
+            got = ctypes.CDLL(None).proc_pidinfo(
+                pid, _SHORT_INFO, ctypes.c_uint64(1), ctypes.byref(words), _SHORT_INFO_BYTES
+            )
+            return bool(got == _SHORT_INFO_BYTES and words[3] == _SZOMB)
+        if sys.platform.startswith("linux"):
+            stat = (_PROC / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+            # The state is the first field after the command, in parentheses it may hold too,
+            # and the thread count the 18th. A process whose first thread ended while another
+            # runs reads Z as well, and counts them both: it runs.
+            fields = stat[stat.rfind(")") + 1 :].split()
+            return fields[0] in ("Z", "X") and int(fields[17]) <= 1
+    except Exception:
+        return False
+    return False
 
 
 def _alive_on_windows(pid: int) -> bool:

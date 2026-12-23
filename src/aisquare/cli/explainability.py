@@ -33,6 +33,7 @@ import typer
 
 from aisquare.cli.common import emit_doctor, expected_config_write_errors, fail, project_for_ref
 from aisquare.core import orchestrator, outbox
+from aisquare.core import program as prog
 from aisquare.core.config import ExplainabilitySettings, load_config, save_config
 from aisquare.core.state import get_state
 from aisquare.core.store import store_session
@@ -41,7 +42,7 @@ from aisquare.services import credits as credits_service
 from aisquare.services import destinations as dest
 from aisquare.services import explainability as explainability_service
 from aisquare.services import explainability_ops as ops
-from aisquare.services import iam, install_route
+from aisquare.services import iam
 from aisquare.services.explainability import (
     RESERVED_ENV_VARS,
     clear_project_api_key,
@@ -147,7 +148,7 @@ def key_set(
 ) -> None:
     """Attach a workspace key to ONE project, for ONE deployment.
 
-    The key comes from stdin (`echo "$KEY" | aisquare explainability key set`) or
+    The key comes from stdin (`echo "$KEY" | rlx explainability key set`) or
     from a named variable (`--from-env MY_KEY`), never from an argument — argv is
     in every process list and shell history. It lands in the project's data
     directory at mode 600; the store records only the deployment and the path.
@@ -173,7 +174,7 @@ def key_set(
         named = f", named by ${ops.TARGET_ENV_VAR}" if resolved.target_source == "env" else ""
         fail(
             f"no target '{target}' on this machine{named} (known: {', '.join(known)}) — "
-            f"create it first: aisquare explainability enable --target {target} "
+            f"create it first: {prog.word()} explainability enable --target {target} "
             "--gateway-url <url>",
             error="unknown_target",
             ref=target,
@@ -185,7 +186,7 @@ def key_set(
     else:
         if sys.stdin.isatty():
             fail(
-                'pipe the key on stdin (echo "$KEY" | aisquare explainability key set) or '
+                f'pipe the key on stdin (echo "$KEY" | {prog.word()} explainability key set) or '
                 "name a variable with --from-env — it is never taken from the command line",
                 error="no_key",
             )
@@ -217,15 +218,12 @@ def key_set(
     # that workspace knows this machine's agent identities — every span is
     # refused 409 agent_not_registered — and `register` resolves the same
     # project's key as the launches do.
-    register = install_route.command_line(
-        [
-            "aisquare",
-            "explainability",
-            "register",
-            *(["--project", project_ref] if project_ref is not None else []),
-            "--target",
-            binding.target,
-        ]
+    register = prog.words(
+        "explainability",
+        "register",
+        *(["--project", project_ref] if project_ref is not None else []),
+        "--target",
+        binding.target,
     )
     # Said only when it is true: a key bound to another deployment than the
     # one the project's launches resolve is kept, and not used by them.
@@ -341,7 +339,7 @@ def _session_or_fail() -> iam.Session:
     except iam.IamError as exc:
         fail(exc.message, error=exc.code)
     if session is None:
-        fail("Not signed in. Run aisquare login.", error="not_authenticated")
+        fail(f"Not signed in. Run {prog.word()} login.", error="not_authenticated")
     return session
 
 
@@ -371,7 +369,7 @@ def _workspace_rows(found: list[dest.Workspace]) -> list[dict[str, object]]:
 def workspaces() -> None:
     """List the workspaces you can see — where a project's traces can land.
 
-    Read with the sign-in session (``aisquare login``); no key is involved.
+    Read with the sign-in session (``rlx login``); no key is involved.
     Members first, then pending invitations, which are listed so the answer to
     "why can't I pick it" is on screen rather than in the web app.
     """
@@ -409,7 +407,7 @@ def _workspace_for(
     if chosen is None:
         fail(
             f"{project.root.name or project.id} has no destination yet — name one: "
-            "aisquare explainability studios --workspace <name>",
+            f"{prog.word()} explainability studios --workspace <name>",
             error="no_destination",
         )
     return dest.Workspace(
@@ -487,14 +485,10 @@ def _next_check(target: ops.ResolvedTarget, project: ProjectInfo) -> str:
     """
     if target.key_source == "unset":
         return (
-            install_route.command_line(
-                ["aisquare", "explainability", "key", "set", "--project", project.id]
-            )
+            prog.words("explainability", "key", "set", "--project", project.id)
             + "   (pipe the workspace's key on stdin, or name its variable with --from-env)"
         )
-    return install_route.command_line(
-        ["aisquare", "explainability", "doctor", "--live", "--project", project.id]
-    )
+    return prog.words("explainability", "doctor", "--live", "--project", project.id)
 
 
 @app.command()
@@ -528,7 +522,7 @@ def use(
     the project's own key, binds this machine's agent identities to the
     studio, which is what makes spans land THERE rather than in the
     workspace's inbox. Tracing itself stays off
-    until ``aisquare explainability enable`` — picking a destination must not
+    until ``rlx explainability enable`` — picking a destination must not
     silently start sending.
 
     Idempotent: re-running with the same destination changes nothing; a
@@ -563,8 +557,8 @@ def use(
         return
     if destination is None:
         fail(
-            "name a destination: WORKSPACE or WORKSPACE/STUDIO — see: aisquare explainability "
-            "workspaces",
+            "name a destination: WORKSPACE or WORKSPACE/STUDIO — see: "
+            f"{prog.word()} explainability workspaces",
             error="usage",
         )
     try:
@@ -615,8 +609,8 @@ def use(
             if previous is not None and not row.key_uid and _moved(previous, row):
                 key_note += (
                     f" — attached by hand while it pointed at {previous.label}; if it is not "
-                    f"{row.workspace_name}'s, attach that workspace's: aisquare explainability "
-                    "key set"
+                    f"{row.workspace_name}'s, attach that workspace's: "
+                    f"{prog.word()} explainability key set"
                 )
         elif no_key:
             key_note = "none — skipped (--no-key)"
@@ -708,7 +702,7 @@ def use(
     elif target.api_key:
         typer.echo(
             f"  routing:  not applied — a machine key is not checked to be {row.workspace_name}'s; "
-            "attach the workspace's key (aisquare explainability key set) and run use again"
+            f"attach the workspace's key ({prog.word()} explainability key set) and run use again"
         )
     else:
         typer.echo("  routing:  not applied — no key to bind the agent identities with")
@@ -716,7 +710,9 @@ def use(
     if revoked is not None:
         typer.echo(f"  revoke:   {revoked}")
     if not config.explainability.enabled:
-        typer.echo("  next:     aisquare explainability enable   (tracing is off on this machine)")
+        typer.echo(
+            f"  next:     {prog.word()} explainability enable   (tracing is off on this machine)"
+        )
     else:
         typer.echo(f"  next:     {_next_check(target, project)}")
 
@@ -942,7 +938,7 @@ def doctor(
         ),
     ] = None,
 ) -> None:
-    """Check the tracing setup and suggest fixes (the section `aisquare doctor` used to carry)."""
+    """Check the tracing setup and suggest fixes (the section `rlx doctor` used to carry)."""
     # --project resolves the key for one project, its own key (#141) first, as `launch` does.
     # Without it the check reads the machine's key and opens no store. With --live that is the
     # check that puts a project's key to the gateway: `use` names it once tracing is on, and
@@ -1048,7 +1044,7 @@ def enable(
     typer.echo(f"  key from: {resolved.key_origin} {'(set)' if resolved.api_key else '(NOT set)'}")
     typer.echo(f"  proxy:    {resolved.proxy_url}")
     typer.echo(f"  agents:   {', '.join(resolved.agent_names) or '(none)'}")
-    typer.echo("  next:     aisquare explainability doctor --live")
+    typer.echo(f"  next:     {prog.word()} explainability doctor --live")
 
 
 @app.command()
@@ -1057,7 +1053,8 @@ def disable() -> None:
     config = load_config()
     config.explainability.enabled = False
     with expected_config_write_errors():
-        save_config(config)
+        # Named: off is the default, and an explicit off is the person's, kept (CF1).
+        save_config(config, chosen=[("explainability", "enabled")])
     # Config is ours; the operator's shell is not. §5 tells them to export these,
     # so after `disable` the config says off while THIS shell still routes model
     # traffic through the proxy — and the next rollback step stops that proxy,
@@ -1124,7 +1121,7 @@ def disable() -> None:
         typer.echo("  still routing to a proxy of ours:")
         for source in files:
             typer.echo(f"    {source.where}: {source.base_url or 'our identity headers'}")
-        typer.echo(f"  remove them: {ops.RESET_COMMAND}")
+        typer.echo(f"  remove them: {ops.reset_command()}")
 
 
 @app.command("post-root", hidden=True)
@@ -1393,7 +1390,7 @@ def env(
 ) -> None:
     """Print shell exports that trace the next agent run from this terminal.
 
-    Use as ``eval "$(aisquare explainability env coder)"``. Unlike the
+    Use as ``eval "$(rlx explainability env coder)"``. Unlike the
     launcher, this refuses loudly (exit 1) when the session would not be
     traced — a human asked for tracing explicitly, so silence would lie.
 
@@ -1425,12 +1422,12 @@ def env(
     The price is the documented fallback: the proxy keys the Run for a session
     started from this output and the client lane opens its own. That is the
     pre-ownership shape, and it is exactly what a print with no side effects
-    can promise. ``aisquare launch`` and ``team spawn --exec`` still post the
+    can promise. ``rlx launch`` and ``team spawn --exec`` still post the
     root, because they are about to start the agent that fills it.
 
     ``--post-root`` opts a manually composed shell launch into root creation.
     Use it only when an agent will immediately consume the exported identity.
-    The command printed by ``team spawn`` now calls ``aisquare launch`` directly;
+    The command printed by ``team spawn`` now calls ``rlx launch`` directly;
     that launcher creates the identity and posts its root when it executes.
     """
     settings = load_config().explainability

@@ -45,6 +45,7 @@ from aisquare.cli.ui.sidebar import (
     bells_of,
     group_header_text,
 )
+from aisquare.core.config import SILENCE_ALL, SILENCE_CRITICAL, Silence
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamEvent, TeamSession
 from aisquare.services import autostop, needs
@@ -556,6 +557,7 @@ def test_the_fleet_s_read_says_a_lost_pane_and_a_crash_and_not_a_finished_worker
     a process that died with status 1 (``remain-on-exit`` keeps its window: 💤), and one that
     finished with 0. The first two need the person; the last does not, nor does an agent
     ``fleet stop`` ended."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     fleet_service.spawn(project, "manager")
     lost, crashed, finished, stopped = (_coder(project) for _ in range(4))
     assert _needs_of(project) == []
@@ -709,6 +711,7 @@ def test_a_listing_between_a_stop_s_kill_and_its_end_is_no_need(
     bell (review of #769, MAJOR 1). The stop marks the session first, as a pause and a
     restart do, so the listing leaves the row to it; the mark is taken back once the row is
     ended. ``fleet stop`` by hand, auto-stop's, and the one that empties a server."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     if stopped != "the last agent on its server":
         manager = fleet_service.spawn(project, "manager").agent
         _on_the_board(project, manager, now)
@@ -759,6 +762,7 @@ def test_a_stop_marks_before_its_exit_so_a_non_zero_exit_is_no_need(
     Here the ``/exit`` takes the pane down with status 1 and a listing comes at once: the
     session already holds the mark, and nothing is a need or rings. The stop ends the row
     itself, and the mark goes."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     if stopped != "the last agent on its server":
         manager = fleet_service.spawn(project, "manager").agent
         _on_the_board(project, manager, now)
@@ -806,6 +810,7 @@ def test_a_stop_that_fails_takes_its_mark_back(
     the mark goes with it, or the row would read as one a stop is ending for the hand-over's
     grace (no ``lost`` said for it, and a restart refused). The mark is set before the
     ``/exit``, so a stop that fails there holds one too."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     coder = _coder(project)
     _on_the_board(project, coder, now)
     if fails == "its kill":
@@ -835,6 +840,7 @@ def test_a_graceful_stop_s_own_session_end_parks_its_claim_for_the_stop_to_relea
     released it as ``session ended`` and the receipt counted none. So a coder stopped by hand
     in the middle of its task now wakes the manager (``team.exit_wakes``: it released a claim),
     as ``--force`` already did."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     mine = _task(project, "the task this coder is for")
     agent, first = _spawned(project, "coder", mine.id, tmux, monkeypatch)
     team_service.hook_session_start(first, project.root, "startup")
@@ -1481,3 +1487,36 @@ def test_a_narrow_lane_cuts_the_manager_down_row_s_subject_never_its_action(
     (row,) = rows
     assert action in row, rows
     assert "the manager" not in row and "…" in row[: row.find(action)], rows
+
+
+# --- silence's critical-only choice (SM1) ---------------------------------------------------
+
+
+@pytest.mark.parametrize("case", ["lost", "manager down", "tmux silent"])
+@pytest.mark.parametrize("silence", [SILENCE_CRITICAL, SILENCE_ALL], ids=["critical-only", "all"])
+def test_a_fleet_failure_rings_and_dots_through_critical_only_silence(
+    case: str, silence: Silence
+) -> None:
+    """SM1: an agent lost, a manager down with none to replace it, and tmux answering for none
+    of a project's rows are rlx failing, so critical (``needs.CRITICAL``): silence's
+    critical-only choice still hears each, one bell for the flip and the project's dot
+    (``sidebar.bells_of``). Silence hears none of them."""
+    heard = needs.heard_kinds(silence)
+    manager = _scripted("prj_alpha", "manager", "manager", "working")
+    coder = _scripted("prj_alpha", "coder-1", "coder", "working", minute=1)
+    if case == "lost":
+        failed = [manager, coder.model_copy(update={"state": "lost", "detail": "pane gone"})]
+    elif case == "manager down":
+        failed = [manager.model_copy(update={"state": "lost", "detail": "pane gone"}), coder]
+    else:
+        failed = [
+            row.model_copy(update={"unheard": True, "state": "unknown"}) for row in (manager, coder)
+        ]
+    start = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+    bell = needs.Bell()
+    bell.ring(needs.frame([manager, coder], now=start), start, heard=heard)
+    later = start + timedelta(seconds=1)
+    rang = bell.ring(needs.frame(failed, now=later), later, heard=heard)
+    critical = silence == SILENCE_CRITICAL
+    assert rang is critical, (case, silence)
+    assert (bells_of(failed, heard) == 1) is critical, (case, silence)

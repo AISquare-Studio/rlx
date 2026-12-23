@@ -78,15 +78,34 @@ aisquare doctor || true
 # RUN 2 — the same machine, --no-system-deps: nothing to do
 # ---------------------------------------------------------------------------
 
-head1 "RUN 2: --yes --no-agent --no-system-deps, which must short-circuit"
-set +e
-sh "$INSTALLER" --yes --no-agent --no-system-deps >"${TMPDIR:-/tmp}/run2.log" 2>&1
-run2=$?
-set -e
-cat "${TMPDIR:-/tmp}/run2.log"
-printf '\nrun 2 exit: %s\n' "$run2"
-[ "$run2" = 0 ] || fail "run 2 exited $run2 on a machine run 1 left current"
-grep -q 'Nothing to do' "${TMPDIR:-/tmp}/run2.log" ||
-    fail "run 2 did not short-circuit: a release row is not expected under --no-system-deps"
+pypi_latest() {
+    curl -fsSL https://pypi.org/pypi/aisquare-cli/json 2>/dev/null |
+        tr ',' '\n' | sed -n 's/^"version":"\([^"]*\)".*/\1/p' | head -1
+}
+
+# A RELEASE CAN BE PUBLISHED WHILE THIS RUNS, and run 2 then has an upgrade to do, rightly.
+# Only that excuses it: what was installed before the run is not PyPI's latest. The run
+# after it must short-circuit in its place, five more at most, a minute apart while the
+# installer says that PyPI's index is still behind.
+again=0
+while :; do
+    head1 "RUN 2: --yes --no-agent --no-system-deps, which must short-circuit"
+    had=$(aisquare --version | cut -d' ' -f2)
+    set +e
+    sh "$INSTALLER" --yes --no-agent --no-system-deps >"${TMPDIR:-/tmp}/run2.log" 2>&1
+    run2=$?
+    set -e
+    cat "${TMPDIR:-/tmp}/run2.log"
+    printf '\nrun 2 exit: %s\n' "$run2"
+    [ "$run2" = 0 ] || fail "run 2 exited $run2 on a machine run 1 left current"
+    grep -q 'Nothing to do' "${TMPDIR:-/tmp}/run2.log" && break
+    latest=$(pypi_latest)
+    if [ -z "$latest" ] || [ "$had" = "$latest" ] || [ "$again" -ge 5 ]; then
+        fail "run 2 did not short-circuit: a release row is not expected under --no-system-deps"
+    fi
+    again=$((again + 1))
+    echo "PyPI's latest is $latest and $had was installed: run 2 again ($again of 5)"
+    if grep -q 'PyPI is still catching up with' "${TMPDIR:-/tmp}/run2.log"; then sleep 60; fi
+done
 
 head1 "PASS: the latest release onto Node $node_before"

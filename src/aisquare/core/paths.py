@@ -38,7 +38,7 @@ import os
 import stat
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypeVar
@@ -510,6 +510,70 @@ _LINK_HOPS = 40
 _LONG_PREFIX = "\\\\?\\"
 _LONG_UNC_PREFIX = "\\\\?\\UNC\\"
 
+#: A Windows junction's reparse tag (``IO_REPARSE_TAG_MOUNT_POINT``, ``winnt.h``), which only
+#: Windows' ``stat`` module names: what ``mklink /J`` makes, and what the move leaves at
+#: ``~/.aisquare`` where Windows makes no symbolic link (no Developer Mode).
+_JUNCTION_TAG: int = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+def is_link_or_junction(info: os.stat_result) -> bool:
+    """Whether ``info``, an entry's own ``lstat``, is a link the home rule reads by its text
+    (``os.readlink``, which reads both): a symbolic link, or a Windows junction, its reparse
+    tag a mount point's. ``S_ISLNK`` and ``DirEntry.is_symlink`` say a junction is none, so
+    from 0.10.3 an ``RLX_HOME`` naming one to ``~/.aisquare`` was a home of its own (JF1).
+    The tag is what Python 3.12's ``os.path.isjunction`` asks, and 3.11's ``lstat`` has it
+    too. Off Windows a ``stat`` has no tag, and this is ``S_ISLNK`` alone."""
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == _JUNCTION_TAG
+
+
+def is_folder_of_its_own(info: os.stat_result) -> bool:
+    """Whether ``info``, an entry's own ``lstat``, is a folder of its own: a directory, and no
+    Windows junction (:func:`is_link_or_junction`). A junction's ``lstat`` is a directory's
+    (``S_ISDIR``), so a check of that alone took one for a folder and made, walked or removed
+    where it leads (JF2). Off Windows this is ``S_ISDIR`` alone."""
+    return stat.S_ISDIR(info.st_mode) and not is_link_or_junction(info)
+
+
+def lists_a_folder_of_its_own(entry: os.DirEntry[str]) -> bool:
+    """Whether ``entry`` is a folder of its own as the folder it is in lists it: a directory
+    by ``is_dir(follow_symlinks=False)``, which says a Windows junction is one, and no junction
+    (JF2). ``DirEntry.is_junction`` (3.12 on) answers from the listing; on 3.11 Windows lists
+    each entry's reparse tag with its name (:func:`is_link_or_junction`), so nothing is read
+    for either. Off Windows this is ``is_dir(follow_symlinks=False)`` alone."""
+    return entry.is_dir(follow_symlinks=False) and not _lists_a_junction(entry)
+
+
+def lists_a_link_or_junction(entry: os.DirEntry[str]) -> bool:
+    """Whether ``entry`` is a symbolic link or a Windows junction as the folder it is in lists
+    it: ``DirEntry.is_symlink`` says a junction is none, so a walk that left out what it says
+    went into one (JF2). Read as :func:`lists_a_folder_of_its_own` reads it."""
+    return entry.is_symlink() or _lists_a_junction(entry)
+
+
+def own_folders(folder: str | Path, names: Iterable[str]) -> list[str]:
+    """The folders ``os.walk`` lists in ``folder`` (``names``) that it may go into: none that is a
+    link. ``followlinks=False`` goes into no symbolic link, but into a Windows junction, which
+    ``islink`` says is none. A workspace's packages are linked by junctions there, often in a
+    circle, and a walk that followed them went round until the path was too long (JF3)."""
+    kept = []
+    for name in names:
+        try:
+            linked = is_link_or_junction(os.lstat(os.path.join(folder, name)))
+        except OSError:
+            linked = False  # the walk finds out for itself
+        if not linked:
+            kept.append(name)
+    return kept
+
+
+def _lists_a_junction(entry: os.DirEntry[str]) -> bool:
+    """Whether the listing says ``entry`` is a Windows junction: ``DirEntry.is_junction`` (3.12
+    on), else on Windows the reparse tag its listed ``lstat`` carries; never one elsewhere."""
+    is_junction: Callable[[], bool] | None = getattr(entry, "is_junction", None)
+    if is_junction is not None:
+        return is_junction()
+    return sys.platform == "win32" and is_link_or_junction(entry.stat(follow_symlinks=False))
+
 
 def _segments(rest: str) -> list[str]:
     r"""``rest``'s segments, a ``\\?\`` path's after its prefix. A trailing ``\`` is no
@@ -597,10 +661,12 @@ class LinkReader:
         return self._resolved[key]
 
     def is_a_link(self, path: Path) -> bool:
-        """Whether ``path`` is a symbolic link, as the folder it is in lists it. ``False``
-        where that folder cannot be listed or lists no entry spelt so. On a file system that
-        lists no types (``DT_UNKNOWN``) ``DirEntry.is_symlink`` asks ``lstat`` of that entry
-        alone: the one case it is touched."""
+        """Whether ``path`` is a symbolic link, or on Windows a junction, as the folder it is
+        in lists it. ``False`` where that folder cannot be listed or lists no entry spelt so.
+        On a file system that lists no types (``DT_UNKNOWN``) ``DirEntry.is_symlink`` asks
+        ``lstat`` of that entry alone: the one case it is touched. Windows lists each entry's
+        reparse tag with its name, so the ``lstat`` a junction is told by
+        (:func:`is_link_or_junction`) is the listing's, never a read (JF1)."""
         folder = os.fspath(path.parent)
         if folder not in self._listed:
             try:
@@ -609,8 +675,14 @@ class LinkReader:
             except OSError:
                 self._listed[folder] = None
         entry = (self._listed[folder] or {}).get(path.name)
+        if entry is None:
+            return False
         try:
-            return entry is not None and entry.is_symlink()
+            if entry.is_symlink():
+                return True
+            return sys.platform == "win32" and is_link_or_junction(
+                entry.stat(follow_symlinks=False)
+            )
         except OSError:
             return False
 
@@ -762,9 +834,10 @@ def _names_the_old_default(named: Path, base: Path) -> bool:
     ``named`` a link to it (an alias: ``lstat`` of ``named``, the home this process reads
     next, never of ``~/.aisquare``); or ``~/.aisquare`` a link to ``named`` (``~/.rlx`` once
     the move linked it: told a link by the listing of the folder it is in, and its text read
-    only then, :meth:`LinkReader.where_it_links`). Another name for the folder that is no
-    link (a bind mount, macOS's ``/System/Volumes/Data`` firmlink) is not seen, where two
-    ``stat``-s saw it before."""
+    only then, :meth:`LinkReader.where_it_links`). A link here is a Windows junction too
+    (:func:`is_link_or_junction`), as two ``stat``-s followed one before 0.10.3 (JF1).
+    Another name for the folder that is no link (a bind mount, macOS's
+    ``/System/Volumes/Data`` firmlink) is not seen, where two ``stat``-s saw it before."""
     old = base / OLD_HOME_NAME
     reader = LinkReader()
     ones, others = _spellings_of(reader, named), _spellings_of(reader, old)
@@ -784,12 +857,13 @@ def _names_the_old_default(named: Path, base: Path) -> bool:
 
 
 def _where_the_named_home_links(reader: LinkReader, named: Path, old: set[str]) -> tuple[Path, ...]:
-    """Each place ``named``, the home a variable names, leads when it is a link, asked of
-    ``named`` itself (``lstat``: the home this process reads next, or a link to one) and of
-    each link after it, up to one spelt as one of ``old`` (``~/.aisquare``, never read)."""
+    """Each place ``named``, the home a variable names, leads when it is a link or a junction
+    (:func:`is_link_or_junction`), asked of ``named`` itself (``lstat``: the home this process
+    reads next, or a link to one) and of each link after it, up to one spelt as one of ``old``
+    (``~/.aisquare``, never read)."""
     named = _made_absolute(named)
     try:
-        if not stat.S_ISLNK(os.lstat(named).st_mode):
+        if not is_link_or_junction(os.lstat(named)):
             return ()
     except (OSError, ValueError):
         return ()
@@ -1004,6 +1078,33 @@ def star_state_path() -> Path:
     """``star.json`` — the star engine's own small state (``services.star``): whether rlx was
     starred, when it last asked and when it may ask again. Kept on this machine alone."""
     return aisquare_home() / "star.json"
+
+
+def share_dir() -> Path:
+    """*Your week*'s folder (``services.share``): when rlx may point it out (``share.json``), the
+    last picture copied, and the folder its own agent works in. Kept on this machine alone."""
+    return aisquare_home() / "share"
+
+
+YOUR_WEEK = "your-week"
+
+
+def your_week_dir() -> Path:
+    """Where the agent of *Make it your own* works: a project of its own, holding the figures it
+    was given and what it made (``services.share.maker``)."""
+    return share_dir() / YOUR_WEEK
+
+
+def in_your_week(cwd: Path | None) -> bool:
+    """Whether ``cwd`` is :func:`your_week_dir`: the session there is that agent's. Asked of every
+    folder a project is resolved for, so by its name first: the home's disk is asked of none
+    other."""
+    if cwd is None or cwd.name != YOUR_WEEK:
+        return False
+    try:
+        return cwd.resolve() == your_week_dir().resolve()
+    except (OSError, RuntimeError):
+        return False
 
 
 def remote_state_path() -> Path:
@@ -1441,6 +1542,12 @@ def active_ping_lock_path() -> Path:
     return _in_layout(("run", "locks", "active-ping.lock"), ("active-ping.lock",))
 
 
+def quit_choices_lock_path() -> Path:
+    """The lock one stop, restart or return of every agent at a time holds
+    (``services.quit_choices``)."""
+    return _in_layout(("run", "locks", "quit-choices.lock"), ("quit-choices.lock",))
+
+
 def broker_dir(home: Path) -> Path:
     """The launches' broker folders under the home ``home``, as a sandbox's launch names it
     (``services.store_broker``): ``broker`` in either layout."""
@@ -1474,6 +1581,7 @@ MOVES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("usage-sweep.lock", ("run", "locks", "usage-sweep.lock")),
     ("usage-share.lock", ("run", "locks", "usage-share.lock")),
     ("active-ping.lock", ("run", "locks", "active-ping.lock")),
+    ("quit-choices.lock", ("run", "locks", "quit-choices.lock")),
     ("remote.json", ("remote", "remote.json")),
     ("remote-audit.log", ("remote", "audit.log")),
     ("remote-dist", ("remote", "dist")),

@@ -5,13 +5,13 @@
     "email": "anmol@aisquare.studio"
   },
   "metadata": {
-    "description": "The aisquare CLI's Claude Code plugin: portable memory for coding agents."
+    "description": "rlx's Claude Code plugin: portable memory for coding agents."
   },
   "plugins": [
     {
       "name": "aisquare",
       "source": "./plugins/claude-code",
-      "description": "Portable memory for Claude Code: aisquare's lifecycle hooks, run by the aisquare CLI, or by uvx when the CLI is not installed.",
+      "description": "Portable memory for Claude Code: rlx's lifecycle hooks, run by rlx, or by uvx when rlx is not installed.",
       "author": {
         "name": "AISquare",
         "email": "anmol@aisquare.studio"

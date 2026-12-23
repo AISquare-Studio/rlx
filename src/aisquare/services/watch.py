@@ -28,7 +28,9 @@ under its lock). Per project with new items, the full items go to
 (``watch: 3 new (2 permission, 1 pr_approved): aisquare watch show <path>``); then the
 manager's guarded nudge (``fleet.nudge_manager``, P0-W2). A working manager gets the
 event at its turn's end: an event addressed to it is a wake (P1 WS-2's ``wake_class``).
-With ``[watch] auto_stop`` each tick also stops the finished workers (P2-W1b).
+With ``[watch] auto_stop`` each tick also stops the finished workers (P2-W1b), unless
+``[fleet] auto_stop_finished`` is off (AS1b: ``autostop.reap_finished`` reads it), and wakes
+each one it parked that has something addressed to it waiting on the board (AS1).
 """
 
 from __future__ import annotations
@@ -52,7 +54,8 @@ from aisquare.core import atomic, locking, selfcli
 from aisquare.core import program as prog
 from aisquare.core.config import WatchSettings, load_config
 from aisquare.core.spawn import untraced_env
-from aisquare.core.store import store_session
+from aisquare.core.store import KeptOpen, store_session
+from aisquare.core.version import __version__, release_name
 from aisquare.models import ProjectInfo
 from aisquare.services import github_prs
 
@@ -90,6 +93,12 @@ def pid_path() -> Path:
     return watch_dir() / "watch.pid"
 
 
+def release_path() -> Path:
+    """The running watcher's pid and the release it runs, ``<pid> <release>``: a file of its own,
+    as a release before 0.10.6 reads ``watch.pid`` as the pid alone."""
+    return watch_dir() / "watch.release"
+
+
 @dataclass(frozen=True)
 class WatchItem:
     """One thing the watcher saw. ``id`` is stable for what it says, so the same news is
@@ -125,6 +134,9 @@ class TickReport:
     nudged: list[str] = field(default_factory=list)
     stopped: list[str] = field(default_factory=list)
     """Labels of the finished workers auto-stop stopped this tick."""
+    woken: list[str] = field(default_factory=list)
+    """A line for each parked agent this tick woke, or whose wake was refused, for something
+    addressed to it (AS1, ``autostop.wake_waiting``)."""
     notes: list[str] = field(default_factory=list)
     """Lines for the operator: a source failing (once per streak), a GitHub error."""
     tidied: PassReport | None = None
@@ -139,6 +151,7 @@ class TickReport:
             "files": {pid: str(path) for pid, path in self.files.items()},
             "nudged": self.nudged,
             "stopped": self.stopped,
+            "woken": self.woken,
             "notes": self.notes,
             "tidied": self.tidied.as_json() if self.tidied is not None else None,
         }
@@ -383,7 +396,9 @@ class Watcher:
 
     def tick(self, now: datetime | None = None) -> TickReport:
         """Scan, then for each project with new items: the detail file, one ``watch`` event
-        to its manager, one nudge. Then, with ``[watch] auto_stop``, the finished workers.
+        to its manager, one nudge. Then, with ``[watch] auto_stop``, the finished workers (none
+        with ``[fleet] auto_stop_finished`` off, AS1b), and the parked ones something
+        addressed to them wakes (AS1).
 
         An item is marked seen only once its project's delivery went through: a delivery
         that raises (a busy store, say) is a note, and its items are new again next tick
@@ -431,13 +446,21 @@ class Watcher:
         from aisquare.services import fleet as fleet_service
 
         fleet_service.retry_deferred_nudges(scheduled_only=True)
+        # Background processes an ended agent left running (FS1), on every tick: what live
+        # agents run is noted, so a later tick knows whose an orphan is, and what ended ones
+        # left is said, never ended. Before the sweep below, which removes the records that
+        # say whose a key was.
+        with contextlib.suppress(Exception):
+            from aisquare.services import leftovers
+
+            leftovers.after_tick(now)
         # Ended agents' own temporary directories (#57), on every tick: quiet, and a sweep
         # that fails costs the tick nothing.
         with contextlib.suppress(Exception):
             from aisquare.services import agent_tmp
 
             agent_tmp.sweep_ended()
-        # macOS's file-event service holding 2 GB or more (#92): one quiet board line a day at
+        # macOS's file-event service holding 1 GB or more (#92): one quiet board line a day at
         # most, looked at every ten minutes; a look that fails costs the tick nothing.
         with contextlib.suppress(Exception):
             from aisquare.services import file_events
@@ -454,6 +477,10 @@ class Watcher:
                     for done in autostop.reap_finished(autostop.every_project())
                     if done.stopped
                 ]
+            with contextlib.suppress(Exception):  # nor does a wake (AS1)
+                from aisquare.services import autostop
+
+                report.woken = [autostop.woken_said(w) for w in autostop.wake_waiting()]
         if self.tidy_job is not None:
             report.tidied = self.tidy_job.after_tick(now, notes)
         return report
@@ -752,14 +779,13 @@ def _write_detail(project_id: str, items: Sequence[WatchItem], now: datetime) ->
 
 
 def event_text(items: Sequence[WatchItem], path: Path) -> str:
-    """``watch: 3 new (2 permission, 1 pr_approved): aisquare watch show <path>``: counts
+    """``watch: 3 new (2 permission, 1 pr_approved): rlx watch show <path>``: counts
     and a path, never an excerpt (a manager pays for every character in its context)."""
     counts = Counter(item.kind for item in items)
     said = ", ".join(
         f"{n} {kind}" for kind, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     )
-    # A manager reads this line and runs it through its broker: the agents' protocol word.
-    return f"watch: {len(items)} new ({said}): {prog.PROTOCOL} watch show {path}"
+    return f"watch: {len(items)} new ({said}): {prog.word()} watch show {path}"
 
 
 def _deliver(project_id: str, items: Sequence[WatchItem], path: Path) -> bool:
@@ -831,18 +857,22 @@ def run(
             + prog.shell_advice(f": `{prog.word()} watch --status`")
         ) from exc
     stop = False
+    kept = KeptOpen()
 
     def stopping(signum: int, frame: object) -> None:
         nonlocal stop
         stop = True
 
     try:
+        # Its release first: who reads this pid then never misses the release beside it.
+        release_path().write_text(f"{os.getpid()} {__version__}\n", encoding="utf-8")
         pid_path().write_text(str(os.getpid()), encoding="utf-8")
         with contextlib.suppress(ValueError):  # not the main thread (tests)
             signal.signal(signal.SIGTERM, stopping)
         watcher = Watcher()
         every = interval or watcher.settings.interval_seconds
         while not stop:
+            kept.keep()  # every other process's look at the store then costs no file events
             try:
                 on_tick(watcher.tick())
             except Exception as exc:  # one bad tick never ends the watcher (review of #377)
@@ -852,8 +882,10 @@ def run(
                 _sleep(min(1.0, every - waited))
                 waited += 1.0
     finally:
-        with contextlib.suppress(OSError):
-            pid_path().unlink()
+        kept.close()
+        for path in (pid_path(), release_path()):
+            with contextlib.suppress(OSError):
+                path.unlink()
         os.close(fd)
 
 
@@ -900,10 +932,55 @@ def stop_detached() -> int | None:
     return pid
 
 
+def _release_of(pid: int | None) -> str | None:
+    """The release the watcher ``pid`` runs, as it recorded it when it started
+    (:func:`release_path`); ``None`` for one that recorded none, a release before 0.10.6."""
+    try:
+        said, _, release = release_path().read_text(encoding="utf-8").strip().partition(" ")
+    except (OSError, ValueError):
+        return None
+    return release or None if said == str(pid) else None
+
+
+def restart_detached() -> int:
+    """Stop the running watcher, wait for it to end, and start one as :func:`detach` does, on the
+    release of this command; its pid. One step, as the way back to a watcher must not hang on a
+    second press: the Doctor's *Stop the watcher* left a row with nothing to start it again.
+    Raises :class:`AlreadyWatching` when the old one has not ended: one in a terminal of its own
+    finishes the look it is on, however long that takes, and after it none runs."""
+    asked = stop_detached()
+    for _ in range(150):  # up to 15 s: it ends between two looks
+        if running_pid() is None:
+            break
+        _sleep(0.1)
+    else:
+        if asked and asked > 0 and running_pid() == asked:
+            raise AlreadyWatching(
+                f"the old watcher (pid {asked}) is still stopping: it finishes the look it is on "
+                "first, and then no watcher runs. Try again in a moment"
+                + prog.shell_advice(f": `{prog.words('watch', '--restart')}`")
+            )
+    return detach()
+
+
 @dataclass(frozen=True)
 class Status:
     pid: int | None
     last_scan_at: datetime | None
+    release: str | None = None
+    """The release the watcher runs; ``None`` when none runs or it recorded none
+    (:func:`_release_of`)."""
+
+    def left_on(self, version: str) -> str | None:
+        """The release the running watcher keeps when that is not ``version``, in words: a
+        process keeps the code it started with, so one started before an update runs the
+        release before it until it is restarted. ``None`` when it runs ``version``, when none
+        runs, and while one that is starting has not said who it is."""
+        if self.pid is None or self.pid < 0:
+            return None
+        if self.release is None:
+            return "an older rlx"
+        return None if self.release == version else release_name(self.release)
 
     def age(self, now: datetime | None = None) -> timedelta | None:
         if self.last_scan_at is None:
@@ -917,7 +994,8 @@ def watch_status() -> Status:
         last = datetime.fromisoformat(said) if isinstance(said, str) else None
     except ValueError:
         last = None
-    return Status(running_pid(), last)
+    pid = running_pid()
+    return Status(pid, last, _release_of(pid))
 
 
 # --- watch show ------------------------------------------------------------------------

@@ -1,0 +1,12 @@
+{
+  "about": "ConverseStream, Amazon Ergo: an opaque (redacted) reasoning block, then text, stopReason max_tokens.",
+  "stream": [
+    {"event": "messageStart", "payload": {"role": "assistant"}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"redactedContent": "b3BhcXVlLXJlYXNvbmluZy1maXh0dXJl"}}}},
+    {"event": "contentBlockStop", "payload": {"contentBlockIndex": 0}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 1, "delta": {"text": "Partial answer"}}},
+    {"event": "contentBlockStop", "payload": {"contentBlockIndex": 1}},
+    {"event": "messageStop", "payload": {"stopReason": "max_tokens"}},
+    {"event": "metadata", "payload": {"usage": {"inputTokens": 10, "outputTokens": 8192, "totalTokens": 8202}, "metrics": {"latencyMs": 9000}}}
+  ]
+}

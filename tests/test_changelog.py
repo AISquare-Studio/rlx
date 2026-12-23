@@ -33,6 +33,9 @@ RELEASED = {
     "0.10.1": "3202aa8c60cff0d81af8f0be46482ee313b0d827b65d4814b394eed38e7424e2",
     "0.10.2": "2576b202a5718b56b5f4b2a7a0ac66363717edca94479d38645985b0aa16819b",
     "0.10.2.1": "883e98293eab9656ace95ef8e041642164987e29b94bc0f021c15b127e42ef3a",
+    "0.10.3": "50737ffb7fcaa6f0cbd832aa1f4c04b0ec83ba0003e6052521d9f511d2130769",
+    "0.10.4": "09ee74ba748dbdd1d294b1fa2537cdd6356d7b50a34bd1d9c01f6c262cf4e0d4",
+    "0.10.5": "8db78473cf45959ecdcb2a95dd6f43a8bce60d20233f90bfa3cc9b002d9ab139",
 }
 
 
@@ -70,15 +73,34 @@ def _asq_for_the_app(entry: str) -> list[str]:
     return re.findall(r"(?<![`\w-])asq(?![`\w-])", entry)
 
 
+def _kimi_without_its_stage(entry: str) -> list[str]:
+    """Two Kimis, two stages: Claude Code on a Kimi key is beta (0.10.5), and Kimi Code CLI,
+    rlx's native Kimi Code agent, is experimental, behind ``[experimental] kimi`` (KM1). A bold
+    lead that names Kimi says one of the two, and an experimental one says it is the native
+    agent, so no reader takes the one for the other (the review of KM1's CHANGELOG)."""
+    leads = re.findall(r"^- \*\*(.+?)\*\*", re.sub(r"\n  ", " ", entry), re.MULTILINE)
+    return [
+        lead
+        for lead in leads
+        if "Kimi" in lead
+        and (
+            ("beta" in lead) == ("experiment" in lead)
+            or ("experiment" in lead and not re.search(r"(?i)native|Kimi Code CLI", lead))
+        )
+    ]
+
+
 RULES: dict[str, Callable[[str], list[str]]] = {
     "one-blank-line": _blank_lines_too_many,
     "rlx-never-asq": _asq_for_the_app,
+    "kimi-says-its-stage": _kimi_without_its_stage,
 }
 
 #: Each rule's violation, as an entry would carry it.
 PLANTED = {
     "one-blank-line": "\n- **A line after two blank lines.**\n\n\n",
     "rlx-never-asq": "- **asq starts its agents on their own.**\n\n",
+    "kimi-says-its-stage": "- **Kimi Code agents run in rlx.**\n\n",
 }
 
 
@@ -135,3 +157,41 @@ def test_a_release_commit_leaves_the_rules_reading_what_it_released(rule: str) -
     assert _newest_release(released) == "0.99.0"
     assert RULES[rule](_entry(released, "Unreleased")) == [], "the rule's blind spot"
     assert RULES[rule](_entry(released, "newest-release")) != []
+
+
+# --- 0.10.5: its day, and Amazon Ergo and Kimi Code in beta -------------------------------------
+
+#: The day 0.10.5 ships, its heading's date (the owner, 2026-12-15: the date is the release
+#: day). A slip moves it, and this with it.
+RELEASE_DAY = "2026-12-15"
+
+#: What beta is for a person (RP3c), as the Ergo entry says it and the release notes copy it.
+BETA_MEANS = "Beta means it works, it is new, and it may change."
+
+
+def _entries(section: str) -> dict[str, str]:
+    """Each entry of ``section`` by its bold lead, its wraps joined: ``- **<lead>** <rest>``."""
+    joined = re.sub(r"\n  ", " ", section)
+    return dict(re.findall(r"^- \*\*(.+?)\*\*(.*)$", joined, re.MULTILINE))
+
+
+def test_0105s_heading_is_its_release_day() -> None:
+    text = CHANGELOG.read_text(encoding="utf-8")
+    found = re.search(r"^## \[0\.10\.5\] - (\S+)$", text, re.MULTILINE)
+    assert found is not None and found.group(1) == RELEASE_DAY, found
+
+
+def test_0105_says_amazon_ergo_and_kimi_code_are_beta_and_what_that_means() -> None:
+    """The owner, 2026-12-15: "ergo and kimi both you can ship as beta". Every [0.10.5] entry
+    whose bold lead names Amazon Ergo or Kimi Code says beta there, the day-one lead says it
+    of Ergo, and Ergo's entry says what beta is for a person."""
+    section = _section(CHANGELOG.read_text(encoding="utf-8"), "0.10.5")
+    entries = _entries(section)
+    named = {lead: rest for lead, rest in entries.items() if re.search(r"Amazon Ergo|Kimi", lead)}
+    ergo = next(lead for lead in named if lead.startswith("A new kind of account, Amazon Ergo,"))
+    assert ergo.endswith("through Amazon Bedrock, in beta,"), ergo
+    assert BETA_MEANS in named[ergo], named[ergo]
+    assert len(named) >= 3, list(named)  # Ergo's, the marks', Kimi's (and #958's while kept)
+    assert [lead for lead in named if "beta" not in lead] == []
+    lead = " ".join(section.split("### ")[0].split())
+    assert "Claude Code can run on Amazon Ergo, in beta," in lead, lead

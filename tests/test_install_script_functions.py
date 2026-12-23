@@ -40,6 +40,7 @@ from aisquare.core import agents as agent_core
 from aisquare.core import paths
 from aisquare.core.store import store_session
 from aisquare.services import diagnostics
+from tests.real_tools import real_tool
 
 # `install.sh` is a POSIX shell script and every test here drives it through
 # `sh`, `pty.fork` and `os.execve`. None of that exists on Windows, and `pty`
@@ -164,7 +165,7 @@ def base_path(tmp_path: Path) -> str:
         "readlink",
         "sh",
     ):
-        found = shutil.which(tool)
+        found = real_tool(tool)
         if found and not (real / tool).exists():
             (real / tool).symlink_to(found)
     return str(real)
@@ -735,7 +736,8 @@ def test_a_fresh_machine_and_a_working_install_resolve_as_before(
     [
         (None, "was reinstalled, but `aisquare --version` still fails"),
         # A repair that runs but lands on another version is refused as an upgrade's is
-        # (the tester's survivor on #498: dropping the version check for a repair).
+        # (the tester's survivor on #498: dropping the version check for a repair). Of a
+        # pin, so at once: only the latest release is waited for (below).
         ("0.9.2", "still says\n0.9.2, not 0.10.0"),
         ("0.10.0", None),
     ],
@@ -749,7 +751,7 @@ def test_a_repair_is_verified_like_an_upgrade(
     home = tmp_path / "home"
     home.mkdir()
     result = sh(
-        "INSTALL_TARGET=$PYPI_PACKAGE; CLI_ACTION=repair; CLI_BROKEN=1; PIN_VERSION=; "
+        "INSTALL_TARGET=$PYPI_PACKAGE; CLI_ACTION=repair; CLI_BROKEN=1; PIN_VERSION=0.10.0; "
         'LATEST_VERSION=0.10.0; install_cli; printf "NOW=%s\\n" "$CLI_VERSION"',
         env={"HOME": str(home)},
         path=f"{_machine(tmp_path, now)}:{base_path(tmp_path)}",
@@ -763,6 +765,225 @@ def test_a_repair_is_verified_like_an_upgrade(
     else:
         assert result.returncode == 0, said
         assert "NOW=0.10.0" in result.stdout, said
+
+
+# ---------------------------------------------------------------------------
+# the minutes after a release: PyPI's JSON names it before its index serves it
+# ---------------------------------------------------------------------------
+
+_OLD, _NEW = "0.10.3", "0.10.4"
+
+
+def _after_a_publish(
+    tmp_path: Path,
+    *,
+    serves_after: int,
+    installed: str | None = _OLD,
+    json_says: str = _NEW,
+    uv_is_stuck: bool = False,
+    uv_fails_again: bool = False,
+    index_answers: bool = True,
+) -> tuple[subprocess.CompletedProcess[str], list[str], list[str]]:
+    """The installer's own steps on a machine at ``installed`` (``None``: a broken one), with
+    PyPI's JSON at ``json_says`` and a stand-in index that serves 0.10.3 until the installer
+    has slept ``serves_after`` times, then 0.10.4. Returns the run, each ``uv`` install's
+    arguments, with "index asked" where the installer read the index itself, and each
+    ``sleep``'s.
+
+    Nothing waits: ``sleep`` is the index's clock. ``uv_is_stuck`` is a uv that answers
+    success and never moves the install; ``uv_fails_again``, one whose every try after the
+    first fails; ``index_answers=False``, an index page that cannot be fetched."""
+    state = tmp_path / "state"
+    home = tmp_path / "home"
+    for directory in (state, home):
+        directory.mkdir()
+    if installed is not None:
+        (state / "installed").write_text(installed, encoding="utf-8")
+    serves = (
+        f'ticks=0; [ ! -f "{state}/slept" ] || ticks=$(wc -l <"{state}/slept")\n'
+        f'if [ "$ticks" -ge {serves_after} ]; then serves={_NEW}; else serves={_OLD}; fi'
+    )
+    cli = stub_dir(tmp_path, "cli", "sleep", body=f'printf "%s\\n" "$*" >>"{state}/slept"')
+    stub_dir(
+        tmp_path,
+        "cli",
+        "curl",
+        body=(
+            f"{serves}\n"
+            'for url in "$@"; do :; done\n'
+            'case "$url" in\n'
+            "    https://pypi.org/pypi/aisquare-cli/json)\n"
+            f'        echo \'{{"info":{{"name":"aisquare-cli","version":"{json_says}"}}}}\' ;;\n'
+            "    https://pypi.org/simple/aisquare-cli/)\n"
+            f'        echo "index asked" >>"{state}/uv"\n'
+            f"        {'' if index_answers else 'exit 22'}\n"
+            f'        echo "aisquare_cli-{_OLD}-py3-none-any.whl"\n'
+            '        echo "aisquare_cli-$serves-py3-none-any.whl" ;;\n'
+            "    *) exit 7 ;;\n"
+            "esac"
+        ),
+    )
+    stub_dir(
+        tmp_path,
+        "cli",
+        "uv",
+        body=(
+            'case "$*" in "tool install"*) ;; *) echo "uv 0.13.0"; exit 0 ;; esac\n'
+            f'printf "%s\\n" "$*" >>"{state}/uv"\n'
+            f'[ {int(uv_fails_again)} = 0 ] || [ "$(wc -l <"{state}/uv")" -eq 1 ] || exit 2\n'
+            f'{serves}\n[ {int(uv_is_stuck)} = 1 ] || printf %s "$serves" >"{state}/installed"'
+        ),
+    )
+    stub_dir(
+        tmp_path,
+        "cli",
+        "aisquare",
+        body=f'[ -f "{state}/installed" ] || exit 1\necho "aisquare $(cat "{state}/installed")"',
+    )
+    result = sh(
+        "HAVE_CURL=1; detect_os; survey >/dev/null 2>&1; resolve >/dev/null; install_cli; "
+        'printf "NOW=%s\\n" "$CLI_VERSION"; summary',
+        env={
+            "AISQUARE_INSTALL_VERSION": "",
+            "AISQUARE_INSTALL_PACKAGE": "",
+            "AISQUARE_INSTALL_PYPI_LATEST": "",
+            "HOME": str(home),
+        },
+        path=f"{cli}:{base_path(tmp_path)}",
+    )
+
+    def lines(name: str) -> list[str]:
+        log = state / name
+        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+    return result, lines("uv"), lines("slept")
+
+
+@pytest.mark.parametrize("installed", ["0.5.0", _OLD, None], ids=["older", "previous", "broken"])
+def test_an_upgrade_waits_for_an_index_that_trails_the_json(
+    tmp_path: Path, installed: str | None
+) -> None:
+    """v0.10.4's publish: 34 seconds after the upload the JSON said 0.10.4 and the index uv
+    installs from still served 0.10.3, so the upgrade died as a silent no-op to report."""
+    result, installs, slept = _after_a_publish(tmp_path, serves_after=2, installed=installed)
+    said = result.stdout + result.stderr
+    assert result.returncode == 0, said
+    assert f"NOW={_NEW}\n" in result.stdout, said
+    assert "upgraded: aisquare-cli\n" in result.stdout, said
+    assert "report it" not in said and "catching up with" not in said, said
+    first = f"tool install --force --python 3.13 --with tiktoken {_PKG}@latest"
+    again = first.replace("--force", "--force --refresh-package aisquare-cli")
+    assert installs == [first, again, again], "it went on after the release was there"
+    assert len(slept) == 2, slept
+
+
+def test_an_index_still_behind_after_the_wait_is_said_calmly_and_fails_nothing(
+    tmp_path: Path,
+) -> None:
+    """Nothing is wrong on this machine, so nothing is an error, nothing is to report, and
+    the summary does not call an install that did not move upgraded."""
+    result, installs, slept = _after_a_publish(tmp_path, serves_after=999)
+    said = result.stdout + result.stderr
+    assert result.returncode == 0, said
+    assert f"NOW={_OLD}\n" in result.stdout, said
+    calm = (
+        f"PyPI is still catching up with {_NEW}, which came out moments ago. You have {_OLD}; "
+        "run the same install again in a minute."
+    )
+    assert calm in result.stdout.split("Done.")[0], said
+    assert calm in result.stdout.split("Done.")[1], "the summary does not say it"
+    assert "report it" not in said and "error" not in said, said
+    assert "upgraded:" not in said, said
+    # Asked before the last try: an index that had the release then did offer it to uv.
+    assert installs[-2] == "index asked" and installs.count("index asked") == 1, installs
+    assert len(installs) == 1 + len(slept) + 1, installs
+    assert 30 <= sum(int(seconds) for seconds in slept) <= 60, slept
+
+
+def test_a_release_older_than_the_latest_is_still_an_upgrade_in_the_summary(
+    tmp_path: Path,
+) -> None:
+    """0.5.0 to 0.10.3 while 0.10.4 is on its way: it did move, and the calm words name what
+    the machine has now."""
+    result, _installs, _slept = _after_a_publish(tmp_path, serves_after=999, installed="0.5.0")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "upgraded: aisquare-cli\n" in result.stdout, result.stdout
+    assert f"You have {_OLD};" in result.stdout, result.stdout
+
+
+def test_a_version_that_does_not_move_off_an_index_that_has_it_is_still_to_report(
+    tmp_path: Path,
+) -> None:
+    """The real no-op: the index serves 0.10.4, uv answers success, and nothing moved."""
+    result, _installs, _slept = _after_a_publish(tmp_path, serves_after=0, uv_is_stuck=True)
+    said = result.stdout + result.stderr
+    assert result.returncode == 1, said
+    assert f"still says\n{_OLD}, not {_NEW}. That is a silent no-op" in said, said
+    assert "please report it" in said and "catching up with" not in said, said
+    assert "NOW=" not in result.stdout, said
+
+
+@pytest.mark.parametrize(
+    ("uv_fails_again", "index_answers"),
+    [(True, True), (False, False)],
+    ids=["uv-fails", "index-unreadable"],
+)
+def test_what_cannot_be_told_from_a_lag_is_not_called_a_no_op(
+    tmp_path: Path, uv_fails_again: bool, index_answers: bool
+) -> None:
+    """It takes an index that has the release, and a uv that said success, to be one."""
+    result, _installs, _slept = _after_a_publish(
+        tmp_path,
+        serves_after=1 if uv_fails_again else 999,
+        uv_fails_again=uv_fails_again,
+        index_answers=index_answers,
+    )
+    said = result.stdout + result.stderr
+    assert result.returncode == 0, said
+    assert f"NOW={_OLD}\n" in result.stdout and "report it" not in said, said
+
+
+def test_an_index_ahead_of_the_json_is_an_upgrade_like_any_other(tmp_path: Path) -> None:
+    """The other order: the JSON still names 0.10.3 and the index already serves 0.10.4. That
+    died as "still says 0.10.4, not 0.10.3 … please report it"."""
+    result, installs, slept = _after_a_publish(
+        tmp_path, serves_after=0, installed="0.5.0", json_says=_OLD
+    )
+    said = result.stdout + result.stderr
+    assert result.returncode == 0 and f"NOW={_NEW}\n" in result.stdout, said
+    assert len(installs) == 1 and slept == [], "it waited for an older release"
+
+
+def test_the_index_is_asked_as_uv_asks_it(tmp_path: Path) -> None:
+    """PyPI's CDN keeps a copy of the index page per Accept header, so the check asks with
+    uv's: another copy can have a release that uv is not served yet."""
+    log = tmp_path / "asked"
+    page = "aisquare_cli-0.10.4.1-py3-none-any.whl aisquare_cli-0.10.40-py3-none-any.whl"
+    body = f'printf "%s\\n" "$@" >"{log}"\necho "{page}"'
+    tools = stub_dir(tmp_path, "bin", "curl", "wget", body=body)
+    for have_curl, flag in ((1, "-H"), (0, "--header")):
+        result = sh(
+            f"HAVE_CURL={have_curl}; for v in 0.10.4 0.10.4.1; do "
+            'if index_serves "$v"; then echo "$v yes"; else echo "$v no"; fi; done',
+            path=f"{tools}:{base_path(tmp_path)}",
+        )
+        assert result.stdout.split("\n")[:2] == ["0.10.4 no", "0.10.4.1 yes"], result.stdout
+        asked = log.read_text(encoding="utf-8").splitlines()
+        accept = asked[asked.index(flag) + 1]
+        assert accept.startswith("Accept: application/vnd.pypi.simple.v1+json, "), asked
+        assert asked[-1] == "https://pypi.org/simple/aisquare-cli/", asked
+
+
+def test_install_ps1_takes_the_wait_from_install_sh() -> None:
+    """install.ps1 installs nothing itself: it pipes install.sh to sh inside WSL, so the wait
+    above is Windows' too. A uv or PyPI call of its own would need a wait of its own."""
+    code = "\n".join(
+        line
+        for line in (REPO / "install.ps1").read_text(encoding="ascii").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    assert "curl -fsSL '$InstallUrl' | sh -s -- $Pin$Forward" in code
+    assert "uv tool install" not in code and "pypi" not in code.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -1355,6 +1576,28 @@ def test_answering_yes_hands_over_with_the_terminal_reconnected(
     )
 
 
+def test_a_first_run_opens_rlx_with_no_question(piped_machine: tuple[str, Path]) -> None:
+    """ON1: a home's first run (init's report says ``first_run``) ends in the app, which asks
+    for the first repo, with no "Open rlx now?" first. The `n` typed here would have declined
+    that question: the UI started with the terminal on its stdin is the proof nothing asked."""
+    path, home = piped_machine
+    aisquare = Path(path.split(":", 1)[0]) / "aisquare"
+    aisquare.write_text(
+        "#!/bin/sh\n"
+        'case "$1 $2" in\n'
+        "  '--json init') printf '%s' '{\"first_run\":true}' ;;\n"
+        '  --version*) echo "aisquare 0.6.0" ;;\n'
+        "  --json*) printf '%s' '" + _DOCTOR_PAYLOAD + "' ;;\n"
+        "esac\nexit 0\n",
+        encoding="utf-8",
+    )
+    output = _piped_into_sh_with_a_terminal("n\n", path=path, home=home, extra=_HANDOFF_FLAGS)
+
+    assert "Open rlx now?" not in output, f"a first run asked first:\n{output}"
+    assert "Opening rlx..." in output, output
+    assert "UI-STARTED stdin=terminal" in output, f"the first run did not open rlx:\n{output}"
+
+
 def test_an_empty_answer_takes_the_default_and_opens_the_ui(
     piped_machine: tuple[str, Path],
 ) -> None:
@@ -1798,7 +2041,7 @@ def test_a_missing_extra_alone_is_not_sent_to_the_doctor(tmp_path: Path) -> None
     )
 
     assert _NODE_FAILED in alone.stdout
-    assert "aisquare doctor" not in alone.stdout, alone.stdout
+    assert "a fix for each" not in alone.stdout, alone.stdout
     assert alone.returncode == 2
     pointer = both.stdout.index("the full detail and a fix for each: rlx doctor")
     assert both.stdout.index("  python\n") < pointer < both.stdout.index(_NODE_FAILED)
@@ -3951,7 +4194,7 @@ def test_a_refresh_that_fails_is_a_warning_and_the_run_goes_on(tmp_path: Path) -
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "warn `aisquare agents refresh-hooks --recorded` failed" in result.stderr, result.stderr
+    assert "warn `rlx agents refresh-hooks --recorded` failed" in result.stderr, result.stderr
     assert "set up" in result.stdout and "AFTER=0" in result.stdout, result.stdout
 
 
@@ -3971,13 +4214,14 @@ def test_the_refresh_runs_after_init_only_with_an_agent(
 
     assert result.returncode == 0, result.stdout + result.stderr
     # Less the rlx service's login item (S2, #33) and the app entry (AE1): their probes and
-    # their steps.
+    # their steps; and init's own probe for the first-run mark (ON1).
     ran = [
         line
         for line in calls.read_text(encoding="utf-8").splitlines()
         if not line.startswith(("service install", "app-entry install"))
+        and line != "init --first-run-if-new --no-project --help"
     ]
-    assert ran[0].startswith("init --local --yes"), ran
+    assert ran[0].startswith("--json init --local --yes"), ran
     assert (ran[1:] == ["agents refresh-hooks --recorded"]) is refreshed, ran
     assert any("refresh-hooks" in line for line in ran) is refreshed, ran
 
@@ -4023,8 +4267,239 @@ def test_a_dry_run_says_the_refresh_only_with_an_agent(
     result = sh(f"parse_args {flags}; init_home", path=base_path(tmp_path))
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "would run: aisquare init --local --yes" in result.stdout, result.stdout
-    line = "would run: aisquare agents refresh-hooks --recorded"
+    assert "would run: rlx init --local --yes" in result.stdout, result.stdout
+    line = "would run: rlx agents refresh-hooks --recorded"
+    assert (line in result.stdout) is said, result.stdout
+
+
+# --------------------------------------------------------------------------- ON1: the first run
+
+_FIRST_RUN_PROBE = "init --first-run-if-new --no-project --help"
+
+
+def _a_first_run_init(
+    tmp_path: Path, *, has_it: bool = True, first_run: bool = True, report: str | None = None
+) -> tuple[Path, Path]:
+    """An ``aisquare`` that logs what it is asked, whose init marks a home's first run (0.10.4's:
+    its probe exits 0, and its JSON report says ``first_run``) or a release before it, which
+    refuses the options it does not know (exit 2). ``report`` is a whole report to print, as
+    the real init printed it."""
+    calls = tmp_path / "calls.log"
+    printed = tmp_path / "report.json"
+    printed.write_text(
+        report
+        if report is not None
+        else json.dumps(
+            {"home": "/h", "already_initialized": False, "project": None, "first_run": first_run},
+            separators=(",", ":"),
+        ),
+        encoding="utf-8",
+    )
+    body = (
+        f'printf "%s\\n" "$*" >> "{calls}"\n'
+        f'[ "$*" = "{_FIRST_RUN_PROBE}" ] && exit {0 if has_it else 2}\n'
+        f'[ "$1 $2" = "--json init" ] && cat "{printed}"\n'
+        "exit 0"
+    )
+    return stub_dir(tmp_path, "cli", "aisquare", body=body), calls
+
+
+def _the_init(calls: Path) -> list[str]:
+    return next(
+        line for line in calls.read_text(encoding="utf-8").splitlines() if "init --local" in line
+    ).split()
+
+
+@pytest.mark.parametrize("marks", [True, False], ids=["first-run-if-new", "control-no-flag"])
+def test_the_hand_off_reads_first_run_as_the_real_init_reports_it(
+    tmp_path: Path, marks: bool
+) -> None:
+    """The installer finds first_run in init's JSON report by a pattern match, not a parser:
+    the report replayed here is the real one, printed by this tree's init in a new home, so a
+    change to how ``--json`` prints it fails here rather than in a first install."""
+    flags = ["--first-run-if-new"] if marks else []
+    real = CliRunner().invoke(app, ["--json", "init", "--no-service", *flags, "--no-project"])
+    assert real.exit_code == 0, real.output
+    assert json.loads(real.stdout)["first_run"] is marks, real.stdout
+    cli, _ = _a_first_run_init(tmp_path, report=real.stdout)
+
+    result = sh(
+        'parse_args --yes --no-project; DRY_RUN=0; init_home; echo "FIRST_RUN=$FIRST_RUN"',
+        path=f"{cli}:{base_path(tmp_path)}",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"FIRST_RUN={int(marks)}" in result.stdout.splitlines(), result.stdout
+
+
+def test_the_installers_init_marks_a_new_home_and_registers_nothing_outside_a_repo(
+    tmp_path: Path,
+) -> None:
+    """ON1: init gets --first-run-if-new, so a home that holds nothing yet opens on the repo
+    pick; and with no repository, --no-project: --no-onboard alone registered the folder the
+    install ran in (G2). Its JSON report's first_run is what the hand-off reads."""
+    cli, calls = _a_first_run_init(tmp_path)
+    result = sh(
+        'parse_args --yes --no-project; DRY_RUN=0; init_home; echo "FIRST_RUN=$FIRST_RUN"',
+        path=f"{cli}:{base_path(tmp_path)}",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    init = _the_init(calls)
+    assert init[:4] == ["--json", "init", "--local", "--yes"], init
+    assert init[-2:] == ["--first-run-if-new", "--no-project"], init
+    assert "--no-onboard" not in init, init
+    assert _FIRST_RUN_PROBE in calls.read_text(encoding="utf-8").splitlines()
+    assert "FIRST_RUN=1" in result.stdout, result.stdout
+
+
+def test_the_installers_init_registers_its_repository_and_still_marks_a_new_home(
+    tmp_path: Path,
+) -> None:
+    cli, calls = _a_first_run_init(tmp_path)
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    result = sh(
+        f'parse_args --yes --project "{repo}"; DRY_RUN=0; init_home; echo "FIRST_RUN=$FIRST_RUN"',
+        path=f"{cli}:{base_path(tmp_path)}",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    init = _the_init(calls)
+    assert init[-2:] == ["--first-run-if-new", str(repo)], init
+    assert "--no-project" not in init and "--no-onboard" not in init, init
+    assert "FIRST_RUN=1" in result.stdout, result.stdout
+
+
+def test_a_home_the_init_did_not_mark_is_no_first_run(tmp_path: Path) -> None:
+    """A home that held something already (an upgrade, a reinstall): init leaves it unmarked,
+    its report says so, and the hand-off asks "Open rlx now?" as before."""
+    cli, _calls = _a_first_run_init(tmp_path, first_run=False)
+    result = sh(
+        'parse_args --yes --no-project; DRY_RUN=0; init_home; echo "FIRST_RUN=$FIRST_RUN"',
+        path=f"{cli}:{base_path(tmp_path)}",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "FIRST_RUN=0" in result.stdout, result.stdout
+
+
+def test_a_release_before_the_first_run_mark_is_passed_neither_option(tmp_path: Path) -> None:
+    """Asked by the probe's exit code, as the login item is: a release before 0.10.4 refuses
+    options it does not know, so it gets --no-onboard as before, and no first run is read."""
+    cli, calls = _a_first_run_init(tmp_path, has_it=False)
+    result = sh(
+        'parse_args --yes --no-project; DRY_RUN=0; init_home; echo "FIRST_RUN=$FIRST_RUN"',
+        path=f"{cli}:{base_path(tmp_path)}",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    init = _the_init(calls)
+    assert init[:3] == ["init", "--local", "--yes"] and init[-1] == "--no-onboard", init
+    assert "--first-run-if-new" not in init and "--no-project" not in init, init
+    assert "FIRST_RUN=0" in result.stdout, result.stdout
+
+
+def test_a_dry_run_says_the_first_run_options(tmp_path: Path) -> None:
+    result = sh("parse_args --dry-run --yes --no-project; init_home", path=base_path(tmp_path))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "would run: rlx init --local --yes --agent claude-code --first-run-if-new --no-project\n"
+    ) in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("why", ["--yes", "no terminal"])
+def test_a_first_run_under_yes_or_with_no_terminal_opens_no_ui(tmp_path: Path, why: str) -> None:
+    """--yes means "do not stop to ask me" and starts no full-screen UI (§3.5), and with no
+    terminal there is none to start it in: a first run says the command, as before."""
+    ui = stub_dir(tmp_path, "ui", "asq", body="echo UI-STARTED")
+    # --yes with a terminal there, so it is --yes that opens nothing.
+    yes = "tty_available() { return 0; }; ASSUME_YES=1"
+    snippet = yes if why == "--yes" else "ASSUME_YES=0"
+    result = sh(
+        f"{snippet}; DRY_RUN=0; UNEXPECTED=0; FIRST_RUN=1; handoff",
+        path=f"{ui}:{base_path(tmp_path)}",
+        no_terminal=why != "--yes",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "UI-STARTED" not in result.stdout, result.stdout
+    assert "Open rlx with" in result.stdout and "Opening rlx" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("setup", "default"),
+    [
+        ("tty_available() { return 0; }; ASSUME_YES=0", "y"),
+        ("tty_available() { return 0; }; ASSUME_YES=1", "n"),
+        ("tty_available() { return 1; }; ASSUME_YES=0", "n"),
+    ],
+    ids=["at-a-terminal", "--yes", "no-terminal"],
+)
+def test_homebrew_defaults_to_yes_at_a_terminal_and_never_unattended(
+    tmp_path: Path, setup: str, default: str
+) -> None:
+    """ON1 (O2): rlx's fleet needs tmux, which on a Mac comes from Homebrew, so Enter at the
+    question installs it; --yes and a run with no terminal never install it on their own.
+    The default is decided in one place (``brew_default``), and the question says why."""
+    snippet = (
+        f"{setup}; "
+        'confirm() { printf "ASKED[%s][%s]\\n" "$1" "$2"; return 1; }; '
+        'OS=macos; PKG=""; ensure_pkg_manager || true; echo "BREW=$(brew_default)"'
+    )
+    result = sh(snippet, path=base_path(tmp_path))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    question = "Install Homebrew? rlx's fleet needs tmux, which comes from it"
+    assert f"ASKED[{question}][{default}]" in result.stdout, result.stdout
+    assert f"BREW={default}" in result.stdout, result.stdout
+    assert "its fleet starts once tmux is installed" in result.stdout, "declined: said why"
+
+
+@pytest.mark.parametrize("exists", [True, False], ids=["a-home-there", "no-home-yet"])
+def test_the_banner_keeps_a_home_that_is_there_as_it_is(tmp_path: Path, exists: bool) -> None:
+    """SL-20: re-running the one-liner over an install reads as "keep your home", never as a
+    fresh set-up that could take it: init leaves a home's projects, accounts, settings and
+    agents alone. A home not there yet is set up, as before."""
+    home = tmp_path / "home"
+    home.mkdir()
+    if exists:
+        (home / ".rlx").mkdir()
+    env = {"HOME": str(home), "AISQUARE_HOME": "", "RLX_HOME": ""}
+    result = sh(
+        "WANT_PROJECT=0; DRY_RUN=1; CLI_ACTION=current; CLI_VERSION=0.8.0; UV_VERSION=0.12.3; "
+        "banner",
+        env=env,
+        path=base_path(tmp_path),
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    keep = "  keep     ~/.rlx as it is: its projects, accounts, settings and agents\n"
+    set_up = "  set up   ~/.rlx (no project registered)\n"
+    assert (keep in result.stdout) is exists, result.stdout
+    assert (set_up in result.stdout) is not exists, result.stdout
+
+
+@pytest.mark.parametrize(
+    ("action", "said"),
+    [("upgrade", True), ("repair", True), ("install", False), ("current", False)],
+)
+def test_the_banner_says_an_install_over_one_is_upgraded_in_place(
+    tmp_path: Path, action: str, said: bool
+) -> None:
+    """SL-20: before anything runs, an install over an install says it upgrades rlx in place,
+    with nothing to remove first."""
+    env = {"HOME": str(tmp_path), "AISQUARE_HOME": "", "RLX_HOME": ""}
+    result = sh(
+        f"WANT_PROJECT=0; DRY_RUN=1; CLI_ACTION={action}; CLI_VERSION=0.8.0; "
+        "LATEST_VERSION=0.9.0; UV_VERSION=0.12.3; banner",
+        env=env,
+        path=base_path(tmp_path),
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    line = "rlx is installed already: this upgrades it in place. Nothing needs removing first."
     assert (line in result.stdout) is said, result.stdout
 
 
@@ -4417,7 +4892,7 @@ def test_the_dry_run_banner_names_codex_and_where_it_writes(tmp_path: Path) -> N
     assert "Claude Code" not in out, out
     assert f"{tmp_path / 'codex-home'}/hooks.json" in out, out
     assert "MERGED — rlx's hook groups only" in out, out
-    assert "would run: aisquare agents use codex" in out, out
+    assert "would run: rlx agents use codex" in out, out
 
 
 def test_claude_code_is_left_alone_when_only_codex_is_asked_for(tmp_path: Path) -> None:
@@ -4874,8 +5349,8 @@ def test_the_installer_sets_the_service_at_login_unless_no_service_says_not_to(
 
     assert result.returncode == 0, result.stdout + result.stderr
     ran = calls.read_text(encoding="utf-8").splitlines()
-    init = next(line for line in ran if line.startswith("init --local"))
-    assert init.startswith("init --local --yes"), init
+    init = next(line for line in ran if "init --local" in line)
+    assert init.removeprefix("--json ").startswith("init --local --yes"), init
     assert ("--no-service" in init.split()) is passed, init
     assert ("service install --if-undecided" in ran) is asked, ran
     if asked:
@@ -4966,9 +5441,9 @@ def test_the_plan_says_the_service_starts_at_login(
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert line in result.stdout, result.stdout
-    init = next(text for text in result.stdout.splitlines() if "would run: aisquare init" in text)
+    init = next(text for text in result.stdout.splitlines() if "would run: rlx init" in text)
     assert ("--no-service" in init.split()) is bool(flags), init
-    step = "would run: aisquare service install --if-undecided\n"
+    step = "would run: rlx service install --if-undecided\n"
     assert (step in result.stdout) is not bool(flags), result.stdout
 
 

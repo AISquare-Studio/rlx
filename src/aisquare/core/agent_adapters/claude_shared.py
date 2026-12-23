@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from aisquare.core import claude_sharing
+from aisquare.core import claude_sharing, paths
 from aisquare.core.agent_adapters.types import SharePart
 from aisquare.models import ClaudeAccount
 
@@ -26,6 +27,23 @@ SHARE_PARTS: tuple[SharePart, ...] = (
     SharePart("claude_md", "CLAUDE.md", is_dir=False),
     SharePart("plugins", "plugins", experimental=True),
 )
+
+
+_CMD_SPECIAL = str.maketrans({char: f"\\u{ord(char):04x}" for char in "|&<>^%!"})
+"""cmd.exe's special characters, each as the JSON escape that spells it. JSON has them only
+inside strings, and no escape sequence holds one, so each is replaced as it stands."""
+
+
+def settings_json(settings: Mapping[str, object]) -> str:
+    """``settings`` as the one ``--settings`` value rlx puts on Claude Code's command line:
+    JSON that spells cmd.exe's special characters as escapes (``|`` as ``\\u007c``).
+
+    On Windows a ``claude.cmd`` shim (an npm install, a stand-in) is run by cmd.exe, which
+    reads the line ``subprocess`` quotes for it: its quotes flip at every ``\\"`` of the
+    JSON, so a ``|`` inside a string (the kill guard's ``Bash|Monitor`` matcher, PK1) stood
+    outside quotes and cut the line in two, and the agent never started. Escaped, the line
+    holds none of them, and Claude Code parses the same settings."""
+    return json.dumps(dict(settings)).translate(_CMD_SPECIAL)
 
 
 class ClaudeSharedMemory:
@@ -61,18 +79,27 @@ class ClaudeSharedMemory:
         out = list(args)
         for index, arg in enumerate(out[:-1]):
             if arg == "--settings":
-                out[index + 1] = json.dumps({**json.loads(out[index + 1]), **memory})
+                out[index + 1] = settings_json({**json.loads(out[index + 1]), **memory})
                 return out
-        return [*out, "--settings", json.dumps(memory)]
+        return [*out, "--settings", settings_json(memory)]
 
     def warnings(self, account: ClaudeAccount) -> list[str]:
         """Since Claude Code 2.1.280 every auto-memory write under a symlinked ``projects/``
         asks for approval that no allow rule, hook or auto mode can give
         (anthropics/claude-code#98044), and a shared ``projects/`` is swept by the shortest
-        ``cleanupPeriodDays``."""
-        if os.path.islink(account.config_dir / "projects"):
-            return [
-                f"slot {account.slot}'s projects/ is a symlink: every auto-memory write asks "
-                "for approval (Claude Code 2.1.280+)"
-            ]
-        return []
+        ``cleanupPeriodDays``. On Windows, where a symlink needs a privilege, the share links a
+        folder by a junction (``claude_sharing``); ``islink`` says a junction is none, so a
+        ``projects/`` shared that way went unsaid (JF2). Told by its own ``lstat``
+        (:func:`paths.is_link_or_junction`)."""
+        projects = account.config_dir / "projects"
+        try:
+            info = os.lstat(projects)
+        except (OSError, ValueError):
+            return []
+        if not paths.is_link_or_junction(info):
+            return []
+        kind = "symlink" if stat.S_ISLNK(info.st_mode) else "junction"
+        return [
+            f"slot {account.slot}'s projects/ is a {kind}: every auto-memory write asks "
+            "for approval (Claude Code 2.1.280+)"
+        ]

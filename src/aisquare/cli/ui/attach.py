@@ -74,6 +74,8 @@ from aisquare.core.agent_adapters import (
     adapters,
     get_adapter,
     mark_of,
+    offered,
+    recorded_adapter,
 )
 from aisquare.core.agent_adapters.types import staged_label
 from aisquare.core.config import RoleLaunchProfile, load_config
@@ -241,9 +243,19 @@ def account_prompt(status: ClaudeAccountStatus, *, agent: bool = False, dark: bo
     ``2 · ✻ Claude Code · …`` and ``5 · >_ Codex · …``, so the two agents' rows read apart by
     shape and by colour; an agent that declares no mark by its name alone. ``dark``: the
     theme's darkness, which of the mark's two colours it takes (``AgentMark.colour``). Every
-    part is appended as data: an email is the user's."""
+    part is appended as data: an email is the user's. A provider's slot names its kind where an
+    email would be, as the add menu does, a beta one with its mark (``4 · Amazon Ergo (beta)``,
+    ``AccountProvider.shown``)."""
     who = status.identity.email if status.identity is not None else "not signed in"
-    parts = [Text(str(status.account.slot)), Text(who), Text(status.subscription or "plan unknown")]
+    plan = status.subscription or "plan unknown"
+    if status.identity is not None and status.provider is not None:
+        who = status.provider.shown
+        # The kind is said once: Ergo's plan names it again, a Kimi slot's with no tier read
+        # yet is the kind alone.
+        plan = plan.removeprefix(f"{status.provider.label} · ")
+        if plan == status.provider.label:
+            plan = ""
+    parts = [Text(str(status.account.slot)), Text(who), *([Text(plan)] if plan else [])]
     if status.account.alias:  # the name the Accounts page gives it, before its email (Q1)
         parts.insert(1, Text(status.account.alias))
     if agent:
@@ -300,10 +312,14 @@ def _account_text(agent: str, slot: int, statuses: list[ClaudeAccountStatus]) ->
     """``me@example.com``, or ``work · me@example.com`` for an aliased one: ``agent``'s
     account in ``slot`` as the Accounts page names it (the 0.10.2 UX audit's Q1), whose
     number another agent's account may hold too after a rollback (#100); ``account 3`` for
-    one signed in as no one, or not read."""
+    one signed in as no one, or not read. A provider's slot by its kind in the add menu's
+    words (``Amazon Ergo (beta)``, ``aws · Amazon Ergo (beta)``), as the picker names it."""
     for status in statuses:
         if (status.account.agent, status.account.slot) == (agent, slot):
             account, identity = status.account, status.identity
+            if identity is not None and status.provider is not None:
+                kind = status.provider.shown
+                return f"{account.alias} · {kind}" if account.alias else kind
             if identity is not None and account.alias:
                 return f"{account.alias} · {identity.email}"
             return accounts_service.display_name(account, identity)
@@ -311,15 +327,34 @@ def _account_text(agent: str, slot: int, statuses: list[ClaudeAccountStatus]) ->
 
 
 def bind_binary(profile: RoleLaunchProfile) -> str:
-    """What a bind runs: its own binary, else its agent's, else the default agent's."""
-    return profile.bin or get_adapter(profile.agent or DEFAULT_AGENT).binary
+    """What a bind runs: its own binary, else its agent's, else the default agent's. A bind
+    to an agent this build does not know (a config written by a newer one) reads by its name:
+    the row is painted, and the launch refuses it."""
+    if profile.bin:
+        return profile.bin
+    adapter = recorded_adapter(profile.agent)
+    return adapter.binary if adapter is not None else str(profile.agent)
+
+
+def bind_off(profile: RoleLaunchProfile) -> str:
+    """``" · Kimi Code is off (experimental)"`` for a bind to an agent whose experimental
+    switch is off, ``""`` for every other: its row says why picking it starts nothing. The
+    bind stays as it was made (``team bind coder --agent kimi``), and works again once the
+    switch is on. The agent is looked up by its record: asked for by name, it raised in the
+    picker's paint."""
+    adapter = recorded_adapter(profile.agent)
+    if adapter is None or offered(adapter.id):
+        return ""
+    return f" · {adapter.label} is off (experimental)"
 
 
 def bind_text(
     seat: str, profile: RoleLaunchProfile, statuses: Iterable[ClaudeAccountStatus] | None
 ) -> str:
-    """``coder2 · claude2 · me@example.com`` — seat, binary, account (:func:`_account_text`)."""
-    return f"{seat} · {bind_binary(profile)} · {bind_account(profile, statuses)}"
+    """``coder2 · claude2 · me@example.com`` — seat, binary, account (:func:`_account_text`),
+    and :func:`bind_off`'s words for an agent that is switched off."""
+    account = bind_account(profile, statuses)
+    return f"{seat} · {bind_binary(profile)} · {account}{bind_off(profile)}"
 
 
 _BOX_CSS = """

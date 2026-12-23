@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import os
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -94,6 +95,9 @@ ALLOWED: dict[str, str] = {
     "core/agent_adapters/codex_usage.py::_item": (
         "data: a usage trace's label: aisquare's context (a noun) found in a message"
     ),
+    "core/agent_adapters/kimi_usage.py::_count": (
+        "data: a usage trace's label: aisquare's context (a noun) found in a message"
+    ),
     "core/agent_adapters/codex.py::<module>": (
         "data: a third party's install line; asq links the install page instead (R13a)"
     ),
@@ -102,6 +106,12 @@ ALLOWED: dict[str, str] = {
     ),
     "core/agent_adapters/codex.py::_aimed": (
         "data: returns a command line aimed at an account's home"
+    ),
+    "core/agent_adapters/kimi.py::KimiAdapter": (
+        "data: a third party's install line; asq links the install page instead (R13a)"
+    ),
+    "core/agent_adapters/kimi.py::KimiAdapter.lasting_installs": (
+        "data: an install's removal command, carried in its record"
     ),
     "core/claude_accounts.py::<module>": (
         "data: a third party's install line; asq links the install page instead (R13a)"
@@ -113,7 +123,8 @@ ALLOWED: dict[str, str] = {
         "agent: what asq's ui receiver answers the captain with; asq's own spawn of the captain"
         " wraps it"
     ),
-    "core/harness.py::<module>": "agent: the role cycle and start pack an agent reads",
+    "core/harness.py::_lane_rule": "agent: the role cycle an agent reads",
+    "core/harness.py::role_cycle": "agent: the role cycle an agent reads",
     "core/harness.py::_role_cycle_core": "agent: the role cycle an agent reads",
     "core/harness.py::_ui_start": "agent: the start pack an agent reads",
     "core/harness.py::_verify_start": "agent: the start pack an agent reads",
@@ -123,6 +134,7 @@ ALLOWED: dict[str, str] = {
     "core/spawn.py::<module>": (
         "data: the seam register's reasons, read by developers and its own tests"
     ),
+    "core/stubs.py::stub": "data: names the command that does nothing yet, not one to type",
     "core/store.py::damaged_store_recovery": (
         "doctor-fix: the database row's fix and the CLI's hint; the store's own messages wrap it"
     ),
@@ -144,7 +156,7 @@ ALLOWED: dict[str, str] = {
         "data: returns the restart's command line; spawn_note wraps it"
     ),
     "services/briefs.py::_command_of": "data: the command a report ran, shown as what ran",
-    "services/briefs.py::<module>": "agent: the pointer in the session start's requirements",
+    "services/briefs.py::_more": "agent: the pointer in the session start's requirements",
     "services/briefs.py::_pass_refusals": (
         "agent: why a report cannot back a pass, in `brief evidence`'s refusal to the agent"
     ),
@@ -159,7 +171,7 @@ ALLOWED: dict[str, str] = {
     "services/captain/__main__.py::main": (
         "cli: `python -m aisquare.services.captain`'s own help and its stderr"
     ),
-    "services/captain/actions.py::<module>": (
+    "services/captain/actions.py::reply_line": (
         "agent: how the manager answers the captain, appended to its question"
     ),
     "services/captain/actions.py::_no_owners_dialog": (
@@ -198,9 +210,9 @@ ALLOWED: dict[str, str] = {
     "services/context.py::_to_markdown": (
         "data: the context export's heading: aisquare's context (a noun), not a command"
     ),
-    "services/destinations.py::<module>": (
-        "doctor-fix: REVOKE_RETRY, the revocation row's fix and the CLI's hint; revoke_retry() "
-        "says it where asq may show it"
+    "services/destinations.py::shell_revoke_retry": (
+        "doctor-fix: the revocation row's fix and the CLI's hint; revoke_retry() says it where "
+        "asq may show it"
     ),
     "services/ci_doctor.py::_check_ci_descriptor": (
         "doctor-fix: the descriptor row's fix, set before its row; asq says its ui_fix"
@@ -253,10 +265,13 @@ ALLOWED: dict[str, str] = {
     "services/explainability.py::<module>": (
         "data: the extra's install line (INSTALL_HINT and its kin); where shown, its users wrap it"
     ),
-    "services/explainability_ops.py::<module>": (
-        "doctor-fix: the explainability doctor's shared fixes (_PROXY_FIX, RESET_COMMAND); asq "
-        "shows a fix only when it names no command"
-    ),
+    **{
+        f"services/explainability_ops.py::{name}": (
+            "doctor-fix: the explainability doctor's shared fixes; asq shows a fix only when it "
+            "names no command"
+        )
+        for name in ("_proxy_destination_fix", "_proxy_fix", "reset_command")
+    },
     "services/explainability_ops.py::_check_config": "doctor-fix: the config row's fix",
     "services/explainability_ops.py::_check_outbox": "doctor-fix: the spool row's fix",
     "services/explainability_ops.py::_rerun_live": "data: returns the command line",
@@ -298,7 +313,7 @@ ALLOWED: dict[str, str] = {
     "services/fleet.py::_restart_prompt": "agent: the restarted agent's first prompt",
     "services/fleet.py::_resume_prompt": "agent: the moved agent's first prompt",
     "services/fleet.py::_tell": "data: returns the command line; its callers wrap it",
-    "services/fleet.py::pause_agent": (
+    "services/fleet.py::_say_paused": (
         "agent: a stored board event (agent_paused); asq's board drops its tail (watch.shown_text)"
     ),
     "services/handoff.py::HandoffBrief._tail": "agent: the brief the agent taking over reads",
@@ -346,6 +361,9 @@ ALLOWED: dict[str, str] = {
     ),
     "services/lifecycle.py::_uninstall_notes": "cli: the uninstall's notes, printed at a shell",
     "services/lifecycle.py::fleet_shutdown": "data: returns the command line",
+    "services/lifecycle.py::taken_refusal": (
+        "data: the shell's way to try again; asq passes its own (`again`, ui/update.py)"
+    ),
     "services/lifecycle.py::uninstall": "data: 'aisquare hook(s)' names the hooks, not a command",
     "services/lifecycle.py::upgrade": "cli: the upgrade's notes, printed at a shell",
     "services/mcp_server.py::_serve_stdio_until_idle.watchdog": (
@@ -374,12 +392,23 @@ ALLOWED: dict[str, str] = {
     "services/remote_server.py::remote_install_hint": (
         "data: returns the install line; its callers wrap it"
     ),
+    "services/revive.py::first_line": "agent: the first prompt of an agent rlx brought back",
+    "services/share/maker.py::first_message": (
+        "agent: Your week's agent's brief, the two commands it may run (SHR1)"
+    ),
+    "services/share/maker.py::_spawn": "data: the two commands that agent's launch allows it",
+    "services/share/maker.py::open_for_person": (
+        "agent: `share open`'s refusal, read by the agent that ran it"
+    ),
     "services/store_broker.py::<module>": (
         "agent: what each command a sandboxed agent's broker runs does, as the agent is told"
     ),
     "services/store_broker.py::_remedy": (
         "data: its install lines, which only each remedy's shell side names; the app's and the "
         "phone's say rlx's installer (#86, round 3)"
+    ),
+    "services/mcp_server.py::_ensure_virtual_session": (
+        "agent: the MCP tool's refusal, read by the agent that called it"
     ),
     "services/store_broker.py::ask": "agent: the broker's refusal, read by the sandboxed agent",
     "services/store_broker.py::sandbox_environment": (
@@ -403,6 +432,10 @@ ALLOWED: dict[str, str] = {
         "(cli/watch.py)"
     ),
     "services/team.py::short_line": "agent: an agent's one-line view of an event",
+    "services/watch.py::event_text": (
+        "agent: a stored board event its manager runs; asq's board and the phone say it in "
+        "rlx's words (board_words)"
+    ),
 }
 """``path::qualname`` → why a command spelt there is not a person's to type in asq."""
 
@@ -643,9 +676,35 @@ def _fresh_replacement() -> FleetAgent:
     )
 
 
+def _an_agents_power_saver(change: Callable[[], object]) -> str:
+    """Power saver changed from a fleet agent's environment (PS1): the refusal's words. In asq,
+    an asq started from an agent's shell, whose toast and refusal line name no command (R13,
+    QT1's tester); at a shell, the agent's, which asks the owner to run it."""
+    from unittest import mock
+
+    from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
+    from aisquare.services import settings
+
+    with mock.patch.dict(os.environ, {FLEET_AGENT_ENV_VAR: "agt_an_agent"}):
+        try:
+            change()
+        except settings.NotTheOwners as exc:
+            return str(exc)
+    return ""
+
+
 def _builders() -> dict[str, Callable[[], str]]:
     from aisquare.models import UsageCause
-    from aisquare.services import agents, destinations, fleet, hooks, lifecycle, remote_server, team
+    from aisquare.services import (
+        agents,
+        destinations,
+        fleet,
+        hooks,
+        lifecycle,
+        remote_server,
+        settings,
+        team,
+    )
     from aisquare.services import claude_accounts as accounts
     from aisquare.services.captain import gate
 
@@ -667,6 +726,15 @@ def _builders() -> dict[str, Callable[[], str]]:
         ),
         # asq's Personas tab attaches through a board note, whose read-back can fail (#69).
         "an unconfirmed board write": lambda: str(team.DeliveryUnconfirmedError("evt_1", "api")),
+        "power saver turned from an agent's shell": lambda: _an_agents_power_saver(
+            lambda: settings.set_power_saver(True)
+        ),
+        "power saver's limit moved from an agent's shell": lambda: _an_agents_power_saver(
+            lambda: settings.set_power_saver_limit("cpu_percent", 30)
+        ),
+        "power saver set from an agent's shell": lambda: _an_agents_power_saver(
+            lambda: settings.set_value("power_saver.enabled", "true")
+        ),
     }
 
 
@@ -683,9 +751,12 @@ SHELL = {
     "gate unlock <code>",
     "the captain's row in a pause": "the captain — `rlx captain` runs it",
     "an unconfirmed board write": "write evt_1 was not confirmed on board api — not reporting "
-    "success; check `aisquare log` before retrying",
+    "success; check `rlx log` before retrying",
     "a fresh replacement's move": "'coder-1' was moved 3 min ago by the usage-limit "
     "hand-over; `--force` moves it again",
+    "power saver turned from an agent's shell": "power saver is the owner's switch, and only "
+    "the owner turns it on — ask the owner: their `rlx power-saver on` (or Power saver in "
+    "rlx's settings, or the tray's menu) turns it on; nothing was changed",
 }
 """The shell's text, byte for byte as before R13b, for those whose words are fixed."""
 
@@ -890,7 +961,7 @@ def test_asq_s_explainability_page_shows_a_probe_fix_only_when_it_names_no_comma
     from aisquare.services import explainability_ops as ops
 
     for remediation, shown in (
-        ("Point it at a deployment: aisquare explainability enable --proxy-url <url>", False),
+        ("Point it at a deployment: rlx explainability enable --proxy-url <url>", False),
         ("Start the SDK's claude_code proxy", True),
     ):
         state = ops.ProxyState(summary="down", severity=CheckStatus.warn, remediation=remediation)

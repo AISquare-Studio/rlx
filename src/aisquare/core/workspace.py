@@ -263,8 +263,8 @@ def _marks_project_root(directory: Path, homes: _OwnHomes, *, resolved: bool) ->
                 if _gone(exc):
                     continue  # and os.stat would say so too
             else:
-                if stat.S_ISLNK(found.st_mode) and homes.lead_to(candidate):
-                    continue  # a link to rlx's own home, told by its text (SH5b)
+                if paths.is_link_or_junction(found) and homes.lead_to(candidate):
+                    continue  # a link (or a junction) to rlx's own home, told by its text (SH5b)
         try:
             os.stat(candidate)
         except OSError as exc:
@@ -514,9 +514,13 @@ def find_project_root(start: Path) -> Path:
     agent onto ``~``'s board, or refused it the task on ``app``'s, and the phone read and
     closed ``~``'s tasks for ``app``. Guarded in ``fleet.restart_board`` alone (round 41,
     3/6), the holds and the restart read different boards (review of #259, round 42, 3/11).
+
+    The folder of *Your week*'s agent (``paths.your_week_dir``) is its own root too, whatever is
+    around it: in a home kept in git, git names the whole home, and its turns went on record
+    nowhere.
     """
     start, is_dir = _resolved_dir(start)
-    if not is_dir:
+    if not is_dir or paths.in_your_week(start):
         return start
     common = git_common_root(start)
     if common is not None:

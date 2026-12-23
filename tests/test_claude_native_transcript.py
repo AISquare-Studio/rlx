@@ -27,7 +27,7 @@ from typing import Any
 
 import pytest
 
-from aisquare.core import selfcli
+from aisquare.core import pricing, selfcli
 from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.agent_adapters.types import (
     FACT_DENIAL,
@@ -37,6 +37,7 @@ from aisquare.core.agent_adapters.types import (
     screen_of,
 )
 from aisquare.core.store import store_session
+from aisquare.core.usage import ModelUsage
 from aisquare.services.captain import actions
 from tests.test_claude_native import (  # noqa: F401 - `native` and `native_options` are fixtures
     AGENT,
@@ -50,6 +51,18 @@ from tests.test_claude_native import (  # noqa: F401 - `native` and `native_opti
 )
 from tests.test_claude_native_accounts import asq_global
 from tests.test_claude_native_fleet import asq_json
+
+
+def priced_unless_newer(model: str, totals: ModelUsage) -> None:
+    """A session's usage on ``model`` is priced, unless ``model`` is newer than rlx's price
+    list (``pricing.newer_than_list``): what a Claude Code released after the list asks for
+    (2.1.354's ``claude-opus-5-6``, CP1). That one is counted and left unpriced, never priced
+    at $0 as if it were known. A listed model that comes out unpriced fails, and so does an
+    older one the list lacks."""
+    if pricing.newer_than_list(model):
+        assert not totals.priced and totals.cost_usd == 0, (model, totals)
+    else:
+        assert totals.priced and totals.cost_usd > 0, (model, totals)
 
 
 def _usage_recorded(session_id: str, requests: int, seconds: float = 20) -> None:
@@ -135,7 +148,8 @@ def test_real_claude_code_transcript_reads_its_steering_usage_ledger_and_outcome
     assert totals.input == Stub.INPUT_TOKENS * answered, totals
     # Every answer's output once; the interrupted one's as far as its message_start said.
     assert totals.output == Stub.OUTPUT_TOKENS * (answered - 1) + 1, totals
-    assert totals.priced and totals.cost_usd > 0, totals
+    [model] = scan.delta.models
+    priced_unless_newer(model, totals)
     assert scan.delta.tools.get("Write") == 1 and scan.delta.tools.get("Bash") == 1
     assert scan.first_edit.edited
     again = reader.usage(transcript, scan.state)
@@ -152,6 +166,10 @@ def test_real_claude_code_transcript_reads_its_steering_usage_ledger_and_outcome
         totals.output,
     ), line
     assert line["tool_calls"] == {"Bash": 1, "Write": 1}, line
+    if pricing.newer_than_list(model):
+        # Named where its tokens are summed, as newer than the list (CP1): never a silent $0.
+        summed = asq_global("--json", "metrics", "tokens", "--session", row.session_id)
+        assert summed["unpriced_models"] == [model] and summed["cost_usd"] == 0, summed
     # What the Stop hooks recorded on the board, each turn's end reading on from the last,
     # is what the reader reads: the interrupted and the denied turns, which ended with no
     # Stop, are counted at the next one.
@@ -258,7 +276,8 @@ def test_real_claude_code_permission_chooser_in_a_fleet_window_is_answered_by_th
 
 #: Claude Code's pickers a human opens at its idle prompt, and the words each one shows: on
 #: 2.1.318, or on 2.1.327, which reworded /config's footer to "Esc to go back" (R25). /hooks
-#: (R25): "Esc to close" on both, a footer no rule read; its edge is what reads it.
+#: (R25): "Esc to close" on both, a footer no rule read; its edge is what reads it. Looked for
+#: in any case: 2.1.341 writes its key hints lower case, "esc to go back", "enter to view" (CC1).
 PICKERS = {
     "/resume": ("Resume session",),
     "/model": ("Select model",),
@@ -276,7 +295,10 @@ def _at_a_picker(on: Native, picker: str) -> tuple[str, str, list[str]]:
     on.ready(pane)
     on.type(pane, picker)
     on.until(
-        lambda: any(words in on.screen(pane) for words in PICKERS[picker]), 20, "the picker", pane
+        lambda: any(words.casefold() in on.screen(pane).casefold() for words in PICKERS[picker]),
+        20,
+        "the picker",
+        pane,
     )
     time.sleep(0.5)
     return receipt.agent.label, pane, on.rows(pane)

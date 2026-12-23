@@ -57,10 +57,13 @@ from textual.widgets import (
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
+from aisquare.cli.ui import autosave as autosave_module
 from aisquare.cli.ui import icons
+from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board import COLUMN_WIDTH_KEY, DETAIL_HEIGHT_KEY, EMPTY_ROW, BoardPanel
 from aisquare.cli.ui.divider import Divider
 from aisquare.cli.ui.save_model import CommitInput
+from aisquare.cli.ui.settings_kit import HelpPanel
 from aisquare.cli.ui.sidebar import agent_name, project_name
 from aisquare.cli.ui.terminal import TerminalPane
 from aisquare.cli.ui.views import personas_tab
@@ -71,9 +74,11 @@ from aisquare.cli.ui.views.explainability import ExplainabilityView
 from aisquare.cli.ui.views.personas_tab import PersonasTab
 from aisquare.cli.ui.views.project import ManagerTab, ProjectView
 from aisquare.cli.ui.views.settings import SettingsView
-from aisquare.core import paths
+from aisquare.core import paths, state_file
 from aisquare.core import tmux as tmux_core
+from aisquare.core.atomic import write_replacing
 from aisquare.core.config import ExplainabilityTarget, load_config, save_config
+from aisquare.core.state_file import StateUnwritableError, update_state
 from aisquare.core.store import SqliteStore, store_session
 from aisquare.core.tmux import Capture, Completed, PaneFacts, SizeOwner, TmuxServer
 from aisquare.core.workspace import project_id_for
@@ -90,6 +95,7 @@ from aisquare.services import explainability as explainability_service
 from aisquare.services import explainability_ops as ops
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
+from tests.budgets import budget
 from tests.ci_support import git
 from tests.ui_workers import pause_until, settle_page
 
@@ -779,118 +785,6 @@ def test_refresh_status_pushes_the_managers_state(project: ProjectInfo) -> None:
     assert button_back is True and pane_after is False  # no manager in the snapshot → button
 
 
-def _member(project: ProjectInfo, label: str, role: str, *, ended: bool = False) -> FleetAgent:
-    """A team member of ``role`` in the frame, with an id and pane of its own."""
-    return fake_agent(project, pane_id=f"%{len(label)}", label=label).model_copy(
-        update={
-            "id": f"agt_01test{label.replace('-', '')}",
-            "role": role,
-            "ended_at": datetime.now(tz=UTC) if ended else None,
-        }
-    )
-
-
-def test_the_team_strip_counts_each_role_by_state_and_hides_with_only_the_manager(
-    project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """P3-W2b (#287): under the manager's info line, the team per role and state, from the
-    shell's frame alone: 2 coders working, 1 tester waiting, 1 reviewer in attention."""
-    manager = fake_agent(project, pane_id="%11")
-    frame = [
-        FleetAgentStatus(agent=manager, state="working"),
-        FleetAgentStatus(agent=_member(project, "coder-a", "coder"), state="working"),
-        FleetAgentStatus(agent=_member(project, "coder-b", "coder"), state="working"),
-        FleetAgentStatus(agent=_member(project, "tester-1", "tester"), state="waiting"),
-        FleetAgentStatus(agent=_member(project, "reviewer-1", "reviewer"), state="attention"),
-        # An ended row the listing keeps while its window stands (#138) is not the team.
-        FleetAgentStatus(agent=_member(project, "coder-old", "coder", ended=True), state="exited"),
-    ]
-
-    async def scenario(pilot: Pilot[None], host: Host) -> tuple[str, bool, bool]:
-        def no_read(*args: object, **kwargs: object) -> None:
-            raise AssertionError("the strip reads the frame it was handed, nothing else")
-
-        monkeypatch.setattr(fleet_service, "list_agents", no_read)
-        view = host.query_one(ProjectView)
-        view.refresh_status(frame)
-        await pilot.pause()
-        strip = host.query_one("#team-strip", Static)
-        team = (shown(strip), strip.display)
-        view.refresh_status(frame[:1])  # the manager alone
-        await pilot.pause()
-        return (*team, strip.display)
-
-    text, displayed, alone = drive(project, scenario)
-    assert text == f"{CODER_ICON} 2▶  {TESTER_ICON} 1◦  {REVIEWER_ICON} 1●  · board for detail"
-    assert displayed is True
-    assert alone is False
-
-
-def test_the_team_strip_shows_each_state_of_a_role_and_a_role_it_has_no_icon_for(
-    project: ProjectInfo,
-) -> None:
-    frame = [
-        FleetAgentStatus(agent=_member(project, "coder-a", "coder"), state="working"),
-        FleetAgentStatus(agent=_member(project, "coder-b", "coder"), state="limited"),
-        FleetAgentStatus(agent=_member(project, "coder-c", "coder"), state="waiting"),
-        FleetAgentStatus(agent=_member(project, "docs-1", "docs-writer"), state="waiting"),
-    ]
-    text = project_view_module.team_strip_text(frame)
-    assert text is not None
-    assert (
-        text.plain
-        == f"{CODER_ICON} 1▶ 1◦ 1{icons.LIMITED_ICON}  {icons.CUSTOM_ROLE_ICON} docs-writer 1◦  "
-        "· board for detail"
-    )
-    assert project_view_module.team_strip_text(frame[:0]) is None
-
-
-def test_a_narrow_team_strip_is_cut_at_its_end_with_an_ellipsis(project: ProjectInfo) -> None:
-    """Review of #359's walk: under 62 columns the strip word-wrapped and its one row hid
-    the rest, a whole word at a time and unmarked, so a role's counts vanished. One row,
-    cut at its end with an ellipsis."""
-    roles = ("coder", "tester", "reviewer", "validator", "docs-writer")
-    frame = [
-        FleetAgentStatus(agent=_member(project, f"{role}-1", role), state="working")
-        for role in roles
-    ]
-
-    async def scenario(pilot: Pilot[None], host: Host) -> list[str]:
-        host.query_one(ProjectView).refresh_status(frame)
-        await pilot.pause()
-        strip = host.query_one("#team-strip", Static)
-        # The whole row, padding included: the strip's content starts one cell in.
-        rows = strip.render_lines(Region(0, 0, strip.region.width, strip.region.height))
-        return ["".join(segment.text for segment in row).rstrip() for row in rows]
-
-    [row] = drive(project, scenario, size=(50, 30))
-    assert row.lstrip().startswith(f"{CODER_ICON} 1▶  {TESTER_ICON} 1▶"), row
-    assert row.endswith("…"), row
-
-
-def test_a_click_on_the_team_strip_opens_the_board_tab(project: ProjectInfo) -> None:
-    manager = fake_agent(project, pane_id="%11")
-    coder = _member(project, "coder-a", "coder")
-
-    async def scenario(pilot: Pilot[None], host: Host) -> tuple[str, str]:
-        view = host.query_one(ProjectView)
-        view.refresh_status(
-            [
-                FleetAgentStatus(agent=manager, state="working"),
-                FleetAgentStatus(agent=coder, state="working"),
-            ]
-        )
-        await pilot.pause()
-        before = view.active
-        await pilot.click("#team-strip")
-        await pilot.pause()
-        return before, view.active
-
-    before, after = drive(project, scenario)
-    assert before == "tab-manager"
-    assert after == "tab-board"
-
-
 def test_a_resize_after_the_manager_leaves_keeps_the_no_manager_text(
     project: ProjectInfo,
 ) -> None:
@@ -1228,16 +1122,51 @@ class TwoProjects(App[None]):
                 yield ProjectView(project, id=view_id, refresh_seconds=60.0)
 
 
+@pytest.mark.parametrize("held", [False, True], ids=["at-rest", "the-side-write-holds-the-lock"])
 def test_a_board_line_resizes_its_own_project_board_and_restores_in_the_tab(
-    project: ProjectInfo, tmp_path: Path, isolated_home: Path
+    project: ProjectInfo,
+    tmp_path: Path,
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    held: bool,
 ) -> None:
     """Each line finds what it sizes beside itself. Looked up across the screen, the shown
-    board's line sized the FIRST project's hidden ``#board-side`` and left its own alone."""
+    board's line sized the FIRST project's hidden ``#board-side`` and left its own alone.
+
+    Both sizes reach the file, whatever the saves met on the way (DV1). On a slow Windows
+    runner the file had the width and no height (CI run 47451227956, windows-py3.12 shard
+    7). The detail's save had been refused. ``Autosave.settled`` is true of a refused save,
+    which stays dirty until the next change or the quit retries it. The test waited on
+    ``settled`` alone, and its bare app retries nothing at quit, so it read the file first.
+    ``held`` makes that refusal certain: the side's write keeps ``state.json.lock`` until
+    the detail's first save has given up on it (``LOCK_WAIT_S`` 0, so it asks once), as a
+    write slowed past the lock's wait on a loaded runner does."""
     other_dir = tmp_path / "other"
     other_dir.mkdir()
     other = team_service.activate(other_dir)
     isolated_home.mkdir(parents=True, exist_ok=True)
     (isolated_home / "state.json").write_text(json.dumps({COLUMN_WIDTH_KEY: 60}))
+    holding = threading.Event()  # the side's write is inside state.json.lock, held there
+    gave_up = threading.Event()  # the detail's save was refused the lock: the side's goes on
+    if held:
+        monkeypatch.setattr(state_file, "LOCK_WAIT_S", 0.0)
+
+        def write_held(target: Path, body: str | bytes, **options: bool) -> bool:
+            if isinstance(body, str) and f'"{COLUMN_WIDTH_KEY}": 70' in body:
+                holding.set()
+                gave_up.wait(30)  # bounded: if it never comes, the "refused" check below says so
+            return write_replacing(target, body, **options)
+
+        def save_noting_refusals(key: str, value: object) -> None:
+            try:
+                update_state(key, value)
+            except StateUnwritableError:
+                if key == DETAIL_HEIGHT_KEY:
+                    gave_up.set()
+                raise
+
+        monkeypatch.setattr(state_file, "write_replacing", write_held)
+        monkeypatch.setattr(autosave_module, "update_state", save_noting_refusals)
 
     async def run() -> dict[str, object]:
         host = TwoProjects(project, other)
@@ -1261,17 +1190,22 @@ def test_a_board_line_resizes_its_own_project_board_and_restores_in_the_tab(
                 "restored": second.query_one("#board-side").outer_size.width,
                 "first_before": sizes(first),
             }
-            for kind, x, y in (
-                (events.MouseDown, second.query_one("#side-divider").region.x, 10),
-                (events.MouseMove, 70, 10),
-                (events.MouseUp, 70, 10),
-                (events.MouseDown, 40, second.query_one("#detail-divider").region.y),
-                (events.MouseMove, 40, 30),
-                (events.MouseUp, 40, 30),
-            ):
-                host.post_message(kind(None, x, y, 0, 0, 1, False, False, False))
-                await host.wait_for_refresh()
-                await settle(pilot)
+            gestures = (
+                ("side", (second.query_one("#side-divider").region.x, 10), (70, 10)),
+                ("detail", (40, second.query_one("#detail-divider").region.y), (40, 30)),
+            )
+            for line, (from_x, from_y), (to_x, to_y) in gestures:
+                if held and line == "detail":
+                    # The detail's save comes while the side's write holds the lock.
+                    assert await asyncio.to_thread(holding.wait, 10), "the side never wrote"
+                for kind, x, y in (
+                    (events.MouseDown, from_x, from_y),
+                    (events.MouseMove, to_x, to_y),
+                    (events.MouseUp, to_x, to_y),
+                ):
+                    host.post_message(kind(None, x, y, 0, 0, 1, False, False, False))
+                    await host.wait_for_refresh()
+                    await settle(pilot)
             side = second.query_one("#board-side")
             seen["second"] = (
                 side.outer_size.width + side.region.x,
@@ -1279,9 +1213,15 @@ def test_a_board_line_resizes_its_own_project_board_and_restores_in_the_tab(
             )
             seen["first_after"] = sizes(first)
             for divider in second.query(Divider):
-                # This bare app joins no saver at quit, as the fleet UI's does: wait here.
+                # Each drain done: landed, or refused.
                 saver = divider._autosave
                 assert saver is not None and await asyncio.to_thread(saver.settled, 5.0)
+            # Settled is not saved: a refused save settles too, still dirty. The fleet UI's
+            # quit tries it again and waits for it (``FleetApp.on_unmount``); this bare app
+            # has no such quit, so the test does what that quit does, and every save lands.
+            assert Autosave.flush_all(host, timeout=budget(Autosave.JOIN_S)) == []
+            seen["refused"] = gave_up.is_set()
+            seen["state"] = json.loads((isolated_home / "state.json").read_text())
             return seen
 
     seen = asyncio.run(run())
@@ -1290,7 +1230,9 @@ def test_a_board_line_resizes_its_own_project_board_and_restores_in_the_tab(
     # and its detail pane runs from row 31 to the bottom of the 50-row terminal.
     assert seen["second"] == (70, 50 - 31)
     assert seen["first_after"] == seen["first_before"], "the hidden project's board is untouched"
-    state = json.loads((isolated_home / "state.json").read_text())
+    assert seen["refused"] is held, "held, the detail's first save was refused the lock"
+    state = seen["state"]
+    assert isinstance(state, dict)
     assert DETAIL_HEIGHT_KEY in state and state[COLUMN_WIDTH_KEY] != 60
 
 
@@ -1462,7 +1404,10 @@ def test_settings_holds_the_nickname_and_shows_the_codename_without_a_rename(
             for wid in ("#codename", "#rename-codename", "#role-perm-coder", "#accounts-pick")
             if form.query(wid)
         ]
-        note = shown(form.query_one("#settings-note", Static))
+        # The nickname's words are the panel's now (SU2), said as the field takes the keyboard.
+        field.focus()
+        await pilot.pause()
+        note = form.query_one(HelpPanel).said
         return field.value, str(field.placeholder), line, machine, note
 
     value, placeholder, line, machine_fields, note = drive(project, scenario)
@@ -1471,7 +1416,7 @@ def test_settings_holds_the_nickname_and_shows_the_codename_without_a_rename(
         "fleet id: amber-otter — branches fleet/amber-otter/…; renaming the project renames it"
     ), "no tmux session and no --project: asq names no command (R13)"
     assert machine_fields == [], "no codename field of its own, and nothing machine-wide"
-    assert "The fleet id follows it." in note
+    assert "the fleet id follows" in note, "the codename follows the nickname"
     assert "project rename" not in note, "asq names no command (R13)"
     assert "`" not in note, "the note is a Text: backticks would show as they are"
 

@@ -7,7 +7,7 @@ group's header (or below the list); over a card, or an empty group's line, it sn
 Groups are listed before the loose projects (``project_groups.arrange``), so every row is a
 place: a group's header, its members' cards and its empty line put the dragged group before
 that group; a loose card, or the space below the list, after the last group. The drop mark is
-a project's, on the row it lands before. The Pinned section is no place: a pinned group's and a
+a project's, on the row it lands before. The pinned rows are no place: a pinned group's and a
 pinned card's place is the pin order, ``p``'s, and a pinned group is not dragged.
 
 Every drag here is a real one, as the terminal sends it (``_drag_onto``: a press on the header,
@@ -25,7 +25,7 @@ from textual.pilot import Pilot
 from textual.widget import Widget
 
 from aisquare.cli.ui.app import FleetApp
-from aisquare.cli.ui.sidebar import GroupEmptyLine, GroupHeader, ProjectCard, SectionLabel
+from aisquare.cli.ui.sidebar import GroupEmptyLine, GroupHeader, ProjectCard
 from aisquare.core.store import store_session
 from aisquare.services import project_groups as groups_service
 from tests.test_ui_shell import (
@@ -49,7 +49,6 @@ SIZE = (100, 40)
 """Tall enough that the list ends above the bottom: its own empty space is a place."""
 
 ARRANGED = [
-    "pinned",
     "prj_f",
     "group:kept",
     "prj_e",
@@ -102,15 +101,13 @@ def _row(widget: Widget) -> str:
 
 def _target(app: FleetApp, where: str) -> tuple[Widget, tuple[int, int]]:
     """The widget a drag is released on, and where on it: ``group:<name>`` (a header),
-    ``empty:<name>`` (an empty group's line), ``pinned`` (the Pinned label), ``below`` (the
+    ``empty:<name>`` (an empty group's line), ``below`` (the
     list's own empty space under its last row) or a project's id (its card)."""
     if where.startswith("group:"):
         return _header(app, where.removeprefix("group:")), (3, 0)
     if where.startswith("empty:"):
         group = _header(app, where.removeprefix("empty:")).group
         return app.sidebar.query_one(f"#group-empty-{group.id}", GroupEmptyLine), (5, 0)
-    if where == "pinned":
-        return app.sidebar.query_one(SectionLabel), (3, 0)
     if where == "below":
         holder = app.sidebar.query_one("#projects", VerticalScroll)
         return holder, (2, holder.region.height - 1)
@@ -187,7 +184,7 @@ def test_a_group_dropped_on_any_row_lands_there_and_stays_after_a_restart(
         return {**dropped, "before": before}
 
     seen = drive(go, size=SIZE)
-    expected = [*ARRANGED[:4], *listed, "prj_c", "prj_d"]
+    expected = [*ARRANGED[:3], *listed, "prj_c", "prj_d"]  # the pinned rows stay first
     assert seen["before"] == ARRANGED
     assert seen["marked"] == [lands_before], seen["marked"]
     assert seen["cards"] == expected, seen["cards"]
@@ -211,7 +208,6 @@ def test_a_group_dropped_on_any_row_lands_there_and_stays_after_a_restart(
         pytest.param("tools", "group:kept", id="onto-a-pinned-groups-header"),
         pytest.param("tools", "prj_e", id="onto-a-pinned-groups-member"),
         pytest.param("tools", "prj_f", id="onto-a-pinned-card"),
-        pytest.param("tools", "pinned", id="onto-the-pinned-label"),
         pytest.param("kept", "group:tools", id="a-pinned-group-dragged"),
     ],
 )
@@ -219,7 +215,7 @@ def test_a_group_snaps_back_where_it_would_land_where_it_is_or_in_the_pinned_sec
     group: str, where: str, seeded: None
 ) -> None:
     """No mark while it is held there, nothing moved once released, nothing for ``u``: where it
-    would land where it is, and in the Pinned section, whose order is the pins' (``p``), never
+    would land where it is, and among the pinned rows, whose order is the pins' (``p``), never
     a drag's. A pinned group is not dragged at all."""
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:

@@ -434,7 +434,7 @@ def test_a_collapsed_groups_hidden_members_are_counted_not_read(
         store.update_project_group(group.id, collapsed=True)
         for project in projects[:4]:
             store.update_project_layout(project.id, group_id=group.id)
-        store.update_project_layout(projects[0].id, pinned_at=STARTED)  # shown under Pinned
+        store.update_project_layout(projects[0].id, pinned_at=STARTED)  # shown with the pinned rows
     panes.calls.clear()
     read = app_mod._read_fleet(False, viewed=[projects[1].id])  # one is open in a view
 

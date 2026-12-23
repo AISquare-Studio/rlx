@@ -697,6 +697,7 @@ def launch(
             binary=command,
             env_overrides=environment,
             account=account,
+            named_model=harness.model_arg(list(ctx.args)),
         )
     except ValueError as exc:
         _refuse_an_ambiguous_account(exc)
@@ -797,7 +798,14 @@ def launch(
     if selected.adapter.accounts is not None:
         try:
             choice = claude_accounts_service.choose(
-                account, role=role, project=project, agent=selected.adapter.id, pick=selected.pick
+                account,
+                role=role,
+                project=project,
+                agent=selected.adapter.id,
+                pick=selected.pick,
+                # A Kimi model runs on a Kimi account (decision 105): the line's, else the
+                # binding's.
+                model=harness.model_arg(line) or harness.model_arg(profile.args),
             )
         except claude_accounts_service.NoSuchAccount as exc:
             _refuse_an_ambiguous_account(exc)
@@ -825,6 +833,12 @@ def launch(
         stderr_console().print(f"accounts: {note}", style="dim")
     if choice.account is not None:
         claude_accounts_core.apply_launch_env(env, choice.account, shell=os.environ)
+        # A session run on one of the agent's accounts may have begun on another: a fleet
+        # window after `fleet switch` or the usage-limit hand-over, or a `--resume` typed here.
+        # The agent's own switch lets it go on in that session rather than stop to ask whose
+        # it is (`account_move_env`, AW1); a value the shell or the binding set is kept.
+        for name, value in selected.adapter.account_move_env().items():
+            env.setdefault(name, value)
     # The folder's trust from whichever account has it, so the agent does not stop at
     # Claude Code's "trust this folder?" — whose highlighted answer is "No, exit" — for
     # a folder the human already said yes to on another login (`[accounts] share_trust`).
@@ -897,7 +911,11 @@ def launch(
         # already: no pin of the tmux server's environment, no configured effort the spawn
         # left out, is added to them here (`agent_launch.FLEET_DECIDED_FLAG`).
         native_model = (
-            None if fleet_decided else agent_launch.launch_model_for(selected, role, arguments)
+            None
+            if fleet_decided
+            else agent_launch.launch_model_for(
+                selected, role, arguments, home=agent_launch._launch_home(selected, env)
+            )
         )
         for message in native_model.notes if native_model else []:
             stderr_console().print(message, markup=False)
@@ -915,10 +933,11 @@ def launch(
     # session's base URL and model pins, which every process it starts inherits.
     routed = account_provider.in_env(env, selected.adapter.id, known=choice.account)
     if selected.adapter.capabilities.model_proxy:
+        said = account_provider.routing_label(env) if routed is None else None
         dropped = account_provider.scrub(env, routed)
         if dropped:
             stderr_console().print(
-                f"accounts: {account_provider.scrub_note(routed, dropped)}",
+                f"accounts: {account_provider.scrub_note(routed, dropped, label=said)}",
                 style="dim",
                 markup=False,
             )
@@ -1049,6 +1068,8 @@ def launch(
         )
     except ValueError as exc:
         fail(str(exc), error="agent_configuration")
+    # Last, so no part puts one back: a credential the agent would hand to every command.
+    launch_notes += agent_launch.drop_tool_child_secrets(selected.adapter, env)
     for note in launch_notes:  # what a part left as the operator's administrator set it
         stderr_console().print(note, markup=False)
     # Remote Control's flag sits between the role's and binding's arguments and the ones this

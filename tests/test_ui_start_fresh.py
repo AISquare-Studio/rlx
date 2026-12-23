@@ -46,6 +46,7 @@ from aisquare.models import (
 )
 from aisquare.services import fleet as fleet_service
 from aisquare.services import fresh as fresh_service
+from tests import toast_log
 from tests.test_ui_project_cards import _menu
 from tests.test_ui_shell import (
     PRIVATE_SOCKET,
@@ -649,6 +650,8 @@ def test_start_fresh_is_refused_while_a_run_of_it_is_going(
         raise fresh_service.FreshRefused("stood in for a run", code="fleet_error")
 
     monkeypatch.setattr(fresh_service, "start_fresh", start_fresh)
+    # both refusals, the first kept past the second and the run's end
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:
         app = fleet_app(pilot)
@@ -669,8 +672,8 @@ def test_start_fresh_is_refused_while_a_run_of_it_is_going(
         for _ in range(5):
             await pilot.pause()
         release.set()
-        toasts = await _toasts(app)
-        return {"running": len(running), "reopened": reopened, "toasts": toasts}
+        await settle(app)
+        return {"running": len(running), "reopened": reopened, "toasts": " | ".join(posted)}
 
     seen = drive(go, notifications=True)
     assert seen["running"] == 1

@@ -11,6 +11,12 @@ A copy never follows a symbolic link. Import and export leave every link out, li
 target both, and say which (``skipped_links``, :func:`link_warning`); a SKILL.md that is
 itself a link is refused, since there is no persona without it.
 
+A copy never reaches its own output, nor fills a disk (SL-1): a source folder that is or holds
+a home, the person's or rlx's, is refused (:func:`_refuse_a_home`); so is a copy written inside
+the folder it copies (:func:`_refuse_a_copy_into_itself`), and one past :data:`COPY_MAX_FILES`
+or :data:`COPY_MAX_BYTES` (:class:`_Budget`). A copy that fails anyway is removed deepest first,
+and what could not be is named (:func:`_clear_away`).
+
 A source that is already a skill takes the RECOGNISED path — bytes copied. Anything
 else (or ``--llm``/``--condense``) takes the LLM path: an engine from
 ``services.persona_import`` drafts a skill, the same validator as the recognised path
@@ -20,10 +26,12 @@ anyone is asked, and only a confirmed draft becomes a persona (§3.9).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import threading
@@ -36,7 +44,7 @@ from typing import Literal, cast
 from pydantic import BaseModel
 
 from aisquare.core import agents as agents_core
-from aisquare.core import claude_accounts
+from aisquare.core import claude_accounts, paths
 from aisquare.core import personas as core
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import DEFAULT_AGENT, adapters, default_adapter, get_adapter
@@ -68,6 +76,14 @@ _RETRY_DIR = "retry"
 _ENGINES = ("auto", "manager", "api", "off")
 _FETCH_TIMEOUT_SECONDS = 20.0
 _FETCH_MAX_BYTES = 2 * 1024 * 1024
+COPY_MAX_FILES = 5_000
+"""The most files and folders one copy of a skill directory makes (import, export, the move of
+project personas): past it the copy is refused (SL-1). A skill is its SKILL.md and a few files
+beside it. A home with a SKILL.md in it was read as one, and its copy filled a disk."""
+COPY_MAX_BYTES = 100 * 1024 * 1024
+"""The most bytes the files of one copy may come to; past it, refused as :data:`COPY_MAX_FILES`."""
+_LEFT_NAMED = 3
+"""How many of the paths a failed copy could not remove its error names (:func:`_clear_away`)."""
 
 
 class SkillRoot(BaseModel):
@@ -203,6 +219,10 @@ def import_source(
     ``cancel`` stops a running engine (#211): once it is set, the manager engine's
     ``claude -p`` is ended within two seconds, an api answer is dropped, and the import
     ends as ``cancelled``, with nothing written. Set, it is a yes to ``cancelled`` too.
+
+    A source directory that is or holds a home, or holds your personas, is refused before
+    anything else (SL-1), and a copy past :data:`COPY_MAX_FILES` or :data:`COPY_MAX_BYTES`
+    before anything is written or any engine runs.
     """
     base = _layer_dir(layer, root)
     if engine is not None and engine not in _ENGINES:
@@ -210,6 +230,9 @@ def import_source(
             f"unknown engine {engine!r} — one of: {', '.join(_ENGINES)}", code="usage"
         )
     src = _read_source(source, root, stdin=stdin)
+    if src.directory is not None:
+        _refuse_a_home(src.directory)
+        _refuse_a_copy_into_itself(src.directory, base)
     where: Path | str = src.directory or (src.origin if src.origin != "stdin" else "stdin")
     text: str | None
     try:
@@ -242,6 +265,9 @@ def import_source(
                 "not UTF-8 text — an import engine reads text", path=where, code="not_recognised"
             )
         original = probe or _over_the_cap(text, refusal, base=base, layer=layer)
+        if original is not None and src.directory is not None:
+            # Its supporting files are copied: counted before an engine spends a token.
+            _Budget.of(src.directory, leave_out=(core.SKILL_FILE, core.PROVENANCE_FILE))
         return _import_with_llm(
             src,
             text,
@@ -272,6 +298,9 @@ def import_source(
             "it, --name picks another",
             code="persona_exists",
         )
+    if src.directory is not None:
+        _refuse_replacing_its_source(src.directory, dest)
+        _Budget.of(src.directory, leave_out=(core.PROVENANCE_FILE,))
     if progress is not None:
         progress("recognised skill — copying")
 
@@ -415,6 +444,8 @@ def _import_with_llm(
             "replaces it, --name picks another",
             code="persona_exists",
         )
+    if name is not None and src.directory is not None:
+        _refuse_replacing_its_source(src.directory, base / name)
     settings, unreadable = _import_settings()
     if unreadable is not None:
         if engine is None:
@@ -1144,6 +1175,8 @@ def export(
     dest = base / persona.name
     if _occupied(dest) and not force:
         raise PersonaError(f"{dest} already exists — --force replaces it", code="target_exists")
+    _refuse_a_copy_into_itself(persona.path, base)
+    _refuse_replacing_its_source(persona.path, dest)
 
     skipped: list[str] = []
 
@@ -1334,19 +1367,180 @@ def _copy_without_links(
     ``<repo>/.aisquare/personas``, the layer that is committed, and an export wrote it
     out again (review of #240, finding 15). The owner's ruling is to skip and say so: a
     link, to a file or a directory, at any depth and wherever it points, is never
-    followed, its target never copied and the link itself not recreated. Everything else
-    is copied as before; ``leave_out`` names what the top level also leaves behind.
+    followed, its target never copied and the link itself not recreated. A Windows junction
+    is such a link (``paths.is_link_or_junction``): ``is_symlink`` says it is none, and
+    ``copytree`` goes into one on purpose, so the copy took in a folder that was not the
+    persona's (JF2). Everything else is copied as before; ``leave_out`` names what the top
+    level also leaves behind.
+
+    Each caller refuses a copy into itself and counts the copy first; this is the belt under
+    both (SL-1): a ``staged`` inside ``origin`` is refused here too, and the copy stops at the
+    first file or byte past its :class:`_Budget`, should the tree grow after it was counted.
     """
+    _refuse_a_copy_into_itself(origin, staged.parent)
     skipped: list[str] = []
+    budget = _Budget(origin)
 
     def ignore(folder: str, names: list[str]) -> list[str]:
         here = Path(folder)
-        links = [name for name in names if (here / name).is_symlink()]
+        links = [name for name in names if _a_link(here / name)]
         skipped.extend((here / name).relative_to(origin).as_posix() for name in links)
-        return [*links, *leave_out] if here == origin else links
+        left = [*links, *leave_out] if here == origin else links
+        budget.take(entries=sum(1 for name in names if name not in left))
+        return left
 
-    shutil.copytree(origin, staged, dirs_exist_ok=True, ignore=ignore)
+    def copy(source: str, target: str, *, follow_symlinks: bool = True) -> object:
+        budget.take(size=os.lstat(source).st_size)
+        return shutil.copy2(source, target, follow_symlinks=follow_symlinks)
+
+    shutil.copytree(origin, staged, dirs_exist_ok=True, ignore=ignore, copy_function=copy)
     return sorted(skipped)
+
+
+@dataclass
+class _Budget:
+    """What one copy of ``origin`` has made so far, refused past :data:`COPY_MAX_FILES` files and
+    folders or :data:`COPY_MAX_BYTES` bytes, saying which (SL-1)."""
+
+    origin: Path
+    entries: int = 0
+    size: int = 0
+
+    def take(self, *, entries: int = 0, size: int = 0) -> None:
+        self.entries += entries
+        self.size += size
+        if self.entries > COPY_MAX_FILES:
+            raise PersonaError(
+                f"it holds more than {COPY_MAX_FILES:,} files and folders, the most a "
+                f"persona's copy takes: a skill is its {core.SKILL_FILE} and a few files beside "
+                "it",
+                path=self.origin,
+                code="source_too_large",
+            )
+        if self.size > COPY_MAX_BYTES:
+            raise PersonaError(
+                f"its files come to more than {COPY_MAX_BYTES // (1024 * 1024)} MB, the most a "
+                f"persona's copy takes: a skill is its {core.SKILL_FILE} and a few files beside "
+                "it",
+                path=self.origin,
+                code="source_too_large",
+            )
+
+    @classmethod
+    def of(cls, origin: Path, *, leave_out: tuple[str, ...] = ()) -> None:
+        """Count what a copy of ``origin`` would make, as :func:`_copy_without_links` copies (no
+        link followed or counted, ``leave_out`` left out at the top), and refuse one past either
+        cap before anything is written. The count stops at the first entry past it."""
+        budget = cls(origin)
+        pending = [origin]
+        while pending:
+            folder = pending.pop()
+            skip = leave_out if folder == origin else ()
+            try:
+                with os.scandir(folder) as listing:
+                    entries = [
+                        e
+                        for e in listing
+                        if not paths.lists_a_link_or_junction(e) and e.name not in skip
+                    ]
+            except OSError:
+                continue  # the copy itself says what it cannot read
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+                    budget.take(entries=1)
+                    continue
+                try:
+                    size = entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    size = 0
+                budget.take(entries=1, size=size)
+
+
+def _within(inner: Path, outer: Path) -> bool:
+    """Whether ``inner`` is ``outer`` or lies inside it, each as it resolves, links followed.
+    Each folder up from ``inner`` is compared by path and by identity (its device and inode),
+    so another spelling of ``outer`` is ``outer`` too: another case on macOS's and Windows' disks,
+    or a bind mount. A folder not made yet is judged by the folders above it."""
+    try:
+        target = outer.resolve()
+        mark = os.stat(target)
+        here = inner.resolve()
+    except (OSError, RuntimeError):
+        return False
+    for folder in (here, *here.parents):
+        if folder == target:
+            return True
+        try:
+            info = os.stat(folder)
+        except OSError:
+            continue
+        if info.st_ino and (info.st_dev, info.st_ino) == (mark.st_dev, mark.st_ino):
+            return True
+    return False
+
+
+def _refuse_a_home(origin: Path) -> None:
+    """Refuse a source folder that is, or holds, a home (SL-1): the person's (``HOME``, and the
+    account's own where ``HOME`` names another folder), or rlx's (the one in use, and every
+    one the environment or either home names, ``paths.own_homes``). A home is no skill, and an
+    import of one copies rlx's home, where the copy is written, into itself: one such import
+    nested a home five levels deep, 1.19 million files, before the disk was full."""
+    people: list[Path] = []
+    with contextlib.suppress(RuntimeError):  # no HOME and no entry in the user database
+        people.append(Path.home())
+    account = paths.account_home()
+    if account is not None:
+        people.append(account)
+    homes = [paths.aisquare_home(), *paths.own_homes()]
+    if account is not None:
+        homes.extend(paths.default_homes(user_home=account))
+    for whose, found in [("your home folder", home) for home in people] + [
+        ("rlx's home", home) for home in homes
+    ]:
+        if _within(found, origin):
+            what = (
+                f"this is {whose}"
+                if _within(origin, found)
+                else f"this folder holds {whose} ({found})"
+            )
+            raise PersonaError(
+                f"{what}, not a skill: an import copies the whole folder. Import the skill's own "
+                f"folder, the one holding its {core.SKILL_FILE}",
+                path=origin,
+                code="source_is_a_home",
+            )
+
+
+def _refuse_a_copy_into_itself(origin: Path, folder: Path) -> None:
+    """Refuse a copy of ``origin`` written into ``folder``, where the staging folder is made and
+    renamed into place, when ``folder`` is ``origin`` or lies inside it (SL-1): ``copytree``
+    then walks into its own output, and copies the copy again and again until the disk is
+    full."""
+    if _within(folder, origin):
+        try:
+            real = folder.resolve()
+        except (OSError, RuntimeError):
+            real = folder
+        where = f"{folder}" if real == folder else f"{folder}, which is {real},"
+        raise PersonaError(
+            f"the copy would be written inside the folder it copies ({where} is inside it), and "
+            "would copy itself again and again",
+            path=origin,
+            code="copy_into_itself",
+        )
+
+
+def _refuse_replacing_its_source(origin: Path, dest: Path) -> None:
+    """Refuse a copy of ``origin`` that would replace ``dest`` when ``origin`` lies inside it:
+    the replacement would delete the source it was made from. The same folder is no such case
+    (a persona imported or exported onto itself, under ``--force``)."""
+    if _occupied(dest) and _within(origin, dest) and not _within(dest, origin):
+        raise PersonaError(
+            f"it lies inside {dest}, which this would replace: copy it out of there first",
+            path=origin,
+            code="copy_into_itself",
+        )
 
 
 def _write_provenance(
@@ -1371,6 +1565,16 @@ def _write_provenance(
     )
 
 
+def _a_link(path: Path | str) -> bool:
+    """Whether ``path`` is a symbolic link or a Windows junction, by its own ``lstat``
+    (``paths.is_link_or_junction``, JF2); ``False`` where it cannot be looked at, as
+    ``is_symlink`` says."""
+    try:
+        return paths.is_link_or_junction(os.lstat(path))
+    except (OSError, ValueError):
+        return False
+
+
 def _occupied(path: Path) -> bool:
     return path.exists() or path.is_symlink()
 
@@ -1381,7 +1585,11 @@ def _publish(dest: Path, fill: Callable[[Path], object]) -> bool:
 
     A replacement that fails at its last rename puts the old one back: left in its hidden
     ``.<name>.old-*`` directory, the persona was gone from every catalogue (review of
-    #201, R1-F4)."""
+    #201, R1-F4).
+
+    A failure removes the staging directory deepest first (:func:`_clear_away`); what it could
+    not remove is named in the error (SL-1). ``rmtree(..., ignore_errors=True)`` said nothing,
+    and left a failed copy of a home behind, 91 GB."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     staged = _staging_dir(dest.parent, f".{dest.name}.new-")
     try:
@@ -1399,10 +1607,180 @@ def _publish(dest: Path, fill: Callable[[Path], object]) -> bool:
             _discard(retired)
         else:
             staged.rename(dest)
-    except BaseException:
-        shutil.rmtree(staged, ignore_errors=True)
+    except BaseException as exc:
+        left = _clear_away(staged)
+        if left and isinstance(exc, Exception):
+            raise _left_behind(exc, staged, left) from exc
         raise
     return replaced
+
+
+def _left_behind(exc: Exception, staged: Path, left: list[Path]) -> PersonaError:
+    """``exc``, the failure, saying too what of its staging directory is still there: a
+    refusal keeps its code; any other failure is ``staging_left``."""
+    more = " and more" if len(left) > _LEFT_NAMED else ""
+    said = f"{', '.join(str(path) for path in left[:_LEFT_NAMED])}{more}"
+    tail = f"; and the copy it began could not all be removed from {staged}: still there: {said}"
+    if isinstance(exc, PersonaError):
+        return PersonaError(exc.rule + tail, path=exc.path, line=exc.line, code=exc.code)
+    return PersonaError(_reason(exc) + tail, code="staging_left")
+
+
+def _reason(exc: Exception) -> str:
+    """``exc`` in one line: a copy's error list (``shutil.Error``, one entry per file it could
+    not copy, a million of them in a copy of a home) by its count and its first entry."""
+    if isinstance(exc, shutil.Error):
+        errors = exc.args[0] if exc.args and isinstance(exc.args[0], list) else []
+        if errors and isinstance(errors[0], tuple) and len(errors[0]) == 3:
+            first = f"{errors[0][0]}: {errors[0][2]}"
+            files = "1 file" if len(errors) == 1 else f"{len(errors):,} files"
+            return f"{files} could not be copied (the first: {first})"
+    if isinstance(exc, OSError):
+        where = f"{exc.filename}: " if exc.filename else ""
+        return f"{where}{exc.strerror or exc}"
+    return str(exc) or type(exc).__name__
+
+
+_BY_DESCRIPTOR = hasattr(os, "fwalk") and {os.unlink, os.rmdir} <= os.supports_dir_fd
+"""Whether a folder's entries can be removed by their names in it, through its descriptor (not
+on Windows)."""
+
+
+def _clear_away(top: Path) -> list[Path]:
+    """Remove the staging directory ``top`` and all it holds, deepest first, and return what is
+    still there: up to one more than :data:`_LEFT_NAMED` paths in it (the last says there are
+    more), or ``top`` alone; ``[]`` when it is gone.
+
+    Each folder is made writable before its entries go: a copy keeps its source's modes, and a
+    read-only folder (a home's module caches are) stopped ``rmtree``. Where the system can, an
+    entry goes by its name in its folder, through the folder's descriptor, so no path is spelled
+    whole and a copy nested past the system's path limit still goes; on Windows each path is
+    spelled with the ``\\\\?\\`` prefix, which lifts its 260-character limit. A link or a
+    Windows junction in it is removed, or named as left, itself: never gone into (JF2)."""
+    if not _occupied(top):
+        return []
+    if sys.platform != "win32" and _BY_DESCRIPTOR:
+        for _folder, folders, files, fd in os.fwalk(top, topdown=False, follow_symlinks=False):
+            with contextlib.suppress(OSError):
+                os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | stat.S_IRWXU)
+            for name in files:
+                with contextlib.suppress(OSError):
+                    os.unlink(name, dir_fd=fd)
+            for name in folders:
+                with contextlib.suppress(OSError):
+                    os.rmdir(name, dir_fd=fd)
+    else:
+        _clear_by_path(_long_spelling(top))
+    with contextlib.suppress(OSError):
+        if _a_link(top):
+            os.unlink(top)  # put in its place meanwhile: the link itself, as one in it
+        else:
+            os.rmdir(top)
+    if not _occupied(top):
+        return []
+    found: list[Path] = []
+    for folder, inside, files in os.walk(top):
+        links = [name for name in inside if _a_link(os.path.join(folder, name))]
+        inside[:] = [name for name in inside if name not in links]  # named, never gone into
+        found.extend(Path(folder) / name for name in (*links, *files))
+        if len(found) > _LEFT_NAMED:
+            break
+    return found[: _LEFT_NAMED + 1] or [top]
+
+
+def _clear_by_path(top: str) -> None:
+    """:func:`_clear_away` where no descriptor names an entry (Windows): each file made writable
+    (a read-only one cannot be deleted there), then removed, and each folder after all it
+    holds, by its whole path. A link or a Windows junction met is removed itself, never made
+    writable nor gone into (JF2).
+
+    A path says nothing of what it names a moment later, so before each entry goes the folder
+    it is in is asked whether it is still the one whose names were read (:class:`_GoneInto`).
+    A folder swapped for a junction while the walk was in it had the files where the junction
+    leads deleted as the copy's (JF3); the junction is removed itself now, from the folder it
+    is in."""
+    start = _gone_into(top)
+    way = [start] if start is not None else []
+    while way:
+        here = way[-1]
+        if not here.names or not here.still():
+            way.pop()
+            if way and way[-1].still():
+                _remove_alone(here.path)
+            continue
+        path = os.path.join(here.path, here.names.pop())
+        inside = _gone_into(path)
+        if not here.still():
+            continue  # what was read may be another folder's: none of it is this copy's
+        if inside is not None:
+            way.append(inside)
+        else:
+            _remove_alone(path)
+
+
+@dataclass
+class _GoneInto:
+    """A folder :func:`_clear_by_path` is removing the entries of."""
+
+    path: str
+    own: os.stat_result
+    """Its own ``lstat`` from before its names were read: which folder they are the names of."""
+    names: list[str]
+
+    def still(self) -> bool:
+        """Whether its path names that folder yet, and no link: neither it nor a folder above it
+        was swapped for another."""
+        try:
+            now = os.lstat(self.path)
+        except OSError:
+            return False
+        return paths.is_folder_of_its_own(now) and os.path.samestat(now, self.own)
+
+
+def _gone_into(path: str) -> _GoneInto | None:
+    """The folder at ``path``, made writable and its names read; ``None`` for anything else, a
+    link or a junction, a folder that cannot be read, and one swapped as its names were."""
+    try:
+        own = os.lstat(path)
+        if not paths.is_folder_of_its_own(own):
+            return None
+        _make_writable(path)
+        found = _GoneInto(path, own, os.listdir(path))
+    except OSError:
+        return None
+    return found if found.still() else None
+
+
+def _remove_alone(path: str) -> None:
+    """Remove the one entry at ``path``: a link or a junction itself, never where it leads, a
+    file, or a folder with nothing in it."""
+    with contextlib.suppress(OSError):
+        info = os.lstat(path)
+        if paths.is_folder_of_its_own(info):
+            os.rmdir(path)
+            return
+        if not paths.is_link_or_junction(info):
+            _make_writable(path)
+        os.unlink(path)
+
+
+def _make_writable(path: str) -> None:
+    with contextlib.suppress(OSError):
+        info = os.lstat(path)
+        mode = stat.S_IMODE(info.st_mode)
+        wanted = mode | (stat.S_IRWXU if stat.S_ISDIR(info.st_mode) else stat.S_IWUSR)
+        if wanted != mode:
+            os.chmod(path, wanted)
+
+
+def _long_spelling(path: Path) -> str:
+    """``path`` whole, and on Windows with the ``\\\\?\\`` prefix (``\\\\?\\UNC\\`` for a share)."""
+    text = str(_spelled(path))  # absolute, ``..`` taken by its words: the prefix takes none
+    if sys.platform != "win32" or text.startswith(paths._LONG_PREFIX):
+        return text
+    if text.startswith("\\\\"):
+        return paths._LONG_UNC_PREFIX + text[2:]
+    return paths._LONG_PREFIX + text
 
 
 def _staging_dir(parent: Path, prefix: str) -> Path:
@@ -1426,7 +1804,10 @@ def _replace_file(path: Path, data: bytes) -> None:
 
 
 def _discard(path: Path) -> None:
-    if path.is_symlink() or path.is_file():
+    """Remove the persona ``path`` a publish replaced: a link, or a Windows junction, as a
+    link (``unlink`` removes a junction itself, never what it leads to). ``rmtree`` refuses a
+    junction given it, so a replaced junction failed the publish after its rename (JF2)."""
+    if _a_link(path) or path.is_file():
         path.unlink()
     else:
         shutil.rmtree(path)
@@ -1599,6 +1980,8 @@ def _migrate_one(
         return outcome("already_there" if same else "kept_yours")
     try:
         _publish(dest, lambda staged: _copy_without_links(directory, staged))
+    except PersonaError as exc:  # past a copy's caps, or into itself (SL-1)
+        return outcome("skipped", f"it could not be copied ({exc.rule})")
     except OSError as exc:
         return outcome("skipped", f"it could not be copied ({exc.strerror or exc})")
     copied_from[name] = directory

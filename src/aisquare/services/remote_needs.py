@@ -2464,9 +2464,12 @@ def _needs_scan_project(
             undated = item.kind == "lost" or item.since == now
             items.append(_needs_dated(item, first_seen, seen) if undated else item)
     own = board_id == project.id
+    # A row rlx brings back within seconds (PK1: a signal from outside ended it) is no crash
+    # and no manager down: rlx acts on it, not the person (``FleetAgentStatus.reviving``).
+    reviving = {status.agent.id for status in statuses if status.reviving}
     items.extend(
         _needs_crashed(
-            ended or [],
+            [row for row in ended or [] if row.id not in reviving],
             rows,
             days,
             project=project,
@@ -2475,7 +2478,8 @@ def _needs_scan_project(
             task_status=lambda ref: reads.needs_read(partial(sources.task_status, ref), "a task"),
         )
     )
-    items.extend(_needs_manager_down(manager, days, project=project, now=now))
+    if manager is None or manager.id not in reviving:
+        items.extend(_needs_manager_down(manager, days, project=project, now=now))
     items.extend(
         _needs_fleet_down(statuses, project=project, now=now, first_seen=first_seen, seen=seen)
     )
@@ -3781,8 +3785,15 @@ def live_needs_sources() -> NeedsSources:
             return store.fleet_agents_ended_since(project_id, since)
 
     def needs_rows_live(project_id: str) -> bool:
+        """Whether the scan lists ``project_id``'s agents: one is live, or rlx is bringing
+        back one a signal from outside ended (PK1, ``revive.flagged_in``), whose row the
+        listing says is ``reviving``, never crashed."""
+        from aisquare.services import revive
+
         with store_session() as store:
-            return bool(store.fleet_agents(project_id, live_only=True))
+            if store.fleet_agents(project_id, live_only=True):
+                return True
+            return revive.flagged_in(store, project_id, datetime.now(UTC))
 
     def needs_board_events(project_id: str, limit: int) -> list[TeamEvent]:
         with store_session() as store:
@@ -4567,6 +4578,9 @@ class RemoteNeedsWatcher:
             self._rescan = threading.Timer(
                 NEEDS_RESCAN_AFTER_ANSWER, prog.phone_lane(self._needs_rescan)
             )
+            # Named so a Timer left running names itself, and outside "asq-remote-needs", the
+            # watcher's own thread, which a count of watchers must not take it for.
+            self._rescan.name = "asq-remote-rescan"
             self._rescan.daemon = True
             self._rescan.start()
 

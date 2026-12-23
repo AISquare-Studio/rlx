@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import inspect
 import sys
 import threading
@@ -41,7 +42,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
@@ -87,6 +88,7 @@ from aisquare.cli.ui.groups import (
     TogglePin,
     UndoLayout,
 )
+from aisquare.cli.ui.power_saver_mark import PowerSaverShown
 from aisquare.cli.ui.project_menu import (
     COLLAPSE,
     DELETE,
@@ -105,12 +107,22 @@ from aisquare.cli.ui.project_menu import (
 from aisquare.cli.ui.receiver import listen_for_ui, stop_listening_for_ui
 from aisquare.cli.ui.save_model import UNDO_SAID
 from aisquare.cli.ui.service_client import ServiceClient
+from aisquare.cli.ui.share_ask import (
+    ANSWER_WORKER,
+    MADE_WORKER,
+    SHARE_WORKER,
+    MakerStarted,
+    ShareAsk,
+    ShareOfferOff,
+)
 from aisquare.cli.ui.sidebar import (
     ALIVE_STATES,
     CAPTAIN_READING,
     HEADROOM_DOT,
+    KEYBOARD_STYLED,
     RED,
     SETTINGS_KEY,
+    SILENCE_CRITICAL_SAID,
     SILENCE_OFF_SAID,
     SILENCE_ON_SAID,
     STATE_CHIP,
@@ -127,6 +139,7 @@ from aisquare.cli.ui.sidebar import (
     OpenAgentMenu,
     OpenProjectMenu,
     PersonasSelected,
+    PowerSaverToggled,
     ProjectCard,
     ProjectRenamed,
     ProjectSelected,
@@ -144,9 +157,12 @@ from aisquare.cli.ui.sidebar import (
     UpdateSelected,
     UsageStatsSelected,
     ViewSelected,
+    YourWeekSelected,
     agent_name,
     group_name_refusal,
+    power_saver_said,
     rename_refusal_words,
+    status_line_text,
 )
 from aisquare.cli.ui.star_ask import STAR_WORKER, StarAsk, read_done
 from aisquare.cli.ui.terminal import (
@@ -199,6 +215,7 @@ from aisquare.cli.ui.views.agent import (
     pausable,
     pause_question,
     restart_question,
+    said_held_restart,
     said_paused,
     start_pause,
     start_restart,
@@ -218,17 +235,17 @@ from aisquare.cli.ui.views.fleet_bulk import (
     ConfirmBulk,
     agent_toast,
     applicable,
-    bulk_running,
+    may_not_start,
     report_toast,
 )
 from aisquare.cli.ui.views.project import ProjectView
 from aisquare.cli.ui.views.settings_captain import CaptainSwitched, RemoteSwitched
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import clipboard, experimental, feature_use, instances, paths
+from aisquare.core import clipboard, experimental, feature_use, instances, netcheck, paths
 from aisquare.core import program as prog
 from aisquare.core import sharing as usage_share_core
-from aisquare.core.agent_adapters import get_adapter
-from aisquare.core.config import UiSettings
+from aisquare.core.agent_adapters import adapters, get_adapter
+from aisquare.core.config import SILENCE_ALL, PowerSaverSettings, Silence, UiSettings
 from aisquare.core.console import stderr_console
 from aisquare.core.feature_use import view_feature
 from aisquare.core.store import ContextStore, store_session
@@ -253,7 +270,15 @@ from aisquare.models import (
     ShipReport,
 )
 from aisquare.services import claude_accounts as accounts_service
-from aisquare.services import diagnostics, install_route, project_groups, service_host
+from aisquare.services import (
+    diagnostics,
+    first_run_mark,
+    install_route,
+    net_back,
+    project_groups,
+    revive,
+    service_host,
+)
 from aisquare.services import fleet as fleet_service
 from aisquare.services import fresh as fresh_service
 from aisquare.services import lifecycle as lifecycle_service
@@ -277,6 +302,7 @@ STOP_MODULE = "aisquare.cli.ui.stop"
 ONBOARD_MODULE = "aisquare.cli.ui.views.onboard"
 SETTINGS_HUB_MODULE = "aisquare.cli.ui.views.settings_hub"
 WELCOME_MODULE = "aisquare.cli.ui.views.welcome"
+QUIT_MENU_MODULE = "aisquare.cli.ui.quit_menu"
 
 
 def _opened(module: str) -> bool:
@@ -303,14 +329,14 @@ AccountsReader = Callable[[], AccountsOverview]
 """What the Accounts page reads: ``claude_accounts.overview`` in production, a stub in tests."""
 
 HeadroomReader = Callable[[Sequence[ClaudeAccount] | None], HeadroomSummary]
-"""What each of the status line's account dots reads, one agent's accounts at a time:
+"""What the status line's count of the accounts reads, one agent's accounts at a time:
 ``claude_accounts.read_fleet_headroom`` (through the five-minute usage cache) in
 production, a stub in tests."""
 
-_AgentHeadroomRead = tuple[str | None, HeadroomSummary, bool]
+_AgentHeadroomRead = tuple[str | None, HeadroomSummary, bool, int]
 """One agent's accounts as the status line read them: the agent (``None`` before the first
-accounts frame, the reader's own default, Claude Code's), the room left across them, and
-whether every enabled one needs a login."""
+accounts frame, the reader's own default, Claude Code's), the room left across them, whether
+every enabled one needs a login, and how many are enabled."""
 
 ReleaseCheck = Callable[[], updates_service.Offer | None]
 """What the ⬆ row asks whether a newer aisquare is out: ``updates.check_for_release`` in
@@ -375,6 +401,21 @@ FOLDED_SWEEP_SECONDS = 30.0
 panes that died there are ended (:func:`_read_fleet`'s ``sweep_folded``): a frame reads only
 what it shows (#83), and the view left behind another no longer keeps its folded project read
 (rlx#557). A read that fails does not count (:meth:`FleetApp._fleet_read`): the next one sweeps."""
+POWER_SAVER_WORKER = "power-saver-tick"
+"""The thread worker that takes power saver's tick where no rlx service hosts it (PS1,
+``FleetApp._tick_power_saver``): its own, since a pause waits out its grace and a turn-off
+resumes agents, never inside the frame's read."""
+NET_WORKER = "net-back-tick"
+"""The thread worker that takes the network tick where no rlx service hosts it (NR1,
+``FleetApp._tick_net``): typing a waiting agent's continue takes seconds, never inside the
+frame's read."""
+FLUSH_WORKER = "flush-dns"
+"""The thread worker that runs *Flush DNS* (NR1, ``FleetApp.action_flush_dns``): the system's
+password prompt waits for the person."""
+REVIVE_WORKER = "revive-look"
+"""The thread worker that brings back the agents a signal rlx did not send ended, where no rlx
+service hosts the look (PK1, ``FleetApp._look_for_killed``): a restart takes seconds, never
+inside the frame's read."""
 HEADROOM_WORKER = "sidebar-headroom"
 """The thread worker that reads the status line's headroom (``FleetApp.refresh_headroom``)."""
 HOUSEKEEPING_SECONDS = 30.0
@@ -506,6 +547,19 @@ ACTIVE_ONLY_KEY = "fleet.active_only"
 while only the projects with a live agent are listed, no row while every project is."""
 
 
+def _legend_lines() -> tuple[Text, Text, Text]:
+    """The status line as the ``?`` help shows it, drawn by the line's own function: one
+    agent's accounts (``● Accounts: 3 · 58% left``), then two agents', the first two that have
+    a mark, each with its own figure (``● Accounts: ✻3 58% >_1 70%``) and as their counts
+    alone (``● Accounts: ✻3 >_1``), which is the line where the figures do not fit."""
+    first, second = [each.binary for each in adapters() if each.mark is not None][:2]
+    most = HeadroomSummary(level="good", percent_left=58.0, usable=3)
+    other = [AgentHeadroom(second, HeadroomSummary(level="good", percent_left=70.0, usable=1))]
+    figures = status_line_text(most, name=first, more=other)
+    counts = status_line_text(most, name=first, more=other, width=figures.cell_len - 1)
+    return status_line_text(most, name=first), figures, counts
+
+
 def _binary_of(agent: str | None) -> str:
     """The word the status line names an agent's accounts by: its binary (``claude``,
     ``codex``); ``None`` is the headroom reader's default agent, Claude Code."""
@@ -519,6 +573,17 @@ def _ui_state(key: str) -> str | None:
             return store.ui_state(key)
     except Exception:
         return None
+
+
+def _opens_on_the_pick() -> bool:
+    """Whether this start opens on Welcome's repo pick, a project listed or not: the home's
+    first run (ON1, ``services.first_run_mark``), which ends here once an agent has run in the
+    home. ``False`` when the store cannot say: home, as before."""
+    try:
+        with store_session() as store:
+            return first_run_mark.opens_on_the_pick(store)
+    except Exception:
+        return False
 
 
 def _remember_ui_state(key: str, value: str | None) -> None:
@@ -632,21 +697,48 @@ class _FleetRead:
     service: service_host.Hosting | None = None
     """The rlx service of this release among :attr:`asqs`, which hosts what this TUI then
     leaves to it (#32, ``cli.ui.service_client``)."""
-    bell: bool | None = None
-    """``[ui] bell`` as the read found the file (``settings.bell_setting``): silence mode (OA2)
-    turned on or off in another asq on this home reaches this one with the frame
+    silence: settings_service.SilenceSetting | None = None
+    """``[ui] bell`` and ``[ui] critical_while_silenced`` as the read found the file
+    (``settings.silence_setting``): silence mode (OA2), or its critical-only choice (SM1),
+    turned in another asq on this home reaches this one with the frame
     (``FleetApp._follow_bell``). ``None`` when the file could not be read, or the read did not
     ask (a read a test builds): the shown state stands."""
     ui_saves: int | None = None
     """How many times this asq had applied ``[ui]`` of its own (``FleetApp._ui_saves``) when
-    the read began: a save after it is newer than :attr:`bell`, which the frame then leaves
+    the read began: a save after it is newer than :attr:`silence`, which the frame then leaves
     alone. ``None`` for a read on the UI thread, which no save can land inside."""
+    power_saver: PowerSaverSettings | None = None
+    """``[power_saver]`` as the read found the file (PS1), for the sidebar's mark
+    (:func:`_power_saver_frame`); ``None`` when the file could not be read, or the read did not
+    ask (a read a test builds): the mark stays as it is."""
+    power_saver_due: bool = False
+    """Whether this asq takes power saver's tick now (:func:`_power_saver_frame`), in a worker
+    of its own the paint starts (``FleetApp._tick_power_saver``)."""
+    revive_due: bool = False
+    """Whether this asq looks for agents a signal rlx did not send ended now (PK1,
+    :func:`_revive_frame`): no rlx service hosting the look, at most every
+    ``revive.EVERY`` seconds, in a worker the paint starts (``FleetApp._look_for_killed``)."""
+    revive_notice: revive.Notice | None = None
+    """The last batch of killed agents while it is news (``revive.latest_notice``), which asq
+    says once (``FleetApp._say_revived``); ``None`` when there is none, or the read did not ask."""
+    power_saver_saves: int | None = None
+    """How many times this asq had saved power saver's switch (``FleetApp._power_saver_saves``:
+    the bottom bar's toggle, App settings' switch) when the read began: a save after it is newer
+    than :attr:`power_saver`, which the frame then leaves alone, as :attr:`ui_saves` does
+    silence. ``None`` for a read on the UI thread, which no save can land inside."""
     board_seq: int | None = None
     """The newest board event on any board, read in the fleet's session when the star engine
     asked (``star_ask.read_done``); ``None`` when it did not, or the read failed."""
     tasks_done: int = 0
     """How many tasks reached done on any board after the event the star engine asked from:
     its win (ST1, ``star.WIN``)."""
+    net: net_back.NetRecord | None = None
+    """The newest network outage's record (NR1, ``net_back.NetRecord``), read in the fleet's
+    session, for the toast and *Flush DNS*; ``None`` when there was none, or the read did not
+    ask."""
+    net_due: bool = False
+    """Whether this asq takes the network tick now (``FleetApp._tick_net``): no rlx service
+    hosts it (the same pick as the held-back nudges, #32), and a turn failed on the network."""
 
 
 def _read_frame(
@@ -657,10 +749,13 @@ def _read_frame(
     *,
     sweep_folded: bool = False,
     done_after: int | None = None,
+    first: bool = False,
 ) -> _FleetRead:
     """One frame of the sidebar, read on the calling thread: the fleet, then the captain's
     home board and row when the captain is on (``experimental.captain``). ``viewed``,
-    ``scope``, ``sweep_folded`` and ``done_after`` as for :func:`_read_fleet`."""
+    ``scope``, ``sweep_folded`` and ``done_after`` as for :func:`_read_fleet`. The ``first``
+    frame, read on the UI thread (``FleetApp.on_mount``), reads power saver's switch for its
+    mark and never picks its tick: a frame read in a thread does."""
     asqs = _live_asqs()
     service = service_host.hosting(asqs)  # it retries held-back nudges then, not this TUI (#32)
     read = _read_fleet(
@@ -673,7 +768,54 @@ def _read_frame(
         done_after=done_after,
     )
     read = replace(_read_captain(read), captain_asked=True) if captain else read
-    return replace(read, asqs=asqs, service=service, bell=settings_service.bell_setting())
+    power_saver, due = _power_saver_frame(enforce=service is None and not first)
+    revive_due, notice = _revive_frame(enforce=service is None and not first)
+    return replace(
+        read,
+        asqs=asqs,
+        service=service,
+        silence=settings_service.silence_setting(),
+        power_saver=power_saver,
+        power_saver_due=due,
+        revive_due=revive_due,
+        revive_notice=notice,
+    )
+
+
+def _revive_frame(*, enforce: bool) -> tuple[bool, revive.Notice | None]:
+    """Whether this asq looks for killed agents now (PK1), and the last batch's notice. The look
+    is the rlx service's (``service_host.RevivePart``); with none hosting it, an asq takes it,
+    the same pick as the held-back nudges and power saver (#32), at most once every
+    ``revive.EVERY`` seconds in this process (:func:`revive.tui_look_due`), and only when the
+    store holds a killed agent to look at (``revive.worth_a_look``): no worker and no read
+    otherwise. Not on Windows, where rlx runs no agents. Never raises."""
+    due = False
+    if enforce and sys.platform != "win32":
+        with contextlib.suppress(Exception):
+            due = revive.tui_look_due() and revive.worth_a_look()
+    notice: revive.Notice | None = None
+    with contextlib.suppress(Exception):
+        notice = revive.current_notice()
+    return due, notice
+
+
+def _power_saver_frame(*, enforce: bool) -> tuple[PowerSaverSettings | None, bool]:
+    """``[power_saver]`` for the frame (:attr:`_FleetRead.power_saver`), ``None`` when the file
+    could not be read; and whether this asq takes its tick now. With ``enforce``, no rlx
+    service hosting it (the same pick as the held-back nudges, #32): at most one every
+    ``power_saver.TICK_SECONDS``, and none while it is off with nothing left to undo
+    (``power_saver.tui_tick_due``). Only decided here: the tick runs in a worker of its own
+    (``FleetApp._tick_power_saver``). Not on Windows, where rlx runs no agents. Never raises."""
+    settings = settings_service.power_saver_setting()
+    if settings is None:
+        return None, False
+    due = False
+    if enforce and sys.platform != "win32":
+        from aisquare.services import power_saver  # lazy: only a frame with no service ticks
+
+        with contextlib.suppress(Exception):
+            due = power_saver.tui_tick_due(settings)
+    return settings, due
 
 
 def _live_asqs() -> tuple[instances.Instance, ...] | None:
@@ -752,6 +894,9 @@ def _read_fleet(
             if done_after is not None:
                 with contextlib.suppress(Exception):  # the star's look is never the frame's
                     board_seq, tasks_done = read_done(store, done_after)
+            # NR1: the outage's record, and whether this asq ticks it (one read each).
+            net = net_back.read_net_record(store)
+            net_due = nudges and net_back.tick_due(store, net)
     except Exception as exc:  # the store is briefly unavailable — keep what is shown
         return _FleetRead(capturing, error=f"{type(exc).__name__}: {exc}")
     many = fleet_service.list_agents_many(listings)
@@ -788,7 +933,17 @@ def _read_fleet(
         fleet_paused=fleet_paused,
         board_seq=board_seq,
         tasks_done=tasks_done,
+        net=net,
+        net_due=net_due,
     )
+
+
+def net_toast(
+    state: str, platform: str = sys.platform, host: str = netcheck.API_HOST
+) -> str | None:
+    """The app's toast for an outage's ``state`` (NR1, ``netcheck.said``), the stale one naming
+    ``host`` and, where rlx has *Flush DNS*, where it is, once; none behind a proxy."""
+    return netcheck.said(state, platform, host, flush=f"Press F1 and choose {netcheck.FLUSH_LABEL}")
 
 
 def _why_unread(exc: BaseException) -> str:
@@ -800,8 +955,8 @@ def _why_unread(exc: BaseException) -> str:
 
 
 def _folded(projects: list[ProjectInfo], groups: list[ProjectGroup]) -> set[str]:
-    """The projects a collapsed group hides: its members, bar the pinned ones, which the
-    Pinned section shows (``project_groups.arrange``)."""
+    """The projects a collapsed group hides: its members, bar the pinned ones, which the list
+    shows first, with the other pinned rows (``project_groups.arrange``)."""
     collapsed = {group.id for group in groups if group.collapsed}
     return {p.id for p in projects if p.pinned_at is None and p.group_id in collapsed}
 
@@ -868,6 +1023,10 @@ AGENT_STATE_WORDS: dict[str, str] = {
 """What each mark in ``sidebar.STATE_CHIP`` means, for the help (Q10). A state with no words
 here is named as itself, so a mark added there is still explained."""
 
+SUSPENDED_SAID = "suspended: it reads nothing until the Resume under its pane continues it"
+"""What the help says of ``icons.SUSPENDED_ICON``, the mark of an agent stopped (CZ1), which is
+no state of ``sidebar.STATE_CHIP``."""
+
 
 class ShellFooter(Footer):
     """The footer, with ``?`` first wherever the focus is (Q9 of the UX audit).
@@ -885,15 +1044,29 @@ class ShellFooter(Footer):
     palette's key is 101 cells, so at exactly 100 the key covered ``r refresh``'s padding (the
     tester of #553, round 3): the footer is narrow up to and including 100 columns."""
 
+    QUIT_MENU_FROM = 120
+    """Columns from which the footer lists ``Q quit…`` (QR1's quit menu): the padded row with
+    it and the palette's key is about 111 cells, so under 120 it is left out, where it would
+    push ``r refresh`` off at 80 and under the palette's key at 101. ``Q`` works at every
+    width, and the help and the palette list it."""
+
+    _quit_menu_shown = True
+
     def on_resize(self, event: events.Resize) -> None:
         narrow = event.size.width < self.NARROW_BELOW
         self.compact = narrow
-        if self.show_command_palette == narrow:
+        quit_menu = event.size.width >= self.QUIT_MENU_FROM
+        if self.show_command_palette == narrow or self._quit_menu_shown != quit_menu:
             self.show_command_palette = not narrow
+            self._quit_menu_shown = quit_menu
             self.call_after_refresh(self.recompose)
 
     async def recompose(self) -> None:
         await super().recompose()
+        if not self._quit_menu_shown:
+            for key in list(self.query_children(FooterKey)):
+                if key.action == "quit_menu":
+                    await key.remove()
         helps = [key for key in self.query_children(FooterKey) if key.action == "help"]
         if helps and self.children and self.children[0] is not helps[0]:
             self.move_child(helps[0], before=0)
@@ -928,6 +1101,27 @@ class HelpScreen(ModalScreen[None]):
     )
     """On macOS, after ``drag``: the copy and paste keys a Mac has. Terminal.app and iTerm2
     keep ⌘C as their own Copy, so it never reaches asq; ⌘V does, as a bracketed paste."""
+
+    PROMPT_KEYS: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("ctrl+j", "a new line in an agent's prompt; Enter sends it"),
+        ("ctrl+z", "undo your last edit in an agent's prompt"),
+        ("alt+← alt+→", "back or forward a word in an agent's prompt"),
+    )
+    """Before ``wheel``: the keys that put a new line in an agent's prompt, undo an edit in it
+    and move in it by a word. A terminal without the kitty keyboard protocol sends shift+Enter
+    as a plain Enter, which sends the prompt; ctrl+j is the new line every terminal sends
+    (``core.keys``). ctrl+z sends the agent's own undo key, never the byte that would suspend
+    it (CZ1, ``TerminalPane``); the sidebar's ctrl+z is its own, beside ``u``."""
+
+    MAC_PROMPT_KEYS: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("ctrl+j ⌥⏎", "a new line in an agent's prompt; Enter sends it"),
+        ("⌥⏎", "needs Use Option as Meta key in Terminal.app's Settings"),
+        ("ctrl+z", "undo your last edit in an agent's prompt"),
+        ("⌥← ⌥→", "back or forward a word in an agent's prompt"),
+    )
+    """:data:`PROMPT_KEYS` on a Mac: Option+Enter is a new line too, once Terminal.app's
+    Option sends ``ESC CR`` (``cli.ui.alt_enter``); without its Meta setting the key is a
+    plain Enter. Its Option+←/→ need nothing: its keyboard profile sends ``ESC b``/``ESC f``."""
 
     def __init__(
         self,
@@ -994,6 +1188,7 @@ class HelpScreen(ModalScreen[None]):
                 f"under {Panes.ONE_PANE_BELOW} columns, one side shows: switch to the other "
                 "(or click the bar on top)",
             ),
+            *(self.MAC_PROMPT_KEYS if mac_keyboard() else self.PROMPT_KEYS),
             ("wheel", "scroll an agent pane; shift/alt+PgUp/PgDn too, shift+Home/End"),
             ("drag", "select text in a pane (double-click: a word) — copied on release"),
             *(self.MAC_COPY_KEYS if mac_keyboard() else ()),
@@ -1027,6 +1222,7 @@ class HelpScreen(ModalScreen[None]):
             ),
             ("F1", "command palette"),
             ("q", "quit — from the sidebar; inside a pane every key goes to the agent"),
+            ("Q", "quit rlx, quit rlx and stop agents, or restart agents — from the sidebar"),
             ("?", "this help — from anywhere but an agent's pane"),
         ):
             text.append(f"  {key:<11}", style="bold cyan")
@@ -1039,6 +1235,12 @@ class HelpScreen(ModalScreen[None]):
             # By cells, as the keys above line up: every mark is one (``ui.icons``, IC1).
             text.append(" " * max(1, 11 - cell_len(mark)))
             text.append(f" {AGENT_STATE_WORDS.get(state, state)}\n")
+        # Not a state: an agent stopped beside its state (CZ1), drawn in paused's ink as its
+        # row draws it (``sidebar.row_mark``).
+        text.append("  ")
+        text.append(icons.SUSPENDED_ICON, style=STATE_CHIP["paused"][1])
+        text.append(" " * max(1, 11 - cell_len(icons.SUSPENDED_ICON)))
+        text.append(f" {SUSPENDED_SAID}\n")
         text.append(f"\n{self.board_heading()}\n", style="bold")
         text.append_text(board_help(mark_style=mark_style))
         text.append(f"\nAccounts ({icons.SETTINGS_NAME} ▸ Accounts)\n", style="bold")
@@ -1057,11 +1259,31 @@ class HelpScreen(ModalScreen[None]):
         text.append(icons.SOUND_OFF_ICON, style="strike dim")
         text.append(" struck\n")
         text.append("              through: no bell and no needs-you dots; another click, off\n")
+        text.append("              (App settings ▸ Display can keep critical needs showing)\n")
+        # Power saver's quick toggle (QT1), just before silence's: muted while off, lit in the
+        # theme's accent (and bold) while on, as drawn there. Not on native Windows, where rlx
+        # runs no agents and the toggle is not shown.
+        if sys.platform != "win32":
+            power = icons.POWER_SAVER_ICON
+            text.append(f"  {power}", style="bold cyan")
+            text.append(" " * max(1, 11 - cell_len(power)))
+            text.append(f" power saver, just before {icons.SOUND_ON_ICON}: one click turns it on, ")
+            text.append(power, style="bold")
+            text.append(" lit:\n")
+            text.append("              agents kept under its limits; another click, off\n")
+            text.append("              (App settings ▸ Display can hide it)\n")
         text.append(f"\nThe line under {icons.SETTINGS_NAME}", style="bold")
         text.append(" (a click on it opens Accounts)\n", style="dim")
-        # The line's own words (Q8), as the sidebar draws them.
-        text.append("  ● Claude: 3 accounts · 58% left\n", style="bold cyan")
-        text.append("     the usable Claude accounts and the room LEFT across them; the dot:\n")
+        # The line's own words (Q8), as the sidebar draws them: its own function's. Native
+        # Kimi Code off, the line is 0.10.5's, a line an agent, and so is this (KM1).
+        one_line = experimental.kimi_enabled()
+        if one_line:
+            one, by_agent, counts = (line.plain for line in _legend_lines())
+            text.append(f"  {one}\n", style="bold cyan")
+            text.append("     one agent's usable accounts and the room LEFT across them:\n")
+        else:
+            text.append("  ● Claude: 3 accounts · 58% left\n", style="bold cyan")
+            text.append("     the usable Claude accounts and the room LEFT across them; the dot:\n")
         text.append("     each account 100 - max(session % used, week % used), averaged —\n")
         text.append("     ")
         # The line's own dots, so the legend paints exactly what the line does.
@@ -1082,9 +1304,22 @@ class HelpScreen(ModalScreen[None]):
         text.append("●", style=RED)
         text.append(" and ⚠ — accounts that need a login (signed out, token expired or refused);\n")
         text.append("     the dot is red when every enabled account needs one\n")
-        text.append("  ● Codex: 1 account · 70% left\n", style="bold cyan")
-        text.append("     another agent's accounts (Codex's), read the same way, on a line\n")
-        text.append("     of their own under the first\n")
+        if not one_line:
+            text.append("  ● Codex: 1 account · 70% left\n", style="bold cyan")
+            text.append("     another agent's accounts (Codex's), read the same way, on a line\n")
+            text.append("     of their own under the first\n")
+            text.append("\nEsc closes this", style="dim")
+            return text
+        text.append(f"  {by_agent}\n", style="bold cyan")
+        text.append("     more than one agent's accounts: each agent's count and its own room\n")
+        text.append("     left under its mark, never one figure for two agents' quotas; the\n")
+        text.append("     dot is the agent's with the least room left\n")
+        text.append(f"  {counts}\n", style="bold cyan")
+        text.append("     the counts alone, where the figures do not fit (the line's hover\n")
+        text.append("     says them); one count with Display ▸ Agent marks off\n")
+        text.append("  ~58%", style="bold cyan")
+        text.append("  an old figure: the last reading of an account whose token has\n")
+        text.append("     expired, which its next session renews; it still counts\n")
         text.append("\nEsc closes this", style="dim")
         return text
 
@@ -1295,7 +1530,14 @@ class Panes(Horizontal):
         elif isinstance(pane, TerminalPane):
             target = pane
         else:
-            target = next((w for w in screen.focus_chain if view in w.ancestors_with_self), None)
+            # A view may name its first stop (App settings: its tabs, under Search settings);
+            # else the first that takes the keyboard, top to bottom.
+            first = getattr(view, "first_stop", None)
+            target = (
+                first
+                if isinstance(first, Widget) and first.focusable
+                else next((w for w in screen.focus_chain if view in w.ancestors_with_self), None)
+            )
         screen.set_focus(target)
 
     def _side_of(self, focused: Widget | None) -> DOMNode | None:
@@ -1375,7 +1617,8 @@ class Panes(Horizontal):
         page's count too: it may be shown on the faded side. A side holds a handful
         of them, not the sidebar's hundreds of rows.
 
-        And the side's highlighted row (``Activatable.selected``, one at most), when the
+        And the side's highlighted row and its line (``sidebar.KEYBOARD_STYLED``: one row at
+        most, and a card's header or the Settings bar it is drawn across, SB1), when the
         keyboard comes or goes: it is a coloured bar while its side holds the keyboard
         (R16, #149), and the restyle of ``side`` alone never reached it either.
         """
@@ -1389,7 +1632,7 @@ class Panes(Horizontal):
         if fades:
             nodes += [b for b in side.query(Button) if b.variant in FADE_RELABELLED]
         if moves:
-            nodes += list(side.query("Activatable.selected"))
+            nodes += list(side.query(KEYBOARD_STYLED))
         self.app.stylesheet.update_nodes(nodes)
         if fades:
             for widget in side.walk_children(Widget):
@@ -1621,6 +1864,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # Its own action: live wherever focus is, but an agent's pane (`check_action`), where
         # `q` and `w` stay the sidebar's (the validator's F15).
         Binding("ctrl+q", "quit_anywhere", "quit", show=False),
+        # The ways out (QR1): quit, quit and stop agents, restart agents. `q` keeps its meaning.
+        Binding("Q", "quit_menu", "quit…", key_display="Q"),
         Binding("w", "welcome", "welcome"),
         Binding("home", "home", "home", show=False),
         Binding("plus", "add_project", "add project", key_display="+"),
@@ -1634,6 +1879,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
     SIDEBAR_ACTIONS: ClassVar[frozenset[str]] = frozenset(
         {
             "quit",
+            "quit_menu",
             "pick_theme",
             "remote_panel",
             "refresh_now",
@@ -1664,6 +1910,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         scope: Collection[str] | None = None,
         sharing: usage_sharing.Sharing | None = None,
         star: bool = False,
+        bring_back: Callable[..., object] | None = None,
     ) -> None:
         super().__init__()
         register_themes(self)  # rlx, offered and restored like every built-in theme
@@ -1718,6 +1965,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._star = StarAsk(self) if star else None
         """The star engine (ST1, ``cli.ui.star_ask``): the asq a person opens has it
         (``run_ui``); an app a test builds has none unless it asks, so no test asks ``gh``."""
+        self._share = ShareAsk(self) if star else None
+        """*Your week* pointed out (SHR1, ``cli.ui.share_ask``), in the asq a person opens alone, as
+        the star's: never both in one run."""
         self._service_start = service_start
         """Asked once, at the start: start rlx's service when it is meant to run and none does
         (:meth:`_start_the_service`). ``None`` in an app a test builds without one."""
@@ -1725,6 +1975,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """The newer release the ⬆ row offers; ``None`` while none is (``check_release``)."""
         self.after_update = after_update
         """Opened by ``upgrade --one-click``: reattach the agents the press recorded."""
+        self._bring_back = bring_back
+        """Asked once, at the start, off the UI thread: bring back the agents a *Quit rlx and
+        stop agents* stopped (``quit_choices.bring_back_waiting``, QR1). ``None`` in an app
+        a test builds without one."""
         self._release_asked_at = 0.0
         """When the release check was last asked (``time.monotonic``): the housekeeping tick
         asks again once ``updates.ASK_EVERY_SECONDS`` have passed (:meth:`_housekeeping`)."""
@@ -1775,6 +2029,18 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._headroom = headroom
         self.headroom_seconds = headroom_seconds
         self._headroom_worker: Worker[list[_AgentHeadroomRead]] | None = None
+        self._power_saver_worker: Worker[object] | None = None
+        self._net_worker: Worker[object] | None = None
+        self._net: net_back.NetRecord | None = None
+        """The newest outage's record (NR1), as the last frame read it."""
+        self._net_said: set[tuple[str, str]] = set()
+        """Each outage's states (episode, state) this asq has toasted: once each."""
+        self._revive_worker: Worker[object] | None = None
+        self._revive_said: set[str] = set()
+        """The batches of killed agents this asq has said, each as what became of it
+        (``revive.Notice.said_as``, ``FleetApp._say_revived``)."""
+        self._opened_at = datetime.now(UTC)
+        """When this asq started: a batch from before it is not news to say."""
         """The headroom read in flight, or the last one; only one runs at a time."""
         self._headroom_owed = False
         """A headroom read was asked for while one ran: read once more after it."""
@@ -1797,6 +2063,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.bind(self.escape_key, "switch_pane", description="switch side", show=False)
         ui = settings_service.ui_settings()
         icons.draw_style(ui.icons)  # the person's set of marks (IC1), before anything is drawn
+        self._power_saver_saves = 0
+        """How many times this asq has saved power saver's switch (QT1: the bottom bar's toggle,
+        App settings' switch): a fleet read begun before is older than the save
+        (:attr:`_FleetRead.power_saver_saves`), and its frame shows nothing of power saver."""
         self._ui_saves = 0
         """How many times this asq has applied ``[ui]`` of its own (``UiSettingsChanged``: the
         silence toggle, App settings' saves, reloads and resets). A fleet read notes it as it
@@ -1806,6 +2076,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """``[ui]`` as the shell last applied it: Display's switches (R17) are applied again only
         where a re-read changed them, so a board's ``a`` held is not undone by an unrelated
         save."""
+        self._ringing_for_a_need = False
+        """Set while :meth:`need_bell` rings, so :meth:`bell` lets it through silence's
+        critical-only choice (SM1)."""
         self.always_show_project_path = ui.always_show_project_path
         """``[ui] always_show_project_path``, read once at the start and again when App
         settings saves, reloads or resets (``UiSettingsChanged``) — never on the refresh tick,
@@ -1924,7 +2197,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # The first frame is read here, on the UI thread, before anything is drawn: there
         # is nothing on screen yet for the read to hold up, and what was open last time is
         # reopened from it below. Every frame after it is read in a thread (`refresh_data`).
-        self._paint_fleet(_read_frame(self.show_captured, self.captain_on, scope=self.scope))
+        # Power saver's tick is never picked here (``first``), let alone run: a frame read in
+        # a thread picks it, and a worker of its own runs it.
+        self._paint_fleet(
+            _read_frame(self.show_captured, self.captain_on, scope=self.scope, first=True)
+        )
         self.set_interval(self.refresh_seconds, self.refresh_data)
         # The status line's headroom is the usage cache's, on its own slow clock: never
         # on the two-second tick, which would ask the network as often as it went stale.
@@ -1935,7 +2212,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.set_interval(self.headroom_seconds, self.refresh_headroom)
         # Home at start (L1 of the UX audit): the last-used project's Manager tab, or Welcome
         # while no project is listed. The doctor runs ONCE at start, about that project.
-        home = self.home_project()
+        # A home's first run (ON1) opens on Welcome's repo pick even with the installer's
+        # repo listed: the first screen asks for the first repo to work on.
+        home = None if _opens_on_the_pick() else self.home_project()
         if home is not None:
             self.doctor_scope = home
             self.call_later(self.go_home)
@@ -1953,9 +2232,15 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # hourly ask (`services.updates`).
         if self.after_update:
             self._reattach()
+        if self._bring_back is not None:
+            from aisquare.cli.ui import quit_menu
+
+            quit_menu.start_bring_back(self, self._bring_back)
         self._say_restart_after_update()
         if self._star is not None:
             self._star.star_opened()  # its good moments, from here on (ST1)
+        if self._share is not None:
+            self._share.share_opened()
         if self._release_check is not None:
             self.check_release()
         if self._remote is not None:
@@ -1995,6 +2280,156 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if self._remote is None:
             raise AttributeError("remote: Remote is off")
         return self._remote
+
+    def on_power_saver_shown(self, event: PowerSaverShown) -> None:
+        """App settings' power saver switch (PS1): the sidebar's mark and the bottom bar's
+        toggle (QT1) follow it at once. Counted (:attr:`_power_saver_saves`): a fleet read begun
+        before it is older than it."""
+        self._power_saver_saves += 1
+        self.sidebar.show_power_saver(event.settings)
+
+    def on_power_saver_toggled(self, event: PowerSaverToggled) -> None:
+        """The bottom bar's power saver toggle (QT1): power saver turned the way the click asks,
+        through the switch App settings' and the tray's turn (``settings.set_power_saver``), with
+        the limits App settings holds, and said for a moment. Whichever rlx holds power saver's
+        tick (this asq, another, the rlx service) acts on it at its next one. Refused, from a
+        fleet agent's environment (the switch is the owner's) or by a config that will not read
+        or be written, nothing changes, a toast says why, and the toggle shows the file again."""
+        event.stop()
+        try:
+            settings = settings_service.set_power_saver(event.on)
+        except settings_service.NotTheOwners as exc:  # an asq in an agent's shell (PS1)
+            self._power_saver_refused(str(exc))
+        except OSError as exc:  # the person's filesystem saying no
+            self._power_saver_refused(
+                f"could not write the config — power saver is left as it was: {exc}"
+            )
+        except Exception as exc:  # a config.toml that will not read: nothing written
+            self._power_saver_refused(f"config unreadable — power saver is left as it was: {exc}")
+        else:
+            self._power_saver_saves += 1
+            self.sidebar.show_power_saver(settings)
+            for view in self.query(AppSettingsView):  # its switch now, not at its file read
+                view.follow_power_saver(settings)
+            self.notify(power_saver_said(settings), timeout=4, markup=False)
+
+    def _power_saver_refused(self, why: str) -> None:
+        """The toggle's click changed nothing: said, and the toggle shows the file again."""
+        self.notify(why, severity="warning", timeout=8, markup=False)
+        shown = settings_service.power_saver_setting()
+        if shown is not None:
+            self.sidebar.show_power_saver(shown)
+
+    def _tick_power_saver(self, settings: PowerSaverSettings) -> None:
+        """Power saver's tick, where no rlx service hosts it (PS1), in a thread worker of its
+        own (:data:`POWER_SAVER_WORKER`): a pause waits out its grace and a turn-off resumes
+        agents, which never hold up the sidebar's read. None while one still runs; a tick
+        that fails is the next one's to try."""
+        running = self._power_saver_worker
+        if running is not None and not running.is_finished:
+            return
+        from aisquare.services import power_saver  # lazy: only an asq with no service ticks
+
+        self._power_saver_worker = self.run_worker(
+            functools.partial(power_saver.tick_power_saver, settings=settings, by="asq"),
+            name=POWER_SAVER_WORKER,
+            group=POWER_SAVER_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
+
+    def _tick_net(self) -> None:
+        """The network tick (NR1, ``net_back.tick_net_back``), where no rlx service hosts it, in a
+        thread worker of its own (:data:`NET_WORKER`): typing a waiting agent's continue takes
+        seconds. None while one still runs."""
+        running = self._net_worker
+        if running is not None and not running.is_finished:
+            return
+        self._net_worker = self.run_worker(
+            net_back.tick_net_back,
+            name=NET_WORKER,
+            group=NET_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
+
+    def _look_for_killed(self) -> None:
+        """The look for agents a signal rlx did not send ended (PK1,
+        ``revive.look_for_killed``), where no rlx service hosts it, in a thread worker of its
+        own (:data:`REVIVE_WORKER`): a restart takes seconds, which never hold up the sidebar's
+        read. None while one still runs; a look that fails is the next one's to try."""
+        running = self._revive_worker
+        if running is not None and not running.is_finished:
+            return
+        self._revive_worker = self.run_worker(
+            revive.look_for_killed,
+            name=REVIVE_WORKER,
+            group=REVIVE_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
+
+    def _follow_net(self, record: net_back.NetRecord | None) -> None:
+        """An outage as the frame read it (NR1): each state toasted once an outage (offline, then
+        stale), and "back" only after one of them was; *Flush DNS* in the palette while stale."""
+        self._net = record
+        if record is None or record.state is None:
+            return
+        key = (record.episode, record.state)
+        if key in self._net_said:
+            return
+        if record.state == netcheck.OK:
+            if not any(episode == record.episode for episode, _ in self._net_said):
+                return  # never said it was down: nothing to say it is back
+        elif not record.open:
+            return
+        said = net_toast(record.state, host=record.stale_host)
+        if said is None:
+            return
+        self._net_said.add(key)
+        back = record.state == netcheck.OK
+        self.notify(said, severity="information" if back else "warning", timeout=8 if back else 20)
+
+    def action_flush_dns(self) -> None:
+        """*Flush DNS* (NR1), from the command palette while the Mac still remembers the API as
+        not found: the system's password prompt, then the check again, said in a toast."""
+        self.run_worker(
+            self._flush_dns,
+            name=FLUSH_WORKER,
+            group=FLUSH_WORKER,
+            thread=True,
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    def _flush_dns(self) -> None:
+        flushed = netcheck.flush_dns()
+        if not flushed.ok:
+            self.call_from_thread(self.notify, flushed.said, severity="warning", timeout=10)
+            return
+        found = net_back.check_after_flush()
+        self.call_from_thread(self._flushed, found)
+
+    def _flushed(self, found: net_back.FlushCheck) -> None:
+        back = found.state in netcheck.SETTLED
+        if self._net is not None and back:
+            self._net_said.add((self._net.episode, netcheck.OK))  # said here: no second "back"
+        self.notify(
+            netcheck.after_flush_said(found.state, host=found.host),
+            severity="information" if back else "warning",
+            timeout=10,
+        )
+
+    def _say_revived(self, notice: revive.Notice) -> None:
+        """A batch of killed agents rlx brought back, said once (PK1): ``9 agents were killed at
+        11:01; rlx brought them back.`` Not one from before this asq started, which the person
+        could not have missed here; one that leaves an agent for the person as a warning."""
+        if notice.said_as in self._revive_said or notice.at < self._opened_at:
+            return
+        self._revive_said.add(notice.said_as)
+        whole = not notice.left and notice.back >= notice.killed
+        severity: SeverityLevel = "information" if whole else "warning"
+        self.notify(notice.in_words(), severity=severity, timeout=10, markup=False)
 
     async def on_remote_switched(self, event: RemoteSwitched) -> None:
         """Settings' *Remote* box (#46): all that :attr:`remote_on` gates, at once, with no
@@ -2252,6 +2687,21 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return True
         return focused is sidebar or sidebar in focused.ancestors
 
+    def on_enter(self, event: events.Enter) -> None:
+        self._mouse_moved(event.node)
+
+    def on_leave(self, event: events.Leave) -> None:
+        self._mouse_moved(event.node)
+
+    def _mouse_moved(self, node: DOMNode) -> None:
+        """Each crossing of the mouse, anywhere (``Enter`` and ``Leave`` bubble here), passed on
+        to the settings pages shown (``settings_kit.mouse_moved``, SU2): Textual sends a greyed
+        control neither, so a page hears the mouse reach one from outside it only this way.
+        Until a settings page opens, its kit is not loaded, and there is no page to tell."""
+        kit = sys.modules.get("aisquare.cli.ui.settings_kit")
+        if kit is not None:
+            kit.mouse_moved(self, node)
+
     def on_escape_to_sidebar(self, event: EscapeToSidebar) -> None:
         self.sidebar.focus()
 
@@ -2354,11 +2804,23 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def get_system_commands(self, screen: Screen[Any]) -> Iterable[SystemCommand]:
         yield from super().get_system_commands(screen)
+        yield SystemCommand(
+            "Quit…",
+            "Quit rlx, quit rlx and stop agents, or restart agents (Q)",
+            self.action_quit_menu,
+        )
         if self.remote_on:
             yield SystemCommand(
                 "Remote control",
                 "Remote on/off, link + QR, password, devices (R)",
                 self.action_remote_panel,
+            )
+        if self._net is not None and self._net.stale and netcheck.can_flush():
+            yield SystemCommand(
+                netcheck.FLUSH_LABEL,
+                f"Forget the 'not found' {netcheck.computer()} remembers for {self._net.stale_host}"
+                + (" (asks for your password)" if sys.platform == "darwin" else ""),
+                self.action_flush_dns,
             )
 
     def watch_theme(self, theme_name: str) -> None:
@@ -2504,6 +2966,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._fleet_viewed = self._viewed_projects()  # asked here, on the UI thread
         sweep = self._fleet_since - self._folded_swept_at >= FOLDED_SWEEP_SECONDS
         saves = self._ui_saves  # [ui] as this asq applied it when the read begins (OA2)
+        power_saves = self._power_saver_saves  # and power saver's switch (QT1)
         done_after = None if self._star is None else self._star.done_after()  # ST1's win
         self._fleet_worker = self.run_worker(
             lambda: replace(
@@ -2516,6 +2979,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                     done_after=done_after,
                 ),
                 ui_saves=saves,
+                power_saver_saves=power_saves,
             ),
             name=FLEET_WORKER,
             group=FLEET_WORKER,
@@ -2594,7 +3058,24 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         after a wait (738d5594). ``None`` (the first frame, which no call asked for) asks."""
         sidebar = self.sidebar
         self.capturing = read.capturing
-        self._follow_bell(read.bell, read.ui_saves)  # before the frame's rows can ring (OA2)
+        self._follow_bell(read.silence, read.ui_saves)  # before the frame's rows can ring (OA2)
+        # A read begun before this asq's own save of power saver's switch (QT1: the toggle, App
+        # settings' switch) is older than the save: its frame shows nothing of power saver, and
+        # skips a tick it found due too, which then comes at most power_saver.TICK_SECONDS (5 s)
+        # later (tui_tick_due spent its slot on the stale read), never with the stale switch.
+        stale = read.power_saver_saves not in (None, self._power_saver_saves)
+        if read.power_saver is not None and not stale:  # PS1: its mark, read beside the store
+            sidebar.show_power_saver(read.power_saver)
+            if read.power_saver_due:
+                self._tick_power_saver(read.power_saver)
+        if read.error is None:  # NR1: an outage's toast and Flush DNS, and its tick
+            self._follow_net(read.net)
+            if read.net_due:
+                self._tick_net()
+        if read.revive_due:
+            self._look_for_killed()
+        if read.revive_notice is not None:
+            self._say_revived(read.revive_notice)
         if read.asqs is not None:  # read beside the store, so said whatever the store said
             mine = instances.this_instance()
             sidebar.show_instances(read.asqs, None if mine is None else mine.id)
@@ -2647,6 +3128,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._feed_open_views(self.snapshot)
         if self._star is not None:  # a win or a calm moment, from this frame (ST1)
             self._star.star_frame(agents, read.board_seq, read.tasks_done)
+        if self._share is not None:  # a calm moment, for Your week's card (SHR1)
+            self._share.share_frame(agents)
         if self._views_stopped_off_screen():
             self.call_later(self._remove_views_left)
         if asked is None or self._accounts_began < asked:
@@ -2778,9 +3261,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             by_agent.setdefault(status.account.agent, []).append(status)
         read_headroom = self._headroom
 
-        def tally(statuses: list[ClaudeAccountStatus] | None) -> tuple[HeadroomSummary, bool]:
+        def tally(
+            statuses: list[ClaudeAccountStatus] | None,
+        ) -> tuple[HeadroomSummary, bool, int]:
             if statuses is None:
-                return read_headroom(None), False
+                return read_headroom(None), False, 0
             summary = read_headroom([status.account for status in statuses])
             enabled = [s for s in statuses if not s.account.disabled]
             signed_out = sum(1 for s in enabled if not s.signed_in)
@@ -2789,11 +3274,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 summary = summary.model_copy(update={"needs_login": needs})
             # Every enabled slot needs a login — the one case the dot is red for want of
             # one; an unreadable slot beside a signed-out one is grey with the ⚠ (N2).
-            return summary, bool(enabled) and summary.needs_login >= len(enabled)
+            return summary, bool(enabled) and summary.needs_login >= len(enabled), len(enabled)
 
         def read() -> list[_AgentHeadroomRead]:
-            # One dot per agent, each over its own accounts: a Codex account's room is
-            # nothing to a Claude Code agent, and the frame lists Claude Code's first.
+            # One read per agent, each over its own accounts (its usage is its own to ask
+            # for), and the frame lists Claude Code's first. The line counts them together.
             if not by_agent:
                 return [(None, *tally(None))]
             return [(agent, *tally(statuses)) for agent, statuses in by_agent.items()]
@@ -2811,19 +3296,26 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         then make the read that was owed while it ran, if one was."""
         result = event.worker.result
         if event.state is WorkerState.SUCCESS and isinstance(result, list) and result:
-            (agent, summary, every_needs_login), *others = result
+            (agent, summary, every_needs_login, _enabled), *others = result
+            if others and experimental.kimi_enabled():
+                # One line counts every agent's accounts: its dot is red only when every
+                # enabled account of every agent needs a login (N2, over them all). Off
+                # (KM1), a line an agent, each dot over its own as in 0.10.5.
+                enabled = sum(count for *_, count in result)
+                needs = sum(read.needs_login for _, read, _, _ in result)
+                every_needs_login = bool(enabled) and needs >= enabled
             # The per-account session use rides this read to the agent rows and every open
             # info line, every agent's accounts, each by agent and number (#106: by number
             # alone, a Codex account in a Claude Code account's number took the other's
             # figure); the views never read usage themselves, and the two-second tick never
             # asks for it. Asked of the switcher that holds the views, as `_forget_views` does,
             # whatever screen is on top (review of #267, 2).
-            self.session_usage = accounts_service.limit_by_account((a, s) for a, s, _ in result)
+            self.session_usage = accounts_service.limit_by_account((a, s) for a, s, *_ in result)
             self.sidebar.show_headroom(
                 summary,
                 every_needs_login=every_needs_login,
                 name=_binary_of(agent),
-                more=[AgentHeadroom(_binary_of(a), s, every) for a, s, every in others],
+                more=[AgentHeadroom(_binary_of(a), s, every) for a, s, every, _ in others],
                 usage=self.session_usage,
             )
             self._show_usage_in_views()
@@ -2865,7 +3357,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             from aisquare.cli.ui.views.welcome import WelcomeView
 
             for welcome in content.query_children(WelcomeView):
-                welcome.note_frame()  # shown or not: what step 3's refusals were about stands
+                welcome.note_frame()  # shown or not: the manager the pick started opens
         for agent_view in content.query_children(AgentView):
             fresh = snapshot.agent(agent_view.status.agent.project_id, agent_view.status.agent.id)
             if fresh is not None and fresh != agent_view.status:
@@ -3066,6 +3558,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """
         if not self.is_running:
             return
+        if _opened(QUIT_MENU_MODULE):
+            from aisquare.cli.ui import quit_menu
+
+            if quit_menu.worker_done(self, event):
+                return
         if event.worker.name == PROJECT_REMOVE_WORKER:
             self._project_removal(event)
             return
@@ -3926,16 +4423,18 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             )
             ask_first(self, restart_box, lambda: self._menu_start(agent, RESTART))
 
-    def _menu_start(self, agent: FleetAgent, kind: str) -> None:
+    def _menu_start(
+        self, agent: FleetAgent, kind: str, *, press: fleet_service.PersonsPress | None = None
+    ) -> None:
         """One pause or restart of ``agent`` at a time from its menu: a second press while the
-        first runs does nothing."""
+        first runs does nothing. ``press``: a *Spawn anyway* over the hold of a restart (AD1)."""
         if agent.id in {row.id for row in self._menu_actions.values()}:
             return
         group = f"agent-menu-{agent.id}"
         worker = (
             start_pause(self, agent, group=group)
             if kind == AGENT_PAUSE
-            else start_restart(self, agent, group=group)
+            else start_restart(self, agent, group=group, press=press)
         )
         self._menu_actions[worker] = agent
 
@@ -3963,12 +4462,18 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if event.worker.name == PAUSE_WORKER:
             said_paused(self, agent, event)
         elif event.state is WorkerState.ERROR:
-            self.notify(
-                f"could not restart {agent.label}: {event.worker.error}",
-                severity="error",
-                timeout=8,
-                markup=False,
-            )
+            if not said_held_restart(
+                self,
+                agent,
+                event.worker.error,
+                lambda press: self._menu_start(agent, RESTART, press=press),
+            ):
+                self.notify(
+                    f"could not restart {agent.label}: {event.worker.error}",
+                    severity="error",
+                    timeout=8,
+                    markup=False,
+                )
         elif isinstance(event.worker.result, fleet_service.RestartReceipt):
             self.post_message(AgentRestarted(event.worker.result))
         self.refresh_data()
@@ -3978,23 +4483,18 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         (:class:`ConfirmBulk`, which reads that project's agents), then ``fleet pause`` or
         ``fleet resume`` of the project on what it showed, off the UI thread, a toast per agent
         as it is done and one that sums it up — Settings ▸ Fleet's, for one project. Never
-        beside another restart, stop, pause or resume of many agents (``bulk_running``)."""
+        beside another restart, stop, pause or resume of many agents, the *Quit…* menu's
+        included (``fleet_bulk.may_not_start``)."""
         project = self.snapshot.project(event.project_id) if self.snapshot else None
         if project is None:
             self.notify("that project is no longer listed", severity="warning", timeout=4)
             return
-        if bulk_running(self):
-            self.notify(
-                "agents are being restarted, stopped, paused or resumed — wait for that first",
-                severity="warning",
-                timeout=5,
-                markup=False,
-            )
+        if may_not_start(self):
             return
         action, target = event.action, project
 
         def confirmed(plan: fleet_service.BulkPlan | None) -> None:
-            if plan is None or not plan.acts or bulk_running(self):
+            if plan is None or not plan.acts or may_not_start(self):
                 return
 
             def tell(receipt: fleet_service.BulkReceipt) -> None:
@@ -5032,10 +5532,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     async def on_app_settings_selected(self, event: AppSettingsSelected) -> None:
         """The hub's *App settings*: the machine-wide settings, under *⚙ Settings*, on the
-        tab the link names (*Remote control*'s, *Captain*'s)."""
+        tab the link names (*Remote control*'s, *Captain*'s), else as it was left."""
         await self._show("app-settings", lambda: AppSettingsView(id="app-settings"))
-        if event.tab is not None:
-            self.query_one("#app-settings", AppSettingsView).show_tab(event.tab)
+        self.query_one("#app-settings", AppSettingsView).show_tab(event.tab)
         self.sidebar.select(SETTINGS_KEY)
         self._remember_selection("app-settings")
 
@@ -5102,10 +5601,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         snapshot = self.snapshot
         if snapshot is None or not snapshot.projects:
             return
-        # Never mid-setup (Q6): the question waits for "Your fleet is up", a listed project's
-        # manager and coders running (``first_run.fleet_is_up``), whichever page rlx opened
-        # on; then while Welcome sets another fleet up, or the sign-in it started is open. It
-        # comes at the next page change after that.
+        # Never mid-setup (Q6): the question waits for "Your manager is up", a listed project's
+        # manager running (``first_run.fleet_is_up``; ON1: it starts the coders itself),
+        # whichever page rlx opened on; then while Welcome starts a manager or its pane's
+        # trust question is open, or the sign-in it started is open. It comes at the next page
+        # change after that.
         from aisquare.services import first_run
 
         if not any(first_run.fleet_is_up(snapshot.agents.get(p.id, [])) for p in snapshot.projects):
@@ -5197,6 +5697,26 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.sidebar.select(SETTINGS_KEY)
         self._remember_selection("usage-stats")
 
+    async def on_your_week_selected(self, event: YourWeekSelected) -> None:
+        """The hub's *Your week*, or the one rlx pointed out (SHR1): what got done in it, and the
+        card of it; *⚙ Settings* stays the highlighted row."""
+        from aisquare.cli.ui.views.your_week import VIEW_ID, YourWeekView
+
+        when = event.when or "this-week"
+        await self._show(VIEW_ID, lambda: YourWeekView(when=when, id=VIEW_ID))
+        if event.when is not None:
+            self.query_one(f"#{VIEW_ID}", YourWeekView).when = event.when
+        self.sidebar.select(SETTINGS_KEY)
+        self._remember_selection("settings")
+
+    def on_maker_started(self, event: MakerStarted) -> None:
+        """*Make it your own* started their agent: its row read now, and what it hands in watched
+        for (``ShareAsk.watch_for_made``)."""
+        event.stop()
+        self.refresh_data()
+        if self._share is not None:
+            self._share.watch_for_made()
+
     async def on_personas_selected(self, event: PersonasSelected) -> None:
         """The hub's *Personas*: yours and the bundled ones, for every project, on a page of
         Settings' own (R27: no longer a tab of each project). Built when first opened, as it
@@ -5283,9 +5803,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
     def icons_switched(self) -> None:
         """The person chose another set of marks (``[ui] icons``, IC1): everything drawn repaints
         as for a theme change, by its own signal, which every surface that draws a mark follows
-        (the sidebar's rows, cards, groups and footer, the agent header, the team line, the
-        Board's team block and Stream, the Settings hub and the Remote chip). Each reads the
-        mark from ``icons`` as it paints, and its paint is keyed by the set drawn."""
+        (the sidebar's rows, cards, groups and footer, the agent header, the Board's team
+        block and Stream, the Settings hub and the Remote chip). Each reads the mark from
+        ``icons`` as it paints, and its paint is keyed by the set drawn."""
         self.theme_changed_signal.publish(self.current_theme)
 
     @property
@@ -5310,6 +5830,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             marks=ui.show_agent_marks,
             live_count=ui.show_live_count,
             silence=ui.silenced,
+            critical=ui.critical_while_silenced,
+            power_toggle=ui.show_power_saver_toggle,
         )
 
     def _show_display(self, ui: UiSettings) -> None:
@@ -5337,12 +5859,32 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         drawn anywhere: each surface asks ``theme.silenced``, which reads this."""
         return self.ui_shown.silenced
 
+    @property
+    def silence(self) -> Silence:
+        """How silent rlx is (``UiSettings.silence``): off, silence's critical-only choice
+        (SM1), or silence (OA2). What the project's needs-you dot and :meth:`need_bell` still
+        hear (``needs.heard_kinds``): each surface asks ``theme.silence_level``, which reads
+        this."""
+        return self.ui_shown.silence
+
     def bell(self) -> None:
         """The terminal bell, unless silence mode is on (:attr:`silenced`). Every bell asq
-        sounds comes through here: the sidebar's for an agent that needs the person, and
-        Textual's own."""
-        if not self.silenced:
+        sounds comes through here: the sidebar's for an agent that needs the person
+        (:meth:`need_bell`), and Textual's own (a disabled key, an error). Silence's
+        critical-only choice (SM1) lets a need's through, which the sidebar's bell rang for a
+        kind it hears (``needs.heard_kinds``); Textual's own stay silent in it."""
+        if not self.silenced or (self._ringing_for_a_need and self.silence != SILENCE_ALL):
             super().bell()
+
+    def need_bell(self) -> None:
+        """The bell for a need the sidebar's bell heard (``needs.Bell``, given the kinds
+        :attr:`silence` hears): :meth:`bell`, told it is a need's, so a critical need rings
+        through silence's critical-only choice (SM1), and nothing rings through silence."""
+        self._ringing_for_a_need = True
+        try:
+            self.bell()
+        finally:
+            self._ringing_for_a_need = False
 
     def _show_silence(self) -> None:
         """Silence mode turned on or off (OA2): every open view's needs-you marks again, from
@@ -5354,12 +5896,15 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         for project_view in self.content.query_children(ProjectView):
             project_view.show_silence()
 
-    def _follow_bell(self, bell: bool | None, saves: int | None = None) -> None:
-        """``[ui] bell`` as a frame's read found the file (:attr:`_FleetRead.bell`): silence mode
-        turned on or off in another asq on this home (or in the file) is applied here, as this
-        asq's own toggle applies it, before the frame's rows can ring; an open App settings ▸
-        Display shows it too. Only the bell follows: asq's other Display switches change at its
-        own saves, as before. ``None`` (an unreadable file) keeps what is shown.
+    def _follow_bell(
+        self, silence: settings_service.SilenceSetting | None, saves: int | None = None
+    ) -> None:
+        """``[ui] bell`` and ``[ui] critical_while_silenced`` as a frame's read found the file
+        (:attr:`_FleetRead.silence`): silence mode, or its critical-only choice (SM1), turned in
+        another asq on this home (or in the file) is applied here, as this asq's own toggle
+        applies it, before the frame's rows can ring; an open App settings ▸ Display shows it
+        too. Only these two follow: asq's other Display switches change at its own saves, as
+        before. ``None`` (an unreadable file) keeps what is shown.
 
         Nor a read this asq saved ``[ui]`` after the start of (``saves``, its
         :attr:`_ui_saves` then): a toggle click or a Display save landing between the read and
@@ -5367,11 +5912,14 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         (clicked on, one bell and the dots; clicked off, that frame's need never rang: tester
         #7687). The next read, begun after the save, is followed as any is, so another asq's
         change after it is not missed."""
-        if bell is None or bell == self.ui_shown.bell:
+        if silence is None:
+            return
+        bell, critical = silence
+        if (bell, critical) == (self.ui_shown.bell, self.ui_shown.critical_while_silenced):
             return
         if saves is not None and saves != self._ui_saves:
             return
-        ui = self.ui_shown.model_copy(update={"bell": bell})
+        ui = self.ui_shown.model_copy(update={"bell": bell, "critical_while_silenced": critical})
         for settings in self.query(AppSettingsView):
             settings.follow_ui(ui)
         self._show_display(ui)
@@ -5389,7 +5937,31 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.notify(f"not saved: {exc}", severity="warning", timeout=8, markup=False)
             return
         self.post_message(UiSettingsChanged(ui))
-        self.notify(SILENCE_ON_SAID if quiet else SILENCE_OFF_SAID, timeout=4, markup=False)
+        if not quiet:
+            said = SILENCE_OFF_SAID
+        else:
+            said = SILENCE_CRITICAL_SAID if ui.critical_while_silenced else SILENCE_ON_SAID
+        self.notify(said, timeout=4, markup=False)
+
+    def person_pressed(self) -> None:
+        """A key or a press: the person is here, which Your week's card waits for (SHR1,
+        ``ShareAsk.person_is_here``)."""
+        if self._share is not None:
+            self._share.person_is_here()
+
+    def on_share_offer_off(self, event: ShareOfferOff) -> None:
+        """Your week's *Don't ask again* (SHR1): ``[ui] offer_your_week`` saved off and applied
+        as its Display switch is, which then shows it off too; said in the card itself."""
+        event.stop()
+        problem = None
+        try:
+            self.post_message(
+                UiSettingsChanged(settings_service.set_display_choice("offer_your_week", False))
+            )
+        except Exception as exc:
+            problem = str(exc)
+        if self._share is not None:
+            self._share.offer_is_off(problem)
 
     def on_usage_read(self, event: UsageRead) -> None:
         """The Accounts page read usage (a tick, or *↻ Refresh usage*): the dot reads the
@@ -5510,12 +6082,21 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """
         from aisquare.cli.ui.views.fleet_bulk import BULK_WORKER
 
-        running = self._work_running({BULK_WORKER: _writing_workers()[BULK_WORKER]})
+        writers = _writing_workers()
+        many = (BULK_WORKER, *_quit_menu_words())
+        running = self._work_running({name: writers[name] for name in many})
         if running is not None:
             self.notify(f"{running} is still running — quit when it ends", severity="warning")
             return
         self.quit_line = quit_line(len(self._live_agents()))
         await super().action_quit()
+
+    def action_quit_menu(self) -> None:
+        """``Q`` and the palette's *Quit…*: quit rlx, quit rlx and stop agents, or restart the
+        agents (QR1, ``cli.ui.quit_menu``). ``q`` keeps its meaning: this is the second step."""
+        from aisquare.cli.ui import quit_menu
+
+        quit_menu.open_menu(self, self.action_quit)
 
     quit_line: str | None = None
     """What the terminal is told once the screen is gone (Q12): the agents that go on running
@@ -5767,6 +6348,14 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return store.list_projects()
 
 
+def _quit_menu_words() -> dict[str, str]:
+    """The *Quit…* menu's writing workers (QR1), in a toast's words: its stop and restart of
+    every agent, and the start's return of the agents its last quit stopped."""
+    from aisquare.cli.ui import quit_menu
+
+    return quit_menu.WORKER_WORDS
+
+
 def _writing_workers() -> dict[str, str]:
     """Every worker that writes when someone asks it to, by name, in a toast's words.
 
@@ -5781,7 +6370,15 @@ def _writing_workers() -> dict[str, str]:
     (``FleetApp._holding_the_quit``), so a writer missing here is still never cut off;
     listed, it is refused with its name, before asq stops starting its reads.
     """
-    from aisquare.cli.ui import kimi_dialog, persona_dialogs, remote_workers, spawn, stop
+    from aisquare.cli.ui import (
+        kimi_dialog,
+        persona_dialogs,
+        provider_dialog,
+        remote_workers,
+        spawn,
+        stop,
+        suspended_bar,
+    )
     from aisquare.cli.ui.views import (
         accounts,
         agent,
@@ -5798,10 +6395,16 @@ def _writing_workers() -> dict[str, str]:
         tmux_page,
         usage_sharing,
         welcome,
+        your_week,
     )
 
     return {
         start_at_login.WRITE_WORKER: "the login item's change",
+        ANSWER_WORKER: "Your week's answer",
+        your_week.REMEMBER_WORKER: "Your week's count",
+        your_week.MAKER_WORKER: "the start of your agent",
+        your_week.KEEP_WORKER: "your card's choices",
+        your_week.PLACE_WORKER: "the place you chose",
         SERVICE_START_WORKER: "the start of rlx's service",
         settings_tray.SERVICE_START_WORKER: "the start of rlx's service",
         doctor.FIX_WORKER: "a fix",
@@ -5813,7 +6416,6 @@ def _writing_workers() -> dict[str, str]:
         welcome.worker_name("choose"): "the default agent's save",
         welcome.worker_name("sign-in"): "a sign-in's start",
         welcome.worker_name("manager"): "a manager start",
-        welcome.worker_name("coders"): "the coders' start",
         project.SPAWN_WORKER: "a manager start",
         settings.NICKNAME_WORKER: "a project's rename",
         stop.STOP_WORKER: "an agent's stop",
@@ -5827,7 +6429,9 @@ def _writing_workers() -> dict[str, str]:
         agent.RESTART_WORKER: "an agent's restart",
         agent.PAUSE_WORKER: "an agent's pause",
         agent.MOVE_WORKER: "an agent's move to another account",
+        suspended_bar.RESUME_WORKER: "a suspended agent's resume",
         fleet_bulk.BULK_WORKER: "a restart, stop, pause or resume of many agents",
+        **_quit_menu_words(),
         tmux_page.ACT_WORKER: "Settings ▸ tmux's close or adopt of a window",
         accounts.SIGN_OUT_WORKER: "an AISquare sign-out",
         accounts.COMPLETE_WORKER: "a Claude sign-in",
@@ -5837,6 +6441,7 @@ def _writing_workers() -> dict[str, str]:
         accounts.RENAME_WORKER: "an account's rename",
         accounts.ADOPT_WORKER: "a conversation's adoption",
         kimi_dialog.ADD_WORKER: "a Kimi account's add",
+        provider_dialog.ERGO_ADD_WORKER: "an Amazon Ergo account's add",
         usage_sharing.SHARE_WORKER: "the usage-sharing switch",
         usage_sharing.PING_WORKER: "the daily active ping's switch",
         CONSENT_WORKER: "the answer to the usage-sharing question",
@@ -5862,6 +6467,7 @@ def _waited_reads() -> dict[str, str]:
         board,
         fresh,
         persona_dialogs,
+        quit_menu,
         remote_workers,
         spawn,
         terminal,
@@ -5874,16 +6480,21 @@ def _waited_reads() -> dict[str, str]:
         doctor,
         fleet_bulk,
         resources,
+        settings_power_saver,
         settings_tray,
         start_at_login,
         tmux_page,
         welcome,
+        your_week,
     )
 
     return {
         start_at_login.READ_WORKER: "whether rlx starts at login",
         settings_tray.DETECT_WORKER: "which terminal app is yours",
         settings_tray.SERVICE_READ_WORKER: "whether rlx's service runs",
+        settings_power_saver.MACHINE_WORKER: "the machine's size, for power saver's limits",
+        settings_power_saver.NOW_WORKER: "rlx's share of the machine now",
+        settings_power_saver.FILE_WORKER: "power saver's switch, as the file holds it",
         _DOCTOR_WORKER: "the doctor's checks",
         FLEET_WORKER: "the sidebar's read of the fleet",
         CHECK_WORKER: "the release check",
@@ -5891,6 +6502,10 @@ def _waited_reads() -> dict[str, str]:
         REFRESH_WORKER: "the update dialog's ask of PyPI",
         ACCOUNTS_WORKER: "the accounts' read",
         HEADROOM_WORKER: "the accounts' headroom",
+        POWER_SAVER_WORKER: "power saver's tick",
+        NET_WORKER: "the network check",
+        FLUSH_WORKER: "the DNS flush",
+        REVIVE_WORKER: "bringing back agents killed from outside rlx",
         doctor.ROUTE_WORKER: "how rlx was installed",
         accounts.USAGE_WORKER: "the accounts' usage",
         accounts.CREDITS_WORKER: "the workspaces' credits",
@@ -5905,6 +6520,7 @@ def _waited_reads() -> dict[str, str]:
         board.LABELS_WORKER: "a board's account names",
         board.HISTORY_WORKER: "a board's task history",
         fleet_bulk.PLAN_WORKER: "Settings ▸ Fleet's read of the running agents",
+        quit_menu.PLAN_WORKER: "the Quit menu's read of the running agents",
         resources.SAMPLE_WORKER: "Agent resources' read of the agents",
         tmux_page.READ_WORKER: "Settings ▸ tmux's read of the windows",
         app_settings.ACCOUNTS_WORKER: "App settings' accounts",
@@ -5924,6 +6540,12 @@ def _waited_reads() -> dict[str, str]:
         terminal.WSLPATH_WORKER: "a pasted Windows path's conversion",
         fresh.PLAN_WORKER: "Start fresh's read of the project",
         STAR_WORKER: "the GitHub star ask's look at gh",
+        SHARE_WORKER: "the look at your weeks",
+        your_week.PICTURE_WORKER: "the card's picture",
+        your_week.SHOW_WORKER: "the folder's window",
+        MADE_WORKER: "the look at what your agent made",
+        your_week.ACCOUNT_WORKER: "the account your agent would run on",
+        your_week.LOOK_WORKER: "the look at your card's choices",
     }
 
 
@@ -5944,16 +6566,17 @@ def _cut_off_workers() -> frozenset[str]:
     minutes (round 16 of #257). Welcome's wait for the manager's folder-trust answer, for the
     same reason: it waits on a human for up to half an hour and writes nothing (the coders
     then start in a worker of their own, which is waited for). And the usage sweep and the
-    Usage & stats page's read:
+    Usage & stats page's read, and Your week's of its figures:
     the sweep records each session in a transaction of its own and resumes from where
     the record stopped, so a quit mid-way costs the sessions not yet read and nothing
     else, while a first sweep over a long history can take half a minute. Every other
     thread worker is waited for, a new one too.
     """
-    from aisquare.cli.ui.views import accounts, usage_sharing, usage_stats, welcome
+    from aisquare.cli.ui.views import accounts, usage_sharing, usage_stats, welcome, your_week
 
     return frozenset(
         {
+            your_week.LOAD_WORKER,
             accounts.SIGN_IN_WORKER,
             welcome.TRUST_WORKER,
             USAGE_SWEEP_WORKER,
@@ -6068,13 +6691,18 @@ def _run_registered(
     # thread worker beside the reads the UI tests time (Windows CI on bff5c05e). So does the
     # start's record of the release it runs, which says once after an update to restart agents,
     # the start of rlx's service when it is meant to run and none does (SV2), and the star
-    # engine (ST1), whose look asks gh: no test asks it unless it passes one.
+    # engine (ST1), whose look asks gh: no test asks it unless it passes one. So does the
+    # return of the agents rlx's last quit stopped (QR1), which restarts agents.
+    from aisquare.services import quit_choices
+
     app = FleetApp(
         **{
             "release_check": updates_service.check_for_release,
             "restart_check": updates_service.restart_after_update,
             "star": True,
             "service_start": service_host.start_when_meant,
+            # The agents a "Quit rlx and stop agents" stopped come back (QR1).
+            "bring_back": quit_choices.bring_back_waiting,
             **options,
         }
     )

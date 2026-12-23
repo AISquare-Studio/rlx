@@ -87,7 +87,34 @@ KIMI_MONTH = (
 #: key got from /usages (2026-12-03); the Cloudflare body is the shape a request with no
 #: User-Agent got there (hard reviewer, board seq 31307: ``cloudflare_error: true``).
 KIMI_401 = (401, b'{"error":{"type":"invalid_authentication_error","message":"Invalid Auth"}}')
-KIMI_AUTH_403 = (403, b'{"error":{"type":"permission_denied_error","message":"key revoked"}}')
+#: A 403 that is Kimi's own authentication error. Never a permission error's type: Kimi sends
+#: ``permission_denied_error`` once it has taken the key (manager, board seq 16548).
+KIMI_AUTH_403 = (403, b'{"error":{"type":"authentication_error","message":"key revoked"}}')
+#: Kimi's other 403: it took the key and would not answer (its error reference's words for
+#: membership it could not verify just then, which it asks to retry). Held against nothing.
+KIMI_TURNED_AWAY_403 = (
+    403,
+    b'{"error":{"type":"permission_denied_error","message":"We\'re unable to verify your '
+    b'membership benefits at this time."}}',
+)
+#: Kimi's 403 to a good key on a plan without Kimi Code, as ``POST /v1/messages`` answered a Kimi
+#: Business account (2026-12-13): the key taken, the plan refused.
+PLAN_WORDS = (
+    "Your current subscription does not have access to Kimi Code right now. Upgrade your plan to "
+    "keep coding with Kimi Code: https://www.kimi.com/code/#pricing"
+)
+KIMI_PLAN_403 = (
+    403,
+    json.dumps(
+        {"error": {"type": "permission_error", "message": PLAN_WORDS}, "type": "error"}
+    ).encode(),
+)
+#: The same refusal on Kimi's OpenAI-compatible path (``/chat/completions``), as Kimi's own CLI got
+#: it (manager, board seq 16548, 2026-12-13): the same words, typed ``permission_denied_error``.
+KIMI_PLAN_403_OPENAI = (
+    403,
+    json.dumps({"error": {"type": "permission_denied_error", "message": PLAN_WORDS}}).encode(),
+)
 EDGE_403 = (403, b'{"cloudflare_error":true,"status":403,"title":"Attention Required!"}')
 EDGE_403_HTML = (403, b"<!DOCTYPE html><title>Attention Required! | Cloudflare</title>")
 #: The rest of that run's StopFailure payload, as it came (the error is ``rate_limit``).
@@ -230,13 +257,17 @@ def test_a_new_plan_has_no_week_and_no_figures_is_the_plain_note_never_a_false_z
     assert new_plan.available and new_plan.ranked_percent == pytest.approx(10.0)
 
 
-@pytest.mark.parametrize("answer", [KIMI_401, KIMI_AUTH_403], ids=["401", "kimi-403"])
+@pytest.mark.parametrize(
+    ("answer", "words"),
+    [(KIMI_401, "Invalid Auth"), (KIMI_AUTH_403, "key revoked")],
+    ids=["401", "kimi-403"],
+)
 def test_a_key_kimi_refuses_is_key_refused_never_the_plain_note(
-    fake_home: Path, answer: tuple[int, bytes]
+    fake_home: Path, answer: tuple[int, bytes], words: str
 ) -> None:
     """R1's B2: a valid Console key is answered (HTTP 200, measured 2026-12-03), so a 401, or a
     403 whose body is Kimi's own authentication error, is the key itself refused: revoked or
-    wrong. Never "not reported", which counts as room."""
+    wrong. Never "not reported", which counts as room. Kimi's own words go with it."""
     provider = claude_provider.provider_of(_kimi_slot("a"))
     assert provider is not None
 
@@ -244,7 +275,7 @@ def test_a_key_kimi_refuses_is_key_refused_never_the_plain_note(
 
     assert not reading.available and reading.windows == ()
     assert reading.cause is UsageCause.key_refused
-    assert reading.reason == f"Kimi refused the slot's key (HTTP {answer[0]})"
+    assert reading.reason == f'Kimi refused the slot\'s key (HTTP {answer[0]}): Kimi said "{words}"'
     assert "sk-kimi-test-a" not in (reading.reason or "")
 
 
@@ -257,7 +288,8 @@ def test_an_edge_403_or_a_5xx_is_no_reading_now_nothing_said_of_the_key(
     fake_home: Path, answer: tuple[int, bytes]
 ) -> None:
     """R1's B2, refined (manager, board seq 31309): a 403 from the edge in front of Kimi, or a
-    5xx, says nothing of the key: usage not readable now, the next read asks again."""
+    5xx, says nothing of the key: usage not readable now, the next read asks again. Kimi's own
+    words, when it gave some, say why; an edge's page says none."""
     provider = claude_provider.provider_of(_kimi_slot("a"))
     assert provider is not None
     kimi = _Kimi({"sk-kimi-test-a": answer})
@@ -265,7 +297,8 @@ def test_an_edge_403_or_a_5xx_is_no_reading_now_nothing_said_of_the_key(
     reading = claude_kimi.usage(provider, now=NOW, fetch=kimi)
 
     assert reading.cause is UsageCause.http_error, reading
-    assert reading.reason == f"HTTP {answer[0]} from Kimi's usage endpoint"
+    said = ': Kimi said "overloaded"' if answer[0] == 503 else ""
+    assert reading.reason == f"HTTP {answer[0]} from Kimi's usage endpoint{said}"
     # Every request carries a User-Agent: without one, Cloudflare answers 403 itself.
     assert kimi.agents and all(agent and agent.startswith("aisquare-cli/") for agent in kimi.agents)
 
@@ -770,8 +803,8 @@ def _park(
 
 @pytest.mark.parametrize(
     "answer",
-    [(404, b"{}"), EDGE_403, (503, b""), OSError("timed out")],
-    ids=["not-reported-404", "edge-403", "503", "timeout"],
+    [(404, b"{}"), EDGE_403, (503, b""), OSError("timed out"), KIMI_TURNED_AWAY_403],
+    ids=["not-reported-404", "edge-403", "503", "timeout", "turned-away-403"],
 )
 @pytest.mark.parametrize("message", [KIMI_5H, KIMI_WEEK, KIMI_MONTH], ids=["5h", "week", "month"])
 def test_with_no_kimi_figures_an_unmarked_opted_in_kimi_slot_has_room(
@@ -784,7 +817,8 @@ def test_with_no_kimi_figures_an_unmarked_opted_in_kimi_slot_has_room(
 ) -> None:
     """The tester's blocker 2 (board seq 31235), with R1's B2 refinement (seq 31309): /usages
     gives no figures for either Kimi key (none reported, or none readable now: an edge's 403, a
-    5xx, a timeout), so Kimi's limits come from its errors alone. A Kimi row's automatic
+    5xx, a timeout; or Kimi took the key and would not answer, task #2), so Kimi's limits come
+    from its errors alone. A Kimi row's automatic
     hand-over and a switch by hand with no --to both take the other opted-in Kimi slot, which
     has no limit mark, never the whole order's Anthropic rank 1; once that slot is marked by
     any of Kimi's three limits, neither moves it and the hook starts no hand-over that could
@@ -1037,8 +1071,8 @@ def test_held_out_says_per_surface_how_to_run_there(fake_home: Path, work: Proje
     )
     import_said = held.value.for_role("manager")
     assert import_said.startswith(
-        f"no account to run on by itself: Kimi Code slot {kimi.slot} is out of automatic "
-        "selection until opted in"
+        f"no account to run on by itself: {claude_provider.KIMI_ROW.shown} slot {kimi.slot} is "
+        "out of automatic selection until opted in"
     )
     assert (
         f"Bind manager to it: rlx team bind manager --account {kimi.slot}, or opt it in: "
@@ -1048,20 +1082,23 @@ def test_held_out_says_per_surface_how_to_run_there(fake_home: Path, work: Proje
 
 
 def test_held_out_says_slots_of_several_and_slot_of_one(fake_home: Path) -> None:
-    """The #785 pre-review's nit: two held Kimi slots read "Kimi Code slot 2, 3 are out of
-    automatic selection"; several are "slots", one is "slot". And its verdict's: with several
-    the tail names one of them ("Name one: --account 2"), not "it"."""
+    """The #785 pre-review's nit: two held Kimi slots read "Kimi Code (beta) slots 2, 3 are out
+    of automatic selection"; several are "slots", one is "slot". And its verdict's: with several
+    the tail names one of them ("Name one: --account 2"), not "it". The kind carries its beta
+    mark, as every other place names it (RP3c tester, seq 12455)."""
     first, second = _kimi_slot("a"), _kimi_slot("b")
 
     several = str(service.HeldOut([first, second]))
     one = str(service.HeldOut([first]))
 
     assert several.startswith(
-        f"no account to run on by itself: Kimi Code slots {first.slot}, {second.slot} are out "
-        "of automatic selection until opted in"
+        f"no account to run on by itself: {claude_provider.KIMI_ROW.shown} slots {first.slot}, "
+        f"{second.slot} "
+        "are out of automatic selection until opted in"
     ), several
     assert one.startswith(
-        f"no account to run on by itself: Kimi Code slot {first.slot} is out of automatic "
+        f"no account to run on by itself: {claude_provider.KIMI_ROW.shown} slot {first.slot} "
+        "is out of automatic "
         "selection until opted in"
     ), one
     assert f". Name one: --account {first.slot}, or opt it in: " in several, several
@@ -1150,6 +1187,10 @@ def test_the_opt_in_hint_names_the_command(fake_home: Path) -> None:
     kimi = _kimi_slot("a")
     hint = claude_kimi.opt_in_hint(kimi)
     assert f"rlx accounts enable {kimi.slot}" in hint and f"--account {kimi.slot}" in hint
+    # the kind as the add menu names it, its beta mark on it (RP3c tester, seq 12455): Kimi
+    # Code key (beta) beside native Kimi Code (KM1)
+    kind = claude_provider.KIMI_ROW.shown
+    assert hint.startswith(f"{kind} slot {kimi.slot} is out of automatic selection")
 
 
 def test_enable_on_the_cli_opts_a_kimi_slot_in(fake_home: Path, runner: CliRunner) -> None:
@@ -1204,9 +1245,8 @@ def test_a_model_the_kimi_slot_cannot_run_is_refused_in_plain_words(model: str) 
         claude_kimi.model_for(model, _provider(), slot=8)
     assert str(refused.value) == (
         f"slot 8 runs on Kimi Code (k3.1-pro): {model!r} is not a Kimi model and would not run "
-        "there. Use one of k3.1-pro, k3.1-pro[1m], k3.1-pro-highspeed, k3, k3-256k, "
-        "kimi-for-coding, kimi-for-coding-highspeed, or a tier (opus, sonnet…) for the slot's own "
-        "model"
+        "there. Use one of k3.1-pro, k3.1-pro[1m], k3.1-pro-highspeed, kimi-for-coding, "
+        "kimi-for-coding-highspeed, or a tier (opus, sonnet…) for the slot's own model"
     )
 
 
@@ -1327,7 +1367,7 @@ def test_the_one_provider_rewrite_is_keyed_on_the_slot_the_environment_runs_on(
 def test_kimi_models_are_included_in_the_plan_with_their_source_never_priced() -> None:
     table = ClaudeCodeAdapter.price_table
     assert table is not None
-    for model in (*claude_kimi.KIMI_IDS, "kimi-k3.1-pro", "kimi-code/k3"):
+    for model in (*claude_kimi.KIMI_IDS, *claude_kimi.RETIRED, "kimi-k3.1-pro", "kimi-code/k3"):
         assert table.price_for(model) is None, model  # never a Claude price
         assert table.included_note(model) == "included in the Kimi plan"
         assert pricing.included_in_plan(model) == "included in the Kimi plan"
@@ -1741,7 +1781,8 @@ def test_the_add_command_says_how_to_opt_in_and_a_new_key_keeps_the_choice(
     account = next(a for a in service.list_accounts() if claude_provider.is_kimi(a))
     said = " ".join(added.output.split())
     assert (
-        f"Kimi slot {account.slot} is out of automatic selection until you opt in: "
+        f"{claude_provider.KIMI_ROW.shown} slot {account.slot} is out of automatic selection "
+        "until you opt in: "
         f"rlx accounts enable {account.slot}." in said
     )
     assert "sk-kimi-test-add" not in added.output

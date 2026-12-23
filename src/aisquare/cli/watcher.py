@@ -41,6 +41,8 @@ def _print_tick(report: watch_service.TickReport) -> None:
         console.print(f"  → {path}", markup=False)
     for label in report.stopped:
         console.print(f"  auto-stopped {label}", markup=False)
+    for line in report.woken:
+        console.print(f"  {line}", markup=False)
     if report.tidied is not None:
         from aisquare.services import tidy
 
@@ -69,6 +71,13 @@ def watch(
         typer.Option("--detach", help="Run in a window of the fleet's tmux server, and return."),
     ] = False,
     stop: Annotated[bool, typer.Option("--stop", help="Stop the running watcher.")] = False,
+    restart: Annotated[
+        bool,
+        typer.Option(
+            "--restart",
+            help="Stop the running watcher, then start one as --detach does.",
+        ),
+    ] = False,
     status: Annotated[
         bool, typer.Option("--status", help="Whether a watcher runs, and its last look.")
     ] = False,
@@ -78,8 +87,12 @@ def watch(
     and the path, and nudge the manager. One watcher per home."""
     if ctx.invoked_subcommand is not None:
         return
-    if sum([once, detach, stop, status]) > 1:
-        fail("--once, --detach, --stop and --status are one each", error="usage", exit_code=2)
+    if sum([once, detach, stop, restart, status]) > 1:
+        fail(
+            "--once, --detach, --stop, --restart and --status are one each",
+            error="usage",
+            exit_code=2,
+        )
     if status:
         _print_watch_status()
         return
@@ -87,9 +100,9 @@ def watch(
         pid = watch_service.stop_detached()
         _say({"stopped": pid}, f"stopped the watcher (pid {pid})" if pid else "no watcher runs")
         return
-    if detach:
+    if detach or restart:
         try:
-            pid = watch_service.detach()
+            pid = watch_service.restart_detached() if restart else watch_service.detach()
         except watch_service.AlreadyWatching as exc:
             fail(str(exc), error="already_watching")
         _say(
@@ -132,6 +145,7 @@ def _print_watch_status() -> None:
     payload = {
         "running": found.pid is not None,
         "pid": found.pid,
+        "release": found.release,
         "last_scan_at": found.last_scan_at.isoformat() if found.last_scan_at else None,
         "last_scan_age_seconds": int(age.total_seconds()) if age is not None else None,
     }

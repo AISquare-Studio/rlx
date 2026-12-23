@@ -131,6 +131,9 @@ class Item:
         else:
             props["label"] = ("s", row.label.replace("_", "__"))  # "_" marks an access key
             props["enabled"] = ("b", row.action is not None or bool(row.children))
+        if row.checked is not None:  # a check item: power saver's (PS1)
+            props["toggle-type"] = ("s", "checkmark")
+            props["toggle-state"] = ("i", 1 if row.checked else 0)
         if row.action is not None:
             self._actions[number] = row.action
         children = [self._entry(child, counter) for child in row.children]

@@ -42,6 +42,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -49,7 +50,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from aisquare.core import atomic
+from aisquare.core import atomic, paths, regular_files
 from aisquare.models import ClaudeAccount
 
 if TYPE_CHECKING:
@@ -204,8 +205,10 @@ def _read(path: Path) -> bytes:
 def _parse(raw: bytes, what: str) -> dict[str, Any]:
     try:
         data: Any = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, json.JSONDecodeError):
         raise SharingError(f"{what} is not valid JSON") from None
+    except (ValueError, RecursionError):  # JSON, but past what Python reads
+        raise SharingError(f"{what} holds a number or nesting past what rlx reads") from None
     if not isinstance(data, dict):
         raise SharingError(f"{what} is not a JSON object")
     return data
@@ -341,11 +344,12 @@ question's words too, where the foot of the question is all a pane shows of it."
 _TRUST_EXIT = re.compile(r"(?:\u276f ?|> ?)?(?:\d+\. ?)?No, exit")
 """The dialog's "No, exit" option, a row of its own: its pointer when highlighted, its
 number on the 1.x builds."""
-_KEY_HINT = re.compile(r"Enter to confirm\b|\bEsc to (?:cancel|exit)\b")
+_KEY_HINT = re.compile(r"\benter to confirm\b|\besc to (?:cancel|exit)\b", re.IGNORECASE)
 """The question's key hint, ``Enter to confirm \u00b7 Esc to cancel``; or, once 2.1.326 refused
 a key at its question at its start (text typed there, an Enter right after it), ``Esc to
 exit \u00b7 To add it, press \u2193 to Yes, then Enter (your text is kept)``, wrapped onto rows
-of its own."""
+of its own. In any case: 2.1.341 writes its key hints lower case, ``enter to confirm \u00b7 esc
+to exit`` under its question about an ``--add-dir`` folder (CC1)."""
 _FOLDER_LINE = re.compile(r"Adding:(?: (\S.*))?")
 """The row 2.1.326 draws under the key hint of its question about an ``--add-dir`` folder
 when the question is cut off: on a pane too short for even its compact layout (under 30
@@ -514,7 +518,12 @@ def _longest_folder(rows: list[str], is_dir: Callable[[str], bool]) -> Path | No
 
 
 _SECURITY_TITLE = re.compile(r"Security notes:")
-_CONTINUE = re.compile(r"Press Enter to continue")
+_CONTINUE = re.compile(r"(?:press )?enter to continue\b", re.IGNORECASE)
+"""The Security notes screen's only key hint, ``Press Enter to continue…`` on 2.1.309: read in
+any case and with or without its ``Press``. 2.1.341 writes its dialogs' key hints lower case
+(its CHANGELOG's ``enter to confirm``, CC1); no capture of its notes exists, so either form is
+read. Matched at the start of its own row only, under the title
+(:func:`shows_security_notes`)."""
 
 
 def shows_security_notes(lines: Iterable[str]) -> bool:
@@ -585,7 +594,7 @@ def login_keys(data: Mapping[str, Any]) -> list[str]:
 def read_settings(path: Path, what: str) -> dict[str, Any]:
     """The settings file at ``path`` parsed — :class:`SharingError` naming it as ``what``."""
     try:
-        raw = path.read_bytes()
+        raw = regular_files.read_regular(path)
     except OSError as exc:
         raise SharingError(f"{what} cannot be read ({exc.strerror or exc})") from exc
     return _parse(raw, what)
@@ -1072,11 +1081,14 @@ def _written_target(link: Path) -> str:
 
 
 def _is_link(path: Path) -> bool:
-    """A symlink, or on Windows a junction (which ``islink`` does not see)."""
-    if os.path.islink(path):
-        return True
-    is_junction = getattr(os.path, "isjunction", None)  # 3.12+
-    return bool(is_junction is not None and is_junction(path))
+    """A symlink, or on Windows a junction (which ``islink`` does not see), by its own
+    ``lstat`` (:func:`paths.is_link_or_junction`): a junction by its reparse tag, which Python
+    3.11's ``lstat`` has too, where ``os.path.isjunction`` is 3.12's (JF1). ``False`` where it
+    cannot be looked at, as ``os.path.islink`` says."""
+    try:
+        return paths.is_link_or_junction(os.lstat(path))
+    except (OSError, ValueError):
+        return False
 
 
 def link_part(
@@ -1126,15 +1138,51 @@ def link_part(
 
 
 def _seed(own: Path, shared: Path) -> None:
-    """Copy each entry of ``own`` that ``shared`` has no entry of that name for."""
+    """Copy each entry of ``own`` that ``shared`` has no entry of that name for, a link as a
+    link. A Windows junction is one too: ``is_symlink`` says it is none and ``copytree`` goes
+    into one on purpose, so the plain home was given a copy of what it leads to (JF2). Each is
+    linked again to where it leads, as the share links (:func:`_make_link`)."""
     for item in sorted(own.iterdir()):
         target = shared / item.name
         if target.exists() or target.is_symlink():
             continue
-        if item.is_dir() and not item.is_symlink():
-            shutil.copytree(item, target, symlinks=True)
+        if _is_junction(item):
+            _link_again(item, target)
+        elif item.is_dir() and not item.is_symlink():
+            _copy_tree_keeping_links(item, target)
         else:
             shutil.copy2(item, target, follow_symlinks=False)
+
+
+def _is_junction(path: Path) -> bool:
+    """A Windows junction: a link by its own ``lstat`` (:func:`paths.is_link_or_junction`)
+    that is no symbolic link."""
+    try:
+        info = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return paths.is_link_or_junction(info) and not stat.S_ISLNK(info.st_mode)
+
+
+def _link_again(junction: Path, entry: Path) -> None:
+    """A link at ``entry`` to where ``junction`` leads, as the share makes one."""
+    _make_link(Path(_written_target(junction)), entry, is_dir=True)
+
+
+def _copy_tree_keeping_links(source: Path, target: Path) -> None:
+    """``copytree`` keeping each link as a link (``symlinks``), each Windows junction too:
+    left out of the copy, and linked again where it was (:func:`_link_again`)."""
+    junctions: list[Path] = []
+
+    def leave_junctions(folder: str, names: list[str]) -> list[str]:
+        here = Path(folder)
+        left = [name for name in names if _is_junction(here / name)]
+        junctions.extend(here / name for name in left)
+        return left
+
+    shutil.copytree(source, target, symlinks=True, ignore=leave_junctions)
+    for junction in junctions:
+        _link_again(junction, target / junction.relative_to(source))
 
 
 def unlink_part(config_dir: Path, part: SharePart | str, source_dir: Path) -> Path | None:

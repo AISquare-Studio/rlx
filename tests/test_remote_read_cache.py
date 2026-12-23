@@ -20,7 +20,7 @@ import json
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -470,18 +470,33 @@ def _phone(app: Any, runtime: Runtime) -> httpx.AsyncClient:
 
 
 def test_reads_waiting_on_a_snapshot_that_fails_share_its_one_failure(
-    isolated_home: Path, tmp_path: Path
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """r3 #1: phones reading one project's fleet while its store is locked. Each read waiting
     on the snapshot computed it again when the one before it failed, so the last of N waited
-    N x the 5 s ``busy_timeout`` for its 503."""
+    N x the 5 s ``busy_timeout`` for its 503.
+
+    The compute fails once all five reads wait on it, which the cache says: a 0.2 s sleep
+    for them to arrive in was too short on a loaded py3.11 runner, whose fifth read came after
+    the failure's tick and computed its own (FL2b)."""
     computed: list[str] = []
+    claims: list[bool] = []
+    all_waiting = threading.Event()
+
+    class Counted(remote_server._Cache):
+        def _cache_claim(self, kind: str) -> tuple[Future[object], bool]:
+            claimed = super()._cache_claim(kind)
+            claims.append(claimed[1])
+            if len(claims) == 5:
+                all_waiting.set()
+            return claimed
 
     def fleet(project: str | None) -> object:
         computed.append("fleet")
-        time.sleep(0.2)
+        assert all_waiting.wait(timeout=10), f"five reads never waited on it: {claims}"
         raise RuntimeError("database is locked")
 
+    monkeypatch.setattr(remote_server, "_Cache", Counted)
     runtime = make_runtime()
     app = build_app(runtime, sources=_sources(fleet=fleet), dist_dir=tmp_path)
 

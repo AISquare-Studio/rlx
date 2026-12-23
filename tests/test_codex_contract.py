@@ -652,22 +652,40 @@ def test_codex_reads_skills_from_the_users_agents_dir_its_home_and_the_repositor
 # --- personas: the import engine's headless call ---------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("version", "hooks_off"),
+    [
+        ("0.162.1", ["--disable", "hooks"]),
+        ("0.174.0", ["--disable", "hooks"]),
+        ("0.177.4", ["--disable", "hooks"]),
+        ("0.178.0-alpha.1", ["--disable", "hooks"]),
+        ("0.130.0", ["--disable", "hooks"]),
+        ("0.129.0-alpha.1", ["-c", "features.hooks=false"]),
+        ("0.128.0", ["-c", "features.hooks=false"]),
+        (None, ["-c", "features.hooks=false"]),
+        ("a build of its own", ["-c", "features.hooks=false"]),
+    ],
+)
 def test_codexs_headless_call_is_an_ephemeral_read_only_exec_with_its_hooks_off(
-    tmp_path: Path,
+    version: str | None, hooks_off: list[str], tmp_path: Path
 ) -> None:
     """Measured on 0.162.1 (M6, M7): ``exec --output-schema`` sends the schema as the
     request's strict ``json_schema`` format and writes the final JSON to ``-o``; with
     ``--ephemeral`` no rollout is written; ``-`` reads the prompt from stdin; and the hooks
-    a manager slot trusted fire under ``exec`` unless ``features.hooks=false``."""
+    a manager slot trusted fire under ``exec`` unless ``features.hooks=false``: its own flag
+    (FU5), except for a Codex that ends on that flag, its feature named ``codex_hooks`` up to
+    0.128.0, and one whose version is not known."""
     home = _home(tmp_path)
     (home / "config.toml").write_text(
         f'[mcp_servers.{TUI_TOOLS_SERVER}]\ncommand = "/opt/worktrees"\n', encoding="utf-8"
     )
     schema, out = tmp_path / "s.json", tmp_path / "out.json"
-    call = codex.headless_call(schema, out, "gpt-5.5-codex", home=home, cwd=tmp_path)
+    call = codex.headless_call(
+        schema, out, "gpt-5.5-codex", home=home, cwd=tmp_path, version=version
+    )
     assert call == [
         "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
-        "-c", "features.hooks=false",
+        *hooks_off,
         *(arg for feature in TOOL_FEATURES for arg in ("--disable", feature)),
         "-c", 'web_search="disabled"',
         "-c", f"mcp_servers.{TUI_TOOLS_SERVER}.enabled=false",
@@ -879,8 +897,8 @@ CODEX_PROMPTS = {
     "the hook review, its highlight moved by a 2": ["dialog", None, None],
     "Switch to gpt-6-luna, after a turn's Stop near the limit": ["dialog", None, None],
     "Implement this plan?, after a Plan-mode turn's Stop": ["dialog", None, None],
-    "an approval view": ["chooser", "1", "Escape"],
-    "an approval view in a 60x8 pane, its second option chosen": ["chooser", "1", "Escape"],
+    "an approval view": ["chooser", "y", "Escape"],
+    "an approval view in a 60x8 pane, its second option chosen": ["chooser", "y", "Escape"],
     "a question view (request_user_input, --no-alt-screen)": ["dialog", None, None],
     "the update dialog, an npm-installed 0.164.0 at start with a newer release in its "
     "version.json (no -c check_for_update_on_startup=false)": ["dialog", None, None],
@@ -891,16 +909,17 @@ CODEX_PROMPTS = {
     ],
     "0.167.0: folder trust, asked in a git checkout no trust covers": ["trust", None, None],
     "0.167.0: the hook review": ["dialog", None, None],
-    "0.167.0: an approval view, its rows a blank row apart": ["chooser", "1", "Escape"],
+    "0.167.0: an approval view, its rows a blank row apart": ["chooser", "y", "Escape"],
 }
 
 
-def test_codexs_trust_dialog_is_the_owners_and_its_approval_a_chooser_on_1_and_esc() -> None:
+def test_codexs_trust_dialog_is_the_owners_and_its_approval_a_chooser_on_y_and_esc() -> None:
     """Measured on 0.162.1 (SCOPE #113 A1c): main's reader knew only Claude Code's shapes, so
     the captain's paste at Codex's folder trust was not refused, and its Enter picked ``1.
     Trust and continue``. Codex's own reader: the trust question is ``trust``, the approval a
-    chooser (``1. Yes, proceed``; Esc is No, as Remote's quick answers send), every other
-    dialog the owner's; a prompt redrawn with its highlight moved reads the same."""
+    chooser (yes is Codex's approve key ``y``, the one ``1. Yes, proceed (y)`` draws, CC2; Esc
+    is No), every other dialog the owner's; a prompt redrawn with its highlight moved reads
+    the same."""
     screens = json.loads(
         (Path(__file__).parent / "fixtures" / "agent_screens" / "codex.json").read_text("utf-8")
     )

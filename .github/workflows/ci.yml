@@ -63,8 +63,9 @@ permissions:
 #            and by hand.
 #   claude   Claude Code's native suite on the pinned CLI, ubuntu and macOS
 #            (tests/run_claude_native.py): launch, every hook, the fleet, accounts,
-#            transcript and screen, on a loopback Messages stub. claude-latest runs it on
-#            the newest release, nightly and by hand.
+#            transcript and screen, on a loopback Messages stub; and an Amazon Ergo slot's
+#            turn through rlx's Bedrock bridge to a loopback fake Bedrock. claude-latest
+#            runs it on the newest release, nightly and by hand.
 #   outbox-windows  the outbox's Windows error handling and durable retry receipts,
 #            on the one test file (tests/test_outbox_portability.py).
 #   ci-ok    passes only when every job above did: the one check for branch
@@ -139,7 +140,7 @@ jobs:
       # job" (review of #307). uv itself is pinned, so a uv release cannot turn the
       # lock check red on its own; a relock with a newer uv still checks.
       - name: Set up uv
-        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.0"
           enable-cache: true
@@ -185,8 +186,11 @@ jobs:
     # twice (run 45857783948). Refreshing .test_durations does not even it out: a few
     # tests take 95-165 s, and one test's time varies up to sixfold between runs, so a
     # shard lands 15-30% off its leg's mean whatever the split (#47). Linux gets 25, as
-    # Windows has; the coverage leg 35.
-    timeout-minutes: ${{ matrix.leg == 'py3.12' && 35 || 25 }}
+    # Windows has. The coverage leg had 35 until 0.10.4, whose suite takes 22-32 minutes a
+    # green py3.12 shard, and 35 cut shard 2/4 99% through, twice (runs 48817457855 and
+    # 48847733638): it gets 50.
+    # The others get 35: py3.13-ambient-proxy-up reached 24.2 of 25 minutes on rc, and 25 cut it 3 times.
+    timeout-minutes: ${{ matrix.leg == 'py3.12' && 50 || 35 }}
     strategy:
       fail-fast: false
       # Each leg's suite as `shards` jobs: `leg` x `shard`, each leg's settings added
@@ -231,7 +235,7 @@ jobs:
 
       # Pinned as in `lint`, and why is said there.
       - name: Set up uv
-        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.0"
           enable-cache: true
@@ -645,6 +649,40 @@ jobs:
           # loopback (ubuntu-24.04's could not, 26.04's can: #114), and there the leg fails.
           python -m tests.run_codex_native --version ${{ matrix.codex }} --no-skips
 
+  kimi:
+    # Kimi Code CLI, rlx's third agent family, experimental (#110): the release its hooks, flags
+    # and dialogs were read on (tests/run_kimi_native.py's KIMI_VERSIONS). Its model is the
+    # suite's loopback stub with a fake key: no login, no spend. Moving the pin is a row here
+    # and one in KIMI_VERSIONS.
+    name: Kimi Code native integration (${{ matrix.kimi }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        kimi: ["2.9.0"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Set up Node (Kimi Code needs 22.19 or later)
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Install CLI, MCP and native terminal tools
+        run: |
+          python -m pip install -e ".[dev,serve]"
+          sudo apt-get install -y tmux
+          npm install --global --prefix "$RUNNER_TEMP/kimi" @moonshot-ai/kimi-code@${{ matrix.kimi }}
+          echo "$RUNNER_TEMP/kimi/bin" >> "$GITHUB_PATH"
+          # npm's global prefix is the install's: Kimi Code draws its forced upgrade only for
+          # an install it can upgrade (`npm prefix -g`), else it starts at its prompt (#855 B3).
+          echo "NPM_CONFIG_PREFIX=$RUNNER_TEMP/kimi" >> "$GITHUB_ENV"
+      - name: Spawn, join the board, run a tool, stop and resume, a launch by hand, and its journals read
+        run: python -m tests.run_kimi_native --version ${{ matrix.kimi }} --no-skips
+
   codex-latest:
     # The same suite on Codex's newest release, nightly and by hand, so its drift shows
     # here before a user meets it, as claude-latest does for Claude Code: it decides no
@@ -680,7 +718,9 @@ jobs:
     # Claude Code's native suite (tests/run_claude_native.py): the real `claude`, pinned to
     # the version the owner runs, through the adapter seam exactly as a user drives it, on
     # both OSes users run it on. A loopback Messages stub answers its turns (tool calls, a
-    # held turn, an API error, /compact): no account, network or model spend.
+    # held turn, an API error, /compact), and a loopback fake Bedrock answers an Ergo slot's
+    # through rlx's bridge (tests/test_claude_native_ergo_bridge.py: read, edit, answer, a
+    # throttle retried): no account, network or model spend.
     name: Claude Code native integration (2.1.318, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -695,7 +735,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Set up uv
-        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.0"
           enable-cache: true
@@ -708,7 +748,7 @@ jobs:
           if [ "$RUNNER_OS" = "macOS" ]; then brew install tmux; else sudo apt-get install -y tmux; fi
           npm install --global --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code@2.1.318
           echo "$RUNNER_TEMP/claude/bin" >> "$GITHUB_PATH"
-      - name: Launch, hooks, fleet, accounts, transcript and screen on the real claude
+      - name: Launch, hooks, fleet, accounts, transcript, screen and the Ergo bridge on the real claude
         run: |
           # The runner asserts the pinned version, and that every module ran a test that
           # passed, none failed and none skipped.
@@ -925,7 +965,7 @@ jobs:
     # than skip: a skipped job satisfies a required check. Anything but `success`
     # fails it, a skipped job included: nothing here is skipped on purpose.
     name: ci-ok
-    needs: [outbox-windows, lint, test, shards, coverage, codex, codex-latest, claude, claude-latest, package]
+    needs: [outbox-windows, lint, test, shards, coverage, codex, codex-latest, kimi, claude, claude-latest, package]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

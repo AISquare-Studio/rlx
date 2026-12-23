@@ -45,6 +45,13 @@ AISQUARE_INSTALL_VERSION_SELF="1.0.0"
 
 PYPI_PACKAGE="aisquare-cli"
 PYPI_JSON_URL="https://pypi.org/pypi/aisquare-cli/json"
+#: The index uv installs from, and the Accept header uv asks it with (`index_serves`).
+PYPI_SIMPLE_URL="https://pypi.org/simple/aisquare-cli/"
+PYPI_SIMPLE_ACCEPT="application/vnd.pypi.simple.v1+json, application/vnd.pypi.simple.v1+html;q=0.2, text/html;q=0.01"
+#: How often, and how many seconds apart, an upgrade is run again while PyPI catches up
+#: with a release that is minutes old (`wait_for_pypi`): under a minute with uv's own time.
+PYPI_LAG_TRIES=5
+PYPI_LAG_SECONDS=8
 
 #: What `uv tool install` is actually pointed at. Overridable so CI can test
 #: THIS TREE rather than the last release: the container matrix (§8.3) asserts a
@@ -143,6 +150,10 @@ ASSUME_YES=${AISQUARE_INSTALL_YES:-0}
 WANT_AGENT=1
 WANT_SYSTEM_DEPS=1
 WANT_PROJECT=1
+#: Whether this run's init marked a home rlx had never set up (ON1: its JSON report's
+#: first_run): the install then ends in the app, which asks for the first repo, with no
+#: "Open rlx now?" first.
+FIRST_RUN=0
 # The rlx service at each login (S2): `aisquare init` adds its login item, the first time,
 # unless --no-service (WANT_SERVICE=0) says not to.
 WANT_SERVICE=1
@@ -213,6 +224,8 @@ DEVTOOLS_MCP_CODEX_ADDED=0
 INSTALLED_LIST=""
 UPGRADED_LIST=""
 SKIPPED_LIST=""
+PYPI_LAGS=0      # 1 when PyPI's index did not have the latest release yet (wait_for_pypi)
+PYPI_LAG_NOTE="" # what to tell a person about it, for the summary too
 WARNINGS=0
 UNEXPECTED=0
 
@@ -731,12 +744,13 @@ fetch() {
 # each read, not the whole download. It has no HTTPS-only switch to match
 # curl's `--proto`: GNU's --https-only covers recursive downloads alone, and
 # BusyBox has none. And no -q, so the HTTP status it reports stays on stderr
-# for `release_checked` to read.
+# for `release_checked` to read. $2, if given, is the Accept header to ask with.
 fetch_quick() {
     if [ "$HAVE_CURL" = 1 ]; then
-        curl -fsSL --proto =https --proto-redir =https --connect-timeout 5 --max-time 30 "$1"
+        curl -fsSL --proto =https --proto-redir =https --connect-timeout 5 --max-time 30 \
+            ${2:+-H "Accept: $2"} "$1"
     else
-        wget -t 1 -T 30 -O- "$1"
+        wget -t 1 -T 30 -O- ${2:+--header "Accept: $2"} "$1"
     fi
 }
 
@@ -1695,9 +1709,14 @@ banner() {
     fi
     [ "$WANT_AGENT" = 1 ] || _plan="$_plan$_bn_nl  skip     Claude Code (--no-agent)"
 
+    # A home there already is kept as it is (SL-20): init leaves its projects, accounts,
+    # settings and agents alone, and only a new one is set up.
+    if [ -d "$(aisquare_home_dir)" ]; then
+        _plan="$_plan$_bn_nl  keep     $(aisquare_home_shown) as it is: its projects, accounts, settings and agents"
+    fi
     if [ "$WANT_PROJECT" = 1 ] && [ -n "$PROJECT_DIR" ]; then
         _plan="$_plan$_bn_nl  register $PROJECT_DIR as a project"
-    else
+    elif [ ! -d "$(aisquare_home_dir)" ]; then
         _plan="$_plan$_bn_nl  set up   $(aisquare_home_shown) (no project registered)"
     fi
     # Its own line: init connects the hooks with or without a project, and not
@@ -1714,6 +1733,13 @@ banner() {
     # As text: as the format a % in a path was a conversion, and under %b a \c
     # ended the banner there and \t or \0NNN were rewritten (review of #257).
     printf '%s\n' "$_plan"
+    # Over an install, said before anything runs (SL-20): nothing needs removing first.
+    case "$CLI_ACTION" in
+        upgrade | repair)
+            say ""
+            note "rlx is installed already: this upgrades it in place. Nothing needs removing first."
+            ;;
+    esac
 
     # Only what THIS run's own steps write, from the same decisions as the plan
     # above: uv when it installs uv, aisquare, asq, rlx and relax when it installs or upgrades
@@ -1853,6 +1879,45 @@ cli_package() {
     fi
 }
 
+# True when PyPI's index, the one uv installs from, has a wheel of version $1. Asked with
+# uv's own Accept header: PyPI's CDN keeps a copy of the page for each, so another header
+# could be answered from a newer copy than the one uv reads.
+index_serves() {
+    fetch_quick "$PYPI_SIMPLE_URL" "$PYPI_SIMPLE_ACCEPT" 2>/dev/null |
+        grep -qF "aisquare_cli-$1-"
+}
+
+# Run the upgrade again until it lands LATEST_VERSION, for up to about a minute.
+#
+# In the minutes after a release, PyPI's JSON names the new version while the index uv
+# installs from can still serve only the one before it. uv then succeeds at the older
+# version. Measured on v0.10.4's publish: 34 seconds after the upload, JSON 0.10.4, index
+# 0.10.3.
+#
+# $1 is the version uv installed. Sets PYPI_LAGS=1 when PyPI has not caught up in the end.
+# The index is asked BEFORE the last try: one that had the release by then offered it to
+# uv, so a version that still did not move is a real no-op, and PYPI_LAGS stays 0.
+wait_for_pypi() {
+    note "uv installed $1, not $LATEST_VERSION. PyPI may still be catching up: trying again for up to a minute."
+    _wp_try=1
+    while [ "$_wp_try" -le "$PYPI_LAG_TRIES" ]; do
+        sleep "$PYPI_LAG_SECONDS"
+        PYPI_LAGS=0
+        if [ "$_wp_try" = "$PYPI_LAG_TRIES" ]; then
+            index_serves "$LATEST_VERSION" || PYPI_LAGS=1
+        fi
+        # A try that fails leaves the install as it was, and is no success to doubt.
+        run uv tool install --force --refresh-package "$PYPI_PACKAGE" \
+            --python "$PYTHON_VERSION" --with tiktoken "$(cli_package)@latest" || PYPI_LAGS=1
+        _wp_now=$(version_of_aisquare || true)
+        if ! version_lt "$_wp_now" "$LATEST_VERSION"; then
+            PYPI_LAGS=0
+            return 0
+        fi
+        _wp_try=$((_wp_try + 1))
+    done
+}
+
 install_cli() {
     _target=$INSTALL_TARGET
     [ "$INSTALL_TARGET" = "$PYPI_PACKAGE" ] && _target=$(cli_package)
@@ -1933,9 +1998,26 @@ Run it to see why, and please report it."
     fi
     if { [ "$CLI_ACTION" = upgrade ] || [ "$CLI_ACTION" = repair ]; } &&
         [ -n "$LATEST_VERSION" ] && [ "$_now" != "$LATEST_VERSION" ]; then
-        die "the upgrade reported success but \`aisquare --version\` still says
+        # A pin is never waited for: uv refuses a version its index does not have.
+        if [ -z "$PIN_VERSION" ] && [ -n "$_now" ] && version_lt "$_now" "$LATEST_VERSION"; then
+            wait_for_pypi "$_now"
+            _now=$(version_of_aisquare || true)
+        fi
+        if [ "$PYPI_LAGS" = 1 ] && [ -n "$_now" ]; then
+            # Nothing failed: rlx works, at the release before. The run goes on.
+            PYPI_LAG_NOTE="PyPI is still catching up with $LATEST_VERSION, which came out moments ago. You have $_now; run the same install again in a minute."
+            note "$PYPI_LAG_NOTE"
+            [ "$_now" != "$CLI_VERSION" ] || UPGRADED_LIST=${UPGRADED_LIST% "$PYPI_PACKAGE"}
+        elif [ "$_now" = "$LATEST_VERSION" ]; then
+            :
+        elif [ -z "$PIN_VERSION" ] && version_lt "$LATEST_VERSION" "$_now"; then
+            # The other way round: the index had a release the JSON did not name yet.
+            debug "uv installed $_now, newer than the $LATEST_VERSION PyPI's JSON named"
+        else
+            die "the upgrade reported success but \`aisquare --version\` still says
 $_now, not $LATEST_VERSION. That is a silent no-op (a success code over an
 unchanged version) — please report it."
+        fi
     fi
     CLI_VERSION=$_now
     good "rlx $CLI_VERSION"
@@ -1980,6 +2062,17 @@ path_check() {
 #: in it.
 _brew_unavailable=0
 
+# The default answer to "Install Homebrew?", in one place (ON1): yes at a terminal, where Enter
+# says it, as rlx's fleet needs tmux and Homebrew is where tmux comes from on a Mac; no under
+# --yes or with no terminal, so a run nobody watches never installs Homebrew on its own.
+brew_default() {
+    if [ "$ASSUME_YES" = 1 ] || ! tty_available; then
+        printf 'n'
+    else
+        printf 'y'
+    fi
+}
+
 ensure_pkg_manager() {
     [ -n "$PKG" ] && return 0
     if [ "$OS" != macos ]; then
@@ -1991,9 +2084,9 @@ ensure_pkg_manager() {
     # too — the old wording said "tmux and gh" and undersold what is skipped.
     note "tmux, gh, git and Node have no sane source on macOS other than Homebrew,"
     note "and it is not installed."
-    if ! confirm "Install Homebrew? (declining skips tmux/gh/git/Node)" n; then
+    if ! confirm "Install Homebrew? rlx's fleet needs tmux, which comes from it" "$(brew_default)"; then
         _brew_unavailable=1
-        note "leaving Homebrew alone — rlx works; its UI will not"
+        note "leaving Homebrew alone: rlx opens, and its fleet starts once tmux is installed"
         return 1
     fi
     # The password first, once, and only now that Homebrew is wanted. Under
@@ -2886,6 +2979,13 @@ has_the_app_entry() {
     aisquare app-entry install --help >/dev/null 2>&1
 }
 
+# Whether the installed aisquare's init marks a home's first run and sets a machine up with no
+# project (0.10.4 on, ON1): asked by the exit code, as has_the_login_item asks. An init before
+# it refuses the options it does not know, so the run passes neither.
+has_first_run_init() {
+    aisquare init --first-run-if-new --no-project --help >/dev/null 2>&1
+}
+
 # A tilde inside quotes does not expand — which is exactly what is wanted here:
 # these strings are DISPLAY TEXT telling a person where things went, and `~` is
 # how a person writes that. shellcheck cannot tell a path being used from a path
@@ -2897,8 +2997,11 @@ init_home() {
 
     # --agent claude-code installs the six lifecycle hooks and ingests the
     # CLAUDE.md of the config dir sessions from this shell read (--agent codex: Codex's
-    # hooks in $CODEX_HOME/hooks.json, and its AGENTS.md); without --no-onboard it also
-    # registers the project and seeds its facts.
+    # hooks in $CODEX_HOME/hooks.json, and its AGENTS.md); with a directory it also
+    # registers the project and seeds its facts. --first-run-if-new marks a home that holds
+    # no project and no agent yet, so rlx's first start asks for the first repo; a home
+    # holding anything is left as it is. With no repository, --no-project registers nothing:
+    # --no-onboard alone still registered the directory this ran in (ON1).
     #
     # NEVER --reinit. It is exactly the flag a script author reaches for to make
     # a step "clean", and here it resets config.toml and DISCARDS the role
@@ -2912,28 +3015,46 @@ init_home() {
     if [ "$WANT_SERVICE" = 0 ] && { [ "$DRY_RUN" = 1 ] || has_the_login_item; }; then
         set -- "$@" --no-service
     fi
+    _ih_marks=0
+    if [ "$DRY_RUN" = 1 ] || has_first_run_init; then
+        _ih_marks=1
+        set -- "$@" --first-run-if-new
+    fi
     if [ "$WANT_PROJECT" = 1 ] && [ -n "$PROJECT_DIR" ]; then
         set -- "$@" "$PROJECT_DIR"
+    elif [ "$_ih_marks" = 1 ]; then
+        set -- "$@" --no-project
     else
         set -- "$@" --no-onboard
     fi
 
     if [ "$DRY_RUN" = 1 ]; then
-        printf '  %swould run:%s aisquare %s\n' "$C_DIM" "$C_RESET" "$*"
+        printf '  %swould run:%s %s %s\n' "$C_DIM" "$C_RESET" "$(program_word)" "$*"
         if wants_claude || wants_codex; then
-            printf '  %swould run:%s aisquare agents refresh-hooks --recorded\n' "$C_DIM" "$C_RESET"
+            printf '  %swould run:%s %s agents refresh-hooks --recorded\n' "$C_DIM" "$C_RESET" "$(program_word)"
         fi
         if wants_codex && ! wants_claude; then
-            printf '  %swould run:%s aisquare agents use codex\n' "$C_DIM" "$C_RESET"
+            printf '  %swould run:%s %s agents use codex\n' "$C_DIM" "$C_RESET" "$(program_word)"
         fi
         if [ "$WANT_SERVICE" = 1 ]; then
-            printf '  %swould run:%s aisquare service install --if-undecided\n' "$C_DIM" "$C_RESET"
+            printf '  %swould run:%s %s service install --if-undecided\n' "$C_DIM" "$C_RESET" "$(program_word)"
         fi
-        printf '  %swould run:%s aisquare app-entry install --if-wanted\n' "$C_DIM" "$C_RESET"
+        printf '  %swould run:%s %s app-entry install --if-wanted\n' "$C_DIM" "$C_RESET" "$(program_word)"
         return 0
     fi
-    if ! run aisquare "$@"; then
-        die "\`aisquare $*\` failed. Rerun with --verbose to see its output."
+    if [ "$_ih_marks" = 1 ]; then
+        # Its report says whether it marked the home (first_run), which the hand-off reads.
+        debug "run: aisquare --json $*"
+        if ! _ih_report=$(aisquare --json "$@" 2>&1); then
+            [ "$VERBOSE" = 1 ] && say_lines "$_ih_report"
+            die "\`$(program_word) $*\` failed. Rerun with --verbose to see its output."
+        fi
+        [ "$VERBOSE" = 1 ] && say_lines "$_ih_report"
+        case "$_ih_report" in
+            *'"first_run":true'*) FIRST_RUN=1 ;;
+        esac
+    elif ! run aisquare "$@"; then
+        die "\`$(program_word) $*\` failed. Rerun with --verbose to see its output."
     fi
     # The hooks of every directory this home connected or made, its account homes too, as
     # this release writes them, the way `aisquare upgrade` and asq's Update rewrite them. An
@@ -2943,13 +3064,13 @@ init_home() {
     # fatal: a release before 0.10.1 has no --recorded, and doctor below names what is short.
     if wants_claude || wants_codex; then
         if ! run aisquare agents refresh-hooks --recorded; then
-            warn "\`aisquare agents refresh-hooks --recorded\` failed: some agent directories may keep their old hooks. Rerun with --verbose to see its output."
+            warn "\`$(program_word) agents refresh-hooks --recorded\` failed: some agent directories may keep their old hooks. Rerun with --verbose to see its output."
         fi
     fi
     # Codex alone: the agent launches use, which is Claude Code until told otherwise
     # (the account order, `core.agent_adapters`). With both, Claude Code stays it.
     if wants_codex && ! wants_claude; then
-        run aisquare agents use codex || die "\`aisquare agents use codex\` failed. Rerun with --verbose to see its output."
+        run aisquare agents use codex || die "\`$(program_word) agents use codex\` failed. Rerun with --verbose to see its output."
     fi
     # The rlx service at each login (S2): installing is the person's act, so this registers an
     # undecided default home even under CI, where init alone does not. A choice on record, and
@@ -2962,7 +3083,7 @@ init_home() {
             say_lines "$service_said"
         else
             say_lines "$service_said"
-            warn "\`aisquare service install --if-undecided\` failed: the rlx service may not start at login."
+            warn "\`$(program_word) service install --if-undecided\` failed: the rlx service may not start at login."
         fi
     fi
     # rlx in the installed apps, with its icon (AE1): the menu entry or
@@ -3196,13 +3317,13 @@ doctor_count() {
 run_doctor() {
     step "Verifying with $(program_word) doctor"
     if [ "$DRY_RUN" = 1 ]; then
-        printf '  %swould run:%s aisquare --json doctor\n' "$C_DIM" "$C_RESET"
+        printf '  %swould run:%s %s --json doctor\n' "$C_DIM" "$C_RESET" "$(program_word)"
         return 0
     fi
 
     DOCTOR_RAW=$(doctor_json)
     if [ -z "$DOCTOR_RAW" ]; then
-        warn "\`aisquare --json doctor\` produced no output — cannot verify this install."
+        warn "\`$(program_word) --json doctor\` produced no output — cannot verify this install."
         UNEXPECTED=$((UNEXPECTED + 1))
         return 0
     fi
@@ -3405,6 +3526,7 @@ summary() {
     [ -n "$INSTALLED_LIST" ] && note "installed:$INSTALLED_LIST"
     [ -n "$UPGRADED_LIST" ] && note "upgraded:$UPGRADED_LIST"
     [ -n "$SKIPPED_LIST" ] && note "already current:$SKIPPED_LIST"
+    [ -n "$PYPI_LAG_NOTE" ] && note "$PYPI_LAG_NOTE"
     [ "$DEVTOOLS_MCP_ADDED" = 1 ] &&
         note "registered: the $DEVTOOLS_MCP_NAME MCP with Claude Code — to undo: claude mcp remove -s user $DEVTOOLS_MCP_NAME"
     [ "$DEVTOOLS_MCP_CODEX_ADDED" = 1 ] &&
@@ -3594,7 +3716,11 @@ handoff() {
     fi
 
     say ""
-    if ! confirm "Open rlx now?" y; then
+    if [ "$FIRST_RUN" = 1 ]; then
+        # A home's first run (ON1): the one line ends in the app, which asks for the first repo
+        # to work on. An install over one keeps its question.
+        say "Opening rlx..."
+    elif ! confirm "Open rlx now?" y; then
         say ""
         say "Open it any time with: ${C_BOLD}$(program_word)${C_RESET}"
         exit "$_exit"
@@ -3623,6 +3749,10 @@ usage() {
 rlx installer — one command to a working install and the rlx UI.
 
   curl -fsSL https://aisquare.studio/rlx/install.sh | sh
+
+On a machine rlx has never set up, it ends in the rlx UI, which asks for the
+first git repo to work on and starts its manager. Over an install, it upgrades
+rlx in place and keeps your home, projects, accounts and agents as they are.
 
 With options, note the `-s --` (sh reads the script on stdin, so the options
 have to be handed to sh explicitly):

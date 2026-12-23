@@ -60,10 +60,10 @@ def _one_transaction(
 class GroupEntry:
     """A group with its (unpinned) members in display order.
 
-    ``pinned_members`` are the members listed under Pinned instead: not shown
-    under the header, still the group's, so its roll-up counts them. Left out
-    of the entry, a header said nothing of an agent asking for the user in a
-    pinned member (review of #171, round 1).
+    ``pinned_members`` are the members listed with the pinned rows at the top
+    instead: not shown under the header, still the group's, so its roll-up
+    counts them. Left out of the entry, a header said nothing of an agent asking
+    for the user in a pinned member (review of #171, round 1).
     """
 
     group: ProjectGroup
@@ -77,9 +77,9 @@ class Arrangement:
 
     ``pinned`` holds projects and groups by pin order; ``groups`` the unpinned
     groups by position; ``loose`` the unpinned, ungrouped projects by position.
-    A pinned project is shown in the Pinned section even if it also belongs to a
-    group — the pin is the stronger statement — and its group counts it in the
-    roll-up but not in the list.
+    A pinned project is listed with the pinned rows at the top even if it also
+    belongs to a group — the pin is the stronger statement — and its group counts
+    it in the roll-up but not in the list.
     """
 
     pinned: list[ProjectInfo | GroupEntry]
@@ -420,7 +420,7 @@ def move_group(
 
 @_one_transaction
 def pin(store: ContextStore, project_id: str, pinned: bool = True) -> UndoEntry:
-    """Pin a project into the Pinned section, or return it to its place.
+    """Pin a project to the top of the list, a ★ after its name, or return it to its place.
 
     Pinning only stamps ``pinned_at``: the row keeps its group and position, so
     the roll-up still counts it and an unpin knows where it came from.

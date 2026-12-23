@@ -9,12 +9,16 @@ and the rules are the ones measured on Claude Code 2.1.299 (the module docstring
 
 from __future__ import annotations
 
+import contextlib
 import json
 import ntpath
 import os
+import re
 import shutil
 import subprocess
+import sys
 import time
+import types
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -25,12 +29,18 @@ from aisquare.cli import launch as launch_cli
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
-from aisquare.core.agent_adapters import claude_screen
+from aisquare.core.agent_adapters import claude_screen, get_adapter
+from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.config import load_config, save_config
 from aisquare.models import ClaudeAccount
 from aisquare.services import claude_accounts as service
 from tests import added_folder_screens as folder_screens
 from tests.fsperms import can_symlink
+from tests.test_the_marker_walk_never_asks_the_disk_of_rlx_s_own_home import (
+    ON_WINDOWS,
+    _junction,
+    _told_as_windows_tells_a_junction,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "claude_code"
 CURSOR = "\u276f"
@@ -768,6 +778,85 @@ def test_the_question_names_its_folder_in_its_compact_and_cut_off_layouts(tmp_pa
         assert sharing.trust_prompt_folder(screen, start, is_dir=lambda _: False) is None
 
 
+ADDED_2_1_341 = _rows("added_folder_trust_2.1.341.txt")
+"""Claude Code 2.1.341 at its start, asking about an ``--add-dir`` folder no trust covers, a
+fleet window at 120 columns, as CI's failing native test printed it (``capture-pane -p``, run
+48809590229, CC1): 2.1.326's words, its key hint lower case, ``enter to confirm · esc to
+exit``. Its temp path masked."""
+SPACES_2_1_341 = "/var/tmp/asq-native/extra dir with spaces"
+"""The folder that capture names, masked."""
+_HINT_ROW = re.compile(r"\b(?:Enter|Esc) to\b")
+
+
+def _as_2_1_341(rows: list[str]) -> list[str]:
+    """``rows`` with their key hints' keys written lower case, as 2.1.341 writes them (its
+    CHANGELOG: "Changed key hints in dialogs to lower case, such as ``enter to confirm``"):
+    Enter and Esc on each key hint row (read with its escapes aside; each word of it is
+    coloured on its own, so an escape's ``m`` runs into the word)."""
+    return [
+        row.replace("Enter", "enter").replace("Esc", "esc")
+        if _HINT_ROW.search(claude_screen.PANE_ESCAPES.sub("", row))
+        else row
+        for row in rows
+    ]
+
+
+def test_claude_code_2_1_341s_question_about_an_added_folder_reads_as_2_1_326s() -> None:
+    """CC1: 2.1.341 asks 2.1.326's question in its words, its key hint lower case. Both readers
+    read it as the question, named by its title, its folder the one it names: CI's capture,
+    plain as ``capture-pane -p`` gives it."""
+    screen = ADDED_2_1_341
+    assert screen[-1] == " enter to confirm · esc to exit"
+    assert sharing.shows_trust_prompt(screen)
+    read = claude_screen.prompt_showing(screen)
+    assert read is not None and (read.shape, read.yes_key, read.no_key) == ("trust", None, None)
+    assert read.question == "Adding a new directory:" and read.yes_option == "Yes, add it"
+    assert claude_screen.modal_showing(screen) == "the trust dialog"
+    assert sharing.trust_prompt_folder(screen, Path("/w"), is_dir=lambda _: False) == Path(
+        SPACES_2_1_341
+    )
+
+
+@pytest.mark.parametrize("size", list(LAYOUTS))
+def test_each_layout_of_the_question_with_2_1_341s_lower_case_key_hint_is_the_question(
+    size: str,
+) -> None:
+    """CC1: each of 2.1.326's layouts, its key hint lower case as 2.1.341 writes it. Cut off on
+    a pane too short for it (50x14, 50x8, and held), the folder line under the key hint is all
+    that says it is the question, and read case-sensitively it was no question: the fleet
+    listed the agent ``working``, and its note named no folder for ``accounts trust``. Both
+    readers read each one as they read 2.1.326's, the same folder named."""
+    screen = _as_2_1_341(LAYOUTS[size])
+    assert screen != LAYOUTS[size], "its key hint was rewritten"
+    assert sharing.shows_trust_prompt(screen)
+    assert not sharing.shows_trust_prompt([*screen, "─" * 40, f"{CURSOR} ", "─" * 40])
+    read = claude_screen.prompt_showing(screen)
+    was = claude_screen.prompt_showing(LAYOUTS[size])
+    assert read is not None and was is not None
+    assert (read.shape, read.question, read.yes_option) == (was.shape, was.question, was.yes_option)
+    for is_dir in (lambda _: False, lambda spelling: spelling in (SPACES, ALONE)):
+        start = Path("/w")
+        assert sharing.trust_prompt_folder(screen, start, is_dir=is_dir) == (
+            sharing.trust_prompt_folder(LAYOUTS[size], start, is_dir=is_dir)
+        )
+
+
+def test_the_security_notes_continue_hint_is_read_in_any_case() -> None:
+    """CC1: the first-run Security notes' only key hint, ``Press Enter to continue…`` on
+    2.1.309, as 2.1.341 may write it, lower case, with or without its ``Press``: still the
+    notes, whose Enter the spawn presses past. A row that merely says the words above the
+    title, or the title with no hint under it, is not."""
+    notes = _rows("security_notes_2.1.309.txt")
+    plain = claude_screen.strip_escapes(notes)
+    hint = next(at for at, row in enumerate(plain) if "Enter to continue" in row)
+    for words in ("press enter to continue…", "enter to continue…", "PRESS ENTER TO CONTINUE"):
+        shown = [*notes[:hint], f" {words}", *notes[hint + 1 :]]
+        assert sharing.shows_security_notes(shown), words
+    title = next(at for at, row in enumerate(plain) if "Security notes:" in row)
+    assert not sharing.shows_security_notes(notes[:hint])
+    assert not sharing.shows_security_notes([" enter to continue…", *notes[: title + 1]])
+
+
 def test_the_question_names_no_folder_it_cannot_see_and_reads_rows_it_cannot_end() -> None:
     """Neither its title nor the folder under its key hint on a screen of 2.1.326's question
     (its foot alone): no folder, so a command names ``<dir>``, never the folder the agent
@@ -906,6 +995,30 @@ def test_accounts_trust_trusts_the_repository_on_every_account_at_once(
     head = f"✓ {root} on every account that can hold it (it covers {os.path.realpath(sub)})"
     assert head in human.stdout
     assert "account 3: already trusted" in human.stdout
+
+
+@pytest.mark.parametrize("in_git", [False, True], ids=["outside git", "a home kept in git"])
+def test_a_start_trusts_the_one_folder_on_the_one_account_and_never_the_repository(
+    three: tuple[ClaudeAccount, ClaudeAccount, ClaudeAccount],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    in_git: bool,
+) -> None:
+    """*Start* is a yes to the agent's own folder. A yes at Claude Code's question records the
+    repository's root instead, so a home kept in git was trusted whole."""
+    _, second, third = three
+    home = _repo(tmp_path / "dotfiles") if in_git else tmp_path / "plain"
+    folder = home / ".rlx" / "share" / "your-week"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(service, "choose", lambda **_kw: types.SimpleNamespace(account=second))
+    assert service.trust_for_start(folder, role="agent", agent="claude-code") == second
+    assert _trusted(second) == [_key(folder)]
+    assert _trusted(third) == []
+    records = json.loads(core.claude_json_path(second).read_text(encoding="utf-8"))
+    assert sharing.trusted_by(records, sharing.trust_scope(folder)) == _key(folder), "and it counts"
+    assert sharing.trusted_by(records, sharing.trust_scope(home)) is None
+    assert service.trust_for_start(folder, role="agent", agent="claude-code") == second
+    assert _trusted(second) == [_key(folder)], "once"
 
 
 def test_accounts_trust_heads_its_report_with_the_accounts_that_can_hold_it(
@@ -1302,6 +1415,13 @@ def test_a_launch_links_a_slot_made_after_the_part_was_turned_on(
     assert "now shares the plain claude's skills" in result.stderr
 
 
+def _kill_guard() -> dict[str, Any]:
+    """The hook every Claude Code fleet launch carries in its ``--settings`` (PK1)."""
+    adapter = get_adapter("claude-code")
+    assert isinstance(adapter, ClaudeCodeAdapter)
+    return adapter.kill_guard_settings()
+
+
 def test_memory_on_every_launch_carries_the_shared_directory_for_its_project(
     three: tuple[ClaudeAccount, ...],
     tmp_path: Path,
@@ -1320,21 +1440,29 @@ def test_memory_on_every_launch_carries_the_shared_directory_for_its_project(
         assert argv.count("--settings") == 1, "one --settings for every key aisquare sets"
         settings = json.loads(argv[argv.index("--settings") + 1])
         want = service.shared_memory_root() / sharing.memory_key(Path.cwd())
-        # The coder's skill listing (P1 WS-1) and the shared memory (P2-W7), both: the
-        # memory stood down on the role's own --settings, so no coder shared any (sync #367).
-        assert settings == {"skillListingMaxDescChars": 1, "autoMemoryDirectory": str(want)}
+        # The coder's skill listing (P1 WS-1), rlx's kill guard (PK1) and the shared memory
+        # (P2-W7), all: the memory stood down on the role's own --settings, so no coder
+        # shared any (sync #367).
+        assert settings == {
+            "skillListingMaxDescChars": 1,
+            "autoMemoryDirectory": str(want),
+            **_kill_guard(),
+        }
         assert sharing.memory_key(Path.cwd()).endswith("-work-repo")
     # The operator's own --settings wins over both, and the launch says why.
     result = runner.invoke(app, ["launch", "coder", "--account", "3", "--settings", "{}"])
     assert launched["argv"].count("--settings") == 1
     assert launched["argv"][launched["argv"].index("--settings") + 1] == "{}"
     assert "its own --settings wins" in result.stderr
-    # A manager keeps the full skill listing: its --settings is the memory's alone.
+    # A manager keeps the full skill listing: its --settings is the memory's and the guard's.
     result = runner.invoke(app, ["launch", "manager", "--account", "3"])
     assert result.exit_code == 0, result.output
     argv = launched["argv"]
     assert argv.count("--settings") == 1
-    assert json.loads(argv[argv.index("--settings") + 1]) == {"autoMemoryDirectory": str(want)}
+    assert json.loads(argv[argv.index("--settings") + 1]) == {
+        "autoMemoryDirectory": str(want),
+        **_kill_guard(),
+    }
 
 
 def test_memory_off_adds_nothing_to_a_launch(
@@ -1347,11 +1475,15 @@ def test_memory_off_adds_nothing_to_a_launch(
     monkeypatch.chdir(tmp_path)
     runner.invoke(app, ["launch", "coder", "--account", "3"])
     argv = launched["argv"]
-    # The coder's own skill listing (P1 WS-1) and nothing of the memory's.
+    # The coder's own skill listing (P1 WS-1), rlx's kill guard (PK1), nothing of the memory's.
     assert argv.count("--settings") == 1
-    assert json.loads(argv[argv.index("--settings") + 1]) == {"skillListingMaxDescChars": 1}
+    assert json.loads(argv[argv.index("--settings") + 1]) == {
+        "skillListingMaxDescChars": 1,
+        **_kill_guard(),
+    }
     runner.invoke(app, ["launch", "manager", "--account", "3"])
-    assert "--settings" not in launched["argv"]
+    argv = launched["argv"]
+    assert json.loads(argv[argv.index("--settings") + 1]) == _kill_guard()
 
 
 def test_the_first_memory_enable_merges_every_slots_memory_without_overwriting(
@@ -1430,6 +1562,57 @@ def test_the_doctor_row_warns_on_a_part_a_slot_does_not_share_and_a_linked_proje
     assert row is not None and row.status.value == "warn"
     assert "slot 3 has no skills linked yet" in row.detail
     assert "slot 2's projects/ is a symlink" in row.detail
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param("a junction", marks=ON_WINDOWS),
+        pytest.param(
+            "a symbolic link told as Windows tells a junction",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="a real junction is made there instead"
+            ),
+        ),
+    ],
+)
+def test_a_projects_folder_shared_by_a_junction_is_warned_of_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """JF2: on Windows, where a symlink needs a privilege, the share links a folder by a
+    junction (``test_on_windows_a_directory_is_a_junction_when_a_symlink_needs_a_privilege``),
+    and ``os.path.islink`` says a junction is none: a slot whose ``projects/`` was shared that
+    way had every auto-memory write ask for approval, and the warning said nothing of it. It
+    says so now, and names a junction. A plain ``projects/``, and none, still say nothing. A
+    real junction on Windows; elsewhere a symbolic link told as Windows tells a junction."""
+    from aisquare.core.agent_adapters.claude_shared import ClaudeSharedMemory
+
+    plain = tmp_path / "plain" / "projects"
+    plain.mkdir(parents=True)
+    config = tmp_path / "slot2"
+    config.mkdir()
+    account = ClaudeAccount(slot=2, config_dir=config, managed=True)
+    memory = ClaudeSharedMemory()
+    assert memory.warnings(account) == [], "no projects/: nothing to say"
+    (config / "projects").mkdir()
+    assert memory.warnings(account) == [], "its own projects/: nothing to say"
+    (config / "projects").rmdir()
+
+    link = config / "projects"
+    if kind == "a junction":
+        _junction(link, plain)
+        told: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+    else:
+        link.symlink_to(plain, target_is_directory=True)
+        told = _told_as_windows_tells_a_junction(monkeypatch, link)
+    with told:
+        assert not os.path.islink(link), "the premise: islink says a junction is none"
+        warned = memory.warnings(account)
+
+    assert warned == [
+        "slot 2's projects/ is a junction: every auto-memory write asks for approval "
+        "(Claude Code 2.1.280+)"
+    ]
 
 
 # --- review of #360's minors -------------------------------------------------------------

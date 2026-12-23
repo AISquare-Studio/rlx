@@ -13,6 +13,7 @@ the TUI process and died with it (the inventory, board #1265):
 - The retry of a manager nudge that a draft or a dialog held back (``fleet.
   retry_deferred_nudges``): with no TUI, only the next board write sent it.
 - The usage sweep and the usage shipper.
+- Power saver's tick (PS1, ``services.power_saver``), which a TUI ran only while it was open.
 
 ``rlx service run`` hosts them (:class:`ServiceHost`), one process per home. A TUI that finds
 it live leaves them to it, and takes them back when it dies (``cli.ui.app``).
@@ -117,6 +118,15 @@ PartState = Literal["ok", "off", "waiting", "error"]
 class ServiceError(Exception):
     """Something the service, or a command about it, could not do; the message is the line
     to say."""
+
+
+class StillStopping(ServiceError):
+    """The service took a quit request and had not ended when the wait for it did: it may end
+    any moment, so whoever asked and then gave up has it to start again (``service``)."""
+
+    def __init__(self, text: str, service: instances.Instance) -> None:
+        super().__init__(text)
+        self.service = service
 
 
 @dataclass
@@ -437,6 +447,220 @@ class NudgePart:
         return None
 
 
+REVIVE_SECONDS = 5.0
+"""How often the agents a signal rlx did not send ended are looked for (``revive.EVERY``)."""
+REVIVE_STOP_WAIT = 20.0
+"""How long the service's stop waits for a look still restarting agents: past it the service
+ends, and the next looker takes the claims it left over (``revive.TAKE_STALE``)."""
+
+
+class RevivePart:
+    """The agents a signal rlx did not send ended (PK1, ``services.revive``), brought back every
+    :data:`REVIVE_SECONDS`, on a thread of its own (``revive.Looker``): a restart takes seconds,
+    and Remote's follow, the nudges and the tray's status may not wait on it. Its status carries
+    the last batch's notice while it is news (``notice``), which the menu bar's tooltip says."""
+
+    name = "revive"
+    every = REVIVE_SECONDS
+    first = 0.0
+
+    def __init__(
+        self,
+        looker: Any = None,
+        notice: Callable[[], str | None] | None = None,
+    ) -> None:
+        self._looker = looker
+        self._notice = notice
+
+    def start_part(self) -> None:
+        return None
+
+    def tick_part(self) -> PartHealth:
+        from aisquare.services import revive
+
+        looker = self._looker
+        if looker is None:
+            looker = self._looker = revive.Looker(revive.service_look)
+        looker.begin()
+        line = (self._notice or revive.notice_line)()
+        extra: dict[str, Any] = {"notice": line} if line else {}
+        if looker.failed:
+            return PartHealth("error", f"the last look failed: {looker.failed}", extra=extra)
+        last = looker.last
+        if last is not None and last.held:
+            return PartHealth("waiting", f"held: {last.held}", extra=extra)
+        return PartHealth("ok", "watching for agents killed from outside rlx", extra=extra)
+
+    def stop_part(self) -> None:
+        looker = self._looker
+        if looker is not None:
+            looker.wait(REVIVE_STOP_WAIT)
+
+
+POWER_SAVER_STOP_WAIT = 20.0
+"""How long the service's stop waits for a power saver tick still running (a turn-off resuming
+agents, a pause in its grace): past it the service ends, and the next one takes it up."""
+
+
+def _in_a_worker(run: Callable[[], None]) -> None:
+    threading.Thread(target=run, name="power-saver-tick", daemon=True).start()
+
+
+class PowerSaverPart:
+    """Power saver (PS1), every :data:`~aisquare.services.power_saver.TICK_SECONDS`:
+    ``power_saver.tick_power_saver``, which reads the switch, measures rlx with one ``ps`` and
+    takes its steps while it is on, and does nothing more than read the config while it is
+    off. A TUI leaves it to the service while one runs (``cli.ui.app``); the tick's lock keeps
+    any two from both acting.
+
+    The tick runs in a worker of its own, as the TUI's does: a pause waits out its grace and a
+    turn-off restarts the agents it paused, which on the host's one thread would hold every
+    other part (the nudges, the usage read). A tick is not started while one still runs; the
+    health is the last finished tick's. ``start`` is the seam: how a tick is run. Its methods
+    have names of their own: the config-write guard follows calls by bare name, and a
+    ``_run`` here chained a hook through the store broker's method of that name to a config
+    write."""
+
+    name = "power-saver"
+    first = 0.0
+
+    def __init__(
+        self,
+        tick: Callable[[], object] | None = None,
+        *,
+        start: Callable[[Callable[[], None]], None] = _in_a_worker,
+    ) -> None:
+        from aisquare.services import power_saver
+
+        self.every = power_saver.TICK_SECONDS
+        self._power_saver_tick = tick
+        self._start_a_tick = start
+        self._idle = threading.Event()
+        self._idle.set()
+        self._health = PartHealth("waiting", "its first tick is running")
+
+    def start_part(self) -> None:
+        return None
+
+    def tick_part(self) -> PartHealth:
+        if self._idle.is_set():  # only the host's thread starts one: no race to clear it
+            self._idle.clear()
+            try:
+                self._start_a_tick(self._tick_in_its_worker)
+            except Exception:
+                self._idle.set()
+                raise
+        return self._health
+
+    def _tick_in_its_worker(self) -> None:
+        try:
+            self._health = self._power_saver_health()
+        except Exception as exc:  # the host's own catch is on its thread, not this one
+            _log.exception("the service's power-saver failed")
+            self._health = PartHealth("error", _said(exc))
+        finally:
+            self._idle.set()
+
+    def _power_saver_health(self) -> PartHealth:
+        from aisquare.services import power_saver
+
+        report = (
+            self._power_saver_tick()
+            if self._power_saver_tick
+            else power_saver.tick_power_saver(by="service")
+        )
+        if not isinstance(report, power_saver.Report):
+            return PartHealth("ok", "ticked")
+        if report.skipped == "off":
+            return PartHealth("off", "power saver is off")
+        state = report.state
+        extra: dict[str, Any] = {"over": state.over, "paused": len(state.paused)}
+        if state.problem or state.undo_failed:  # said by report.said(), as the CLI's Now line
+            return PartHealth("error", report.said(), extra=extra)
+        if state.left_to_undo:  # off, with processes kept low until they end: said, no error
+            return PartHealth("off", report.said(), extra=extra)
+        return PartHealth("ok", report.said(), extra=extra)
+
+    def stop_part(self) -> None:
+        """Waits for a tick still running, at most :data:`POWER_SAVER_STOP_WAIT`."""
+        if not self._idle.wait(POWER_SAVER_STOP_WAIT):
+            _log.warning("the service stopped with a power saver tick still running")
+
+
+NET_SECONDS = 5.0
+"""How often the service looks for agents waiting on the network (NR1, :class:`NetPart`): one
+read while none does; the check itself runs at most every ``net_back.CHECK_SECONDS``."""
+
+
+def _in_a_net_worker(run: Callable[[], None]) -> None:
+    threading.Thread(target=run, name="net-back-tick", daemon=True).start()
+
+
+class NetPart:
+    """Agents left waiting by a network outage (NR1): ``net_back.tick_net_back``, which reads
+    whether any agent waits on a turn that failed on the network, checks then whether the API
+    can be found, and types each one's continue once it can. Its record (``dns`` in the
+    status, and ``host``, the API a stale outage remembers as not found) is what the menu bar's
+    *Flush DNS* shows for, and checks again after it. In a worker of its own, as power
+    saver's tick: typing into panes takes seconds, which would hold every other part."""
+
+    name = "net"
+    every = NET_SECONDS
+    first = 0.0
+
+    def __init__(
+        self,
+        tick: Callable[[], object] | None = None,
+        *,
+        start: Callable[[Callable[[], None]], None] = _in_a_net_worker,
+    ) -> None:
+        self._net_tick = tick
+        self._start_a_net_tick = start
+        self._net_idle = threading.Event()
+        self._net_idle.set()
+        self._net_health = PartHealth("ok", "no agent waits on the network")
+
+    def start_part(self) -> None:
+        return None
+
+    def tick_part(self) -> PartHealth:
+        if self._net_idle.is_set():  # only the host's thread starts one: no race to clear it
+            self._net_idle.clear()
+            try:
+                self._start_a_net_tick(self._net_tick_in_its_worker)
+            except Exception:
+                self._net_idle.set()
+                raise
+        return self._net_health
+
+    def _net_tick_in_its_worker(self) -> None:
+        try:
+            self._net_health = self._net_health_now()
+        except Exception as exc:  # the host's own catch is on its thread, not this one
+            _log.exception("the service's network check failed")
+            self._net_health = PartHealth("error", _said(exc))
+        finally:
+            self._net_idle.set()
+
+    def _net_health_now(self) -> PartHealth:
+        from aisquare.services import net_back
+
+        ticked = (self._net_tick or net_back.tick_net_back)()
+        if not isinstance(ticked, net_back.Ticked):
+            return PartHealth("ok", "ticked")
+        record = ticked.record
+        dns = record.state if record is not None and record.open else None
+        # The host a stale outage's words name, for the menu bar's flush to check again.
+        host = record.stale_host if record is not None and record.stale else None
+        extra = {"dns": dns, "host": host, "waiting": ticked.waiting}
+        return PartHealth("ok", ticked.said(), extra=extra)
+
+    def stop_part(self) -> None:
+        """Waits for a tick still running, at most :data:`POWER_SAVER_STOP_WAIT`."""
+        if not self._net_idle.wait(POWER_SAVER_STOP_WAIT):
+            _log.warning("the service stopped with a network tick still running")
+
+
 SWEEP_COMMAND = ("service", "sweep")
 """What :class:`SweepPart` runs in a process of its own: a hidden ``rlx service`` verb, which is
 no feature (``cli.app._NOT_FEATURES``). It ran ``metrics stats``, a counted command, whose
@@ -546,7 +770,17 @@ def default_parts() -> list[Part]:
     (#34): its child reads what the others wrote."""
     from aisquare.services.service_tray import TrayPart
 
-    return [RemotePart(), UsagePart(), NudgePart(), SweepPart(), ShipPart(), TrayPart()]
+    return [
+        RemotePart(),
+        UsagePart(),
+        NudgePart(),
+        PowerSaverPart(),
+        NetPart(),
+        RevivePart(),
+        SweepPart(),
+        ShipPart(),
+        TrayPart(),
+    ]
 
 
 # --- the host ----------------------------------------------------------------------------------
@@ -1037,10 +1271,12 @@ def not_started(why: str, *, again: bool = False) -> str:
 def _spawn_service(command: Sequence[str], out: IO[bytes]) -> subprocess.Popen[bytes]:
     """The one place an rlx service process is started (``core.spawn.SEAMS``): ``command`` in
     a session of its own, so the terminal that started it can close, its output appended to
-    ``out`` (``service.log``), and without any agent's tracing identity: a service started from
-    an agent's pane hosts the home's work, not that agent's. The suite replaces this
+    ``out`` (``service.log``), and without any agent's tracing identity or marks: a service
+    started from an agent's pane hosts the home's work, not that agent's, and its menu bar is
+    the person's (``agent_marks.persons_env``). The suite replaces this
     (``tests/conftest.py::no_real_service``): a real one outlives the test that started it."""
     from aisquare.core import spawn
+    from aisquare.services import agent_marks
 
     return subprocess.Popen(
         list(command),
@@ -1049,13 +1285,13 @@ def _spawn_service(command: Sequence[str], out: IO[bytes]) -> subprocess.Popen[b
         stderr=subprocess.STDOUT,
         start_new_session=True,
         close_fds=True,
-        env=spawn.untraced_env(),
+        env=spawn.untraced_env(agent_marks.persons_env()),
     )
 
 
 def stop_service(*, timeout: float = STOP_WAIT_SECONDS) -> bool:
     """Stop the running service as a quit request does: its parts wound down cleanly, its
-    Remote's switch kept. Whether one ran. :class:`ServiceError` when it is still there after
+    Remote's switch kept. Whether one ran. :class:`StillStopping` when it is still there after
     ``timeout`` seconds; it is never killed."""
     service = running_service()
     if service is None:
@@ -1066,9 +1302,10 @@ def stop_service(*, timeout: float = STOP_WAIT_SECONDS) -> bool:
     except OSError as exc:
         raise ServiceError(f"the {SERVICE} could not be asked to stop: {exc}") from exc
     if not instances.wait_gone(service, timeout):
-        raise ServiceError(
+        raise StillStopping(
             f"the {SERVICE} (pid {service.pid}) did not stop within {timeout:.0f} s; it may "
-            "still be finishing Remote's writes"
+            "still be finishing Remote's writes",
+            service,
         )
     return True
 
@@ -1345,6 +1582,7 @@ __all__ = [
     "Part",
     "PartHealth",
     "RemotePart",
+    "RevivePart",
     "ServiceError",
     "ServiceHost",
     "ServiceRemote",

@@ -99,6 +99,7 @@ from aisquare.cli.ui.theme import (
     rich_ink,
     role_ink,
     role_key,
+    silence_level,
     silenced,
     text_on,
     theme_tones,
@@ -304,6 +305,7 @@ class NeedKinds(Sequence[tuple[str, str, str, str]]):
         (needs_model.CRASHED, "EXITED_ICON", "crashed", "crashed"),
         (needs_model.HANDOVER, "NOT_MOVED_ICON", "could not be moved", "could not be moved"),
         (needs_model.NOT_RESTARTED, "EXITED_ICON", "didn't restart", "didn't restart"),
+        (needs_model.KILLED_AGAIN, "EXITED_ICON", "killed again", "killed again"),
     )
 
     def _drawn(self) -> tuple[tuple[str, str, str, str], ...]:
@@ -333,7 +335,9 @@ many). ``waiting``: the needs-you mark, one calm dot in its theme's ink (OA3).
 ``handover``: a limited agent whose hand-over failed with no reset (#104), marked as its own
 row in the sidebar is (``icons.NOT_MOVED_ICON``, RA11). ``failed``: a turn that ended on an
 API error (RA3). ``not_restarted``: an agent a hand-over stopped and could not start again
-(RA6), marked as its row is (``icons.EXITED_ICON``, ended). ``lost``, ``crashed`` and the
+(RA6), marked as its row is (``icons.EXITED_ICON``, ended), and so is ``killed_again``: an
+agent killed so soon after rlx brought it back that it is left for the person (PK1). ``lost``,
+``crashed`` and the
 project's ``manager_down`` and ``fleet_down`` (RA4, RA5) take the marks the sidebar's rows show
 (``sidebar.STATE_CHIP``: ✗ lost, ◌ exited). A card in
 review or blocked is no need (RA1): it waits on another agent, and Work lists it. Nor is a
@@ -349,6 +353,7 @@ SELECTS: frozenset[str] = frozenset(
         needs_model.MANAGER_DOWN,
         needs_model.HANDOVER,
         needs_model.NOT_RESTARTED,
+        needs_model.KILLED_AGAIN,
     }
 )
 """The kinds whose lane row selects its agent in asq's left pane: every kind but ``fleet_down``,
@@ -1031,6 +1036,7 @@ class BoardPanel(Vertical):
     BoardPanel #feedtext { height: 1fr; border: round $success; display: none;
                            padding: 0 1; }
     BoardPanel #feedtext.active { display: block; }
+    BoardPanel #feedstatic { min-height: 100%; }
     BoardPanel #detailwrap { height: 8; min-height: 3; border: heavy $primary;
                              padding: 0 1; }
     BoardPanel #reader { display: none; height: 1fr; border: heavy $accent; padding: 0 1; }
@@ -1552,11 +1558,14 @@ class BoardPanel(Vertical):
         only while the panel is on screen, as its tick reads (:meth:`_tick`): asq hands every
         open project's board each frame, and :meth:`on_show` draws a hidden one's on return."""
         self.agents = list(agents)
-        # From the rows as they are, silence mode or not (OA2): the app's bell is silent while
-        # it is on, and turning it off rings for nothing the bell saw meanwhile.
-        heard, born = needs_model.frame(self.agents), needs_model.born(self.agents)
-        if self.standalone and self._bell.ring(heard, _now(), born=born):
-            self.app.bell()
+        # From the rows as they are, silence mode or not (OA2): silence hears no need, its
+        # critical-only choice the critical ones alone (SM1, ``needs.heard_kinds``), and the
+        # bell remembers each frame, so turning it off rings for nothing it saw meanwhile.
+        seen, born = needs_model.frame(self.agents), needs_model.born(self.agents)
+        heard = needs_model.heard_kinds(silence_level(self))
+        if self.standalone and self._bell.ring(seen, _now(), born=born, heard=heard):
+            need_bell = getattr(self.app, "need_bell", None)
+            (need_bell if callable(need_bell) else self.app.bell)()
         self._draw_agents()
 
     def _drawn_agents(self) -> list[FleetAgentStatus] | None:
@@ -2530,7 +2539,12 @@ class BoardPanel(Vertical):
             feed.add_class("hidden")
             wrap.add_class("active")
             wrap.border_title = self._feed_title()
-            wrap.scroll_end(animate=False)
+            # Anchored, not scrolled once: the layout that shows the copy puts it at its end.
+            # One scroll_end after the next refresh read the box as it was before the copy was
+            # laid out whenever the screen ran it first, and left the copy at its oldest line.
+            # The copy fills the box at least (#feedstatic), so a short one stays at the top.
+            # A scroll of the person's lets go of the anchor; the next freeze takes it again.
+            wrap.anchor()
         else:
             feed.remove_class("hidden")
             wrap.remove_class("active")

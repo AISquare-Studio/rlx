@@ -46,6 +46,19 @@ REAL_IDLE = [
     REAL_RULE,
     "  ⏸ manual mode on · ? for shortcuts · ← for agents",
 ]
+REAL_ACCOUNT_PROMPT = [
+    "  Started as    another account",
+    "  Logged in as  person@example.com (Example)",
+    f"  {MARK} Exit Claude Code",
+    "    Change login",
+    "    Copy to person@example.com (Example) and continue",
+    "  enter to confirm · esc to exit",
+]
+"""Claude Code's account prompt (2.1.34x), captured from a real fleet pane: a session resumed on
+another account's slot. Only its bottom rows were captured, and the address is a placeholder.
+Exit Claude Code is highlighted, so an Enter there ends the agent; its Esc exits as well (TL1).
+"""
+
 REAL_CHOOSER = [
     f"{MARK} Create a file named probe2.txt in this folder containing the word again",
     "",
@@ -111,6 +124,21 @@ TRUST_QUOTED_MID_TURN = [
     "✻ Thinking… (esc to interrupt)",
 ]
 WORKING_QUOTING = [f"Reading coder-1's pane: {MARK} 1. Yes / Esc to cancel", "· Thinking…"]
+WORKING_QUOTING_2_1_341 = [
+    f"Reading coder-1's pane: {MARK} 1. Yes / tab to amend · esc to cancel",
+    "· Thinking…",
+]
+""":data:`WORKING_QUOTING` as 2.1.341 writes the key hint, lower case (CC1): its reader reads
+the words in any case, and a working pane that quotes them is no dialog still."""
+REPLY_QUOTING_2_1_341 = [
+    "● The branch is ready: press enter to confirm the merge · esc to cancel",
+    *REAL_IDLE[1:],
+]
+"""MADE UP from :data:`REAL_IDLE`: a reply that says 2.1.341's lower-case key hints in a
+sentence, over the real idle box (the review of #924, MINOR 1). No 2.1.341 idle box was
+captured, each of its screens having a dialog or a picker in the box's place; CI's native legs
+read its idle box as this one. The words sit above the box, so they are the reply's: ready, no
+prompt and no dialog, and a ``tell`` types into it."""
 
 
 def pane(*transcript: str, box: bool = True) -> list[str]:

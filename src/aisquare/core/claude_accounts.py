@@ -110,6 +110,7 @@ if TYPE_CHECKING:
         AgentAccounts,
         SharedMemory,
         SharePart,
+        SlotProfile,
         UsageFetch,
     )
 
@@ -176,6 +177,44 @@ def account_agents() -> tuple[str, ...]:
     from aisquare.core.agent_adapters import adapters
 
     return tuple(adapter.id for adapter in adapters() if adapter.accounts is not None)
+
+
+def offered_agents() -> tuple[str, ...]:
+    """:func:`account_agents` as rlx offers them to a person or a hand-over: each, but an opt-in
+    agent's (``AgentAccounts.opt_in``: Kimi Code's, experimental) only where it is installed or has
+    a slot here (decision 103). ``aisquare accounts`` lists the installs of these and names
+    their ``--agent``, and the SSH refusal names these, so a machine with no such agent reads
+    as it did before it had accounts."""
+    from aisquare.core.agent_adapters import get_adapter
+
+    return tuple(
+        agent
+        for agent in account_agents()
+        if not kind(agent).opt_in
+        or has_accounts(agent)
+        or shutil.which(get_adapter(agent).binary) is not None
+    )
+
+
+def has_accounts(agent: str) -> bool:
+    """Whether ``agent`` has an account here: a slot rlx made, or its plain home once rlx took
+    it on (:func:`plain_home_counts`)."""
+    return bool(managed_accounts(agent)) or plain_home_counts(
+        default_account(agent=agent), managed=False
+    )
+
+
+def account_agents_named(word: str = "or") -> str:
+    """Every agent with account slots by its name, the last after ``word``: ``Claude Code,
+    Codex or Kimi Code``. What a help that says whose accounts an option takes names."""
+    labels = [agent_label(agent) for agent in account_agents()]
+    return f"{', '.join(labels[:-1])} {word} {labels[-1]}" if len(labels) > 1 else labels[0]
+
+
+def account_homes_named() -> str:
+    """The variable each agent with account slots reads its home from: ``CLAUDE_CONFIG_DIR,
+    CODEX_HOME``."""
+    return ", ".join(kind(agent).home_env for agent in account_agents())
 
 
 def agent_label(agent: str) -> str:
@@ -492,13 +531,18 @@ def slot_name(slot: int) -> str:
 
     ``plain claude`` for 1, an agent's plain name for its reserved number
     (``plain codex`` for 0), ``account N`` otherwise — for the surfaces that hold
-    a number and no account (``fleet ls``, the board's account chip).
+    a number and no account (``fleet ls``, the board's account chip). Every agent this build
+    has names its own, one whose experimental switch is off too (``agent_adapters.registered``):
+    a slot is what it is, and a Kimi Code agent still running while ``experimental.kimi`` is
+    off read "account -3" (NIT-3 of the test of #993).
     """
     if slot == DEFAULT_SLOT:
         return default_label(slot)
-    for agent in account_agents():
-        accounts = kind(agent)
-        if slot == accounts.plain_slot:
+    from aisquare.core.agent_adapters import registered
+
+    for adapter in registered():
+        accounts = adapter.accounts
+        if accounts is not None and slot == accounts.plain_slot:
             return accounts.plain_label
     return default_label(slot)
 
@@ -636,13 +680,16 @@ def next_free_slot() -> int:
     return slot
 
 
-def create_account(agent: str = AGENT) -> ClaudeAccount:
-    """Make the next slot's directories (0700) and its marker; nothing is signed in yet."""
+def create_account(agent: str = AGENT, *, region: str | None = None) -> ClaudeAccount:
+    """Make the next slot's directories (0700) and its marker; nothing is signed in yet. Its
+    agent readies the home first (``AgentAccounts.prepare_slot``: Kimi Code's names the
+    ``region``, one of its ``regions``, its sign-in goes to)."""
     account = _managed(next_free_slot(), agent)
     paths.ensure_home()
     account.config_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
     if account.tmp_dir is not None:
         account.tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    kind(agent).prepare_slot(account.config_dir, region)
     marker: dict[str, Any] = {
         "slot": account.slot,
         "created_at": _now().isoformat(),
@@ -937,13 +984,29 @@ class LoginUnreadable(Exception):
 
 
 def auto_selectable(account: ClaudeAccount) -> bool:
-    """Whether an automatic pick (headroom, the order past rank 1, a hand-over) may take
-    ``account``: every slot of its agent's own provider, and a Kimi-backed one once the owner
-    opted it in (``accounts enable``: ``agent_adapters.claude_kimi.auto_selectable``). A flag,
-    a role binding and a default take any slot."""
+    """Whether an automatic pick (headroom, the order past rank 1, a hand-over, one crossing
+    agents) may take ``account``: every slot that needs no opt-in (:func:`needs_opt_in`), and
+    one that does once the owner opted it in (``accounts enable``:
+    ``agent_adapters.claude_kimi.auto_selectable``). A flag, a role binding and a default take
+    any slot."""
     from aisquare.core.agent_adapters import claude_kimi
 
     return claude_kimi.auto_selectable(account)
+
+
+def needs_opt_in(account: ClaudeAccount) -> bool:
+    """Whether an automatic pick takes ``account`` only once the owner opted it in: a Claude
+    Code slot on another provider's key (a Kimi-backed one, decision 9; an Amazon Ergo one) and
+    every slot of an agent whose accounts slot says so (``AgentAccounts.opt_in``: Kimi Code
+    CLI's, decision 100). An account of an agent with no slots (a later release's) needs none:
+    no pick lists it."""
+    from aisquare.core.agent_adapters import claude_provider
+
+    try:
+        held = kind(account.agent).opt_in
+    except ValueError:
+        held = False
+    return held or claude_provider.is_provided(account)
 
 
 def provider_fingerprint(account: ClaudeAccount) -> str | None:
@@ -1484,13 +1547,17 @@ def read_keychain(
 def _ask_keychain(service: str, account: str) -> KeychainRead:
     import subprocess
 
+    from aisquare.core.spawn import spawn_close_fds
+
+    argv = [KEYCHAIN_TOOL, "find-generic-password", "-a", account, "-w", "-s", service]
     try:
         done = subprocess.run(
-            [KEYCHAIN_TOOL, "find-generic-password", "-a", account, "-w", "-s", service],
+            argv,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=KEYCHAIN_TIMEOUT_SECONDS,
             check=False,
+            close_fds=spawn_close_fds(argv),  # no fork on macOS: no line over asq's panes
         )
     except subprocess.TimeoutExpired:  # carries what it printed so far: dropped here
         return KeychainRead(
@@ -1726,14 +1793,18 @@ def _run_security(args: list[str], *, stdin: bytes | None = None) -> tuple[int, 
     code and what it printed, or why it did not run. What it printed is never logged."""
     import subprocess
 
+    from aisquare.core.spawn import spawn_close_fds
+
+    argv = [KEYCHAIN_TOOL, *args]
     try:
         done = subprocess.run(
-            [KEYCHAIN_TOOL, *args],
+            argv,
             input=stdin,
             stdin=None if stdin is not None else subprocess.DEVNULL,
             capture_output=True,
             timeout=KEYCHAIN_TIMEOUT_SECONDS,
             check=False,
+            close_fds=spawn_close_fds(argv),  # as _ask_keychain's
         )
     except subprocess.TimeoutExpired:  # carries what it printed so far: dropped here
         return f"the Keychain gave no answer in {KEYCHAIN_TIMEOUT_SECONDS:g} s"
@@ -1886,7 +1957,9 @@ def parse_limit_notice(
     Claude Code hands on as ``API Error: Request rejected (429) · …``) is read by
     :func:`kimi_limit_notice` when Claude Code's own wording is not there and ``account`` is
     such a slot (:func:`provider_fingerprint`): ``reading`` is the slot's Kimi reading on
-    record, whose window says the reset the message does not. Any other account's message, or
+    record, whose window says the reset the message does not. An Amazon Ergo slot's is read by
+    :func:`ergo_limit_notice` alone, and a Kimi slot's never by it, so a Kimi 429 never reads as
+    Bedrock's one-minute throttle. Any other account's message, or
     one no account is named for, is read as Claude Code's alone (#824's review, NIT 12). No
     caller in rlx names one today (``services.hooks``, ``services.team``): the StopFailure
     hook's Kimi path is ``services.claude_accounts.provider_limit_notice``, asked first, whose
@@ -1898,6 +1971,10 @@ def parse_limit_notice(
     if match is None:
         if account is None or provider_fingerprint(account) is None:
             return None
+        from aisquare.core.agent_adapters import claude_provider
+
+        if claude_provider.is_ergo(account):  # Bedrock's throttle is Ergo's, never Kimi's
+            return ergo_limit_notice(text, now=now)
         return kimi_limit_notice(text, now=now, reading=reading)
     window = match.group("window").lower()
     window = _WINDOW_NAMES.get(window, window)
@@ -1923,6 +2000,53 @@ def kimi_limit_notice(
     if window is None:
         return None
     return LimitNotice(window, claude_kimi.limit_reset(window, now=now or _now(), reading=reading))
+
+
+def ergo_limit_notice(text: str | None, *, now: datetime | None = None) -> LimitNotice | None:
+    """An Amazon Ergo slot's throttle (Bedrock's 429 ``ThrottlingException``, a per-minute
+    quota per profile and Region) as a :class:`LimitNotice`: window ``per-minute``, lifting a
+    minute on (``agent_adapters.claude_ergo``), so a pick passes the slot over for that minute
+    and no longer. ``None`` for any other text: a refused key or a wrong Region is no limit."""
+    from aisquare.core.agent_adapters import claude_ergo
+
+    window = claude_ergo.limit_window(text)
+    if window is None:
+        return None
+    return LimitNotice(window, claude_ergo.limit_reset(window, now=now or _now()))
+
+
+UNNAMED_LIMIT_WAIT = timedelta(minutes=30)
+"""How long a Kimi quota error whose words name no window keeps its slot out of picks when the
+slot's reading shows no window spent, or none could be read (:func:`unnamed_limit_notice`): a
+short mark of the session window, the shortest one, so a guess costs little and the next
+automatic pick does not take the slot straight back (decision 32: every Kimi limit marks)."""
+
+
+def unnamed_limit_notice(
+    reading: ClaudeUsage | None, *, now: datetime | None = None
+) -> LimitNotice:
+    """A Kimi quota error whose words name no window (``APIProviderQuotaExhaustedError`` in
+    words outside Kimi's three, another language's): the window ``reading`` shows spent, 100 %
+    used and resetting ahead of ``now``, with that reset (the latest of several, which binds),
+    else :data:`UNNAMED_LIMIT_WAIT` of the session window."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    moment = now or _now()
+    spent: list[tuple[datetime, str]] = []
+    for name, shown in claude_kimi.READING_WINDOWS.items():
+        found = reading.window(shown) if reading is not None and reading.available else None
+        if (
+            found is not None
+            and found.used_percent is not None
+            and found.used_percent >= 100
+            and found.resets_at is not None
+            and found.resets_at > moment
+        ):
+            spent.append((found.resets_at, name))
+    if spent:
+        until, name = max(spent)
+        return LimitNotice(name, until)
+    return LimitNotice(claude_kimi.SESSION, moment + UNNAMED_LIMIT_WAIT)
 
 
 def _resolve_reset(when: str, zone_name: str | None, now: datetime) -> datetime | None:
@@ -2541,9 +2665,10 @@ class ClaudeFolderTrust:
 
 # --- a slot whose model provider is not Anthropic (agent_adapters.claude_provider) ----------
 #
-# A Kimi Code-backed slot is a Claude Code slot signed in by a key file of its own, not an
-# OAuth login: no `.claude.json` identity, no credentials file, no Keychain item. Its
-# provider says who it is and whether it is signed in; every other answer is as for any slot.
+# A provider-backed slot (Kimi Code's, Amazon Ergo's) is a Claude Code slot signed in by a key
+# file of its own, not an OAuth login: no `.claude.json` identity, no credentials file, no
+# Keychain item. Its provider says who it is and whether it is signed in; every other answer is
+# as for any slot.
 
 
 def _provider(account: ClaudeAccount) -> SlotProvider | None:
@@ -2553,14 +2678,14 @@ def _provider(account: ClaudeAccount) -> SlotProvider | None:
 
 
 def _provider_identity(provider: SlotProvider) -> ClaudeIdentity:
-    """What a provider-backed slot reads as where an email would be: ``Kimi Code key``, its
-    region as the organisation, and a digest of its key as the account id (two slots with
-    one key are one login), never the key."""
-    from aisquare.core.agent_adapters import claude_provider
-
+    """What a provider-backed slot reads as where an email would be: ``Kimi Code key`` or
+    ``Amazon Bedrock key`` (its provider's row), where it runs as the organisation (``Kimi
+    Code · global (kimi.ai)``, ``Amazon Ergo · us-west-2 · global profile (Bedrock)``), and a
+    digest of its key as the account id (two slots with one key are one login), never the
+    key."""
     return ClaudeIdentity(
-        email=claude_provider.IDENTITY,
-        organization=claude_provider.region_label(provider.region),
+        email=provider.spec.identity,
+        organization=provider.place_label,
         account_uuid=_provider_key_digest(provider),
     )
 
@@ -2641,6 +2766,14 @@ class ClaudeCodeAccounts:
 
     browser_sign_in_hint = ""
 
+    opt_in = False  # every slot of it is an automatic pick's from the start
+    limits_from_errors = False  # its readings are its limits
+    regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
+    profile: SlotProfile | None = None  # its `.claude.json` names its person
+
+    def prepare_slot(self, home: Path, region: str | None) -> None:
+        return None
+
     def refresh_args(self) -> tuple[str, ...]:
         return TOKEN_REFRESH_ARGS
 
@@ -2684,10 +2817,11 @@ class ClaudeCodeAccounts:
     def subscription(self, account: ClaudeAccount) -> str | None:
         if _provider(account) is not None:
             # No Anthropic plan: the Kimi membership's tier, as its last /usages read found it
-            # (``claude_kimi.plan_label``: ``Kimi Ultra``, else ``Kimi Code``), with no request.
-            from aisquare.core.agent_adapters import claude_kimi
+            # (``claude_kimi.plan_label``: ``Kimi Ultra``, else ``Kimi Code``), or an Ergo
+            # slot's ``pay per token``, with no request (``claude_provided.plan_label``).
+            from aisquare.core.agent_adapters import claude_provided
 
-            return claude_kimi.plan_label(account)
+            return claude_provided.plan_label(account)
         return subscription_label(credentials(account))
 
     def token_state(self, account: ClaudeAccount) -> str:
@@ -2705,13 +2839,14 @@ class ClaudeCodeAccounts:
         fetch: UsageFetch,
         fresh: bool = False,
     ) -> ClaudeUsage:
-        # A Kimi-backed slot reads Kimi's windows, never Anthropic's endpoint, which it has no
-        # login for (``agent_adapters.claude_kimi``).
-        from aisquare.core.agent_adapters import claude_kimi
+        # A provider-backed slot reads its provider's own figures (Kimi's windows, an Ergo
+        # slot's spend priced from its transcripts), never Anthropic's endpoint, which it has
+        # no login for (``agent_adapters.claude_provided``).
+        from aisquare.core.agent_adapters import claude_provided
 
-        kimi = claude_kimi.account_usage(account, now=now, fetch=fetch)
-        if kimi is not None:
-            return kimi
+        provided = claude_provided.usage(account, now=now, fetch=fetch)
+        if provided is not None:
+            return provided
         return endpoint_usage(account, now=now, fetch=fetch, fresh=fresh)
 
     def limit_from_transcript(

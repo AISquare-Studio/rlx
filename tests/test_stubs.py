@@ -25,6 +25,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("doctor",),
     ("upgrade",),
     ("move-home",),  # what `upgrade` runs in the new install (#31)
+    ("standby",),  # `team standby` by its short name (RX1): tests/test_quiet_manager.py
     ("uninstall",),
     ("log",),
     ("note",),
@@ -92,6 +93,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "gate",
             "adopt",
             "manager-policy",
+            "peek",
         )
     ),
     ("code", "find"),
@@ -124,11 +126,13 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("watch", "show"),
     ("hook", "compact-check"),
     ("hook", "before-limit"),
+    ("hook", "held"),
     ("hook", "session-end"),
     ("hook", "stop"),
     ("hook", "notification"),
     ("hook", "codex"),
     ("hook", "event"),
+    ("hook", "kimi-asks"),
     *(
         ("team", command)
         for command in (
@@ -205,7 +209,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "group",
         )
     ),
-    *(("config", command) for command in ("list", "get", "set", "redaction", "reset")),
+    *(("config", command) for command in ("list", "get", "set", "unset", "redaction", "reset")),
     *(
         ("agents", command)
         for command in ("list", "scan", "status", "connect", "disconnect", "use", "refresh-hooks")
@@ -228,6 +232,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "settings",
             "statusline",
             "sessions",
+            "workspace",
         )
     ),
     *(
@@ -235,6 +240,8 @@ IMPLEMENTED: set[tuple[str, ...]] = {
         for command in ("show", "list", "tokens", "ledger", "stats", "backfill", "ship", "ping")
     ),
     *(("metrics", "share", command) for command in ("on", "off", "status", "preview", "reset-id")),
+    *(("power-saver", command) for command in ("on", "off", "status")),  # PS1
+    *(("share", command) for command in ("draft", "open")),  # SHR1, hidden: an agent's
     *(
         ("persona", command)
         for command in (
@@ -289,7 +296,7 @@ def test_every_implemented_command_is_still_a_leaf() -> None:
 def test_stub_message_goes_to_stderr(runner: CliRunner) -> None:
     result = runner.invoke(app, ["open"])
     assert result.exit_code == EXIT_NOT_IMPLEMENTED
-    assert "⚠ aisquare open is not implemented yet (planned: v0)" in result.stderr
+    assert "⚠ rlx open is not implemented yet (planned: v0)" in result.stderr
     assert result.stdout == ""
 
 
@@ -297,4 +304,4 @@ def test_a_stubbed_group_command_still_reports_canonically(runner: CliRunner) ->
     # Group subcommands report their full canonical path in the stub message.
     result = runner.invoke(app, ["connectors", "status"])
     assert result.exit_code == EXIT_NOT_IMPLEMENTED
-    assert "aisquare connectors status is not implemented yet" in result.output
+    assert "rlx connectors status is not implemented yet" in result.output

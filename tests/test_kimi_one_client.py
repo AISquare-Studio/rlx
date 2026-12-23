@@ -38,6 +38,8 @@ from tests.test_kimi_accounts_usage import (
     EDGE_403_HTML,
     KIMI_401,
     KIMI_AUTH_403,
+    KIMI_PLAN_403,
+    KIMI_PLAN_403_OPENAI,
     _kimi_slot,
     _models_list,
     _usages,
@@ -188,6 +190,8 @@ def test_no_second_kimi_header_set_or_host_helper_is_written_anywhere() -> None:
         ((200, MODELS), "answered"),
         (KIMI_401, "refused"),
         (KIMI_AUTH_403, "refused"),
+        (KIMI_PLAN_403, "plan_refused"),
+        (KIMI_PLAN_403_OPENAI, "plan_refused"),
         (EDGE_403, "unreadable"),
         (EDGE_403_HTML, "unreadable"),
         ((503, b"upstream down"), "unreadable"),
@@ -199,6 +203,8 @@ def test_no_second_kimi_header_set_or_host_helper_is_written_anywhere() -> None:
         "200",
         "401",
         "kimi-403",
+        "plan-403",
+        "plan-403-openai",
         "cloudflare-403",
         "html-403",
         "503",
@@ -229,6 +235,10 @@ def test_the_key_check_the_usage_read_and_the_doctor_read_one_answer_alike(
     elif reading == "refused":
         with pytest.raises(kimi_slots.KeyRejected, match=r"Kimi refused the key \(api\.kimi\.ai\)"):
             kimi_slots.check_key("sk-kimi-test-a", "global", fetch=kimi)
+    elif reading == "plan_refused":
+        with pytest.raises(kimi_slots.NoKimiCode, match="plan has no Kimi Code access") as plan:
+            kimi_slots.check_key("sk-kimi-test-a", "global", fetch=kimi)
+        assert "refused the key" not in str(plan.value), plan.value
     else:
         with pytest.raises(kimi_slots.KimiUnreachable) as unreachable:
             kimi_slots.check_key("sk-kimi-test-a", "global", fetch=kimi)
@@ -236,9 +246,12 @@ def test_the_key_check_the_usage_read_and_the_doctor_read_one_answer_alike(
 
     usage = claude_kimi.usage(provider, now=None, fetch=kimi)
     assert (usage.cause is UsageCause.key_refused) == (reading == "refused"), usage
+    assert (usage.cause is UsageCause.plan_refused) == (reading == "plan_refused"), usage
     doctor = {check.name: check for check in claude_kimi.checks(provider, fetch=kimi)}
     refused_said = "Kimi refused the key" in doctor.get("key", doctor["endpoint"]).detail
     assert refused_said == (reading == "refused"), doctor
+    plan_said = "plan" in doctor and not doctor["plan"].ok
+    assert plan_said == (reading == "plan_refused"), doctor
 
 
 # ------------------------------------------------------------------- one marker writer

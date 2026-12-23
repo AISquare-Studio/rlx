@@ -97,7 +97,7 @@ def test_a_manager_starts_from_its_pack_at_every_source(
 
     _start(monkeypatch, work, CODER, "coder", "startup")
     board = _start(monkeypatch, work, CODER, "coder", source)
-    assert "[todo] task number 11" not in board and "… 4 more — `aisquare task list`" in board
+    assert "[todo] task number 11" not in board and "… 4 more — `rlx task list`" in board
     assert "Resume:" not in board
 
 
@@ -146,7 +146,7 @@ def test_the_pack_stays_within_its_budget_and_says_what_it_left_out(
     # (ubuntu py3.11 and py3.12, CI runs 40249440798 and 40271428039, and 1 in 50 locally).
     shown = [n for n in range(200) if f"] t{n:03d} " in pack]
     assert shown == list(range(len(shown))) and 0 < len(shown) < 200
-    assert f"  … {200 - len(shown)} more open tasks — `aisquare task list`" in pack
+    assert f"  … {200 - len(shown)} more open tasks — `rlx task list`" in pack
     assert "wake events pending past your cursor: 0" in pack, "the short items are never cut"
     assert "more in" in pack, "the rules index is capped too"
     assert "Your standing cycle (manager)" in pack, "the cycle is never what is cut"
@@ -178,7 +178,7 @@ def test_the_pack_names_unanswered_questions_live_agents_and_pending_wakes(
 def test_the_manager_cycle_keeps_state_in_a_file_and_rules_by_path() -> None:
     cycle = "\n".join(
         harness.role_cycle(
-            "manager", "aaaa1111", fleet=lambda verb: f"aisquare fleet {verb}", state_file="/s.md"
+            "manager", "aaaa1111", fleet=lambda verb: f"rlx fleet {verb}", state_file="/s.md"
         )
     )
     assert "Keep your state in /s.md; rewrite it (≤ 4,000 chars: goal ·" in cycle
@@ -230,7 +230,7 @@ def test_a_detail_file_is_the_contract(work: Path, tmp_path: Path) -> None:
 
 def test_a_missing_block_warns_and_refuses_when_strict(work: Path) -> None:
     code, _out, err = _add("a", "--detail", "objective: x\nboundaries: y")
-    assert code == 0 and "aisquare: the contract has no acceptance: block" in err
+    assert code == 0 and "rlx: the contract has no acceptance: block" in err
     result = CliRunner().invoke(
         app, ["--json", "task", "add", "b", "--detail", "objective: x\nboundaries: y"]
     )

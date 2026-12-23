@@ -77,6 +77,7 @@ from aisquare.cli.ui.divider import WIDEST_ASK, Divider, cells
 from aisquare.cli.ui.groups import DropProject, GroupPicker
 from aisquare.cli.ui.remote_control import RemoteController
 from aisquare.cli.ui.sidebar import (
+    HOLDS_HIGHLIGHT,
     MENU_GLYPH,
     RESIZE_STEP,
     STATE_CHIP,
@@ -90,7 +91,6 @@ from aisquare.cli.ui.sidebar import (
     ProjectCard,
     ProjectSelected,
     ProjectTitle,
-    SectionLabel,
     SettingsRow,
     ordered_agents,
     short_path,
@@ -811,16 +811,15 @@ def test_in_a_90_column_terminal_the_agent_view_gives_way_in_its_label_first(
     ), wide
 
 
-def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_shows_its_hint_whole(
+def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_wraps_its_prose(
     tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The owner's ruling on #267, in the real app in a 90-column terminal (a 57-cell header):
     the Manager tab's info line is cut on its one row with ``…``, as the Agent view's is — a
-    long detail (the folder-trust prompt's) used to wrap it over two to four rows — while the
-    dim hint under it shows whole. Under one nowrap rule for both, the hint was cut before
-    "F12 returns to the sidebar" (review of #267). With the manager gone, the prose that says
-    so wraps and nothing is cut. Acceptance (a), mounted: the Manager tab's line is the
-    manager's Agent view line, text and styles."""
+    long detail (the folder-trust prompt's) used to wrap it over two to four rows. With the
+    manager gone, the prose that says so wraps and nothing is cut: one nowrap rule for both
+    would cut it. Acceptance (a), mounted: the Manager tab's line is the manager's Agent view
+    line, text and styles."""
     seed(tmp_path, ("prj_a", "alpha", "amber-otter"))
     row = on_slot(status("prj_a", "manager", "manager", "attention"), 2)
     session = TeamSession(
@@ -842,7 +841,7 @@ def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_shows_its_hint_who
         lines = widget.render_lines(Region(0, 0, width, height))
         return [strip.text.strip() for strip in lines]
 
-    async def go(pilot: Pilot[None]) -> tuple[int, list[str], list[str], bool, list[str], bool]:
+    async def go(pilot: Pilot[None]) -> tuple[int, list[str], bool, list[str]]:
         app = fleet_app(pilot)
         await settle(app)
         await pilot.click(row_for(app, "agt_a_manager"))
@@ -853,26 +852,21 @@ def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_shows_its_hint_who
         app.refresh_data()
         await settle(app)
         header = app.query_one("#project-prj_a #manager-header", Static)
-        hint = app.query_one("#project-prj_a #manager-hint", Static)
         same = header.content == agent_header.content  # plain and spans alike
-        seen = header.content_size.width, rows(header), rows(hint), same
+        seen = header.content_size.width, rows(header), same
         script["prj_a"] = []
         app.refresh_data()
         await settle(app)
-        return *seen, rows(header), hint.display
+        return *seen, rows(header)
 
-    width, line, hint, same, gone, hint_after = drive(
-        go, headroom=session_use((2, 42.0)), size=(90, 30)
-    )
+    width, line, same, gone = drive(go, headroom=session_use((2, 42.0)), size=(90, 30))
     assert width == 57, width  # a 90-column terminal, the default sidebar
     assert len(line) == 1, line  # the info line on one row…
     assert line[0].startswith(f"{MANAGER_ICON} manager  ● attention  work · 42%  claude"), line
     assert line[0].endswith("…"), line  # …cut at its end, and the cut is said
     assert same, "the Manager tab's line is the Agent view's, text and styles"
-    assert "F12 returns to the sidebar" in " ".join(hint), hint  # the hint, whole
-    assert " ".join(hint).startswith("type to the manager as you would to any Claude session")
     assert len(gone) > 2 and not any(r.endswith("…") for r in gone), gone  # prose wraps
-    assert "has no manager yet" in " ".join(gone) and hint_after is False
+    assert "has no manager yet" in " ".join(gone), gone
 
 
 def _accounts_frame(*agents: str) -> AccountsOverview:
@@ -1189,6 +1183,8 @@ def test_a_drag_from_the_agent_header_into_the_pane_copies_through_the_app(
     monkeypatch.setattr(
         tmux_core, "_tmux", scripted_pane(no_real_tmux, ["red plain", "second row", "third row"])
     )
+    # the copy's toast, counted past the second gesture
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> tuple[str, int, str, int]:
         app = fleet_app(pilot)
@@ -1197,7 +1193,7 @@ def test_a_drag_from_the_agent_header_into_the_pane_copies_through_the_app(
         await move(pilot, pane, (5, 1), button=1)
         await release(pilot, pane, (5, 1))
         await pilot.pause()
-        crossed, toasts = app.clipboard, len(app._notifications)
+        crossed, toasts = app.clipboard, len(posted)
         # The negative half: a gesture that touches no row of the pane must
         # leave both the clipboard and the toast count exactly as they were.
         app.screen.clear_selection()
@@ -1206,7 +1202,7 @@ def test_a_drag_from_the_agent_header_into_the_pane_copies_through_the_app(
         await move(pilot, header, (6, 0), button=1)
         await release(pilot, header, (6, 0))
         await pilot.pause()
-        return crossed, toasts, app.clipboard, len(app._notifications)
+        return crossed, toasts, app.clipboard, len(posted)
 
     crossed, toasts, after, toasts_after = drive(go, notifications=True)
     assert crossed == "red plain\nsecon", crossed
@@ -1277,6 +1273,9 @@ def test_one_panes_failure_does_not_stop_the_others_being_told(
 
     monkeypatch.setattr(Logger, "__call__", record)
 
+    # both crossings' toasts, the first kept past the second
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
+
     async def go(pilot: Pilot[None]) -> tuple[int, str, int, list[str], list[str]]:
         app = fleet_app(pilot)
         await pilot.click(row_for(app, "agt_a_coder-two"))
@@ -1305,7 +1304,7 @@ def test_one_panes_failure_does_not_stop_the_others_being_told(
         monkeypatch.setattr(broken, "selection_gesture_ended", boom)
         logged.clear()
         await cross()
-        return len(panes), app.clipboard, len(app._notifications), quiet, list(logged)
+        return len(panes), app.clipboard, len(posted), quiet, list(logged)
 
     panes, clipboard, toasts, quiet, recorded = drive(go, notifications=True)
     assert panes >= 2
@@ -1392,6 +1391,9 @@ def test_ctrl_c_from_the_sidebar_copies_what_the_drag_copied(
         tmux_core, "_tmux", scripted_pane(no_real_tmux, ["red plain", "second row", "third row"])
     )
 
+    # the release's toast, kept past ctrl+c
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
+
     async def go(pilot: Pilot[None]) -> tuple[str, str, int, bool, bool]:
         app = fleet_app(pilot)
         pane, header = await _agent_pane(pilot)
@@ -1409,7 +1411,7 @@ def test_ctrl_c_from_the_sidebar_copies_what_the_drag_copied(
         return (
             dragged,
             app.clipboard,
-            len(app._notifications),
+            len(posted),
             in_sidebar,
             pane.text_selection is None,
         )
@@ -2798,7 +2800,7 @@ def test_help_explains_every_agent_mark_and_the_agent_menu(tmp_path: Path, scrip
     """Q10 (the UX audit): the help says what each mark on an agent means, a line per mark the
     sidebar draws (its own table, read, so a mark changed there is the one explained); and the
     agent's ⋯ menu has its line (0.10.1's exploratory test)."""
-    from aisquare.cli.ui.app import AGENT_STATE_WORDS
+    from aisquare.cli.ui.app import AGENT_STATE_WORDS, SUSPENDED_SAID
     from aisquare.cli.ui.sidebar import STATE_CHIP
 
     seed(tmp_path, ("prj_a", "alpha", None))
@@ -2814,6 +2816,9 @@ def test_help_explains_every_agent_mark_and_the_agent_menu(tmp_path: Path, scrip
         words = AGENT_STATE_WORDS.get(state, state)
         assert [line for line in lines if line.split() == [mark, *words.split()]], (state, mark)
     assert set(AGENT_STATE_WORDS) == set(STATE_CHIP), "a mark with no words, or words for none"
+    # And the mark of an agent stopped, which is no state (CZ1, tester's NIT on #914).
+    moon = [icons.SUSPENDED_ICON, *SUSPENDED_SAID.split()]
+    assert [line for line in lines if line.split() == moon], "the suspended mark unexplained"
     menu = [line for line in lines if "on an agent's row, its menu" in line]
     assert len(menu) == 1, menu
     for part in (". ⋯ r-click", "Pause", "Resume", "Stop", "Restart", "Rename"):
@@ -5048,6 +5053,11 @@ def test_a_focus_change_restyles_the_two_sides_and_nothing_under_them(
         def named(node: DOMNode) -> str:
             if isinstance(node, Activatable) and node.has_class("selected"):
                 return "highlighted row"
+            if node.has_class(HOLDS_HIGHLIGHT):
+                return "its line"
+            line = node.parent
+            if isinstance(node, Widget) and line is not None and line.has_class(HOLDS_HIGHLIGHT):
+                return f"its line's {type(node).__name__}"
             return f"{type(node).__name__} {getattr(node, 'variant', '')}".strip()
 
         return (
@@ -5059,10 +5069,16 @@ def test_a_focus_change_restyles_the_two_sides_and_nothing_under_them(
     assert sides == {"Sidebar", "ContentSwitcher", "Divider"}, "each flip restyles the sides"
     # And under them only the primary and error buttons, whose label under rlx is light on
     # the faded side (#139's RLX_CSS), and the sidebar's highlighted row, a coloured bar while
-    # the sidebar holds the keyboard (R16): a handful, where the rows are the fleet's size.
+    # the sidebar holds the keyboard (R16), with the card header it is drawn across and what
+    # that line draws beside the row, its ▾, chips and ⋯ (SB1): a handful, where the rows are
+    # the fleet's size.
     assert below, "Welcome's primary buttons are on the content side"
-    assert set(below) <= {"Button primary", "Button error", "highlighted row"}, "nothing else"
+    line = ["its line", *(f"its line's {kind}" for kind in ("Disclosure", "CardChips"))]
+    line.append("its line's CardMenuButton")
+    allowed = {"Button primary", "Button error", "highlighted row", *line}
+    assert set(below) <= allowed, "nothing else"
     assert below.count("highlighted row") == 3, "the row, once a flip, as the keyboard moves"
+    assert [below.count(name) for name in line] == [3] * 4, "and its line's own, once a flip"
 
 
 def _painted(widget: Widget) -> list[tuple[str, str, str]]:
@@ -5206,7 +5222,7 @@ def test_the_fade_is_painted_slight_and_reaches_the_agents_own_colours(
 
 
 def test_a_state_file_that_is_not_an_object_is_left_alone_and_said_so_once(
-    tmp_path: Path, script: Script, isolated_home: Path
+    tmp_path: Path, script: Script, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The width's reader raised `AttributeError` on such a file from `on_mount` — the UI
     did not start — and its writer replaced the file wholesale, theme and pin included."""
@@ -5214,6 +5230,8 @@ def test_a_state_file_that_is_not_an_object_is_left_alone_and_said_so_once(
     body = '["was", "a", "list"]\n'
     path = _write_state(isolated_home, ["was", "a", "list"])
     assert path.read_text() == body
+    # every word of both drags, the first's kept past the second
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:
         app = fleet_app(pilot)  # the launch itself is the first claim
@@ -5221,9 +5239,10 @@ def test_a_state_file_that_is_not_an_object_is_left_alone_and_said_so_once(
         await _settled(pilot)
         await _drag(pilot, 50, 60)
         await _settled(pilot)
+        await settle(app)
         return {
             "width": app.sidebar.outer_size.width,
-            "toasts": await _toast_list(app),
+            "toasts": list(posted),
             "file": path.read_text(),
             "leftovers": sorted(
                 p.name
@@ -5410,7 +5429,7 @@ def test_a_double_click_with_a_one_row_drift_is_still_a_double_click(
 
 
 def test_a_refused_theme_save_is_said_once(
-    tmp_path: Path, script: Script, isolated_home: Path
+    tmp_path: Path, script: Script, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The save's refusal was dropped at both call sites: the picker showed the theme applied,
     the file refused it, and nothing said so — while the width, saving to the same file in the
@@ -5418,6 +5437,8 @@ def test_a_refused_theme_save_is_said_once(
     seed(tmp_path, ("prj_a", "alpha", None))
     path = _write_state(isolated_home, ["was", "a", "list"])
     body = path.read_text()
+    # every word of both picks, the first's kept past the second
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> tuple[list[str], str]:
         app = fleet_app(pilot)
@@ -5425,7 +5446,8 @@ def test_a_refused_theme_save_is_said_once(
         await _settled(pilot)
         app.theme = "dracula"
         await _settled(pilot)
-        return await _toast_list(app), path.read_text()
+        await settle(app)
+        return list(posted), path.read_text()
 
     toasts, file = drive(go, notifications=True)
     assert len(toasts) == 1, "said once, not once per pick"
@@ -6541,8 +6563,6 @@ def _cards(app: FleetApp) -> list[str]:
             out.append(child.project.id)
         elif isinstance(child, GroupHeader):
             out.append(f"group:{child.group.name}")
-        elif isinstance(child, SectionLabel):
-            out.append("pinned")
     return out
 
 
@@ -6588,10 +6608,10 @@ def test_the_sidebar_shows_groups_pins_and_manual_order_and_the_keys_move_them(
 
     initial, moved, pinned, undone, rollup, folded, unfolded = drive(go)
     # The group first, then the loose project; shift+↑ stepped docs above cli;
-    # p moved it into the Pinned section; u put it back where it was.
+    # p moved it up among the pinned rows; u put it back where it was.
     assert initial == ["group:tools", "prj_b", "prj_c", "prj_a"]
     assert moved == ["group:tools", "prj_c", "prj_b", "prj_a"]
-    assert pinned == ["pinned", "prj_c", "group:tools", "prj_b", "prj_a"]
+    assert pinned == ["prj_c", "group:tools", "prj_b", "prj_a"]
     assert undone == ["group:tools", "prj_c", "prj_b", "prj_a"]
     assert folded == ["group:tools", "prj_a"], "a folded group hides its members"
     assert rollup.startswith(f"▸ {icons.with_icon(icons.GROUP_ICON, 'tools')}"), rollup
@@ -6605,7 +6625,7 @@ def test_the_sidebar_shows_groups_pins_and_manual_order_and_the_keys_move_them(
 
 
 def test_a_group_header_rolls_up_its_members_agents(tmp_path: Path, script: Script) -> None:
-    """Every member counts, the pinned one too: it is listed under Pinned, not under the
+    """Every member counts, the pinned one too: it is listed with the pinned rows, not under the
     header, and it is still the group's — left out, the header hid its bell (review of #171)."""
     seed(tmp_path, ("prj_a", "api", None), ("prj_b", "cli", None))
     script["prj_a"] = [status("prj_a", "manager", "manager", "working")]
@@ -6619,7 +6639,7 @@ def test_a_group_header_rolls_up_its_members_agents(tmp_path: Path, script: Scri
         return shown(app.query_one(GroupHeader)), _cards(app)
 
     header, cards = drive(go)
-    assert cards == ["pinned", "prj_b", "group:all", "prj_a"], "prj_b is listed once, pinned"
+    assert cards == ["prj_b", "group:all", "prj_a"], "prj_b is listed once, pinned"
     assert icons.with_icon(icons.GROUP_ICON, "all") in header and header.rstrip().endswith(
         "2 · ●"
     ), header
@@ -6778,6 +6798,8 @@ def test_a_card_released_over_an_agents_pane_copies_nothing_and_ctrl_c_still_int
     script["prj_a"] = [status("prj_a", "coder-auth", "coder", "working")]
     tmux = scripted_pane(no_real_tmux, ["red plain", "second row", "third row"])
     monkeypatch.setattr(tmux_core, "_tmux", tmux)
+    # a copy toast at the release would count, however long ctrl+c took
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> tuple[str, int, bool, list[tuple[str, ...]]]:
         app = fleet_app(pilot)
@@ -6792,7 +6814,7 @@ def test_a_card_released_over_an_agents_pane_copies_nothing_and_ctrl_c_still_int
         await pilot.pause()
         await pilot.press("ctrl+c")
         await settle(app)  # read once the key has reached the pane, or "no copy" tests nothing
-        return app.clipboard, len(app._notifications), standing, tmux.sent()
+        return app.clipboard, len(posted), standing, tmux.sent()
 
     clipboard, toasts, standing, sent = drive(go, notifications=True)
     assert clipboard == "" and toasts == 0, "a card let go over a pane copies nothing"
@@ -7106,10 +7128,10 @@ def test_a_drag_released_where_nothing_is_a_place_moves_nothing(
         return seen, abandoned, moved.group_id if moved is not None else "gone"
 
     seen, abandoned, group_id = drive(go)
-    arranged = ["pinned", "prj_c", "group:tools", "prj_b", "group:site", "prj_d", "prj_a"]
+    arranged = ["prj_c", "group:tools", "prj_b", "group:site", "prj_d", "prj_a"]
     assert seen[:4] == [arranged] * 4, seen
     assert abandoned == 0, "an abandoned drag is no gesture to undo"
-    assert seen[4] == ["pinned", "prj_c", "group:tools", "group:site", "prj_d", "prj_a", "prj_b"]
+    assert seen[4] == ["prj_c", "group:tools", "group:site", "prj_d", "prj_a", "prj_b"]
     assert group_id is None
 
 
@@ -7118,9 +7140,9 @@ def test_a_pinned_row_is_not_dragged_as_it_is_not_stepped(
 ) -> None:
     """A pinned row's place is the pin order, which is ``p``'s: shift+↓ on it is "nothing
     to move", and a drag from it snaps back. Dragged, a pinned member dropped on the empty
-    space or on a loose card left its group while its card stayed under Pinned — nothing on
-    screen changed, and ``u`` had a step to undo (review of #171, round 1). A selection
-    drags only its unpinned cards; a click on a pinned title still opens it."""
+    space or on a loose card left its group while its card stayed with the pinned rows —
+    nothing on screen changed, and ``u`` had a step to undo (review of #171, round 1). A
+    selection drags only its unpinned cards; a click on a pinned title still opens it."""
     seed(
         tmp_path,
         ("prj_a", "api", None),
@@ -7173,11 +7195,11 @@ def test_a_pinned_row_is_not_dragged_as_it_is_not_stepped(
         return seen, lifted, depth, group_id, view.id if view is not None else None
 
     seen, lifted, depth, group_id, opened = drive(go)
-    arranged = ["pinned", "prj_b", "group:site", "prj_c", "group:tools", "prj_a", "prj_d"]
+    arranged = ["prj_b", "group:site", "prj_c", "group:tools", "prj_a", "prj_d"]
     assert seen[:4] == [arranged] * 4, seen
     assert not lifted, "a press on a pinned card is no drag"
     assert depth == 0, "a drag from a pinned row is no gesture to undo"
-    assert seen[4] == ["pinned", "prj_b", "group:site", "prj_c", "group:tools", "prj_d", "prj_a"]
+    assert seen[4] == ["prj_b", "group:site", "prj_c", "group:tools", "prj_d", "prj_a"]
     assert group_id == tools.id, "the pinned member is still the group's"
     assert opened == "project-prj_b", "a click on a pinned title opens it"
 
@@ -7379,9 +7401,9 @@ def test_a_step_with_nowhere_to_go_leaves_nothing_to_undo(
         return stepped, depth, _cards(app)
 
     stepped, depth, undone = drive(go)
-    assert stepped == ["pinned", "prj_c", "prj_b", "prj_a"]
+    assert stepped == ["prj_c", "prj_b", "prj_a"]
     assert depth == 1
-    assert undone == ["pinned", "prj_c", "prj_a", "prj_b"], "u undid the real step"
+    assert undone == ["prj_c", "prj_a", "prj_b"], "u undid the real step"
 
 
 def test_a_handle_removed_mid_press_lets_the_mouse_go(

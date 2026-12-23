@@ -86,6 +86,7 @@ from aisquare.services import auth as auth_service
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import device_flow, iam
 from aisquare.services import fleet as fleet_service
+from tests import toast_log
 from tests import windows_timers as windows_timers_module
 from tests.pane_harness import asks_a_server, socket_of
 from tests.test_ui_shell import to_the_sidebar
@@ -344,7 +345,7 @@ def resets(view: AccountsView, slot: int) -> dict[str, str]:
 
 
 async def add_account_of(pilot: Pilot[None], kind: str) -> None:
-    """Add an account of ``kind`` (an agent's id, or ``account_menus.KIMI``) as a person does:
+    """Add an account of ``kind`` (an agent's id, or ``account_menus.KIMI_KEY``) as a person does:
     open *+ Add account*'s ▾ and choose its entry (#106)."""
     from textual.widgets import OptionList
 
@@ -628,6 +629,7 @@ def test_grant_text_puts_the_code_first_and_says_what_the_browser_did() -> None:
     assert "Waiting for the approval" in grant_text(grant, opened=None).plain
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_the_status_line_opens_the_page_with_settings_selected_and_the_sign_in_is_there(
     no_network: dict[str, Any],
 ) -> None:
@@ -1241,6 +1243,7 @@ def test_buttons_follow_each_slots_state(no_network: dict[str, Any]) -> None:
     assert buttons[6] == (True, "Log in", True)  # a login recorded, its token gone
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_without_claude_code_add_account_says_where_to_install_it_and_makes_nothing() -> None:
     """#106: *+ Add account* (a Claude Code account) says Claude Code is not installed and links
     its install page, as the page's Claude Code line did before, and opens no sign-in."""
@@ -1520,6 +1523,7 @@ def _script_device_flow(
     return seen
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_sign_in_shows_the_code_then_the_new_session(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any]
 ) -> None:
@@ -1554,6 +1558,7 @@ def test_sign_in_shows_the_code_then_the_new_session(
     assert "aisquare" not in signed_in.lower(), signed_in  # the sign-in is the page's (R21)
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_a_sign_in_whose_token_could_not_be_restricted_says_so_on_the_page(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any]
 ) -> None:
@@ -1581,6 +1586,7 @@ def test_a_sign_in_whose_token_could_not_be_restricted_says_so_on_the_page(
     assert "other users on this machine may be able to read your session token" in said
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_a_cancelled_or_denied_sign_in_stores_nothing_and_says_so(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any]
 ) -> None:
@@ -1616,6 +1622,7 @@ def test_a_cancelled_or_denied_sign_in_stores_nothing_and_says_so(
     ],
     ids=["429", "503"],
 )
+@pytest.mark.usefixtures("tui_login_on")
 def test_a_refused_sign_in_says_so_beside_its_button_on_an_80_by_24_screen(
     monkeypatch: pytest.MonkeyPatch,
     no_network: dict[str, Any],
@@ -1671,6 +1678,7 @@ def test_a_refused_sign_in_says_so_beside_its_button_on_an_80_by_24_screen(
     assert out["back"]  # Sign in is offered again
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_a_denied_sign_in_shows_the_providers_reason(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any]
 ) -> None:
@@ -1691,6 +1699,7 @@ def test_a_denied_sign_in_shows_the_providers_reason(
     assert drive(go) == "✗ The request was denied in the browser."
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_sign_out_revokes_and_forgets(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any]
 ) -> None:
@@ -1722,6 +1731,7 @@ def test_sign_out_revokes_and_forgets(
     assert status.startswith("Not signed in") and not sign_out_shown
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_sign_out_takes_the_keys_the_cli_minted_with_it_as_logout_does(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any], tmp_path: Path
 ) -> None:
@@ -1792,6 +1802,7 @@ def test_sign_out_takes_the_keys_the_cli_minted_with_it_as_logout_does(
         assert store.project_explainability_all() == []
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_a_sign_out_whose_rewrite_could_not_be_restricted_says_so_on_the_page(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any]
 ) -> None:
@@ -1836,6 +1847,7 @@ def test_a_sign_out_whose_rewrite_could_not_be_restricted_says_so_on_the_page(
     assert credentials.load_all() == {"api_key": api_key}
 
 
+@pytest.mark.usefixtures("tui_login_on")
 def test_an_environment_token_can_neither_sign_out_nor_start_a_browser_sign_in(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any]
 ) -> None:
@@ -1869,6 +1881,7 @@ def test_an_environment_token_can_neither_sign_out_nor_start_a_browser_sign_in(
 
 
 @pytest.mark.parametrize("windows", [False, True], ids=["here", "asq on Windows"])
+@pytest.mark.usefixtures("tui_login_on")
 def test_quitting_mid_sign_in_cancels_the_device_flow(
     monkeypatch: pytest.MonkeyPatch, no_network: dict[str, Any], windows: bool
 ) -> None:
@@ -3613,7 +3626,9 @@ def test_escape_while_a_write_is_on_its_way_does_not_say_nothing_changed(
             await pilot.press(*"work", "enter")
             assert await asyncio.to_thread(entered.wait, HOLD_S)  # the write is on its way…
             await pilot.press("escape")  # …when Esc is pressed
-            await pilot.pause()
+            # The close is handled once the field's message has bubbled up to the page: waited
+            # for, not a pause (the held write is a worker, so no worker is waited for).
+            await settle_until(app, lambda: not row(view, 2).renaming, group=_NO_WORKER)
             closed = not row(view, 2).renaming
         finally:
             release.set()
@@ -4058,7 +4073,12 @@ def test_a_frame_while_a_name_is_renamed_leaves_the_mark_under_the_open_field(
 ) -> None:
     """The field covers the whole name column, the mark included (``open_rename``), and "a frame
     never touches what is being typed": the repaint a frame brings must not show the mark
-    again over it. Closed, the mark is back."""
+    again over it. Closed, the mark is back.
+
+    Esc's close is a message the field posts to itself, handled once it has bubbled up to the
+    page (``_rename_cancelled``), and ``Pilot.press`` can return before that: the mark read at
+    once was the open field's (windows-py3.12, main CI 48908613415: ``[F, F, T, F]``). So the
+    mark is read once the field has closed, which shows the mark in the same call."""
     no_network["usage"] = _table_usage
 
     async def run() -> list[Any]:
@@ -4074,6 +4094,7 @@ def test_a_frame_while_a_name_is_renamed_leaves_the_mark_under_the_open_field(
             await settle(app)
             seen += [row(view, 2).cell("agent").display, field(view, 2).display]
             await pilot.press("escape")
+            await settle_until(app, lambda: not row(view, 2).renaming, group=_NO_WORKER)
             seen.append(row(view, 2).cell("agent").display)
             return seen
 
@@ -4089,6 +4110,7 @@ def test_an_agents_mark_is_its_adapters_own_in_its_colour() -> None:
     assert {agent: (mark.plain, str(mark.style)) for agent, mark in marks.items()} == {
         "claude-code": ("✻ ", "#DF8B70"),  # textual-dark's, the default theme
         "codex": (">_", "#6BA1F8"),
+        "kimi": ("⬢ ", "#4ADE80"),  # its slots since KB2 (#111)
     }
 
 
@@ -4490,7 +4512,8 @@ def test_the_whole_table_fits_160_by_48_with_no_sideways_scroll(
                 "scrollbar": table.show_horizontal_scrollbar,
                 "header": screen[header.region.y],
                 "lines": {r.slot: screen[r.region.y] for r in view.rows()},
-                "week": (shown(week), week.tooltip),
+                # A row's hover is a Text (accounts_view.hover_text): read as it is shown.
+                "week": (shown(week), None if week.tooltip is None else str(week.tooltip)),
             }
 
     out = asyncio.run(run())
@@ -4752,6 +4775,8 @@ def test_a_rename_is_kept_and_ctrl_z_names_the_slot_as_it_was(
     the registry."""
     core.create_account()
     accounts_service.set_alias("2", "work")
+    # the rename's toast, kept past ctrl+z
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(
         pilot: Pilot[None],
@@ -4766,7 +4791,7 @@ def test_a_rename_is_kept_and_ctrl_z_names_the_slot_as_it_was(
         row(view, 2).focus()
         await pilot.press("ctrl+z")
         await settle(app)
-        return renamed, aliases(), [n.message for n in app._notifications]
+        return renamed, aliases(), list(posted)
 
     renamed, undone, toasts = drive_registry(go)
     assert renamed == {1: None, 2: "home"}

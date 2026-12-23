@@ -52,6 +52,7 @@ shows the last good reading (:func:`_refresh_stale`).
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -74,9 +75,15 @@ from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core import paths, tls
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import claude_provider, get_adapter, recorded_adapter
-from aisquare.core.agent_adapters.types import FolderTrust, SharePart, trusted_by
+from aisquare.core.agent_adapters import (
+    claude_provider,
+    get_adapter,
+    kimi_routing,
+    recorded_adapter,
+)
+from aisquare.core.agent_adapters.types import FolderTrust, SharePart, held_secrets, trusted_by
 from aisquare.core.config import AccountsSettings, FleetSettings, load_config, save_config
+from aisquare.core.harness import model_family
 from aisquare.core.names import name_key
 from aisquare.core.spawn import untraced_env
 from aisquare.core.store import ContextStore, store_session
@@ -98,6 +105,7 @@ from aisquare.models import (
     FleetAgent,
     HeadroomLevel,
     HeadroomSummary,
+    PlanRefusal,
     ProjectInfo,
     StatuslineSession,
     StatuslineSite,
@@ -205,9 +213,9 @@ class ClaudeNotInstalled(AccountsError):
 
 
 class HeldOut(NoSuchAccount):
-    """No account a launch may take by itself, while a Kimi-backed slot the owner has not opted
-    into automatic selection could run it. A :class:`NoSuchAccount`, so every caller that stops
-    a launch on a missing account stops this one the same way.
+    """No account a launch may take by itself, while a provider-backed slot (Kimi's, Ergo's) the
+    owner has not opted into automatic selection could run it. A :class:`NoSuchAccount`, so
+    every caller that stops a launch on a missing account stops this one the same way.
 
     Its message is a launch's, whose surface takes ``--account`` (``rlx launch``, ``fleet
     spawn``; asq's Account field). :meth:`for_role` is a surface's with no such flag, whose
@@ -230,8 +238,14 @@ class HeldOut(NoSuchAccount):
     def _head(self) -> str:
         slots = ", ".join(str(account.slot) for account in self.held)
         one = len(self.held) == 1
+        labels = [  # each kind as the add menu names it, a beta one's mark on it
+            found.spec.shown
+            for account in self.held
+            if (found := claude_provider.provider_of(account)) is not None
+        ]
+        label = " / ".join(dict.fromkeys(labels)) or claude_provider.KIMI_ROW.shown
         return (
-            f"no account to run on by itself: {claude_provider.LABEL} "
+            f"no account to run on by itself: {label} "
             f"{'slot' if one else 'slots'} {slots} {'is' if one else 'are'} out of automatic "
             "selection until opted in"
         )
@@ -253,6 +267,13 @@ class WrongAgent(NoSuchAccount):
     def __init__(self, message: str, *, account: ClaudeAccount | None = None) -> None:
         super().__init__(message)
         self.account = account
+
+
+class ModelElsewhere(NoSuchAccount):
+    """The launch's model runs on none of the accounts its rungs could take: a Kimi model named
+    with an Anthropic or a Codex account, or with no enabled Kimi one (decision 105,
+    ``kimi_routing``). A :class:`NoSuchAccount`, so every caller that stops a launch on a missing
+    account stops this one the same way."""
 
 
 class AmbiguousAccount(NoSuchAccount):
@@ -360,13 +381,29 @@ def describe_all(
                 hooks_installed=_hooks_installed(account),
                 detail=" ".join(filter(None, [detail, *context.notes])),
                 provider=_provider_shown(account),
+                workspace=kind.profile.workspace(account) if kind.profile is not None else None,
+                refused=_refused(account, accounts),
             )
         )
     return statuses
 
 
+def _refused(
+    account: ClaudeAccount, accounts: Iterable[ClaudeAccount] | None = None
+) -> PlanRefusal | None:
+    """Whether the slot's login is on a plan or workspace its agent's service will not serve it
+    on (``SlotProfile.refused``: a Kimi Code CLI login whose workspace has no Kimi Code), its
+    fix naming the slot as a command does among ``accounts``; ``None`` for an agent that keeps
+    no profile."""
+    kept = core.kind(account.agent).profile
+    if kept is None:
+        return None
+    return kept.refused(account, ref=ref_for(account, accounts))
+
+
 def _provider_shown(account: ClaudeAccount) -> AccountProvider | None:
-    """A Kimi-backed slot's provider, as a listing shows it (``claude_provider``), with whether
+    """A provider-backed slot's provider (Kimi's, Ergo's), as a listing shows it
+    (``claude_provider``), with whether
     an automatic pick may take it (``core.auto_selectable``); ``None`` for every other slot,
     which costs no read past the provider's."""
     provider = claude_provider.provider_of(account)
@@ -395,14 +432,16 @@ def overview() -> AccountsOverview:
     "Offline" still holds: the registry is a local SQLite read. A store that
     cannot be opened costs the ARRANGEMENT (order, aliases, disabled flags)
     and never the listing — see :func:`list_accounts`. ``installs`` has every
-    agent with account slots; Claude Code's is ``claude`` too, as it always was.
+    agent with account slots that rlx offers here (``core.offered_agents``: an opt-in one's,
+    Kimi Code's, only where it is installed or has a slot); Claude Code's is ``claude`` too, as
+    it always was.
 
     The registry's read and the logins' rows (:func:`describe_all`) share ONE store
     session: asq reads the overview on its two-second tick, and over SSH the rows of the
     slots locked there opened a second session each time their memo lapsed (tester's
     reopen of #18, seq 5229).
     """
-    installs = {agent: install(agent) for agent in core.account_agents()}
+    installs = {agent: install(agent) for agent in core.offered_agents()}
     try:
         with store_session() as store:
             accounts = _arranged(store)
@@ -1013,12 +1052,27 @@ def display_name(account: ClaudeAccount, identity: ClaudeIdentity | None) -> str
     keep :func:`slot_labels`: an agent names an account by it in its own commands
     (``--to "account 3"``), and an email in the injected text would put a person's address
     in every agent's prompt. ``identity`` is the account's signed-in identity
-    (``ClaudeAccountStatus.identity``, or ``core.identity``)."""
+    (``ClaudeAccountStatus.identity``, or ``core.identity``).
+
+    A provider's slot with no alias is named by its kind, as the add menu names it, where its
+    login's words do not say the kind: ``Amazon Ergo``, never ``Amazon Bedrock key``, the
+    key it signs in with (RP3c tester, seq 12455; the Accounts page, the agent header, the
+    board and *Move to* alike, reviewer-fu2's NIT 5). ``Kimi Code key`` says it already."""
     if account.alias:
         return account.alias
     if identity is not None and identity.email:
-        return identity.email
+        return _kind_of_login(identity.email) or identity.email
     return core.label(account)
+
+
+def _kind_of_login(words: str) -> str | None:
+    """The kind of provider whose slots read as ``words`` where an email would be
+    (``Provider.identity``), when those words do not name it: ``Amazon Ergo`` for
+    ``Amazon Bedrock key``; ``None`` for ``Kimi Code key`` and for an email."""
+    for row in claude_provider.PROVIDERS.values():
+        if row.identity == words and row.label not in words:
+            return row.label
+    return None
 
 
 def display_labels(statuses: Iterable[ClaudeAccountStatus] | None = None) -> dict[int, str]:
@@ -1137,6 +1191,7 @@ def choose(
     family: str | None = None,
     max_age: float | None = None,
     task_id: str | None = None,
+    model: str | None = None,
 ) -> AccountChoice:
     """THE account resolver: which Claude account a launch runs under, and why.
 
@@ -1203,13 +1258,19 @@ def choose(
     so a hand-over on a machine that arranged its accounts does not re-pick the
     account it is leaving (review of #205, finding 2). The registry and the
     ``[accounts]`` settings are read once per call (finding 12).
+
+    ``model`` is the model the launch runs, where it names one. A Kimi model runs only on a
+    Kimi-backed Claude Code slot or a Kimi Code CLI one (``kimi_routing.runs_on``, decision 105):
+    a flag, a role binding or a project default naming another account is refused
+    (:class:`ModelElsewhere`), the automatic rungs weigh only the accounts that run it, and
+    where none is left the launch is refused rather than run on this shell's own login. Any
+    other model chooses exactly as none does.
     """
     skip = frozenset(exclude)  # once: an iterator would be spent by its first reader
     accounts, registry_note, project_slot = _read_registry(project, agent=agent)
     if explicit is not None:
-        return AccountChoice(
-            _resolve_in(accounts, explicit, note=registry_note, agent=agent), "flag"
-        )
+        flagged = _resolve_in(accounts, explicit, note=registry_note, agent=agent)
+        return AccountChoice(_running(flagged, model, None), "flag")
     notes: list[str] = []
     bound, note = _role_binding_ref(role)
     if note is not None:
@@ -1239,7 +1300,11 @@ def choose(
         elif account.slot in skip:
             notes.append(f"{_named(account)} ({_rung(role)}) is the account being left — skipped")
         else:
-            return AccountChoice(account, "role binding", notes)
+            return AccountChoice(
+                _running(account, model, f"{_bound_to(role)} names account {bound!r}"),
+                "role binding",
+                notes,
+            )
     if registry_note is not None:
         notes.append(registry_note)
         return AccountChoice(None, None, notes)
@@ -1260,7 +1325,8 @@ def choose(
                     f"{_named(preferred)} (project default) is the account being left — skipped"
                 )
             else:
-                return AccountChoice(preferred, "project default", notes)
+                where = f"the default account of {project.root.name or project.id}"
+                return AccountChoice(_running(preferred, model, where), "project default", notes)
     # The rungs below are SILENT defaults: neither may restore this shell's variables over
     # a `team bind <role> --env CLAUDE_CONFIG_DIR=…` someone wrote by hand, which is what
     # applying an account does (core.apply_launch_env). That binding launched on its own
@@ -1279,7 +1345,9 @@ def choose(
         # agent rung's account (``pick``) is the first of the order under the line: the
         # balanced pick weighs that agent's accounts again, from the readings the rung took.
         depth = PICK_MAX_AGE_SECONDS if max_age is None else max_age
-        own = auto_pickable([a for a in accounts if a.agent == agent])
+        own = auto_pickable(
+            [a for a in accounts if a.agent == agent and kimi_routing.runs_on(a, model)]
+        )
         decision = headroom_decision(
             own,
             switch_at=settings.switch_at,
@@ -1304,12 +1372,26 @@ def choose(
         return AccountChoice(None, None, notes)
     # Rank 1 of the one order, among this launch's agent's accounts: with the agent left
     # to the order it is the top account's agent, so the launch's agent and rank 1 agree.
-    preferred = preferred_account([a for a in accounts if a.agent == agent], skip, notes)
+    preferred = preferred_account(
+        [a for a in accounts if a.agent == agent and kimi_routing.runs_on(a, model)], skip, notes
+    )
     if preferred is not None:
         return AccountChoice(preferred, "preferred", notes)
     if spread is None:  # a launch, not a hand-over's fallback, which says "not moved" itself
         _refuse_held_only(accounts, agent, skip)
+        if model is not None and not kimi_routing.home_runs(agent, model):
+            # This shell's own login is no Kimi account: never a Kimi model on it.
+            raise ModelElsewhere(kimi_routing.no_account(model))
     return AccountChoice(None, None, notes)
+
+
+def _running(account: ClaudeAccount, model: str | None, rung: str | None) -> ClaudeAccount:
+    """``account``, which ``rung`` named (``None``: the flag), when it runs ``model``
+    (``kimi_routing.runs_on``); :class:`ModelElsewhere` naming both when it does not."""
+    if kimi_routing.runs_on(account, model):
+        return account
+    said = kimi_routing.account_refusal(account, str(model))
+    raise ModelElsewhere(said if rung is None else f"{rung}: {said}")
 
 
 def _refuse_held_only(accounts: Sequence[ClaudeAccount], agent: str, skip: Iterable[int]) -> None:
@@ -1354,6 +1436,7 @@ def launch_default(
     family: str | None = None,
     agent: str = AGENT,
     pick: AgentPick | None = None,
+    model: str | None = None,
 ) -> LaunchDefault:
     """:func:`choose` with no flag, as ``fleet spawn`` asks it for ``role`` in ``project``.
 
@@ -1361,8 +1444,8 @@ def launch_default(
     (:data:`USAGE_MAX_AGE_SECONDS`, the status line's depth), so a form that shows it sends
     no request the status line would not. The launch itself reads a minute deep and can
     pick another account when a window moved since. ``agent`` and ``pick`` are the launch's
-    agent and its agent rung's answer (:func:`agent_pick`), as ``choose`` takes them. Raises
-    :class:`NoSuchAccount` as the launch would.
+    agent and its agent rung's answer (:func:`agent_pick`), and ``model`` the model it runs, as
+    ``choose`` takes them. Raises :class:`NoSuchAccount` as the launch would.
     """
     choice = choose(
         None,
@@ -1372,6 +1455,7 @@ def launch_default(
         pick=pick,
         family=family,
         max_age=USAGE_MAX_AGE_SECONDS,
+        model=model,
     )
     return LaunchDefault(choice, choice.account is None and _binding_names_a_directory(role, agent))
 
@@ -1444,20 +1528,32 @@ def auto_pickable(accounts: Sequence[ClaudeAccount]) -> list[ClaudeAccount]:
     choice (headroom, the order's rank 1, a hand-over, ``fleet switch`` without ``--to``) asks
     this. Left out, as a disabled one is, while a flag, a binding or a default still run it:
 
-    - a Kimi-backed slot the owner has not opted in (``core.auto_selectable``);
-    - a Kimi-backed slot whose key Kimi refused (:func:`key_refused`): every request on it
-      would fail, so it is never room, until its key is re-added."""
-    allowed = [account for account in accounts if core.auto_selectable(account)]
-    if not any(claude_provider.is_kimi(account) for account in allowed):
-        return allowed  # no store read for a machine with no Kimi slot
+    - a provider-backed slot (Kimi's, Ergo's) the owner has not opted in
+      (``core.auto_selectable``);
+    - a provider-backed slot whose key its provider refused, or whose plan (a Kimi plan without
+      Kimi Code; :func:`key_refused`): every request on it would fail, so it is never room,
+      until its key is re-added or its provider answers it again;
+    - a Kimi Code CLI slot whose login is on a workspace with no Kimi Code (:func:`_refused`),
+      until the login is switched, signed in again or Kimi answers its usage."""
+    allowed = [
+        account
+        for account in accounts
+        if core.auto_selectable(account) and _refused(account, accounts) is None
+    ]
+    if not any(claude_provider.is_provided(account) for account in allowed):
+        return allowed  # no store read for a machine with no provider-backed slot
     refused = refused_keys()
     return [account for account in allowed if not key_refused(account, refused)]
 
 
+REFUSED_CAUSES: frozenset[UsageCause] = frozenset({UsageCause.key_refused, UsageCause.plan_refused})
+"""The readings of a provider-backed slot every request on which would fail: its key refused,
+or its plan (a Kimi plan without Kimi Code). Never room, and out of every automatic choice."""
+
 KEY_REFUSED_PREFIX = "provider_key_refused:"
 """Store meta ``provider_key_refused:<slot>``: a provider-backed slot whose key its provider
-refused (``UsageCause.key_refused``, recorded by :func:`read_usage`), holding that key's
-fingerprint (``core.provider_fingerprint``, never the key). Kept across processes, so the
+refused, or whose plan (:data:`REFUSED_CAUSES`, recorded by :func:`read_usage`), holding that
+key's fingerprint (``core.provider_fingerprint``, never the key). Kept across processes, so the
 hook that asks :func:`somewhere_to_hand_over` without a request knows it too. A re-added key
 has another fingerprint and is judged afresh; an answer the provider gives the key clears
 it."""
@@ -1479,8 +1575,9 @@ def refused_keys() -> dict[int, str]:
 
 
 def key_refused(account: ClaudeAccount, refused: Mapping[int, str] | None = None) -> bool:
-    """Whether ``account``'s provider refused the key it holds now (``refused``: a read of
-    :func:`refused_keys` to share, else one is made)."""
+    """Whether ``account``'s provider refused the key it holds now, or the plan it is on
+    (:data:`REFUSED_CAUSES`; ``refused``: a read of :func:`refused_keys` to share, else one is
+    made)."""
     found = refused_keys() if refused is None else refused
     digest = found.get(account.slot)
     return digest is not None and digest == core.provider_fingerprint(account)
@@ -1499,7 +1596,7 @@ def _remember_refusals(
         if digest is None:
             continue
         name = f"{KEY_REFUSED_PREFIX}{account.slot}"
-        if reading.cause is UsageCause.key_refused:
+        if reading.cause in REFUSED_CAUSES:
             store.set_meta(name, digest)
         elif reading.available or reading.cause is UsageCause.not_reported:
             store.delete_meta(name)  # the key it holds now was answered: no refusal stands
@@ -1895,6 +1992,42 @@ def http_get(
 _FAMILIES = core.MODEL_FAMILY_NAMES
 """The model families a per-family window or limit can name (``opus``, ``sonnet``…)."""
 
+UNKNOWN_FAMILY = "unknown"
+"""The ``family`` a pick weighs for an agent of AISquare's model ladders whose model is not on
+record (:func:`session_family`): every family's week and limit mark counts for it, the fullest
+week the one that blocks (:func:`family_week`, :meth:`LimitMark.blocks`). Weighed as no family
+at all, an agent whose session never reported its model was moved onto an account whose Opus
+week was spent, and refused on its first request. Never a window's name."""
+
+
+def session_family(agent: str | None, model: str | None) -> str | None:
+    """The model family a pick weighs for a session of ``agent`` running ``model`` (#277): for
+    an agent of AISquare's model ladders (``capabilities.model_ladders``: Claude Code), its
+    model's family (``harness.model_family``), else :data:`UNKNOWN_FAMILY`: no model on record,
+    or one of no family; ``None`` for an agent whose models are its own, whose accounts keep no
+    family weeks. ``agent`` ``None`` is the default agent's (``recorded_adapter``)."""
+    adapter = recorded_adapter(agent)
+    if adapter is None or not adapter.capabilities.model_ladders:
+        return None
+    return model_family(model) or UNKNOWN_FAMILY
+
+
+def family_week(reading: ClaudeUsage, family: str | None) -> tuple[str, float] | None:
+    """The family week that counts for an agent of ``family``, by name, and its percent USED:
+    that family's; for :data:`UNKNOWN_FAMILY` the fullest ``reading`` has, the one that refuses
+    it whichever family it runs (a tie goes to the first name, so the answer is one). ``None``
+    for no family, or no such week read."""
+    if family is None:
+        return None
+    weeks = reading.family_week_percent
+    if family == UNKNOWN_FAMILY:
+        if not weeks:
+            return None
+        name = max(sorted(weeks), key=lambda each: weeks[each])
+        return name, weeks[name]
+    own = weeks.get(family)
+    return None if own is None else (family, own)
+
 
 # --- why there is no reading, and what to do about it --------------------------------------------
 #
@@ -1980,15 +2113,40 @@ USAGE_FIXES: dict[UsageCause, str | None] = {
     UsageCause.read_failed: None,
     # Kimi keeps its figures to its own CLI: limits come from the errors a session hits.
     UsageCause.not_reported: None,
-    # Kimi refused the slot's key: revoked or wrong, so only a new one brings it back.
+    # Kimi refused the slot's key: revoked or wrong, so only a new one brings it back. Another
+    # provider's slot's re-add is its own (KEY_REFUSED_FIXES).
     UsageCause.key_refused: (
         "re-add its key: {program} accounts add --kimi --slot {slot} (until then no "
         "automatic choice takes it)"
     ),
+    # Kimi took the key and refused the plan: only a plan or seat with Kimi Code mends it, and
+    # the next read that Kimi answers brings the slot back. Never a new key.
+    UsageCause.plan_refused: (
+        "move the Kimi account to a plan that includes Kimi Code (a Kimi Business member needs "
+        "a seat that includes it); until Kimi answers it again no automatic choice takes it"
+    ),
+    # Kimi took the key and said why it would not answer (its words are the reason): the next
+    # read asks again, and nothing done here makes Kimi answer sooner.
+    UsageCause.turned_away: None,
 }
 """What to do about each cause, ``{slot}``, ``{at}`` and ``{program}`` (the word hints print,
 ``core.program.word``) filled in by :func:`usage_fix`; ``None``
 where nothing done on this machine helps, which :data:`NO_FIX` says."""
+
+KEY_REFUSED_FIXES: dict[str, str] = {
+    # Bedrock refused an Ergo slot's key (expired, revoked, or its IAM user lost Bedrock):
+    # only a new one brings it back, made in the Bedrock console.
+    claude_provider.ERGO: (
+        "re-add its key: {program} accounts add --ergo --slot {slot} (until then no "
+        "automatic choice takes it)"
+    ),
+}
+"""A key slot's re-add by its provider (``claude_provider.PROVIDERS``' names), for a provider
+other than Kimi, whose is :data:`USAGE_FIXES`' own: :func:`usage_fix` takes it for
+``key_refused`` on that provider's slot."""
+
+_KEY_CAUSES: frozenset[UsageCause] = frozenset({UsageCause.token_missing, UsageCause.key_refused})
+"""The causes whose fix on a key slot is a new key, worded by the slot's provider."""
 
 TLS_BUNDLE_REASON = core.TLS_BUNDLE_REASON
 """Why there is no reading when ``SSL_CERT_FILE`` / ``SSL_CERT_DIR`` will not load (#403)."""
@@ -2005,13 +2163,16 @@ def usage_fix(
     slot: int | None = None,
     until: datetime | None = None,
     agent: str | None = None,
+    provider: str | None = None,
 ) -> str | None:
     """What to do about ``cause`` on slot ``slot`` (:data:`USAGE_FIXES`): ``until`` is a rate
     limit's end, ``reads resume at 14:32 by themselves``, or a stale token's retry. A
     sign-in's or a token's fix is the slot's agent's own (``agent``, Claude Code's when
-    ``None``: :data:`_SIGN_IN_FIXES`)."""
+    ``None``: :data:`_SIGN_IN_FIXES`); a key's is its ``provider``'s (``kimi``, ``ergo``)."""
     own = _SIGN_IN_FIXES.get(cause)
     fix = own(agent) if own is not None and agent is not None else USAGE_FIXES[cause]
+    if cause is UsageCause.key_refused and provider is not None:
+        fix = KEY_REFUSED_FIXES.get(provider, fix)
     if fix is None:
         return None
     at = f"at {until.astimezone().strftime('%H:%M')} " if until is not None else ""
@@ -2062,6 +2223,7 @@ def unreadable_usage(
     slot: int | None = None,
     agent: str | None = None,
     fix_of: UsageCause | None = None,
+    provider: str | None = None,
     **fields: Any,
 ) -> ClaudeUsage:
     """A reading with nothing to show: ``reason`` says what is wrong, and ``cause`` and its
@@ -2074,7 +2236,7 @@ def unreadable_usage(
         available=False,
         reason=reason,
         cause=cause,
-        fix=usage_fix(fix_of or cause, slot=slot, until=until, agent=agent),
+        fix=usage_fix(fix_of or cause, slot=slot, until=until, agent=agent, provider=provider),
         **fields,
     )
 
@@ -2167,13 +2329,13 @@ def usage_problem(status: ClaudeAccountStatus, reading: ClaudeUsage | None) -> C
 
 def no_key_reason(account: ClaudeAccount) -> str:
     """Why a key slot (``claude_provider.provider_of``) has no key to send, in the one set of
-    words every surface says it in (``claude_kimi.key_file_reason``): its usage, its rows,
-    ``accounts list``'s cell and ``doctor``'s row, so a file that is there but not one key
-    never reads as a key missing (the tester's verdict on #785)."""
-    from aisquare.core.agent_adapters import claude_kimi
+    words every surface says it in (its provider's: ``claude_provided.key_file_reason``): its
+    usage, its rows, ``accounts list``'s cell and ``doctor``'s row, so a file that is there but
+    not one key never reads as a key missing (the tester's verdict on #785)."""
+    from aisquare.core.agent_adapters import claude_kimi, claude_provided
 
     found = claude_provider.provider_of(account)
-    return claude_kimi.key_file_reason(found) if found is not None else claude_kimi.NO_KEY
+    return claude_provided.key_file_reason(found) if found is not None else claude_kimi.NO_KEY
 
 
 def _no_key(status: ClaudeAccountStatus) -> ClaudeUsage:
@@ -2186,6 +2348,7 @@ def _no_key(status: ClaudeAccountStatus) -> ClaudeUsage:
         slot=status.account.slot,
         agent=status.account.agent,
         fix_of=UsageCause.key_refused,
+        provider=status.provider.name if status.provider is not None else None,
     )
 
 
@@ -2229,13 +2392,15 @@ def usage(
         # to send needs a new key, as its rows say (:func:`_no_key`), never Claude Code's
         # sign-in: the cause is asked first, so no other reading reads the slot's marker.
         fix_of = reading.cause
-        if fix_of is UsageCause.token_missing and claude_provider.is_kimi(account):
+        provided = claude_provider.provider_of(account) if fix_of in _KEY_CAUSES else None
+        if fix_of is UsageCause.token_missing and provided is not None:
             fix_of = UsageCause.key_refused
         fix = usage_fix(
             fix_of,
             slot=account.slot,
             until=reading.rate_limited_until or reading.refresh_retry_at,
             agent=account.agent,
+            provider=provided.name if provided is not None else None,
         )
         reading = reading.model_copy(update={"fix": fix})
     return reading
@@ -2512,8 +2677,9 @@ def _token_fingerprint(account: ClaudeAccount, now: datetime | None = None) -> s
     ``None`` with none to send (no credentials, or, given ``now``, a token already expired
     at ``now``); for another agent whose usage leaves the machine (``network_usage``), the
     fingerprint its accounts slot answers (``AgentAccounts.login_fingerprint``). ``None``
-    for an agent whose usage is read from its own home (Codex's): read on every call, it
-    is never served from the cache.
+    for an agent whose usage is read from its own home (Codex's), and for a pay-per-token
+    slot (Amazon Ergo's, ``claude_provider.Provider.priced``), whose reading is a local scan:
+    read on every call, it is never served from the cache.
 
     Read when the reading is recorded, a few milliseconds after the fetch sent it: a
     token swapped in between is a race no surface could act on.
@@ -2523,6 +2689,13 @@ def _token_fingerprint(account: ClaudeAccount, now: datetime | None = None) -> s
         return None
     provided = core.provider_fingerprint(account)
     if provided is not None:
+        found = claude_provider.provider_of(account)
+        if found is not None and found.spec.priced:
+            # An Amazon Ergo slot's reading is its spend, a scan of its own transcripts (each
+            # file memoised by size and mtime) that sends no request: read every call. Kept,
+            # the sample holds windows alone, so a cached read lost the dollars and a launch
+            # pick passed the slot over as unread (EG2 review, finding 1).
+            return None
         return provided  # a Kimi-backed slot's key: no token, no expiry
     creds = core.credentials(account)
     if creds is not None:
@@ -3121,7 +3294,12 @@ def _login_key(account: ClaudeAccount, now: datetime) -> str | None:
     """
     who = core.identity(account)
     if who is not None:
-        return f"login:{who.account_uuid or ''}:{who.email}"
+        key = f"login:{who.account_uuid or ''}:{who.email}"
+        if core.kind(account.agent).profile is not None:
+            # A name rlx keeps for display alone (Kimi Code's /me, decision 104) reaches the
+            # store as its digest, never as itself.
+            return "login:" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+        return key
     return _token_fingerprint(account, now)
 
 
@@ -3637,10 +3815,12 @@ def read_usage(
     }
     for slot, held in started.items():
         readings[slot] = held.reading(moment)
-    # A provider-backed slot (Kimi's): its refused key is remembered and its monthly limit
-    # lifted by what this round read, in the same store session.
-    provided = [account for account in asked if claude_provider.is_kimi(account)]
-    if answered or started or cleared or settled or provided:
+    # A provider-backed slot (Kimi's, Ergo's): its refused key is remembered by what this round
+    # read, in the same store session; and any slot whose reading has a month (Kimi's, a
+    # Kimi-backed Claude Code slot's or a Kimi Code CLI one's) has its monthly limit lifted by it.
+    provided = [account for account in asked if claude_provider.is_provided(account)]
+    monthly = [account for account in asked if _has_month(readings.get(account.slot))]
+    if answered or started or cleared or settled or provided or monthly:
         with contextlib.suppress(sqlite3.Error), store_session() as store:
             for slot, (claim, becomes) in settled.items():  # only the claim this round made
                 store.replace_ui_state(_TOKEN_REFRESH_KEY.format(slot=slot), claim, becomes)
@@ -3651,7 +3831,7 @@ def read_usage(
             for slot, held in started.items():
                 _record_backoff(store, held, backoffs.get(slot))
             _remember_refusals(store, provided, readings)
-            _lift_monthly(store, provided, readings)
+            _lift_monthly(store, monthly, readings)
     return readings
 
 
@@ -4043,9 +4223,9 @@ def _floor_words(reading: ClaudeUsage | None, family: str | None, now: datetime)
     ):
         return "and no window has reset since"
     limiting = held.limiting
-    own = held.family_week_percent.get(family) if family is not None else None
-    if own is not None and (limiting is None or own >= (limiting.used_percent or 0.0)):
-        name = f"{family} week"
+    own = family_week(held, family)
+    if own is not None and (limiting is None or own[1] >= (limiting.used_percent or 0.0)):
+        name = f"{own[0]} week"
     elif limiting is None:
         return "and no window has reset since"
     elif limiting.name == SESSION_WINDOW:
@@ -4223,7 +4403,8 @@ def headroom_percent(reading: ClaudeUsage, family: str | None = None) -> float |
 
     Given the agent's model ``family`` (``core.harness.model_family``), that family's
     week counts too (#277): an Opus limit refuses an Opus agent exactly as a weekly one
-    does, and refuses no other family's.
+    does, and refuses no other family's. An agent whose family is not on record
+    (:data:`UNKNOWN_FAMILY`) is weighed by the fullest family week (:func:`family_week`).
 
     The FULLEST of the windows it has, percent used. A weekly limit refuses requests
     exactly as a five-hour one does, and an account that has spent its week builds no
@@ -4241,8 +4422,8 @@ def headroom_percent(reading: ClaudeUsage, family: str | None = None) -> float |
     always has.
     """
     used = reading.ranked_percent
-    own = reading.family_week_percent.get(family) if family is not None else None
-    return used if used is None or own is None else max(used, own)
+    own = family_week(reading, family)
+    return used if used is None or own is None else max(used, own[1])
 
 
 def describe_headroom(
@@ -4266,10 +4447,14 @@ def describe_headroom(
     spare = "" if left is None else f"{left:.0f}% left"
     lead = "" if first.name == SESSION_WINDOW else f"{first.name} "
     limiting = reading.limiting
-    own = reading.family_week_percent.get(family) if family is not None else None
+    week = family_week(reading, family)
     fullest = limiting.used_percent if limiting is not None else None
-    if own is not None and own > (first.used_percent or 0) and (fullest is None or own > fullest):
-        detail = f"{family} week {own:.0f}% used" + (f", {spare}" if spare else "")
+    if (
+        week is not None
+        and week[1] > (first.used_percent or 0)
+        and (fullest is None or week[1] > fullest)
+    ):
+        detail = f"{week[0]} week {week[1]:.0f}% used" + (f", {spare}" if spare else "")
         return f"{name} {lead}{first.used_percent:.0f}% used ({detail})"
     if limiting is not None and limiting != first and limiting.used_percent != first.used_percent:
         detail = f"{limiting.name} {limiting.used_percent:.0f}% used" + (
@@ -4312,6 +4497,7 @@ def fleet_headroom(
     readings: Mapping[int, ClaudeUsage],
     *,
     now: datetime | None = None,
+    once_signed_in: bool = False,
 ) -> HeadroomSummary:
     """How much room the fleet has LEFT, from readings already taken. No network; on disk, only
     each slot's marker, which says whether a Kimi slot is in automatic selection
@@ -4342,7 +4528,9 @@ def fleet_headroom(
       accounts at 90 % and 20 % used have 0.9 of 2 left); ``week resets soonest`` the
       account whose week resets first, and when.
 
-    ``accounts`` are the accounts to summarise (disabled ones are skipped);
+    ``accounts`` are the accounts to summarise (disabled ones are skipped, and so is one an
+    automatic pick is held out of until the user enables it, a Kimi slot not opted in:
+    :func:`counts_in_fleet`);
     ``readings`` is slot → reading (:func:`cached_usage`'s, for one agent's accounts, whose
     numbers are their own: ``read_fleet_headroom``), and an account without one has not been
     read yet; :func:`fleet_headroom_by_account` takes readings by agent and number, for every
@@ -4350,9 +4538,19 @@ def fleet_headroom(
     read shows) counts only while it is under :data:`USAGE_MAX_AGE_SECONDS` old at ``now``;
     an older one is not the fleet's room (review of #408, MAJ-1). Its windows that have reset
     are already empty (``_without_reset_windows``).
+
+    ``once_signed_in`` is the line under *Settings*' own (:func:`read_fleet_headroom`), for the
+    accounts of an agent whose every slot waits for the user's opt-in (a native Kimi Code
+    account: :func:`counts_once_signed_in`). Such an account counts before that opt-in; and
+    once its token has expired, which rlx never renews (its next session does), it still
+    counts, with its last reading however old, or with none (:attr:`HeadroomSummary.stale`).
+    A reading that old is in ``usable`` and in ``percent left``, which the line draws as an
+    old figure, and nowhere else: no per-account field has it, so an agent's row and the
+    tray's room show live figures alone. Every other account is weighed as above, with it
+    or without.
     """
     keyed = {account_key(a): readings[a.slot] for a in accounts if a.slot in readings}
-    return fleet_headroom_by_account(accounts, keyed, now=now)
+    return fleet_headroom_by_account(accounts, keyed, now=now, once_signed_in=once_signed_in)
 
 
 def fleet_headroom_by_account(
@@ -4360,13 +4558,16 @@ def fleet_headroom_by_account(
     readings: Mapping[AccountKey, ClaudeUsage],
     *,
     now: datetime | None = None,
+    once_signed_in: bool = False,
 ) -> HeadroomSummary:
     """:func:`fleet_headroom`, from readings by :data:`AccountKey` (:func:`usage_by_account`'s):
     each account counts on its own, two in one number (a 0.9.2 rollback's) too (#106). The
     per-number fields (``left_by_slot`` and the rest, 0.9.2's keys) give such a number's figure
     as Claude Code's account's (:func:`_by_number`); :attr:`HeadroomSummary.limit_by_account`
-    and ``week_left_by_account`` give each account's."""
-    enabled = [account for account in accounts if counts_in_fleet(account)]
+    and ``week_left_by_account`` give each account's. ``once_signed_in`` is
+    :func:`fleet_headroom`'s."""
+    counts = counts_once_signed_in if once_signed_in else counts_in_fleet
+    enabled = [account for account in accounts if counts(account)]
     read = [readings[key] for key in map(account_key, enabled) if key in readings]
     needs_login = sum(1 for reading in read if reading.needs_login)
     if not enabled:
@@ -4380,13 +4581,25 @@ def fleet_headroom_by_account(
     resets: list[tuple[datetime, int, str]] = []
     taken: list[datetime] = []
     oldest = (now or _now()) - timedelta(seconds=USAGE_MAX_AGE_SECONDS)
+    old: list[float] = []  # the share left, as last read, of an account counted on no live one
+    unread = 0
     for account in enabled:
         key = account_key(account)
         reading = readings.get(key)
         used = headroom_percent(reading) if reading is not None else None
+        # A token only the account's next session renews: the account is still one a spawn
+        # runs on, so it counts, with what was last read of it.
+        waits = once_signed_in and reading is not None and _waits_for_its_session(account, reading)
         if reading is None or used is None:
+            unread += waits
             continue
         if is_kept(reading) and (reading.fetched_at is None or reading.fetched_at < oldest):
+            if waits:
+                # An old figure is the line's alone, which draws it as one. It is no room
+                # now: not an agent row's figure, the tray's room or a week's.
+                old.append(min(100.0, max(0.0, 100.0 - used)))
+                if reading.fetched_at is not None:
+                    taken.append(reading.fetched_at)
             continue
         left_by[key] = min(100.0, max(0.0, 100.0 - used))
         used_by[key] = used
@@ -4398,14 +4611,20 @@ def fleet_headroom_by_account(
                 resets.append((reading.week_resets_at, account.slot, account.agent))
         if reading.fetched_at is not None:
             taken.append(reading.fetched_at)
-    if not left_by:
+    shares = [*left_by.values(), *old]
+    if not shares:
+        if unread:  # signed in, and nothing read of them: counted, with no figure
+            return HeadroomSummary(
+                level="unknown", usable=unread, stale=unread, needs_login=needs_login
+            )
         return HeadroomSummary(level="empty", needs_login=needs_login)
-    mean = sum(left_by.values()) / len(left_by)
+    mean = sum(shares) / len(shares)
     soonest = min(resets, default=None)
     return HeadroomSummary(
         level=headroom_level(mean),
         percent_left=mean,
-        usable=len(left_by),
+        usable=len(shares) + unread,
+        stale=len(old) + unread,
         needs_login=needs_login,
         left_by_slot=_by_number(left_by),
         limit_by_slot=_by_number(used_by),
@@ -4431,6 +4650,44 @@ def counts_in_fleet(account: ClaudeAccount) -> bool:
     them (:func:`counted_words`) apply, so the line never counts an account whose figures it
     leaves out (#124 FL1)."""
     return not account.disabled and core.auto_selectable(account)
+
+
+def _waits_for_opt_in(account: ClaudeAccount) -> bool:
+    """Whether every slot of ``account``'s agent waits for the user's opt-in
+    (``AgentAccounts.opt_in``: a native Kimi Code account). Not a Claude Code
+    slot on a Kimi key, which waits by its provider (``core.needs_opt_in``)."""
+    try:
+        return core.kind(account.agent).opt_in
+    except ValueError:
+        return False
+
+
+def counts_once_signed_in(account: ClaudeAccount) -> bool:
+    """Whether ``account`` counts on its agent's line under *Settings*
+    (:func:`read_fleet_headroom`): as :func:`counts_in_fleet` says, and an account of an agent
+    whose every slot waits for the user's opt-in (:func:`_waits_for_opt_in`) from its sign-in
+    on, before ``accounts enable``. A spawn, a role's preset or a default can name it, and its
+    usage was always read there; two signed-in Kimi Code accounts read ``0 accounts``.
+
+    Its agent's accounts alone. Claude Code's line, the tray's room and ``fleet.json`` are as
+    released: a Claude Code slot on a Kimi key that is not enabled stays out of them
+    (:func:`counts_in_fleet`). What an automatic pick may take is ``core.auto_selectable``'s
+    to say, here as everywhere."""
+    if account.disabled:
+        return False
+    return _waits_for_opt_in(account) or core.auto_selectable(account)
+
+
+def _waits_for_its_session(account: ClaudeAccount, reading: ClaudeUsage) -> bool:
+    """Whether ``reading`` is all there is of ``account`` until its next session: its token
+    has expired, and rlx never renews one of its agent's (a native Kimi Code account's, whose
+    renewal is Kimi Code's own, in that session; ``kimi_accounts.usage``). Its last good
+    reading, kept (``last_failed_cause``), or none (``cause``). Never a login to give
+    (``needs_login``), which the line's ``⚠`` says."""
+    if reading.needs_login or not _waits_for_opt_in(account):
+        return False
+    cause = reading.last_failed_cause if reading.available else reading.cause
+    return cause is UsageCause.token_expired
 
 
 def limit_by_account(
@@ -4499,10 +4756,10 @@ def summary_sentence(
 
 def month_column(statuses: Iterable[ClaudeAccountStatus]) -> bool:
     """Whether a table of ``statuses`` has a ``month`` column (the Accounts page, ``accounts
-    list --usage`` and ``accounts usage`` alike, #106): once one of them is a Kimi-backed slot,
-    whose plan has a monthly quota. Every row then shows one, ``—`` where its plan has none. A
-    machine with no Kimi account shows the columns it always did, as the agent marks show only
-    when the table lists more than one agent."""
+    list --usage`` and ``accounts usage`` alike, #106): once one of them is another provider's
+    slot, a Kimi plan's monthly quota or an Ergo slot's dollars this month. Every row then shows
+    one, ``—`` where its plan has none. A machine with no such account shows the columns it
+    always did, as the agent marks show only when the table lists more than one agent."""
     return any(status.provider is not None for status in statuses)
 
 
@@ -4521,12 +4778,20 @@ def counted_words(counted: Sequence[ClaudeAccountStatus], read: int) -> str:
     ``All 4 accounts, 3 read`` (agents mixed, one with no reading), ``2 enabled Codex accounts``
     (another is disabled, and the figures leave it out), ``1 Kimi account``. An account the
     figures leave out (:func:`counts_in_fleet`) is left out here too: a disabled one, and a Kimi
-    slot not yet enabled, whose row offers *Enable* as a disabled one's does (#124 FL1). A
-    Kimi-backed slot is named for Kimi, not for the Claude Code it runs, as its row is: by its
-    listed provider (``ClaudeAccountStatus.provider``)."""
+    or Ergo slot not yet enabled, whose row offers *Enable* as a disabled one's does (#124 FL1).
+    A provider-backed slot is named for its provider (Kimi, Ergo), not for the Claude Code it
+    runs, as its row is: by its listed provider (``ClaudeAccountStatus.provider``).
+
+    A pay-per-token slot (an Ergo one: ``claude_provider.Provider.priced``) has no allowance to
+    read, so ``read`` (the accounts whose share left is in the figures) never counts it: the line
+    says so, ``All 3 accounts, 1 pay per token``, not ``2 read``, which said that one went
+    unread."""
     enabled = [status for status in counted if counts_in_fleet(status.account)]
+    priced = sum(1 for status in enabled if _pay_per_token(status))
     kinds = {
-        "Kimi" if status.provider is not None else core.agent_label(status.account.agent)
+        status.provider.short
+        if status.provider is not None
+        else core.agent_label(status.account.agent)
         for status in enabled
     }
     kind = f"{next(iter(kinds))} " if len(kinds) == 1 else ""
@@ -4538,7 +4803,18 @@ def counted_words(counted: Sequence[ClaudeAccountStatus], read: int) -> str:
         words = f"{many} enabled {kind}{noun}"
     else:
         words = f"All {many} {kind}{noun}"
-    return words if read >= many else f"{words}, {read} read"
+    if priced:
+        words = f"{words}, {priced} pay per token"
+    return words if read >= many - priced else f"{words}, {read} read"
+
+
+def _pay_per_token(status: ClaudeAccountStatus) -> bool:
+    """Whether ``status`` is a slot billed per token (its provider's row ``priced``): no
+    allowance, nothing for the fleet line's share left to read."""
+    if status.provider is None:
+        return False
+    found = claude_provider.provider_row(status.provider.name)
+    return found is not None and found.priced
 
 
 def _months_left(
@@ -4570,6 +4846,12 @@ def read_fleet_headroom(
     ``accounts`` defaults to ``agent``'s accounts in the arranged list (Claude Code's: the
     status line's dot is the room left across the Claude accounts); a slot that is not
     signed in is never fetched, and with none signed in the level is ``empty``.
+
+    The summary returned is the line's (``once_signed_in``, :func:`fleet_headroom`): a native
+    Kimi Code account counts from its sign-in on, and after its token expired. Claude Code's
+    accounts are weighed as released, and so is every agent's for ``fleet.json``, which has one
+    rule whoever writes it (this read, ``accounts usage``): :func:`counts_in_fleet`, on
+    readings fresh enough to be the fleet's room.
     """
     listed = (
         [account for account in list_accounts() if account.agent == agent]
@@ -4579,8 +4861,14 @@ def read_fleet_headroom(
     signed = signed_in_slots(listed, now=now)
     candidates = [account for account in listed if not account.disabled and account.slot in signed]
     readings = cached_usage(candidates, max_age=max_age, force=force, now=now, fetch=fetch)
-    summary = fleet_headroom(candidates, readings, now=now)
-    write_statusline_fleet(summary, candidates, now=now, readings=readings)
+    summary = fleet_headroom(candidates, readings, now=now, once_signed_in=True)
+    # The two rules are one where no account waits for an opt-in of its agent's.
+    released = (
+        fleet_headroom(candidates, readings, now=now)
+        if any(_waits_for_opt_in(account) for account in candidates)
+        else summary
+    )
+    write_statusline_fleet(released, candidates, now=now, readings=readings)
     return summary
 
 
@@ -4914,8 +5202,9 @@ class LimitMark:
 
     def blocks(self, family: str | None) -> bool:
         """Whether it shuts the account to an agent of ``family``: a window every model
-        shares blocks everyone; a family's only that family (an unknown word is shared)."""
-        return self.window not in _FAMILIES or self.window == family
+        shares blocks everyone; a family's only that family (an unknown word is shared), and
+        an agent whose family is not on record (:data:`UNKNOWN_FAMILY`), which may run it."""
+        return self.window not in _FAMILIES or family in (self.window, UNKNOWN_FAMILY)
 
     def describe(self, *, now: datetime) -> str:
         """``weekly limit until Mon 00:00 (in 2d 4h), refused 10:42``."""
@@ -4943,13 +5232,18 @@ def _write_limit(
         store.delete_meta(f"{LIMIT_MARK_PREFIX}{slot}:{window.lower()}")
 
 
+def _has_month(reading: ClaudeUsage | None) -> bool:
+    """Whether ``reading`` is an answer with a monthly window: Kimi's alone have one."""
+    return reading is not None and reading.available and reading.window(MONTH_WINDOW) is not None
+
+
 def _lift_monthly(
     store: ContextStore, accounts: Sequence[ClaudeAccount], readings: Mapping[int, ClaudeUsage]
 ) -> None:
-    """Drop the monthly limit mark of each Kimi-backed slot whose reading shows its month under
-    100 %: a monthly quota refreshes with a billing cycle Kimi names no date for, so its mark is
-    held to a bound (``claude_kimi.WINDOW_BOUNDS``) that a reading of a fresh month ends
-    sooner."""
+    """Drop the monthly limit mark of each slot whose reading shows its month under 100 %
+    (decision 32): a Kimi monthly quota refreshes with a billing cycle Kimi names no date for,
+    so its mark is held to a bound (``claude_kimi.WINDOW_BOUNDS``) that a reading of a fresh
+    month ends sooner. A Kimi-backed Claude Code slot's and a Kimi Code CLI slot's alike."""
     from aisquare.core.agent_adapters import claude_kimi
 
     for account in accounts:
@@ -5006,29 +5300,77 @@ def _mark_key(key: str) -> tuple[str, str, str]:
 
 
 def provider_limit_notice(
-    slot: int | None, message: str | None, *, now: datetime | None = None
+    slot: int | None,
+    message: str | None,
+    *,
+    now: datetime | None = None,
+    agent: str | None = None,
 ) -> core.LimitNotice | None:
-    """A Kimi-backed slot's quota message (``core.kimi_limit_notice``) as a notice whose reset
-    is the slot's own reading on record, when one is (no request: a hook's read); ``None`` for
-    any other message, and for a message of any other slot or of one that cannot be found
-    (#824's review, NIT 12), which :func:`core.parse_limit_notice` reads as it always did. So a
+    """A Kimi quota message (``core.kimi_limit_notice``), from a Kimi-backed Claude Code slot
+    or a Kimi Code CLI one, as a notice whose reset is the slot's own reading on record, when
+    one is (no request: a hook's read); ``None`` for any other message, and for a message of
+    any other slot or of one that cannot be found (#824's review, NIT 12), which
+    :func:`core.parse_limit_notice` reads as it always did. A Kimi Code CLI slot is one whose
+    agent's limits come from its errors (``AgentAccounts.limits_from_errors``): its every
+    request is Kimi's, where an Anthropic slot's turn that failed with such words is not. So a
     Kimi session whose slot is gone gets no reset at all, where it got the window's bound: the
-    trade, as its message cannot be told from an Anthropic slot's. A store that cannot be read
-    costs the reading: the reset is then the window's bound."""
-    from aisquare.core.agent_adapters import claude_kimi
+    trade, as its message cannot be told from an Anthropic slot's. The slot is ``agent``'s (the
+    session's: another agent may hold the same number), any agent's when ``None``. A store
+    that cannot be read costs the reading: the reset is then the window's bound.
 
-    if claude_kimi.limit_window(message) is None:
+    An Amazon Ergo slot's throttle (Bedrock's ``ThrottlingException``) is a notice of its
+    per-minute window, lifting a minute on (``core.ergo_limit_notice``), on that slot alone."""
+    from aisquare.core.agent_adapters import claude_ergo, claude_kimi, claude_provider
+
+    kimi = claude_kimi.limit_window(message) is not None
+    if not kimi and claude_ergo.limit_window(message) is None:
         return None
-    account = core.find_account(slot) if slot is not None else None
-    if account is None or core.provider_fingerprint(account) is None:
+    account = core.find_account(slot, agent) if slot is not None else None
+    if account is None or (
+        core.provider_fingerprint(account) is None
+        and not core.kind(account.agent).limits_from_errors
+    ):
         return None
     moment = now or _now()
+    if not kimi:
+        if not claude_provider.is_ergo(account):
+            return None
+        return core.ergo_limit_notice(message, now=moment)
     reading: ClaudeUsage | None = None
     with contextlib.suppress(sqlite3.Error, OSError):
         reading = _on_record([account], max_age=LAST_GOOD_LOOKBACK.total_seconds(), now=moment).get(
             account.slot
         )
     return core.kimi_limit_notice(message, now=moment, reading=reading)
+
+
+def unnamed_limit_notice(
+    slot: int | None, *, agent: str, now: datetime | None = None
+) -> core.LimitNotice | None:
+    """A quota error on ``agent``'s slot whose words name no window, for an agent whose limits
+    come from its errors (``AgentAccounts.limits_from_errors``: Kimi Code's): the window the
+    slot's ``/usages`` shows spent now, with its reset, else a short mark
+    (``core.unnamed_limit_notice``), so the next automatic pick does not take the slot straight
+    back. One read of the slot's usage, from the hook (the reading on record when that read
+    fails); ``None`` for another agent, and for a slot that cannot be found."""
+    try:
+        if not core.kind(agent).limits_from_errors:
+            return None
+    except ValueError:
+        return None
+    account = core.find_account(slot, agent) if slot is not None else None
+    if account is None:
+        return None
+    moment = now or _now()
+    reading: ClaudeUsage | None = None
+    with contextlib.suppress(Exception):  # best effort: the mark is made all the same
+        reading = usage(account, now=moment)
+    if reading is None or not reading.available:
+        with contextlib.suppress(sqlite3.Error, OSError):
+            reading = _on_record(
+                [account], max_age=LAST_GOOD_LOOKBACK.total_seconds(), now=moment
+            ).get(account.slot)
+    return core.unnamed_limit_notice(reading, now=moment)
 
 
 def limit_marks(*, now: datetime | None = None) -> dict[AccountKey, list[LimitMark]]:
@@ -5075,16 +5417,22 @@ _UNREAD_ROOM: frozenset[UsageCause] = frozenset(
         UsageCause.not_reported,
         UsageCause.unreachable,
         UsageCause.http_error,
+        UsageCause.turned_away,
         UsageCause.bad_answer,
         UsageCause.read_failed,
         UsageCause.rate_limited,
         UsageCause.tls_bundle,
         UsageCause.tls_cert,
+        UsageCause.token_expired,
     }
 )
-"""A Kimi-backed slot's readings with no figures that still leave it room when it has no limit
-mark (:func:`headroom_decision`): nothing said of its key or its quota. Not ``key_refused``
-(every request on it would fail) nor ``token_missing`` (no key file)."""
+"""The readings with no figures that still leave an account room when it has no limit mark
+(:func:`headroom_decision`), for a provider-backed slot and an agent whose limits come from its
+errors (``AgentAccounts.limits_from_errors``): nothing said of its login or its quota, nor held
+against it (``turned_away``: Kimi took the key and said why it would not answer). A token past
+its expiry is one its agent renews in the session the pick starts (a Kimi Code CLI slot idle
+past the token's life; a Console key never expires). Not ``key_refused``, ``plan_refused`` or
+``token_rejected`` (every request on it would fail) nor ``token_missing`` (no login)."""
 
 PICK_MAX_AGE_SECONDS = 60.0
 """How old a reading a LAUNCH's headroom pick may use (:func:`choose`): one minute.
@@ -5385,11 +5733,12 @@ def headroom_decision(
         key = account_key(account)
         reading = readings[key]
         percent = headroom_percent(reading, family)
-        own = reading.family_week_percent.get(family) if family is not None else None
-        if own is not None and own >= 100:
-            # Spent for this agent's family: it refuses the first request, so it is no
-            # answer at all, not even the least bad one a switch by hand takes (P0-W3c).
-            notes.append(f"headroom: {core.label(account)} skipped — its {family} week is spent")
+        week = family_week(reading, family)
+        if week is not None and week[1] >= 100:
+            # Spent for this agent's family (any family's, its own not on record): it refuses
+            # the first request, so it is no answer at all, not even the least bad one a
+            # switch by hand takes (P0-W3c).
+            notes.append(f"headroom: {core.label(account)} skipped — its {week[0]} week is spent")
         elif percent is not None:
             measured.append((account, percent))
             if (
@@ -5414,11 +5763,25 @@ def headroom_decision(
                     f"{describe_age(recorded, now=moment)} is over the {switch_at}%-used line "
                     f"{_floor_words(reading, family, moment)}, so it counts as full"
                 )
-        elif reading.cause in _UNREAD_ROOM and claude_provider.is_kimi(account):
-            # A Kimi-backed slot with no figures now: none reported for its key (a 404, no
-            # window), or none taken (an edge's 403, a 5xx, a timeout, no network). Its limits
-            # come from the errors its sessions hit, and an account with one in force was
-            # passed over above, so it has room. Unmeasured, it keeps its place in the order
+        elif reading.available and reading.spend is not None:
+            # A pay-per-token slot (an Amazon Ergo slot on Bedrock): no window to fill, only a
+            # bill. Its throttles and a refused key come as limit marks and a refused key, an
+            # account with either in force passed over above, so it has room, unmeasured, in
+            # its place in the order.
+            measured.append((account, None))
+            notes.append(
+                f"headroom: {core.label(account)} — pay per token ({reading.spend.said}), and "
+                "no limit mark: counted as having room"
+            )
+        elif reading.cause in _UNREAD_ROOM and (
+            claude_provider.is_provided(account) or core.kind(account.agent).limits_from_errors
+        ):
+            # A provider-backed slot (Kimi's, Ergo's: is_provided, not is_kimi, as an Ergo
+            # slot's throttles are limit marks too), or a Kimi Code CLI one, with no figures
+            # now: none reported for its key (a 404, no window), or none taken (an edge's 403,
+            # a 5xx, a timeout, no network, a CLI slot's token its next session renews). Its
+            # limits come from the errors its sessions hit, and an account with one in force
+            # was passed over above, so it has room. Unmeasured, it keeps its place in the order
             # (manager's decisions, board seq 31237 and 31309). Never a key Kimi refused
             # (``key_refused``), which an automatic pick has left out before this.
             measured.append((account, None))
@@ -5988,10 +6351,10 @@ def _week_of(reading: ClaudeUsage, family: str | None) -> tuple[float, datetime 
         limiting = reading.limiting
         used = headroom_percent(reading) or 0.0
         resets = limiting.resets_at if limiting is not None else None
-    own = reading.family_week_percent.get(family) if family is not None else None
-    if family is not None and own is not None and own > used:
-        used = own
-        resets = reading.family_week_resets_at.get(family) or resets
+    own = family_week(reading, family)
+    if own is not None and own[1] > used:
+        used = own[1]
+        resets = reading.family_week_resets_at.get(own[0]) or resets
     return used, resets
 
 
@@ -6080,7 +6443,7 @@ def usage_shares(
 
 AUTO_USAGE_OFF_BY_DEFAULT = "Off: launches take the default account."
 AUTO_USAGE_OFF_BY_ROOM = (
-    "Off: launches spread agents by the room each account has, your order breaking ties."
+    "Off: launches spread agents by the room each account has, your order settling ties."
 )
 AUTO_USAGE_OFF_SOONEST = "Off: launches take the week that resets soonest."
 AUTO_USAGE_UNREAD = (
@@ -6520,7 +6883,7 @@ def choose_for_handover(
             account
             for account in own
             if (seen := decision.readings.get(account_key(account))) is None
-            or seen.cause is not UsageCause.key_refused
+            or seen.cause not in REFUSED_CAUSES
         ]
         first = preferred_account(_unmarked(answered), skip, walked)
         fallback = AccountChoice(first, "preferred" if first is not None else None, walked)
@@ -6563,6 +6926,66 @@ def _not_crossing(
     slot = gone.slot if gone is not None else min(leaving, default=None)
     why = account_provider.crossing(agent, slot, target, ran_on=ran_on)
     return choice if why is None else AccountChoice(None, None, [*choice.notes, why])
+
+
+def spent_on_record(
+    account: ClaudeAccount, family: str | None, *, now: datetime | None = None
+) -> str | None:
+    """Why ``account`` would refuse an agent of ``family`` now, by what is on record alone
+    (nothing is asked), in a clause that follows its name (``is spent — …``); ``None`` when
+    nothing on record says it would. What ``fleet switch --to`` checks before it moves an agent
+    there: an account named by hand reads no usage (``choose``'s flag rung).
+
+    First a limit mark in force that shuts it to ``family`` (:meth:`LimitMark.blocks`: the
+    account refused with that limit, or a reading saw that family's week spent), then its newest
+    reading on record for the login it holds now, however old, as a floor (:func:`_floor`):
+    usage only rises until its window resets, so a window, or ``family``'s week
+    (:func:`family_week`, the fullest one for :data:`UNKNOWN_FAMILY`), read 100 % used and not
+    reset since is spent now. Said with when it resets."""
+    moment = now or _now()
+    mark = next((m for m in marks_on(account, limit_marks(now=moment)) if m.blocks(family)), None)
+    if mark is not None:
+        return f"is spent — {mark.describe(now=moment)}"
+    recorded = by_account(
+        [account],
+        lambda batch: _recorded_usage(
+            batch,
+            _logins(batch, moment),
+            since=moment - LAST_GOOD_LOOKBACK,
+            now=moment,
+            current=False,
+        ),
+    )
+    last = recorded.get(account_key(account))
+    held = _floor(last, moment) if last is not None else None
+    if held is None:
+        return None
+    full: list[tuple[str, datetime | None]] = [
+        (_window_words(window.name), window.resets_at)
+        for window in held.windows
+        if window.used_percent is not None and window.used_percent >= 100
+    ]
+    week = family_week(held, family)
+    if week is not None and week[1] >= 100:
+        full.append((f"{week[0]} week", held.family_week_resets_at.get(week[0])))
+    if not full:
+        return None
+    # The one that lifts last: the account takes the agent again only once every one has.
+    name, until = max(full, key=lambda each: each[1] or moment)
+    if until is None:
+        return f"is spent — its {name} is 100% used"
+    when = until.astimezone().strftime("%a %H:%M")
+    distance = core.format_reset(until, now=moment, clock=False)
+    return f"is spent — its {name} is 100% used until {when} ({distance})"
+
+
+def _window_words(name: str) -> str:
+    """A window's name in a sentence: ``five-hour window``, ``week``, ``<name> window``."""
+    if name == SESSION_WINDOW:
+        return "five-hour window"
+    if name == WEEK_WINDOW:
+        return "week"
+    return f"{name} window"
 
 
 # --- before the limit (F2 of #400) ---------------------------------------------------------
@@ -6655,10 +7078,9 @@ def line_reading(
         (reading.session_percent, reading.session_resets_at),
         (reading.week_percent, reading.week_resets_at),
     ]
-    if family is not None:
-        windows.append(
-            (reading.family_week_percent.get(family), reading.family_week_resets_at.get(family))
-        )
+    week = family_week(reading, family)
+    if week is not None:
+        windows.append((week[1], reading.family_week_resets_at.get(week[0])))
     over = [when for percent, when in windows if percent is not None and percent >= switch_at]
     resets = [when for when in over if when is not None]
     lifts_at = max(resets) if resets and len(resets) == len(over) else None
@@ -6708,8 +7130,8 @@ def room_on_record(
         reading = readings.get(account_key(account))
         if reading is None or not reading.available or is_kept(reading):
             return True
-        own = reading.family_week_percent.get(family) if family is not None else None
-        if own is not None and own >= 100:
+        week = family_week(reading, family)
+        if week is not None and week[1] >= 100:
             continue
         used = headroom_percent(reading, family)
         if used is None or used < switch_at:
@@ -6837,8 +7259,11 @@ def not_installed(agent: str = AGENT) -> ClaudeNotInstalled:
     )
 
 
-def begin_sign_in(slot: int | str | None, *, agent: str = AGENT) -> ClaudeAccount:
-    """The account a sign-in is about: a fresh slot of ``agent`` when ``slot`` is ``None``.
+def begin_sign_in(
+    slot: int | str | None, *, agent: str = AGENT, region: str | None = None
+) -> ClaudeAccount:
+    """The account a sign-in is about: a fresh slot of ``agent`` when ``slot`` is ``None``, its
+    sign-in pointed at ``region`` where its agent has regions (``AgentAccounts.regions``).
 
     ``slot`` is a number, or an agent-qualified one (``codex:5``) where two agents'
     accounts hold it (:func:`account_named`). Refuses without the agent installed, before
@@ -6849,7 +7274,7 @@ def begin_sign_in(slot: int | str | None, *, agent: str = AGENT) -> ClaudeAccoun
     if not install(whose).installed:
         raise not_installed(whose)
     if slot is None:
-        return core.create_account(agent)
+        return core.create_account(agent, region=region)
     if found is None:
         raise NoSuchAccount(
             f"no {_whose(agent, core.list_accounts())} account in slot {slot}"
@@ -7097,6 +7522,23 @@ def shared_login_note(account: ClaudeAccount) -> str:
     )
 
 
+def refresh_profile(
+    account: ClaudeAccount, *, fetch: Fetch | None = None, force: bool = False
+) -> None:
+    """Ask who ``account``'s login is, for an agent whose login names nobody (``AgentAccounts.
+    profile``: Kimi Code's ``/me``, through ``fetch``, :func:`http_get` unless given), when its
+    profile is missing, old or another login's: what a sign-in that landed runs before
+    :func:`complete_sign_in` (the add command, the Accounts page), so the slot names the login
+    that landed rather than nobody until its next usage read. ``force`` asks however fresh it
+    is: the person just switched the login's workspace in the agent. Nothing for every other
+    agent. Best effort: a failure leaves the profile as it was."""
+    kept = core.kind(account.agent).profile
+    if kept is None:
+        return
+    with contextlib.suppress(Exception):
+        kept.refresh(account, now=_now(), fetch=fetch or http_get, force=force)
+
+
 def complete_sign_in(account: ClaudeAccount) -> ClaudeAccountStatus:
     """Wire the newly signed-in directory like any other: aisquare's hooks into its settings.
 
@@ -7158,8 +7600,12 @@ def settle_sign_in(account: ClaudeAccount) -> ClaudeAccountStatus | bool:
 
 
 class LiveOnSlot(AccountsError):
-    """A removal refused: fleet agents still run on a Kimi Code-backed slot, whose key the
-    removal deletes."""
+    """A removal refused: fleet agents still run on a provider-backed slot (Kimi Code's, Amazon
+    Ergo's), or Claude Code sessions on an Amazon Ergo slot, whose key the removal deletes."""
+
+
+class SessionsOnSlot(LiveOnSlot):
+    """The same for an Amazon Ergo slot no fleet agent runs on, but Claude Code sessions do."""
 
 
 def _live_on(account: ClaudeAccount) -> list[FleetAgent]:
@@ -7170,6 +7616,18 @@ def _live_on(account: ClaudeAccount) -> list[FleetAgent]:
             for row in store.live_fleet_agents()
             if (row.agent or core.AGENT) == account.agent and row.account_slot == account.slot
         ]
+
+
+def _bridged_sessions(account: ClaudeAccount) -> int:
+    """How many Claude Code sessions run on ``account`` now when its provider is bridged
+    (Amazon Ergo's), by the bridge's own check (``provider_bridge.bridge_sessions``); 0 for any
+    other slot."""
+    found = claude_provider.provider_of(account)
+    if found is None or not found.spec.bridged:
+        return 0
+    from aisquare.services import provider_bridge
+
+    return provider_bridge.bridge_sessions(account)
 
 
 def _stop_or_reap(rows: Sequence[FleetAgent]) -> str:
@@ -7204,16 +7662,19 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     ``notes`` collects what happened to role bindings that named the slot by
     number (see :func:`_retarget_bindings`), for the caller to show.
 
-    A Kimi Code-backed slot that fleet agents still run on is refused (:class:`LiveOnSlot`)
-    unless ``force``: the removal deletes its key, which their next request reads
-    (``apiKeyHelper``). Forced, ``notes`` names them. Any other slot is removed as before.
+    A provider-backed slot (Kimi Code's, Amazon Ergo's) that fleet agents still run on is
+    refused (:class:`LiveOnSlot`), named for its own provider, unless ``force``: the removal
+    deletes its key, which their next request reads (``apiKeyHelper``, or Ergo's bridge).
+    So is an Amazon Ergo slot any Claude Code session runs on, a fleet agent's or not, by the
+    bridge's own check (:func:`_bridged_sessions`): the removal stops the bridge they send
+    to. Forced, ``notes`` names them. Any other slot is removed as before.
     """
     if not account.managed:
         raise AccountsError(
             f"slot {account.slot} is the {core.label(account)} of this machine, not an "
             f"account rlx added — sign out of it {core.kind(account.agent).sign_out} instead"
         )
-    live = _live_on(account) if claude_provider.is_kimi(account) else []
+    live = _live_on(account) if claude_provider.is_provided(account) else []
     if live:
         who = ", ".join(row.label for row in live)
         one = len(live) == 1
@@ -7221,8 +7682,10 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
         # One agent is "it", as the rest of the sentence says it (the #785 pre-review's nit).
         their, them = ("its", "it") if one else ("their", "them")
         if not force:
+            found = claude_provider.provider_of(account)
+            runs_on = found.spec.label if found is not None else claude_provider.LABEL
             raise LiveOnSlot(
-                f"{core.label(account)} (slot {account.slot}) runs on {claude_provider.LABEL} "
+                f"{core.label(account)} (slot {account.slot}) runs on {runs_on} "
                 f"and the fleet's {agents} still {run} on it: removing it deletes its key, so "
                 f"{their} next request fails — stop {them} first, or reap {them} if {their} "
                 "window is gone"
@@ -7232,6 +7695,20 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
             notes.append(
                 f"removed while the fleet's {agents} ran on it: {their} next request fails"
             )
+    elif sessions := _bridged_sessions(account):
+        one = sessions == 1
+        said = f"{sessions} Claude Code session{'' if one else 's'}"
+        their, them = ("its", "it") if one else ("their", "them")
+        if not force:
+            raise SessionsOnSlot(
+                f"{core.label(account)} (slot {account.slot}) runs on "
+                f"{claude_provider.ERGO_LABEL} and {said} still {'runs' if one else 'run'} on "
+                f"it: removing it stops its bridge and deletes its key, so {their} next request "
+                f"fails — quit {them} first"
+                + prog.shell_advice(", or remove it anyway with --force")
+            )
+        if notes is not None:
+            notes.append(f"removed while {said} ran on it: {their} next request fails")
     identity = core.identity(account)  # read before the rename moves the directory
     # The alias too, from the registry itself: a caller holding a plain
     # directory record (``core.create_account`` hands one out) knows none.
@@ -7246,23 +7723,54 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     # The directory is leaving either way; a settings.json we cannot parse is not a stop.
     with contextlib.suppress(Exception):
         agents_service.disconnect(account.agent, core.agent_config_dir(account))
-    # Read before the key goes: a key-signed slot (Kimi Code) is no "slot that had no login".
+    # Read before the key goes: a key-signed slot (Kimi Code, Amazon Ergo) is no "slot that
+    # had no login".
     provider = claude_provider.provider_of(account)
     signed_by = f"a {provider.label} key account" if provider is not None else None
-    if claude_provider.forget_key(account) and notes is not None:
-        notes.append(
-            "its Kimi Code key file was deleted (the key itself stays valid in the "
-            "Kimi Code Console until you revoke it there)"
-        )
+    from aisquare.services import key_denies
+
+    guarding = key_denies.guard_of(account)  # kept in its folder, which is leaving
+    if provider is not None and provider.spec.bridged:
+        # Its bridge stops and its token goes before the key file and the directory do.
+        from aisquare.services import provider_bridge
+
+        provider_bridge.forget(account)
+    if claude_provider.forget_key(account) and notes is not None and provider is not None:
+        notes.append(_key_deleted(provider))
+    kept = core.kind(account.agent).profile
+    if kept is not None:
+        # Who rlx said it was goes with the slot (decision 104): never kept in the retired
+        # folder, nor handed to the role bindings below.
+        for name in kept.files:
+            (account.config_dir / name).unlink(missing_ok=True)
     moved = core.remove_account(account)
+    with contextlib.suppress(Exception):  # a rule left names a file that is gone: harmless
+        key_denies.take_denies_back(guarding)
     # After the rename, never before: the number is free again the moment the
     # directory moves, and a default or alias left behind would be inherited by
     # whatever `add` puts in that slot next.
     forget_arrangement(account.slot, account)
-    # Only an email can stand in for the slot: an API-key login reads `API key`.
+    # Only an email can stand in for the slot: an API-key login reads `API key`; and never one
+    # rlx kept for display alone (a profile's, decision 104).
     email = identity.email if identity is not None and "@" in identity.email else None
+    if kept is not None:
+        email = None
     _retarget_bindings(account.slot, alias, email, notes, signed_by=signed_by)
     return moved
+
+
+def _key_deleted(provider: claude_provider.SlotProvider) -> str:
+    """What a removal says of a provider-backed slot's key file: deleted here, still valid at
+    its provider until revoked there."""
+    if claude_provider.names_kimi(provider.name):
+        return (
+            "its Kimi Code key file was deleted (the key itself stays valid in the "
+            "Kimi Code Console until you revoke it there)"
+        )
+    return (
+        f"its {provider.spec.key_noun} file was deleted (the key itself stays valid in "
+        f"{provider.spec.key_source} until you revoke it there)"
+    )
 
 
 def _retarget_bindings(
@@ -7339,9 +7847,23 @@ def session_env(account: ClaudeAccount, base: Mapping[str, str] | None = None) -
     started from the Accounts page or from ``accounts run`` is not a board role
     and must not file its work under whichever traced session happened to
     start it.
+
+    With the agent's own switch for a session begun on another of its accounts
+    (``account_move_env``: ``accounts run <slot> --resume …`` of a session a switch moved),
+    unless ``base`` sets it.
+
+    Without the credentials the agent would hand to every command it runs
+    (``capabilities.tool_child_secrets``: Kimi Code's ``KIMI_MODEL_*``…), as
+    ``aisquare launch`` leaves them out (``agent_launch.drop_tool_child_secrets``): the
+    session runs on the slot's own sign-in, and its sign-in and refresh need none.
     """
-    env = untraced_env(base)
-    return core.apply_launch_env(env, account, shell=base)
+    adapter = get_adapter(account.agent)
+    env = core.apply_launch_env(untraced_env(base), account, shell=base)
+    for name, value in adapter.account_move_env().items():
+        env.setdefault(name, value)
+    for name in held_secrets(adapter.capabilities.tool_child_secrets, list(env)):
+        del env[name]
+    return env
 
 
 def _leave_it_to_the_child(signum: int, frame: Any) -> None:
@@ -7617,6 +8139,35 @@ def trust_everywhere(folder: Path) -> tuple[sharing.TrustScope, list[TrustChange
     return base, changes
 
 
+def trust_for_start(folder: Path, *, role: str, agent: str = AGENT) -> ClaudeAccount | None:
+    """Trust ``folder`` on the one account a start of ``role`` there runs on, when the person has
+    just said to start an agent in it: *Your week*'s own folder, which rlx made and holds only what
+    it wrote (``services.share.maker``; the dialog says so before *Start*). Only that account, never
+    over a no of theirs, and only that folder: the entry written is the folder's own, not the one a
+    yes at the agent's question records (:attr:`~core.claude_sharing.TrustScope.key`), which in a
+    home kept in git is the whole repository's. The account; ``None`` where none could be given it,
+    and then the agent asks in its pane, as it does of any folder."""
+    trust = core.kind(agent).trust if agent in core.account_agents() else None
+    if trust is None:
+        return None
+    account = choose(role=role, agent=agent).account
+    if account is None:
+        account = _account_of_env(os.environ, _agent_accounts(agent), agent)
+    if account is None:
+        return None
+    scope = trust.scope(sharing.trust_scope(folder))
+    spelled = (sharing.project_key(scope.folder), str(scope.folder))
+    own = next((key for key in scope.covering if key in spelled), None)
+    if own is None:
+        return None  # this agent trusts no folder by itself
+    try:
+        if not _decided(trust.read(account), scope):
+            trust.grant(account, own)
+    except sharing.SharingError:
+        return None
+    return account
+
+
 def sync_trust() -> tuple[list[TrustChange], int]:
     """Copy every folder an account trusts into every account of its agent —
     ``accounts trust --sync``.
@@ -7705,6 +8256,8 @@ def settings_refusal(source: Path | None = None) -> str | None:
     """Why the plain claude's ``settings.json`` cannot be the shared one, or ``None``."""
     source = settings_source() if source is None else source
     if not os.path.isfile(source):
+        if os.path.exists(source):  # a folder, a pipe
+            return f"the plain claude's settings.json is not a regular file ({source})"
         return f"the plain claude has no settings.json yet ({source})"
     try:
         login = sharing.login_keys(

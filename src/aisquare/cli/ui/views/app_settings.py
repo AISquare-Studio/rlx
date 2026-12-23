@@ -4,12 +4,15 @@ Four tabs. *Agent settings* (shown first) is everything ``~/.rlx/config.toml``
 holds that is not about one project: the user's coding agent, then the agent,
 permission, worktree, persona and account per role, the fleet's escape key, agent cap,
 worktree root and native-teams switch, how launches pick an account, what a usage limit
-does, what the accounts share and each role's binding (``team bind``). *User preferences*
+does, whether finished agents are stopped and after how long idle (``[fleet]
+auto_stop_finished`` and ``auto_stop_idle_minutes``, QT1), what the accounts share and each
+role's binding (``team bind``). *User preferences*
 holds ``[updates]``, *Check for a new release daily* (``updates.check``), and in its
 *Advanced*, *Confirmations*: the actions whose box was ticked *Don't ask again*
 (``ui.dont_ask``, R17), and *Ask again before every action*, which empties it at once.
 *Display* (R17) is ``[ui]``'s on/off switches for what ``asq`` shows (account usage, agent
-marks, the live count, the fade, the bell, the board's autoscroll, the project directory):
+marks, the live count, the fade, the bell, power saver's quick toggle, the board's autoscroll,
+the project directory):
 each applies and is saved as it is ticked (``settings.set_display_choice``). *Remote* is a
 way into Remote control, one page that ``R`` opens too (``views.remote``, Q17). Save, Reload
 and Reset all sit under the tabs and act on the first two; they hide on *Display* and
@@ -26,11 +29,22 @@ line each, so all of them fit an 80x24 tab. *Remote* says whether Remote is on, 
 Remote control*. A Save refused for a folded field opens that *Advanced*, so the reason is
 never out of sight. The project's own
 Settings tab keeps what IS the project's (its nickname). Written through
-``core.config.save_config`` — the one writer, which keeps only what differs
-from the system defaults — and re-read
-after every save so the form shows what the file holds. Precedence: a per-spawn
+``core.config.save_config`` — the one writer, which keeps only what the person set,
+a choice of the default's own value included (CF1) — and re-read
+after every save so the form shows what the file holds. ctrl+z of the first change ever
+made to a setting takes it back to not set (``services.settings.added_since``), so it
+follows the system default again. Precedence: a per-spawn
 flag beats this file beats the system default; no value here is read from the
 environment.
+
+Every tab is built of the settings kit (``cli.ui.settings_kit``, SU1): sections, and rows of a
+label column and a control column, every control at one x and one line tall. *Search settings*
+sits on the page's title line: it lists the rows whose label or help holds what is typed, as
+``Tab / Section / Setting``, and Enter or a click goes to one (its *Advanced* opened, its control
+focused). It searches the rows themselves, so a new row is found with no other change. What a
+setting does is said in one place, the two-line panel over Reset all (SU2,
+``settings_kit.HelpPanel``): for the row under the mouse, else the one the keyboard is on. Under
+a row only what is so now is drawn (a status, a refusal).
 
 Reset all settings to default asks first, in place (``ui.confirm_button``): its first
 press arms it and puts the backup it will keep in the note line under the buttons; a
@@ -92,6 +106,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import sys
 from collections.abc import Collection, Iterable
 from typing import Any, ClassVar, Literal, NamedTuple, get_args
 
@@ -115,6 +130,7 @@ from textual.widgets import (
     Switch,
     TabbedContent,
     TabPane,
+    Tabs,
 )
 from textual.widgets._select import SelectCurrent, SelectOverlay
 from textual.worker import Worker, WorkerState
@@ -125,13 +141,32 @@ from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.dont_ask import ASK_AGAIN, EVERY_ACTION_ASKS, said_not_asking
 from aisquare.cli.ui.save_model import UNDO_BINDING, UNDO_SAID, CommitInput, SavesAsYouGo
+from aisquare.cli.ui.settings_kit import (
+    ButtonRow,
+    DurationInput,
+    ExplainsSettings,
+    HelpPanel,
+    Note,
+    RowGroup,
+    Section,
+    SettingRow,
+    SettingsSearch,
+    duration_text,
+    whole_number,
+)
 from aisquare.cli.ui.sidebar import short_path
 from aisquare.cli.ui.theme import rich_ink, role_ink
 from aisquare.cli.ui.views.settings_captain import ExperimentalSection
 from aisquare.cli.ui.views.start_at_login import StartAtLogin
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import experimental, paths, personas
-from aisquare.core.agent_adapters import adapters, get_adapter
+from aisquare.core.agent_adapters import (
+    adapters,
+    claude_provider,
+    get_adapter,
+    registered,
+    requested_adapter,
+)
 from aisquare.core.agent_adapters.codex import APPROVAL_POLICIES
 from aisquare.core.agent_adapters.types import (
     AgentAdapter,
@@ -150,6 +185,8 @@ from aisquare.core.config import (
     AppConfig,
     FleetRoleSettings,
     FleetSettings,
+    Key,
+    PowerSaverSettings,
     RoleLaunchProfile,
     TidySettings,
     UiSettings,
@@ -194,19 +231,34 @@ ON_LIMIT_MODES: tuple[tuple[str, str], ...] = (
 """``[accounts] on_limit``: what the fleet does when an agent's turn ends on a usage limit.
 Said of every agent alike: what an agent does at the reset is its own (Claude Code goes on
 by itself; a Codex agent waits for its next prompt), so no option names one."""
+BEFORE_LIMIT_MODES: tuple[tuple[str, str], ...] = (
+    ("do nothing until the limit", "off"),
+    ("say so on the board", "warn"),
+    ("switch to an account under the line", "switch"),
+)
+"""``[accounts] before_limit`` (F2 of #400): what the fleet does when an agent's account goes
+over ``switch_at`` before a limit (``services.hooks.check_before_limit``). Before SL-6 only the
+config file reached it, and the ``switch_at`` row beside it, read as *switch at*, was taken for
+it."""
 PREFER_MODES: tuple[tuple[str, str], ...] = (
-    ("the first in priority order", "priority"),
+    ("the most left, plan and week", "priority"),
     ("the week that resets soonest", "reset-soonest"),
     ("automatic usage management", "auto"),
 )
-"""``[accounts] prefer`` (#277): which account under ``switch_at`` a pick takes. The third,
-always listed, is the Accounts page's tick (OA10, ``[accounts] auto_usage``): the select shows
-it chosen while the tick is on; choosing it turns the tick on, and another choice turns it off
-(``_form_accounts``)."""
+"""``[accounts] prefer`` (#277): which account under ``switch_at`` a pick takes. The default's
+word is still ``priority`` in the file, from when it took the first in the order: since 0.10.2
+the balanced pick weighs each account's plan and week, and the order settles ties
+(``services.claude_accounts.balanced_pick``). The third, always listed, is the Accounts page's
+tick (OA10, ``[accounts] auto_usage``): the select shows it chosen while the tick is on;
+choosing it turns the tick on, and another choice turns it off (``_form_accounts``)."""
 _ORDER_SELECTS = ("accounts-pick", "accounts-prefer")
 """The selects automatic usage management shows through: while it is on, launches pick by
 room and the order is its own (``AccountsSettings.by_room``, ``AccountsSettings.order``), so
 each can turn it off, and Undo puts back all three settings (``_put_order_back``)."""
+PREFER_HELP = (
+    "For most coders. Managers: the longest week; testers and reviewers: the soonest reset."
+)
+"""Said of ``prefer``'s row: whose account it decides (``claude_accounts.agent_tier``)."""
 _ID_KEPT = re.compile(r"[A-Za-z0-9-]")
 """The characters of a role name its widget ids keep as they are (:func:`widget_suffix`)."""
 SANDBOX_OPTIONS = [
@@ -231,6 +283,7 @@ ROLE_SELECTS = ("family", "intent", "sandbox", "approval", "afm")
 their :func:`role_widget_id`: the role's agent, its one permission, and each agent's own
 (Codex's sandbox, approval policy and ``approve_for_me``)."""
 _INPUTS = (
+    "auto-stop-idle",
     "escape-key",
     "max-agents",
     "worktree-dir",
@@ -238,16 +291,26 @@ _INPUTS = (
     "accounts-wait-minutes",
     "tidy-limit-gb",
 )
-_SELECTS = ("default-agent", "accounts-pick", "accounts-on-limit", "accounts-prefer", "tidy-limit")
+_SELECTS = (
+    "default-agent",
+    "accounts-pick",
+    "accounts-on-limit",
+    "accounts-prefer",
+    "accounts-before-limit",
+    "tidy-limit",
+)
 _SAID = {
     "default-agent": "the fallback coding agent",
+    "auto-stop": "auto-stop",
+    "auto-stop-idle": "the idle time before a stop",
     "escape-key": "the escape key",
     "max-agents": "max agents per project",
     "worktree-dir": "the worktree root",
     "native-teams": "native agent teams off",
     "accounts-pick": "how launches pick",
     "accounts-on-limit": "what a usage limit does",
-    "accounts-switch-at": "switch at",
+    "accounts-switch-at": "the line new agents pick under",
+    "accounts-before-limit": "what an agent does before a limit",
     "accounts-prefer": "under the line, prefer",
     "accounts-wait-minutes": "wait if reset within",
     "accounts-cross-agent": "hand off across agents",
@@ -282,11 +345,19 @@ CROSS_AGENT_TIP = (
 """Said on the switch and its label. A tooltip is markup to Textual, which eats a ``[section]``:
 no square bracket is written in one (tests/test_ui_app_settings.py pins what it renders)."""
 
+PICK_LINE_TIP = (
+    "New agents and hand-overs skip an account used over this much of its fuller window."
+)
+"""Said on ``switch_at``'s row (SL-6): the line every pick counts an account full at, which its
+old label, *switch at*, did not say. No square bracket: a tooltip is markup."""
+BEFORE_LIMIT_TIP = (
+    "A working agent's account past the line: switch at its turn end, or only note it."
+)
+"""Said on ``before_limit``'s row (SL-6): ``core.config.AccountsSettings`` says what each choice
+does, and ``services.hooks.check_before_limit`` does it."""
+
 FALLBACK_AGENT_TIP = (
-    "The agent a launch runs only when no account is usable (no one signed in, an API key, "
-    "or the accounts unreadable). Otherwise it runs the agent of the first account with "
-    "room in the Accounts page's order; a role's own agent, the Spawn dialog's Agent and a "
-    "project's default still win."
+    "Runs only when no account is usable; a role's, project's or Spawn's agent wins."
 )
 """The form's fields beside the per-role rows, by id: what :meth:`AppSettingsView._changed`
 compares with what they showed when the form was read."""
@@ -305,6 +376,10 @@ TIDY_LIMIT = "tidy-limit"
 or Never."""
 TIDY_LIMIT_GB = "tidy-limit-gb"
 """``[tidy] limit_gb``'s field for a size the pick does not offer, in GB."""
+TIDY_LIMIT_ROW = "tidy-limit-row"
+"""The pick's row: its help says what Automatic comes to (:meth:`AppSettingsView.disk_words`)."""
+HELP_PANEL = "settings-help"
+"""The page's :class:`~aisquare.cli.ui.settings_kit.HelpPanel`: what a setting does (SU2)."""
 LIMIT_SIZES = (10, 25, 50, 100)
 """The sizes the pick offers, in GB."""
 PICK_LABEL_CELLS = 18
@@ -362,9 +437,12 @@ DISPLAY_CHOICES = {
     "ui-show-live-count": "show_live_count",
     "ui-fade-unfocused": "fade_unfocused",
     "ui-bell": "bell",
+    "ui-critical-while-silenced": "critical_while_silenced",
+    "ui-show-power-saver-toggle": "show_power_saver_toggle",
     "ui-board-autoscroll": "board_autoscroll",
     "ui-always-show-path": "always_show_project_path",
     "ui-ask-for-star": "ask_for_star",
+    "ui-offer-your-week": "offer_your_week",
 }
 """*Display*'s switches, by id → ``[ui]`` field, in the tab's order."""
 DISPLAY_LABELS = {
@@ -373,14 +451,105 @@ DISPLAY_LABELS = {
     "ui-show-live-count": "Live count in the sidebar's title",
     "ui-fade-unfocused": "Fade the side without the keyboard",
     "ui-bell": "Bell and needs-you dots",
+    "ui-critical-while-silenced": "Critical needs still show while silenced",
+    "ui-show-power-saver-toggle": "Show the power saver toggle",
     "ui-board-autoscroll": "Follow the board's live feed",
     "ui-always-show-path": "Always show project directory",
     "ui-ask-for-star": "Ask for a GitHub star now and then",
+    "ui-offer-your-week": "Point out a week worth a look",
 }
 """Each *Display* switch's words: what it shows, said on. The marks' switch names the marks
 themselves, the adapters' own (:func:`display_label`), never spelled here. The bell's is silence
 mode's too (OA2): off, the bottom bar's toggle shows its muted ♪, and a click there turns this
-switch."""
+switch. The one under it is silence's critical-only choice (SM1), off by default: silence as it
+was. Then power saver's quick toggle beside silence's (QT1), on by default: off hides it, and power
+saver is left as it is."""
+
+CRITICAL_WHILE_SILENCED_TIP = (
+    "Silenced: failures you must act on still show, most ring once; waiting agents don't."
+)
+"""What *Critical needs still show while silenced* lets through (``services.needs.CRITICAL``),
+said as its tooltip. No square bracket: a tooltip is markup to Textual."""
+DISPLAY_TIPS = {"ui-critical-while-silenced": CRITICAL_WHILE_SILENCED_TIP}
+"""The *Display* switches whose label needs a word more, by id: said as their tooltip."""
+
+
+def power_saver_toggle_about() -> str:
+    """*Show the power saver toggle*'s words in the panel (SU2): what it shows, with its mark as
+    the sidebar draws it (``icons.POWER_SAVER_ICON``, read as it is said), and that off leaves
+    power saver alone; on native Windows, where the toggle never shows, that it does not."""
+    if sys.platform == "win32":
+        return "Not shown on native Windows, where power saver does nothing."
+    mark = icons.POWER_SAVER_ICON
+    return (
+        f"The {mark} on the Settings row: a click turns power saver on or off. "
+        f"Off hides only the {mark}."
+    )
+
+
+AUTO_STOP = "auto-stop"
+"""``[fleet] auto_stop_finished``'s switch (QT1): stop each agent whose work is done."""
+AUTO_STOP_IDLE = "auto-stop-idle"
+"""``[fleet] auto_stop_idle_minutes``'s field: how long a finished agent sits idle first."""
+AUTO_STOP_IDLE_ROW = "auto-stop-idle-row"
+"""The field's row, shown only while the switch is on, as power saver's limits are."""
+AUTO_STOP_LABEL = "stop when done"
+AUTO_STOP_IDLE_LABEL = "after idle for"
+"""Auto-stop's two labels, short and lower case as their neighbours are, each one line in the
+label column at 80x24 (16 cells there) and wider: the panel says what done means."""
+AUTO_STOP_ABOUT = (
+    "Auto-stop: a coder whose PR is in review, a tester that has posted its verdict, a reviewer "
+    "once no task waits in review. Never a manager or the captain."
+)
+AUTO_STOP_IDLE_ABOUT = (
+    "Stopped, it keeps its session and wakes when told. Nothing it still runs is cut off."
+)
+"""What auto-stop does, in the panel (SU2), over its two rows: which agents and which never
+(``core.config.FleetSettings``, ``services.autostop``); then, under the idle time its label
+names, what a stop keeps and that it waits on what the agent still runs. The switch's words
+name more than the panel's two lines hold at 80x24 (45 cells there): cut with an ellipsis,
+whole in its tooltip and on a wider terminal, as *hand off across agents*' are; the idle
+time's fit. The idle time is 1 min to 24 h (:data:`AUTO_STOP_RANGE`): a slider was too coarse
+over it, so a duration field (``settings_kit.DurationInput``)."""
+AUTO_STOP_RANGE = (1.0, 24 * 60.0)
+"""The idle time's range in App settings, in minutes: a minute to a day."""
+
+MAX_AGENTS_RANGE = (1, 100)
+"""*max agents per project*'s numbers in App settings (SF1): a hundred agents in one project is
+past what any machine runs, each a coding agent's process of hundreds of MB. ``auto`` is the
+field's other value. The file's model takes any number of at least 1 (``config set``'s)."""
+MAX_AGENTS_REFUSED = (
+    "max agents per project is auto or a whole number, at least "
+    f"{MAX_AGENTS_RANGE[0]} and at most {MAX_AGENTS_RANGE[1]}"
+)
+SWITCH_AT_RANGE = (1, 100)
+"""*new agents pick under (% used)*: a percentage of a usage window, as ``[accounts]
+switch_at`` holds it."""
+SWITCH_AT_REFUSED = (
+    "the line new agents pick under must be between 1 and 100 (a percentage of a usage window)"
+)
+WAIT_MINUTES_RANGE = (0, 31 * 24 * 60)
+"""*wait if reset within (min)* (SF1): none to 31 days, the longest usage window rlx reads (a
+Kimi Code plan's monthly limit, ``models.MONTH_WINDOW``). Every reset is within it."""
+WAIT_MINUTES_REFUSED = (
+    "wait if reset within is a whole number of minutes, from "
+    f"{WAIT_MINUTES_RANGE[0]} to {WAIT_MINUTES_RANGE[1]} (31 days)"
+)
+NUMBER_SETTINGS: dict[str, tuple[str, str]] = {
+    "max-agents": ("fleet", "max_agents_per_project"),
+    AUTO_STOP_IDLE: ("fleet", "auto_stop_idle_minutes"),
+    "accounts-switch-at": ("accounts", "switch_at"),
+    "accounts-wait-minutes": ("accounts", "wait_if_reset_within_minutes"),
+}
+"""Each ranged number field's setting, by the field's id: what its Undo puts back as the file
+held it (:meth:`AppSettingsView._put_number_back`), never through the field's range. A value
+set elsewhere past it (150 agents, which 0.10.4's field took) is the person's (SF1)."""
+LIMIT_GB_HIGH = 100_000
+"""The largest size typed for rlx's folders, in GB (SF1): 100 TB, past any disk rlx runs on.
+A pasted number of 300 digits read as a size of 1e299 GB, which the pick then offered."""
+LIMIT_GB_REFUSED = (
+    f"the size is a number of GB, at most {LIMIT_GB_HIGH} (0 for no limit), or pick one in the list"
+)
 
 
 def _shown_pick(accounts: AccountsSettings) -> str:
@@ -403,10 +572,7 @@ def display_label(wid: str) -> str:
 ICONS_CHOICE = "ui-icons"
 """*Display*'s *Icons* (``[ui] icons``, IC1): the look of the app's own marks, applied at once."""
 ICONS_LABEL = "Icons"
-ICONS_TIP = (
-    "The look of rlx's own marks: each role's, a group's and a project's, and Settings'. "
-    "It applies at once, as a theme does."
-)
+ICONS_TIP = "The look of rlx's own marks (roles, groups, projects, Settings); applies at once."
 ICON_SAMPLE: tuple[str, ...] = ("manager", "coder", "tester", "reviewer")
 """The roles whose marks each *Icons* choice shows, so its look is seen before it is chosen."""
 
@@ -488,14 +654,17 @@ fields', :data:`ROLE_ID_PREFIX`) and never a fixed id (those are ``bindings-…`
 CALLED_OUT = tuple(
     dict.fromkeys(
         name
-        for adapter in adapters()
+        for adapter in registered()
         if adapter.accounts is not None
         for name in (adapter.accounts.home_env, *adapter.accounts.extra_env)
     )
 )
 """The binding variables the section shows with their values: which directory the role's
 agent runs (each agent's home variable) and where it keeps its temp files (its accounts'
-``extra_env``): the doctor's ``role bindings`` row names the same."""
+``extra_env``): the doctor's ``role bindings`` row names the same. Every agent's this build
+has (``registered``), one behind an experimental switch that is off too: a binding that names
+its home is that agent's whatever the switch says, and a table built at import asks no switch
+(that reads the config)."""
 
 
 def binding_widget_id(kind: str, role: str) -> str:
@@ -570,20 +739,12 @@ class UnsetKeyScreen(ModalScreen[str | None]):
 
 def parse_max_agents(raw: str) -> int | Literal["auto"]:
     """The max-agents field as ``[fleet] max_agents_per_project`` takes it: ``auto``, the
-    default (an empty field too), or a whole number of at least 1. ``ValueError`` says why
-    anything else is not."""
+    default (an empty field too), or a whole number in :data:`MAX_AGENTS_RANGE`.
+    ``ValueError`` says why anything else is not, never echoing it (a 400-digit paste, SF1)."""
     text = raw.strip().lower()
     if text in ("", "auto"):
         return "auto"
-    try:
-        number = int(text)
-    except ValueError:
-        raise ValueError(
-            f"max agents per project must be auto or a whole number, not {raw.strip()!r}"
-        ) from None
-    if number < 1:
-        raise ValueError("max agents per project must be auto or at least 1")
-    return number
+    return whole_number(text, *MAX_AGENTS_RANGE, MAX_AGENTS_REFUSED)
 
 
 _ABSENT = object()
@@ -705,11 +866,17 @@ def launch_line(role: str, agent: str, settings: FleetRoleSettings) -> Text:
     sandboxed permissions (Codex) its ``sandbox``, ``approval_policy`` and
     ``approve_for_me``, never Claude's mode. The label's flag is left out (it is the
     agent's label, not its permission). A combination an agent refuses reads as that
-    refusal, which is what the spawn would say.
+    refusal, which is what the spawn would say. What a permission sets in the agent's
+    environment comes first, as a shell writes it (``AISQUARE_KIMI_READ_ONLY=1 --auto``).
+    An agent whose experimental switch is off reads as the spawn's refusal of it too, with
+    how to turn it on, never as flags no spawn would pass.
     """
     text = Text(f"  {role} → ", style="dim")
     try:
-        adapter = get_adapter(agent)
+        adapter = requested_adapter(agent)
+    except experimental.ExperimentalAgentOff as exc:
+        text.append(f"{get_adapter(agent).label}: refused at spawn — {exc}", style="red")
+        return text
     except ValueError:
         text.append(f"{agent} is not an agent this version knows", style="yellow")
         return text
@@ -729,9 +896,10 @@ def _append_flags(
 ) -> None:
     role_args = fleet_extra_args(adapter, settings.extra_args, settings.agent_args)
     said: list[str] = []
+    env: dict[str, str] = {}
     try:
         flags, _recorded = fleet_service.permission_flags(
-            adapter, role, role, settings, native=role_args, notes=said
+            adapter, role, role, settings, native=role_args, notes=said, env=env
         )
     except fleet_service.FleetError as exc:
         text.append(f"{adapter.label}: refused at spawn — {exc}", style="red")
@@ -740,7 +908,9 @@ def _append_flags(
     if labelled and flags[-len(labelled) :] == labelled:
         flags = flags[: -len(labelled)]
     shown, store = _without_store_access(adapter, flags)
-    shown += role_args
+    # What the permission sets in its environment, as a shell writes it before a command
+    # (a read-only Kimi Code agent's, which no flag of its says: ``PermissionArgs.env``).
+    shown = [*(f"{name}={value}" for name, value in env.items()), *shown, *role_args]
     text.append(f"{adapter.label} ", style="dim")
     text.append(shlex.join(shown) if shown or store else "(no permission flag)", style="dim")
     if store:
@@ -788,6 +958,10 @@ def account_options(
     for account in accounts:
         identity = accounts_core.identity(account)
         who = f" · {identity.email}" if identity else " · not signed in"
+        # A provider's slot by its kind, as the add menu names it: `4 · Amazon Ergo (beta)`.
+        provider = claude_provider.provider_of(account) if identity else None
+        if provider is not None:
+            who = f" · {provider.spec.shown}"
         # Another agent's slot says whose it is: a launch refuses one for the wrong agent.
         if account.agent != agent:
             who += f" · {accounts_core.agent_label(account.agent)}"
@@ -854,15 +1028,11 @@ def reset_note() -> Text:
     )
 
 
-def section_title(title: str, about: str) -> Text:
-    """A section's header: its name in bold, then what it holds, dim."""
-    return Text.assemble((title, "bold"), ("  " + about, "dim"))
-
-
-class AppSettingsView(SavesAsYouGo, Vertical):
+class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
     """The machine-wide settings in four tabs — *Agent settings* (accounts, roles, fleet, and
     the captain last), *User preferences* (``[ui]``, ``[updates]``), *Display* and *Remote* —
-    and under the first two Reset all.
+    under them, on every tab, the panel that says what a setting does (SU2), and under the
+    first two Reset all.
 
     Every control is kept as it is changed (M5, ``cli.ui.save_model``): a switch or a pick at
     once, a text field on Enter or on leaving it, each alone, and ctrl+z takes the last one
@@ -875,37 +1045,13 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     AppSettingsView #app-settings-tabs { height: 1fr; }
     AppSettingsView #app-settings-tabs > ContentSwitcher { height: 1fr; }
     AppSettingsView #app-settings-tabs TabPane { height: 1fr; padding: 0; }
-    AppSettingsView .tab-body { height: 1fr; }
-    AppSettingsView .row { height: auto; margin-bottom: 1; }
-    AppSettingsView .row Label { width: 1fr; max-width: 24; padding-top: 1; }
-    AppSettingsView .row Select { width: 26; }
-    AppSettingsView #ui-icons { width: 1fr; min-width: 26; max-width: 36; }
-    AppSettingsView #ui-icons #label { text-wrap: nowrap; text-overflow: ellipsis; }
-    AppSettingsView .row Input { width: 26; }
-    AppSettingsView .row Switch { margin-left: 1; }
-    AppSettingsView .role { height: auto; margin-bottom: 1; }
-    AppSettingsView .role .row { margin-bottom: 0; }
-    AppSettingsView .role .row .role-field { padding-left: 2; }
-    AppSettingsView .row .account-select { width: 1fr; min-width: 26; max-width: 40; }
+    AppSettingsView .tab-body { height: 1fr; scrollbar-gutter: stable; }
     AppSettingsView #settings-personas-unavailable { display: none; color: $warning; height: auto; }
     AppSettingsView #settings-personas-unavailable.shown { display: block; }
-    AppSettingsView .section {
-        margin-top: 1; height: 1; text-wrap: nowrap; text-overflow: ellipsis;
-    }
-    AppSettingsView .launch-line { height: auto; margin-bottom: 1; }
+    AppSettingsView .launch-line { height: auto; }
     AppSettingsView #settings-config-error { color: $error; height: auto; }
-    AppSettingsView .row.preference { margin-bottom: 0; }
-    AppSettingsView .display-choice { border: none; height: 1; padding: 0 1; }
-    AppSettingsView .display-choice:focus { text-style: bold reverse; }
-    AppSettingsView #ui-not-asking {
-        height: 1; padding: 0 1; text-wrap: nowrap; text-overflow: ellipsis;
-    }
-    AppSettingsView #ui-ask-again { min-width: 0; margin: 0 0 1 1; }
-    AppSettingsView .row .preference-label { width: 32; max-width: 32; }
-    AppSettingsView .limit-words { width: 1fr; height: auto; }
-    AppSettingsView .about { color: $text-muted; height: auto; margin-bottom: 1; }
     AppSettingsView .advanced { margin-top: 1; padding: 0; border: none; }
-    AppSettingsView .advanced > Contents { padding: 0 0 0 1; }
+    AppSettingsView .advanced > Contents { padding: 0; }
     AppSettingsView #settings-buttons { height: 1; }
     AppSettingsView #settings-buttons Button { min-width: 0; margin-right: 1; }
     AppSettingsView #settings-note {
@@ -914,9 +1060,6 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     AppSettingsView #role-bindings { height: auto; }
     AppSettingsView .binding { height: auto; margin-bottom: 1; }
     AppSettingsView .binding Static { height: auto; }
-    AppSettingsView .binding Horizontal { height: auto; }
-    AppSettingsView .binding Button { margin-right: 1; min-width: 8; }
-    AppSettingsView #bindings-empty { color: $text-muted; height: auto; }
     """
     # Under the tabs, only what both tabs need, one line each: compact buttons and the
     # note. They sat there three and eleven lines tall, and at 80x24 left the tabs two
@@ -929,7 +1072,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     )
     FLEET_SECTION: ClassVar[tuple[str, str]] = (
         "Fleet",
-        "the escape key, the agent cap, where worktrees go",
+        "when finished agents stop, the escape key, the agent cap, where worktrees go",
     )
     ACCOUNTS_SECTION: ClassVar[tuple[str, str]] = (
         "Accounts",
@@ -947,8 +1090,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         return ("Presets", "binary, environment and args per role, each written at once")
 
     ALWAYS_SHOW_PATH_ABOUT: ClassVar[str] = (
-        "Show each project's path under its name in the sidebar. "
-        "Off: shown only when two projects share a name."
+        "Each project's path under its name in the sidebar. Off: only when two share a name."
     )
     CONFIRMATIONS_SECTION: ClassVar[tuple[str, str]] = (
         "Confirmations",
@@ -962,8 +1104,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     LIMIT_LABEL: ClassVar[str] = "Free space by itself when rlx's folders take more than"
     LIMIT_TYPED_LABEL: ClassVar[str] = "or another size, in GB"
     LIMIT_ABOUT: ClassVar[str] = (
-        "Automatic is the lower of a tenth of the free space and 25 GB. The Doctor's disk row "
-        "says how much rlx's folders take against it."
+        "Automatic: a tenth of the free space, at most 25 GB. The Doctor says how much rlx takes."
     )
     """OA6's row in words (R13: never the key): what Automatic comes to, and where the size
     against the limit is said. What a pass frees by the limit, and whom it asks about the rest
@@ -972,12 +1113,12 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     """:attr:`LIMIT_LABEL` on native Windows, where tidy deletes nothing (``tidy.DELETES``):
     rlx frees nothing by itself there, so the label promises no freeing (tester #8386, MINOR 3)."""
     LIMIT_ABOUT_REPORTS: ClassVar[str] = (
-        "Automatic is the lower of a tenth of the free space and 25 GB. The Doctor's disk row "
-        "says how much rlx's folders take against it; rlx frees none of it by itself on native "
+        "Automatic: 10% of free space up to 25 GB; rlx frees none of it by itself on native "
         "Windows."
     )
     """:attr:`LIMIT_ABOUT` on native Windows: it ends as the Doctor's disk row does there
-    (``tidy.FREES_NOTHING_HERE``)."""
+    (``tidy.FREES_NOTHING_HERE``), which leaves 40 cells before it on the panel's two lines at
+    80x24. Its *it* is the size the row's label names (:attr:`LIMIT_LABEL_REPORTS`)."""
     PREFERENCES_FROM_OUTSIDE: ClassVar[str] = (
         "A preference changed outside rlx shows when you next open this page, or when rlx "
         "next starts; not live."
@@ -1130,10 +1271,26 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         except NoMatches:
             return None
 
+    @property
+    def first_stop(self) -> Widget | None:
+        """Where the keyboard lands as the page opens on its own (one side at a time,
+        ``Panes._focus_content``): the tab strip, not *Search settings* above it, which would
+        take the footer's one-key shortcuts as typing. ``None`` before the page is composed:
+        the caller's ``getattr`` default catches no ``NoMatches``."""
+        try:
+            return self.query_one("#app-settings-tabs", TabbedContent).query_one(Tabs)
+        except NoMatches:
+            return None
+
     # --- layout ----------------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
-        yield Static(Text("App settings", style="bold"), id="settings-title")
+        # The search on the title's line: it costs the tabs no row at 80x24 (SU1).
+        yield SettingsSearch(
+            "#app-settings-tabs",
+            title=Static(Text("App settings", style="bold"), id="settings-title"),
+            id="settings-search-box",
+        )
         with TabbedContent(id="app-settings-tabs", initial=AGENT_TAB):
             with (
                 TabPane("Agent settings", id=AGENT_TAB),
@@ -1167,6 +1324,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             # Only while Remote is on (#46): off, nothing of it is loaded to show.
             if bool(getattr(self.app, "remote_on", experimental.remote_enabled())):
                 yield self._remote_pane()
+        # What the setting under the mouse, or the keyboard, does (SU2): every tab's, two lines
+        # that never move the tabs, over Reset all and the saved note.
+        yield HelpPanel(id=HELP_PANEL)
         # No Save and no Reload (M5): each control is kept as it changes, and the page re-reads
         # the file when it is opened. Reset all stays: it acts on every setting, armed twice.
         with Horizontal(id="settings-buttons"):
@@ -1181,7 +1341,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             )
         saved = (
             f"Saved to {short_path(paths.config_path())} as you change it · {UNDO_SAID} undoes "
-            "· only non-defaults · a per-spawn flag still wins"
+            "· only what you change · a per-spawn flag still wins"
         )
         note = Static(Text(saved), id="settings-note")
         note.tooltip = saved  # cut short with an ellipsis on a narrow terminal
@@ -1192,20 +1352,21 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         account is usable (#113). Otherwise the agent of the best account in the Accounts
         page's one order runs (``claude_accounts.agent_pick``)."""
         config = self._config
-        with Horizontal(classes="row"):
-            label = Label("fallback coding agent")
-            label.tooltip = FALLBACK_AGENT_TIP
-            yield label
-            yield Select(
+        label = Label("fallback coding agent")
+        label.tooltip = FALLBACK_AGENT_TIP
+        yield SettingRow(
+            label,
+            Select(
                 agent_options(config.agents.default or ""),
                 value=config.agents.default or "",
                 allow_blank=False,
                 id="default-agent",
-            )
+            ),
+        )
 
     def _compose_roles(self) -> ComposeResult:
         config = self._config
-        yield Static(section_title(*self.ROLE_SECTION), classes="section")
+        yield Section(*self.ROLE_SECTION)
         yield Static(
             Text(self._personas_unavailable or ""),
             id="settings-personas-unavailable",
@@ -1214,189 +1375,260 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         for role in self._roles:
             settings = self.fleet.roles.get(role, FleetRoleSettings())
             binding = config.team.profiles.get(role, RoleLaunchProfile())
+            bound = self._account_bindings.get(role)
             # One label and one field a line, as every other row: on one line the role's
             # four fields were 146 columns, cut at the tab's edge at any usual width, and
             # at 80x24 the permission select's arrow went with them (#302; #44, m4).
-            with Vertical(classes="role"):
-                with Horizontal(classes="row"):
-                    # Not markup: role names are free TOML keys, `qa[x]` showed as `qa` and
-                    # `a[/b]c` raised MarkupError out of the render (review of #259, round 23).
-                    yield Label(role, markup=False)
-                    yield Select(
+            with RowGroup(classes="role"):
+                # Not markup: role names are free TOML keys, `qa[x]` showed as `qa` and
+                # `a[/b]c` raised MarkupError out of the render (review of #259, round 23).
+                yield SettingRow(
+                    role,
+                    Select(
                         agent_options(binding.agent or ""),
                         value=binding.agent or "",
                         allow_blank=False,
                         id=role_widget_id("family", role),
-                    )
-                with Horizontal(classes="row"):
-                    yield Label("permission", classes="role-field")
-                    yield Select(
-                        _options(settings.permission or "", list(INTENT_OPTIONS)),
-                        value=settings.permission or "",
-                        allow_blank=False,
-                        id=role_widget_id("intent", role),
-                    )
-                with Horizontal(classes="row"):
-                    yield Label("worktree", classes="role-field")
-                    yield Switch(settings.worktree, id=role_widget_id("worktree", role))
-                with Horizontal(classes="row"):
-                    yield Label("persona", classes="role-field")
-                    yield Select(
-                        persona_options(settings.persona, self._persona_names),
-                        value=settings.persona or NO_PERSONA,
-                        allow_blank=False,
-                        id=role_widget_id("persona", role),
-                    )
-                with Horizontal(classes="row"):
-                    yield Label("account", classes="role-field")
-                    bound = self._account_bindings.get(role)
-                    yield Select(
-                        account_options(self._accounts, bound, self._config_agent(role)),
-                        value=bound or NO_ACCOUNT,
-                        allow_blank=False,
-                        id=role_widget_id("acct", role),
-                        classes="account-select",
-                    )
-                # Each agent's own words, which `permission` replaces when it is set.
-                with Horizontal(classes="row"):
-                    yield Label("permission mode", classes="role-field")
-                    yield Select(
-                        permission_options(settings.permission_mode),
-                        value=settings.permission_mode,
-                        allow_blank=False,
-                        id=role_widget_id("perm", role),
-                    )
-                with Horizontal(classes="row"):
-                    yield Label("sandbox", classes="role-field")
-                    yield Select(
-                        _options(settings.sandbox or "", SANDBOX_OPTIONS),
-                        value=settings.sandbox or "",
-                        allow_blank=False,
-                        id=role_widget_id("sandbox", role),
-                    )
-                with Horizontal(classes="row"):
-                    yield Label("approval", classes="role-field")
-                    yield Select(
-                        _options(settings.approval_policy or "", APPROVAL_OPTIONS),
-                        value=settings.approval_policy or "",
-                        allow_blank=False,
-                        id=role_widget_id("approval", role),
-                    )
-                with Horizontal(classes="row"):
-                    yield Label("approve for me", classes="role-field")
-                    yield Select(
-                        _options(approve_value(settings.approve_for_me), APPROVE_FOR_ME_OPTIONS),
-                        value=approve_value(settings.approve_for_me),
-                        allow_blank=False,
-                        id=role_widget_id("afm", role),
+                    ),
+                )
+                for field, control, wide in (
+                    (
+                        "permission",
+                        Select(
+                            _options(settings.permission or "", list(INTENT_OPTIONS)),
+                            value=settings.permission or "",
+                            allow_blank=False,
+                            id=role_widget_id("intent", role),
+                        ),
+                        False,
+                    ),
+                    (
+                        "worktree",
+                        Switch(settings.worktree, id=role_widget_id("worktree", role)),
+                        False,
+                    ),
+                    (
+                        "persona",
+                        Select(
+                            persona_options(settings.persona, self._persona_names),
+                            value=settings.persona or NO_PERSONA,
+                            allow_blank=False,
+                            id=role_widget_id("persona", role),
+                        ),
+                        False,
+                    ),
+                    (
+                        "account",
+                        Select(
+                            account_options(self._accounts, bound, self._config_agent(role)),
+                            value=bound or NO_ACCOUNT,
+                            allow_blank=False,
+                            id=role_widget_id("acct", role),
+                            classes="account-select",
+                        ),
+                        True,
+                    ),
+                    # Each agent's own words, which `permission` replaces when it is set.
+                    (
+                        "permission mode",
+                        Select(
+                            permission_options(settings.permission_mode),
+                            value=settings.permission_mode,
+                            allow_blank=False,
+                            id=role_widget_id("perm", role),
+                        ),
+                        False,
+                    ),
+                    (
+                        "sandbox",
+                        Select(
+                            _options(settings.sandbox or "", SANDBOX_OPTIONS),
+                            value=settings.sandbox or "",
+                            allow_blank=False,
+                            id=role_widget_id("sandbox", role),
+                        ),
+                        False,
+                    ),
+                    (
+                        "approval",
+                        Select(
+                            _options(settings.approval_policy or "", APPROVAL_OPTIONS),
+                            value=settings.approval_policy or "",
+                            allow_blank=False,
+                            id=role_widget_id("approval", role),
+                        ),
+                        False,
+                    ),
+                    (
+                        "approve for me",
+                        Select(
+                            _options(
+                                approve_value(settings.approve_for_me), APPROVE_FOR_ME_OPTIONS
+                            ),
+                            value=approve_value(settings.approve_for_me),
+                            allow_blank=False,
+                            id=role_widget_id("afm", role),
+                        ),
+                        False,
+                    ),
+                ):
+                    yield SettingRow(
+                        Label(field, classes="role-field"), control, wide=wide, nested=True
                     )
                 yield Static(id=role_widget_id("launch", role), classes="launch-line")
 
     def _compose_fleet(self) -> ComposeResult:
-        yield Static(section_title(*self.FLEET_SECTION), classes="section")
-        with Horizontal(classes="row"):
-            yield Label("escape key")
-            yield CommitInput(
-                value=self.fleet.escape_key,
-                placeholder=DEFAULT_ESCAPE_KEY,
-                id="escape-key",
-            )
-        with Horizontal(classes="row"):
-            yield Label("max agents per project")
-            yield CommitInput(
+        yield Section(*self.FLEET_SECTION)
+        yield from self._compose_auto_stop()
+        yield SettingRow(
+            "escape key",
+            CommitInput(
+                value=self.fleet.escape_key, placeholder=DEFAULT_ESCAPE_KEY, id="escape-key"
+            ),
+        )
+        yield SettingRow(
+            "max agents per project",
+            CommitInput(
                 value=str(self.fleet.max_agents_per_project),
                 placeholder=f"{DEFAULT_MAX_AGENTS} (default) or a number",
                 id="max-agents",
-            )
-        with Horizontal(classes="row"):
-            yield Label("worktree root")
-            yield CommitInput(
-                value=self.fleet.worktree_dir,
-                placeholder=DEFAULT_WORKTREE_DIR,
-                id="worktree-dir",
-            )
-        with Horizontal(classes="row"):
-            yield Label("native agent teams off")
-            yield Switch(self.fleet.disable_native_agent_teams, id="native-teams")
+            ),
+        )
+        yield SettingRow(
+            "worktree root",
+            CommitInput(
+                value=self.fleet.worktree_dir, placeholder=DEFAULT_WORKTREE_DIR, id="worktree-dir"
+            ),
+            wide=True,
+        )
+        yield SettingRow(
+            "native agent teams off",
+            Switch(self.fleet.disable_native_agent_teams, id="native-teams"),
+        )
+
+    def _compose_auto_stop(self) -> ComposeResult:
+        """Auto-stop (QT1; AS1, AS1b): its switch, and under it, while it is on, the idle time,
+        a duration field (``settings_kit.DurationInput``), as power saver's limits show only
+        while it is on. Off, the row is hidden, and *Search settings* lists it not."""
+        yield SettingRow(
+            AUTO_STOP_LABEL,
+            Switch(self.fleet.auto_stop_finished, id=AUTO_STOP),
+            help=AUTO_STOP_ABOUT,
+        )
+        low, high = AUTO_STOP_RANGE
+        idle = SettingRow(
+            AUTO_STOP_IDLE_LABEL,
+            DurationInput(
+                self.fleet.auto_stop_idle_minutes,
+                low=low,
+                high=high,
+                what="the idle time",
+                id=AUTO_STOP_IDLE,
+            ),
+            help=AUTO_STOP_IDLE_ABOUT,
+            nested=True,
+            id=AUTO_STOP_IDLE_ROW,
+        )
+        idle.display = self.fleet.auto_stop_finished
+        yield idle
+
+    def _show_auto_stop(self) -> None:
+        """The idle time's row shown while auto-stop's switch is on, as it shows now (the
+        file's, a re-read's, or a refusal's put back)."""
+        on = self.query_one(f"#{AUTO_STOP}", Switch).value
+        self.query_one(f"#{AUTO_STOP_IDLE_ROW}", SettingRow).display = on
 
     def _compose_accounts(self) -> ComposeResult:
-        yield Static(section_title(*self.ACCOUNTS_SECTION), classes="section")
-        with Horizontal(classes="row"):
-            yield Label("launches pick")
-            yield Select(
+        yield Section(*self.ACCOUNTS_SECTION)
+        yield SettingRow(
+            "launches pick",
+            Select(
                 PICK_MODES, value=_shown_pick(self.accounts), allow_blank=False, id="accounts-pick"
-            )
-        with Horizontal(classes="row"):
-            yield Label("on a usage limit")
-            yield Select(
+            ),
+            wide=True,
+        )
+        yield SettingRow(
+            "on a usage limit",
+            Select(
                 ON_LIMIT_MODES,
                 value=self.accounts.on_limit,
                 allow_blank=False,
                 id="accounts-on-limit",
-            )
+            ),
+            wide=True,
+        )
 
     def _compose_more_accounts(self) -> ComposeResult:
-        yield Static(section_title(*self.MORE_ACCOUNTS_SECTION), classes="section")
-        with Horizontal(classes="row"):
-            yield Label("switch at (% used)")
-            yield CommitInput(
-                value=str(self.accounts.switch_at),
-                type="integer",
-                id="accounts-switch-at",
-            )
-        with Horizontal(classes="row"):
-            yield Label("under the line, prefer")
-            yield Select(
+        yield Section(*self.MORE_ACCOUNTS_SECTION)
+        line = Label("new agents pick under (% used)")
+        line.tooltip = PICK_LINE_TIP
+        threshold = CommitInput(
+            value=str(self.accounts.switch_at), type="integer", id="accounts-switch-at"
+        )
+        threshold.tooltip = PICK_LINE_TIP
+        yield SettingRow(line, threshold)
+        before = Label("before a usage limit")
+        before.tooltip = BEFORE_LIMIT_TIP
+        choice = Select(
+            BEFORE_LIMIT_MODES,
+            value=self.accounts.before_limit,
+            allow_blank=False,
+            id="accounts-before-limit",
+        )
+        choice.tooltip = BEFORE_LIMIT_TIP
+        yield SettingRow(before, choice, wide=True)
+        yield SettingRow(
+            "under the line, prefer",
+            Select(
                 PREFER_MODES, value=self.accounts.order, allow_blank=False, id="accounts-prefer"
-            )
-        with Horizontal(classes="row"):
-            yield Label("wait if reset within (min)")
-            yield CommitInput(
+            ),
+            help=PREFER_HELP,
+            wide=True,
+        )
+        yield SettingRow(
+            "wait if reset within (min)",
+            CommitInput(
                 value=str(self.accounts.wait_if_reset_within_minutes),
                 type="integer",
                 id="accounts-wait-minutes",
-            )
-        with Horizontal(classes="row"):
-            cross = Label("hand off across agents")
-            cross.tooltip = CROSS_AGENT_TIP
-            yield cross
-            switch = Switch(self.accounts.cross_agent_handover, id="accounts-cross-agent")
-            switch.tooltip = CROSS_AGENT_TIP
-            yield switch
-        with Horizontal(classes="row"):
-            yield Label("share folder trust")
-            yield Switch(self.accounts.share_trust, id="accounts-share-trust")
-        with Horizontal(classes="row"):
-            yield Label("share settings.json")
-            yield Switch(self.accounts.share_settings, id="accounts-share-settings")
-        # Where each thing is set in rlx: the page's own rows, never a command (R13).
-        yield Static(
-            Text(
-                "Each role's preset (binary, environment, args) is under Presets below, "
-                "and its account in the select beside it. The machine and project account "
-                "defaults are on the Accounts page. No value on this tab is read from the "
-                "environment."
             ),
+        )
+        cross = Label("hand off across agents")
+        cross.tooltip = CROSS_AGENT_TIP
+        switch = Switch(self.accounts.cross_agent_handover, id="accounts-cross-agent")
+        switch.tooltip = CROSS_AGENT_TIP
+        yield SettingRow(cross, switch)
+        yield SettingRow(
+            "share folder trust", Switch(self.accounts.share_trust, id="accounts-share-trust")
+        )
+        yield SettingRow(
+            "share settings.json",
+            Switch(self.accounts.share_settings, id="accounts-share-settings"),
+        )
+        # Where each thing is set in rlx: the page's own rows, never a command (R13).
+        yield Note(
+            "Each role's preset (binary, environment, args) is under Presets below, "
+            "and its account in the select beside it. The machine and project account "
+            "defaults are on the Accounts page. No value on this tab is read from the "
+            "environment.",
             id="agent-settings-note",
-            classes="about",
         )
 
     def _compose_bindings(self) -> ComposeResult:
-        yield Static(section_title(*self.bindings_section()), classes="section")
+        yield Section(*self.bindings_section())
         with Vertical(id="role-bindings"):
             yield from self._binding_rows()
-        with Horizontal(classes="row"):
-            yield Button("+ New preset", id="bindings-new")
+        yield ButtonRow(Button("+ New preset", id="bindings-new"))
 
     def _binding_rows(self) -> Iterable[Vertical | Static]:
         """One block per bound role — its binding, then Edit, Unset key… and Clear."""
         if not self._role_bindings:
-            yield Static(Text("no presets — + New preset makes one"), id="bindings-empty")
+            yield Note("no presets — + New preset makes one", id="bindings-empty")
             return
         for role, profile in sorted(self._role_bindings.items()):
             yield Vertical(
                 Static(binding_text(role, profile)),
-                Horizontal(
+                ButtonRow(
                     Button("Edit", id=binding_widget_id("edit", role)),
                     Button(
                         "Unset key…",
@@ -1452,30 +1684,29 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         )
 
     def _compose_preferences(self) -> ComposeResult:
-        yield Static(section_title(*self.UPDATES_SECTION), classes="section")
-        with Horizontal(classes="row preference"):
-            yield Label("Check for a new release daily", classes="preference-label")
-            yield Switch(self.updates.check, id=UPDATES_CHECK)
-        yield Static(Text(self.UPDATES_CHECK_ABOUT), id="updates-check-about", classes="about")
+        # Power saver (PS1) first, in sight as the tab opens: the owner turns it on as a
+        # meeting starts (the design's place for it). Off, it is its title and one row,
+        # so at 80x24 the release check and the fold below still show. Its own module, as the
+        # tray's.
+        from aisquare.cli.ui.views.settings_power_saver import PowerSaverSection
+
+        yield PowerSaverSection(id="settings-power-saver")
+        yield Section(*self.UPDATES_SECTION)
+        yield SettingRow(
+            "Check for a new release daily",
+            Switch(self.updates.check, id=UPDATES_CHECK),
+            help=self.UPDATES_CHECK_ABOUT,
+        )
         with Collapsible(
             title="Advanced", collapsed=True, id=PREFERENCES_ADVANCED, classes="advanced"
         ):
             # Folded: a box's toast names the way here when Don't ask again is saved.
-            yield Static(section_title(*self.CONFIRMATIONS_SECTION), classes="section")
+            yield Section(*self.CONFIRMATIONS_SECTION)
             # The line on its own row, the button under it: beside each other in a narrow pane
             # the line gave its every cell to the button and read "…".
-            yield Static(Text(said_not_asking(self.ui.dont_ask)), id=NOT_ASKING_LINE)
-            yield Button(
-                ASK_AGAIN,
-                id=ASK_AGAIN_BUTTON,
-                compact=True,
-                disabled=not self.ui.dont_ask,
-            )
-            yield Static(
-                Text(self.PREFERENCES_FROM_OUTSIDE),
-                id="preferences-from-a-shell",
-                classes="about",
-            )
+            yield Note(said_not_asking(self.ui.dont_ask), id=NOT_ASKING_LINE)
+            yield ButtonRow(Button(ASK_AGAIN, id=ASK_AGAIN_BUTTON, disabled=not self.ui.dont_ask))
+            yield Note(self.PREFERENCES_FROM_OUTSIDE, id="preferences-from-a-shell")
         # Under Advanced, which three more lines above pushed a scroll down at 80x24: the rlx
         # service's login item (S2, #33), the OS's, not the file's, so a widget of its own.
         yield StartAtLogin(id="settings-start-at-login")
@@ -1483,24 +1714,26 @@ class AppSettingsView(SavesAsYouGo, Vertical):
 
         yield TrayToggle(id="settings-tray")
         # The size limit on rlx's folders (OA6), under them for the same reason: above
-        # Advanced, its lines pushed the fold off an 80x24 screen. Each line of words sits
-        # over its control: beside it, a pick ran past the tab's 45 columns there.
+        # Advanced, its lines pushed the fold off an 80x24 screen.
         label, about = self.disk_words()
-        yield Static(section_title(*self.DISK_SECTION), classes="section")
-        yield Label(label, classes="limit-words")
-        with Horizontal(classes="row preference"):
-            yield Select(
+        yield Section(*self.DISK_SECTION)
+        # What Automatic comes to, the words under the field before SU2: the panel's for both.
+        yield SettingRow(
+            Label(label, classes="limit-words"),
+            Select(
                 limit_options(self.tidy.limit_gb, None),
                 value=limit_value(self.tidy.limit_gb),
                 allow_blank=False,
                 id=TIDY_LIMIT,
-            )
-        yield Label(self.LIMIT_TYPED_LABEL, classes="limit-words")
-        with Horizontal(classes="row preference"):
-            yield CommitInput(
-                value=limit_typed(self.tidy.limit_gb), type="number", id=TIDY_LIMIT_GB
-            )
-        yield Static(Text(about), id="tidy-limit-about", classes="about")
+            ),
+            help=about,
+            id=TIDY_LIMIT_ROW,
+        )
+        yield SettingRow(
+            Label(self.LIMIT_TYPED_LABEL, classes="limit-words"),
+            CommitInput(value=limit_typed(self.tidy.limit_gb), type="number", id=TIDY_LIMIT_GB),
+            help=about,
+        )
 
     @classmethod
     def disk_words(cls) -> tuple[str, str]:
@@ -1514,22 +1747,29 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         return cls.LIMIT_LABEL_REPORTS, cls.LIMIT_ABOUT_REPORTS
 
     def _compose_display(self) -> ComposeResult:
-        yield Static(section_title(*self.DISPLAY_SECTION), classes="section")
-        with Horizontal(classes="row", id="ui-icons-row"):
-            label = Label(ICONS_LABEL)
-            label.tooltip = ICONS_TIP
-            yield label
-            yield IconStyleSelect(self.ui.icons, id=ICONS_CHOICE)
+        yield Section(*self.DISPLAY_SECTION)
+        label = Label(ICONS_LABEL)
+        label.tooltip = ICONS_TIP
+        yield SettingRow(
+            label, IconStyleSelect(self.ui.icons, id=ICONS_CHOICE), wide=True, id="ui-icons-row"
+        )
+        # One line each, the box carrying its words, packed as one list: all of them fit an
+        # 80x24 tab.
+        yield RowGroup(*self._display_choices(), id="display-choices")
+
+    def _display_choices(self) -> list[SettingRow]:
+        rows: list[SettingRow] = []
         for wid, key in DISPLAY_CHOICES.items():
-            yield Checkbox(
+            box = Checkbox(
                 display_label(wid), getattr(self.ui, key), id=wid, classes="display-choice"
             )
-            if wid == "ui-always-show-path":  # its words under it, never under a later row
-                yield Static(
-                    Text(self.ALWAYS_SHOW_PATH_ABOUT),
-                    id="ui-always-show-path-about",
-                    classes="about",
-                )
+            box.tooltip = DISPLAY_TIPS.get(wid)
+            hint = {
+                "ui-always-show-path": self.ALWAYS_SHOW_PATH_ABOUT,
+                "ui-show-power-saver-toggle": power_saver_toggle_about(),
+            }.get(wid)
+            rows.append(SettingRow(None, box, help=hint, id=f"{wid}-row"))
+        return rows
 
     def on_mount(self) -> None:
         # Each text field's writer as the page goes (M5): set here, not where the fields are
@@ -1636,15 +1876,22 @@ class AppSettingsView(SavesAsYouGo, Vertical):
                 tabs.active = DISPLAY_TAB
             await tabs.remove_pane(REMOTE_TAB)
 
-    def show_tab(self, tab: str) -> None:
+    def show_tab(self, tab: str | None) -> None:
         """Bring ``tab`` (:data:`AGENT_TAB`, :data:`PREFERENCES_TAB`, :data:`REMOTE_TAB`) to
         the front, or for :data:`EXPERIMENTAL` *Agent settings* scrolled to that section, its
-        last section: where the hub's *Captain* link lands."""
+        last section: where the hub's *Captain* link lands. ``None``: the page as it was.
+
+        Any but :data:`EXPERIMENTAL` lets go of a scroll that link still owes: the page was
+        left before it was laid out (a page never laid out takes no Hide to drop it on), and
+        this opening asks for something else."""
         if tab == EXPERIMENTAL:
             self.query_one("#app-settings-tabs", TabbedContent).active = AGENT_TAB
-            # Once the tab is laid out: from another tab, its scroll had no region to reach.
-            box = self.query_one(ExperimentalSection)
-            self.call_after_refresh(box.scroll_visible, animate=False, top=True)
+            # In the layout that lays the tab out: from another tab, a scroll before it had no
+            # region to reach.
+            self.query_one(ExperimentalSection).come_into_view()
+            return
+        self.query_one(ExperimentalSection).keep_the_view()
+        if tab is None:
             return
         self.query_one("#app-settings-tabs", TabbedContent).active = tab
         if tab == AGENT_TAB:
@@ -1653,7 +1900,12 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     @on(TabbedContent.TabActivated, "#app-settings-tabs")
     def _tab_shown(self, event: TabbedContent.TabActivated) -> None:
         """Reset all, and the note on where a change is saved, are the first two tabs':
-        *Display* and *Remote* have their own words, and nothing for Reset to do."""
+        *Display* and *Remote* have their own words, and nothing for Reset to do. Another tab
+        than *Agent settings* at the front lets go of a scroll the *Captain* link still owed:
+        the tab at the front as this runs, not the one the message names, which may be the
+        tab before the link's (picked, then the link handled before its message came)."""
+        if self.query_one("#app-settings-tabs", TabbedContent).active != AGENT_TAB:
+            self.query_one(ExperimentalSection).keep_the_view()  # gone elsewhere: none owed
         forms = event.pane.id not in (REMOTE_TAB, DISPLAY_TAB)
         self.query_one("#settings-buttons").display = forms
         self.query_one("#settings-note").display = forms
@@ -1678,6 +1930,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         for wid in _SELECTS:
             values[wid] = self.query_one(f"#{wid}", Select).value
         values["native-teams"] = self.query_one("#native-teams", Switch).value
+        values[AUTO_STOP] = self.query_one(f"#{AUTO_STOP}", Switch).value
         for wid in (*_ACCOUNT_SWITCHES, *_UI_SWITCHES):
             values[wid] = self.query_one(f"#{wid}", Switch).value
         values[UPDATES_CHECK] = self.query_one(f"#{UPDATES_CHECK}", Switch).value
@@ -1733,6 +1986,11 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         self.query_one("#max-agents", Input).value = str(self.fleet.max_agents_per_project)
         self.query_one("#worktree-dir", Input).value = self.fleet.worktree_dir
         self.query_one("#native-teams", Switch).value = self.fleet.disable_native_agent_teams
+        self.query_one(f"#{AUTO_STOP}", Switch).value = self.fleet.auto_stop_finished
+        self.query_one(f"#{AUTO_STOP_IDLE}", Input).value = duration_text(
+            self.fleet.auto_stop_idle_minutes
+        )
+        self._show_auto_stop()
         self.accounts = config.accounts
         self.query_one("#accounts-pick", Select).value = _shown_pick(self.accounts)
         self.query_one("#accounts-switch-at", Input).value = str(self.accounts.switch_at)
@@ -1741,6 +1999,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         self.query_one("#accounts-wait-minutes", Input).value = str(
             self.accounts.wait_if_reset_within_minutes
         )
+        self.query_one("#accounts-before-limit", Select).value = self.accounts.before_limit
         for wid, key in _ACCOUNT_SWITCHES.items():
             self.query_one(f"#{wid}", Switch).value = getattr(self.accounts, key)
         self.updates = config.updates
@@ -1756,6 +2015,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         from aisquare.cli.ui.views.settings_tray import TrayToggle  # its own module (#34)
 
         self.query_one(TrayToggle).reread(config)
+        from aisquare.cli.ui.views.settings_power_saver import PowerSaverSection
+
+        self.query_one(PowerSaverSection).reread(config)
         for role in self._roles:
             row = self._role_row(role)
             if row is None:
@@ -1796,6 +2058,15 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         self.call_later(self.reload_bindings)
         self.post_message(UiSettingsChanged(self.ui, self.updates))
 
+    def follow_power_saver(self, settings: PowerSaverSettings) -> None:
+        """Power saver as the bottom bar's toggle just saved it (QT1): *User preferences*'
+        switch shows it at once (SF1), not at its section's next read of the file
+        (``settings_power_saver.FILE_EVERY``)."""
+        from aisquare.cli.ui.views.settings_power_saver import PowerSaverSection
+
+        for section in self.query(PowerSaverSection):
+            section.follow_power_saver(settings)
+
     def follow_ui(self, ui: UiSettings) -> None:
         """``[ui]`` as a save made elsewhere left it — the Stop dialog's *Don't ask again*:
         each switch the file changed under the form shows the file now, as if just read.
@@ -1835,12 +2106,14 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         key = DISPLAY_CHOICES.get(event.checkbox.id or "")
         if key is None or getattr(self.ui, key) == event.value:
             return
+        held = settings_service.held_keys()
         if not self._tick(event.checkbox, key, event.value):
             return
         said = f"{event.checkbox.label}: {'on' if event.value else 'off'}"
         box, back = event.checkbox, not event.value
+        added = settings_service.added_since(held)
 
-        self.kept(said, lambda: self._tick(box, key, back))
+        self.kept(said, lambda: self._tick(box, key, back, unset=added))
 
     @on(Select.Changed, f"#{ICONS_CHOICE}")
     def _icons_chosen(self, event: Select.Changed) -> None:
@@ -1853,15 +2126,20 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         if not isinstance(style, str) or style == self.ui.icons:
             return
         before = self.ui.icons
+        held = settings_service.held_keys()
         if self._choose_icons(style):
-            self.kept(f"Icons: {icons.STYLE_NAMES[style]}", lambda: self._choose_icons(before))
+            added = settings_service.added_since(held)
+            self.kept(
+                f"Icons: {icons.STYLE_NAMES[style]}",
+                lambda: self._choose_icons(before, unset=added),
+            )
 
-    def _choose_icons(self, style: str) -> bool:
+    def _choose_icons(self, style: str, *, unset: frozenset[Key] = frozenset()) -> bool:
         """Save *Icons* as ``style``, shown on its select, and apply it; said and put back when
-        the file would not take it."""
+        the file would not take it. ``unset``: what an Undo takes back to not set (CF1)."""
         select = self.query_one(f"#{ICONS_CHOICE}", Select)
         try:
-            self.ui = settings_service.set_icon_style(style)
+            self.ui = settings_service.set_icon_style(style, unset=unset)
         except Exception as exc:
             with select.prevent(Select.Changed):
                 select.value = self.ui.icons
@@ -1873,11 +2151,14 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         self.post_message(UiSettingsChanged(self.ui))
         return True
 
-    def _tick(self, box: Checkbox, key: str, on: bool) -> bool:
+    def _tick(
+        self, box: Checkbox, key: str, on: bool, *, unset: frozenset[Key] = frozenset()
+    ) -> bool:
         """Save a *Display* switch (``key``) as ``on``, shown on ``box``, and apply it; said
-        and put back when the file would not take it."""
+        and put back when the file would not take it. ``unset``: what an Undo of a first change
+        takes back to not set (CF1)."""
         try:
-            self.ui = settings_service.set_display_choice(key, on)
+            self.ui = settings_service.set_display_choice(key, on, unset=unset)
         except Exception as exc:
             with box.prevent(Checkbox.Changed):
                 box.value = getattr(self.ui, key)
@@ -1967,6 +2248,14 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             update["worktree_dir"] = root or DEFAULT_WORKTREE_DIR
         if "native-teams" in changed:
             update["disable_native_agent_teams"] = self.query_one("#native-teams", Switch).value
+        if AUTO_STOP in changed:
+            update["auto_stop_finished"] = self.query_one(f"#{AUTO_STOP}", Switch).value
+        if AUTO_STOP_IDLE in changed:
+            try:
+                idle = self.query_one(f"#{AUTO_STOP_IDLE}", DurationInput).minutes
+            except ValueError as exc:  # words it cannot read, or off 1 min to 24 h
+                return str(exc)
+            update["auto_stop_idle_minutes"] = idle
         return current.model_copy(update=update)
 
     def _changed_pick(self, kind: str, role: str, changed: set[str]) -> str | None:
@@ -2005,19 +2294,25 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         self, current: AccountsSettings, changed: set[str]
     ) -> AccountsSettings | str:
         """``current`` with the ``[accounts]`` fields ``changed`` applied — or why they are not
-        valid."""
+        valid. Each number field is read inside its range (:data:`SWITCH_AT_RANGE`,
+        :data:`WAIT_MINUTES_RANGE`), and only when it changed: a file's value set elsewhere
+        holds no other field's save back (SF1)."""
         switch_at, wait_minutes = current.switch_at, current.wait_if_reset_within_minutes
         try:
             if "accounts-switch-at" in changed:
-                switch_at = int(self.query_one("#accounts-switch-at", Input).value.strip())
+                switch_at = whole_number(
+                    self.query_one("#accounts-switch-at", Input).value,
+                    *SWITCH_AT_RANGE,
+                    SWITCH_AT_REFUSED,
+                )
             if "accounts-wait-minutes" in changed:
-                wait_minutes = int(self.query_one("#accounts-wait-minutes", Input).value.strip())
-        except ValueError:
-            return "switch at and wait-if-reset-within must be whole numbers"
-        if not 1 <= switch_at <= 100:
-            return "switch at must be between 1 and 100 (a percentage of a usage window)"
-        if wait_minutes < 0:
-            return "wait if reset within cannot be negative"
+                wait_minutes = whole_number(
+                    self.query_one("#accounts-wait-minutes", Input).value,
+                    *WAIT_MINUTES_RANGE,
+                    WAIT_MINUTES_REFUSED,
+                )
+        except ValueError as exc:
+            return str(exc)
         update: dict[str, object] = {
             "switch_at": switch_at,
             "wait_if_reset_within_minutes": wait_minutes,
@@ -2026,6 +2321,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             ("accounts-pick", "pick"),
             ("accounts-on-limit", "on_limit"),
             ("accounts-prefer", "prefer"),
+            ("accounts-before-limit", "before_limit"),
         ):
             value = self.query_one(f"#{wid}", Select).value
             if wid in changed and isinstance(value, str):
@@ -2054,9 +2350,13 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         if TIDY_LIMIT_GB in changed:
             limit = self.query_one(f"#{TIDY_LIMIT_GB}", Input).value.strip()
         try:
-            return TidySettings.model_validate({**current.model_dump(), "limit_gb": limit})
+            tidy = TidySettings.model_validate({**current.model_dump(), "limit_gb": limit})
         except ValueError:
-            return "the size is a number of GB (0 for no limit), or pick one in the list"
+            return LIMIT_GB_REFUSED
+        typed = tidy.limit_gb
+        if TIDY_LIMIT_GB in changed and typed != "auto" and float(typed) > LIMIT_GB_HIGH:
+            return LIMIT_GB_REFUSED  # a size no disk holds: a paste of hundreds of digits (SF1)
+        return tidy
 
     def _show_limit(self) -> None:
         """The size pick showing what the file holds, offering what Automatic comes to now."""
@@ -2157,6 +2457,8 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     @on(Switch.Changed)
     def _switch_moved(self, event: Switch.Changed) -> None:
         self._keep_control(event.switch)
+        if event.switch.id == AUTO_STOP:
+            self._show_auto_stop()  # as kept: a switch the file refused is back as it was
 
     @on(CommitInput.Committed)
     def _field_committed(self, event: CommitInput.Committed) -> None:
@@ -2198,29 +2500,75 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         now, before = getattr(control, "value", None), self._shown_value(wid)
         if now == before:
             return
+        if isinstance(control, DurationInput) and control.holds(before):
+            # ``90`` typed over ``1 h 30 min``: the same time, nothing to save; shown as kept.
+            control.keep(str(before), over_typing=True)
+            self.accept(control)
+            return
+        # What the file held before: an Undo of the first change ever made to a setting takes
+        # it back to not set, so it follows the system default again (CF1).
+        held = settings_service.held_keys()
         if wid in (TIDY_LIMIT, TIDY_LIMIT_GB):
             # Two controls, one setting: Undo puts the setting back, never the field's own
             # last text (an empty size field is no size, and the form would refuse it).
             limit = self.tidy.limit_gb
             if self._save_fields({wid}):
-                self.kept(self._said(wid, now), lambda: self._put_limit_back(limit))
+                added = settings_service.added_since(held)
+                self.kept(self._said(wid, now), lambda: self._put_limit_back(limit, added))
+            return
+        if wid in NUMBER_SETTINGS:
+            # Undo puts the setting back as the file held it, not the field's text through its
+            # range, which a value set elsewhere is past (reviewer of SF1).
+            section, key = NUMBER_SETTINGS[wid]
+            held_value = getattr(getattr(self, section), key)
+            if self._save_fields({wid}):
+                added = settings_service.added_since(held)
+                self.kept(
+                    self._said(wid, now), lambda: self._put_number_back(wid, held_value, added)
+                )
             return
         was = self.accounts
         if not self._save_fields({wid}):
             return
+        added = settings_service.added_since(held)
         if wid in _ORDER_SELECTS:
-            self.kept(self._said(wid, now), lambda: self._put_order_back(wid, before, was))
+            self.kept(self._said(wid, now), lambda: self._put_order_back(wid, before, was, added))
             return
-        self.kept(self._said(wid, now), lambda: self._put_back(wid, before))
+        self.kept(self._said(wid, now), lambda: self._put_back(wid, before, added))
 
-    def _put_limit_back(self, limit: float | str) -> bool:
-        """Undo of the size: ``[tidy] limit_gb`` as it was on disk again, and on screen."""
+    def _put_number_back(
+        self, wid: str, value: object, unset: frozenset[Key] = frozenset()
+    ) -> bool:
+        """Undo of a number field (:data:`NUMBER_SETTINGS`): its setting as the file held it,
+        written as it was, and shown; not set again, when the change was its first (``unset``).
+        As the size's Undo (:meth:`_put_limit_back`), not through the form: the field's range
+        refused a value set elsewhere past it (150 agents, a wait of 60 days), and the field
+        and the file then disagreed (reviewer of SF1)."""
+        section, key = NUMBER_SETTINGS[wid]
+        try:
+            config = load_config()
+            setattr(config, section, getattr(config, section).model_copy(update={key: value}))
+            save_config(config, unset=unset)
+        except Exception as exc:  # an unreadable or unwritable file: said, nothing changed
+            self.notify(
+                f"could not put {self._said(wid, value)} back: {exc}",
+                severity="error",
+                timeout=8,
+                markup=False,
+            )
+            return False
+        self.reload_form(saved={wid})
+        return True
+
+    def _put_limit_back(self, limit: float | str, unset: frozenset[Key] = frozenset()) -> bool:
+        """Undo of the size: ``[tidy] limit_gb`` as it was on disk again, and on screen; not
+        set again, when the change was its first (``unset``)."""
         try:
             config = load_config()
             config.tidy = TidySettings.model_validate(
                 {**config.tidy.model_dump(), "limit_gb": limit}
             )
-            save_config(config)
+            save_config(config, unset=unset)
         except Exception as exc:  # an unreadable or unwritable file: said, nothing changed
             self.notify(
                 f"could not put the size back: {exc}", severity="error", timeout=8, markup=False
@@ -2229,8 +2577,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         self.reload_form(saved={TIDY_LIMIT, TIDY_LIMIT_GB})
         return True
 
-    def _put_back(self, wid: str, value: object) -> bool:
-        """Undo: ``wid`` shows ``value`` again, and it is on disk again; whether it is."""
+    def _put_back(self, wid: str, value: object, unset: frozenset[Key] = frozenset()) -> bool:
+        """Undo: ``wid`` shows ``value`` again, and it is on disk again; whether it is. The keys
+        ``unset`` names (what the change set for the first time ever) leave the file."""
         control = self.query_one(f"#{wid}")
         if isinstance(control, CommitInput):
             control.value = str(value)
@@ -2240,12 +2589,15 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         elif isinstance(control, Switch):
             with control.prevent(Switch.Changed):
                 control.value = bool(value)
-        return self._save_fields({wid})
+        return self._save_fields({wid}, unset=unset)
 
-    def _put_order_back(self, wid: str, value: object, was: AccountsSettings) -> bool:
+    def _put_order_back(
+        self, wid: str, value: object, was: AccountsSettings, unset: frozenset[Key] = frozenset()
+    ) -> bool:
         """Undo of how launches pick, or of which account goes first: ``wid`` shows ``value``
         again, and pick, prefer and automatic usage management are on disk as they were
-        (``was``), since either select can tick it off; whether they are."""
+        (``was``), since either select can tick it off; not set again, those the change set
+        first (``unset``). Whether they are."""
         control = self.query_one(f"#{wid}", Select)
         with control.prevent(Select.Changed):
             control.value = value
@@ -2254,7 +2606,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             config.accounts = config.accounts.model_copy(
                 update={"pick": was.pick, "prefer": was.prefer, "auto_usage": was.auto_usage}
             )
-            save_config(config)
+            save_config(config, unset=unset)
         except Exception as exc:  # an unreadable file, or one the filesystem would not take
             self.notify(f"not undone: {exc}", severity="error", timeout=8, markup=False)
             self._show_file_value({wid})
@@ -2269,12 +2621,14 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         if field.id is not None:
             self._save_fields({field.id}, shown=False)
 
-    def _save_fields(self, changed: set[str], *, shown: bool = True) -> bool:
+    def _save_fields(
+        self, changed: set[str], *, shown: bool = True, unset: frozenset[Key] = frozenset()
+    ) -> bool:
         """Write the ``changed`` fields (each control is one) through the one config writer,
         onto the file as it is NOW, then show what landed: whether it was written. A value the
         form refuses is said under its field, and nothing is written; a control the file would
         not take shows the file's value again. Not ``shown`` (the page going), nothing is said
-        or re-read: the write alone."""
+        or re-read: the write alone. ``unset``: keys taken out of the file (an Undo's)."""
         try:
             config: AppConfig = load_config()
         except Exception as exc:  # a broken config.toml: say so, change nothing
@@ -2312,7 +2666,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         config.tidy = tidy
         config.ui = self._form_ui(config.ui, changed)
         try:
-            save_config(config)
+            save_config(config, unset=unset)
         except OSError as exc:  # the operator's filesystem saying no — the foreseeable failure
             if shown:
                 self.notify(
@@ -2369,9 +2723,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
 
     def _refused(self, why: str, changed: set[str]) -> None:
         """The form said no: why, in a line under the field (every field a save can refuse is
-        a text field: in *Agent settings*' Advanced the agent cap, switch at and wait-if-reset-
-        within; in *User preferences* the size typed for rlx's folders), which keeps what was
-        typed. Nothing was written."""
+        a text field: in *Agent settings*' Advanced the agent cap, the line new agents pick
+        under and wait-if-reset-within; in *User preferences* the size typed for rlx's
+        folders), which keeps what was typed. Nothing was written."""
         for wid in changed:
             control = self.query_one(f"#{wid}")
             if isinstance(control, CommitInput):
@@ -2447,6 +2801,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             before: AppConfig | None = load_config()
         except Exception:  # unreadable: nothing to put back but the backup Reset keeps
             before = None
+        held = settings_service.held_keys() or frozenset()
         try:
             backup = settings_service.reset_settings()
         except OSError as exc:  # the operator's filesystem saying no: nothing moved
@@ -2470,13 +2825,17 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             if before is not None:
                 after = load_config()
                 self.kept(
-                    "every setting at its default", lambda: self._reset_all_undone(before, after)
+                    "every setting at its default",
+                    lambda: self._reset_all_undone(before, after, held),
                 )
 
-    def _reset_all_undone(self, before: AppConfig, after: AppConfig) -> bool:
+    def _reset_all_undone(
+        self, before: AppConfig, after: AppConfig, held: frozenset[Key] = frozenset()
+    ) -> bool:
         """Undo of *Reset all*: each setting it changed back as it was, onto the file as it is
         now, but one written since (a + New binding, a shell's ``config set``), which stands:
-        the whole of ``before`` written back undid those (reviewer of #24). Whether it was."""
+        the whole of ``before`` written back undid those (reviewer of #24). Whether it was.
+        Every key the file ``held`` is set again, one at its default included (CF1)."""
         try:
             now = load_config()
         except Exception as exc:
@@ -2492,7 +2851,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
                 continue  # changed since the reset: that write stands
             _put_leaf(data, path, was.get(path, _ABSENT))
         try:
-            save_config(AppConfig.model_validate(data))
+            save_config(AppConfig.model_validate(data), chosen=held)
         except (OSError, ValueError) as exc:
             self.notify(f"not undone: {exc}", severity="error", timeout=8, markup=False)
             return False
