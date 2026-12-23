@@ -101,6 +101,8 @@ def test_the_cli_port_default_is_still_the_servers() -> None:
 #: in silence; a module added here is a cost on every hook it reaches.
 _HOOK_EXTRAS = frozenset(
     {
+        # Which memories a session opened, read from the same transcript lines (MS1): 1 ms.
+        "aisquare.core.agent_adapters.claude_memory",
         "aisquare.core.agent_adapters.claude_transcript",
         "aisquare.core.agent_adapters.claude_usage",
         "aisquare.core.agent_adapters.usage_tally",

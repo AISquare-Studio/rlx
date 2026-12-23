@@ -251,6 +251,10 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ("services/project.py", "_of"): (
         "the project forget refused, or each project whose fleet agents read its board"
     ),
+    ("services/team.py", "_agent_lists"): (
+        "``_start_pack``'s ``home``: ``_cycle_project``'s, whose live rows the list is, else the "
+        "board's"
+    ),
     ("services/team.py", "fleet_switches"): _ROW_OF_SESSION,
     ("services/team.py", "_limited_text"): _ROW_OF_SESSION,
     ("services/team.py", "_role_cycle"): (

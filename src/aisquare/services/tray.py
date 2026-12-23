@@ -57,7 +57,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from aisquare.core import glyph, selfcli, terminal_app
+from aisquare.core import glyph, netcheck, selfcli, terminal_app
 from aisquare.core.version import PRODUCT_NAME
 from aisquare.services import quit_words
 from aisquare.services.service_tray import (
@@ -102,6 +102,11 @@ they run in this process (:meth:`Tray.stop_agents_and_quit`, :meth:`Tray.restart
 POWER_SAVER = "power-saver"
 """Power saver's check item (PS1): turned the other way by a detached ``rlx power-saver on``
 or ``off``, the one command that saves the switch, as App settings' switch saves it."""
+FLUSH_DNS = "flush-dns"
+"""*Flush DNS…* (NR1): shown only while the service's network check says the Mac still
+remembers the API as not found (``Summary.dns_stale``); the flush runs in this process, the
+person's, with the system's own password prompt (``netcheck.flush_dns``)."""
+FLUSH_DNS_LABEL = f"{netcheck.FLUSH_LABEL}…"
 
 NAMED_AT_MOST = 3
 """Agents the question names before it counts the rest (``coder-1, coder-2, reviewer and 4
@@ -137,6 +142,12 @@ class Summary:
     accounts: int | None = None
     running_count: int | None = None
     """How many run, all of them (``agents_running``): more than :attr:`agents` names."""
+    dns_stale: bool = False
+    """The service's network check (NR1, its ``net`` part's ``dns``) says the outage is over and
+    the Mac still remembers the API as not found: *Flush DNS…* shows."""
+    dns_host: str | None = None
+    """The API host that stale outage remembers as not found (its ``net`` part's ``host``): what
+    the flush checks again."""
     revived: str | None = None
     """The last batch of agents killed from outside and brought back, in plain words, while
     it is news (PK1: the service's ``revive`` part, ``notice``): a status line, and the
@@ -169,6 +180,7 @@ def summary_of(record: Mapping[str, Any] | None) -> Summary:
     room = usage.get("room") if isinstance(usage, Mapping) else None
     accounts = usage.get("accounts") if isinstance(usage, Mapping) else None
     total = tray.get("agents_running") if isinstance(tray, Mapping) else None
+    net = parts.get("net")
     return Summary(
         running=True,
         agents=names,
@@ -177,8 +189,16 @@ def summary_of(record: Mapping[str, Any] | None) -> Summary:
         room=_whole(room),
         accounts=_whole(accounts),
         running_count=_whole(total),
+        dns_stale=isinstance(net, Mapping) and net.get("dns") == netcheck.STALE,
+        dns_host=_net_host(net),
         revived=notice if isinstance(notice, str) and notice.strip() else None,
     )
+
+
+def _net_host(net: object) -> str | None:
+    """The ``host`` a status's ``net`` part names, when it names one."""
+    host = net.get("host") if isinstance(net, Mapping) else None
+    return host if isinstance(host, str) and host.strip() else None
 
 
 def _restarts(tray: Mapping[str, Any]) -> tuple[int, int] | None:
@@ -362,12 +382,14 @@ def menu_items(
     error: str | None = None,
     ask_in_menu: bool,
     power_saver: bool | None = None,
+    flush_dns: bool = False,
 ) -> list[MenuItem]:
     """The menu as it opens, in the brief's order: *Open rlx* (first, the default), *Restart
     rlx*, *Quit rlx…*, then *Power saver*, ticked while it is on (PS1; none when
     ``power_saver`` is ``None``, a config that would not read), then the status lines and what
     went wrong last, which do nothing when clicked. ``ask_in_menu``: *Quit rlx…* is a submenu
-    that asks (Linux), not an item whose alert asks (macOS)."""
+    that asks (Linux), not an item whose alert asks (macOS). ``flush_dns``: *Flush DNS…* (NR1),
+    only while the Mac still remembers the API as not found and a flush is known here."""
     rows = [
         MenuItem(f"Open {PRODUCT_NAME}", OPEN, default=True),
         MenuItem(f"Restart {PRODUCT_NAME}", None if working else RESTART),
@@ -387,6 +409,8 @@ def menu_items(
     rows.append(SEPARATOR)
     if power_saver is not None:
         rows += [MenuItem(POWER_SAVER_LABEL, POWER_SAVER, checked=power_saver), SEPARATOR]
+    if flush_dns:
+        rows += [MenuItem(FLUSH_DNS_LABEL, FLUSH_DNS), SEPARATOR]
     rows += [MenuItem(line) for line in status_lines(summary)]
     if error:
         rows.append(MenuItem(error))
@@ -588,6 +612,10 @@ class Tray:
     service's status is up to half a minute old; ``None``, that status alone. On macOS not the
     menu's lines, which open with no look at tmux."""
     error: str | None = field(default=None)
+    in_a_thread: Callable[[Callable[[], None]], None] = field(
+        default=lambda run: threading.Thread(target=run, name="tray-flush", daemon=True).start()
+    )
+    """How *Flush DNS…* runs off the menu's thread: its password prompt waits for the person."""
 
     def say_shown(self, up: bool) -> None:
         """Whether the icon is on the desktop's panel now, for the service to say (SV3): this
@@ -673,13 +701,15 @@ class Tray:
         return service_host.read_status()
 
     def items(self) -> list[MenuItem]:
+        summary = self.summary()
         return menu_items(
-            self.summary(),
+            summary,
             error=self.error,
             working=self.working,
             no_restart=self.no_restart(),
             ask_in_menu=self.platform != "darwin",
             power_saver=self.power_saver(),
+            flush_dns=summary.dns_stale and netcheck.can_flush(self.platform),
         )
 
     def no_restart(self) -> str | None:
@@ -811,6 +841,8 @@ class Tray:
                 if on is None:
                     raise TrayError("the config would not read")
                 _spawn_rlx(["power-saver", "off" if on else "on"])
+            elif action == FLUSH_DNS:
+                self.in_a_thread(self.flush_dns)
             elif action != QUIT:  # QUIT is the backend's to ask
                 raise TrayError(f"nothing to do for {action!r}")
         except TrayBusy as exc:
@@ -818,6 +850,22 @@ class Tray:
         except (OSError, TrayError, ValueError) as exc:  # ValueError: a quote left open
             _log.warning("the tray's %s failed: %s", action, exc)
             self.error = f"Could not {action.replace('-', ' ')}: {exc}"
+
+    def flush_dns(self) -> None:
+        """*Flush DNS…*: the flush (``netcheck.flush_dns``), then the check again; what did not
+        work is the menu's next line. One that did leaves no line: the service's next check
+        takes the item away and picks the agents up."""
+        flushed = netcheck.flush_dns(platform=self.platform)
+        if not flushed.ok:
+            self.error = flushed.said
+            return
+        host = self.summary().dns_host or netcheck.API_HOST
+        state = netcheck.api_dns_state(host=host)
+        self.error = (
+            None
+            if state in netcheck.SETTLED
+            else netcheck.after_flush_said(state, self.platform, host)
+        )
 
     def open_rlx(self) -> None:
         open_rlx_in_terminal(

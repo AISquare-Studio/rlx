@@ -45,7 +45,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 
 from aisquare.core import claude_screen as screen
 from aisquare.core import paths, prompt_origin
@@ -337,7 +337,13 @@ class Delivered:
     "nothing types over" or "once the box is clear"."""
 
 
-def holds(composer: str | None, text: str, *, chip: re.Pattern[str] | None = _PASTE_CHIP) -> bool:
+def holds(
+    composer: str | None,
+    text: str,
+    *,
+    chip: re.Pattern[str] | None = _PASTE_CHIP,
+    chips: bool = True,
+) -> bool:
     """Whether the input box (``composer``, :func:`screen.input_text`) holds ``text`` as it
     was pasted and nothing else: all of it, a part of it a wrapped box shows, the agent's
     chip for a paste alone in the box (``chip``: Claude Code's unless its reader names
@@ -357,6 +363,10 @@ def holds(composer: str | None, text: str, *, chip: re.Pattern[str] | None = _PA
     Another agent's chip (Kimi Code's ``[paste #1 +60 lines]``, #117) is the paste when it
     stands alone in the box, as before.
 
+    ``chips=False``: ``text`` is a line no agent folds into a chip (one short line: NR1's
+    continue), so a chip in the box is never it but a person's own paste, which a chip alone
+    hides whatever it holds (review of NR1, round 2).
+
     Compared with the whitespace out, as the box can show it neither way: its rows are read
     joined with a space, and Claude Code wraps a word that is wider than its box inside the
     word (a long path, a URL), so a space was read where there is none; and where it wraps
@@ -368,6 +378,8 @@ def holds(composer: str | None, text: str, *, chip: re.Pattern[str] | None = _PA
         return False
     found = chip.match(composer) if chip is not None else None
     if found is not None:
+        if not chips:
+            return False  # none of the caller's words is ever a chip (NR1)
         alone = not composer[found.end() :].strip()
         if chip is not _PASTE_CHIP:
             return alone  # another agent's chip for a long paste (Kimi Code's, #117)
@@ -378,7 +390,7 @@ def holds(composer: str | None, text: str, *, chip: re.Pattern[str] | None = _PA
         return alone and int(found[1]) == breaks
     folded = _FOLDED_PASTE.fullmatch(composer.strip())
     if folded is not None:
-        return int(folded[1]) == len(text)
+        return chips and int(folded[1]) == len(text)
     shown, ours = _squashed(composer), _squashed(text)
     return shown == ours or (len(shown) >= min(len(ours), 40) and shown in ours)
 
@@ -517,6 +529,8 @@ def deliver_typed(
     origin: str | None = None,
     ours: tuple[str, ...] = (),
     dialog: DialogRead | None = None,
+    may_paste: bool = True,
+    chips: bool = True,
     ack_grace: float = 0.0,
     claude_box: bool = True,
 ) -> Delivered:
@@ -544,9 +558,15 @@ def deliver_typed(
     again: it is sent. So is one holding
     any of ``ours``, the other words this same delivery has been typed as (the nudge an older
     rlx typed, ``core.prompt_origin.WAKE_TEXTS``, left there before an upgrade): what the box
-    holds is then the text pressed, read and marked. ``re_press`` and
-    ``last_wait`` are the schedule; a caller that must not wait a minute (a nudge, inside
-    another agent's board write) passes a shorter one.
+    holds is then the text pressed, read and marked. ``may_paste=False`` sends only that: a
+    box that holds none of them is typed nothing (``Delivered.refused`` is :data:`NOT_IN_BOX`),
+    for a caller whose earlier paste may never have arrived, where a second copy must not land
+    beside a late first (NR1's continue after a ``maybe``; ``fleet.type_line``'s ``paste``,
+    named so here as :func:`paste` is the one step it pastes through). ``chips=False``: neither
+    ``text`` nor ``ours`` is ever folded into a paste chip (:func:`holds`), so a box showing one
+    holds a person's paste, in the guard, the box read before the paste and every read after it.
+    ``re_press`` and ``last_wait`` are the schedule; a caller that must not wait a minute (a
+    nudge, inside another agent's board write) passes a shorter one.
 
     The caller has waited for the pane to be ready (``fleet._type_prompt``: Claude Code's
     input box drawn, no dialog). ``reads_box``: the pane is Claude Code's, whose box this
@@ -610,7 +630,9 @@ def deliver_typed(
     if unsafe is not None:
         return Delivered(TellResult("no", unsafe), None, 0, refused=unsafe, unsafe=True)
     if guard is not None:
-        why = draft_guard(server, pane_id, ours=owned, quiet=guard, claude_box=claude_box)
+        why = draft_guard(
+            server, pane_id, ours=owned, quiet=guard, chips=chips, claude_box=claude_box
+        )
         if why is not None:
             return Delivered(TellResult("no", why), None, 0, refused=why)
     if dialog is not None:
@@ -629,11 +651,13 @@ def deliver_typed(
         return Delivered(TellResult("no", why), None, 0, refused=why, unsafe=True)
     reads_box = reads_box and box is not None
     left = (
-        next((one for one in owned if holds(box, one, chip=reader.chip)), None)
+        next((one for one in owned if holds(box, one, chip=reader.chip, chips=chips)), None)
         if guard is not None and reads_box
         else None
     )
     waiting = left is not None
+    if not waiting and not may_paste:
+        return Delivered(TellResult("no", NOT_IN_BOX), None, 0, refused=NOT_IN_BOX)
     if left is not None:
         text = left  # the words in the box are what the Enter sends: read and marked as such
     # Pasted into a box read empty under the prompt's mark (``_unsafe_box`` passed, and no
@@ -658,6 +682,7 @@ def deliver_typed(
                 shown := reader.composer(drawn := _box(server, pane_id) or []),
                 text,
                 chip=reader.chip,
+                chips=chips,
             )
             or (fresh and _own_box(drawn, text))
         ):
@@ -732,7 +757,7 @@ def deliver_typed(
         if claude and screen.box_mark(lines) not in (None, screen.PROMPT_MARK):
             stopped = screen.box_unsafe(lines)  # its shell mode: an Enter would run it (GS1)
             break
-        if not holds(reader.composer(lines), text, chip=reader.chip):
+        if not holds(reader.composer(lines), text, chip=reader.chip, chips=chips):
             if acked is None:  # no hook to ask: the box let go of it
                 return Delivered(TellResult("yes", done), None, presses)
             if ack_grace and _ack_within(ack_grace, acked, sleep=sleep, monotonic=monotonic):
@@ -880,12 +905,22 @@ def human_typing(
     return (time.time() if now is None else now) - touched < quiet
 
 
+DRAFT_REFUSED: Final = "a draft is in its input box"
+""":func:`draft_guard`'s refusal for a box holding text that is not the caller's."""
+TYPING_REFUSED: Final = "someone is typing in its pane"
+""":func:`draft_guard`'s refusal while a person types into the pane in ``asq``."""
+NOT_IN_BOX: Final = "its input box does not hold it"
+""":func:`deliver_typed`'s refusal with ``may_paste=False`` where the box holds none of the
+text's words: nothing was typed, and nothing pressed."""
+
+
 def draft_guard(
     server: TmuxServer,
     pane_id: str,
     *,
     ours: str | tuple[str, ...] | None = None,
     quiet: float,
+    chips: bool = True,
     claude_box: bool = True,
 ) -> str | None:
     """Why typing into ``pane_id`` now would land in a human's draft, or ``None`` to go ahead.
@@ -908,17 +943,19 @@ def draft_guard(
     ``ours`` holds: asked before anything is pasted, the chip cannot say whose paste it is, and
     the owner's own, unsent, was read as the text a delivery had pasted and was sent with
     its Enter (GS1, round 5).
+
+    ``chips``: as :func:`holds` reads ``ours``.
     """
     if human_typing(server, pane_id, quiet=quiet):
-        return "someone is typing in its pane"
+        return TYPING_REFUSED
     if not claude_box:
         return None
     composer = _composer(server, pane_id)
     owned = (ours,) if isinstance(ours, str) else (ours or ())
     if composer and _PASTE_CHIP.match(composer):
-        return "a draft is in its input box"
-    if composer and not any(holds(composer, one) for one in owned):
-        return "a draft is in its input box"
+        return DRAFT_REFUSED
+    if composer and not any(holds(composer, one, chips=chips) for one in owned):
+        return DRAFT_REFUSED
     return None
 
 

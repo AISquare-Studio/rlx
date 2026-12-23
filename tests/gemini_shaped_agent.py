@@ -1070,6 +1070,9 @@ class GeminiShapedAdapter:
     ) -> list[str] | None:
         return None
 
+    def sandbox_mount_point(self, path: Path) -> bool:
+        return False  # its own sandbox is the operator's: none of aisquare's to read
+
     def fleet_args(
         self,
         role: str,

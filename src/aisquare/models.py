@@ -2512,6 +2512,14 @@ class FleetAgentStatus(BaseModel):
     ``turn_failed`` line, ``<error>: <message>``: a login that expired, credit run out, the API
     overloaded), as the phone's rule 10 reads it; ``None`` otherwise. Nothing retries it, so
     it needs the person (``services.needs``, RA3). Left out of every dump, as above."""
+    net: str | None = Field(default=None, exclude=True)
+    """For a :attr:`turn_failed` that was the network's (NR1, ``core.netcheck.network_failure``):
+    what the newest check of its own API's host found while the outage lasts (``offline``,
+    ``stale``, ``ok`` or ``proxied``, ``services.net_back``), ``unknown`` for a host rlx does
+    not know, and, once rlx typed its continue and that sits in its box unsent, ``sending``
+    (rlx presses its Enter) or ``unsent`` (rlx gave up: the person presses it); ``None`` before
+    a check, and for any other failure. Its need's words say it
+    (``services.needs.failed_turn_said``). Left out of every dump, as above."""
     not_restarted: bool = Field(default=False, exclude=True)
     """An ended row a hand-over stopped and whose replacement did not start
     (``fleet.HANDOVER_FAILED``), with nothing since: no newer row holds its label, its task is

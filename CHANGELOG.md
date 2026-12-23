@@ -11,6 +11,8 @@ already running keeps the instructions and rules it started with. If your Claude
 allow rlx's commands by name, such as `Bash(aisquare:*)`, add the same rule for `rlx`, which
 agents now type. A stop, pause or restart leaves a Claude Code agent running while your unsent
 text is in its input box. The app shows no AISquare sign-in for now; `rlx login` still works.
+If you go back to 0.10.5 and it saves your settings, coders and testers read every board line
+again after you return: Changed, below, has the two commands.
 
 ### Added
 
@@ -91,6 +93,11 @@ text is in its input box. The app shows no AISquare sign-in for now; `rlx login`
   the steps.
 - **`rlx fleet peek <label>` prints the last rows of an agent's pane,** and types nothing. Text
   Claude Code drew in its input box itself is marked as its own, not yours (see Fixed).
+- **See which of their own memories your agents use.** Claude Code agents save notes to
+  themselves, per account and project. rlx now counts each time an agent opens or edits one,
+  and `rlx metrics memory` lists them: how often each was opened, by which roles, and when. Add
+  `--unused` for the ones nobody has opened yet. It counts from this release on, the counts
+  stay on your machine, and rlx never reads, changes or hides a note.
 - **`rlx standby` is `rlx team standby` by a shorter name,** so a manager you tell to go on rlx
   standby can run what you said.
 
@@ -120,6 +127,25 @@ text is in its input box. The app shows no AISquare sign-in for now; `rlx login`
   command line. Where what rlx cannot read could make a command one of these, it refuses too.
   Its role's instructions say the same, and so do a Codex agent's. It is a check for an agent's
   mistakes, not a sandbox, and your own Claude Code sessions are untouched.
+- **Coders and testers are now told only what concerns them.** Each message used to bring every
+  line the team had written since the last one, and on real boards 9 in 10 were about somebody
+  else's work. Now they get the lines about their own tasks, the ones sent to them or that name
+  them, decisions, and what the manager or you tell everyone. That cuts the updates they read
+  by about 80%. Agents already running keep what they started with. To go back, run `rlx config
+  set fleet.roles.coder.board_context all` (and the same for `tester`). Once rlx 0.10.5 saves
+  your settings (after a rollback, or from a window still on it), coders and testers are back
+  on every line: run `rlx config set fleet.roles.coder.board_context relevant` and the same for
+  `tester`.
+- **Agents start with shorter, clearer instructions.** rlx tells each agent every rule once, in
+  plain sentences with each command whole. An agent started for a task is no longer listed
+  everyone else's tasks and sessions, claiming a task is the one place its contract is printed,
+  and a coder's questions go to the manager instead of a planner most teams do not have. On the
+  same board a coder's, a tester's and a reviewer's start is about a third shorter. Nothing an
+  agent must be told was dropped.
+- **What you told rlx to remember can be for some roles only:** `rlx context roles <id>
+  manager` gives an entry to managers, and to the sessions you start yourself. Entries stay
+  everyone's until you do. Agents are also no longer told what rlx noted when it added the
+  project, such as "Has a Makefile", which they see at once.
 - **The app no longer shows the AISquare sign-in, for now:** AISquare's login is moving to a
   new service. The Accounts page opens on your coding agents' accounts, and nothing in the app
   asks you to sign in to AISquare; no setting brings it back. If you had signed in, you still
@@ -158,6 +184,12 @@ text is in its input box. The app shows no AISquare sign-in for now; `rlx login`
   a permission prompt or a question, a stop closes the window without typing, and says the
   agent's session-end note may be missing. rlx and its agents never type a message that starts
   with `!` into Claude Code or Kimi Code; what you type yourself in Remote is sent as written.
+- **A manager on a busy board starts with its whole briefing again.** Claude Code shows only a
+  2 KB preview of anything over 10,000 characters that rlx hands it at the start of a session,
+  and a manager's briefing could be twice that, so the manager often started without its open
+  tasks and its instructions. Every role's now fits. The instructions always come whole. Lists
+  that do not fit say how many lines were left out and which command shows them, and a
+  manager's own notes (`state.md`) come last, after its tasks.
 - **Claude Code 2.1.354's sessions have a cost again.** Its default model, Claude Opus 5.6, and
   Claude Sonnet 5.6 are on rlx's price list at Anthropic's list prices (the same as 5.5's), so
   `rlx fleet top`, `rlx metrics`, `rlx outcomes` and Usage & stats price their tokens. A model
@@ -210,6 +242,9 @@ text is in its input box. The app shows no AISquare sign-in for now; `rlx login`
   it for a menu and left it unsent.
 - **The captain's yes at a Codex approval is given only to a command, an edit or terminal input
   that rlx reads whole.** Every other approval is left to you.
+- **A sandboxed Codex 0.180 agent on Linux can record a check's report as evidence again:** the
+  empty files Codex 0.180 keeps in the checkout while a command runs no longer count as a
+  change.
 - **An Amazon Ergo (beta) account's bridge is no longer ended under a running session.** A
   failure on your machine's side when rlx checks on it, such as a firewall refusing the
   connection or the network being down, used to end a healthy bridge and cut the turn it was
@@ -271,6 +306,9 @@ text is in its input box. The app shows no AISquare sign-in for now; `rlx login`
   `get_adapter` still finds it for a record, a hook or a binding that names it. CI runs
   `tests/test_kimi_native.py` on Kimi Code 2.9.0 against a loopback model with a fake key
   (`python -m tests.run_kimi_native --version 2.9.0 --no-skips`).
+- **An adapter answers one more question,** `sandbox_mount_point(path)`: whether the agent's
+  own record shows its sandbox made that empty file. Codex's reads Codex's registry on Linux;
+  the other adapters say no.
 - **More CI flakes are fixed at their cause:** six UI, Remote and bridge tests wait on what
   they read, the bulk-write storm keeps to half a Linux runner's cores, and the network guard's
   workers try again where Windows refuses a file a sibling is replacing. The test legs other

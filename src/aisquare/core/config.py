@@ -377,7 +377,9 @@ class FleetRoleSettings(BaseModel):
     (descriptions cut to nothing, every name kept) or ``off`` (the ``Skill`` tool denied)."""
     board_context: Literal["all", "relevant", "none"] = "all"
     """What of the board an agent of this role reads (P1 WS-2, #279): ``all``; ``relevant``
-    (its own tasks, what is addressed to it, decisions); ``none`` (no recent updates at
+    (its own tasks, what is addressed to it or names it, decisions, and what a manager or a
+    person tells everyone — the coder's and the tester's default since 0.10.6: 9% and 4% of
+    the lines they were shown before concerned them, MS1); ``none`` (no recent updates at
     start and no per-prompt deltas — the reviewer's default, so it judges a change cold).
     ``fleet spawn --board-context`` overrides it per spawn. A manager reads ``all``."""
 
@@ -432,8 +434,8 @@ def _default_fleet_roles() -> dict[str, FleetRoleSettings]:
     """
     return {
         "manager": FleetRoleSettings(skill_listing="full"),
-        "coder": FleetRoleSettings(worktree=True),
-        "tester": FleetRoleSettings(),
+        "coder": FleetRoleSettings(worktree=True, board_context="relevant"),
+        "tester": FleetRoleSettings(board_context="relevant"),
         "reviewer": FleetRoleSettings(worktree=True, board_context="none"),
         "validator": FleetRoleSettings(),
         "ui-tester": FleetRoleSettings(),
@@ -483,8 +485,9 @@ _FORMER_REVIEWER_ARGS = ["--restricted"]
 #: the next save records the version reached, so a step runs once per file: what the file
 #: holds after that was written by a build that knew the step, and is kept. Not a setting,
 #: and not a field. Version 2 is the first that writes only what the user changed; version
-#: 3 the first whose reviewer denies its editing tools as a role, not in ``extra_args``.
-CONFIG_VERSION = 3
+#: 3 the first whose reviewer denies its editing tools as a role, not in ``extra_args``;
+#: version 4 the first whose coders and testers read only the board's lines that concern them.
+CONFIG_VERSION = 4
 _VERSION_KEY = "config_version"
 #: The first version that writes only what the user changed (:func:`_migrate`).
 _FIRST_SPARSE_VERSION = 2
@@ -741,12 +744,31 @@ def _drop_the_reviewer_default_args(data: dict[str, Any]) -> None:
         del reviewer["extra_args"]
 
 
+def _drop_the_former_board_context(data: dict[str, Any]) -> None:
+    """A coder or a tester whose ``board_context`` is exactly ``all``, the default until 0.10.6,
+    loads with today's, ``relevant`` (MS1, #179).
+
+    Every file with a role table holds that value, as the tables are written whole
+    (:func:`_with_whole_role_tables`), and it says nothing of who chose it: kept, the new
+    default would reach nobody who ever changed a setting. Once, as every step: ``config set
+    fleet.roles.coder.board_context all`` after it is a choice, and stays. ``relevant`` and
+    ``none`` were chosen, and stay.
+    """
+    fleet = data.get("fleet")
+    roles = fleet.get("roles") if isinstance(fleet, dict) else None
+    for role in ("coder", "tester"):
+        table = roles.get(role) if isinstance(roles, dict) else None
+        if isinstance(table, dict) and table.get("board_context") == "all":
+            del table["board_context"]
+
+
 #: The steps that bring a config file to :data:`CONFIG_VERSION`, in order: the one at
 #: index ``n`` takes a parsed file from version ``n`` to ``n + 1``, in place.
 _MIGRATIONS: tuple[Callable[[dict[str, Any]], None], ...] = (
     _replace_the_former_reviewer_default,
     _keep_only_what_v1_did_not_write_by_default,
     _drop_the_reviewer_default_args,
+    _drop_the_former_board_context,
 )
 
 
@@ -1278,11 +1300,14 @@ class AccountsSettings(BaseModel):
     ``pick`` is how a launch chooses an account when nothing names one (no
     ``--account``, no role binding, no project default): ``headroom``, the
     default, reads each enabled, signed-in account's
-    usage and takes, in priority order, the first one under ``switch_at``
-    percent of the fuller of its two windows (five-hour and weekly) — or, when
-    every account is over it, the one with the most room left; ``default`` takes
-    the machine default (#145). Usage is the
-    undocumented endpoint Claude Code's own
+    usage and weighs those under ``switch_at`` percent of the fuller of their two
+    windows (five-hour and weekly) by plan, what is left of the week, the agents
+    already on them and the new agent's role, the priority order settling ties
+    (``services.claude_accounts.balanced_pick``) — or, when every account is over it,
+    takes the one with the most room left; ``default`` takes the machine default
+    (#145). With accounts of more than one agent, the first in the order with room says
+    which agent a launch that names none runs (with ``prefer``'s default; ``agent_pick``,
+    there). Usage is the undocumented endpoint Claude Code's own
     ``/usage`` reads (docs/plans/claude-accounts.md §5), so ``headroom`` is best
     effort: an account whose usage cannot be read is skipped with a note, and
     when none can be read the machine default decides as before.
@@ -1291,8 +1316,8 @@ class AccountsSettings(BaseModel):
     limit (Claude Code's ``StopFailure`` hook, error ``rate_limit``): ``wait``
     marks the row ``limited`` and wakes the manager, and leaves Claude Code's own
     wait-and-continue-at-reset in place; ``switch``, the default, also hands the
-    agent over — ``aisquare fleet switch`` — to the account with the most headroom,
-    unless the limit resets within ``wait_if_reset_within_minutes`` (a reset ten
+    agent over — ``aisquare fleet switch`` — to an account under ``switch_at``, weighed the
+    same way, unless the limit resets within ``wait_if_reset_within_minutes`` (a reset ten
     minutes away is cheaper than a cold start elsewhere). With no other enabled,
     signed-in account to go to, ``switch`` is ``wait``
     (``services.claude_accounts.somewhere_to_hand_over``). ``switch_at`` doubles as
@@ -1313,13 +1338,16 @@ class AccountsSettings(BaseModel):
     ``wait_if_reset_within_minutes`` are waited for, as after a limit, in both modes
     (``services.hooks.check_before_limit``).
 
-    ``prefer`` orders the accounts under ``switch_at`` (#277): ``priority``, the default,
-    takes the first in the operator's order, rank 1 (the machine default, #406) first;
-    ``reset-soonest`` takes the one whose weekly window resets first, priority breaking
-    ties, so a week's allowance is spent before it lapses rather than draining accounts
-    with days still to run. It applies to a launch's headroom pick and to a hand-over's;
-    under ``pick = "default"`` the preferred account, rank 1, decides and ``prefer`` is
-    not read. The week is the shared seven-day window's reset, for every
+    ``prefer`` says which account under ``switch_at`` most coders go to (#277), and a launch
+    with no role: ``priority``, the default, the one with the most left by plan and week (its
+    name is from when it took the first in the operator's order); ``reset-soonest`` the one
+    whose weekly window resets first, so a week's allowance is spent before it lapses rather
+    than draining accounts with days still to run. Managers, and a coder whose task another
+    waits on, go where the week has longest to run, testers and reviewers where it resets
+    soonest, whatever it says (``agent_tier``, there). Where the pick is between agents,
+    ``priority`` is the first in the order with room. It applies to a launch's headroom pick
+    and to a hand-over's; under ``pick = "default"`` the preferred account, rank 1, decides
+    and ``prefer`` is not read. The week is the shared seven-day window's reset, for every
     agent: a family week (Opus, Sonnet) only ever makes an account read fuller.
 
     ``cross_agent_handover``, on by default, lets a limit's hand-over cross agents once the
@@ -1900,9 +1928,39 @@ def _with_whole_role_tables(sparse: dict[str, Any], full: dict[str, Any]) -> dic
     plain = _plain_role()
     if roles.get(plain) == _dumped(FleetRoleSettings()):
         roles = {role: table for role, table in roles.items() if role != plain}
+    roles = _without_defaults_kept_in_code(roles, sparse)
     whole = dict(sparse)
     whole["fleet"] = {**sparse.get("fleet", {}), "roles": roles}
     return whole
+
+
+#: The role settings a whole table leaves out while at today's default and set by nobody: a
+#: default this build changed and an older one reads in a way of its own (MS1 round 2). Written,
+#: a coder's and a tester's ``board_context = "relevant"`` stayed after a rollback to 0.10.5, whose
+#: narrower ``relevant`` drops what a manager tells everyone and the lines that name the agent
+#: (tester-ms1, 15618). Left out, an older build reads its own default, ``all``, and this one
+#: reads its own.
+_DEFAULTS_KEPT_IN_CODE: frozenset[tuple[str, str]] = frozenset(
+    {("coder", "board_context"), ("tester", "board_context")}
+)
+
+
+def _without_defaults_kept_in_code(roles: dict[str, Any], sparse: dict[str, Any]) -> dict[str, Any]:
+    """``roles`` (whole tables) less each :data:`_DEFAULTS_KEPT_IN_CODE` setting at its default
+    that ``sparse`` (what the person set) does not hold."""
+    fleet = sparse.get("fleet")
+    chosen = fleet.get("roles") if isinstance(fleet, dict) else None
+    defaults = _default_fleet_roles()
+    kept = dict(roles)
+    for role, key in sorted(_DEFAULTS_KEPT_IN_CODE):
+        table = kept.get(role)
+        default = defaults.get(role)
+        set_here = isinstance(chosen, dict) and key in (chosen.get(role) or {})
+        if not isinstance(table, dict) or default is None or set_here:
+            continue
+        if table.get(key) == getattr(default, key):
+            kept[role] = {name: value for name, value in table.items() if name != key}
+    return kept
 
 
 def _flat(values: dict[str, Any], prefix: str = "") -> dict[str, Any]:

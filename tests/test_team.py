@@ -180,9 +180,8 @@ def test_what_agents_are_told_of_a_re_add_says_a_closed_title_adds_a_new_task(
     protocol = _flat(_start(runner, CODER, work_dir).stdout)
     assert "safe to re-run" not in protocol and "Tasks are shared and idempotent" not in protocol
     assert (
-        'Tasks are shared; re-adding an open one is idempotent (`rlx task add "wire auth '
-        "flow\"`), but a done or dropped one's title adds a new task, so re-add only what is "
-        "still open." in protocol
+        "Re-adding an open task (`rlx task add`) changes nothing; a done or dropped one's title "
+        "adds a new task." in protocol
     )
 
     helped = _flat(runner.invoke(app, ["task", "add", "--help"]).output)

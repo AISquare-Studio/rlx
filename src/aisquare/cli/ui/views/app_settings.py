@@ -241,10 +241,17 @@ over ``switch_at`` before a limit (``services.hooks.check_before_limit``). Befor
 config file reached it, and the ``switch_at`` row beside it, read as *switch at*, was taken for
 it."""
 PREFER_MODES: tuple[tuple[str, str], ...] = (
-    ("the first in priority order", "priority"),
+    ("the most left, plan and week", "priority"),
     ("the week that resets soonest", "reset-soonest"),
 )
-"""``[accounts] prefer`` (#277): which account under ``switch_at`` a pick takes."""
+"""``[accounts] prefer`` (#277): which account under ``switch_at`` a pick takes. The default's
+word is still ``priority`` in the file, from when it took the first in the order: since 0.10.2
+the balanced pick weighs each account's plan and week, and the order settles ties
+(``services.claude_accounts.balanced_pick``)."""
+PREFER_HELP = (
+    "For most coders. Managers: the longest week; testers and reviewers: the soonest reset."
+)
+"""Said of ``prefer``'s row: whose account it decides (``claude_accounts.agent_tier``)."""
 _ID_KEPT = re.compile(r"[A-Za-z0-9-]")
 """The characters of a role name its widget ids keep as they are (:func:`widget_suffix`)."""
 SANDBOX_OPTIONS = [
@@ -1560,6 +1567,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             Select(
                 PREFER_MODES, value=self.accounts.prefer, allow_blank=False, id="accounts-prefer"
             ),
+            help=PREFER_HELP,
             wide=True,
         )
         yield SettingRow(
