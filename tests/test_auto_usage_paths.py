@@ -11,7 +11,7 @@ Each test pins what rc does beside what the tick does, so it says what the tick 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -22,13 +22,16 @@ from aisquare.core import claude_accounts as core
 from aisquare.core import paths
 from aisquare.core import program as prog
 from aisquare.core.config import AccountsSettings, load_config
-from aisquare.models import ProjectInfo
+from aisquare.models import ClaudeAccount, ClaudeUsage, ProjectInfo
+from aisquare.services import agent_launch
 from aisquare.services import claude_accounts as service
 from aisquare.services import settings as settings_service
+from aisquare.services.claude_accounts import account_key
 from tests.test_claude_accounts import NOW, _sign_in
 from tests.test_kimi_accounts_usage import _usages
 from tests.test_kimi_cli_accounts import _enable, _Kimi
 from tests.test_kimi_cli_accounts import _slot as _kimi_slot
+from tests.test_one_priority_order_across_agents import _claude, _codex, _installed
 from tests.test_smart_account_picker import (  # noqa: F401 - the fixture, by name
     _live,
     _person_on_the_plain_claude,
@@ -210,7 +213,7 @@ def test_the_accounts_fill_to_the_line_in_the_order_then_one_by_one_towards_full
     assert isinstance(usage, _Usage)
     taken: list[int] = []
     left: list[dict[int, float]] = []
-    while min(weeks.values()) < 98:
+    while min(weeks.values()) < 98 and len(taken) < 20:  # 13 do it: a broken rule fails below
         monkeypatch.setattr(service, "_now", lambda: NOW + timedelta(minutes=2 * len(taken)))
         for slot, week in weeks.items():
             answer = usage.by_token[f"tok-{slot}"]
@@ -361,6 +364,58 @@ def test_a_launch_that_names_no_agent_weighs_a_kimi_plans_month(
 
 
 # --------------------------------------------------------------------------- the page's line
+
+
+@pytest.mark.parametrize("five_hours", [5.0, 70.0], ids=["roomy", "five-hours-70"])
+@pytest.mark.parametrize("soonest", ["claude-code", "codex"])
+@pytest.mark.parametrize("ranked", ["claude-code", "codex"])
+def test_the_pages_line_names_the_account_a_launch_that_names_no_agent_takes(
+    fake_home: Path,
+    work: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    ranked: str,
+    soonest: str,
+    five_hours: float,
+) -> None:
+    """A Claude Code account and a Codex one, either first in the order, one week resetting in
+    10 hours and the other in 50, the sooner one's five hours nearly used or not: the line names
+    the account such a launch takes, resolved as a spawn resolves it, and each account is first
+    of its own agent's."""
+    _installed(monkeypatch, claude="/bin/claude", codex="/bin/codex")
+    accounts = {"claude-code": _claude("c@example.com"), "codex": _codex("x@example.com")}
+    service.move(str(accounts[ranked].slot), "top")
+    assert service.list_accounts()[0].agent == ranked
+    keyed = {
+        account_key(account): ClaudeUsage(
+            available=True,
+            session_percent=five_hours if agent == soonest else 5.0,
+            session_resets_at=NOW + timedelta(hours=3),
+            week_percent=20.0,
+            week_resets_at=NOW + timedelta(hours=10 if agent == soonest else 50),
+            fetched_at=NOW,
+        )
+        for agent, account in accounts.items()
+    }
+
+    def read(asked: Iterable[ClaudeAccount], **_: Any) -> dict[int, ClaudeUsage]:
+        return {account.slot: keyed[account_key(account)] for account in asked}
+
+    monkeypatch.setattr(service, "cached_usage", read)
+    monkeypatch.setattr(service, "read_usage", read)
+    settings_service.set_auto_usage(True)
+
+    chosen = agent_launch.resolve("coder")
+    made = service.choose(
+        None, role="coder", project=work, agent=chosen.adapter.id, pick=chosen.pick
+    )
+    assert made.account is not None and made.account.agent == soonest
+
+    statuses = [s for s in service.describe_all(service.list_accounts()) if s.signed_in]
+    page = service.read_auto_usage(statuses, keyed, now=NOW)
+    named = service.display_labels_by_account(statuses)[account_key(made.account)]
+    assert page.line.startswith(f"Using {named} first"), page.line
+    assert ("nearly used" in page.line) is (five_hours == 70.0), page.line
+    assert {page.places[account_key(account)].place for account in accounts.values()} == {1}
 
 
 def test_the_pages_line_names_the_account_a_launch_takes_and_passes_over_a_held_one(

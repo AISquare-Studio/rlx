@@ -22,6 +22,8 @@ from aisquare.models import (
     MONTH_WINDOW,
     SESSION_MINUTES,
     SESSION_WINDOW,
+    WEEK_MINUTES,
+    WEEK_WINDOW,
     ClaudeAccount,
     ClaudeAccountStatus,
     ClaudeUsage,
@@ -194,14 +196,73 @@ def test_a_provider_backed_account_not_opted_in_has_no_place(
 
 def test_a_kept_reading_over_the_line_still_says_the_account_is_full() -> None:
     """Usage only rises within a window (``headroom_decision``'s floor), so an old reading at
-    90% counts: the account waits, and with every other past the line too, takes its turn."""
+    90% counts: the account waits. With every other past the line too it takes its turn, after
+    those with a live figure, as it may be fuller by now."""
     old = _reading(90.0, 40).model_copy(
         update={"last_failed_reason": "timed out", "fetched_at": _in(-1)}
     )
     statuses = [_status(2), _status(3)]
     waits = _places(statuses, {2: old, 3: _reading(10.0, 60)})
     assert waits[2] == AutoPlace(None, "90% used: past 85%, it waits until the others are too")
-    assert _order(_places(statuses, {2: old, 3: _reading(95.0, 60)})) == [2, 3]
+    assert _order(_places(statuses, {2: old, 3: _reading(95.0, 60)})) == [3, 2]
+
+
+def test_an_offline_agents_old_reading_goes_after_a_new_one_as_the_launch_takes_them() -> None:
+    """Codex's readings are its own files', as old as its last session, for a launch as for the
+    page: past the line, 88% an hour ago is no less than 95% now."""
+    codex = [
+        status.model_copy(update={"account": status.account.model_copy(update={"agent": "codex"})})
+        for status in (_status(2), _status(3))
+    ]
+    readings = {
+        2: _reading(88.0, 40).model_copy(update={"fetched_at": _in(-1)}),
+        3: _reading(95.0, 60),
+    }
+    keyed = {account_key(s.account): readings[s.account.slot] for s in codex}
+    found = service.read_auto_usage(codex, keyed, now=NOW).places
+    assert (found[("codex", 3)].place, found[("codex", 2)].place) == (1, 2)
+    assert _takes([s.account for s in codex], readings, service.Balance()) == 3
+
+
+@pytest.mark.parametrize(("percent", "full"), [(84.9, False), (85.0, True)])
+def test_the_line_itself_is_full_everywhere(
+    percent: float, full: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exactly 85% used is at the line, so the account takes no more while another has room:
+    for the launch's pick, the page's number and its line, an old reading, and which agent a
+    launch that names none runs. Just under it, it still goes first (no account the person's
+    own, whose reserve would stop it at 80%)."""
+    monkeypatch.setattr(service, "balance_for", lambda role, **kwargs: service.Balance())
+    statuses = [_status(2), _status(3)]
+    readings = {2: _reading(percent, 5), 3: _reading(10.0, 90)}
+    places = _places(statuses, readings)
+    first = 3 if full else 2
+    assert _takes([s.account for s in statuses], readings, service.Balance()) == first
+    assert _order(places) == ([3] if full else [2, 3])
+    keyed = {account_key(s.account): readings[s.account.slot] for s in statuses}
+    assert service.read_auto_usage(statuses, keyed, now=NOW).line.startswith(
+        f"Using account {first} first: "
+    )
+    alone = service.read_auto_usage(statuses[:1], keyed, now=NOW).line
+    assert (alone == service.AUTO_USAGE_FULL) is full, alone
+
+    old = readings[2].model_copy(update={"last_failed_reason": "timed out", "fetched_at": _in(-1)})
+    why = _places(statuses, {**readings, 2: old})[2].why
+    assert why == (
+        "85% used: past 85%, it waits until the others are too"
+        if full
+        else "its usage could not be read just now"
+    )
+
+    both = [_status(2), _kimi_code(5)]
+    month: dict[AccountKey, ClaudeUsage] = {
+        ("claude-code", 2): readings[2],
+        ("kimi", 5): _month(5.0, 20.0, 9),
+    }
+    line = service.read_auto_usage(both, month, now=NOW, which=_installed("claude", "kimi")).line
+    assert line.startswith(f"Using account {5 if full else 2} first: "), line
+    taken = _rung([s.account for s in both], {2: readings[2], 5: month[("kimi", 5)]}).account
+    assert taken is not None and taken.slot == (5 if full else 2)
 
 
 def test_every_account_past_the_line_goes_by_the_most_left() -> None:
@@ -225,6 +286,48 @@ def test_a_month_is_the_reset_of_a_plan_with_no_week() -> None:
     )
     day = _in(480).astimezone()
     assert placed.reason.startswith(f"its month window resets {day.day} {day.strftime('%b')} · ")
+
+
+def _windows(
+    *windows: tuple[str, int, float | None, float],
+    families: dict[str, tuple[float, float]] | None = None,
+) -> ClaudeUsage:
+    """A reading of ``windows`` (name, minutes, % used, hours until it resets), and of family
+    weeks (% used, hours until it resets; 0 for a reset not said)."""
+    weeks = families or {}
+    return ClaudeUsage(
+        available=True,
+        windows=tuple(
+            UsageWindow(name=name, minutes=minutes, used_percent=used, resets_at=_in(hours))
+            for name, minutes, used, hours in windows
+        ),
+        family_week_percent={name: used for name, (used, _hours) in weeks.items()},
+        family_week_resets_at={name: _in(hours) for name, (_used, hours) in weeks.items() if hours},
+        fetched_at=NOW,
+    )
+
+
+def test_which_window_an_account_is_ordered_by() -> None:
+    """The week wherever it has a figure, a fuller and longer month beside it or not; with no
+    figure for the week, the longest window there is; and the agent's own family's week where
+    that is the fuller, by its own reset, or the week's where it says none."""
+    five = (SESSION_WINDOW, SESSION_MINUTES, 50.0, 2.0)
+    month = (MONTH_WINDOW, 30 * 24 * 60, 90.0, 480.0)
+    week = (WEEK_WINDOW, WEEK_MINUTES, 40.0, 72.0)
+    unsaid = (WEEK_WINDOW, WEEK_MINUTES, None, 72.0)
+
+    assert service._week_of(_windows(five, week, month), None) == (40.0, _in(72))
+    assert service._week_of(_windows(five, unsaid, month), None) == (90.0, _in(480))
+    assert service._week_of(_windows(five, unsaid), None) == (50.0, _in(72))
+
+    opus = _windows(five, week, families={"opus": (70.0, 30.0), "sonnet": (10.0, 20.0)})
+    assert service._week_of(opus, "opus") == (70.0, _in(30))
+    assert service._week_of(opus, "sonnet") == (40.0, _in(72)), "the week is the fuller"
+    assert service._week_of(opus, None) == (40.0, _in(72))
+    assert service._week_of(_windows(five, week, families={"opus": (70.0, 0)}), "opus") == (
+        70.0,
+        _in(72),
+    )
 
 
 def test_a_week_is_the_reset_however_full_the_five_hours() -> None:

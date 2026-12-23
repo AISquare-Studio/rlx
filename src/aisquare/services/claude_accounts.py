@@ -6666,6 +6666,18 @@ _NOT_READ_NOW = "its usage could not be read just now"
 account's place in the order (:func:`headroom_decision`'s ``unread_keeps_place``)."""
 
 
+class _Standing(NamedTuple):
+    """How an automatic pick sees an account now (:func:`_auto_standing`)."""
+
+    why: str
+    """Why it takes none of its agents, or ``""``."""
+    reading: ClaudeUsage | None = None
+    """What it weighs the account by, where it may take one."""
+    old: bool = False
+    """Whether that is too old to be the figure now: the account is at least that full, so with
+    every account over the line it goes after those with a figure (the pick's ``floors``)."""
+
+
 def _auto_standing(
     status: ClaudeAccountStatus,
     reading: ClaudeUsage | None,
@@ -6674,40 +6686,42 @@ def _auto_standing(
     marks: Mapping[AccountKey, Sequence[LimitMark]],
     switch_at: int,
     now: datetime,
-) -> tuple[str, ClaudeUsage | None]:
-    """Why no automatic pick takes ``status``'s account now, or ``""`` and the reading one weighs
-    it by: :func:`headroom_decision`'s candidates, from what the page holds, nothing asked. A
-    kept reading older than a launch's minute counts only where it proves the account full."""
+) -> _Standing:
+    """How an automatic pick sees ``status``'s account now: :func:`headroom_decision`'s
+    candidates, from what the page holds, nothing asked. A kept reading older than a launch's
+    minute counts only where it proves the account full."""
     account = status.account
     if account.disabled:
-        return "it is disabled", None
+        return _Standing("it is disabled")
     if not core.auto_selectable(account):
-        return "it is held out of automatic picks until you press Enable", None
+        return _Standing("it is held out of automatic picks until you press Enable")
     if not status.signed_in:
-        return "it is not signed in", None
+        return _Standing("it is not signed in")
     if account_key(account) not in pickable:
-        return "its provider refuses its key or its plan", None
+        return _Standing("its provider refuses its key or its plan")
     mark = next((each for each in marks_on(account, marks) if each.blocks(None)), None)
     if mark is not None:
-        return f"at its {mark.describe(now=now)}", None
+        return _Standing(f"at its {mark.describe(now=now)}")
     if reading is None:
-        return _NOT_READ_YET, None
+        return _Standing(_NOT_READ_YET)
     taken = reading.fetched_at
     fresh = taken is not None and taken >= now - timedelta(seconds=PICK_MAX_AGE_SECONDS)
     if is_kept(reading) and not (fresh and not _has_reset(reading, now)):
         bound = _floor(reading, now)
         least = headroom_percent(bound) if bound is not None else None
         if least is not None and least >= switch_at:
-            return "", bound
+            return _Standing("", bound, old=True)
         reading = ClaudeUsage(available=False, cause=reading.cause)
     if headroom_percent(reading) is None and not _room_unmeasured(account, reading):
-        return _NOT_READ_NOW, None
-    return "", reading
+        return _Standing(_NOT_READ_NOW)
+    # An agent that reads its usage off its own files gives a launch this same reading.
+    offline = not core.kind(account.agent).network_usage
+    return _Standing("", reading, old=offline and not fresh)
 
 
 def auto_places(
     statuses: Sequence[ClaudeAccountStatus],
-    standings: Mapping[AccountKey, tuple[str, ClaudeUsage | None]],
+    standings: Mapping[AccountKey, _Standing],
     *,
     switch_at: int,
     balances: Mapping[str, Balance],
@@ -6720,7 +6734,8 @@ def auto_places(
 
     Among one agent's accounts, those under ``switch_at`` go by :func:`_auto_key`; then one with
     room and no figure (:func:`_room_unmeasured`); and only with neither, those over the line,
-    the one with the most left first. An agent runs on its own accounts alone, so each agent's
+    the one with the most left first (one known only from an old reading after the others:
+    ``_Standing.old``). An agent runs on its own accounts alone, so each agent's
     are numbered apart, from 1: which agent a launch that names none runs is the agent rung's
     (:func:`_auto_agent`), and no account's place."""
     places: dict[AccountKey, AutoPlace] = {}
@@ -6728,20 +6743,20 @@ def auto_places(
         ranks: list[tuple[tuple[Any, ...], AccountKey]] = []
         seats: dict[AccountKey, Seat] = {}
         unmeasured: list[tuple[int, AccountKey]] = []
-        over: list[tuple[float, int, AccountKey]] = []
+        over: list[tuple[bool, float, int, AccountKey]] = []
         order = {account_key(status.account): i for i, status in enumerate(statuses)}
         for status in statuses:
             key = account_key(status.account)
             if status.account.agent != agent:
                 continue
-            why, reading = standings[key]
+            why, reading, old = standings[key]
             percent = headroom_percent(reading) if reading is not None else None
             if reading is None:
                 places[key] = AutoPlace(None, why)
             elif percent is None:
                 unmeasured.append((order[key], key))
             elif percent >= switch_at:
-                over.append((percent, order[key], key))
+                over.append((old, percent, order[key], key))
             else:
                 seat = seat_of(
                     status.account, reading, balance=balances[agent], plan=status.subscription
@@ -6751,12 +6766,12 @@ def auto_places(
         first = _soonest_first(list(seats.values()), units)
         ranks += [((0, *_auto_key(s, first, units, now), order[k]), k) for k, s in seats.items()]
         ranks += [((1, at), key) for at, key in unmeasured]
-        for percent, at, key in over:
+        for old, percent, at, key in over:
             if seats or unmeasured:
                 why = f"{percent:.0f}% used: past {switch_at}%, it waits until the others are too"
                 places[key] = AutoPlace(None, why)
             else:
-                ranks.append(((2, percent, at), key))
+                ranks.append(((2, old, percent, at), key))
         for number, (_rank, key) in enumerate(sorted(ranks), start=1):
             places[key] = AutoPlace(number)
     return places
@@ -6764,7 +6779,7 @@ def auto_places(
 
 def _auto_agent(
     accounts: Sequence[ClaudeAccount],
-    standings: Mapping[AccountKey, tuple[str, ClaudeUsage | None]],
+    standings: Mapping[AccountKey, _Standing],
     *,
     switch_at: int,
     which: Callable[[str], str | None] | None = None,
@@ -6780,9 +6795,9 @@ def _auto_agent(
     if len(agents) < 2:
         return agents[0] if agents else None
     under: list[tuple[ClaudeAccount, ClaudeUsage | None]] = []
-    over: list[tuple[float, ClaudeAccount]] = []
+    over: list[tuple[bool, float, ClaudeAccount]] = []
     for account in accounts:
-        why, reading = standings[account_key(account)]
+        why, reading, old = standings[account_key(account)]
         if account.agent not in agents or why not in ("", _NOT_READ_YET, _NOT_READ_NOW):
             continue
         percent = headroom_percent(reading) if reading is not None else None
@@ -6791,13 +6806,13 @@ def _auto_agent(
         elif percent < switch_at:
             under.append((account, reading))
         else:
-            over.append((percent, account))
+            over.append((old, percent, account))
     if under and under[0][1] is not None:
         read = [(account, reading) for account, reading in under if reading is not None]
         return min(read, key=lambda pair: _auto_reset(pair[1]))[0].agent
     if under:
         return under[0][0].agent
-    return min(over, key=lambda pair: pair[0])[1].agent if over else agents[0]
+    return min(over, key=lambda each: each[:2])[2].agent if over else agents[0]
 
 
 def read_auto_usage(
@@ -6856,7 +6871,7 @@ def read_auto_usage(
         return AutoUsage(settings, AUTO_USAGE_LIMITED, places)
     line = auto_usage_line(
         own,
-        {a.slot: found for a in own if (found := standings[account_key(a)][1]) is not None},
+        {a.slot: found for a in own if (found := standings[account_key(a)].reading) is not None},
         settings,
         balance=balances[agent] if agent is not None else Balance(),
         plans={status.account.slot: status.subscription for status in mine},
