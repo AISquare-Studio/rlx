@@ -241,7 +241,7 @@ from aisquare.cli.ui.views.fleet_bulk import (
 from aisquare.cli.ui.views.project import ProjectView
 from aisquare.cli.ui.views.settings_captain import CaptainSwitched, RemoteSwitched
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import clipboard, experimental, feature_use, instances, paths
+from aisquare.core import clipboard, experimental, feature_use, instances, netcheck, paths
 from aisquare.core import program as prog
 from aisquare.core import sharing as usage_share_core
 from aisquare.core.agent_adapters import adapters, get_adapter
@@ -274,6 +274,7 @@ from aisquare.services import (
     diagnostics,
     first_run_mark,
     install_route,
+    net_back,
     project_groups,
     revive,
     service_host,
@@ -404,6 +405,13 @@ POWER_SAVER_WORKER = "power-saver-tick"
 """The thread worker that takes power saver's tick where no rlx service hosts it (PS1,
 ``FleetApp._tick_power_saver``): its own, since a pause waits out its grace and a turn-off
 resumes agents, never inside the frame's read."""
+NET_WORKER = "net-back-tick"
+"""The thread worker that takes the network tick where no rlx service hosts it (NR1,
+``FleetApp._tick_net``): typing a waiting agent's continue takes seconds, never inside the
+frame's read."""
+FLUSH_WORKER = "flush-dns"
+"""The thread worker that runs *Flush DNS* (NR1, ``FleetApp.action_flush_dns``): the system's
+password prompt waits for the person."""
 REVIVE_WORKER = "revive-look"
 """The thread worker that brings back the agents a signal rlx did not send ended, where no rlx
 service hosts the look (PK1, ``FleetApp._look_for_killed``): a restart takes seconds, never
@@ -724,6 +732,13 @@ class _FleetRead:
     tasks_done: int = 0
     """How many tasks reached done on any board after the event the star engine asked from:
     its win (ST1, ``star.WIN``)."""
+    net: net_back.NetRecord | None = None
+    """The newest network outage's record (NR1, ``net_back.NetRecord``), read in the fleet's
+    session, for the toast and *Flush DNS*; ``None`` when there was none, or the read did not
+    ask."""
+    net_due: bool = False
+    """Whether this asq takes the network tick now (``FleetApp._tick_net``): no rlx service
+    hosts it (the same pick as the held-back nudges, #32), and a turn failed on the network."""
 
 
 def _read_frame(
@@ -879,6 +894,9 @@ def _read_fleet(
             if done_after is not None:
                 with contextlib.suppress(Exception):  # the star's look is never the frame's
                     board_seq, tasks_done = read_done(store, done_after)
+            # NR1: the outage's record, and whether this asq ticks it (one read each).
+            net = net_back.read_net_record(store)
+            net_due = nudges and net_back.tick_due(store, net)
     except Exception as exc:  # the store is briefly unavailable — keep what is shown
         return _FleetRead(capturing, error=f"{type(exc).__name__}: {exc}")
     many = fleet_service.list_agents_many(listings)
@@ -915,7 +933,17 @@ def _read_fleet(
         fleet_paused=fleet_paused,
         board_seq=board_seq,
         tasks_done=tasks_done,
+        net=net,
+        net_due=net_due,
     )
+
+
+def net_toast(
+    state: str, platform: str = sys.platform, host: str = netcheck.API_HOST
+) -> str | None:
+    """The app's toast for an outage's ``state`` (NR1, ``netcheck.said``), the stale one naming
+    ``host`` and, where rlx has *Flush DNS*, where it is, once; none behind a proxy."""
+    return netcheck.said(state, platform, host, flush=f"Press F1 and choose {netcheck.FLUSH_LABEL}")
 
 
 def _why_unread(exc: BaseException) -> str:
@@ -2002,6 +2030,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.headroom_seconds = headroom_seconds
         self._headroom_worker: Worker[list[_AgentHeadroomRead]] | None = None
         self._power_saver_worker: Worker[object] | None = None
+        self._net_worker: Worker[object] | None = None
+        self._net: net_back.NetRecord | None = None
+        """The newest outage's record (NR1), as the last frame read it."""
+        self._net_said: set[tuple[str, str]] = set()
+        """Each outage's states (episode, state) this asq has toasted: once each."""
         self._revive_worker: Worker[object] | None = None
         self._revive_said: set[str] = set()
         """The batches of killed agents this asq has said, each as what became of it
@@ -2305,6 +2338,21 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             exit_on_error=False,
         )
 
+    def _tick_net(self) -> None:
+        """The network tick (NR1, ``net_back.tick_net_back``), where no rlx service hosts it, in a
+        thread worker of its own (:data:`NET_WORKER`): typing a waiting agent's continue takes
+        seconds. None while one still runs."""
+        running = self._net_worker
+        if running is not None and not running.is_finished:
+            return
+        self._net_worker = self.run_worker(
+            net_back.tick_net_back,
+            name=NET_WORKER,
+            group=NET_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
+
     def _look_for_killed(self) -> None:
         """The look for agents a signal rlx did not send ended (PK1,
         ``revive.look_for_killed``), where no rlx service hosts it, in a thread worker of its
@@ -2319,6 +2367,57 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             group=REVIVE_WORKER,
             thread=True,
             exit_on_error=False,
+        )
+
+    def _follow_net(self, record: net_back.NetRecord | None) -> None:
+        """An outage as the frame read it (NR1): each state toasted once an outage (offline, then
+        stale), and "back" only after one of them was; *Flush DNS* in the palette while stale."""
+        self._net = record
+        if record is None or record.state is None:
+            return
+        key = (record.episode, record.state)
+        if key in self._net_said:
+            return
+        if record.state == netcheck.OK:
+            if not any(episode == record.episode for episode, _ in self._net_said):
+                return  # never said it was down: nothing to say it is back
+        elif not record.open:
+            return
+        said = net_toast(record.state, host=record.stale_host)
+        if said is None:
+            return
+        self._net_said.add(key)
+        back = record.state == netcheck.OK
+        self.notify(said, severity="information" if back else "warning", timeout=8 if back else 20)
+
+    def action_flush_dns(self) -> None:
+        """*Flush DNS* (NR1), from the command palette while the Mac still remembers the API as
+        not found: the system's password prompt, then the check again, said in a toast."""
+        self.run_worker(
+            self._flush_dns,
+            name=FLUSH_WORKER,
+            group=FLUSH_WORKER,
+            thread=True,
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    def _flush_dns(self) -> None:
+        flushed = netcheck.flush_dns()
+        if not flushed.ok:
+            self.call_from_thread(self.notify, flushed.said, severity="warning", timeout=10)
+            return
+        found = net_back.check_after_flush()
+        self.call_from_thread(self._flushed, found)
+
+    def _flushed(self, found: net_back.FlushCheck) -> None:
+        back = found.state in netcheck.SETTLED
+        if self._net is not None and back:
+            self._net_said.add((self._net.episode, netcheck.OK))  # said here: no second "back"
+        self.notify(
+            netcheck.after_flush_said(found.state, host=found.host),
+            severity="information" if back else "warning",
+            timeout=10,
         )
 
     def _say_revived(self, notice: revive.Notice) -> None:
@@ -2716,6 +2815,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 "Remote on/off, link + QR, password, devices (R)",
                 self.action_remote_panel,
             )
+        if self._net is not None and self._net.stale and netcheck.can_flush():
+            yield SystemCommand(
+                netcheck.FLUSH_LABEL,
+                f"Forget the 'not found' {netcheck.computer()} remembers for {self._net.stale_host}"
+                + (" (asks for your password)" if sys.platform == "darwin" else ""),
+                self.action_flush_dns,
+            )
 
     def watch_theme(self, theme_name: str) -> None:
         # Fires on ANY theme change (our picker or the palette): every change is
@@ -2962,6 +3068,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             sidebar.show_power_saver(read.power_saver)
             if read.power_saver_due:
                 self._tick_power_saver(read.power_saver)
+        if read.error is None:  # NR1: an outage's toast and Flush DNS, and its tick
+            self._follow_net(read.net)
+            if read.net_due:
+                self._tick_net()
         if read.revive_due:
             self._look_for_killed()
         if read.revive_notice is not None:
@@ -6393,6 +6503,8 @@ def _waited_reads() -> dict[str, str]:
         ACCOUNTS_WORKER: "the accounts' read",
         HEADROOM_WORKER: "the accounts' headroom",
         POWER_SAVER_WORKER: "power saver's tick",
+        NET_WORKER: "the network check",
+        FLUSH_WORKER: "the DNS flush",
         REVIVE_WORKER: "bringing back agents killed from outside rlx",
         doctor.ROUTE_WORKER: "how rlx was installed",
         accounts.USAGE_WORKER: "the accounts' usage",

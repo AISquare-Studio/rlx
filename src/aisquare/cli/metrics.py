@@ -15,6 +15,7 @@ from typing import Annotated, NoReturn
 import typer
 
 from aisquare.cli.common import (
+    emit_memory_use,
     emit_metrics_summary,
     emit_token_ledger,
     emit_token_summary,
@@ -32,8 +33,8 @@ from aisquare.cli.usage_render import (
 from aisquare.core import paths, sharing
 from aisquare.core.state import get_state
 from aisquare.models import USAGE_RANGES
+from aisquare.services import memory_use, token_ledger, usage_share, usage_stats
 from aisquare.services import metrics as metrics_service
-from aisquare.services import token_ledger, usage_share, usage_stats
 
 app = typer.Typer(
     help="Usage & stats: what the agent sessions on this machine spent, anonymous usage "
@@ -134,6 +135,26 @@ def ledger(
         since=parse_since(since) if since is not None else None,
     )
     emit_token_ledger(rows, token_ledger.total(rows))
+
+
+@app.command("memory")
+def memory(
+    project: Annotated[str | None, typer.Option("--project", help=_PROJECT_HELP)] = None,
+    all_projects: Annotated[bool, typer.Option("--all", help=_ALL_HELP)] = False,
+    unused: Annotated[
+        bool, typer.Option("--unused", help="Only the facts no session has opened yet.")
+    ] = False,
+    limit: Annotated[
+        int, typer.Option("--limit", "-n", min=1, help="How many facts to list (at least 1).")
+    ] = 20,
+) -> None:
+    """Which facts in their own memory your agents open, per account.
+
+    Counted from the first session that ended a turn on rlx 0.10.6. Reads no fact, and
+    changes none.
+    """
+    project_id = _scope(project, all_projects, None)
+    emit_memory_use(memory_use.report(project_id), unused=unused, limit=limit)
 
 
 _RANGE_HELP = "The window: today, the last 7d or 30d (local days, today included), or lifetime."

@@ -1631,6 +1631,29 @@ def no_real_tray(
     monkeypatch.setattr(tray, "backend_for", refuse)
 
 
+@pytest.fixture(autouse=True)
+def no_real_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test looks up a real name, asks for a real route or flushes this machine's DNS cache
+    (NR1, ``core.netcheck``): the system resolver and the route test answer "not found" and "no
+    route", so the network check reads ``offline`` unless a test hands it its own stand-ins,
+    and the flush's one seam refuses. A test of the flush passes ``run=``; never ``osascript``,
+    ``dscacheutil``, ``killall`` or ``ipconfig`` for real. No proxy applies, whatever this
+    machine's own settings say: a test of one hands the check its own (``proxy=``, or this
+    seam)."""
+    from aisquare.core import netcheck
+
+    def not_found(host: str) -> list[tuple[int, str]]:
+        raise OSError(f"a test may not look up {host} (tests/conftest.py::no_real_dns)")
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("a test may not flush the DNS cache (tests/conftest.py::no_real_dns)")
+
+    monkeypatch.setattr(netcheck, "_system_lookup", not_found)
+    monkeypatch.setattr(netcheck, "_system_route", lambda _family, _address: False)
+    monkeypatch.setattr(netcheck, "_run_flush", refuse)
+    monkeypatch.setattr(netcheck, "_proxy_for", lambda _host, _environ=None: None)
+
+
 @pytest.fixture
 def tray_seams() -> None:
     """Keep the tray's real seams and backend lookup for this test, which stubs them itself

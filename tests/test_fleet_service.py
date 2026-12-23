@@ -2645,7 +2645,7 @@ def test_spawn_can_keep_native_agent_teams_on(
         "AISQUARE_TEAM_HUB": "",
         "AISQUARE_EXPLAINABILITY_TARGET": "",
         "AISQUARE_PERSONA": "",
-        "AISQUARE_BOARD_CONTEXT": "all",
+        "AISQUARE_BOARD_CONTEXT": "relevant",
         "AISQUARE_TMP_KEY": agent.launch_spec.tmp_key if agent.launch_spec else None,
     }
 
@@ -8129,7 +8129,7 @@ def test_under_a_hub_a_session_with_no_project_is_told_a_pause_to_fill_in_not_th
 
     loose = team_service.hook_session_start("sess-loose", elsewhere, "startup")
 
-    assert "Spawn\nnothing while the `fleet-paused.<project id>` signal is set." in loose, loose
+    assert "Spawn nothing while the `fleet-paused.<project id>` signal is set." in loose, loose
     assert "`fleet-paused` signal" not in loose, "the hub project's own pause"
     told = next(line for line in loose.splitlines() if line.startswith("Its pause is "))
     assert "that project's ID, not its codename," in told, told
@@ -11277,7 +11277,7 @@ def test_the_first_prompt_board_names_the_claim_holder_after_the_move(
 
     board = team_service.hook_prompt_heartbeat("sess-c2", project.root)
 
-    assert f"[doing @{team_service.short_id('sess-c2')}] the task this coder is for" in board
+    assert f"ASSIGNED TO YOU: {mine.id} [doing] the task this coder is for" in board
     assert f"@{team_service.short_id(first)}" not in board, "the old holder is gone from the board"
     assert "You are the one working it" in board
 

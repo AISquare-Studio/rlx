@@ -24,6 +24,7 @@ from aisquare.core import (
     code_index,
     experimental,
     harness,
+    netcheck,
     orchestrator,
     paths,
     tls,
@@ -244,6 +245,9 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # Only while a key the CLI minted is owed a revocation (#142); --live
             # tries each again first — one request per key, on the API that minted it.
             *_optional(_minted_keys_check(live)),
+            # Three name lookups through the system resolver at most, so --live only (NR1):
+            # before the TLS row, which cannot reach a name the Mac remembers as not found.
+            *_live_only(live, _check_api_dns),
             # One TLS handshake, nothing sent, so --live only. Before the headroom row,
             # whose every reading fails the same way when this one does.
             *_live_only(live, _check_tls),
@@ -2578,6 +2582,44 @@ def _claude_account_backoff_checks() -> list[DoctorCheck]:
 
 #: Where the usage reads (and the Claude Code they stand beside) go.
 _TLS_PROBE_HOST = "api.anthropic.com"
+
+
+def _check_api_dns() -> DoctorCheck:
+    """``--live`` only (NR1): whether :data:`_TLS_PROBE_HOST` can be found from here, as Claude
+    Code finds it (``netcheck.api_dns_state``, the system resolver). After an outage the Mac can
+    keep it as not found for up to 75 minutes while every other name works: every agent's turn
+    then fails, and a DNS flush (or Wi-Fi off and on) is what clears it. The shell's fix names
+    the flush's command; asq's says what to do without one (R13). Behind a proxy, which looks
+    the name up itself, nothing is judged: the row says the check is skipped, and warns of
+    nothing."""
+    state = netcheck.api_dns_state(host=_TLS_PROBE_HOST)
+    where = netcheck.computer()
+    if state == netcheck.OK:
+        return _ok("api-dns", f"{_TLS_PROBE_HOST} is found")
+    if state == netcheck.PROXIED:
+        return _ok(
+            "api-dns",
+            f"skipped: requests to {_TLS_PROBE_HOST} go through a proxy, which looks the name up",
+        )
+    if state == netcheck.OFFLINE:
+        return _warn(
+            "api-dns",
+            f"no name could be found: {where} looks offline",
+            "Agents whose turn failed on the network are picked up once it is back",
+        )
+    return _warn(
+        "api-dns",
+        f"{where} still remembers {_TLS_PROBE_HOST} as not found, from an outage",
+        (
+            "Flush the DNS cache: sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder; "
+            "or turn Wi-Fi off and on"
+            if sys.platform == "darwin"
+            else "Flush the DNS cache: ipconfig /flushdns; or turn Wi-Fi off and on"
+            if sys.platform == "win32"
+            else "Turn Wi-Fi off and on, or flush the DNS cache"
+        ),
+        ui_fix="Turn Wi-Fi off and on, so it forgets",
+    )
 
 
 def _check_tls() -> DoctorCheck:

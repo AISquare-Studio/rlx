@@ -2245,6 +2245,16 @@ class AgentAdapter(Protocol):
         agent unsandboxed, or a sandbox the operator chose), which no broker serves."""
         ...
 
+    def sandbox_mount_point(self, path: Path) -> bool:
+        """Whether ``path``, an empty file at a path its sandbox holds read-only
+        (:meth:`broker_access`'s ``protect``), is the mount point the agent's sandbox made
+        there, on the disk, for a command of it still running, by the agent's own record of
+        it: no file of the checkout. A brokered call reads the checkout while that command
+        runs (``services.store_broker.sandbox_mount_targets``), and a report the sandbox
+        saved would read as changed since it ran. ``False`` for any file the agent cannot
+        say it made, and for an agent that sandboxes nothing."""
+        ...
+
     def fleet_args(
         self,
         role: str,

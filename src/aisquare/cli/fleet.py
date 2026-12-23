@@ -377,9 +377,10 @@ def spawn(
         str | None,
         typer.Option(
             "--board-context",
-            help="What of the board it reads: all, relevant (its tasks, what is addressed "
-            "to it, decisions) or none; default: the role's "
-            "fleet.roles.<role>.board_context (reviewer: none). Kept by restart and switch.",
+            help="What of the board it reads: all, relevant (its tasks, what is sent to it or "
+            "names it, decisions, what is said to everyone) or none; default: the role's "
+            "fleet.roles.<role>.board_context (coder and tester: relevant, reviewer: none). "
+            "Kept by restart and switch.",
             metavar="all|relevant|none",
         ),
     ] = None,
