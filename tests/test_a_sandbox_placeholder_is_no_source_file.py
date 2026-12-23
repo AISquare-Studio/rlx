@@ -277,3 +277,145 @@ def test_a_checkout_outside_any_broker_hashes_as_it_did_before_the_rules(
     assert source_fingerprint(checkout) == BEFORE_THE_RULES
     with store_broker.sandbox_mount_targets(checkout):
         assert source_fingerprint(checkout) == BEFORE_THE_RULES
+
+
+# --- the mount points Codex 0.180.0 makes itself, writable by its owner, and records ---------
+
+#: From 0.180.0 Codex makes each missing read-only path's mount point itself before bwrap
+#: starts, an empty file its owner may write (``O_CREAT | O_EXCL``, 0600), and enters it in its
+#: registry until the last command using it ends (openai/codex #68890): the Codex latest leg
+#: refused the report its sandbox saved as changed since it ran (run 51236868045).
+CODEX_MADE = 0o600
+
+
+def codex_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A registry of Codex's own in ``tmp_path``, read as the real one is, on a Linux host
+    (``codex_mounts``): none of the suite's runs may write the real ``/tmp``."""
+    from aisquare.core.agent_adapters import codex_mounts
+
+    root = tmp_path / "registry"
+    root.mkdir(mode=0o700)
+    root.chmod(0o700)
+    monkeypatch.setattr(codex_mounts, "registry_root", lambda uid: root)
+    monkeypatch.setattr(codex_mounts, "_bwrap_host", lambda: True)
+    return root
+
+
+def made_by_codex(
+    registry: Path,
+    path: Path,
+    *,
+    pid: int | None = None,
+    marker: bytes = b"synthetic\n",
+    name: bytes | None = None,
+) -> Path:
+    """``path`` as Codex 0.180.0 makes a mount point: an empty file, mode 0600, and its entry
+    in ``registry`` (``object-<dev>-<inode>-<dev>-<inode>``) naming it, with the marker of
+    ``pid`` (this process by default: one that runs)."""
+    path.write_bytes(b"")
+    path.chmod(CODEX_MADE)
+    parent, leaf = os.stat(path.parent), os.lstat(path)
+    entry = registry / f"object-{parent.st_dev}-{parent.st_ino}-{leaf.st_dev}-{leaf.st_ino}"
+    entry.mkdir(mode=0o700)
+    (entry / "name").write_bytes(os.fsencode(path.name) if name is None else name)
+    (entry / str(os.getpid() if pid is None else pid)).write_bytes(marker)
+    return entry
+
+
+def _gone_pid() -> int:
+    """The id of a process that has ended."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
+
+
+@POSIX_ONLY
+def test_a_mount_point_codex_made_and_recorded_is_no_source_file_in_a_brokered_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.services import store_broker
+
+    registry = codex_registry(tmp_path, monkeypatch)
+    checkout = _commit(tmp_path.resolve() / "checkout", {"app.py": "x = 1\n"})
+    on_the_disk = source_file_hashes(checkout)
+    for name in STUBS:
+        made_by_codex(registry, checkout / name)
+    monkeypatch.setenv(store_broker.CALLER_ENV, "1")
+    with store_broker.sandbox_mount_targets(checkout):
+        assert source_file_hashes(checkout) == on_the_disk
+    monkeypatch.delenv(store_broker.CALLER_ENV)
+    with store_broker.sandbox_mount_targets(checkout):
+        assert sorted(source_file_hashes(checkout)) == sorted([*on_the_disk, *STUBS]), (
+            "outside a brokered call they are files"
+        )
+
+
+def _replaced(registry: Path, path: Path) -> None:
+    made_by_codex(registry, path)
+    path.unlink()  # another file now, with the same name: its inode is not the entry's
+    path.write_bytes(b"")
+    path.chmod(CODEX_MADE)
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize(
+    "case",
+    [
+        "no-record",
+        "owner-gone",
+        "found-not-made",
+        "another-name",
+        "replaced",
+        "registry-others-write",
+        "not-empty",
+        "not-linux",
+    ],
+)
+def test_an_empty_file_its_owner_may_write_that_codex_has_no_live_record_of_still_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from aisquare.core.agent_adapters import codex_mounts
+    from aisquare.services import store_broker
+
+    registry = codex_registry(tmp_path, monkeypatch)
+    checkout = _commit(tmp_path.resolve() / "checkout", {"app.py": "x = 1\n"})
+    path = checkout / ".claude"
+    if case == "no-record":
+        path.write_bytes(b"")
+        path.chmod(CODEX_MADE)
+    elif case == "owner-gone":
+        made_by_codex(registry, path, pid=_gone_pid())
+    elif case == "found-not-made":
+        made_by_codex(registry, path, marker=b"existing\n")
+    elif case == "another-name":
+        made_by_codex(registry, path, name=b".mcp.json")
+    elif case == "replaced":
+        _replaced(registry, path)
+    elif case == "registry-others-write":
+        made_by_codex(registry, path)
+        registry.chmod(0o777)
+    elif case == "not-empty":
+        made_by_codex(registry, path)
+        path.write_bytes(b"{}")
+    else:
+        made_by_codex(registry, path)
+        monkeypatch.setattr(codex_mounts, "_bwrap_host", lambda: False)
+    monkeypatch.setenv(store_broker.CALLER_ENV, "1")
+    with store_broker.sandbox_mount_targets(checkout):
+        assert ".claude" in source_file_hashes(checkout)
+
+
+@POSIX_ONLY
+def test_codexs_record_of_a_path_its_sandbox_does_not_hold_read_only_makes_it_no_mount_point(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the paths a launch's sandbox holds read-only are read so (``launch_paths``):
+    a recorded empty file anywhere else in the checkout is source."""
+    from aisquare.services import store_broker
+
+    registry = codex_registry(tmp_path, monkeypatch)
+    checkout = _commit(tmp_path.resolve() / "checkout", {"app.py": "x = 1\n"})
+    made_by_codex(registry, checkout / "notes.txt")
+    monkeypatch.setenv(store_broker.CALLER_ENV, "1")
+    with store_broker.sandbox_mount_targets(checkout):
+        assert "notes.txt" in source_file_hashes(checkout)

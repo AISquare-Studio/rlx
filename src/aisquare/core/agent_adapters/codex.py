@@ -17,7 +17,7 @@ from typing import Any
 
 from aisquare.core import harness
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import codex_config
+from aisquare.core.agent_adapters import codex_config, codex_mounts
 from aisquare.core.agent_adapters.codex_shared import SHARE_PARTS
 from aisquare.core.agent_adapters.mcp_servers import DEVTOOLS_NAME, DEVTOOLS_PACKAGE, CodexMcp
 from aisquare.core.agent_adapters.types import (
@@ -2117,6 +2117,13 @@ class CodexAdapter:
 
         rewritten = rewrite_option_values(args, rewrite, "-c", "--config")
         return rewritten if found else None
+
+    def sandbox_mount_point(self, path: Path) -> bool:
+        """From 0.180.0 its Linux sandbox makes the mount point of each missing read-only
+        path itself, writable by its owner, and keeps a record of it
+        (:func:`codex_mounts.mount_point`); up to 0.179.0 bwrap made it, no one's to write,
+        which needs no record (``core.source_revision.mount_targets``)."""
+        return codex_mounts.mount_point(path)
 
     def _sandbox(self, write: WriteScope, native: Sequence[str]) -> list[str]:
         """The sandbox for ``write``, unless ``native`` chose one: a native ``--sandbox``

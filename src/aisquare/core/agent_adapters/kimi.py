@@ -745,6 +745,9 @@ class KimiAdapter:
     ) -> list[str] | None:
         return None
 
+    def sandbox_mount_point(self, path: Path) -> bool:
+        return False  # no sandbox: it makes no mount point
+
     def fleet_args(
         self,
         role: str,

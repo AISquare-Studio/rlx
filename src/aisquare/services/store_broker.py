@@ -2010,7 +2010,11 @@ def sandbox_mount_targets(root: Path) -> Iterator[None]:
     disk holds it without the agent's sandbox: what the sandbox holds read-only and bwrap
     made a mount target for, while the agent's command that asked runs, is no file
     (``core.source_revision.mount_targets``): the paths :func:`launch_paths` names for
-    ``root``, as the launch named them to its sandbox. Outside one, nothing changes."""
+    ``root``, as the launch named them to its sandbox. An empty file there that someone may
+    write is one only where an agent's own record says its sandbox made it
+    (``AgentAdapter.sandbox_mount_point``), each registered agent asked as
+    :func:`launch_inputs` asks each. Outside one, nothing changes."""
+    from aisquare.core.agent_adapters import adapters
     from aisquare.core.source_revision import mount_targets
 
     if not brokered_call():
@@ -2020,7 +2024,12 @@ def sandbox_mount_targets(root: Path) -> Iterator[None]:
         protect, _ = launch_paths(os.environ, _resolved(root))
     except Exception:
         protect = ()
-    with mount_targets(protect):
+    asked = tuple(adapter.sandbox_mount_point for adapter in adapters())
+
+    def made_by_a_sandbox(path: Path) -> bool:
+        return any(ask(path) for ask in asked)
+
+    with mount_targets(protect, made_by_a_sandbox):
         yield
 
 

@@ -953,6 +953,10 @@ class FakeAgentAdapter:
             result.append(arg)
         return result if found else None
 
+    def sandbox_mount_point(self, path: Path) -> bool:
+        # Its sandbox makes no mount point on the disk.
+        return False
+
     def fleet_args(
         self,
         role: str,
