@@ -24,7 +24,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import atomic, paths
+from aisquare.core import atomic, experimental, paths
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core.agent_adapters import claude_provider as provider
@@ -1089,8 +1089,10 @@ def test_accounts_add_kimi_names_the_new_slot(
     result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
     assert result.exit_code == 0, result.output
     (account,) = core.managed_accounts()
-    # the kind as the add menu names it, its beta mark on it (reviewer-fu2, round 1, NIT 6)
-    assert f"Added Kimi Code (beta) account {account.slot}" in result.output, result.output
+    # the kind as the add menu names it, its beta mark on it (reviewer-fu2, round 1, NIT 6):
+    # Kimi Code key (beta) beside native Kimi Code (KM1)
+    kind = provider.KIMI_ROW.shown
+    assert f"Added {kind} account {account.slot}" in result.output, result.output
     assert FAKE_KEY not in result.output and FAKE_KEY[-8:] not in result.output
 
     result = CliRunner().invoke(
@@ -1148,9 +1150,14 @@ def test_app_settings_preset_account_names_a_kimi_slot_by_its_kind_with_its_mark
     _installed(monkeypatch)  # Claude Code found by the test, not by PATH: Windows has no stand-in
     account = kimi_slots.add(FAKE_KEY).status.account
     plain = ClaudeAccount(slot=1, config_dir=fake_home / ".claude")
+    monkeypatch.setenv(experimental.KIMI_ENV, "0")  # as 0.10.5 ships
     shown = {value: label.plain for label, value in account_options([plain, account], None)}
     assert shown[str(account.slot)] == f"{account.slot} · Kimi Code (beta)"
     assert shown["1"] == "1 · not signed in"
+    # Beside native Kimi Code, by its key: "Kimi Code" is the agent's name then (KM1).
+    monkeypatch.setenv(experimental.KIMI_ENV, "1")
+    shown = {value: label.plain for label, value in account_options([plain, account], None)}
+    assert shown[str(account.slot)] == f"{account.slot} · Kimi Code key (beta)"
 
 
 def test_accounts_list_shows_the_provider(
@@ -1202,7 +1209,8 @@ def test_accounts_list_says_a_kimi_slot_is_out_of_automatic_selection_and_how_to
     output, row, shown = listed()
     assert "(auto off)" in row and output.count("(auto off)") == 1
     assert (
-        f"account {account.slot} on Kimi Code (beta) is out of automatic selection until you "
+        f"account {account.slot} on {provider.KIMI_ROW.shown} is out of automatic selection "
+        "until you "
         f"opt it in: {enable};"
     ) in output, output
     assert shown["automatic"] is False and shown["enable"] == enable

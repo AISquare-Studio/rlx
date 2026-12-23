@@ -97,8 +97,9 @@ the guard's own tests aim every probe at one, so even a broken guard never start
 ``/usr/bin/security`` (manager #3718, the #3632 rule). Read at each spawn, so a child inherits it.
 """
 
-HOME_NAME_PREFIXES = (".claude", ".codex")
-"""Every entry of the real home whose name starts so is Claude Code's or Codex's state."""
+HOME_NAME_PREFIXES = (".claude", ".codex", ".kimi-code")
+"""Every entry of the real home whose name starts so is Claude Code's, Codex's or Kimi Code's
+state."""
 
 HOME_DIRS = (".aisquare", ".rlx")
 """The real home's rlx homes: the fleet's and the hub's live state on the developer's machine."""
@@ -108,13 +109,15 @@ REAL_DIR_VARS = (
     "CLAUDE_SECURESTORAGE_CONFIG_DIR",
     "AISQUARE_PLAIN_CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
+    "KIMI_CODE_HOME",
     "AISQUARE_HOME",
     "RLX_HOME",
 )
-"""The directories the shell may name for Claude Code, Codex and rlx: guarded as it named them."""
+"""The directories the shell may name for Claude Code, Codex, Kimi Code and rlx: guarded as it
+named them."""
 
 CREDENTIAL_TOOLS = frozenset({"secret-tool", "cmdkey"})
-AGENT_BINARIES = frozenset({"claude", "codex"})
+AGENT_BINARIES = frozenset({"claude", "codex", "kimi"})
 
 ADVICE = (
     "no test may run the real macOS Keychain tool: use the suite's fake security"
@@ -125,8 +128,8 @@ ADVICE_BY_KIND = {
     "keychain": ADVICE,
     "credential-tool": "no test may run a credential store's tool (secret-tool, cmdkey)",
     "agent": (
-        "no test may run a real claude or codex: put a stand-in first on PATH (tests/fakebin.py,"
-        " tests/fake_agent.py); only the native suites run the real ones"
+        "no test may run a real claude, codex or kimi: put a stand-in first on PATH"
+        " (tests/fakebin.py, tests/fake_agent.py); only the native suites run the real ones"
     ),
     "home": (
         "no test may open, list or change the developer's real Claude Code, Codex or rlx state:"
@@ -264,9 +267,9 @@ def installed() -> bool:
 
 def guarded_paths(real_home: str | os.PathLike[str], environ: Mapping[str, str]) -> list[str]:
     """What the guard refuses for a developer whose home is ``real_home`` and whose shell set
-    ``environ``: ``<home>/.claude*`` and ``<home>/.codex*`` (a trailing ``*`` marks a name
-    prefix), ``<home>/.aisquare`` and ``<home>/.rlx``, and each :data:`REAL_DIR_VARS` directory
-    the shell named."""
+    ``environ``: ``<home>/.claude*``, ``<home>/.codex*`` and ``<home>/.kimi-code*`` (a
+    trailing ``*`` marks a name prefix), ``<home>/.aisquare`` and ``<home>/.rlx``, and each
+    :data:`REAL_DIR_VARS` directory the shell named."""
     home = os.path.abspath(os.fspath(real_home))
     found = [os.path.join(home, name) + "*" for name in HOME_NAME_PREFIXES]
     found += [os.path.join(home, name) for name in HOME_DIRS]

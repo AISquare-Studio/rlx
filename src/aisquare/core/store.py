@@ -2028,6 +2028,9 @@ class ContextStore(Protocol):
         self, writes: Sequence[tuple[TeamEvent, str, dict[str, Any]]]
     ) -> list[TeamEvent]: ...
     def add_team_event(self, event: TeamEvent) -> TeamEvent: ...
+    def fold_team_event(
+        self, seq: int, *, text: str, created_at: datetime, meta: dict[str, object]
+    ) -> bool: ...
     def add_brief(
         self, brief_id: str, project_id: str, data: str, created_at: datetime, event: TeamEvent
     ) -> tuple[int, TeamEvent]: ...
@@ -5535,6 +5538,21 @@ class SqliteStore:
         self._commit()
         return event.model_copy(update={"seq": cursor.lastrowid})
 
+    def fold_team_event(
+        self, seq: int, *, text: str, created_at: datetime, meta: dict[str, object]
+    ) -> bool:
+        """Rewrite event ``seq``'s text, time and details in place: one agent's repeated
+        network failures folded into its one line, with a count (NR1,
+        ``team.hook_stop_failure``). Its seq stays, so a reader already past it (a cursor, the
+        gateway's spool) is not handed it again; its time is the newest failure's, which the
+        fleet's failed-turn read compares with the session's last hook. Whether it was there."""
+        cursor = self._conn.execute(
+            "UPDATE team_event SET text = ?, created_at = ?, meta = ? WHERE seq = ?",
+            (text, created_at.astimezone(UTC).isoformat(), json.dumps(meta, sort_keys=True), seq),
+        )
+        self._commit()
+        return cursor.rowcount == 1
+
     def get_event(self, event_id: str) -> TeamEvent | None:
         """One event by exact id — the write path's post-commit read-back."""
         row = self._conn.execute(
@@ -7832,13 +7850,14 @@ def _event_values(event: TeamEvent) -> tuple[object, ...]:
 
 
 _SESSION_META_KINDS: tuple[str, ...] = (
-    "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held", "checking"
+    "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held",
+    "net-wait", "checking",
 )  # fmt: skip
 """The ``team_meta`` keys kept per session as ``<kind>:<session id>``: the manager's nudge
 debounce, the solo session's not-yet-briefed mark (#346), the quiet compaction's mark,
 its newest refusal and its latest arm (P1 WS-4), the fleet row a session was before
-the row moved on (:data:`FLEET_HELD`), and the tasks it was handed to check
-(:data:`CHECKING`)."""
+the row moved on (:data:`FLEET_HELD`), its turn that failed on the network (NR1,
+``team.NET_WAIT``), and the tasks it was handed to check (:data:`CHECKING`)."""
 
 CHECKING = "checking:"
 """The ``team_meta`` key ``checking:<session id>``: the tasks ``task next --status review``

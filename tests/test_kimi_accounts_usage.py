@@ -1071,8 +1071,8 @@ def test_held_out_says_per_surface_how_to_run_there(fake_home: Path, work: Proje
     )
     import_said = held.value.for_role("manager")
     assert import_said.startswith(
-        f"no account to run on by itself: Kimi Code (beta) slot {kimi.slot} is out of automatic "
-        "selection until opted in"
+        f"no account to run on by itself: {claude_provider.KIMI_ROW.shown} slot {kimi.slot} is "
+        "out of automatic selection until opted in"
     )
     assert (
         f"Bind manager to it: rlx team bind manager --account {kimi.slot}, or opt it in: "
@@ -1092,11 +1092,13 @@ def test_held_out_says_slots_of_several_and_slot_of_one(fake_home: Path) -> None
     one = str(service.HeldOut([first]))
 
     assert several.startswith(
-        f"no account to run on by itself: Kimi Code (beta) slots {first.slot}, {second.slot} "
+        f"no account to run on by itself: {claude_provider.KIMI_ROW.shown} slots {first.slot}, "
+        f"{second.slot} "
         "are out of automatic selection until opted in"
     ), several
     assert one.startswith(
-        f"no account to run on by itself: Kimi Code (beta) slot {first.slot} is out of automatic "
+        f"no account to run on by itself: {claude_provider.KIMI_ROW.shown} slot {first.slot} "
+        "is out of automatic "
         "selection until opted in"
     ), one
     assert f". Name one: --account {first.slot}, or opt it in: " in several, several
@@ -1185,8 +1187,10 @@ def test_the_opt_in_hint_names_the_command(fake_home: Path) -> None:
     kimi = _kimi_slot("a")
     hint = claude_kimi.opt_in_hint(kimi)
     assert f"rlx accounts enable {kimi.slot}" in hint and f"--account {kimi.slot}" in hint
-    # the kind as the add menu names it, its beta mark on it (RP3c tester, seq 12455)
-    assert hint.startswith(f"Kimi Code (beta) slot {kimi.slot} is out of automatic selection")
+    # the kind as the add menu names it, its beta mark on it (RP3c tester, seq 12455): Kimi
+    # Code key (beta) beside native Kimi Code (KM1)
+    kind = claude_provider.KIMI_ROW.shown
+    assert hint.startswith(f"{kind} slot {kimi.slot} is out of automatic selection")
 
 
 def test_enable_on_the_cli_opts_a_kimi_slot_in(fake_home: Path, runner: CliRunner) -> None:
@@ -1777,7 +1781,8 @@ def test_the_add_command_says_how_to_opt_in_and_a_new_key_keeps_the_choice(
     account = next(a for a in service.list_accounts() if claude_provider.is_kimi(a))
     said = " ".join(added.output.split())
     assert (
-        f"Kimi Code (beta) slot {account.slot} is out of automatic selection until you opt in: "
+        f"{claude_provider.KIMI_ROW.shown} slot {account.slot} is out of automatic selection "
+        "until you opt in: "
         f"rlx accounts enable {account.slot}." in said
     )
     assert "sk-kimi-test-add" not in added.output

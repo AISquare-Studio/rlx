@@ -262,6 +262,34 @@ def test_a_launch_on_such_a_slot_records_the_replacement_and_says_so_once() -> N
     assert account_provider.keep_current_model(routed) == []  # said once
 
 
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [('{"env": {"ANTHROPIC_MODEL": "k3",}', "is not valid JSON"), ("[]", "is not a JSON object")],
+)
+def test_a_slot_whose_settings_json_does_not_read_says_it_was_not_rewritten(
+    text: str, why: str
+) -> None:
+    """KM2's NIT: the marker named a retired id and the slot's settings.json is no JSON
+    object, which rlx neither reads nor rewrites; the launch says so, never that the slot
+    records the replacement."""
+    account = _kimi_slot("km2-bad-json", model="k3")
+    settings = _settings_of(account)
+    settings.write_text(text, encoding="utf-8")
+    found = claude_provider.provider_of(account)
+    assert found is not None
+    routed = account_provider.Routed(account=account, provider=found)
+
+    said = account_provider.keep_current_model(routed)
+
+    assert said == [
+        f"{routed.name}: {RETIRED_NOTE}; the slot's marker records it now, but its "
+        f"settings.json ({settings}) {why}, so it was not rewritten"
+    ]
+    assert settings.read_text(encoding="utf-8") == text
+    assert _marker_model(account) == "k3.1-pro"
+    assert account_provider.keep_current_model(routed) == []  # said once
+
+
 def test_every_launch_seam_records_the_replacement_on_such_a_slot() -> None:
     """Through ``on_provider``, which ``rlx launch``, ``accounts run`` and a spawn all call,
     to ``allow_board`` and ``keep_current_model``: no ``--model`` asked, the slot's own pins."""

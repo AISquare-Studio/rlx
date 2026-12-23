@@ -74,6 +74,8 @@ from aisquare.core.agent_adapters import (
     adapters,
     get_adapter,
     mark_of,
+    offered,
+    recorded_adapter,
 )
 from aisquare.core.agent_adapters.types import staged_label
 from aisquare.core.config import RoleLaunchProfile, load_config
@@ -325,15 +327,34 @@ def _account_text(agent: str, slot: int, statuses: list[ClaudeAccountStatus]) ->
 
 
 def bind_binary(profile: RoleLaunchProfile) -> str:
-    """What a bind runs: its own binary, else its agent's, else the default agent's."""
-    return profile.bin or get_adapter(profile.agent or DEFAULT_AGENT).binary
+    """What a bind runs: its own binary, else its agent's, else the default agent's. A bind
+    to an agent this build does not know (a config written by a newer one) reads by its name:
+    the row is painted, and the launch refuses it."""
+    if profile.bin:
+        return profile.bin
+    adapter = recorded_adapter(profile.agent)
+    return adapter.binary if adapter is not None else str(profile.agent)
+
+
+def bind_off(profile: RoleLaunchProfile) -> str:
+    """``" · Kimi Code is off (experimental)"`` for a bind to an agent whose experimental
+    switch is off, ``""`` for every other: its row says why picking it starts nothing. The
+    bind stays as it was made (``team bind coder --agent kimi``), and works again once the
+    switch is on. The agent is looked up by its record: asked for by name, it raised in the
+    picker's paint."""
+    adapter = recorded_adapter(profile.agent)
+    if adapter is None or offered(adapter.id):
+        return ""
+    return f" · {adapter.label} is off (experimental)"
 
 
 def bind_text(
     seat: str, profile: RoleLaunchProfile, statuses: Iterable[ClaudeAccountStatus] | None
 ) -> str:
-    """``coder2 · claude2 · me@example.com`` — seat, binary, account (:func:`_account_text`)."""
-    return f"{seat} · {bind_binary(profile)} · {bind_account(profile, statuses)}"
+    """``coder2 · claude2 · me@example.com`` — seat, binary, account (:func:`_account_text`),
+    and :func:`bind_off`'s words for an agent that is switched off."""
+    account = bind_account(profile, statuses)
+    return f"{seat} · {bind_binary(profile)} · {account}{bind_off(profile)}"
 
 
 _BOX_CSS = """

@@ -19,9 +19,12 @@ only when rlx itself failed and a person has to act; waiting is never a need. Th
   before its first hook, a first message no turn took (``unsent``), and a Claude Code dialog
   its screen reader does not know (Teach auto mode). Its row says which (:func:`waiting_said`).
 - ``failed``: an agent whose turn ended on an API error (a login that expired, credit run out,
-  the API overloaded past Claude Code's retries) and that has waited at its prompt since:
-  nothing retries it (RA3, ``FleetAgentStatus.turn_failed``). It clears with the next turn's
-  first hook, or the agent's end.
+  the API overloaded past Claude Code's retries) and that has waited at its prompt since
+  (RA3, ``FleetAgentStatus.turn_failed``). Nothing retries it, but a turn that failed on the
+  network, which rlx continues once its API can be found again (NR1, ``services.net_back``):
+  while its API's network is down that one is no need (rlx picks it up; its row says it
+  waits), and once the Mac only remembers the API as not found, the flush is the person's. It
+  clears with the next turn's first hook, or the agent's end.
 - ``handover``: an agent at its usage limit whose automatic hand-over failed with no reset to
   resume at (#104, ``FleetAgentStatus.handover_failed``).
 - ``not_restarted``: an agent a hand-over stopped and whose replacement did not start, with
@@ -72,6 +75,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from aisquare.core import netcheck
 from aisquare.core.agent_adapters import claude_provider, claude_screen
 from aisquare.core.claude_accounts import format_reset
 from aisquare.core.config import SILENCE_ALL, SILENCE_CRITICAL, Silence
@@ -207,7 +211,7 @@ def agent_need(status: FleetAgentStatus, *, now: datetime | None = None) -> str 
     grace (``fleet.HANDOVER_GRACE``)."""
     if status.state == "attention":
         return WAITING
-    if status.turn_failed is not None:
+    if status.turn_failed is not None and not _waits_for_the_network(status):
         return FAILED
     if status.handover_failed:
         return HANDOVER
@@ -221,6 +225,16 @@ def agent_need(status: FleetAgentStatus, *, now: datetime | None = None) -> str 
     if failed is None or _moving(status, now):
         return None
     return failed
+
+
+def _waits_for_the_network(status: FleetAgentStatus) -> bool:
+    """A turn that failed on the network while its API's network is down (NR1), or whose
+    continue rlx typed and is still sending (its Enter pressed once the pane answers): rlx
+    picks it up by itself (``services.net_back``), so it waits on nothing of the person's; its
+    row says which (``netcheck.WAITS_DETAIL``, ``netcheck.SENDING_DETAIL``)."""
+    failure = status.turn_failed or ""
+    waits = (netcheck.OFFLINE, netcheck.SENDING)
+    return status.net in waits and netcheck.network_failure(failure)
 
 
 def waiting_said(status: FleetAgentStatus) -> str:
@@ -267,10 +281,15 @@ _OUT_OF_CREDIT = re.compile(r"billing|credit|payment", re.IGNORECASE)
 """A failed turn's error that another account mends: Claude Code's ``billing_error``."""
 
 
-def failed_turn_said(label: str, failure: str, *, provider: str | None = None) -> str:
+def failed_turn_said(
+    label: str, failure: str, *, provider: str | None = None, net: str | None = None
+) -> str:
     """What the lane says of ``label``'s failed turn (``failure``: its ``turn_failed`` line,
     ``<error>: <message>``): what happened, and the one thing to do, read off the error alone
-    (the message is the API's, and may say anything). A login that expired is signed in again
+    (the message is the API's, and may say anything), but for Kimi's own words for a plan without
+    Kimi Code, a login on the wrong workspace or plan (``core.kimi_accounts.refused_words``),
+    which no retry mends and the agent's view says the fix of. A login that expired is signed in
+    again
     in its pane; credit run out is mended on another account, as its Move does; anything else
     (overloaded, a server error) is tried again. Short enough that the lane draws its row whole
     at 100 columns, its key's words too, for a label of up to 10 characters.
@@ -278,8 +297,29 @@ def failed_turn_said(label: str, failure: str, *, provider: str | None = None) -
     An agent on another provider's key (a Kimi Code key, an Amazon Bedrock key: ``provider``,
     its launch spec's ``LaunchSpec.provider``) has no login to sign in again: the key was
     refused, and a new one goes in on the Accounts page (its row's *Replace key*). A sign-in in
-    its pane would put an Anthropic login into the slot (RR1 of 0.10.3, MINOR 8)."""
-    error = failure.split(":", 1)[0].strip()
+    its pane would put an Anthropic login into the slot (RR1 of 0.10.3, MINOR 8).
+
+    A failure that was the network's (NR1, ``net``: what the network check found of its own
+    API's host while the outage lasts, ``FleetAgentStatus.net``) says what holds it: offline, it
+    waits, and rlx picks it up once the network is back (``services.net_back``; no need then, so
+    these words are its row's, not the lane's); back online with the Mac still remembering the
+    API as not found, a DNS flush is the one thing to do (the app's command palette, the menu
+    bar); once rlx typed its continue and gave up pressing its Enter, the line is in its box, and
+    pressing Enter there sends it. Behind a proxy, for an API whose host rlx does not know, and
+    once the network is back, it is a turn to retry again."""
+    held = (netcheck.OFFLINE, netcheck.STALE, netcheck.UNSENT)
+    if net in held and netcheck.network_failure(failure):
+        if net == netcheck.OFFLINE:
+            return f"{label} {netcheck.WAITS_DETAIL}"
+        if net == netcheck.UNSENT:
+            return f"{label}: open it and press Enter to continue"
+        return f"{label} can't find the API: flush DNS"
+    from aisquare.core import kimi_accounts
+
+    error, _, said = failure.partition(":")
+    error = error.strip()
+    if kimi_accounts.refused_words(said):  # Kimi's words for a plan without Kimi Code
+        return f"{label} has no Kimi Code: open it to see why"
     if _SIGNED_OUT.search(error):
         found = claude_provider.provider_row(provider) if provider is not None else None
         if found is not None:
@@ -357,7 +397,7 @@ def agent_said(status: FleetAgentStatus, kind: str, *, now: datetime | None = No
     if kind == FAILED:
         spec = status.agent.launch_spec
         provider = claude_provider.provider_named(spec.provider if spec is not None else None)
-        return failed_turn_said(label, status.turn_failed or "", provider=provider)
+        return failed_turn_said(label, status.turn_failed or "", provider=provider, net=status.net)
     if kind == HANDOVER:
         return handover_said(
             label,

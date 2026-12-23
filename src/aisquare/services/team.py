@@ -38,6 +38,7 @@ from aisquare.core import (
     harness,
     insights,
     launch_seal,
+    netcheck,
     orchestrator,
     paths,
     procs,
@@ -109,6 +110,8 @@ CAPTAIN_ROLE = "captain"
 
 _COMPACT_SOURCE = "compact"
 """The ``SessionStart`` source of a compaction — the one start that can come mid-turn."""
+_RESUME_SOURCE = "resume"
+"""The ``SessionStart`` source of a resumed session (``capabilities.resumes_at_its_prompt``)."""
 
 CLEAR_REASON = "clear"
 """Claude Code's ``SessionEnd`` reason for ``/clear``: the session id ends, the process
@@ -3731,12 +3734,31 @@ def _transcript_to_keep(known: TeamSession | None, transcript_path: str | None) 
 
 
 def _heals(session: TeamSession, transcript_path: str | None) -> bool:
-    """Whether a prompt's ``transcript_path`` should replace the row's: the row's is not on
-    disk and the prompt's is (:func:`_transcript_to_keep`'s other half)."""
+    """Whether a hook's ``transcript_path`` should replace the row's: the row names none (an
+    agent whose start names no transcript: Kimi Code 2.9.0's names it only at its turn's
+    end), or the row's is not on disk and the hook's is (:func:`_transcript_to_keep`'s other
+    half)."""
     recorded = session.transcript_path
-    if not transcript_path or not recorded or transcript_path == recorded:
+    if not transcript_path or transcript_path == recorded:
         return False
+    if not recorded:
+        return True
     return not Path(recorded).is_file() and Path(transcript_path).is_file()
+
+
+def hook_transcript(session_id: str, transcript_path: str | None) -> bool:
+    """Point the board session at the transcript a hook other than its start and its prompts
+    named (Kimi Code's ``Stop``), where :func:`_heals` says to: what Remote's Transcript tab,
+    its needs-you scan and ``metrics ledger`` read. Nothing else of the row is touched
+    (``set_transcript_path``). Whether it was written; ``False`` for no such session."""
+    if not transcript_path:
+        return False
+    with store_session() as store:
+        session = store.get_session(session_id)
+        if session is None or not _heals(session, transcript_path):
+            return False
+        store.set_transcript_path(session.id, transcript_path)
+    return True
 
 
 def _briefing_events(
@@ -3959,7 +3981,12 @@ def hook_session_start(
         at_its_prompt = (
             source != _COMPACT_SOURCE
             and adapter is not None
-            and adapter.capabilities.starts_at_its_prompt
+            and (
+                adapter.capabilities.starts_at_its_prompt
+                # Kimi Code's resumed session starts at launch, at rest; its new one with
+                # its first prompt, which is working.
+                or (adapter.capabilities.resumes_at_its_prompt and source == _RESUME_SOURCE)
+            )
         )
         session = store.upsert_session(
             TeamSession(
@@ -4487,6 +4514,8 @@ def hook_stop(
         store.set_session_model(
             session.id, harness.clean_model_id(model), harness.clean_effort(effort)
         )
+        _forget_network_failure(store, session.id)  # a turn ended well (NR1)
+        _found_by_a_turn(store, session.id)
         if session.state == HANDOVER_STATE:
             # `fleet switch`, or `fleet restart` of a running agent, marked it and typed
             # `/exit`, which an agent mid-turn runs once the turn is over. `waiting`
@@ -4893,6 +4922,152 @@ def hook_notification(
             )
 
 
+NET_WAIT: Final = "net-wait:"
+"""``team_meta`` ``net-wait:<session id>``: the session's newest turn failed on the network
+(``netcheck.network_failure``) and no turn has ended well since (NR1): its line, how many
+failures that line folds, and the continues ``services.net_back`` typed for it
+(:class:`NetWait`). Written by :func:`hook_stop_failure`; gone at the session's next good Stop
+(:func:`hook_stop`), at a failure that is not the network's, and with the agent's row."""
+NET_FOLD_WINDOW: Final = timedelta(hours=1)
+"""How long after an agent's last network failure the next one is folded into the same line:
+without it, an outage would write one line for every retry that fails."""
+NET_COUNT_META: Final = "network_failures"
+"""A folded ``turn_failed`` line's ``meta``: how many failures it stands for."""
+NET_STATE: Final = "net-state"
+"""``team_meta``: the network tick's record of the outage (``services.net_back.NetRecord``, as
+JSON: ``net_back.STATE_KEY``). A good turn reads only its ``open`` flag here, so the Stop hook
+imports ``services.net_back`` only while an outage is open, and loads nothing more on every
+other turn (``tests/test_remote_stays_off_the_hook_path.py``)."""
+
+
+@dataclass(frozen=True)
+class NetWait:
+    """What :data:`NET_WAIT` keeps for one session: the ``turn_failed`` line's ``seq``, how many
+    failures it folds (``count``), the count the last continue was typed at (``told``, 0 for
+    none), how many continues were typed or their Enter pressed again for the line (``tries``),
+    and whether the last continue may sit in the agent's box unsent (``boxed``: taken before
+    its paste, kept while tmux did not answer in time or its Enter did not go through), which
+    rlx then sends with an Enter, never typing it again; ``held_since``, the first of the looks
+    in a row that found that box not ready for its Enter (a dialog, a busy pane, someone
+    typing); ``taken_at``, when a ticker took the continue to type it, cleared once its typing
+    is over (another ticker leaves it alone meanwhile). A new failure folded into the line
+    clears them all: that continue went."""
+
+    seq: int
+    count: int = 1
+    told: int = 0
+    tries: int = 0
+    boxed: bool = False
+    held_since: datetime | None = None
+    taken_at: datetime | None = None
+
+    def dumps(self) -> str:
+        return json.dumps(
+            {
+                "seq": self.seq,
+                "count": self.count,
+                "told": self.told,
+                "tries": self.tries,
+                "boxed": self.boxed,
+                "held_since": _iso_or_none(self.held_since),
+                "taken_at": _iso_or_none(self.taken_at),
+            },
+            sort_keys=True,
+        )
+
+    @classmethod
+    def loads(cls, raw: str | None) -> NetWait | None:
+        """The mark ``raw`` holds; ``None`` for none, or one that does not read."""
+        if not raw:
+            return None
+        try:
+            data = json.loads(raw)
+            return cls(
+                int(data["seq"]),
+                int(data.get("count", 1)),
+                int(data.get("told", 0)),
+                int(data.get("tries", 0)),
+                bool(data.get("boxed", False)),
+                _datetime_or_none(data.get("held_since")),
+                _datetime_or_none(data.get("taken_at")),
+            )
+        except (ValueError, TypeError, KeyError):
+            return None
+
+
+def _iso_or_none(when: datetime | None) -> str | None:
+    return None if when is None else when.isoformat()
+
+
+def _datetime_or_none(raw: object) -> datetime | None:
+    return None if raw is None else datetime.fromisoformat(str(raw))
+
+
+def _record_network_failure(store: ContextStore, session: TeamSession, line: str) -> None:
+    """Write a network failure's ``turn_failed`` line, folded into the session's last one when
+    that was the network's too, within :data:`NET_FOLD_WINDOW` and with no good turn between
+    (its :data:`NET_WAIT` mark stands): the line then says how many times, and takes this
+    failure's text and time, which keeps the fleet's failed-turn read finding it after the
+    session's last hook. Then the mark, for ``services.net_back``."""
+    key = NET_WAIT + session.id
+    now = _now()
+    wait = NetWait.loads(store.get_meta(key))
+    folded = store.get_event_by_seq(wait.seq) if wait is not None else None
+    if (
+        wait is not None
+        and folded is not None
+        and folded.kind == "turn_failed"
+        and now - folded.created_at < NET_FOLD_WINDOW
+    ):
+        count = wait.count + 1
+        meta = {**(folded.meta or {}), NET_COUNT_META: count}
+        store.fold_team_event(folded.seq, text=f"{line} ({count} times)", created_at=now, meta=meta)
+        wait = NetWait(folded.seq, count, wait.told, wait.tries)
+    else:
+        event = _emit(
+            store,
+            session.project_id,
+            "turn_failed",
+            line,
+            session_id=session.id,
+            meta={NET_COUNT_META: 1},
+        )
+        assert event.seq is not None  # the store's read-back stamps it
+        wait = NetWait(event.seq)
+    store.set_meta(key, wait.dumps())
+
+
+def _found_by_a_turn(store: ContextStore, session_id: str) -> None:
+    """A turn ended well: its agent's API answered, which an open outage counts as that host
+    found (``services.net_back.found_by_a_turn``). One read while no outage is open, and no
+    import of ``services.net_back`` (:data:`NET_STATE`)."""
+    if not _outage_open(store.get_meta(NET_STATE)):
+        return
+    from aisquare.services import net_back  # it imports this module
+
+    net_back.found_by_a_turn(store, session_id)
+
+
+def _outage_open(raw: str | None) -> bool:
+    """Whether :data:`NET_STATE`'s record says an outage is open: its ``open`` flag, which a
+    record without one is. One that does not read is no outage, as ``NetRecord.loads`` has it."""
+    if not raw:
+        return False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and bool(data.get("open", True))
+
+
+def _forget_network_failure(store: ContextStore, session_id: str) -> None:
+    """The session's turn ended well, or failed on something else: no network failure of it
+    waits (:data:`NET_WAIT`). One read when there is none."""
+    key = NET_WAIT + session_id
+    if store.get_meta(key):
+        store.delete_meta(key)
+
+
 @dataclass(frozen=True)
 class TurnFailure:
     """What :func:`hook_stop_failure` recorded: the session, the error, and — for a
@@ -4939,6 +5114,14 @@ def hook_stop_failure(
     session as mid-turn for thirty minutes because its turn died. Kimi refusing a
     model it retired (``claude_kimi.retired_fix``: ``k3``) adds the model to pick.
 
+    A failure that was the network's (``netcheck.network_failure``: the API's name not found,
+    no route, the connection refused or lost; a request timed out while rlx's own check of its
+    API's host finds the network down, ``net_back.found_down``, whose line then says so:
+    ``netcheck.FOUND_DOWN``) is folded into the session's last such line while
+    no turn has ended well since and its last one is under :data:`NET_FOLD_WINDOW` old: one line
+    with a count, not a line a failure (NR1). It leaves the session's :data:`NET_WAIT` mark,
+    which ``services.net_back`` reads to pick the agent back up once the API can be found.
+
     ``handing_over`` is the hook's decision (``services.hooks.turn_failed``) that the
     automatic hand-over will move this agent: the ``limited`` line then says so
     (:data:`HANDING_OVER_SAID`) instead of naming ``fleet switch``, and no manager is
@@ -4949,10 +5132,19 @@ def hook_stop_failure(
         return None
     kind = (error or "unknown").strip() or "unknown"
     text = (message or details or kind).strip()
+    line = f"{kind}: {text}"
+    if kind != "rate_limit" and netcheck.timed_out(line):
+        from aisquare.services import net_back  # lazy: net_back imports this module
+
+        if net_back.found_down(session_id):  # its lookups bounded, outside the store's session
+            line = f"{line} {netcheck.FOUND_DOWN}"
+    network = kind != "rate_limit" and netcheck.network_failure(line)
     with store_session() as store:
         session = store.get_session(session_id)
         if session is None:
             return None
+        if not network:
+            _forget_network_failure(store, session.id)
         if kind != "rate_limit":
             # Not over a hand-over's mark either (the `rate_limit` branch below
             # keeps it too): an `overloaded` landing while `fleet switch` waits
@@ -4961,12 +5153,15 @@ def hook_stop_failure(
             # (review of #205, fourth round). The feed line still goes out.
             if session.state != HANDOVER_STATE:
                 store.touch_session(session.id, state="waiting")
-            # Kimi refusing a model it retired (K3's): the line names the one to pick.
-            from aisquare.core.agent_adapters import claude_kimi
+            if network:  # after the touch: the line's time is later than the session's last hook
+                _record_network_failure(store, session, line)
+            else:
+                # Kimi refusing a model it retired (K3's): the line names the one to pick.
+                from aisquare.core.agent_adapters import claude_kimi
 
-            fix = claude_kimi.retired_fix(text)
-            said = f"{kind}: {text}" + (f" — {fix}" if fix else "")
-            _emit(store, session.project_id, "turn_failed", said, session_id=session.id)
+                fix = claude_kimi.retired_fix(text)
+                said = line + (f" — {fix}" if fix else "")
+                _emit(store, session.project_id, "turn_failed", said, session_id=session.id)
             refreshed = store.get_session(session.id) or session
             return TurnFailure(refreshed, kind, None)
         if notice is None:

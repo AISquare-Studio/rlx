@@ -140,6 +140,7 @@ def _deliver(
         reads_box=True,
         sleep=clock.sleep,
         monotonic=clock.monotonic,
+        agent="claude",
     )
 
 

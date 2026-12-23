@@ -587,6 +587,80 @@ class PowerSaverPart:
             _log.warning("the service stopped with a power saver tick still running")
 
 
+NET_SECONDS = 5.0
+"""How often the service looks for agents waiting on the network (NR1, :class:`NetPart`): one
+read while none does; the check itself runs at most every ``net_back.CHECK_SECONDS``."""
+
+
+def _in_a_net_worker(run: Callable[[], None]) -> None:
+    threading.Thread(target=run, name="net-back-tick", daemon=True).start()
+
+
+class NetPart:
+    """Agents left waiting by a network outage (NR1): ``net_back.tick_net_back``, which reads
+    whether any agent waits on a turn that failed on the network, checks then whether the API
+    can be found, and types each one's continue once it can. Its record (``dns`` in the
+    status, and ``host``, the API a stale outage remembers as not found) is what the menu bar's
+    *Flush DNS* shows for, and checks again after it. In a worker of its own, as power
+    saver's tick: typing into panes takes seconds, which would hold every other part."""
+
+    name = "net"
+    every = NET_SECONDS
+    first = 0.0
+
+    def __init__(
+        self,
+        tick: Callable[[], object] | None = None,
+        *,
+        start: Callable[[Callable[[], None]], None] = _in_a_net_worker,
+    ) -> None:
+        self._net_tick = tick
+        self._start_a_net_tick = start
+        self._net_idle = threading.Event()
+        self._net_idle.set()
+        self._net_health = PartHealth("ok", "no agent waits on the network")
+
+    def start_part(self) -> None:
+        return None
+
+    def tick_part(self) -> PartHealth:
+        if self._net_idle.is_set():  # only the host's thread starts one: no race to clear it
+            self._net_idle.clear()
+            try:
+                self._start_a_net_tick(self._net_tick_in_its_worker)
+            except Exception:
+                self._net_idle.set()
+                raise
+        return self._net_health
+
+    def _net_tick_in_its_worker(self) -> None:
+        try:
+            self._net_health = self._net_health_now()
+        except Exception as exc:  # the host's own catch is on its thread, not this one
+            _log.exception("the service's network check failed")
+            self._net_health = PartHealth("error", _said(exc))
+        finally:
+            self._net_idle.set()
+
+    def _net_health_now(self) -> PartHealth:
+        from aisquare.services import net_back
+
+        ticked = (self._net_tick or net_back.tick_net_back)()
+        if not isinstance(ticked, net_back.Ticked):
+            return PartHealth("ok", "ticked")
+        record = ticked.record
+        dns = record.state if record is not None and record.open else None
+        # The host a stale outage's words name, for the menu bar's flush to check again.
+        host = record.stale_host if record is not None and record.stale else None
+        extra = {"dns": dns, "host": host, "waiting": ticked.waiting}
+        return PartHealth("ok", ticked.said(), extra=extra)
+
+    def stop_part(self) -> None:
+        """Waits for a tick still running, at most :data:`POWER_SAVER_STOP_WAIT`."""
+        if not self._net_idle.wait(POWER_SAVER_STOP_WAIT):
+            _log.warning("the service stopped with a network tick still running")
+
+
 SWEEP_COMMAND = ("service", "sweep")
 """What :class:`SweepPart` runs in a process of its own: a hidden ``rlx service`` verb, which is
 no feature (``cli.app._NOT_FEATURES``). It ran ``metrics stats``, a counted command, whose
@@ -701,6 +775,7 @@ def default_parts() -> list[Part]:
         UsagePart(),
         NudgePart(),
         PowerSaverPart(),
+        NetPart(),
         RevivePart(),
         SweepPart(),
         ShipPart(),

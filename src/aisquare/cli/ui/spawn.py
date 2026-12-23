@@ -50,9 +50,11 @@ so that choice is honoured rather than replaced by the config.
 **The agent** (``--agent``) is the coding agent the launch starts, and the form
 follows it: the one picked, else the one a spawn of the role (and the Binary typed, and the
 model it names) runs in this project (``fleet.role_agent``), which the field's *(role's: …)*
-names. Only that agent's accounts are offered — a launch refuses another agent's slot, and
-slots are one ladder, so an account preset or picked brings its own agent with it — and only
-its permission controls show: Claude Code's mode, or the sandbox and approval policy
+names. Every agent's accounts are offered, each marked by its agent where they are of more
+than one, and an account preset or picked brings its own agent with it (slots are one
+ladder, and a launch refuses another agent's slot); with native Kimi Code off, only the
+followed agent's, unmarked, as 0.10.5 offered them (KM1). Only the followed agent's
+permission controls show: Claude Code's mode, or the sandbox and approval policy
 of an agent whose permissions are a sandbox (Codex). *Permission* is the one
 ``WRITE:APPROVALS`` value every agent maps to its own flags; chosen, it replaces the
 agent's own controls. What the launch would pass for permission is under them
@@ -192,6 +194,7 @@ from aisquare.cli.ui.attach import (
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.persona_dialogs import ImportPersonaScreen
 from aisquare.cli.ui.sidebar import short_path
+from aisquare.cli.ui.views.accounts import agent_mark, marks_shown
 from aisquare.cli.ui.views.app_settings import (
     APPROVAL_OPTIONS,
     INTENTS,
@@ -205,9 +208,11 @@ from aisquare.core.agent_adapters import (
     DEFAULT_AGENT,
     adapters,
     get_adapter,
+    offered,
     recorded_adapter,
+    requested_adapter,
 )
-from aisquare.core.agent_adapters.types import staged_label
+from aisquare.core.agent_adapters.types import PermissionIntent, staged_label
 from aisquare.core.config import FleetRoleSettings, load_config
 from aisquare.core.personas import Persona
 from aisquare.core.store import store_session
@@ -270,6 +275,48 @@ INTENT_CHOICES: list[tuple[str, str]] = [
     *((intent, intent) for intent in INTENTS),
 ]
 """One value every agent maps to its own flags; chosen, it replaces the agent's own below."""
+
+
+def names_its_modes(agent: str | None) -> bool:
+    """Whether ``agent``'s permission is a mode of its own that it names for each intent
+    (``PermissionArgs.named``: Kimi Code's Always Ask, Ask When Needed, Never Ask), neither
+    Claude Code's modes nor a sandbox: its Permission field offers those (:func:`intent_options`)
+    and Claude Code's *Permission mode* is neither shown nor sent for it (KB3)."""
+    if agent is None:
+        return False
+    try:
+        return get_adapter(agent).permission_args(PermissionIntent(), "coder").named is not None
+    except ValueError:
+        return False
+
+
+def intent_options(
+    agent: str | None, role: str, settings: FleetRoleSettings
+) -> list[tuple[str, str]]:
+    """The Permission field's options for a spawn of ``agent`` as ``role``: every intent
+    (:data:`INTENT_CHOICES`) for an agent that names no mode of its own; for one that does
+    (:func:`names_its_modes`), only the intents it takes, each by its name
+    (``workspace:auto — Ask When Needed (--yolo)``), the role's own named in the first (its
+    setting, else the agent's own for the role, ``AgentAdapter.default_intent``: Kimi Code's
+    ``full:never — Never Ask (--auto)``), so none is offered that its spawn would refuse
+    (Kimi Code's ``workspace:never``)."""
+    if not names_its_modes(agent):
+        return INTENT_CHOICES
+    adapter = get_adapter(agent or DEFAULT_AGENT)
+    named: dict[str, str] = {}
+    for intent in INTENTS:
+        try:
+            granted = adapter.permission_args(PermissionIntent.parse(intent), role)
+        except ValueError:
+            continue  # a mode it has not
+        named[intent] = granted.named or intent
+    own = settings.permission or str(
+        adapter.default_intent(role) or PermissionIntent.for_role(role)
+    )
+    default = f"role default ({own} — {named[own]})" if own in named else "role default"
+    return [(default, ROLE_DEFAULT), *((f"{i} — {name}", i) for i, name in named.items())]
+
+
 SPAWN_SANDBOX_OPTIONS: list[tuple[str, str]] = [
     ("role default", ROLE_DEFAULT),
     *SANDBOX_OPTIONS[1:],
@@ -509,17 +556,25 @@ def account_name(account: ClaudeAccount, statuses: Iterable[ClaudeAccountStatus]
     return accounts_service.display_name(account, identity)
 
 
-def account_choice(status: ClaudeAccountStatus) -> str:
+def account_choice(status: ClaudeAccountStatus, mark: Text | None = None) -> str | Text:
     """``2 · me@example.com``, ``3 · work · w@example.com`` for an aliased one: the slot, then
     who it is as the Accounts page and the target picker name it (Q1), never its built-in
     ``account 2`` (finding 7 of #4295); ``2 · not signed in`` for one signed in as no one. A
     provider's slot names its kind as the add menu does, a beta one with its mark
-    (``4 · Kimi Code (beta)``, ``5 · aws · Amazon Ergo (beta)``: ``AccountProvider.shown``)."""
+    (``4 · Kimi Code (beta)``, ``5 · aws · Amazon Ergo (beta)``: ``AccountProvider.shown``;
+    ``4 · Kimi Code key (beta)`` beside native Kimi Code, whose logins are listed by name).
+
+    With ``mark``, its agent's first, as the Accounts page's rows carry it
+    (``views.accounts.agent_mark``: ``✻  2 · me@example.com``, ``>_ 5 · w@example.com``): for a
+    list of more than one agent's accounts. The agent's name would not fit: at 80 columns the
+    field is 36 cells, and ``Claude Code · 2 ·`` before an email wrapped it onto two lines."""
     who = status.identity.email if status.identity is not None else "not signed in"
     if status.identity is not None and status.provider is not None:
         who = status.provider.shown
     named = [status.account.alias, who] if status.account.alias else [who]
-    return " · ".join([str(status.account.slot), *named])
+    plain = " · ".join([str(status.account.slot), *named])
+    # Appended as data, never markup: an alias and an email are the user's.
+    return plain if mark is None else Text.assemble(mark, " ", plain)
 
 
 def persona_choice(persona: Persona) -> str:
@@ -557,10 +612,31 @@ def start_captain(kwargs: dict[str, Any]) -> fleet_service.SpawnReceipt:
 
 
 def source_choice(status: FleetAgentStatus) -> str:
-    """One teammate in *Continue from*: its label, state, role, task and account."""
+    """One teammate in *Continue from*: its label, state, role, task and account; and, for one
+    whose agent's experimental switch is off, that it is (``· Kimi Code is off
+    (experimental)``, the words a role bound to it gets in the Attach picker)."""
     agent = status.agent
     slot = f"slot {agent.account_slot}" if agent.account_slot is not None else "this shell's"
-    return f"{agent.label} · {status.state} · {agent.role} · {agent.task_id or 'no task'} · {slot}"
+    adapter = recorded_adapter(agent.agent)
+    off = (
+        f" · {adapter.label} is off (experimental)"
+        if adapter is not None and not offered(adapter.id)
+        else ""
+    )
+    task = agent.task_id or "no task"
+    return f"{agent.label} · {status.state} · {agent.role} · {task} · {slot}{off}"
+
+
+def source_refused(status: FleetAgentStatus) -> str | None:
+    """Why no hand-off starts from this teammate, or ``None`` for one that may: its agent is
+    one this install does not offer, so the Agent field has no such option to show. For an
+    agent whose experimental switch is off, the registry's own refusal, with how to turn it
+    on (``experimental.kimi_off``); for one this build does not know, the registry's too."""
+    try:
+        requested_adapter(status.agent.agent or DEFAULT_AGENT)
+    except ValueError as exc:
+        return str(exc)
+    return None
 
 
 def hand_off(
@@ -716,8 +792,11 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         self._account_statuses: list[ClaudeAccountStatus] = []
         self._agents_offered: list[tuple[str, str]] = []
         """What the Agent field offers now (:meth:`_follow_agent`)."""
-        self._accounts_offered: list[tuple[str, str]] = []
+        self._accounts_offered: list[tuple[str | Text, str]] = []
         """What the Account field offers now (:meth:`_offer_accounts`)."""
+        self._intents_offered: list[tuple[str, str]] = INTENT_CHOICES
+        """What the Permission field offers now: Claude Code's intents, or the agent's own
+        names for those it takes (:meth:`_offer_intents`)."""
         self._personas, self._personas_unavailable = self._read_personas()
         self._persona_touched = persona is not None
         """A preset or a pick: from then on the persona no longer follows the role."""
@@ -1017,20 +1096,38 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
 
     def _account_options(
         self, statuses: Iterable[ClaudeAccountStatus], agent: str | None
-    ) -> list[tuple[str, str]]:
-        """What the spawn runs on with no account (:attr:`_default_label`), then ``agent``'s
-        slots: a launch refuses another agent's. None of them while the agent is being asked."""
-        listed = list(statuses)
+    ) -> list[tuple[str | Text, str]]:
+        """What the spawn runs on with no account (:attr:`_default_label`), then every agent's
+        slots, each marked by its agent where they are of more than one
+        (``views.accounts.marks_shown``, the Accounts page's rule): the one picked brings its
+        agent (:meth:`_account_changed`). Only ``agent``'s were listed, and an account of
+        another agent's could not be found from a role whose agent it is not. None of an
+        agent this install does not offer: Kimi Code's while its
+        experimental switch is off. ``agent`` still decides whether a preset belongs.
+
+        Every agent's came with native Kimi Code: while it is off, only ``agent``'s, unmarked,
+        as 0.10.5 lists them (KM1), none while the agent is being asked."""
+        every = experimental.kimi_enabled()
+        listed = [status for status in statuses if offered(status.account.agent)]
         accounts = [status.account for status in listed]
-        options = [(self._default_label, THIS_SHELL)] + [
-            # `codex:5` where two agents' accounts hold 5, which a bare 5 is refused for (#100)
-            (account_choice(status), accounts_core.ref_among(status.account, accounts))
+        marked, dark = every and marks_shown(listed), self.app.current_theme.dark
+        options: list[tuple[str | Text, str]] = [(self._default_label, THIS_SHELL)]
+        options += [
+            (
+                account_choice(status, agent_mark(status.account.agent, dark) if marked else None),
+                # `codex:5` where two agents' accounts hold 5, which a bare 5 is refused for
+                # (#100)
+                accounts_core.ref_among(status.account, accounts),
+            )
             for status in listed
-            if agent is not None and status.account.agent == agent
+            if every or (agent is not None and status.account.agent == agent)
         ]
         preset = self._preset_account
+        qualified = accounts_core.qualified_slot(preset or "")
+        preset_off = qualified is not None and not offered(qualified[0])
         if (
             preset
+            and not preset_off
             and preset not in {value for _, value in options}
             and (agent is None or self._slot_agent(preset) in (None, agent))
         ):
@@ -1571,8 +1668,8 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
 
     def _follow_agent(self) -> None:
         """Offer what fits the agent the launch starts: the role's agent named in the Agent
-        field, that agent's binary under Binary, its accounts, its permission controls, and
-        the line of what it would be passed for permission."""
+        field, that agent's binary under Binary, every agent's accounts, its permission
+        controls, and the line of what it would be passed for permission."""
         role, binary = self._role, self.query_one("#spawn-binary", Input).value.strip()
         field = self.query_one("#spawn-agent", Select)
         picked = self._value_of("#spawn-agent")
@@ -1608,10 +1705,13 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         if self._default_key != self._default_inputs():
             self._read_default()  # the no-account option is the agent's own pick
         sandboxed = self._sandboxed(agent)
+        self._offer_intents(agent)
         # One value for every agent replaces the agent's own words, which then hide. The
-        # captain is started by ``brain.start``, which takes a permission and no sandbox.
+        # captain is started by ``brain.start``, which takes a permission and no sandbox. An
+        # agent whose modes are named in the Permission field has no other words of its own.
         intent = self._value_of("#spawn-intent")
-        self.query_one("#spawn-permission-row").display = not sandboxed and not intent
+        claude_modes = not sandboxed and not names_its_modes(agent)
+        self.query_one("#spawn-permission-row").display = claude_modes and not intent
         own = sandboxed and not intent and not self._captain
         self.query_one("#spawn-sandbox-row").display = own
         self.query_one("#spawn-approval-row").display = own
@@ -1635,27 +1735,61 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             Text(f"  {self._role} → {PICKING}", style="dim")
         )
 
+    def _offer_intents(self, agent: str) -> None:
+        """``agent``'s intents in the Permission field (:func:`intent_options`); one chosen
+        that it does not take goes back to the role's default."""
+        select = self.query_one("#spawn-intent", Select)
+        options = intent_options(agent, self._role, self._defaults(self._role))
+        if options == self._intents_offered:
+            return
+        self._intents_offered = options
+        current = select.value
+        with self.prevent(Select.Changed):
+            select.set_options(options)
+            select.value = current if current in {v for _, v in options} else ROLE_DEFAULT
+            select.mutate_reactive(type(select).value)
+
     def _offer_accounts(self, agent: str | None) -> None:
-        """``agent``'s accounts in the Account field; one shown that is not among them goes
-        back to ``(this shell's)``."""
+        """Every agent's accounts in the Account field. A slot from another agent than the
+        one just picked goes back to the default; picking the slot itself switches Agent."""
         select = self.query_one("#spawn-account", Select)
         options = self._account_options(self._account_statuses, agent)
-        if options == self._accounts_offered:
+        current = select.value
+        current_agent = self._slot_agent(current) if isinstance(current, str) else None
+        keep = current in {value for _, value in options} and (
+            agent is None or current == THIS_SHELL or current_agent in (None, agent)
+        )
+        if options == self._accounts_offered and keep:
             return
         self._accounts_offered = options
-        current = select.value
         select.set_options(options)
-        select.value = current if current in {value for _, value in options} else THIS_SHELL
+        select.value = current if keep else THIS_SHELL
         if select.value == THIS_SHELL:
             # The same value set again redraws nothing: the closed field kept the old label.
             select.mutate_reactive(type(select).value)
+
+    @on(Select.Changed, "#spawn-account")
+    def _account_changed(self) -> None:
+        """An account picked brings its agent with it, as a target picker's account does: the
+        Agent field moves to the agent whose account it is. Not where the form follows that
+        agent already: the role's own stays the role's, and is sent as no agent."""
+        account = self._value_of("#spawn-account")
+        owner = self._slot_agent(account) if account else None
+        followed = self._value_of("#spawn-agent") or self._agent_shown
+        if owner is not None and owner != followed:
+            self.query_one("#spawn-agent", Select).value = owner
 
     def _paint_launch(self, agent: str, sandboxed: bool) -> None:
         """What ``agent`` would be passed for permission (``app_settings.launch_line``): the
         role's settings, with what this form chose over them, as ``fleet spawn`` takes it."""
         settings = self._defaults(self._role)
         intent = self._value_of("#spawn-intent")
-        mode = self._value_of("#spawn-permission")
+        # Claude Code's mode, hidden and never sent for an agent that names its own.
+        mode = (
+            settings.permission_mode
+            if names_its_modes(agent)
+            else self._value_of("#spawn-permission")
+        )
         sandbox = self._value_of("#spawn-sandbox") if sandboxed else ""
         approval = self._value_of("#spawn-approval") if sandboxed else ""
         overrides: dict[str, object] = {
@@ -2055,6 +2189,13 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         """
         chosen = event.value if isinstance(event.value, str) else NO_SOURCE
         source = next((s for s in self._sources if s.agent.id == chosen), None)
+        refused = source_refused(source) if source is not None else None
+        if refused is not None:
+            # No hand-off from it: the field goes back to (none), and the note says why.
+            source = None
+            with self.prevent(Select.Changed):
+                self.query_one("#spawn-from", Select).value = NO_SOURCE
+        self._note("#spawn-from-note", refused or self._sources_unavailable, style="dim")
         if source is self._source:
             return
         if self._source is None:
@@ -2079,7 +2220,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
 
     def _prefill_from(self, source: FleetAgentStatus) -> None:
         """Role, Account and Persona from the teammate, all still editable (the owner's call),
-        and its agent, whose accounts the Account field then offers.
+        and its agent; the Account field keeps every agent's accounts on offer.
 
         The persona is marked chosen, so the role's own change handler, which runs after
         this, does not replace it with the role's default. All three from EVERY teammate:
@@ -2528,7 +2669,8 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         remote = self.query_one("#spawn-remote", Switch).value
         remote_shown = self.query_one("#spawn-remote-row").display
         prompt = self.query_one("#spawn-prompt", TextArea).text
-        sandboxed = self._sandboxed(self.launch_agent() or DEFAULT_AGENT)
+        launched = self.launch_agent() or DEFAULT_AGENT
+        sandboxed = self._sandboxed(launched)
         # One value for every agent, as `fleet spawn --permission-mode WRITE:APPROVALS`
         # takes it; else the agent's own words: the mode for Claude Code, the sandbox and
         # the approval policy for an agent whose permission is a sandbox (Codex). Another
@@ -2539,8 +2681,13 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         permission_mode: str | None = None
         if intent:
             permission_mode = intent
-        elif not sandboxed and mode != defaults.permission_mode and isinstance(mode, str):
-            permission_mode = mode
+        elif (
+            not sandboxed
+            and not names_its_modes(launched)
+            and mode != defaults.permission_mode
+            and isinstance(mode, str)
+        ):
+            permission_mode = mode  # Claude Code's own (an agent naming its modes has none)
         chosen = self._persona_value()
         persona: str | None = chosen
         if not self._persona_touched or (

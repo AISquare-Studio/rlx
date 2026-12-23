@@ -30,6 +30,7 @@ from aisquare.cli.ui.views.accounts import AccountsView
 from aisquare.cli.ui.views.project import ProjectView
 from aisquare.cli.ui.views.settings_hub import SettingsHubView
 from aisquare.core import program
+from aisquare.core.claude_accounts import account_agents_named
 from aisquare.models import SharingStatus
 from aisquare.services import iam
 from tests.projects import add_project
@@ -117,7 +118,7 @@ async def _sweep(pilot: Pilot[None], root: Path) -> dict[str, set[str]]:
     await settle_page(app)
     seen["settings"] = _found(app)  # with what its panel says of each link (SettingRow.help)
     # App settings last: its 800 widgets stay in the app, and slow every page opened after it.
-    stems = [stem for stem, _label, _about in settings_hub.LINKS]
+    stems = [stem for stem, _label, _about in settings_hub.links()]
     for stem in sorted(stems, key=lambda stem: stem in ("app-settings", "experimental")):
         await pilot.click(app.query_one(SettingsRow))
         await settle_page(app)
@@ -189,7 +190,7 @@ def test_no_screen_shows_the_login(
     seen = _swept(size, tmp_path, monkeypatch)
 
     assert {page: found for page, found in seen.items() if found} == {}
-    pages = len(settings_hub.LINKS) + len(ProjectView.TAB_IDS)
+    pages = len(settings_hub.links()) + len(ProjectView.TAB_IDS)
     assert len(seen) == pages + 10, "every page, menu and box was opened"
 
 
@@ -202,7 +203,7 @@ def test_the_same_look_finds_the_login_everywhere_it_is_while_it_is_shown(
     none. The hub's line is there from its first showing, the page's from when it is opened."""
     seen = _swept((80, 24), tmp_path, monkeypatch)
 
-    hub = "the AISquare sign-in and the Claude Code and Codex accounts"
+    hub = f"the AISquare sign-in and the {account_agents_named('and')} accounts"
     assert seen["start"] == seen["welcome"] == set()
     assert hub in seen["settings"]
     page = {"#aisquare-status", "#aisquare-credits", "#aisquare-sign-in", "#aisquare-sign-out"}
@@ -278,9 +279,35 @@ def test_the_hubs_accounts_line_names_the_sign_in_only_while_it_is_shown(
             await settle_page(app)
             return app.query_one(SettingsHubView).query_one("#hub-accounts-row", SettingRow).help
 
-    assert asyncio.run(run()) == "the Claude Code and Codex accounts"
+    agents = f"the {account_agents_named('and')} accounts"  # with Kimi Code's, while it is on
+    assert asyncio.run(run()) == agents
     monkeypatch.setattr(tui_login, "TUI_LOGIN", True)
-    assert asyncio.run(run()) == "the AISquare sign-in and the Claude Code and Codex accounts"
+    assert asyncio.run(run()) == f"the AISquare sign-in and {agents}"
+
+
+@pytest.mark.parametrize("kimi_on", [False, True])
+@pytest.mark.parametrize("login_shown", [False, True])
+def test_the_hubs_accounts_line_follows_kimi_codes_switch_and_the_logins_each_its_own(
+    tui_login_off: None, monkeypatch: pytest.MonkeyPatch, kimi_on: bool, login_shown: bool
+) -> None:
+    """Two switches meet in one line (native Kimi Code's, KM1; the login's, LG1): it names
+    Kimi Code's accounts while that agent is on, and the AISquare sign-in while the app shows
+    it, each whatever the other says, as the hub draws it."""
+    monkeypatch.setenv("AISQUARE_EXPERIMENTAL_KIMI", "1" if kimi_on else "0")
+    monkeypatch.setattr(tui_login, "TUI_LOGIN", login_shown)
+
+    async def run() -> str:
+        app = FleetApp(refresh_seconds=3600, doctor=lambda: [])
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle_page(app)
+            await pilot.click(app.query_one(SettingsRow))
+            await settle_page(app)
+            return app.query_one(SettingsHubView).query_one("#hub-accounts-row", SettingRow).help
+
+    line = asyncio.run(run())
+    assert ("Kimi Code" in line) is kimi_on, line
+    assert ("AISquare sign-in" in line) is login_shown, line
+    assert "Claude Code" in line and "Codex" in line, line
 
 
 def test_sharing_says_what_is_linked_and_never_to_sign_in(tui_login_off: None) -> None:

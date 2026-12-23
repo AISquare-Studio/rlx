@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import pytest
+from rich.text import Text
 from textual.color import Color, rgb_to_lab
 from textual.geometry import Region
 from textual.pilot import Pilot
@@ -43,8 +44,10 @@ from aisquare.cli.ui.sidebar import (
     SettingsRow,
     StatusLine,
     UpdateRow,
+    accounts_dot,
     headroom_dot,
     status_line_text,
+    status_line_tooltip,
 )
 from aisquare.cli.ui.views import personas_tab, tmux_page
 from aisquare.cli.ui.views.app_settings import (
@@ -58,11 +61,12 @@ from aisquare.cli.ui.views.settings_captain import CaptainToggle, ExperimentalSe
 from aisquare.cli.ui.views.settings_hub import (
     DOCTOR_FOUND,
     FLEET_ABOUT,
-    LINKS,
     SettingsHubView,
 )
+from aisquare.cli.ui.views.settings_hub import links as hub_links
 from aisquare.cli.ui.views.tmux_page import ConfirmPaneScreen, TmuxView
 from aisquare.core import claude_accounts as core
+from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.store import store_session
 from aisquare.core.version import __version__
 from aisquare.models import (
@@ -393,7 +397,9 @@ def test_the_hub_is_titled_settings_and_says_what_each_link_opens() -> None:
                 await settle_page(app)
                 said.append(panel.said)
         # Remote's link shows only while Remote is on (#46).
-        shown = [about for stem, _l, about in LINKS if hub.query_one(f"#hub-{stem}-row").display]
+        shown = [
+            about for stem, _l, about in hub_links() if hub.query_one(f"#hub-{stem}-row").display
+        ]
         drawn = [
             _shown(line)
             for line in hub.query(Static).results(Static)
@@ -579,7 +585,7 @@ def test_the_usage_link_names_no_agent() -> None:
     hub's line for the page names none (review r28 of #113, n4)."""
     from aisquare.core.agent_adapters import adapters
 
-    [about] = [about for stem, _label, about in LINKS if stem == "usage-stats"]
+    [about] = [about for stem, _label, about in hub_links() if stem == "usage-stats"]
 
     assert not [adapter.label for adapter in adapters() if adapter.label in about]
     assert "sessions" in about
@@ -767,15 +773,16 @@ def test_the_doctor_page_names_the_project_its_checks_are_about(
         "a-login-due-but-not-every",
     ],
 )
-def test_the_claude_dot_follows_the_headroom_level(
+def test_the_dot_follows_the_headroom_level(
     summary: HeadroomSummary | None, dot: str, colour: str
 ) -> None:
     assert headroom_dot(summary) == (dot, colour)
     text = status_line_text(summary)
     assert text.plain.startswith(dot)
     if summary is not None:
-        accounts = "account" if summary.usable == 1 else "accounts"
-        assert f"Claude: {summary.usable} {accounts}" in text.plain  # in words (Q8)
+        assert f"Accounts: {summary.usable}" in text.plain  # in words (Q8), one count
+    else:
+        assert text.plain == f"{dot} Accounts", "before the first reading, the word alone"
 
 
 @pytest.mark.parametrize("width", [38, 45, 60, 90, 200])
@@ -832,7 +839,7 @@ def test_the_sidebar_names_no_aisquare_and_the_accounts_page_has_the_sign_in(
             return await go(pilot)
 
     sidebar, line, page = asyncio.run(run())
-    assert line and line[0].startswith("● Claude: 3 accounts"), line  # its first cell, no gap
+    assert line and line[0].startswith("● Accounts: 3"), line  # its first cell, no gap
     assert not [row for row in sidebar if "aisquare" in row.lower()], sidebar
     said = {
         "signed in": "✓ Signed in as me@aisquare.studio",
@@ -842,11 +849,12 @@ def test_the_sidebar_names_no_aisquare_and_the_accounts_page_has_the_sign_in(
     assert page.startswith(said[aisquare]), page
 
 
-def test_the_help_legend_of_the_line_names_no_aisquare_and_starts_codex_unindented() -> None:
+def test_the_help_legend_of_the_line_names_no_aisquare_and_is_the_line_as_drawn() -> None:
     """R21: the ``?`` help's legend of the line under *⚙ Settings* reads as the line does. Its
-    ``● aisquare  green signed in · red signed out · grey not known`` row went with the dot, and
-    the other agents' row starts in the claude row's column, as their line does in the sidebar
-    (it was indented to sit under the AISquare dot)."""
+    ``● aisquare  green signed in · red signed out · grey not known`` row went with the dot. The
+    line is one line for every agent's accounts now, and the legend
+    shows it each way, drawn by the line's own function: one agent's accounts, two agents'
+    with each one's own figure under its mark, and their counts alone."""
     text = HelpScreen("f12").keys_text().plain
     legend = text[
         text.index(f"The line under {icons.SETTINGS_NAME}") : text.index("Esc closes this")
@@ -854,14 +862,17 @@ def test_the_help_legend_of_the_line_names_no_aisquare_and_starts_codex_unindent
     assert "aisquare" not in legend.lower(), legend
     agents = [row for row in legend.splitlines() if row.lstrip().startswith("● ") and ": " in row]
     # In the line's own words (Q8), each starting in the same column.
-    assert agents == ["  ● Claude: 3 accounts · 58% left", "  ● Codex: 1 account · 70% left"], (
-        legend
-    )
+    assert agents == [
+        "  ● Accounts: 3 · 58% left",
+        "  ● Accounts: ✻3 58% >_1 70%",
+        "  ● Accounts: ✻3 >_1",
+    ], legend
+    assert "never one figure for two agents' quotas" in " ".join(legend.split()), legend
 
 
 def test_a_login_due_puts_a_warning_on_the_line() -> None:
     due = HeadroomSummary(level="fair", percent_left=30.0, usable=1, needs_login=1)
-    assert status_line_text(due).plain == "● Claude: 1 account · 30% left ⚠"
+    assert status_line_text(due).plain == "● Accounts: 1 · 30% left ⚠"
     assert "⚠" not in status_line_text(GOOD).plain
 
 
@@ -869,7 +880,8 @@ def test_a_login_due_keeps_its_warning_in_the_cells_the_line_has() -> None:
     """Review of #357: in the 16 cells the AISquare dot left of the sidebar's 28,
     ``2x claude 58% ⚠`` was painted ``2x claude 58%…``: the warning, the one thing to do,
     went under the ellipsis. The figure gives way where both do not fit; where they do, both
-    show, as in the sidebar's 28 cells now the line has them all (R21)."""
+    show, as in the sidebar's 28 cells now the line has them all (R21), `` left`` too since
+    the line is ``● Accounts: 2`` and no longer ``● Claude: 2 accounts``."""
     due = {
         left: HeadroomSummary(level="good", percent_left=left, usable=2, needs_login=1)
         for left in (58.0, 3.0)
@@ -890,18 +902,18 @@ def test_a_login_due_keeps_its_warning_in_the_cells_the_line_has() -> None:
             painted.append(composited_text(app, line)[line.gutter.left :].rstrip())
         return painted
 
-    # The sidebar's 28 cells: " left" gives way, the figure and the ⚠ stay (Q8's words).
+    # The sidebar's 28 cells hold the whole line: the figure, " left" and the ⚠ (Q8's words).
     assert _drive(go) == [
-        "● Claude: 2 accounts · 58% ⚠",
-        "● Claude: 2 accounts · 3% ⚠",
-        "● Claude: 9 accounts · 100%",
+        "● Accounts: 2 · 58% left ⚠",
+        "● Accounts: 2 · 3% left ⚠",
+        "● Accounts: 9 · 100% left",
     ]
-    narrow = {left: status_line_text(due[left], width=27).plain for left in due}
-    assert narrow == {58.0: "● Claude: 2 accounts ⚠", 3.0: "● Claude: 2 accounts · 3% ⚠"}
-    wide = status_line_text(due[58.0], width=28)
-    assert wide.plain == "● Claude: 2 accounts · 58% ⚠", "with room, both"
-    widest = status_line_text(due[58.0], width=33)
-    assert widest.plain == "● Claude: 2 accounts · 58% left ⚠", "with more, the word too"
+    narrow = {left: status_line_text(due[left], width=20).plain for left in due}
+    assert narrow == {58.0: "● Accounts: 2 ⚠", 3.0: "● Accounts: 2 · 3% ⚠"}
+    wide = status_line_text(due[58.0], width=21)
+    assert wide.plain == "● Accounts: 2 · 58% ⚠", "with room, both"
+    widest = status_line_text(due[58.0], width=26)
+    assert widest.plain == "● Accounts: 2 · 58% left ⚠", "with more, the word too"
 
 
 def test_the_line_paints_the_injected_headroom() -> None:
@@ -910,7 +922,75 @@ def test_the_line_paints_the_injected_headroom() -> None:
     async def go(pilot: Pilot[None]) -> str:
         return _shown(_app(pilot).query_one(StatusLine))
 
-    assert _drive(go, headroom=lambda accounts: critical) == "● Claude: 2 accounts · 3% ⚠"
+    assert _drive(go, headroom=lambda accounts: critical) == "● Accounts: 2 · 3% left ⚠"
+
+
+# --- native Kimi Code off: the line and its legend as 0.10.5 drew them (KM1) ------------------
+
+KIMI_SWITCH = "AISQUARE_EXPERIMENTAL_KIMI"
+CODEX_LINE = AgentHeadroom("codex", HeadroomSummary(level="good", percent_left=70.0, usable=1))
+
+
+def test_off_the_line_is_a_line_an_agent_word_for_word_as_in_0105() -> None:
+    """The one line came with native Kimi Code. ``one_line`` off, the function draws 0.10.5's
+    lines: an agent's dot, name, count and share left, a line each, and in the cells it has
+    `` left`` gives way, then the figure, never the ``⚠``."""
+    due = HeadroomSummary(level="good", percent_left=58.0, usable=2, needs_login=1)
+    assert (
+        status_line_text(GOOD, more=[CODEX_LINE], one_line=False).plain
+        == "● Claude: 3 accounts · 80% left\n● Codex: 1 account · 70% left"
+    )
+    assert status_line_text(due, one_line=False, width=33).plain == (
+        "● Claude: 2 accounts · 58% left ⚠"
+    )
+    assert status_line_text(due, one_line=False, width=28).plain == "● Claude: 2 accounts · 58% ⚠"
+    assert status_line_text(due, one_line=False, width=27).plain == "● Claude: 2 accounts ⚠"
+    assert status_line_text(None, one_line=False).plain == "● Claude"
+    assert status_line_text(GOOD, more=[CODEX_LINE]).plain.startswith("● Accounts: ")
+
+
+@pytest.mark.parametrize("on", [False, True], ids=["off", "on"])
+def test_the_sidebar_line_and_its_hover_follow_the_switch(
+    on: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off, the sidebar's line is 0.10.5's, a line an agent, with no hover; on, the one line
+    and its hover. Read as drawn, from the line's own widget."""
+    monkeypatch.setenv(KIMI_SWITCH, "1" if on else "0")
+
+    async def go(pilot: Pilot[None]) -> tuple[str, str | None]:
+        app = _app(pilot)
+        await to_the_sidebar(app)
+        app.sidebar.show_headroom(GOOD, more=[CODEX_LINE])
+        await pilot.pause()
+        line = app.query_one(StatusLine)
+        tip = line.tooltip
+        return _shown(line), None if tip is None else str(tip)
+
+    shown, tip = _drive(go)
+    if on:
+        assert shown.startswith("● Accounts: ") and "\n" not in shown, shown
+        assert tip is not None and tip.startswith("Claude Code: 3 accounts, 80% left"), tip
+    else:  # in the sidebar's 28 cells, `` left`` gives way, as in 0.10.5
+        assert shown == "● Claude: 3 accounts · 80%\n● Codex: 1 account · 70%"
+        assert tip is None
+
+
+@pytest.mark.parametrize("on", [False, True], ids=["off", "on"])
+def test_the_help_legend_follows_the_switch(on: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ``?`` help's legend of the line reads as the line does: 0.10.5's two rows off, the
+    one line's three on."""
+    monkeypatch.setenv(KIMI_SWITCH, "1" if on else "0")
+    text = HelpScreen("f12").keys_text().plain
+    legend = text[
+        text.index(f"The line under {icons.SETTINGS_NAME}") : text.index("Esc closes this")
+    ]
+    rows = [row for row in legend.splitlines() if row.lstrip().startswith("● ") and ": " in row]
+    if on:
+        assert [row.split(":")[0] for row in rows] == ["  ● Accounts"] * 3, legend
+        assert "~58%" in legend
+    else:
+        assert rows == ["  ● Claude: 3 accounts · 58% left", "  ● Codex: 1 account · 70% left"]
+        assert "~58%" not in legend and "under its mark" not in legend
 
 
 def _delta_e(one: Color, other: Color) -> float:
@@ -1041,7 +1121,7 @@ def test_a_signed_out_account_puts_a_warning_on_the_line(
     )
     # Slot 1 signed out, slot 2 good: the 60% and the ⚠, in the sidebar's 28 cells now no
     # AISquare dot takes 12 of them (R21; the figure gives way where both do not fit, #357).
-    assert line == "● Claude: 1 account · 60% ⚠", line
+    assert line == "● Accounts: 1 · 60% left ⚠", line
     assert headroom is not None and headroom.needs_login == 1 and headroom.usable == 1
     assert headroom.percent_left == 60.0
     assert calls == [good.slot], "only the signed-in slot was asked"
@@ -1058,7 +1138,7 @@ def test_every_account_signed_out_is_a_red_dot_and_a_warning_not_grey(fake_home:
     line, dot = _drive(
         go, headroom=accounts_service.read_fleet_headroom, accounts=accounts_service.overview
     )
-    assert line.endswith("● Claude: 0 accounts ⚠"), line
+    assert line.endswith("● Accounts: 0 ⚠"), line
     assert dot == ("●", RED)  # every enabled account needs a login
 
 
@@ -1110,7 +1190,7 @@ def test_an_unreachable_main_account_beside_a_signed_out_spare_is_grey_with_a_wa
     line, dot = _drive(
         go, headroom=accounts_service.read_fleet_headroom, accounts=accounts_service.overview
     )
-    assert line.endswith("● Claude: 0 accounts ⚠"), line
+    assert line.endswith("● Accounts: 0 ⚠"), line
     assert dot == ("●", "grey50")
 
 
@@ -1171,19 +1251,91 @@ def _codex(slot: int, email: str | None, *, signed_in: bool | None = None) -> Cl
     return status.model_copy(update={"account": account, "label": core.label(account)})
 
 
-def test_another_agents_accounts_have_a_dot_of_their_own_under_the_first() -> None:
+def test_every_agents_accounts_are_one_line_each_agent_with_its_own_count_and_figure() -> None:
+    """Every agent's accounts on one line, with a mark an agent where there is room, else one
+    count of every account. It was a line an agent, ``● Claude: 3 accounts · 80% left`` over
+    ``● Codex: 1 account · 10% left ⚠``.
+
+    One line, and no figure that blends two agents' quotas: three
+    Claude Code accounts at 80 % and one Codex account at 10 % are never "62 %". Each agent
+    keeps its own count and its own figure, in its own band's colour, under its own mark in
+    its own colour; the ⚠ is for the Codex slot that is signed out. In less room the figures
+    give way to the counts alone, then the marks to the one count, never the ⚠."""
     codex = HeadroomSummary(level="low", percent_left=10.0, usable=1, needs_login=1)
-    text = status_line_text(GOOD, more=[AgentHeadroom("codex", codex)])
-    # Each agent's line carries its share left beside the count (#287): 80 % of Claude Code's,
-    # 10 % of Codex's, whose signed-out slot is the ⚠.
-    assert text.plain == ("● Claude: 3 accounts · 80% left\n● Codex: 1 account · 10% left ⚠")
-    assert status_line_text(GOOD).plain == "● Claude: 3 accounts · 80% left", "alone"
+    more = [AgentHeadroom("codex", codex)]
+    text = status_line_text(GOOD, more=more)
+    assert text.plain == "● Accounts: ✻3 80% >_1 10% ⚠"
+    assert "\n" not in text.plain, "one line, however many agents have accounts"
+    styled = {text.plain[span.start : span.end]: str(span.style) for span in text.spans}
+    claude, other = get_adapter("claude-code").mark, get_adapter("codex").mark
+    assert claude is not None and other is not None
+    assert (styled["✻"], styled[">_"]) == (claude.colour(True), other.colour(True))
+    # Each figure in its own agent's band, and the dot in the band of the least room left.
+    assert (styled["80%"], styled["10%"]) == (headroom_dot(GOOD)[1], headroom_dot(codex)[1])
+    assert styled["● "] == headroom_dot(codex)[1]
+    light = status_line_text(GOOD, more=more, dark=False)
+    assert claude.colour(False) in {str(span.style) for span in light.spans}
+    fitted = {
+        width: status_line_text(GOOD, more=more, width=width).plain for width in range(15, 33)
+    }
+    assert fitted[32] == fitted[28] == "● Accounts: ✻3 80% >_1 10% ⚠"
+    assert fitted[27] == fitted[20] == "● Accounts: ✻3 >_1 ⚠", "the figures give way first"
+    assert fitted[19] == fitted[15] == "● Accounts: 4 ⚠", "then the marks, never the ⚠"
+    assert all(Text(line).cell_len <= width for width, line in fitted.items()), fitted
+    assert not [line for line in fitted.values() if "62%" in line], "never a blended figure"
+    # Display ▸ Agent marks off: a figure with no mark beside it would be nobody's.
+    assert status_line_text(GOOD, more=more, marks=False).plain == "● Accounts: 4 ⚠"
+    assert status_line_text(GOOD).plain == "● Accounts: 3 · 80% left", "one agent's, in words"
+    # An agent with no mark of its own (a later release's): the one count.
+    unmarked = [AgentHeadroom("an-agent-of-a-later-release", codex)]
+    assert status_line_text(GOOD, more=unmarked).plain == "● Accounts: 4 ⚠"
+    # An agent nothing was read of has its count and no figure; the others keep theirs.
+    unread = [AgentHeadroom("codex", HeadroomSummary(level="unknown"))]
+    assert status_line_text(GOOD, more=unread).plain == "● Accounts: ✻3 80% >_0"
+    # An old figure (an expired token's last reading) is drawn as one, in the words' tone.
+    old = HeadroomSummary(level="good", percent_left=97.0, usable=2, stale=2)
+    aged = status_line_text(GOOD, more=[AgentHeadroom("kimi", old)])
+    assert aged.plain == "● Accounts: ✻3 80% ⬢2 ~97%"
+    styled = {aged.plain[span.start : span.end]: str(span.style) for span in aged.spans}
+    assert styled["~97%"] == styled["Accounts:"] != styled["80%"]
+    alone = status_line_text(old, name="kimi", width=28)
+    assert alone.plain == "● Accounts: 2 · ~97% left"
 
 
-def test_the_status_line_reads_and_names_the_codex_accounts_apart_from_claudes() -> None:
+def test_the_one_dot_is_the_agents_with_the_least_room_left() -> None:
+    """One dot for every agent's accounts, and no mean across them: it is the band of the
+    agent whose accounts have the least room, the one whose agents stop first. An agent
+    nothing was read of does not grey it; with nothing read of any, it is grey."""
+    good = HeadroomSummary(level="good", percent_left=80.0, usable=6)
+    low = HeadroomSummary(level="low", percent_left=10.0, usable=1)
+    unread = HeadroomSummary(level="unknown")
+    assert accounts_dot([good]) == headroom_dot(good)
+    assert accounts_dot([good, low]) == accounts_dot([low, good]) == headroom_dot(low)
+    assert accounts_dot([good, unread]) == headroom_dot(good)
+    assert accounts_dot([unread, unread]) == accounts_dot([]) == headroom_dot(None)
+    gone = HeadroomSummary(level="empty", needs_login=1)
+    assert accounts_dot([gone, gone], every_needs_login=True) == ("●", RED)
+    assert accounts_dot([gone, good], every_needs_login=True) == headroom_dot(good)
+
+
+def test_the_hover_says_each_agents_accounts_and_figure_in_words() -> None:
+    """What the line says under marks, and only where it fits, the hover says in words; an
+    old figure as one."""
+    codex = HeadroomSummary(level="low", percent_left=10.0, usable=1)
+    old = HeadroomSummary(level="good", percent_left=97.0, usable=2, stale=1)
+    more = [AgentHeadroom("codex", codex), AgentHeadroom("kimi", old)]
+    assert status_line_tooltip(GOOD, None, more) == (
+        "Claude Code: 3 accounts, 80% left · Codex: 1 account, 10% left · "
+        "Kimi Code: 2 accounts, about 97% left when last read. Click to open Accounts."
+    )
+    assert status_line_tooltip(GOOD, None, []) == "Click to open Accounts."
+    assert status_line_tooltip(None, None, []) == "Click to open Accounts."
+
+
+def test_the_status_line_reads_the_codex_accounts_apart_and_counts_them_with_claudes() -> None:
     """The dot was the Claude accounts' alone, and nothing on the sidebar named a Codex
-    account: each agent's accounts are read apart (a Codex account's room is nothing to a
-    Claude Code agent) and get a dot of their own, the signed-out Codex slot its ⚠."""
+    account: each agent's accounts are read apart (its usage is its own to ask for) and
+    counted in the one line under its mark, the signed-out Codex slot its ⚠."""
     asked: list[list[tuple[str, int]]] = []
     claude = HeadroomSummary(level="fair", percent_left=40.0, usable=1)
     codex = HeadroomSummary(level="good", percent_left=70.0, usable=1)
@@ -1200,23 +1352,67 @@ def test_the_status_line_reads_and_names_the_codex_accounts_apart_from_claudes()
             _codex(3, None, signed_in=False),
         )
 
-    async def go(pilot: Pilot[None]) -> tuple[str, tuple[AgentHeadroom, ...]]:
+    async def go(pilot: Pilot[None]) -> tuple[str, tuple[AgentHeadroom, ...], str]:
         app = _app(pilot)
         await settle_until(app, lambda: bool(app.sidebar.more_headroom))
-        return _shown(app.query_one(StatusLine)), app.sidebar.more_headroom
+        line = app.query_one(StatusLine)
+        return _shown(line), app.sidebar.more_headroom, str(line.tooltip)
 
-    line, more = _drive(go, headroom=reader, accounts=overview)
+    line, more, hover = _drive(go, headroom=reader, accounts=overview)
 
-    assert line == "● Claude: 1 account · 40%\n● Codex: 1 account · 70% ⚠"
+    # The sidebar's 28 cells hold both agents' counts, each one's own figure and the ⚠.
+    assert line == "● Accounts: ✻1 40% >_1 70% ⚠"
+    assert hover == (
+        "Claude Code: 1 account, 40% left · Codex: 1 account, 70% left. Click to open Accounts."
+    )
     assert asked[-2:] == [[("claude-code", 1)], [("codex", 0), ("codex", 3)]]
     assert more == (AgentHeadroom("codex", codex.model_copy(update={"needs_login": 1})),)
+
+
+@pytest.mark.parametrize(
+    ("codex_slots", "dot"),
+    [
+        # Claude Code's one account signed out, Codex's one too: every enabled account of
+        # every agent needs a login, the one case the dot is red.
+        ([(0, False)], RED),
+        # A Codex account beside them that is signed in and could not be read: not every
+        # enabled account needs a login, so the dot is grey with the ⚠ (N2, over them all).
+        ([(0, False), (3, True)], "grey50"),
+    ],
+    ids=["every-agent's", "one-unread"],
+)
+def test_the_one_dot_is_red_only_when_every_agents_every_enabled_account_needs_a_login(
+    codex_slots: list[tuple[int, bool]], dot: str
+) -> None:
+    """One dot stands for every agent's accounts, so its red is over them all: it was each
+    agent's own line's. Nothing is usable in either case here."""
+
+    def reader(accounts: Sequence[ClaudeAccount] | None) -> HeadroomSummary:
+        return HeadroomSummary(level="empty")  # nothing could be read
+
+    def overview() -> AccountsOverview:
+        return _overview(
+            _status(1, None, signed_in=False),
+            *[_codex(slot, "me@example.com", signed_in=signed) for slot, signed in codex_slots],
+        )
+
+    async def go(pilot: Pilot[None]) -> tuple[str, bool]:
+        app = _app(pilot)
+        await settle_until(app, lambda: bool(app.sidebar.more_headroom))
+        return _shown(app.query_one(StatusLine)), app.sidebar.every_needs_login
+
+    line, every = _drive(go, headroom=reader, accounts=overview)
+    assert line == "● Accounts: ✻0 >_0 ⚠", line
+    assert every is (dot == RED)
+    each = HeadroomSummary(level="empty", needs_login=1)
+    assert accounts_dot([each, each], every_needs_login=every) == ("●", dot)
 
 
 def test_the_line_paints_the_fleets_share_left_beside_the_count() -> None:
     """#287 slice 2a: the dot had no number. Percent LEFT, as the band means, in its colour."""
     text = status_line_text(HeadroomSummary(level="fair", percent_left=41.6, usable=3))
-    assert text.plain == "● Claude: 3 accounts · 42% left"
+    assert text.plain == "● Accounts: 3 · 42% left"
     figure = next(span for span in text.spans if text.plain[span.start : span.end] == "42%")
     assert str(figure.style) == headroom_dot(HeadroomSummary(level="fair", percent_left=41.6))[1]
     unread = status_line_text(HeadroomSummary(level="unknown"))
-    assert unread.plain == "● Claude: 0 accounts", "no reading, no number"
+    assert unread.plain == "● Accounts: 0", "no reading, no number"

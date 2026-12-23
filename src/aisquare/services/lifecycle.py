@@ -33,7 +33,7 @@ from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import credentials as credentials_store
 from aisquare.core import harness, paths, regular_files, selfcli
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import DEFAULT_AGENT, adapters, get_adapter
+from aisquare.core.agent_adapters import DEFAULT_AGENT, adapters, get_adapter, switched_on
 from aisquare.core.agent_adapters.types import AgentAdapter, LastingInstall
 from aisquare.core.config import (
     LAST_ARGS_ONLY_DENY,
@@ -3542,10 +3542,17 @@ def hooks_looked_for() -> str:
     say exactly (the reviewer's MINOR 2 on #91): each hook agent's ``~/<home_name>*`` folders
     and the one its variable names, and this home's connections and account slots
     (:func:`_hook_candidates`). Another home's slots, and folders only it connected, are not
-    looked at; a sweep of every home is 0.10.3's."""
+    looked at; a sweep of every home is 0.10.3's.
+
+    An agent whose experimental switch is off is looked for all the same (the hooks it was
+    connected with while it was on go too: ``agent_adapters.every_agent``), but named only where
+    one of its folders is here (:func:`_agent_homes`): with native Kimi Code off on a machine
+    that never had it, the question reads as 0.10.5's (m2 of the review of #993)."""
     places: list[str] = []
     for agent in hook_agents():
         adapter = get_adapter(agent)
+        if not switched_on(adapter) and not any(map(os.path.isdir, _agent_homes(adapter))):
+            continue
         places += [f"~/{adapter.home_name}*", f"${adapter.home_env}"]
     return (
         f"it looks for rlx's hooks in {', '.join(places)}, and in this home's connections and "
