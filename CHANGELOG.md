@@ -122,12 +122,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A Claude Code agent woken after a day idle posts to the board as itself again.** rlx drops
-  an agent's link to its session once neither has been seen for a day, and only Claude Code's
-  next session start put it back: woken by a prompt, the agent was refused its own `--as` ("not
-  this agent's own session") until it was restarted. Its next prompt now puts the link back, as
-  Codex's and Kimi Code's already did. An agent that one of its tools started still binds
-  nothing, so every agent still acts only as its own session.
+- **An agent woken after a day idle, or just restarted, posts to the board as itself again.** rlx
+  drops an agent's link to its session once neither has been seen for a day, and only Claude
+  Code's next session start put it back: woken by a prompt, the agent was refused its own `--as`
+  ("not this agent's own session") until it was restarted. Its next prompt now puts the link
+  back, as Codex's and Kimi Code's already did. An agent `rlx fleet restart` brought back on its
+  session was refused the same way until its first hook had run; it now acts as that session from
+  the start. Every agent still acts only as its own session.
 - **A manager on a busy board starts with its whole briefing again.** Claude Code shows only a
   2 KB preview of anything over 10,000 characters that rlx hands it at the start of a session,
   and a manager's briefing could be twice that, so the manager often started without its open

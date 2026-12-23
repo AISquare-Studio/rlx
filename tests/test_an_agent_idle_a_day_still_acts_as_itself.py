@@ -13,6 +13,11 @@ the process whose pid the launch ran as (``agent_sessions.own_process``). A hook
 other process, an agent one of its tools started, binds nothing, as before, so one agent
 still cannot act as another's session. Each agent's hooks are its recorded payloads
 (``tests/fixtures/agent_events``), through ``agent_events.handle`` as ``rlx hook`` runs them.
+
+The second shape (reviewer-gs1, board 14452): after ``fleet restart`` an agent was refused its
+own ``--as`` until a hook of the new launch had bound it. While none has, a fleet agent's own
+session is the one its launch record names (``team._recorded_sessions``, ``core.launch_seal``):
+the one its restart resumed, never the one a fresh hand-over takes over from.
 """
 
 from __future__ import annotations
@@ -26,12 +31,31 @@ from typing import Any
 
 import pytest
 
+from aisquare.core import launch_seal
 from aisquare.core.agent_adapters import get_adapter
+from aisquare.core.orchestrator import team_project
 from aisquare.core.spawn import LAUNCH_PID_ENV
 from aisquare.core.store import SqliteStore, store_session
-from aisquare.services import agent_events
-from tests.test_an_agent_acts_on_the_board_only_as_itself import _error, _run
-from tests.test_store_broker import LAUNCH, THEIRS, work  # noqa: F401 - the fixture
+from aisquare.models import FleetAgent, LaunchSpec, ProjectInfo, TeamSession, TeamTask
+from aisquare.services import agent_events, store_broker
+from aisquare.services import fleet as fleet_service
+from aisquare.services import team as team_service
+from tests import test_codex_account_switch as switch_suite
+from tests import test_codex_fleet_parity as codex_suite
+from tests import test_fleet_service as fleet_suite
+from tests.test_an_agent_acts_on_the_board_only_as_itself import _error, _run, _said
+from tests.test_codex_fleet_parity import THREAD_ONE, Codex, _rollout
+from tests.test_fleet_service import FakeTmux, _board_session, _coder, _with_transcript
+from tests.test_store_broker import LAUNCH, MINE, THEIRS, work  # noqa: F401 - the fixture
+
+# The fleet suites' fixtures, bound here so pytest finds them for this module's tests.
+tmux = fleet_suite.tmux
+clock = fleet_suite.clock
+claude_on_path = fleet_suite.claude_on_path
+repo = fleet_suite.repo
+project = fleet_suite.project
+codex_on_path = switch_suite.codex_on_path
+codex_agent = codex_suite.codex_agent
 
 FIXTURES = Path(__file__).parent / "fixtures" / "agent_events"
 AGENTS = ("claude-code", "codex", "kimi")
@@ -163,3 +187,178 @@ def test_a_nested_agents_hook_after_a_day_idle_binds_nothing(
     _hook(agent, "UserPromptSubmit", work, home, OWN, prompt="you there?")
     assert _link() == key
     assert _error(_run("note", "as the nested one", "--as", nested)) == "not_your_session"
+
+
+# --- a restarted agent whose first hook has not run (reviewer-gs1, board 14452) ----------------
+
+ROW = "agt_the_restarted_one"
+"""The fleet row the launch runs as (``AISQUARE_FLEET_AGENT``)."""
+
+
+def _recorded(agent: str, work: Path, session: str | None) -> None:  # noqa: F811
+    """``ROW``'s launch record, as its spawn writes it before the window opens: ``session`` the
+    one it resumed, ``None`` for one whose id the agent's first hook brings."""
+    facts = launch_seal.SessionFacts(id=session, agent=agent) if session is not None else None
+    record = launch_seal.LaunchRecord(
+        id=ROW,
+        project_id=team_project(work).id,
+        project_root=str(work),
+        role="coder",
+        agent=agent,
+        binary=agent,
+        cwd=str(work),
+        spec=LaunchSpec(binary=agent),
+        session=facts,
+    )
+    assert launch_seal.write(record) is None
+
+
+def _unbound() -> None:
+    """No hook of this launch has run: neither of its tokens is bound to a session."""
+    with store_session() as store:
+        store.delete_meta(f"launch-session:{LAUNCH}")
+        assert store.get_meta(f"fleet-session:{ROW}") is None
+
+
+@pytest.mark.parametrize("brokered", [False, True], ids=["its-shell", "its-broker"])
+@pytest.mark.parametrize("agent", AGENTS)
+def test_a_restarted_agent_acts_as_the_session_it_resumed_before_its_first_hook(
+    agent: str,
+    brokered: bool,
+    work: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its launch record names the session it resumed: its own --as goes through, from its own
+    shell and through a sandboxed agent's broker. Another session's is refused, and the refusal
+    says which is its own."""
+    monkeypatch.setenv("AISQUARE_FLEET_AGENT", ROW)
+    if brokered:
+        monkeypatch.setenv(store_broker.CALLER_ENV, "1")
+    _recorded(agent, work, MINE)
+    _unbound()
+
+    assert _error(_run("note", "back", "--as", MINE[:8])) is None
+    with store_session() as store:
+        [note] = store.recent_events(team_project(work).id, limit=1)
+    assert (note.text, note.session_id) == ("back", MINE)
+    assert _error(_run("note", "as the other", "--as", THEIRS)) == "not_your_session"
+    assert f"its own: {MINE[:8]}" in _said("note", "as the other", "--as", THEIRS)
+
+
+def test_with_no_session_on_record_a_launch_before_its_first_hook_acts_as_none(
+    work: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No row, a row with no record, and a record that names no session yet (a fresh Codex or
+    Kimi Code agent's): nothing says whose the launch is, so it acts as no session."""
+    _unbound()
+    assert _error(_run("note", "hand launch", "--as", MINE)) == "not_your_session"
+    monkeypatch.setenv("AISQUARE_FLEET_AGENT", ROW)
+    assert _error(_run("note", "no record", "--as", MINE)) == "not_your_session"
+    _recorded("codex", work, None)
+    assert _error(_run("note", "no session yet", "--as", MINE)) == "not_your_session"
+
+
+def test_a_session_a_hook_bound_wins_over_the_one_on_record(
+    work: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record is asked only while nothing is bound: the launch acts as the session its own
+    hook bound (a /clear's), and no longer as the one it was started on."""
+    monkeypatch.setenv("AISQUARE_FLEET_AGENT", ROW)
+    _recorded("claude-code", work, THEIRS)
+    assert _error(_run("note", "the bound one", "--as", MINE)) is None
+    assert _error(_run("note", "the one on record", "--as", THEIRS)) == "not_your_session"
+
+
+def _in_the_window_of(agent: FleetAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Commands from the tools of the agent in ``agent``'s new window, before any hook of it:
+    its row's id and a launch id of its own, as ``rlx launch`` gives it."""
+    monkeypatch.setenv("AISQUARE_FLEET_AGENT", agent.id)
+    monkeypatch.setenv("AISQUARE_LAUNCH_ID", f"launch-of-{agent.id}")
+    monkeypatch.chdir(agent.cwd)
+
+
+def _other_session(where: ProjectInfo) -> str:
+    now = datetime.now(UTC)
+    with store_session() as store:
+        store.upsert_session(
+            TeamSession(id=THEIRS, project_id=where.id, started_at=now, last_seen_at=now)
+        )
+    return THEIRS
+
+
+def _claim(task_id: str) -> tuple[str, str | None]:
+    with store_session() as store:
+        task = store.get_task(task_id)
+    assert task is not None
+    return task.status, task.claimed_by
+
+
+def test_a_restarted_claude_code_agent_works_the_board_before_its_first_hook(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through ``fleet restart``, as reviewer-gs1 was: it resumes its session, and posts and
+    claims as it before any hook of the new launch; still not as another."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
+    agent = _coder(project)
+    _board_session(agent, "waiting")
+    transcript = tmp_path / f"{agent.session_id}.jsonl"
+    transcript.write_text('{"type":"user"}\n', encoding="utf-8")
+    _with_transcript(agent, transcript)
+    other = _other_session(project)
+    task, _ = team_service.add_task("after the restart", cwd=project.root)
+
+    receipt = fleet_service.restart(project, agent.label)
+
+    assert receipt.resumed and agent.session_id is not None
+    _in_the_window_of(receipt.started, monkeypatch)
+    assert _error(_run("note", "back", "--as", agent.session_id)) is None
+    assert _error(_run("task", "claim", task.id, "--as", agent.session_id)) is None
+    assert _claim(task.id) == ("doing", agent.session_id)
+    assert _error(_run("note", "as the other", "--as", other)) == "not_your_session"
+
+    _hook("claude-code", "SessionStart", agent.cwd, tmp_path, agent.session_id, source="resume")
+    assert _claim(task.id) == ("doing", agent.session_id), "its first hook keeps the claim"
+    assert _error(_run("note", "at work", "--as", agent.session_id)) is None
+
+
+def test_a_restarted_codex_agent_posts_before_its_first_hook(
+    codex_agent: tuple[Codex, TeamTask],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex's session, resumed by its thread's own id, is on the new row's record too."""
+    codex, _ = codex_agent
+    _rollout(codex, THREAD_ONE)
+    codex.start(THREAD_ONE)
+    own = codex.board_id(THREAD_ONE)
+    other = _other_session(codex.project)
+
+    receipt = fleet_service.restart(codex.project, codex.agent.label)
+
+    assert receipt.resumed
+    _in_the_window_of(receipt.started, monkeypatch)
+    assert _error(_run("note", "back", "--as", own)) is None
+    assert _error(_run("note", "as the other", "--as", other)) == "not_your_session"
+
+
+def test_a_fresh_hand_over_never_acts_as_the_session_it_takes_over_from(
+    codex_agent: tuple[Codex, TeamTask],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replacement that starts new has its predecessor's session in its row's column until
+    its own first hook (its claims move with it), but that session is another agent process's:
+    its record names none, so it acts as none."""
+    codex, _ = codex_agent
+    codex.start(THREAD_ONE)
+    before = codex.board_id(THREAD_ONE)
+
+    receipt = fleet_service.restart(codex.project, codex.agent.label, fresh=True)
+
+    assert not receipt.resumed and receipt.started.session_id == before, "the row's column"
+    _in_the_window_of(receipt.started, monkeypatch)
+    assert _error(_run("note", "as the one before", "--as", before)) == "not_your_session"

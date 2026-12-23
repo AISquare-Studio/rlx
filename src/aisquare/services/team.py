@@ -1510,14 +1510,28 @@ def _acting_as(store: ContextStore, session: TeamSession, ref: str) -> TeamSessi
 
 def _launch_sessions(store: ContextStore) -> list[str]:
     """The sessions bound to this process's launch tokens (the launch's, then its fleet
-    agent's), each once: a brokered command's own (:func:`_acting_as`)."""
-    return list(
-        dict.fromkeys(
-            bound
-            for prefix, token in agent_sessions.launch_tokens()
-            if (bound := store.get_meta(f"{prefix}-session:{token}"))
-        )
+    agent's), each once: a brokered command's own (:func:`_acting_as`). While none is, the one
+    its launch record names (:func:`_recorded_sessions`)."""
+    bound = dict.fromkeys(
+        bound
+        for prefix, token in agent_sessions.launch_tokens()
+        if (bound := store.get_meta(f"{prefix}-session:{token}"))
     )
+    return list(bound) or _recorded_sessions()
+
+
+def _recorded_sessions() -> list[str]:
+    """The session the launch record of this process's fleet row names (``core.launch_seal``),
+    or none: the one its spawn gave it or its restart resumed, known before any hook of the new
+    launch has run, and since then the one its own agent's hook reported. A restarted agent was
+    refused its own ``--as`` until such a hook had bound it (reviewer-gs1, board 14452; SL1).
+    Never the row's own ``session_id``: a fresh hand-over's row starts on the session whose
+    claims it takes over, another agent process's. A record is written outside any sandbox, by
+    the spawn and the agent's own hooks."""
+    row = orchestrator.env_fleet_agent()
+    record = launch_seal.read(row) if row is not None else None
+    facts = record.session if isinstance(record, launch_seal.LaunchRecord) else None
+    return [facts.id] if facts is not None else []
 
 
 @dataclass(frozen=True)
