@@ -100,6 +100,6 @@ def test_a_spawned_for_testers_first_command_survives_the_shell(work: Path) -> N
 
 def test_the_manager_spawns_one_tester_per_task_and_the_validator_gates_once() -> None:
     manager = " ".join(harness.role_cycle("manager", "abcd1234", fleet=unscoped))
-    assert "Spawn one tester per task at its task_review:" in manager
-    assert "`rlx fleet spawn tester --task <id> --as abcd1234`" in manager
-    assert "the validator stays the single final gate" in manager
+    assert "`rlx fleet spawn <role> --task <id> --as abcd1234`" in manager
+    assert "- tester: one tester per task, at its task_review; it verifies that task" in manager
+    assert "- validator: once every task is done: the single final gate." in manager

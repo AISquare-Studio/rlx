@@ -1658,6 +1658,52 @@ def test_a_brokered_staleness_check_reads_its_sandboxs_mount_targets_as_no_files
     assert briefs._source_stale(evidence, briefs._Sources()) is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Codex's Linux sandbox; Windows has none")
+def test_a_brokered_pass_reads_the_mount_points_codex_0_180_made_and_recorded_as_no_files(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From 0.180.0 Codex makes those mount points itself, empty files its owner may write
+    (0600), recorded in its registry while a command uses them (openai/codex #68890): the
+    Codex latest leg refused the report its sandbox saved as changed since it ran (run
+    51236868045). Codex's own record makes each no file; a real change still refuses."""
+    from aisquare.services import store_broker
+    from tests.test_a_sandbox_placeholder_is_no_source_file import codex_registry, made_by_codex
+
+    registry = codex_registry(tmp_path, monkeypatch)
+    _, task = _linked()
+    report = _run(_py("print('ok')"), task=task)
+    saved = reports.load_source_files(report.id)
+    for name in (".claude", ".mcp.json", ".aisquare-worktrees"):
+        made_by_codex(registry, repo / name)
+    assert briefs._pass_refusals(report, saved), "outside a brokered call they are files"
+    monkeypatch.setenv(store_broker.CALLER_ENV, "1")
+    assert briefs._pass_refusals(report, saved) == []
+    (repo / "app.py").write_text("def answer():\n    return 6 * 7\n")
+    [refusal] = briefs._pass_refusals(report, saved)
+    assert "has changed since it ran: app.py." in refusal, refusal
+    assert ".claude" not in refusal and ".mcp.json" not in refusal, refusal
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Codex's Linux sandbox; Windows has none")
+def test_a_brokered_pass_counts_an_empty_file_its_owner_may_write_that_codex_did_not_make(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control: the same empty 0600 ``.claude``, made after the run with no record of
+    Codex's, is a change like any other, in a brokered call too."""
+    from aisquare.services import store_broker
+    from tests.test_a_sandbox_placeholder_is_no_source_file import CODEX_MADE, codex_registry
+
+    codex_registry(tmp_path, monkeypatch)
+    _, task = _linked()
+    report = _run(_py("print('ok')"), task=task)
+    saved = reports.load_source_files(report.id)
+    (repo / ".claude").write_bytes(b"")
+    (repo / ".claude").chmod(CODEX_MADE)
+    monkeypatch.setenv(store_broker.CALLER_ENV, "1")
+    [refusal] = briefs._pass_refusals(report, saved)
+    assert "has changed since it ran: .claude." in refusal, refusal
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the file's mode is POSIX's")
 def test_outside_a_broker_an_empty_file_no_one_may_write_is_source_as_before(
     repo: Path, monkeypatch: pytest.MonkeyPatch

@@ -67,6 +67,8 @@ DOCTOR_ROWS = frozenset({"_warn", "_fail", "degrade", "DoctorCheck"})
 
 ALLOWED: dict[str, str] = {
     "core/sandbox_roots.py::forget_argv": "data: returns the argv; its callers wrap it",
+    "core/injection.py::_within": "agent: the saved entries an agent's session start shows",
+    "core/injection.py::_within.rest": "agent: the saved entries an agent's session start shows",
     "services/claude_accounts.py::_stop_or_reap": (
         "data: returns the refusal's stop and reap commands, which remove wraps in shell_advice"
     ),
@@ -415,6 +417,10 @@ ALLOWED: dict[str, str] = {
         "agent: the broker's refusal, read by the sandboxed agent"
     ),
     "services/store_broker.py::vet": "agent: the broker's refusal, read by the sandboxed agent",
+    "services/team.py::_agent_lists": "agent: the start pack an agent reads",
+    "services/team.py::_persona_lines": "agent: the start pack an agent reads",
+    "services/team.py::_question_lists": "agent: the start pack an agent reads",
+    "services/team.py::_task_lists": "agent: the start pack an agent reads",
     "services/team.py::_assignment_lines": "agent: the assignment text an agent reads",
     "services/team.py::_delegated_board": "agent: the board text an agent reads",
     "services/team.py::_limited_text": (
@@ -426,7 +432,6 @@ ALLOWED: dict[str, str] = {
     "services/team.py::_render_delta": "agent: the board delta an agent reads",
     "services/team.py::_render_wakeup": "agent: the wake-up an agent reads",
     "services/team.py::_role_cycle": "agent: the role cycle an agent reads",
-    "services/team.py::_start_pack": "agent: the start pack an agent reads",
     "services/team.py::fleet_switches": (
         "data: each limited session's switch command; the board's chip says it only at a shell "
         "(cli/watch.py)"

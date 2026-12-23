@@ -54,8 +54,14 @@ def _file(target: Path) -> dict[str, Any]:
 #: before the layers, which reads the file without the defaults under it, sees them all.
 #: All but the role-less agent's, which no such build reads and a save leaves out at its
 #: default (review of #405, M1).
+#: The settings a whole role table leaves out at their default (MS1 round 2): a default 0.10.6
+#: changed, which an older build reads as its own after a rollback.
+_KEPT_IN_CODE = {("coder", "board_context"), ("tester", "board_context")}
+#: The role tables a save writes whole: every role's at its defaults, less those.
 _ROLES: dict[str, Any] = {
-    role: table for role, table in system_defaults()["fleet"]["roles"].items() if role != PLAIN_ROLE
+    role: {key: value for key, value in table.items() if (role, key) not in _KEPT_IN_CODE}
+    for role, table in system_defaults()["fleet"]["roles"].items()
+    if role != PLAIN_ROLE
 }
 
 
@@ -224,7 +230,7 @@ def test_the_user_file_wins_and_whatever_it_leaves_out_is_the_default(tmp_path: 
     assert loaded.accounts.pick == "default"
     assert loaded.accounts.on_limit == "switch"
     assert loaded.fleet.roles["coder"] == FleetRoleSettings(
-        permission_mode="acceptEdits", worktree=True
+        permission_mode="acceptEdits", worktree=True, board_context="relevant"
     )
     # The reviewer's own defaults: no extra_args (WS-1, #280), and it reads no board (WS-2).
     assert loaded.fleet.roles["reviewer"] == FleetRoleSettings(worktree=True, board_context="none")
@@ -360,7 +366,12 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
                     "deny_tools": [],
                     "allow_tools": [],
                     "skill_listing": "full" if role == "manager" else "names",
-                    "board_context": "none" if role == "reviewer" else "all",
+                    # 0.10.6: a coder and a tester read what concerns them (MS1, #179).
+                    "board_context": {
+                        "reviewer": "none",
+                        "coder": "relevant",
+                        "tester": "relevant",
+                    }.get(role, "all"),
                     "remote_control": False,
                     **({"extra_args": []} if role == "reviewer" else {}),
                 }
@@ -586,7 +597,8 @@ def test_a_file_this_build_writes_reads_the_same_without_the_defaults_under_it(
 ) -> None:
     """One key of one role, written sparse, read by 0.8.0 as the whole roles map: the
     reviewer launched there without --disallowedTools and every coder in the main checkout.
-    Every role's table is written whole, so both builds read the same fleet."""
+    Every role's table is written whole, so both builds read the same fleet, but for the
+    defaults kept in code (``config._DEFAULTS_KEPT_IN_CODE``): an older build reads its own."""
     target = tmp_path / "config.toml"
     config = AppConfig()
     config.fleet.roles["coder"].permission_mode = "acceptEdits"
@@ -596,16 +608,20 @@ def test_a_file_this_build_writes_reads_the_same_without_the_defaults_under_it(
     older = _as_a_whole_file_reader_reads(target)
     assert load_config(target).fleet.roles == config.fleet.roles
     # The role-less agent's table is left out at its default; such a build falls back to
-    # the same shape for it (fleet.role_settings), so the fleet reads the same.
+    # the same shape for it (fleet.role_settings), so the fleet reads the same. A coder's and
+    # a tester's board context as its own default too (MS1 round 2), `all` before 0.10.6.
+    own = {"board_context": "all"}
     assert older.fleet.roles == {
-        role: table for role, table in config.fleet.roles.items() if role != PLAIN_ROLE
+        role: table.model_copy(update=own if role in ("coder", "tester") else {})
+        for role, table in config.fleet.roles.items()
+        if role != PLAIN_ROLE
     }
     assert config.fleet.roles[PLAIN_ROLE] == FleetRoleSettings()
     # The same table, but an older build denies a role only what its extra_args say, so
     # its reviewer can edit: `upgrade --version` says so (lifecycle's tools_regained).
     assert older.fleet.roles["reviewer"].extra_args == []
     assert older.fleet.roles["coder"] == FleetRoleSettings(
-        permission_mode="acceptEdits", worktree=True
+        permission_mode="acceptEdits", worktree=True, board_context="all"
     )
     assert older.accounts.switch_at == 70  # what the user set reads the same
     assert overrides(load_config(target)) == {
