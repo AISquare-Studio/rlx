@@ -10,7 +10,7 @@ order, then, with every one past it, one by one towards 100%, the one with the m
 from __future__ import annotations
 
 import random
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -353,24 +353,143 @@ def test_the_line_with_no_measured_room_names_the_one_that_is_used(
     assert limited.line == service.AUTO_USAGE_LIMITED
 
 
-def test_each_agents_accounts_are_weighed_apart_in_the_one_list() -> None:
-    """A Codex account past the line, the only one Codex has, still takes Codex's agents, though
-    Claude Code's have room; the last place says it goes after them."""
-    codex = ClaudeAccountStatus(
-        account=ClaudeAccount(
-            slot=5, config_dir=Path("accounts/5"), managed=True, position=1, agent="codex"
-        ),
-        label="codex",
-        signed_in=True,
+# ------------------------------------------------------------------ accounts of two agents
+
+
+def _kimi_code(slot: int, *, disabled: bool = False) -> ClaudeAccountStatus:
+    """A Kimi Code CLI account, an agent of its own beside Claude Code's."""
+    account = ClaudeAccount(
+        slot=slot,
+        config_dir=Path(f"accounts/{slot}"),
+        managed=True,
+        position=slot,
+        agent="kimi",
+        disabled=disabled,
     )
+    return ClaudeAccountStatus(account=account, label=f"account {slot}", signed_in=True)
+
+
+def _installed(*binaries: str) -> Callable[[str], str | None]:
+    return lambda binary: f"/opt/bin/{binary}" if binary in binaries else None
+
+
+def test_each_agents_accounts_are_numbered_apart() -> None:
+    """An agent runs on its own accounts alone, so each agent's start from 1. A Kimi Code
+    account past the line, with another of Kimi Code's under it, waits; one of Claude Code's
+    with room is no reason to."""
+    statuses = [_status(2), _kimi_code(5), _status(3), _kimi_code(6), _kimi_code(7)]
     keyed: dict[AccountKey, ClaudeUsage] = {
-        ("codex", 5): _reading(90.0, 2),
-        ("claude-code", 2): _reading(10.0, 60),
-        ("claude-code", 3): _reading(95.0, 1),
+        ("claude-code", 2): _reading(10.0, 120),
+        ("claude-code", 3): _reading(20.0, 60),
+        ("kimi", 5): _month(5.0, 20.0, 9),
+        ("kimi", 6): _month(5.0, 20.0, 2),
+        ("kimi", 7): _month(5.0, 95.0, 1),
     }
-    found = service.read_auto_usage([codex, _status(2), _status(3)], keyed, now=NOW).places
-    assert (found[("claude-code", 2)].place, found[("codex", 5)].place) == (1, 2)
-    assert found[("claude-code", 3)].place is None
+    found = service.read_auto_usage(statuses, keyed, now=NOW).places
+    assert {key: at.place for key, at in found.items()} == {
+        ("claude-code", 3): 1,
+        ("claude-code", 2): 2,
+        ("kimi", 6): 1,
+        ("kimi", 5): 2,
+        ("kimi", 7): None,
+    }
+    alone = [_status(2), _kimi_code(7)]
+    found = service.read_auto_usage(alone, keyed, now=NOW).places
+    assert {key: at.place for key, at in found.items()} == {("claude-code", 2): 1, ("kimi", 7): 1}
+
+
+def test_the_line_is_about_the_agent_a_launch_that_names_none_runs() -> None:
+    """Claude Code's week resets in 5 days and Kimi Code's month in 2: such a launch runs Kimi
+    Code, so the line names its account, though Claude Code's is first in the order. With Kimi
+    Code not installed, or its account over the line, it runs Claude Code."""
+    statuses = [_status(2), _kimi_code(5)]
+    keyed: dict[AccountKey, ClaudeUsage] = {
+        ("claude-code", 2): _reading(10.0, 120),
+        ("kimi", 5): _month(5.0, 20.0, 2),
+    }
+
+    def line(*binaries: str) -> str:
+        return service.read_auto_usage(statuses, keyed, now=NOW, which=_installed(*binaries)).line
+
+    month, week = (_in(hours).astimezone().strftime("%a") for hours in (48, 120))
+    kimi_line = f"Using account 5 first: its month window resets {month}."
+    claude_line = f"Using account 2 first: its week resets {week} with 90% left."
+    assert line("claude", "kimi") == kimi_line
+    assert line("claude") == claude_line
+    keyed[("kimi", 5)] = _month(5.0, 95.0, 2)
+    assert line("claude", "kimi") == claude_line
+
+
+def _rung(
+    accounts: Sequence[ClaudeAccount], readings: dict[int, ClaudeUsage], prefer: str = "auto"
+) -> service.HeadroomDecision:
+    """What a launch's agent rung (``agent_pick``) decides among ``accounts`` of two agents."""
+    return service.headroom_decision(
+        accounts,
+        switch_at=LINE,
+        max_age=service.PICK_MAX_AGE_SECONDS,
+        now=NOW,
+        prefer=prefer,
+        unread_keeps_place=True,
+        known={account_key(account): readings[account.slot] for account in accounts},
+    )
+
+
+def test_the_lines_agent_is_the_agent_rungs_whatever_the_accounts() -> None:
+    """Over 300 shapes of both agents' accounts (full, unread, disabled, with no reset): the
+    agent the page's line is about is the one the launch's own rung takes."""
+    rng = random.Random(1971)
+    picked: set[str] = set()
+    for _ in range(300):
+        statuses, readings = _shape(rng, ("max 5x",))
+        full = rng.random() < 0.3
+        for slot in range(20, 20 + rng.randint(1, 3)):
+            statuses.insert(
+                rng.randint(0, len(statuses)), _kimi_code(slot, disabled=rng.random() < 0.1)
+            )
+            month = _month(
+                rng.uniform(0, 80), rng.uniform(85 if full else 0, 100), rng.uniform(1, 9)
+            )
+            readings[slot] = month if rng.random() < 0.8 else UNREAD
+        accounts = [s.account for s in statuses if not s.account.disabled]
+        if len({account.agent for account in accounts}) < 2:
+            continue
+        standings = {
+            account_key(s.account): service._auto_standing(
+                s,
+                readings[s.account.slot],
+                pickable={account_key(a) for a in accounts},
+                marks={},
+                switch_at=LINE,
+                now=NOW,
+            )
+            for s in statuses
+        }
+        agent = service._auto_agent(
+            accounts, standings, switch_at=LINE, which=_installed("claude", "kimi")
+        )
+        taken = _rung(accounts, readings).account
+        assert agent == (taken.agent if taken is not None else accounts[0].agent), (
+            statuses,
+            readings,
+        )
+        picked.add(agent or "")
+    assert picked == {"claude-code", "kimi"}, "the shapes send launches to both"
+
+
+@pytest.mark.parametrize("jitter", [-0.4, 0.4])
+def test_two_agents_that_reset_together_stay_in_the_order_at_each_read(jitter: float) -> None:
+    """The endpoint's sub-second jitter sends no launch to the other agent; and off,
+    ``reset-soonest`` compares what it always did."""
+    accounts = [_status(2).account, _kimi_code(5).account]
+    readings = {2: _reading(10.0, 48), 5: _month(5.0, 20.0, 2 + jitter / 86400)}
+    taken = _rung(accounts, readings).account
+    assert taken is not None and taken.slot == 2
+    readings[5] = _month(5.0, 20.0, 1)
+    soonest = _rung(accounts, readings).account
+    assert soonest is not None and soonest.slot == 5
+    off = _rung(accounts, readings, prefer="reset-soonest").account
+    assert off is not None and off.slot == 2, "off, a plan with no week has no reset there"
 
 
 def test_off_there_are_no_places() -> None:

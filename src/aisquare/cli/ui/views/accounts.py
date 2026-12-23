@@ -173,8 +173,8 @@ AUTO_USAGE_TIP = (
 )
 """The tick's tip (OA10)."""
 AUTO_ORDER_NOTE = (
-    "Automatic usage management sets the order: 1 is used first, the next once it is full or "
-    "has its share of agents. — is not used now."
+    "Automatic usage management sets each agent's order: 1 is used first, the next once it is "
+    "full or has its share of agents. — is not used now."
 )
 """What the table's order means while the tick is on, in :data:`ORDER_NOTE`'s place, and in no
 more rows than it."""
@@ -796,7 +796,7 @@ def place_tooltip(place: AutoPlace | None) -> str | None:
         return f"Not used now: {place.why}"
     if place.place == 1:
         return "Used first"
-    return "Used when those above have no room, or have their share of agents"
+    return "Used when the lower numbers have no room, or have their share of agents"
 
 
 def needs_login(status: ClaudeAccountStatus, usage: ClaudeUsage | None) -> bool:
@@ -2479,11 +2479,16 @@ class AccountsView(SavesAsYouGo, Vertical):
 
     def _in_order(self, statuses: Sequence[ClaudeAccountStatus]) -> list[ClaudeAccountStatus]:
         """``statuses`` as the table lists them: in the priority order they come in, or while
-        automatic usage management is on in its own, those it does not use now last."""
+        automatic usage management is on in its own, each agent's together (they are numbered
+        apart), those it does not use now last."""
+        if not self._places:
+            return list(statuses)
+        agents = list(dict.fromkeys(status.account.agent for status in statuses))
         last = AutoPlace(None)
 
-        def place(status: ClaudeAccountStatus) -> float:
-            return self._places.get(account_key(status.account), last).place or math.inf
+        def place(status: ClaudeAccountStatus) -> tuple[int, float]:
+            found = self._places.get(account_key(status.account), last)
+            return agents.index(status.account.agent), found.place or math.inf
 
         return sorted(statuses, key=place)
 

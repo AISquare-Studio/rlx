@@ -11,6 +11,7 @@ Each test pins what rc does beside what the tick does, so it says what the tick 
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,9 @@ from aisquare.models import ProjectInfo
 from aisquare.services import claude_accounts as service
 from aisquare.services import settings as settings_service
 from tests.test_claude_accounts import NOW, _sign_in
+from tests.test_kimi_accounts_usage import _usages
+from tests.test_kimi_cli_accounts import _enable, _Kimi
+from tests.test_kimi_cli_accounts import _slot as _kimi_slot
 from tests.test_smart_account_picker import (  # noqa: F401 - the fixture, by name
     _live,
     _person_on_the_plain_claude,
@@ -305,6 +309,55 @@ def test_the_agent_rung_takes_the_soonest_week_and_names_the_tick(
     assert picked.notes[-1].endswith(
         f"account 3's week resets first of those under the 85%-used line{said}"
     ), picked.notes
+
+
+def test_a_launch_that_names_no_agent_weighs_a_kimi_plans_month(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Claude Code account whose week resets in 5 days, and a Kimi Code account with no week
+    whose month resets in 2: the tick sends such a launch to Kimi Code, the page numbers each
+    first of its agent's, and the line names the account the launch takes. Off, or with
+    ``prefer = "reset-soonest"``, a plan with no week has no reset to compare, as before."""
+    _accounts(monkeypatch, {2: ("max 5x", 0.0, 10.0, 120)})
+    claude = service.http_get
+    kimi = _kimi_slot("one", expires_at=NOW + timedelta(days=30))
+    _enable(kimi)
+    usages = _usages(0.05, month=0.2, now=NOW)
+    usages["usages"]["limit_month_total"]["reset_time"] = (NOW + timedelta(days=2)).isoformat()
+    api = _Kimi({"kimi-test-access-one": usages})
+
+    def fetch(url: str, headers: Mapping[str, str], timeout: float) -> Any:
+        return (api if ".kimi." in url else claude)(url, headers, timeout)
+
+    monkeypatch.setattr(service, "http_get", fetch)
+
+    def which(binary: str) -> str:
+        return f"/opt/bin/{binary}"
+
+    def rungs() -> list[tuple[str | None, int | None]]:
+        picks = [
+            service.agent_pick(which=which),
+            service.choose_any(live=True, which=which),
+        ]
+        return [(p.agent, p.account.slot if p.account is not None else None) for p in picks]
+
+    assert rungs() == [("claude-code", 2)] * 2
+    settings_service.set_value("accounts.prefer", "reset-soonest")
+    assert rungs() == [("claude-code", 2)] * 2
+    settings_service.set_auto_usage(True)
+    assert rungs() == [("kimi", kimi.slot)] * 2
+    assert (
+        "'s month window resets first of those under" in service.agent_pick(which=which).notes[-1]
+    )
+
+    accounts = service.list_accounts()
+    read = {key: got[0] for key, got in service.cached_usage_with_trends(accounts, now=NOW).items()}
+    page = service.read_auto_usage(service.describe_all(accounts), read, now=NOW, which=which)
+    assert page.places[("claude-code", 2)].place == page.places[("kimi", kimi.slot)].place == 1
+    named = service.display_labels(
+        [s for s in service.describe_all(accounts) if s.account.agent == "kimi"]
+    ).get(kimi.slot) or core.default_label(kimi.slot)
+    assert page.line.startswith(f"Using {named} first: its month window resets "), page.line
 
 
 # --------------------------------------------------------------------------- the page's line

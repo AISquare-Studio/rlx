@@ -27,9 +27,16 @@ from aisquare.cli.ui.views.accounts import (
     AccountsTable,
     AccountsView,
 )
+from aisquare.core import claude_accounts as core
 from aisquare.core import paths
 from aisquare.core.config import load_config
-from aisquare.models import AccountsOverview, ClaudeAccount, ClaudeUsage
+from aisquare.models import (
+    MONTH_WINDOW,
+    AccountsOverview,
+    ClaudeAccount,
+    ClaudeUsage,
+    UsageWindow,
+)
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import settings as settings_service
 from tests.test_ui_accounts import (  # noqa: F401 - the autouse fixtures, by name
@@ -317,9 +324,49 @@ def test_an_account_not_used_now_has_a_dash_last_and_its_hover_says_why() -> Non
     assert (starts, rows) == (["use", "1", "2", "—"], [2, 1, 3])
     assert tips == [
         "Used first",
-        "Used when those above have no room, or have their share of agents",
+        "Used when the lower numbers have no room, or have their share of agents",
         "Not used now: it is disabled",
     ]
+
+
+def test_each_agents_rows_are_together_and_numbered_apart(
+    no_network: dict[str, Any],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Kimi Code account, enabled, between two of Claude Code's in the order: on, each agent's
+    rows are together, from 1, the agent first in the order first; off, the order is as it
+    was."""
+    monkeypatch.setattr(core, "auto_selectable", lambda account: True)
+    kimi = _status(4, "kimi@example.com")
+    kimi = kimi.model_copy(update={"account": kimi.account.model_copy(update={"agent": "kimi"})})
+    month = ClaudeUsage(
+        available=True,
+        windows=(
+            UsageWindow(
+                name=MONTH_WINDOW,
+                minutes=30 * 24 * 60,
+                used_percent=20.0,
+                resets_at=NOW + timedelta(days=1),
+            ),
+        ),
+        fetched_at=NOW,
+    )
+    no_network["usage"] = lambda account: month if account.agent == "kimi" else _reading(account)
+    one, two, three = _frame().accounts
+
+    async def go(pilot: Pilot[None]) -> list[tuple[list[int], list[str]]]:
+        view = await _read(pilot)
+        seen = []
+        for on in (True, False):
+            _tick(view).value = on
+            await settle(fleet_app(pilot))
+            await pilot.pause()
+            seen.append(([row.slot for row in view.rows()], _starts(view)[1:]))
+        return seen
+
+    on, off = _run(go, size=(190, 50), frames=[_overview(one, kimi, two, three)])
+    assert on == ([3, 2, 1, 4], ["1", "2", "3", "1"])
+    assert off == ([1, 4, 2, 3], ["↑ ↓"] * 4)
 
 
 def test_on_the_arrows_move_nothing_and_say_so(monkeypatch: pytest.MonkeyPatch) -> None:

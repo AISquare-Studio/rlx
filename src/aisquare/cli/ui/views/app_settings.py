@@ -259,6 +259,16 @@ PREFER_HELP = (
     "For most coders. Managers: the longest week; testers and reviewers: the soonest reset."
 )
 """Said of ``prefer``'s row: whose account it decides (``claude_accounts.agent_tier``)."""
+AUTO_PREFER_HELP = "Every role alike: the allowance that resets soonest is used first."
+"""Said there instead while the row shows automatic usage management, which weighs no role."""
+PREFER_ROW = "accounts-prefer-row"
+
+
+def prefer_help(order: object) -> str:
+    """What ``prefer``'s row says of ``order``, the value its select shows."""
+    return AUTO_PREFER_HELP if order == "auto" else PREFER_HELP
+
+
 _ID_KEPT = re.compile(r"[A-Za-z0-9-]")
 """The characters of a role name its widget ids keep as they are (:func:`widget_suffix`)."""
 SANDBOX_OPTIONS = [
@@ -1582,8 +1592,9 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             Select(
                 PREFER_MODES, value=self.accounts.order, allow_blank=False, id="accounts-prefer"
             ),
-            help=PREFER_HELP,
+            help=prefer_help(self.accounts.order),
             wide=True,
+            id=PREFER_ROW,
         )
         yield SettingRow(
             "wait if reset within (min)",
@@ -1839,6 +1850,15 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
                 continue
             line.update(launch_line(role, self._role_agent(role), self._form_role(role)))
 
+    def _paint_prefer_help(self) -> None:
+        """``prefer``'s row says what the order its select shows does, in the panel at once
+        while the mouse or the keyboard is on the row."""
+        row = self.query_one(f"#{PREFER_ROW}", SettingRow)
+        words = prefer_help(self.query_one("#accounts-prefer", Select).value)
+        if row.help != words:
+            row.help = words
+            self.explain_now()
+
     @on(Select.Changed)
     def _form_changed(self, event: Select.Changed) -> None:
         """A pick is kept at once (M5); it changes what a spawn passes, and an agent pick
@@ -1847,6 +1867,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             return
         self._keep_control(event.select)
         self._paint_launch_lines()
+        self._paint_prefer_help()
         control = event.select.id or ""
         if control == "default-agent" or control.startswith(f"{ROLE_ID_PREFIX}family-"):
             self._fill_account_selects()
@@ -2053,6 +2074,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             for widget in self.query(f"#{wid}"):  # gone with its role: nothing to keep
                 self._put_shown(widget, held)
         self._paint_launch_lines()
+        self._paint_prefer_help()
         self._load_accounts()  # the slots as they are now, off the UI thread
         self._load_size()  # what Automatic comes to now, off it too
         self.call_later(self.reload_bindings)

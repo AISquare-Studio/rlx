@@ -340,6 +340,34 @@ def test_the_line_says_whose_five_hours_send_the_launch_elsewhere_and_until_when
     )
 
 
+@pytest.mark.parametrize("jitter", [-0.4, 0.4])
+def test_the_words_do_not_change_with_the_jitter_of_a_reset(jitter: float) -> None:
+    """Two weeks that reset in the same minute, one whose five hours are nearly used: neither
+    is the sooner, whichever the endpoint's sub-second jitter puts ahead at this read, so the
+    line and the launch's reason keep their words. Nor does it choose which of two is named."""
+    apart = jitter / 3600
+    readings = {
+        2: _reading(40.0, 10),
+        3: _reading(10.0, 10 + apart, session=80.0),
+        4: _reading(10.0, 48),
+    }
+    assert _line(readings) == "Using account 2 first: its week resets in 10h with 60% left."
+    seats = [
+        Seat(2, FIVE_X, week_used=40.0, week_resets_at=_in(10)),
+        Seat(3, FIVE_X, week_used=10.0, week_resets_at=_in(10 + apart), session_used=80.0),
+    ]
+    placed = service.balanced_pick(seats, "normal", now=NOW, auto=True)
+    assert placed.slot == 2
+    assert placed.reason.startswith("its week resets in 10h with 60% left"), placed.reason
+
+    both = {
+        2: _reading(10.0, 5 + apart, session=80.0),
+        3: _reading(10.0, 5, session=80.0),
+        4: _reading(10.0, 48),
+    }
+    assert _line(both).startswith("Account 2's week resets first, but "), _line(both)
+
+
 def test_the_line_when_nothing_can_be_read_or_everything_is_full() -> None:
     assert _line({}) == service.AUTO_USAGE_UNREAD
     unread = ClaudeUsage(available=False, reason="scripted")
