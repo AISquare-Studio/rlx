@@ -357,6 +357,10 @@ return: Changed, below, has the two commands.
 - **On Windows, removing an unfinished persona copy looks at each folder again before it
   deletes what is in it,** and indexing a project whose packages are linked to each other with
   junctions no longer goes round them.
+- **On macOS, fewer things rlx runs can print "MallocStackLogging: can't turn off malloc stack
+  logging" over the fleet view.** 0.10.4 stopped the lines from what it runs on every refresh;
+  most of the git and `ps` reads it makes as it opens, as you move between pages, and once a
+  minute for each agent no longer print them either.
 
 ### Security
 

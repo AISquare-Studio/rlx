@@ -20,7 +20,7 @@ from pathlib import Path
 
 from aisquare.core import paths
 from aisquare.core.ids import PROJECT_PREFIX
-from aisquare.core.spawn import git_env
+from aisquare.core.spawn import git_env, spawn_close_fds, spawn_executable
 from aisquare.core.state_file import StateUnwritableError, read_state, update_state
 from aisquare.core.store import ContextStore
 from aisquare.models import ProjectInfo
@@ -460,9 +460,13 @@ def git_common_root(start: Path) -> Path | None:
     So the same call asks ``--show-cdup``, the way from ``start`` up to that top level, and
     a relative answer that names nothing from ``start`` is read from there.
     """
+    argv = git_argv("-C", str(start), "rev-parse", "--git-common-dir", "--show-cdup")
     try:
+        found = spawn_executable(argv[0])
         result = subprocess.run(
-            git_argv("-C", str(start), "rev-parse", "--git-common-dir", "--show-cdup"),
+            argv,
+            executable=found,
+            close_fds=spawn_close_fds([found or argv[0]]),  # asked as asq draws: no fork on macOS
             stdin=subprocess.DEVNULL,  # an MCP server's stdin is its protocol pipe: not git's
             capture_output=True,
             text=True,

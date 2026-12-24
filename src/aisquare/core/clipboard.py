@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Literal
 
 from aisquare.core.browser import REMOTE_MARKERS
+from aisquare.core.spawn import spawn_close_fds, spawn_executable
 from aisquare.core.terminal import multiplexed, sign_of
 
 log = logging.getLogger(__name__)
@@ -216,8 +217,15 @@ def _ask(argv: list[str]) -> str | None:
     :data:`ASK_TIMEOUT`. Neither ``tmux show-environment`` nor ``ps`` forks a child that
     keeps a pipe open, so their output is read."""
     try:
+        found = spawn_executable(argv[0])
         done = subprocess.run(
-            argv, capture_output=True, text=True, timeout=ASK_TIMEOUT, check=False
+            argv,
+            executable=found,
+            close_fds=spawn_close_fds([found or argv[0]]),  # no fork on macOS
+            capture_output=True,
+            text=True,
+            timeout=ASK_TIMEOUT,
+            check=False,
         )
     except Exception:
         return None

@@ -292,13 +292,17 @@ _PS = "/bin/ps"
 
 
 def _inspect_ps(pid: int) -> ProcInfo | None:
+    from aisquare.core.spawn import spawn_close_fds
+
+    argv = [_PS, "-o", "ppid=,lstart=,comm=", "-p", str(pid)]
     result = subprocess.run(
-        [_PS, "-o", "ppid=,lstart=,comm=", "-p", str(pid)],
+        argv,
         stdin=subprocess.DEVNULL,  # an MCP server's own stdin is the protocol pipe
         capture_output=True,
         text=True,
         timeout=5,
         env={**os.environ, "LC_ALL": "C", "LANG": "C", "TZ": "UTC"},
+        close_fds=spawn_close_fds(argv),  # asked of each agent as asq draws: no fork on macOS
     )
     if result.returncode != 0:
         return None
