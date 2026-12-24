@@ -57,7 +57,12 @@ class Day:
         text = text.replace(str(self.project.root), "<root>")
         for found in sorted(self.names, key=len, reverse=True):
             text = text.replace(found, f"<{self.names[found]}>")
-        text = re.sub(r"\S*/aisquare-home/", "<home>/", text)
+        # Windows writes the same path with its own separator.
+        text = re.sub(
+            r"\S*[\\/]aisquare-home([\\/][\w.<>\\/-]*)",
+            lambda found: "<home>" + found[1].replace("\\", "/"),
+            text,
+        )
         text = re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+(\+00:00|Z)?", "<time>", text)
         text = re.sub(r"\b(agt|evt|prj|tsk)_[0-9a-z]{10,}", r"<\1>", text)
         text = re.sub(r"\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", "<session>", text)
@@ -252,6 +257,13 @@ def _goes_by(day: Day) -> None:
         day.runs(*command)
     fleet_service.stop(project, "manager")
     step("the manager stopped")
+
+
+@pytest.mark.parametrize(
+    "path", ["/tmp/t0/aisquare-home/projects/state.md", r"C:\t0\aisquare-home\projects\state.md"]
+)
+def test_a_path_in_the_day_reads_the_same_on_windows(path: str, day: Day) -> None:
+    assert day.mask(f"state in {path}; rewrite") == "state in <home>/projects/state.md; rewrite"
 
 
 def test_a_day_with_one_manager_is_as_it_was(day: Day) -> None:

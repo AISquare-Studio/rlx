@@ -18,6 +18,7 @@ from aisquare.cli.common import (
     emit_projects,
     emit_prune,
     fail,
+    refuse_a_persons,
 )
 from aisquare.core import program as prog
 from aisquare.core.console import stdout_console
@@ -202,6 +203,7 @@ def rename(
     if nickname is not None and clear:
         fail("pass a nickname or --clear, not both", error="usage")
     target = _project_ref(project) if project is not None else project_service.info()
+    refuse_a_persons(target, "renaming the project")
     notes: list[str] = []
     try:
         followed = fleet_service.rename_project(target, nickname, notes=notes)
@@ -486,6 +488,8 @@ def fresh(
     See ``_FRESH_HELP`` above for the full text ``--help`` shows.
     """
     target = _project_ref(project) if project is not None else project_service.info()
+    if not dry_run:
+        refuse_a_persons(target, "starting the project fresh")
     try:
         planned = fresh_service.plan(
             target, memory=memory, prompts=prompts, branches=branches, dry_run=dry_run

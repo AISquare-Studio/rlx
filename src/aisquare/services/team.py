@@ -2530,8 +2530,8 @@ def log_events(
     session's row, exactly like attributed writes (#20). ``since`` filters on
     event time, ``since_seq`` on stream position (cursor semantics, like the
     MCP ``team_log`` tool). ``manager``: which of several managers' boards
-    (``managers.view``); an agent's own by default, or all when it asks by
-    session, task or kind.
+    (``managers.view``); an agent's own by default, asked by kind or not, and
+    all of them when it asks by session or by task.
     """
     _require_enabled()
     with store_session() as store:
@@ -2722,6 +2722,8 @@ def set_signal(
         )
     with store_session() as store:
         session = _resolve_session(store, session_ref)
+        if name.startswith(_FLEET_SIGNAL_PREFIX):
+            _refuse_the_fleets_signal(store, name, session)
         # A caller that names the project by ID resolves the board id-addressed,
         # never through cwd — `AISQUARE_TEAM_HUB` redirects cwd resolution to one
         # hub project, so `fleet shutdown -P b` cleared project A's pause and
@@ -2735,6 +2737,17 @@ def set_signal(
         state, prev, event = _write_signal(store, board, session, name, value)
     _record_delivery(event, board)  # the receipt for this write; `state.seq` is already the row's
     return state, prev
+
+
+def _refuse_the_fleets_signal(store: ContextStore, name: str, session: TeamSession | None) -> None:
+    """The fleet's own signal (``fleet-paused``) stops every manager's agents: not one of
+    several managers' to set, nor its agent's (``managers.refuse_a_persons``)."""
+    writer = session.id if session is not None else None
+    row = managers_service.acting(store, writer)
+    if row is not None:
+        managers_service.refuse_a_persons(
+            store, row.project_id, f"setting the signal {name}", writer
+        )
 
 
 def set_signals_in(
@@ -3043,6 +3056,7 @@ def add_note(
             task_id = task.id
         writer = session.id if session else None
         managers_service.refuse_note(store, board.id, to_role, writer)
+        to_role = managers_service.whom(store, board.id, to_role)
         names_one = _addressed_to_manager(to_role) or managers_service.names_a_manager(
             store, board.id, to_role
         )
@@ -3084,6 +3098,16 @@ def add_note(
         _nudge_manager(fleet, reason=f"{kind}_to_manager", board=board.id)
     _flush_routed()
     return stored
+
+
+def unheard(event: TeamEvent) -> str | None:
+    """Why nobody reads the post ``event``, just written, and whom to write to instead
+    (``managers.unheard``); ``None`` where someone does, or where it cannot be told."""
+    if event.to_role is None:
+        return None
+    with suppress(Exception), store_session() as store:
+        return managers_service.unheard(store, event)
+    return None
 
 
 class Brief(NamedTuple):
@@ -6106,6 +6130,12 @@ class PruneReport:
         return bool(self.pruned)
 
 
+def _is_its(store: ContextStore, session: TeamSession, only: managers_service.Own) -> bool:
+    """Whether ``session`` is one ``only`` acts on: an agent of its, or one no fleet started."""
+    row = store.last_fleet_agent_for_session(session.id)
+    return row is None or only.has(row)
+
+
 def prune_sessions(
     older_than_minutes: int | None = None,
     *,
@@ -6159,6 +6189,9 @@ def prune_sessions(
         spare = _resolve_session(store, keep, acting=False) if keep else None
         spare_id = spare.id if spare else None
         sessions = store.team_sessions(project.id)
+        only = managers_service.own_agents(store)
+        if only is not None:  # another manager's agents are its own to retire (MM1)
+            sessions = [each for each in sessions if _is_its(store, each, only)]
         standing = standing_by(store, sessions, now=now, quiet_after=threshold)
         for session in sessions:
             if session.ended_at is not None or session.id in (spare_id, *standing):

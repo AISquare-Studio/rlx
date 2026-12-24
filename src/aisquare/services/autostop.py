@@ -575,7 +575,11 @@ class Finished:
 
 
 def reap_finished(
-    projects: Sequence[ProjectInfo], *, dry_run: bool = False, asked: bool = False
+    projects: Sequence[ProjectInfo],
+    *,
+    dry_run: bool = False,
+    asked: bool = False,
+    only: managers.Own | None = None,
 ) -> list[Finished]:
     """Every live agent of ``projects`` that has finished, stopped unless ``dry_run``. The
     ones kept are listed too, with the condition that keeps them, for ``--dry-run``.
@@ -584,7 +588,8 @@ def reap_finished(
     (AS1b): every automatic caller (the watcher's tick, a refused spawn, a busy project's
     count) calls it as it is, so the flag is read here, where a new caller cannot miss it.
     ``asked`` is a person's own ``fleet reap --finished``, which stops (or lists) what has
-    finished whatever the flag says, since they asked for it.
+    finished whatever the flag says, since they asked for it. ``only``: the agents it looks at,
+    as for ``fleet.reap``.
 
     The process table is read once for the pass (:class:`Listing`), by the first candidate
     that gets that far, not once per candidate (AS2)."""
@@ -599,6 +604,8 @@ def reap_finished(
         with store_session() as store:
             agents = store.fleet_agents(project.id, live_only=True)
         for agent in agents:
+            if only is not None and not only.has(agent):
+                continue
             if _role(agent) in _NEVER or _role(agent) not in settings.auto_stop_roles:
                 continue
             with contextlib.suppress(fleet.FleetError):

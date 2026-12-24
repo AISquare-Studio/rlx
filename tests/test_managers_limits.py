@@ -1,0 +1,366 @@
+"""What one of several managers may not do to the others (MM1; MM0, 8 and D): every command that
+acts on all agents, a stopped manager and its name, and the settings they share; and that a note
+between them reaches someone, or says that it did not."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from aisquare.core.store import store_session
+from aisquare.models import PROJECT_BOARD, FleetAgent, ProjectInfo
+from aisquare.services import autostop, managers, power_saver
+from aisquare.services import fleet as fleet_service
+from aisquare.services import team as team_service
+from tests.test_fleet_service import FakeTmux
+from tests.test_managers_add import _run, _starts_at_once, _turn_of, one
+from tests.test_managers_fleet import (
+    Pair,
+    _resumable,
+    claude_box,
+    claude_on_path,
+    pair,
+    project,
+    repo,
+    tmux,
+)
+from tests.test_managers_heard import _close_docs, _third
+
+__all__ = [
+    "_starts_at_once",
+    "claude_box",
+    "claude_on_path",
+    "one",
+    "pair",
+    "project",
+    "repo",
+    "tmux",
+]
+
+pytestmark = pytest.mark.usefixtures("claude_box")
+
+
+def _as(pair: Pair, who: str, *command: str) -> tuple[int, str]:
+    """``command`` in ``who``'s own window; ``a person``, at a shell of theirs."""
+    with pair.monkeypatch.context() as inside:
+        if who != "a person":
+            inside.setenv("AISQUARE_FLEET_AGENT", pair.now()[who].id)
+        return _run(pair.project, inside, *command)
+
+
+# --- what acts on every agent ------------------------------------------------------------------
+
+
+def _park(pair: Pair, label: str) -> FleetAgent:
+    """``label`` parked by auto-stop, with a claim on a task in review, as it parks one."""
+    row = pair.now()[label]
+    _resumable(row, Path(pair.project.root))
+    task, _ = team_service.add_task(f"{label}'s", session_ref=row.session_id)
+    team_service.claim_task(task.id, session_ref=row.session_id)
+    team_service.review_task(task.id, session_ref=row.session_id)
+    fleet_service.pause_agent(
+        pair.project, label, agent_id=row.id, actor="auto-stop", finished="its task is in review"
+    )
+    with store_session() as store:
+        assert row.id in fleet_service.auto_parked_ids(store)
+    return row
+
+
+def _parked(row: FleetAgent) -> bool:
+    with store_session() as store:
+        return row.id in fleet_service.auto_parked_ids(store)
+
+
+@pytest.mark.parametrize(
+    ("who", "words", "ended"),
+    [
+        ("manager", (), {"coder-1"}),
+        ("docs", (), {"coder-2"}),
+        ("docs", ("--all-managers",), {"coder-1", "coder-2"}),
+        ("a person", (), {"coder-1", "coder-2"}),
+    ],
+)
+def test_a_reap_ends_the_parks_of_ones_own_agents(
+    who: str, words: tuple[str, ...], ended: set[str], pair: Pair
+) -> None:
+    rows = {label: _park(pair, label) for label in ("coder-1", "coder-2")}
+    code, said = _as(pair, who, "fleet", "reap", *words)
+    assert code == 0, said
+    assert {label for label, row in rows.items() if not _parked(row)} == ended
+    assert ("--all-managers" in said) is (len(ended) == 1), "it says whose, and how to reap all"
+
+
+def test_a_reap_marks_ones_own_dead(pair: Pair) -> None:
+    for label in ("coder-1", "coder-2"):
+        pair.tmux.die(pair.now()[label].pane_id, 0)
+    code, said = _as(pair, "docs", "fleet", "reap")
+    assert code == 0 and "coder-2" in said and "coder-1" not in said, said
+
+
+@pytest.mark.parametrize(
+    ("who", "words", "seen"),
+    [
+        ("docs", (), {"coder-2"}),
+        ("coder-1", (), {"coder-1"}),
+        ("docs", ("--all-managers",), {"coder-1", "coder-2"}),
+        ("a person", (), {"coder-1", "coder-2"}),
+    ],
+)
+def test_reap_finished_looks_at_ones_own_agents(
+    who: str, words: tuple[str, ...], seen: set[str], pair: Pair
+) -> None:
+    code, said = _as(pair, who, "fleet", "reap", "--finished", "--dry-run", *words)
+    assert code == 0
+    assert {label for label in ("coder-1", "coder-2") if f" {label}:" in said} == seen, said
+
+
+def test_prune_leaves_the_other_managers_sessions(pair: Pair) -> None:
+    long_ago = datetime.now(tz=UTC) - timedelta(hours=9)
+    with store_session() as store:
+        for row in (pair.coder, pair.writer):
+            store._conn.execute(  # type: ignore[attr-defined]
+                "UPDATE team_session SET last_seen_at = ? WHERE id = ?",
+                (long_ago.isoformat(), row.session_id),
+            )
+        store._conn.commit()  # type: ignore[attr-defined]
+
+    def there() -> set[str]:
+        with store_session() as store:
+            rows = store.team_sessions(pair.project.id)
+        labels = {pair.coder.session_id: "coder-1", pair.writer.session_id: "coder-2"}
+        return {labels[row.id] for row in rows if row.id in labels and row.ended_at is None}
+
+    code, said = _as(pair, "docs", "team", "prune")
+    assert code == 0 and there() == {"coder-1"}, said
+    code, said = _as(pair, "a person", "team", "prune")
+    assert code == 0 and there() == set(), said
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("team", "signal", "fleet-paused", "on"),
+        ("project", "fresh", "--yes"),
+        ("fleet", "rename", "other-name"),
+        ("project", "rename", "other-name"),
+        ("persona", "attach", "skeptic", "--to", "coder-1"),
+        ("fleet", "manager-policy", "manager_wake", "schedule"),
+        ("fleet", "manager-policy", "manager_wake", "--clear"),
+    ],
+    ids=" ".join,
+)
+@pytest.mark.parametrize("who", ["docs", "coder-2"])
+def test_what_is_every_managers_is_a_persons_to_change(
+    who: str, command: tuple[str, ...], pair: Pair
+) -> None:
+    with store_session() as store:
+        before = store.get_project(pair.project.id)
+    code, said = _as(pair, who, *command)
+    assert code != 0 and "manager" in said, said
+    assert all(row.ended_at is None for row in pair.now().values())
+    with store_session() as store:
+        assert store.get_project(pair.project.id) == before
+        assert store.project_setting(pair.project.id, "manager_wake") is None
+    assert not fleet_service.is_paused(pair.project)
+
+
+def test_the_policy_is_read_by_anyone_and_set_by_a_person(pair: Pair) -> None:
+    assert _as(pair, "docs", "fleet", "manager-policy")[0] == 0
+    _turn_of(pair.docs, "human:typed")
+    assert _as(pair, "docs", "fleet", "manager-policy", "manager_wake", "schedule")[0] != 0
+    assert _as(pair, "a person", "fleet", "manager-policy", "manager_wake", "schedule")[0] == 0
+
+
+def test_one_managers_agents_do_all_of_it_as_ever(
+    one: FleetAgent, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch, tmux: FakeTmux
+) -> None:
+    monkeypatch.setenv("AISQUARE_FLEET_AGENT", one.id)
+    for command in (
+        ("fleet", "manager-policy", "manager_wake", "schedule"),
+        ("team", "signal", "fleet-paused", "on"),
+        ("fleet", "rename", "other-name"),
+        ("fleet", "reap"),
+        ("team", "prune"),
+    ):
+        code, said = _run(project, monkeypatch, *command)
+        assert code == 0 and "--all-managers" not in said, said
+
+
+# --- a stopped manager -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("board", ["open", "closed"])
+@pytest.mark.parametrize("command", [("restart", "docs"), ("spawn", "manager", "--label", "docs")])
+@pytest.mark.parametrize(
+    ("who", "origin", "may"),
+    [
+        ("manager", "agent:wake", False),
+        ("manager", None, False),
+        ("manager", "human:typed", True),
+        ("coder-1", "human:typed", False),
+        ("a person", None, True),
+    ],
+)
+def test_a_stopped_manager_comes_back_on_a_persons_word(
+    who: str, origin: str | None, may: bool, command: tuple[str, ...], board: str, pair: Pair
+) -> None:
+    """As one is added (MM0, 8): by a person, or a manager whose person asked for it."""
+    _resumable(pair.now()["docs"], Path(pair.project.root))
+    if board == "open":
+        team_service.add_task("the guide", session_ref=pair.docs.session_id)
+        fleet_service.stop(pair.project, "docs")
+        assert managers.several(pair.project)
+    else:
+        _close_docs(pair)
+        assert not managers.several(pair.project)
+    if who != "a person":
+        _turn_of(pair.now()[who], origin)
+    code, said = _as(pair, who, "fleet", *command)
+    assert (code == 0) is may, said
+    assert may or "a person's decision" in said, said
+    assert (pair.now()["docs"].ended_at is None) is may
+
+
+def test_a_managers_own_agent_does_not_bring_it_back_either(pair: Pair) -> None:
+    fleet_service.stop(pair.project, "docs")
+    code, said = _as(pair, "coder-2", "fleet", "restart", "docs")
+    assert code != 0 and "a person's decision" in said, said
+
+
+def test_a_manager_starts_itself_again(pair: Pair) -> None:
+    _resumable(pair.now()["docs"], Path(pair.project.root))
+    code, said = _as(pair, "docs", "fleet", "restart", "docs")
+    assert code == 0, said
+
+
+def test_the_one_manager_of_a_project_is_started_again_by_any_agent(
+    one: FleetAgent, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch, tmux: FakeTmux
+) -> None:
+    from tests.test_managers_fleet import _started
+
+    coder = _started(project, tmux, monkeypatch, "coder")
+    _resumable(one, Path(project.root))
+    fleet_service.stop(project, "manager")
+    monkeypatch.setenv("AISQUARE_FLEET_AGENT", coder.id)
+    code, said = _run(project, monkeypatch, "fleet", "restart", "manager")
+    assert code == 0, said
+
+
+def test_a_stopped_managers_name_stays_taken_while_its_board_is_open(pair: Pair) -> None:
+    team_service.add_task("the guide", session_ref=pair.docs.session_id)
+    fleet_service.stop(pair.project, "docs")
+    row = fleet_service.spawn(pair.project, "coder", label="docs", worktree=False).agent
+    assert row.label == "docs-2"
+    renamed = fleet_service.relabel(pair.project, "coder-1", "docs")
+    assert renamed.agent.label == "docs-3" and any("docs" in note for note in renamed.notes)
+    assert pair.now()["docs"].role == "manager"
+
+
+@pytest.mark.parametrize("name", ["all-managers", "human", "everyone", "user", "owner", "managers"])
+def test_a_word_that_means_someone_else_names_no_manager(name: str) -> None:
+    assert managers.name_refusal(name) is not None
+
+
+# --- a note between them ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("who", "touches", "asks"),
+    [
+        ("coder-2", "coder-1", "docs"),
+        ("coder-1", "coder-2", "manager"),
+        ("docs", "coder-1", "manager"),
+    ],
+)
+def test_a_refusal_says_whom_to_write_to_and_that_reaches_it(
+    who: str, touches: str, asks: str, pair: Pair
+) -> None:
+    code, said = _as(pair, who, "fleet", "stop", touches)
+    assert code != 0 and f"--to {asks}`" in said, said
+    pair.read_all()
+    code, said = _as(pair, who, "note", "please stop it", "--to", asks)
+    assert code == 0, said
+    assert pair.nudged() == [asks]
+
+
+def test_a_note_to_a_session_id_reaches_whose_it_is(pair: Pair) -> None:
+    for kind in ("note", "question"):
+        for ref in ((pair.docs.session_id or ""), (pair.docs.session_id or "")[:8]):
+            pair.read_all()
+            event = team_service.add_note(
+                "the API moved", kind=kind, session_ref=pair.manager.session_id, to_role=ref
+            )
+            assert (event.manager, event.to_role) == (PROJECT_BOARD, "docs")
+            assert pair.nudged() == ["docs"]
+    with pytest.raises(managers.NotYours):
+        team_service.add_note(
+            "do this", session_ref=pair.manager.session_id, to_role=pair.writer.session_id
+        )
+    ours = team_service.add_note(
+        "do this", session_ref=pair.docs.session_id, to_role=pair.writer.session_id
+    )
+    assert ours.manager == "docs" and ours.to_role == pair.writer.session_id
+
+
+@pytest.mark.parametrize("to", ["docs", "nobody-1", "runner"])
+def test_a_note_that_reaches_nobody_says_so_and_names_who_is_there(to: str, pair: Pair) -> None:
+    _third(pair)
+    _close_docs(pair)
+    code, said = _as(pair, "manager", "note", "hello", "--to", to)
+    assert code == 0 and f"nobody here is called {to}" in said, said
+    assert "api" in said and "coder-1" in said
+
+
+def test_a_note_to_a_manager_that_is_down_says_when_it_is_read(pair: Pair) -> None:
+    fleet_service.stop(pair.project, "docs")
+    code, said = _as(pair, "manager", "note", "hello", "--to", "docs")
+    assert code == 0 and "docs is not running" in said, said
+
+
+@pytest.mark.parametrize("to", ["docs", "managers", "coder-1", "coder", "user", "captain"])
+def test_a_note_that_reaches_someone_says_nothing_more(to: str, pair: Pair) -> None:
+    code, said = _as(pair, "manager", "note", "hello", "--to", to)
+    assert code == 0 and "nobody here" not in said and "not running" not in said, said
+
+
+def test_with_one_manager_a_note_to_nobody_is_as_it_was(
+    one: FleetAgent, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, said = _run(project, monkeypatch, "note", "hello", "--to", "nobody-1")
+    assert code == 0 and "nobody here" not in said
+
+
+# --- power saver -------------------------------------------------------------------------------
+
+
+def test_power_saver_tells_every_manager(pair: Pair) -> None:
+    did: list[str] = []
+    rows = list(pair.now().values())
+    assert power_saver._tell(power_saver.default_seams(), rows, "don't spawn", did) == []
+    assert set(pair.nudged()) == {"manager", "docs"} and did == ["told 2 managers"]
+
+
+def test_a_hold_power_saver_forgets_is_said_to_whom_it_held(pair: Pair) -> None:
+    now = datetime.now(tz=UTC)
+    hold = fleet_service.Hold(
+        pair.project.id, now, now + timedelta(seconds=15), "rlx 81% CPU", saver=True,
+        managers=("docs",),
+    )  # fmt: skip
+    with store_session() as store:
+        store.set_meta(fleet_service._BUSY_HOLD_META + pair.project.id, hold.as_meta())
+    fleet_service.stop(pair.project, "docs")
+    pair.tmux.typed.clear()
+    assert fleet_service.release_power_saver_holds() == 1
+    with store_session() as store:
+        lines = [e for e in store.recent_events(pair.project.id, limit=20) if e.kind == "watch"]
+    said = [line for line in lines if line.manager == "docs"]
+    live = [line for line in lines if line.manager == "manager"]
+    assert len(said) == 1 and "carry on" in said[0].text, "it is down: it reads it when it is back"
+    assert live == [], "whoever runs is told by power saver's own note"
+
+
+def test_reap_finished_by_itself_looks_at_every_managers_agents(pair: Pair) -> None:
+    looked = autostop.reap_finished([pair.project], dry_run=True, asked=True)
+    assert {item.verdict.agent.label for item in looked} == {"coder-1", "coder-2"}

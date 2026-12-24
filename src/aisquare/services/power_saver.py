@@ -1295,11 +1295,12 @@ def _tick_held(
 
 
 def _managers(rows: Iterable[FleetAgent]) -> list[FleetAgent]:
-    """One running manager row a board: a note is the board's, read by each manager on it."""
-    seen: set[str] = set()
+    """One running manager row a board: a note is the board's, read by each manager on it. Each
+    of a project's several has a board of its own (MM1)."""
+    seen: set[tuple[str, str | None]] = set()
     found = []
     for row in rows:
-        board = row.board or row.project_id
+        board = (row.board or row.project_id, row.manager)
         if row.is_manager and board not in seen:
             seen.add(board)
             found.append(row)

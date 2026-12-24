@@ -1766,14 +1766,19 @@ def note(
         _fail_team(exc, task or as_session)
     delivery = team_service.last_delivery()
     emit_write_warning(delivery)
+    unheard = team_service.unheard(event)
     if get_state().json_output:
         payload = event.as_envelope().model_dump(mode="json")
         payload.update(delivery_fields(delivery))
+        if unheard is not None:
+            payload["unheard"] = unheard
         typer.echo(json.dumps(payload))
     else:
         stdout_console().print(
             f"✓ shared ({event.kind}): {event.text}{receipt_suffix(delivery)}", markup=False
         )
+        if unheard is not None:
+            stdout_console().print(f"  ⚠ {unheard}", markup=False)
         if to is None and event.manager == PROJECT_BOARD:
             names = ", ".join(team_service.manager_names(event.project_id))
             stdout_console().print(

@@ -437,6 +437,8 @@ def note_add(
         # The receipt names the board (project) that recorded the event, so a
         # remote agent can detect a write that landed somewhere unexpected.
         receipt = f"shared ({event.kind}) as event seq {event.seq} on board {event.project_id}"
+        unheard = team_service.unheard(event)
+        receipt += f"\n{unheard}" if unheard is not None else ""
         return receipt + (_woken(event.seq) if to_role else "")
 
     return _guard(run)
