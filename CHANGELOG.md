@@ -218,6 +218,14 @@ again after you return: Changed, below, has the two commands.
   tasks and its instructions. Every role's now fits. The instructions always come whole. Lists
   that do not fit say how many lines were left out and which command shows them, and a
   manager's own notes (`state.md`) come last, after its tasks.
+- **An agent woken after a day idle, or just restarted, posts to the board as itself again.**
+  rlx drops an agent's link to its session once neither has been seen for a day, and only
+  Claude Code's next session start put it back: woken by a prompt, the agent was refused its
+  own `--as` ("not this agent's own session") until it was restarted. Its next prompt now puts
+  the link back, as Codex's and Kimi Code's already did, where rlx can tell the hook comes from
+  the agent's own process. An agent `rlx fleet restart` brought back on its session was refused
+  the same way until its first hook had run; it now acts as that session from the start. Every
+  agent still acts only as its own session.
 - **Claude Code 2.1.354's sessions have a cost again.** Its default model, Claude Opus 5.6, and
   Claude Sonnet 5.6 are on rlx's price list at Anthropic's list prices (the same as 5.5's), so
   `rlx fleet top`, `rlx metrics`, `rlx outcomes` and Usage & stats price their tokens. A model
