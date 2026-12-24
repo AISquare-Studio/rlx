@@ -347,7 +347,8 @@ def counted(count: int, one: str, many: str | None = None) -> str:
 
 
 class StopManagerScreen(ModalScreen[StopChoice | None]):
-    """Stop, on a manager with agents running: *Wrap up*, or *Stop now*."""
+    """Stop, on a manager with agents running: *Wrap up*, or *Stop now*; for one that wraps up
+    already, *Stop now* alone."""
 
     DEFAULT_CSS = """
     StopManagerScreen { align: center middle; }
@@ -362,7 +363,7 @@ class StopManagerScreen(ModalScreen[StopChoice | None]):
     StopManagerScreen #stop-manager-buttons Button { margin-left: 2; }
     """
     BINDINGS: ClassVar = [Binding("escape", "cancel", "cancel")]
-    AUTO_FOCUS = "#stop-wrap-up"
+    AUTO_FOCUS = "#stop-wrap-up, #stop-manager-cancel"
 
     def __init__(self, seat: ManagerSeat, *, agents: int, tasks: int) -> None:
         super().__init__()
@@ -376,12 +377,18 @@ class StopManagerScreen(ModalScreen[StopChoice | None]):
         head.append("?\n")
         head.append(
             f"It has {counted(self.agents, 'agent')} running and "
-            f"{counted(self.tasks, 'open task')}. The other managers carry on either way.",
+            f"{counted(self.tasks, 'open task')}. "
+            + (
+                "It is wrapping up, and quits by itself when it has finished."
+                if self.seat.wrapping_up
+                else "The other managers carry on either way."
+            ),
             style="dim",
         )
         with Vertical():
             yield Static(head, id="stop-manager-head")
-            with Horizontal(classes="stop-choice"):
+            with Horizontal(classes="stop-choice") as wrap_up:
+                wrap_up.display = not self.seat.wrapping_up
                 yield Label("Wrap up", classes="stop-name")
                 yield Static(
                     "It finishes what it has, then closes its agents, its tasks and its board, "
@@ -396,7 +403,8 @@ class StopManagerScreen(ModalScreen[StopChoice | None]):
                     classes="stop-means",
                 )
             with Horizontal(id="stop-manager-buttons"):
-                yield Button("Wrap up", id="stop-wrap-up", variant="primary")
+                if not self.seat.wrapping_up:
+                    yield Button("Wrap up", id="stop-wrap-up", variant="primary")
                 yield Button("Stop now", id="stop-now", variant="warning")
                 yield Button("Cancel", id="stop-manager-cancel")
 

@@ -8,6 +8,7 @@ says nothing changed there.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -42,7 +43,7 @@ from aisquare.cli.ui.views.agent import AgentView
 from aisquare.cli.ui.views.manager import ManagerView, ViewTabs
 from aisquare.cli.ui.views.project import ProjectView
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgent, FleetAgentStatus, ManagerBoard
+from aisquare.models import FleetAgent, FleetAgentStatus, ManagerBoard, ProjectInfo, TeamTask
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from tests.test_ui_shell import (  # noqa: F401 (fixtures)
@@ -124,6 +125,23 @@ def set_boards(seats: Sequence[ManagerSeat]) -> None:
         ]
         for n, board in enumerate(opened[1:]):
             store.open_manager_boards(opened[0] if n == 0 else None, board)
+        for seat in seats:
+            if seat.wrapping_up:
+                store.set_manager_wrapping(PID, seat.name, now)
+
+
+def in_store(rows: Sequence[FleetAgentStatus]) -> ProjectInfo:
+    """``rows`` as the fleet's own records, for what the service reads there; their project."""
+    with store_session() as store:
+        for row in rows:
+            store.upsert_fleet_agent(row.agent)
+        project = store.get_project(PID)
+    assert project is not None
+    return project
+
+
+def said(app: FleetApp) -> list[str]:
+    return [note.message for note in app._notifications]
 
 
 def run(
@@ -608,7 +626,10 @@ def test_add_manager_starts_it_in_the_project_asked_and_opens_it(
 ) -> None:
     asked: list[tuple[str, str, str, str]] = []
 
-    def add(project: Any, name: str, work: str, *, press: Any) -> fleet_service.SpawnReceipt:
+    def add(
+        project: Any, name: str, work: str, *, brief: Any, split_from: Any, press: Any
+    ) -> fleet_service.SpawnReceipt:
+        assert brief is None and split_from is None, "it starts empty"
         asked.append((project.id, name, work, press.via))
         script[PID] = [*two(), owned(name, "manager", name, minute=9)]
         set_boards([*SEATS, ManagerSeat(name, name, work)])
@@ -630,6 +651,43 @@ def test_add_manager_starts_it_in_the_project_asked_and_opens_it(
         assert isinstance(view, ManagerView) and view.status.agent.label == "returns"
 
     run(go)
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("source", ["api", "manager"], ids=["several", "one"])
+def test_a_manager_is_split_off_from_the_one_chosen_with_its_brief(
+    script: dict[str, list[FleetAgentStatus]],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+) -> None:
+    """Also from the only manager a project has, which no board names yet."""
+    asked: list[tuple[str, str, str | None, str | None]] = []
+    if source == "manager":
+        script[PID] = [owned("manager", "manager", None), owned("coder-pages", "coder", None)]
+
+    def add(
+        project: Any, name: str, work: str, *, brief: Any, split_from: Any, press: Any
+    ) -> fleet_service.SpawnReceipt:
+        asked.append((name, work, brief, split_from))
+        return started(name)
+
+    monkeypatch.setattr(fleet_service, "add_manager", add)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        app.post_message(AddManager(PID))
+        await until(pilot, lambda: isinstance(app.screen, AddManagerScreen))
+        screen = await fill(pilot, "webhooks")
+        screen.query_one("#add-split", RadioButton).value = True
+        await pilot.pause()
+        screen.query_one("#add-manager-from", Select).value = source
+        screen.query_one("#add-manager-brief", TextArea).insert("Start with retries.")
+        await pilot.pause()
+        await pilot.click("#add-manager-submit")
+        await until(pilot, lambda: bool(asked))
+        assert asked == [("webhooks", "webhooks", "Start with retries.", source)]
+
+    run(go, seats=SEATS if source == "api" else ())
 
 
 @pytest.mark.usefixtures("shop")
@@ -701,19 +759,130 @@ def test_stopping_a_manager_with_agents_answers_what_was_chosen(
     assert answers(StopManagerScreen(DOCS, agents=2, tasks=1), act) == [answer]
 
 
+def test_one_that_wraps_up_already_is_offered_stop_now_alone() -> None:
+    async def act(pilot: Pilot[None]) -> None:
+        screen = pilot.app.screen
+        assert not screen.query("#stop-wrap-up")
+        assert screen.focused is not None and screen.focused.id == "stop-manager-cancel"
+        await pilot.click("#stop-now")
+
+    wraps = replace(DOCS, wrapping_up=True)
+    assert answers(StopManagerScreen(wraps, agents=2, tasks=1), act) == ["stop-now"]
+
+
+async def press_stop(pilot: Pilot[None], label: str, screen: type[Any]) -> FleetApp:
+    app = await open_manager(pilot, label)
+    await pilot.click("#agent-stop")
+    await until(pilot, lambda: isinstance(app.screen, screen))
+    await pilot.pause()
+    return app
+
+
 @pytest.mark.usefixtures("shop")
-@pytest.mark.parametrize("seats", [SEATS, SEATS[:1]], ids=["several", "one"])
-def test_stop_on_a_manager_asks_what_it_always_asked(seats: tuple[ManagerSeat, ...]) -> None:
-    """*Wrap up* and *Stop now* come with the core that does them: until then no button here
-    answers a choice nothing carries out."""
+@pytest.mark.parametrize(
+    ("seats", "agents"), [(SEATS, False), (SEATS[:1], True)], ids=["no agents", "one manager"]
+)
+def test_stop_asks_what_it_always_asked(seats: tuple[ManagerSeat, ...], agents: bool) -> None:
+    """Of a manager with no agent running, and of a project's only one."""
+    in_store([row for row in two() if agents or row.agent.role == "manager"])
 
     async def go(pilot: Pilot[None]) -> None:
-        await open_manager(pilot, "docs")
-        await pilot.click("#agent-stop")
-        await pilot.pause()
-        assert isinstance(pilot.app.screen, StopAgentScreen)
+        await press_stop(pilot, "docs", StopAgentScreen)
 
     run(go, seats=seats)
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("asks", [True, False], ids=["asks", "dont-ask-again"])
+def test_wrap_up_and_carry_on_from_the_bar(monkeypatch: pytest.MonkeyPatch, asks: bool) -> None:
+    """Over the core's own calls: only what the fleet says of its rows is made up. A plain stop's
+    *Don't ask again* does not answer this one."""
+    monkeypatch.setattr("aisquare.cli.ui.app.settings_service.asks_first", lambda _what: asks)
+    in_store(two())
+    now = datetime.now(tz=UTC)
+    guide = TeamTask(
+        id="tsk_guide",
+        project_id=PID,
+        key="guide",
+        title="write the guide",
+        manager="docs",
+        created_at=now,
+        updated_at=now,
+    )
+    with store_session() as store:
+        store.upsert_task(guide)
+
+    def wrapping() -> list[str]:
+        with store_session() as store:
+            return [b.name for b in store.manager_boards(PID) if b.wrapping_since is not None]
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await press_stop(pilot, "docs", StopManagerScreen)
+        dialog = app.screen
+        assert isinstance(dialog, StopManagerScreen)
+        assert (dialog.agents, dialog.tasks) == (2, 1)
+        await pilot.click("#stop-wrap-up")
+        await until(pilot, lambda: wrapping() == ["docs"])
+        await until(pilot, lambda: "docs is wrapping up" in " ".join(said(app)))
+        view = app.current_view()
+        assert isinstance(view, ManagerView)
+        carry_on = view.query_one("#manager-carry-on", Button)
+        await until(pilot, lambda: carry_on.display)
+        await pilot.pause(0.5)
+        await pilot.click("#manager-carry-on")
+        await until(pilot, lambda: wrapping() == [])
+        await until(pilot, lambda: "docs carries on" in said(app))
+        await until(pilot, lambda: not carry_on.display)
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_stop_now_stops_it_with_its_agents_and_says_which_would_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = {row.agent.label: row.agent for row in two()}
+    asked: list[str] = []
+    in_store(two())
+
+    def stop(project: ProjectInfo, name: str) -> fleet_service.StoppedManager:
+        asked.append(name)
+        ended = [fleet_service.StopReceipt(rows[each], []) for each in ("docs", "coder-pages")]
+        return fleet_service.StoppedManager(tuple(ended), (("tester-links", "tmux is away"),))
+
+    monkeypatch.setattr(fleet_service, "stop_manager", stop)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await press_stop(pilot, "docs", StopManagerScreen)
+        await pilot.click("#stop-now")
+        await until(pilot, lambda: "✓ stopped docs and 1 agent" in said(app))
+        assert asked == ["docs"]
+        assert "tmux is away" in said(app), "one that would not stop is named"
+        await until(pilot, lambda: not [n for n in said(app) if n.startswith("stopping")])
+        await until(pilot, lambda: isinstance(app.current_view(), ProjectView))
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_refused_stop_now_leaves_everything_and_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    in_store(two())
+
+    def stop(project: ProjectInfo, name: str) -> fleet_service.StoppedManager:
+        raise fleet_service.FleetError("tmux did not answer")
+
+    monkeypatch.setattr(fleet_service, "stop_manager", stop)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await press_stop(pilot, "docs", StopManagerScreen)
+        await pilot.click("#stop-now")
+        await until(pilot, lambda: "tmux did not answer" in said(app))
+        assert isinstance(app.current_view(), ManagerView)
+        await until(pilot, lambda: not [n for n in said(app) if n.startswith("stopping")])
+
+    run(go)
 
 
 @pytest.mark.usefixtures("shop")

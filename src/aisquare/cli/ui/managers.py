@@ -74,7 +74,10 @@ def manager_id_of(agent: FleetAgent) -> str | None:
 
 def seats_of(boards: Iterable[ManagerBoard]) -> tuple[ManagerSeat, ...]:
     """The seats of a project's open manager boards, in their order."""
-    return tuple(ManagerSeat(board.name, board.name, board.work or "") for board in boards)
+    return tuple(
+        ManagerSeat(board.name, board.name, board.work or "", board.wrapping_since is not None)
+        for board in boards
+    )
 
 
 def grouped(seats: Sequence[ManagerSeat]) -> bool:

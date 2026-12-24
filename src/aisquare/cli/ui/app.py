@@ -44,7 +44,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, 
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypeVar
 
 from rich.cells import cell_len
 from rich.text import Text
@@ -91,12 +91,17 @@ from aisquare.cli.ui.groups import (
 from aisquare.cli.ui.manager_dialogs import (
     AddManager,
     AddManagerScreen,
+    CarryOn,
     NewManager,
     ProjectBoardWanted,
+    StopChoice,
+    StopManagerScreen,
+    counted,
 )
 from aisquare.cli.ui.managers import (
     MANAGER_ROLE,
     ManagerSeat,
+    agents_of,
     grouped,
     manager_id_of,
     seats_of,
@@ -297,6 +302,7 @@ from aisquare.services import (
 from aisquare.services import fleet as fleet_service
 from aisquare.services import fresh as fresh_service
 from aisquare.services import lifecycle as lifecycle_service
+from aisquare.services import managers as managers_service
 from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
 from aisquare.services import updates as updates_service
@@ -470,6 +476,9 @@ ServiceStart = Callable[[], service_host.AtStart]
 """What asq's start asks to start rlx's service when it is meant to run: ``service_host.
 start_when_meant`` in production, never in an app a test builds unless the test passes one."""
 STOPPING_TOAST_CAP = 600.0
+MANAGER_WORKER = "a-manager"
+"""What a person asked of one of a project's several managers: its wrap-up, or its stop."""
+_Answer = TypeVar("_Answer")
 """Seconds a stop made with no dialog keeps its ``stopping …`` toast at most: it is taken
 down when the stop answers (``FleetApp._stopped_at_once``); this only bounds a toast whose
 answer never comes."""
@@ -3961,11 +3970,136 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
 
         def add(new: NewManager, press: fleet_service.PersonsPress) -> fleet_service.SpawnReceipt:
-            return fleet_service.add_manager(project, new.name, new.work, press=press)
+            return fleet_service.add_manager(
+                project,
+                new.name,
+                new.work,
+                brief=new.brief or None,
+                split_from=new.split_from,
+                press=press,
+            )
 
-        seats = self.sidebar.managers.get(project.id, ())
+        # A project's only manager has no board of its own yet: it is the one to split off from.
+        only = next(status.agent.label for status in listed if status.agent.is_manager)
+        seats = self.sidebar.managers.get(project.id, ()) or (ManagerSeat(only, only),)
         name = project_service.display_name(project)
-        self.push_screen(AddManagerScreen(name, seats, add), callback=self.spawn_finished)
+        self.push_screen(
+            AddManagerScreen(name, seats, add, splits=True), callback=self.spawn_finished
+        )
+
+    def _of_a_manager(
+        self,
+        ask: Callable[[], _Answer],
+        then: Callable[[_Answer], None],
+        refused: str,
+        doing: str | None = None,
+    ) -> None:
+        """``ask`` the service off the UI thread, ``then`` say what it answered. A refusal is a
+        warning titled ``refused``; ``doing`` is on screen for as long as it takes."""
+        toast = Notification(doing, timeout=STOPPING_TOAST_CAP) if doing is not None else None
+        if toast is not None:
+            self.post_message(Notify(toast))
+
+        async def asked() -> None:
+            try:
+                answer = await asyncio.to_thread(ask)
+            except Exception as exc:  # the service's own words, on screen, not a crash
+                from aisquare.cli.ui.stop import refusal
+
+                self.notify(
+                    refusal(exc), title=refused, severity="warning", timeout=10, markup=False
+                )
+                return
+            finally:
+                if toast is not None:  # queued, as showing it is: a refusal can come first
+                    self.call_later(self._unnotify, toast)
+            then(answer)
+
+        self.run_worker(asked(), name=MANAGER_WORKER, group=MANAGER_WORKER, exit_on_error=False)
+
+    def on_carry_on(self, event: CarryOn) -> None:
+        """*Carry on* in the bar of a manager that wraps up: its wrap-up is taken back."""
+        project = self.snapshot.project(event.project_id) if self.snapshot else None
+        if project is None:
+            self.notify("that project is no longer listed", severity="warning", timeout=4)
+            return
+        name = event.manager
+
+        def told(was: bool) -> None:
+            said = f"{name} carries on" if was else f"{name} was not wrapping up any more"
+            self.notify(said, timeout=6, markup=False)
+            self.refresh_data()
+
+        self._of_a_manager(
+            lambda: fleet_service.carry_on(project, name), told, f"{name} still wraps up"
+        )
+
+    def _wrap_up(self, project: ProjectInfo, name: str) -> None:
+        """*Wrap up*: the manager finishes what it has, and rlx quits it once it has."""
+
+        def told(answer: fleet_service.WrappingUp) -> None:
+            said = f"{name} is wrapping up. It quits by itself when it has finished."
+            self.notify(said, timeout=8, markup=False)
+            if answer.waits:
+                self.notify(answer.waits, title=name, severity="warning", timeout=8, markup=False)
+            self.refresh_data()
+
+        self._of_a_manager(
+            lambda: fleet_service.wrap_up(project, name), told, f"{name} is not wrapping up"
+        )
+
+    def _stop_with_its_agents(self, project: ProjectInfo, name: str) -> None:
+        """*Stop now*: the manager and its running agents, their conversations kept."""
+
+        def stopped(answer: fleet_service.StoppedManager) -> None:
+            from aisquare.cli.ui.stop import warn_release_failed
+
+            for receipt in answer.receipts:
+                warn_release_failed(self, receipt)
+            for label, why in answer.failed:
+                self.notify(
+                    why, title=f"{label} not stopped", severity="warning", timeout=10, markup=False
+                )
+            agents = len(answer.receipts) - 1
+            said = f"✓ stopped {name}" + (f" and {counted(agents, 'agent')}" if agents else "")
+            self.stop_finished(answer.receipts[0].agent, said=said)
+
+        self._of_a_manager(
+            lambda: fleet_service.stop_manager(project, name),
+            stopped,
+            f"{name} not stopped",
+            doing=f"stopping {name} and its agents …",
+        )
+
+    def _ask_how_to_stop(
+        self, project: ProjectInfo, status: FleetAgentStatus, seat: ManagerSeat, *, ask: bool
+    ) -> None:
+        """Stop on one of several managers: with agents of its running, *Wrap up* or *Stop now*,
+        whatever *Don't ask again* says of a plain stop: this is a choice, not a confirmation.
+        With none, the stop every other agent has."""
+
+        def looked() -> tuple[bool, int]:
+            leaves = fleet_service.leaves_agents(project, seat.name) is not None
+            return leaves, managers_service.open_tasks(project).get(seat.name, 0) if leaves else 0
+
+        def answered(choice: StopChoice | None) -> None:
+            if choice == "wrap-up":
+                self._wrap_up(project, seat.name)
+            elif choice == "stop-now":
+                self._stop_with_its_agents(project, seat.name)
+
+        def found(answer: tuple[bool, int]) -> None:
+            leaves, tasks = answer
+            if not leaves:
+                self._ask_to_stop(project, status, ask=ask)
+                return
+            listed = self.snapshot.agents.get(project.id, []) if self.snapshot else []
+            running = [each for each in agents_of(listed, seat) if each.state in ALIVE_STATES]
+            self.push_screen(
+                StopManagerScreen(seat, agents=max(1, len(running)), tasks=tasks), answered
+            )
+
+        self._of_a_manager(looked, found, f"{seat.name} not stopped")
 
     def on_captain_requested(self, event: CaptainRequested) -> None:
         """*▶ Start captain*: the captain's view when live, else the Spawn dialog preset to it.
@@ -4980,9 +5114,18 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if project is None or status is None:
             self.notify("that agent is no longer listed", severity="warning", timeout=4)
             return
+        seats = self.sidebar.managers.get(project.id, ())
+        seat = next((each for each in seats if each.id == manager_id_of(status.agent)), None)
+        if grouped(seats) and seat is not None and status.agent.is_manager:
+            self._ask_how_to_stop(project, status, seat, ask=event.ask)
+            return
+        self._ask_to_stop(project, status, ask=event.ask)
+
+    def _ask_to_stop(self, project: ProjectInfo, status: FleetAgentStatus, *, ask: bool) -> None:
+        """The Stop dialog, or the stop at once where the person said not to ask."""
         # Read at the press (R17): a box ticked in another asq on this home holds here at once.
         self.confirm_stop = settings_service.asks_first(STOP)
-        if self.confirm_stop or event.ask:
+        if self.confirm_stop or ask:
             from aisquare.cli.ui.stop import StopAgentScreen
 
             self.push_screen(StopAgentScreen(project, status), callback=self.stop_finished)
@@ -5033,7 +5176,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             answer, title=f"{agent.label} not stopped", severity="warning", timeout=10, markup=False
         )
 
-    def stop_finished(self, agent: FleetAgent | None) -> None:
+    def stop_finished(self, agent: FleetAgent | None, said: str | None = None) -> None:
         """The dialog closed, or a stop made with no dialog ended (:meth:`_stopped_at_once`):
         toast the ended row, re-read, and leave the view it stopped.
 
@@ -5046,10 +5189,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         project page of ``$AISQUARE_HOME``. There is no page to go back to, so
         the shell goes back to where it starts — the welcome page, nothing
         selected, nothing to reopen at the next launch.
+
+        ``said`` stands for the toast's own words: a manager stopped with its agents.
         """
         if agent is None:
             return
-        self.notify(f"✓ stopped {agent.label} ({agent.id})", timeout=6, markup=False)
+        words = said or f"✓ stopped {agent.label} ({agent.id})"
+        self.notify(words, timeout=6, markup=False)
         self.refresh_data()
         view = self.current_view()
         if not (isinstance(view, AgentView) and view.status.agent.id == agent.id):
