@@ -44,7 +44,14 @@ from aisquare.cli.ui.views.manager import ManagerView, ViewTabs
 from aisquare.cli.ui.views.project import ProjectView
 from aisquare.cli.ui.wrapped import ConversationScreen, WrappedLine
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgent, FleetAgentStatus, ManagerBoard, ProjectInfo, TeamTask
+from aisquare.models import (
+    FleetAgent,
+    FleetAgentStatus,
+    ManagerBoard,
+    ProjectInfo,
+    TaskStatus,
+    TeamTask,
+)
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from aisquare.services import wrap_up as wrap_up_service
@@ -142,6 +149,22 @@ def in_store(rows: Sequence[FleetAgentStatus]) -> ProjectInfo:
         project = store.get_project(PID)
     assert project is not None
     return project
+
+
+def add_task(manager: str, status: TaskStatus = "todo", title: str = "write the guide") -> None:
+    now = datetime.now(tz=UTC)
+    task = TeamTask(
+        id=f"tsk_{manager}",
+        project_id=PID,
+        key=manager,
+        title=title,
+        status=status,
+        manager=manager,
+        created_at=now,
+        updated_at=now,
+    )
+    with store_session() as store:
+        store.upsert_task(task)
 
 
 def said(app: FleetApp) -> list[str]:
@@ -787,7 +810,7 @@ async def press_stop(pilot: Pilot[None], label: str, screen: type[Any]) -> Fleet
     ("seats", "agents"), [(SEATS, False), (SEATS[:1], True)], ids=["no agents", "one manager"]
 )
 def test_stop_asks_what_it_always_asked(seats: tuple[ManagerSeat, ...], agents: bool) -> None:
-    """Of a manager with no agent running, and of a project's only one."""
+    """Of a manager with no agent running and no open task, and of a project's only one."""
     in_store([row for row in two() if agents or row.agent.role == "manager"])
 
     async def go(pilot: Pilot[None]) -> None:
@@ -797,24 +820,28 @@ def test_stop_asks_what_it_always_asked(seats: tuple[ManagerSeat, ...], agents: 
 
 
 @pytest.mark.usefixtures("shop")
+def test_stop_asks_of_a_manager_with_open_tasks_and_no_agent_too() -> None:
+    """Its board is what the choice is about."""
+    in_store([row for row in two() if row.agent.role == "manager"])
+    add_task("docs")
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await press_stop(pilot, "docs", StopManagerScreen)
+        words = " ".join(str(each.render()) for each in app.screen.query(Static))
+        assert "It has no agent running and 1 open task." in words
+        assert "It stops now. Its conversation is kept" in words
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
 @pytest.mark.parametrize("asks", [True, False], ids=["asks", "dont-ask-again"])
 def test_wrap_up_and_carry_on_from_the_bar(monkeypatch: pytest.MonkeyPatch, asks: bool) -> None:
     """Over the core's own calls: only what the fleet says of its rows is made up. A plain stop's
     *Don't ask again* does not answer this one."""
     monkeypatch.setattr("aisquare.cli.ui.app.settings_service.asks_first", lambda _what: asks)
-    in_store(two())
-    now = datetime.now(tz=UTC)
-    guide = TeamTask(
-        id="tsk_guide",
-        project_id=PID,
-        key="guide",
-        title="write the guide",
-        manager="docs",
-        created_at=now,
-        updated_at=now,
-    )
-    with store_session() as store:
-        store.upsert_task(guide)
+    in_store([row for row in two() if row.agent.manager])  # one of nobody's becomes the first's
+    add_task("docs")
 
     def wrapping() -> list[str]:
         with store_session() as store:
@@ -898,21 +925,10 @@ def wrapped_up(name: str) -> None:
     at = datetime.now(tz=UTC)
     row = next(each.agent for each in two() if each.agent.label == name)
     row = row.model_copy(update={"session_id": f"ses_{name}", "ended_at": row.created_at})
+    add_task(name, "done", f"the last of {name}")
     with store_session() as store:
         board = next(each for each in store.manager_boards(PID) if each.name == name)
         store.upsert_fleet_agent(row)
-        store.upsert_task(
-            TeamTask(
-                id=f"tsk_{name}",
-                project_id=PID,
-                key=name,
-                title=f"the last of {name}",
-                manager=name,
-                status="done",
-                created_at=at,
-                updated_at=at,
-            )
-        )
         store.close_manager_board(PID, name, at)
         wrap_up_service._say_it_ended(store, PID, row, board)
 

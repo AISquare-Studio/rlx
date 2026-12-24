@@ -101,7 +101,6 @@ from aisquare.cli.ui.manager_dialogs import (
 from aisquare.cli.ui.managers import (
     MANAGER_ROLE,
     ManagerSeat,
-    agents_of,
     grouped,
     manager_id_of,
     seats_of,
@@ -4068,19 +4067,21 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             lambda: fleet_service.stop_manager(project, name),
             stopped,
             f"{name} not stopped",
-            doing=f"stopping {name} and its agents …",
+            doing=f"stopping {name}, and its agents if any run …",
         )
 
     def _ask_how_to_stop(
         self, project: ProjectInfo, status: FleetAgentStatus, seat: ManagerSeat, *, ask: bool
     ) -> None:
-        """Stop on one of several managers: with agents of its running, *Wrap up* or *Stop now*,
-        whatever *Don't ask again* says of a plain stop: this is a choice, not a confirmation.
-        With none, the stop every other agent has."""
+        """Stop on one of several managers: with agents of its running, or open tasks on its
+        board, *Wrap up* or *Stop now*, whatever *Don't ask again* says of a plain stop: this is
+        a choice, not a confirmation. With neither, the stop every other agent has."""
 
-        def looked() -> tuple[bool, int]:
-            leaves = fleet_service.leaves_agents(project, seat.name) is not None
-            return leaves, managers_service.open_tasks(project).get(seat.name, 0) if leaves else 0
+        def looked() -> tuple[int, int]:
+            agents = fleet_service.agents_left(project, seat.name)
+            if agents is None:  # it has ended: there is nothing to wrap up
+                return 0, 0
+            return len(agents), managers_service.open_tasks(project).get(seat.name, 0)
 
         def answered(choice: StopChoice | None) -> None:
             if choice == "wrap-up":
@@ -4088,16 +4089,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             elif choice == "stop-now":
                 self._stop_with_its_agents(project, seat.name)
 
-        def found(answer: tuple[bool, int]) -> None:
-            leaves, tasks = answer
-            if not leaves:
+        def found(answer: tuple[int, int]) -> None:
+            agents, tasks = answer
+            if agents or tasks:
+                self.push_screen(StopManagerScreen(seat, agents=agents, tasks=tasks), answered)
+            else:
                 self._ask_to_stop(project, status, ask=ask)
-                return
-            listed = self.snapshot.agents.get(project.id, []) if self.snapshot else []
-            running = [each for each in agents_of(listed, seat) if each.state in ALIVE_STATES]
-            self.push_screen(
-                StopManagerScreen(seat, agents=max(1, len(running)), tasks=tasks), answered
-            )
 
         self._of_a_manager(looked, found, f"{seat.name} not stopped")
 

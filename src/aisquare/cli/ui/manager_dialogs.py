@@ -342,13 +342,13 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
 StopChoice = Literal["wrap-up", "stop-now"]
 
 
-def counted(count: int, one: str, many: str | None = None) -> str:
-    return f"{count} {one if count == 1 else many or one + 's'}"
+def counted(count: int, one: str) -> str:
+    return f"{count or 'no'} {one}{'s' if count > 1 else ''}"
 
 
 class StopManagerScreen(ModalScreen[StopChoice | None]):
-    """Stop, on a manager with agents running: *Wrap up*, or *Stop now*; for one that wraps up
-    already, *Stop now* alone."""
+    """Stop, on a manager with agents running or open tasks: *Wrap up*, or *Stop now*; for one
+    that wraps up already, *Stop now* alone."""
 
     DEFAULT_CSS = """
     StopManagerScreen { align: center middle; }
@@ -398,8 +398,13 @@ class StopManagerScreen(ModalScreen[StopChoice | None]):
             with Horizontal(classes="stop-choice"):
                 yield Label("Stop now", classes="stop-name")
                 yield Static(
-                    "It and its agents stop now. Their conversations are kept, so you can resume "
-                    "them, and its open tasks stay on its board.",
+                    (
+                        "It and its agents stop now. Their conversations are kept, so you can "
+                        "resume them"
+                        if self.agents
+                        else "It stops now. Its conversation is kept, so you can resume it"
+                    )
+                    + (", and its open tasks stay on its board." if self.tasks else "."),
                     classes="stop-means",
                 )
             with Horizontal(id="stop-manager-buttons"):
