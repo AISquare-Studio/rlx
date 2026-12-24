@@ -65,6 +65,7 @@ __all__ = [
     "for_one",
     "for_some",
     "for_these",
+    "in_the_open",
     "name_of",
     "name_refusal",
     "names_a_manager",
