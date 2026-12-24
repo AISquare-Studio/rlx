@@ -13273,7 +13273,7 @@ def _end_dead_rows(
 
     Every read also sweeps the ended agents' own temporary directories, at most once a
     minute per process (:func:`agent_tmp.maybe_sweep_ended`, #57): it opens nothing while no agent
-    has one, and fails open.
+    has one, and fails open. The look for killed agents alone does not (``agent_tmp.no_sweep``).
     """
     agent_tmp.maybe_sweep_ended()
     dead = [
