@@ -72,7 +72,7 @@ ON_LINE = "Using three@example.com first: its week resets in 10h with 96% left."
 
 
 def _reading(account: ClaudeAccount) -> ClaudeUsage:
-    week, hours = {1: (0.0, 96), 2: (2.0, 48), 3: (4.0, 10)}[account.slot]
+    week, hours = {1: (0.0, 96), 2: (2.0, 48), 3: (4.0, 10), 4: (6.0, 5)}[account.slot]
     return ClaudeUsage(
         available=True,
         session_percent=5.0,
@@ -414,6 +414,32 @@ def test_on_the_arrows_give_way_to_the_places_and_off_they_are_back(
         "narrow": narrow,
     }
     assert seen["off"] == seen["before"]
+
+
+@pytest.mark.parametrize("size", [(190, 50), WIDE, (80, 40)])
+def test_the_note_says_the_order_picks_the_agent_where_there_are_two(size: tuple[int, int]) -> None:
+    """With a Codex account beside the Claude Code ones, the note above the table says, while the
+    tick is on, that the person's order picks the agent, in no more rows than it took off."""
+    codex = _status(4, "codex@example.com")
+    codex = codex.model_copy(
+        update={"account": codex.account.model_copy(update={"agent": "codex"})}
+    )
+
+    async def go(pilot: Pilot[None]) -> list[tuple[object, object]]:
+        view = await _read(pilot)
+        seen = [_table(view)]
+        _tick(view).value = True
+        await settle(fleet_app(pilot))
+        await pilot.pause()
+        seen.append(_table(view))
+        return [(each["note"], each["note rows"]) for each in seen]
+
+    three = list(_frame().accounts)
+    (off, rows), (on, on_rows) = _run(go, size=size, frames=[_overview(*three, codex)])
+    assert off == accounts_view.ORDER_NOTE
+    assert on == accounts_view.AUTO_ORDER_NOTE_AGENTS
+    assert str(on).startswith("Your order picks the agent")
+    assert cast(int, on_rows) <= cast(int, rows)
 
 
 def test_an_account_not_used_now_has_a_dash_last_and_its_hover_says_why() -> None:
