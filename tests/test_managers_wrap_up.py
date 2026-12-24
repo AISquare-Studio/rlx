@@ -403,6 +403,10 @@ def test_a_stop_of_a_manager_with_agents_running_says_the_two_ways(
     assert code != 0 and "1 agent running (coder-2): nothing was stopped" in said, said
     assert "wrap-up" in said and "--now" in said
     assert pair.now()["docs"].ended_at is None
+    fleet_service.pause_agent(pair.project, "docs")
+    code, said = _run(pair.project, monkeypatch, "fleet", "stop", "docs")
+    assert code != 0 and "nothing was stopped" in said, "paused, it is still their manager"
+    assert pair.now()["docs"].paused_at is not None
 
 
 def test_stop_now_stops_it_and_its_agents_and_leaves_its_tasks_on_its_board(

@@ -15603,15 +15603,15 @@ def stop_manager(
 
 def leaves_agents(project: ProjectInfo, label: str) -> str | None:
     """What a stop of ``label`` would leave without a manager, and the two ways to end it
-    instead (MM0, C); ``None`` where there is nothing to ask: it is no manager of several, or
-    none of its agents runs."""
+    instead (MM0, C); ``None`` where there is nothing to ask: it is no manager of several, none
+    of its agents runs, or it has ended itself (one paused has not)."""
     with store_session() as store:
         boards = store.manager_boards(project.id)
         if len(boards) < 2 or label not in {one.name for one in boards}:
             return None
-        row = store.fleet_agent_by_label(project.id, label, live_only=True)
+        row = store.fleet_agent_by_label(project.id, label, live_only=False)
         agents = [one.label for one in _running_agents(store, project, label)]
-    if row is None or not agents:
+    if row is None or not agents or (row.ended_at is not None and not _paused_row(row)):
         return None
     count = f"{len(agents)} agent{'s' if len(agents) > 1 else ''}"
     return (
