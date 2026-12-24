@@ -38,7 +38,8 @@ return: Changed, below, has the two commands.
   has room, and says so once: on its board, in the app, and for an hour in the menu bar icon's
   tooltip. An agent you stopped or paused stays down, and so does one whose task is closed. One
   killed again within 10 minutes is left for you, as a need that says to open it and resume it.
-  rlx's service does this, or the app where no service runs.
+  rlx's service does this, or the app where no service runs. `rlx config set
+  fleet.revive_killed false` turns it off: a killed agent then stays down until you restart it.
 - **rlx picks your Claude Code agents back up after a network outage.** An agent whose turn
   failed because the network was down used to wait at its prompt until you came. Now it reads
   *waits for the network*, and once rlx finds the agent's API again, looking at most every 30
@@ -50,7 +51,9 @@ return: Changed, below, has the two commands.
   in its menu bar or tray icon; macOS asks for your password, and only a person can run it.
   `rlx doctor --live` looks for this too. Behind a proxy, and for an agent that is not Claude
   Code, rlx cannot tell, so the agent is left for you to retry. rlx's service does this, or the
-  app where no service runs.
+  app where no service runs. `rlx config set fleet.continue_after_outage false` turns it off:
+  such an agent then waits at its prompt until you tell it to go on, and only `rlx doctor
+  --live` still looks for a remembered "not found".
 - **rlx can set the order of your accounts itself, to use each week's allowance before it
   resets.** Tick *Automatic usage management* on the Accounts page; it is off until you do. A
   new agent you name no account for, or one that moves off a full account, then goes first to
@@ -165,7 +168,9 @@ return: Changed, below, has the two commands.
   process group not its own, and is told the way that works: `kill <pid>`, after checking its
   command line. Where what rlx cannot read could make a command one of these, it refuses too.
   Its role's instructions say the same, and so do a Codex agent's. It is a check for an agent's
-  mistakes, not a sandbox, and your own Claude Code sessions are untouched.
+  mistakes, not a sandbox, and your own Claude Code sessions are untouched. `rlx config set
+  fleet.kill_guard false` turns the refusals off for agents that start after it, so one agent's
+  mistake can then end the others. Only you can turn it off, not an agent.
 - **Coders and testers are now told only what concerns them.** Each message used to bring every
   line the team had written since the last one, and on real boards 9 in 10 were about somebody
   else's work. Now they get the lines about their own tasks, the ones sent to them or that name

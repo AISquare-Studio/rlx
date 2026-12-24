@@ -33,7 +33,9 @@ service (``service_host.NetPart``) or, where none runs, by the app (``cli.ui.app
   or clear the box.
 
 Nothing runs a check while no agent waits on the network and no outage is open: the steady
-state costs one read.
+state costs one read. With ``[fleet] continue_after_outage`` off nothing is checked or typed at
+all (:func:`_outages_are_off`): an agent whose turn failed is the person's to retry at once, as
+after any other failure, and an outage still open when it is turned off ends.
 """
 
 from __future__ import annotations
@@ -48,6 +50,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 from aisquare.core import netcheck
+from aisquare.core.config import load_config
 from aisquare.core.store import ContextStore, store_session
 from aisquare.models import FleetAgent, TeamEvent, TeamSession
 from aisquare.services import team as team_service
@@ -185,6 +188,15 @@ def _hosts(raw: Any) -> dict[str, HostCheck]:
     return found
 
 
+def _outages_are_off() -> bool:
+    """Whether the person turned this off (``[fleet] continue_after_outage``); a config that
+    cannot be read says the default, on."""
+    try:
+        return not load_config(copy=False).fleet.continue_after_outage
+    except Exception:
+        return False
+
+
 def read_net_record(store: ContextStore) -> NetRecord | None:
     """The newest episode's record (:data:`STATE_KEY`), in the caller's store session."""
     return NetRecord.loads(store.get_meta(STATE_KEY))
@@ -266,6 +278,8 @@ class NetRead:
 
     record: NetRecord | None
     waits: Mapping[str, team_service.NetWait] = field(default_factory=dict)
+    off: bool = False
+    """Whether rlx continues no agent (:func:`_outages_are_off`)."""
 
 
 def read_net(store: ContextStore) -> NetRead:
@@ -275,7 +289,7 @@ def read_net(store: ContextStore) -> NetRead:
         wait = team_service.NetWait.loads(raw)
         if wait is not None:
             waits[key.removeprefix(team_service.NET_WAIT)] = wait
-    return NetRead(read_net_record(store), waits)
+    return NetRead(read_net_record(store), waits, _outages_are_off())
 
 
 def row_net(agent: FleetAgent, read: NetRead | None) -> tuple[str | None, str | None]:
@@ -287,9 +301,12 @@ def row_net(agent: FleetAgent, read: NetRead | None) -> tuple[str | None, str | 
     (``offline``: it waits, and the row says so, as no need: rlx picks it up; ``stale``: the
     flush is the person's; ``proxied``: not judged, the person retries it); a host rlx does
     not know, :data:`~aisquare.core.netcheck.UNKNOWN`, and why it is never retried by rlx.
-    ``(None, None)`` before a check of its host, and once the outage is over."""
+    ``(None, None)`` before a check of its host, and once the outage is over. Turned off
+    (:attr:`NetRead.off`), only a continue left in its box is said, the person's to send."""
     wait = read.waits.get(agent.session_id or "") if read is not None else None
     boxed = wait is not None and wait.boxed
+    if read is not None and read.off:
+        return (netcheck.UNSENT, netcheck.UNSENT_DETAIL) if boxed else (None, None)
     if boxed and wait is not None and wait.tries >= TRIES_PER_LINE:
         return netcheck.UNSENT, netcheck.UNSENT_DETAIL
     host = _api_host_or_none(agent)
@@ -403,7 +420,9 @@ def found_down(session_id: str, check: Check | None = None) -> bool:
     ``stale``): what makes a turn that timed out the network's (``team.hook_stop_failure``,
     ``netcheck.timed_out``). An agent with no live row, or whose host rlx does not know or
     cannot read, is not checked, and neither is one behind a proxy: its timeout is not the
-    network's. Never raises."""
+    network's. Turned off (:func:`_outages_are_off`), none is. Never raises."""
+    if _outages_are_off():
+        return False
     try:
         with store_session() as store:
             agent = store.fleet_agent_for_session(session_id)  # a live row only
@@ -479,8 +498,12 @@ class Ticked:
     record: NetRecord | None = None
     checked: bool = False
     told: list[str] = field(default_factory=list)
+    off: bool = False
+    """Whether it did nothing, being turned off (:func:`_outages_are_off`)."""
 
     def said(self) -> str:
+        if self.off:
+            return "continuing agents after a network outage is off"
         state = self.record.state if self.record is not None and self.record.open else None
         if not self.waiting:
             if state in (netcheck.OFFLINE, netcheck.STALE):
@@ -541,7 +564,10 @@ def tick_net_back(*, check: Check | None = None, pick_up: Continue | None = None
     service) one checks: the check is taken by compare-and-set, and its answer kept by one too, so a
     person's flush that answered meanwhile is not undone. A continue rlx gave up on whose box the
     person cleared stops asking them to press Enter (:func:`_box_cleared`). Never raises for a check
-    or a pane: each is the next tick's."""
+    or a pane: each is the next tick's. Turned off, it only ends what was under way
+    (:func:`_let_outages_be`)."""
+    if _outages_are_off():
+        return _let_outages_be()
     now = _now()
     with store_session() as store:
         marks = {key: raw for key, raw in store.list_meta(team_service.NET_WAIT).items() if raw}
@@ -617,12 +643,32 @@ def tick_net_back(*, check: Check | None = None, pick_up: Continue | None = None
         seen = record.hosts.get(one.host) if one.host is not None else None
         if seen is None or seen.state != netcheck.OK or seen.checked_at <= one.failed_at:
             continue  # its API not found yet, or found only by a check older than its failure
+        if _outages_are_off():
+            break  # turned off while the ones before it were typed
         try:
             if (pick_up or continue_agent)(one):
                 ticked.told.append(one.agent.label)
         except Exception:
             _log.warning("could not pick %s back up", one.agent.label, exc_info=True)
     return ticked
+
+
+def _let_outages_be() -> Ticked:
+    """The tick with this turned off: an outage left open ends, so nothing goes on saying the
+    network is down, and a continue left in a box stops asking for its Enter once the person
+    cleared it. Nothing is checked or typed."""
+    with store_session() as store:
+        raw = store.get_meta(STATE_KEY)
+        record = NetRecord.loads(raw)
+        if record is not None and record.open and raw is not None:
+            over = replace(record, open=False)
+            if store.compare_meta(STATE_KEY, raw, over.dumps()):
+                record = over
+        waiting = waiting_on_the_network(store)
+    for one in waiting:
+        if one.wait.boxed and not _typing(one.wait):
+            _box_cleared(one)
+    return Ticked(record=record, off=True)
 
 
 def _holding(store: ContextStore, waiting: set[str]) -> bool:
