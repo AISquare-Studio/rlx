@@ -293,6 +293,22 @@ def test_its_own_it_commands_as_ever(pair: Pair) -> None:
     assert pair.now()["coder-2"].ended_at is not None
 
 
+@pytest.mark.parametrize("who", ["docs", "coder-2"])
+@pytest.mark.parametrize("says", ["its session", "nothing"])
+def test_an_agent_started_from_a_managers_window_is_that_managers(
+    who: str, says: str, pair: Pair
+) -> None:
+    """Also with no ``--as``: a manager that leaves it out had its agent be no manager's, whose
+    news woke every one of them."""
+    row = pair.now()[who]
+    named = ["--as", row.session_id or ""] if says == "its session" else []
+    with pair.monkeypatch.context() as inside:
+        inside.setenv("AISQUARE_FLEET_AGENT", row.id)
+        code, said = _run(pair.project, inside, "fleet", "spawn", "tester", "--no-worktree", *named)
+    assert code == 0 and "no manager's" not in said, said
+    assert pair.now()["tester-1"].manager == "docs"
+
+
 def test_a_person_is_never_limited(pair: Pair) -> None:
     for command in (
         ("note", "do this", "--to", "coder-2"),

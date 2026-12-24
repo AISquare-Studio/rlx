@@ -2436,8 +2436,9 @@ def whose_new_agent(
     project: ProjectInfo, role: str, manager: str | None, *, task: str | None, actor: str | None
 ) -> str | None:
     """Whose agent a ``fleet spawn`` command starts, for :func:`spawn`'s ``manager``: the one it
-    names (``--manager``), checked; else ``None``, for the store to say by who starts it. Refused
-    (``managers.NotYours``) to one manager, or its agent, for another's, or for its task."""
+    names (``--manager``), checked; else the manager's in whose window, or its agent's, it is
+    run; else ``None``, for its task to say. Refused (``managers.NotYours``) to one manager, or
+    its agent, for another's, or for its task."""
     with store_session() as store:
         opened = [one.name for one in store.manager_boards(project.id)]
         row = managers.acting(store, actor)
@@ -2461,6 +2462,8 @@ def whose_new_agent(
             found = _team().find_task(store, task, _board_of_row(row)) if task else None
             if found is not None:
                 managers.refuse_task(store, found, actor)
+            if role != MANAGER_ROLE:
+                return row.manager
         return manager
 
 
