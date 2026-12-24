@@ -105,9 +105,11 @@ def _lists(project: ProjectInfo, monkeypatch: pytest.MonkeyPatch, ref: str) -> s
     return "\n".join(text for _, text in said)
 
 
-def _says_nobodys(said: str) -> None:
-    assert "MANAGER" not in said and "for manager" not in said and "project board" not in said
-    assert "manager manager" not in " ".join(said.split("rlx board")[-1].split()), said
+def _words_of_whose(said: str) -> list[str]:
+    """What of ``said`` says whose something is."""
+    board = " ".join(said.split("rlx board")[-1].split())
+    found = [word for word in ("MANAGER", "for manager", "project board") if word in said]
+    return found + ["manager manager"] * ("manager manager" in board)
 
 
 def test_with_one_manager_no_list_says_it(
@@ -116,11 +118,11 @@ def test_with_one_manager_no_list_says_it(
     fleet_service.spawn(project, "coder", worktree=False)
     task, _ = team_service.add_task("the parser", session_ref=one.session_id)
     said = _lists(project, monkeypatch, task.id)
-    _says_nobodys(said)
+    assert _words_of_whose(said) == [], said
 
 
 def test_back_to_one_manager_the_lists_say_it_no_more(pair: Pair) -> None:
     task, _ = team_service.add_task("the parser", session_ref=pair.manager.session_id)
     _close_docs(pair)
     said = _lists(pair.project, pair.monkeypatch, task.id)
-    _says_nobodys(said)
+    assert _words_of_whose(said) == [], said
