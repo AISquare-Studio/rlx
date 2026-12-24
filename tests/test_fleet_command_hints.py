@@ -200,6 +200,9 @@ PROJECT_OF: dict[tuple[str, str], str] = {
         "refuses (tester on #97, B1)"
     ),
     ("services/fleet.py", "_replaced"): _FLEET_OP,
+    ("services/fleet.py", "_already_back"): (
+        _FLEET_OP + ": named only when the live agent's row is in it (#1014)"
+    ),
     ("services/fleet.py", "_in_hand_over"): _FLEET_OP,
     ("services/fleet.py", "_refuse_an_agents_setting_command"): _FLEET_OP,
     ("services/fleet.py", "_refuse_an_agents_opening_command"): _FLEET_OP,

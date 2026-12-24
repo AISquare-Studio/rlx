@@ -1066,9 +1066,12 @@ def _resume(paused: Paused) -> bool:
         return False
     if fleet_service.is_paused(project):
         raise StaysPaused(f"{paused.label} stays paused with its project")
-    fleet_service.restart(
-        project, paused.label, agent_id=paused.agent_id, spawned_by="user", verb="resume"
-    )
+    try:
+        fleet_service.restart(
+            project, paused.label, agent_id=paused.agent_id, spawned_by="user", verb="resume"
+        )
+    except fleet_service.AlreadyBack:
+        return False  # resumed by another hand meanwhile: left as it is
     return True
 
 

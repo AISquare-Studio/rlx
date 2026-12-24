@@ -216,6 +216,15 @@ return: Changed, below, has the two commands.
   a permission prompt or a question, a stop closes the window without typing, and says the
   agent's session-end note may be missing. rlx and its agents never type a message that starts
   with `!` into Claude Code or Kimi Code; what you type yourself in Remote is sent as written.
+- **Restarting an agent twice at about the same time no longer starts a second copy of it.**
+  Two restarts that overlapped both went through, and the second came up as `merge-2` beside
+  `merge`, both at work in the same conversation. rlx's own return of a killed agent, new in
+  this release, could meet your restart the same way. Now the first one brings the agent back;
+  the other starts nothing and says it is already back, which agent that is and since when.
+  *Restart all* and *Resume all* say so too, and do not count it as failed. The same goes for a
+  move to another account, and for an agent whose conversation is still open in another one:
+  that one is named, with how to stop it. An agent whose window is gone is brought back as
+  before, and a new agent whose label is taken still gets the next one (`merge-2`).
 - **A manager on a busy board starts with its whole briefing again.** Claude Code shows only a
   2 KB preview of anything over 10,000 characters that rlx hands it at the start of a session,
   and a manager's briefing could be twice that, so the manager often started without its open
