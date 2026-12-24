@@ -653,9 +653,9 @@ def _past_the_setup(text: str) -> str:
         return text
     at, read = 0, ""
     while (step := _setups(os.path.expanduser("~"))[1].match(text, at)) is not None:
-        start, end = step.span("setup")
-        read += step.group() if start < 0 else f"{text[at:start]}:{text[end : step.end()]}"
-        at = step.end()
+        (start, end), (_, after) = step.span("setup"), step.span()
+        read += step.group() if start < 0 else f"{text[at:start]}:{text[end:after]}"
+        at = after
     return read + text[at:]
 
 
