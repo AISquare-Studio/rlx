@@ -2,8 +2,8 @@
 
 The order itself is tests/test_auto_usage_order.py's (pure figures). Here the tick is saved
 as the Accounts page saves it (``settings.set_auto_usage``), and the resolver a launch runs
-(``choose``), the target a hand-over takes (``choose_for_handover``) and the agent rung's
-pick (``choose_any``) read scripted usage from signed-in fixture accounts: files for the
+(``choose``), the target a hand-over takes (``choose_for_handover``) and its pick across
+agents (``choose_any``) read scripted usage from signed-in fixture accounts: files for the
 credentials, a scripted usage endpoint, never a Keychain, a real account or the network.
 Each test pins what rc does beside what the tick does, so it says what the tick changes.
 """
@@ -281,18 +281,18 @@ def test_a_hand_over_with_the_tick_on_goes_to_the_soonest_week_of_the_rest(
     assert any("(its week resets in 20h with 60% left · fair share 1/1)" in n for n in moved.notes)
 
 
-# --------------------------------------------------------------------------- the agent rung
+# --------------------------------------------------------------------------- across agents
 
 
 @pytest.mark.parametrize("in_app", [False, True])
-def test_the_agent_rung_takes_the_soonest_week_and_names_the_tick(
+def test_the_pick_across_agents_takes_the_soonest_week_and_names_the_tick(
     fake_home: Path,
     monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
     in_app: bool,
 ) -> None:
-    """With no balance to weigh (the agent rung, the cross-agent hand-off), the tick orders as
-    reset-soonest does, and the note names the tick: in words in the app (R13)."""
+    """With no balance to weigh (the cross-agent hand-off), the tick orders as reset-soonest
+    does, and the note names the tick: in words in the app (R13)."""
     _accounts(monkeypatch, {2: ("max 5x", 0.0, 0.0, 96), 3: ("max 5x", 0.0, 30.0, 10)})
     if in_app:
         prog.enter_app()
@@ -314,13 +314,15 @@ def test_the_agent_rung_takes_the_soonest_week_and_names_the_tick(
     ), picked.notes
 
 
-def test_a_launch_that_names_no_agent_weighs_a_kimi_plans_month(
+def test_a_hand_over_across_agents_weighs_a_kimi_plans_month_and_a_launch_the_order(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A Claude Code account whose week resets in 5 days, and a Kimi Code account with no week
-    whose month resets in 2: the tick sends such a launch to Kimi Code, the page numbers each
-    first of its agent's, and the line names the account the launch takes. Off, or with
-    ``prefer = "reset-soonest"``, a plan with no week has no reset to compare, as before."""
+    whose month resets in 2: with the tick on, a hand-over across agents goes to Kimi Code,
+    while a launch that names no agent runs the first in the order. The page numbers each first
+    of its agent's, and the line names the account the launch takes; Kimi Code's first in the
+    order, that is its own. Off, or with ``prefer = "reset-soonest"``, a plan with no week has
+    no reset to compare, as before."""
     _accounts(monkeypatch, {2: ("max 5x", 0.0, 10.0, 120)})
     claude = service.http_get
     kimi = _kimi_slot("one", expires_at=NOW + timedelta(days=30))
@@ -348,15 +350,25 @@ def test_a_launch_that_names_no_agent_weighs_a_kimi_plans_month(
     settings_service.set_value("accounts.prefer", "reset-soonest")
     assert rungs() == [("claude-code", 2)] * 2
     settings_service.set_auto_usage(True)
-    assert rungs() == [("kimi", kimi.slot)] * 2
-    assert (
-        "'s month window resets first of those under" in service.agent_pick(which=which).notes[-1]
-    )
+    assert rungs() == [("claude-code", 2), ("kimi", kimi.slot)]
+    across = service.choose_any(live=True, which=which)
+    assert "'s month window resets first of those under" in across.notes[-1]
 
-    accounts = service.list_accounts()
-    read = {key: got[0] for key, got in service.cached_usage_with_trends(accounts, now=NOW).items()}
-    page = service.read_auto_usage(service.describe_all(accounts), read, now=NOW, which=which)
+    def read_page() -> service.AutoUsage:
+        accounts = service.list_accounts()
+        read = service.cached_usage_with_trends(accounts, now=NOW)
+        figures = {key: got[0] for key, got in read.items()}
+        return service.read_auto_usage(
+            service.describe_all(accounts), figures, now=NOW, which=which
+        )
+
+    page = read_page()
     assert page.places[("claude-code", 2)].place == page.places[("kimi", kimi.slot)].place == 1
+    assert page.line.startswith("Using slot2@example.com first: its week resets "), page.line
+    service.move(service.ref_for(kimi), "top")
+    assert rungs() == [("kimi", kimi.slot)] * 2
+    page = read_page()
+    accounts = service.list_accounts()
     named = service.display_labels(
         [s for s in service.describe_all(accounts) if s.account.agent == "kimi"]
     ).get(kimi.slot) or core.default_label(kimi.slot)
@@ -378,9 +390,9 @@ def test_the_pages_line_names_the_account_a_launch_that_names_no_agent_takes(
     five_hours: float,
 ) -> None:
     """A Claude Code account and a Codex one, either first in the order, one week resetting in
-    10 hours and the other in 50, the sooner one's five hours nearly used or not: the line names
-    the account such a launch takes, resolved as a spawn resolves it, and each account is first
-    of its own agent's."""
+    10 hours and the other in 50, the sooner one's five hours nearly used or not: such a launch,
+    resolved as a spawn resolves it, runs the first in the order, whatever resets soonest. The
+    line names the account it takes, and each account is first of its own agent's."""
     _installed(monkeypatch, claude="/bin/claude", codex="/bin/codex")
     accounts = {"claude-code": _claude("c@example.com"), "codex": _codex("x@example.com")}
     service.move(str(accounts[ranked].slot), "top")
@@ -408,13 +420,14 @@ def test_the_pages_line_names_the_account_a_launch_that_names_no_agent_takes(
     made = service.choose(
         None, role="coder", project=work, agent=chosen.adapter.id, pick=chosen.pick
     )
-    assert made.account is not None and made.account.agent == soonest
+    assert made.account is not None and made.account.agent == ranked
 
     statuses = [s for s in service.describe_all(service.list_accounts()) if s.signed_in]
     page = service.read_auto_usage(statuses, keyed, now=NOW)
     named = service.display_labels_by_account(statuses)[account_key(made.account)]
     assert page.line.startswith(f"Using {named} first"), page.line
-    assert ("nearly used" in page.line) is (five_hours == 70.0), page.line
+    nearly = five_hours == 70.0 and soonest == ranked
+    assert ("nearly used" in page.line) is nearly, page.line
     assert {page.places[account_key(account)].place for account in accounts.values()} == {1}
 
 
