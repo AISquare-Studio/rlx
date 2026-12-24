@@ -1581,6 +1581,19 @@ def hand_over(
         return
     except fleet_service.LaunchRefused:
         return  # its reason is on the board already, once for the row
+    except fleet_service.AlreadyBack as back:
+        if back.live.label != agent.label:
+            # Refused before it was stopped: it waits at its limit for the manager to act.
+            team_service.hook_handover_failed(
+                session.project_id,
+                f"{not_moved} — {back}{own_reset}",
+                session_id=session.id,
+                label=agent.label,
+            )
+            return
+        # Someone restarted it while it was being moved: it runs, so nobody is woken.
+        team_service.hook_note(session.project_id, f"{not_moved} — {back}", session_id=session.id)
+        return
     except fleet_service.FleetError as exc:
         # The manager's to act on (#277): the refusal names `fleet switch` or the reset.
         team_service.hook_handover_failed(

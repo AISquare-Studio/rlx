@@ -568,6 +568,13 @@ def reattach_agents(press: Press) -> Reattached:
         except _RunningAgain:
             kept.append(agent.label)
             continue
+        except fleet_service.AlreadyBack as back:
+            # Restarted by another hand first, or open under another label: not a failure.
+            if back.live.label == agent.label:
+                kept.append(agent.label)
+            else:
+                left.append((agent.label, str(back)))
+            continue
         except _Leave as exc:
             left.append((agent.label, str(exc)))
             continue

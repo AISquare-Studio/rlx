@@ -55,7 +55,15 @@ from rich.text import Text
 from aisquare.cli.common import fail
 from aisquare.cli.native_args import NativeForwardingCommand as LaunchCommand
 from aisquare.core import claude_accounts as claude_accounts_core
-from aisquare.core import experimental, harness, launchers, orchestrator, paths, personas
+from aisquare.core import (
+    experimental,
+    harness,
+    launch_seal,
+    launchers,
+    orchestrator,
+    paths,
+    personas,
+)
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import adapter_for_binary, agents_named
 from aisquare.core.agent_adapters.types import BadEffortError, LaunchPart
@@ -475,6 +483,10 @@ def _await_fleet_row(*, say: bool = True) -> None:
     for the store's own retry budget first (:data:`FLEET_ROW_TIMEOUT`).
     ``say=False`` is a caller that refuses on a missing row: its fail-open line, which
     says the launch starts anyway, is not said.
+
+    Not opened at the timeout when another agent runs this window's conversation: a restart
+    refused for that (``fleet.AlreadyBack``) closes its window, and one tmux would not close
+    began a second copy here (#1014). It ends instead (:func:`_end_a_second_copy`).
     """
     agent_id = orchestrator.env_fleet_agent()
     if agent_id is None:
@@ -501,12 +513,34 @@ def _await_fleet_row(*, say: bool = True) -> None:
                     )
                 return
             if _monotonic() >= deadline:
+                _end_a_second_copy(store, agent_id)
                 if say:
                     _starting_unbriefed(
                         agent_id, f"not recorded after {_monotonic() - started:.0f}s"
                     )
                 return
             _sleep(FLEET_ROW_POLL)
+
+
+def _end_a_second_copy(store: ContextStore | None, agent_id: str) -> None:
+    """End this launch, exit 1, when a live fleet row other than ``agent_id``, which has none,
+    is on the session this window's launch record resumes (``launch_seal``, written before the
+    window opened). A new agent's session is its own, so only a second copy of one meets this.
+    A record or a store that does not answer ends nothing."""
+    record = launch_seal.read(agent_id)
+    if store is None or isinstance(record, str) or record.session is None:
+        return
+    try:
+        live = store.fleet_agent_for_session(record.session.id)
+    except Exception:
+        return
+    if live is None or live.id == agent_id:
+        return
+    stderr_console().print(
+        f"fleet: {live.label} ({live.id}) already runs this conversation — not started again",
+        style="dim",
+    )
+    raise typer.Exit(1)
 
 
 def _in_the_captains_window() -> bool:
