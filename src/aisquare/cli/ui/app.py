@@ -88,8 +88,16 @@ from aisquare.cli.ui.groups import (
     TogglePin,
     UndoLayout,
 )
+from aisquare.cli.ui.manager_dialogs import (
+    AddManager,
+    AddManagerScreen,
+    ProjectBoardWanted,
+    StopManagerScreen,
+)
+from aisquare.cli.ui.managers import MANAGER_ROLE, agents_of, grouped, manager_id_of
 from aisquare.cli.ui.power_saver_mark import PowerSaverShown
 from aisquare.cli.ui.project_menu import (
+    ADD_MANAGER,
     COLLAPSE,
     DELETE,
     FRESH,
@@ -3366,6 +3374,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             fresh = snapshot.agent(agent_view.status.agent.project_id, agent_view.status.agent.id)
             if fresh is not None and fresh != agent_view.status:
                 agent_view.refresh_status(fresh)
+            agent = agent_view.status.agent
+            seats = self.sidebar.managers.get(agent.project_id, ())
+            seat = next((each for each in seats if each.id == manager_id_of(agent)), None)
+            show_seat = getattr(agent_view, "show_seat", None)  # one of several managers' view
+            if seat is not None and callable(show_seat):
+                show_seat(seat)
+                agent_view.show_agents(snapshot.agents.get(agent.project_id, []))  # type: ignore[attr-defined]
         for project_view in content.query_children(ProjectView):
             fresh_project = snapshot.project(project_view.project.id)
             if fresh_project is None:
@@ -3383,6 +3398,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 snapshot.agents.get(fresh_project.id, []),
                 fleet_paused=fresh_project.id in snapshot.fleet_paused,
             )
+            project_view.show_managers(self.sidebar.managers.get(fresh_project.id, ()))
 
     def _views_stopped_off_screen(self) -> list[AgentView]:
         """The agent views off screen whose agent has stopped (#43): its row is no longer
@@ -3840,6 +3856,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 snapshot.agents.get(project.id, []),
                 fleet_paused=project.id in snapshot.fleet_paused,
             )
+        view.show_managers(self.sidebar.managers.get(project.id, ()))
         return view
 
     async def on_agent_selected(self, event: AgentSelected) -> None:
@@ -3889,7 +3906,36 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             from aisquare.cli.ui.views.captain import CaptainView
 
             return CaptainView(status, usage=self.shown_usage, named=self.agents_named, id=view_id)
+        seats = self.sidebar.managers.get(status.agent.project_id, ())
+        seat = next((each for each in seats if each.id == manager_id_of(status.agent)), None)
+        project = self.snapshot.project(status.agent.project_id) if self.snapshot else None
+        if grouped(seats) and seat is not None and project and status.agent.role == MANAGER_ROLE:
+            from aisquare.cli.ui.views.manager import ManagerView
+
+            return ManagerView(
+                status,
+                project,
+                seat,
+                agents=self.snapshot.agents.get(project.id, []) if self.snapshot else (),
+                usage=self.shown_usage,
+                named=self.agents_named,
+                id=view_id,
+            )
         return AgentView(status, usage=self.shown_usage, named=self.agents_named, id=view_id)
+
+    def on_project_board_wanted(self, event: ProjectBoardWanted) -> None:
+        """A manager's board asked for the one its project's managers share."""
+        self.sidebar.select(f"project:{event.project_id}")
+        self.post_message(ProjectSelected(event.project_id))
+
+    def on_add_manager(self, event: AddManager) -> None:
+        """*Add manager* on a project's page or in its card's menu: the dialog."""
+        project = self.snapshot.project(event.project_id) if self.snapshot else None
+        if project is None:
+            self.notify("that project is no longer listed", severity="warning", timeout=4)
+            return
+        seats = self.sidebar.managers.get(project.id, ())
+        self.push_screen(AddManagerScreen(project_service.display_name(project), seats))
 
     def on_captain_requested(self, event: CaptainRequested) -> None:
         """*▶ Start captain*: the captain's view when live, else the Spawn dialog preset to it.
@@ -4353,6 +4399,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 self.call_later(self._open_settings, project_id)
             elif choice in (PAUSE, RESUME):
                 self.post_message(BulkAsked("pause" if choice == PAUSE else "resume", project_id))
+            elif choice == ADD_MANAGER:
+                self.post_message(AddManager(project_id))
             elif choice == FRESH:
                 self.post_message(StartFresh(project_id))
             elif choice == REMOVE:  # pressed twice in the menu, which asked in place
@@ -4900,6 +4948,16 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if project is None or status is None:
             self.notify("that agent is no longer listed", severity="warning", timeout=4)
             return
+        seats = self.sidebar.managers.get(project.id, ())
+        seat = next((each for each in seats if each.id == manager_id_of(status.agent)), None)
+        if grouped(seats) and seat is not None and status.agent.role == MANAGER_ROLE:
+            listed = self.snapshot.agents.get(project.id, []) if self.snapshot else []
+            running = [s for s in agents_of(listed, seat) if s.state in ALIVE_STATES]
+            if running:
+                self.push_screen(
+                    StopManagerScreen(seat, agents=len(running), tasks=self._open_tasks_of(seat.id))
+                )
+                return
         # Read at the press (R17): a box ticked in another asq on this home holds here at once.
         self.confirm_stop = settings_service.asks_first(STOP)
         if self.confirm_stop or event.ask:
@@ -4908,6 +4966,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.push_screen(StopAgentScreen(project, status), callback=self.stop_finished)
             return
         self._stop_at_once(project, status.agent)
+
+    def _open_tasks_of(self, manager_id: str) -> int:
+        """How many tasks are open on that manager's board (the prototype's: MM1 answers it)."""
+        return 0
 
     def _stop_at_once(self, project: ProjectInfo, agent: FleetAgent) -> None:
         """``[ui] confirm_stop`` is off: the stop the dialog's Stop runs, with no dialog.

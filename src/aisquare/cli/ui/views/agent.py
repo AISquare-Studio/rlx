@@ -1072,6 +1072,7 @@ class AgentView(Vertical):
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="agent-bar"):
+            yield from self.compose_tabs()
             header = InfoLine(id="agent-header")
             header.show_line(
                 self.status,
@@ -1110,6 +1111,14 @@ class AgentView(Vertical):
         yield bar
         yield pane
         yield bar.row  # its Resume, under the pane: after the agent's own suspended line
+
+    def compose_tabs(self) -> ComposeResult:
+        """Tabs at the bar's left: one of several managers' (``views/manager.py``); none here."""
+        yield from ()
+
+    def tabs_cells(self) -> int:
+        """The cells :meth:`compose_tabs`'s take of the bar."""
+        return 0
 
     def compose_bars(self) -> ComposeResult:
         """More bars between the header and the pane — the captain's (``views/captain.py``,
@@ -1323,7 +1332,7 @@ class AgentView(Vertical):
         restart = self.query_one("#agent-restart", Button)
         words = {button: str(button.label) for button in shown}
         words[restart] = self._restart_words
-        roomy = sum(cell_len(said) + 2 for said in words.values()) + INFO_ROOM
+        roomy = sum(cell_len(said) + 2 for said in words.values()) + INFO_ROOM + self.tabs_cells()
         tight = width < roomy
         bar.set_class(tight, "-tight")
         # ``Restart (resume)`` beside Stop is 21 cells alone: tight, it is ``Restart``, which

@@ -40,8 +40,11 @@ from textual.widget import Widget
 from textual.widgets import Button, TabbedContent, TabPane, Tabs
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.click_guard import GuardedButton
+from aisquare.cli.ui.manager_dialogs import AddManager
+from aisquare.cli.ui.managers import ManagerSeat, grouped
 from aisquare.cli.ui.sidebar import ALIVE_STATES, agent_name, ordered_agents
 from aisquare.cli.ui.suspended_bar import SuspendedBar
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
@@ -654,6 +657,14 @@ class ProjectView(TabbedContent):
     shell's :attr:`FleetApp.agents_named`, handed on the same way.
     """
 
+    DEFAULT_CSS = """
+    ProjectView { layers: default above; }
+    ProjectView > #add-manager { layer: above; position: absolute; width: auto; min-width: 0;
+                                 height: 1; color: $rlx-action; background: transparent;
+                                 display: none; }
+    ProjectView.-managers > #add-manager { display: block; }
+    """
+
     TAB_IDS: ClassVar[tuple[str, ...]] = (
         "tab-manager",
         "tab-board",
@@ -692,6 +703,11 @@ class ProjectView(TabbedContent):
             self.compose_add_child(pane)
         self._pending: list[FleetAgentStatus] | None = None
         """A snapshot pushed before the tabs mounted, applied at mount."""
+        self.seats: tuple[ManagerSeat, ...] = ()
+        """The project's managers: with two or more, its Board is the one they share, and each
+        manager's own view and board are its row's (``views/manager.py``)."""
+        self._drawn = False
+        """The tabs are there to change (``is_mounted`` says so only once ``on_mount`` is over)."""
         self._fleet_paused = False
         """Whether the project's ``fleet-paused`` signal read on in the last frame."""
 
@@ -745,9 +761,51 @@ class ProjectView(TabbedContent):
             tab.show_named(named)
 
     def on_mount(self) -> None:
+        self.mount(Button(f"{icons.SPAWN_ICON} Add manager", id="add-manager", compact=True))
         if self._pending is not None:
             pending, self._pending = self._pending, None
             self.refresh_status(pending, fleet_paused=self._fleet_paused)
+        self._drawn = True
+        seats, self.seats = self.seats, ()
+        self.show_managers(seats)
+
+    def on_resize(self) -> None:
+        self._place_add()
+
+    def _place_add(self) -> None:
+        """*Add manager* on the tabs' row, at its right."""
+        for button in self.query("#add-manager"):
+            cells = len(str(button.label)) + 2  # type: ignore[attr-defined]
+            button.styles.offset = (max(0, self.size.width - cells), 0)
+
+    def show_managers(self, seats: Sequence[ManagerSeat]) -> None:
+        """The project's managers, from the shell's frame. With two or more the tabs are
+        *Project board* and *Settings*, and *Add manager* stands at the right of their row;
+        with one they are as they always were."""
+        seats = tuple(seats)
+        if seats == self.seats:
+            return
+        many, was = grouped(seats), grouped(self.seats)
+        self.seats = seats
+        if not self._drawn:
+            return
+        for board in self.query(BoardPanel):
+            board.share(seats)
+        if many == was:
+            return
+        self.set_class(many, "-managers")
+        self.get_tab("tab-board").label = "Project board" if many else "Board"
+        if many:
+            if self.active == "tab-manager":
+                self.active = "tab-board"
+            self.hide_tab("tab-manager")
+        else:
+            self.show_tab("tab-manager")
+
+    @on(Button.Pressed, "#add-manager")
+    def _add_manager(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.post_message(AddManager(self.project.id))
 
     def refresh(
         self,

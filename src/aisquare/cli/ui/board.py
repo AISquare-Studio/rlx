@@ -82,6 +82,13 @@ from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedRow, NeedsYouLane
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
+from aisquare.cli.ui.managers import (
+    MANAGER_ROLE,
+    PROJECT_BOARD,
+    ManagerSeat,
+    agents_of,
+    grouped,
+)
 from aisquare.cli.ui.theme import (
     CHIP_INK_PREFIX,
     CHIP_VARIABLE,
@@ -122,6 +129,8 @@ from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
 
 OPEN_STATUSES = ("todo", "doing", "review", "blocked")
+WORK_SHOWN = 10
+"""The fewest cells worth giving to what a manager works on, in the shared board's block."""
 
 
 def _now() -> datetime:
@@ -1104,10 +1113,16 @@ class BoardPanel(Vertical):
         interval: float = 2.0,
         id: str | None = None,
         standalone: bool = False,
+        manager: ManagerSeat | None = None,
     ) -> None:
         super().__init__(id=id)
         self.project = project
         self.interval = interval
+        self.manager = manager
+        """Whose board it is, in a project of several managers: that one's tasks, agents and
+        news alone."""
+        self.managers: tuple[ManagerSeat, ...] = ()
+        """The project's managers while this is the board they share (:meth:`share`)."""
         self.standalone = standalone
         """Hosted by ``board -w``, not asq: no Manager tab to point at and no left pane to select
         an agent in, so a lane row or a count shows what it counts here (B1 #8, #10)."""
@@ -1265,7 +1280,7 @@ class BoardPanel(Vertical):
         table = self.query_one("#tasks", DataTable)
         table.add_columns(*TASK_COLUMNS)
         table.border_title = "tasks"
-        self.query_one("#sessions", Static).border_title = "team"
+        self.query_one("#sessions", Static).border_title = "managers" if self.managers else "team"
         feed = self.query_one("#feed", OptionList)
         feed.border_title = self._feed_title()
         self.watch(feed, "scroll_y", self._feed_scrolled, init=False)
@@ -1414,6 +1429,7 @@ class BoardPanel(Vertical):
                 sessions=self._shown_sessions(),
                 task_ids={e.task_id for e in self._events_by_id.values() if e.task_id},
                 known_heads=self._heads.keys(),
+                **self._whose(),
             )
             project, sessions, tasks, events, switches = read[:5]
         except team_service.TeamDisabledError:
@@ -1455,6 +1471,22 @@ class BoardPanel(Vertical):
         self._read_project = project
         self._update_needs()
         self.post_message(self.Refreshed(project))
+
+    def _whose(self) -> dict[str, Any]:
+        """Which board a read asks for: nothing said is the one board of a one-manager project."""
+        if self.manager is not None:
+            return {"manager": self.manager.id}
+        return {"manager": PROJECT_BOARD} if self.managers else {}
+
+    def share(self, seats: Sequence[ManagerSeat]) -> None:
+        """This is the board ``seats`` share (two or more), or a one-manager project's again."""
+        seats = tuple(seats) if grouped(seats) else ()
+        if seats == self.managers:
+            return
+        self.managers = seats
+        if self.is_mounted:
+            self.query_one("#sessions", Static).border_title = "managers" if seats else "team"
+            self.start_over()
 
     def _unread(self, ids: set[str]) -> set[str]:
         """Of ``ids``, those the board has not read and has not found missing before."""
@@ -1531,6 +1563,9 @@ class BoardPanel(Vertical):
         shows what the fleet derived, and one with no fleet row (a session started by hand, no
         fleet read yet, or one that failed) shows no mark. The mark is in the theme's ink, as the
         sidebar's (OA3)."""
+        if self.managers:
+            self.query_one("#sessions", Static).update(self._manager_lines())
+            return
         self.query_one("#sessions", Static).update(
             watch._session_lines(
                 list(self._sessions.values()),
@@ -1543,6 +1578,37 @@ class BoardPanel(Vertical):
                 styles={"attention": needs_you_style(self.app)},
             )
         )
+
+    def _manager_lines(self) -> Text:
+        """The shared board's managers: each one's state, how many agents it has, and what it
+        works on."""
+        theme = self.app.current_theme
+        ink = rich_ink(role_ink(theme, "manager"))
+        rows = self._drawn_agents() or []
+        text = Text(no_wrap=True, overflow="ellipsis")
+        marks = {"attention": needs_you_style(self.app)}
+        chips = []
+        for seat in self.managers:
+            own = agents_of(rows, seat, own_row=True)
+            row = next((each for each in own if each.agent.role == MANAGER_ROLE), None)
+            chips.append((own, row, *watch.state_chip(row.state if row else "exited", marks)))
+        wide = max((cell_len(seat.name) for seat in self.managers), default=0)
+        chip_wide = max((cell_len(chip) for *_rows, chip, _style in chips), default=0)
+        # What is left for the last field: the icon, the name, the chip and the count come first.
+        width = self.query_one("#sessions", Static).content_size.width
+        room = width - wide - chip_wide - len("*   99 agents  ")
+        for index, (seat, (own, row, chip, style)) in enumerate(
+            zip(self.managers, chips, strict=True)
+        ):
+            count = len(own) - (row is not None)
+            text.append("\n" if index else "")
+            text.append(f"{icons.role_icon(MANAGER_ROLE)} ", style=ink)
+            text.append(seat.name + " " * (wide - cell_len(seat.name)), style=ink)
+            text.append(f"  {chip}{' ' * (chip_wide - cell_len(chip))}", style=style)
+            text.append(f"  {count} agent{'' if count == 1 else 's'}", style="dim")
+            if seat.work and room >= WORK_SHOWN:
+                text.append(f"  {seat.work}")
+        return text
 
     # --- what needs you -----------------------------------------------------------
 
@@ -2690,6 +2756,8 @@ class BoardPanel(Vertical):
         if event.size.width > 0 and event.size.height > 0:
             self._fit(event.size.width, event.size.height)
             self.call_after_refresh(self._recount_unseen)  # a taller feed may show them now
+            if self.managers:
+                self.call_after_refresh(self._paint_team)  # fitted to the block's own width
 
     def _fit(self, width: int, height: int) -> None:
         """Write the column's and the detail pane's ceilings from the panel's size.

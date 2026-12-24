@@ -1,0 +1,127 @@
+"""Several managers in one project, as the app draws them: whose agents are whose, and the line
+that joins a manager to its last agent.
+
+A project with one manager has no groups (:func:`grouped`): its card, its views and its board are
+drawn as they always were. With two or more, each manager is followed by its own agents, and a
+rail runs beside them, one end at the manager and the other at its last agent
+(:func:`arranged`, :data:`RAILS`).
+
+Everything here is a pure function of what it is handed: a :class:`ManagerSeat` per manager and
+the frame's agents, each of which names its manager (``manager_id``).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Literal, NamedTuple
+
+from aisquare.models import FleetAgent, FleetAgentStatus
+
+MANAGER_ROLE = "manager"
+
+PROJECT_BOARD = "@project"
+"""What a board read names for the board a project's managers share, where a manager's own is
+named by its id."""
+
+RailPart = Literal["top", "middle", "end", "alone", "folded"]
+"""Where a row stands on its manager's rail: the manager at the ``top``, its last agent at the
+``end``. A manager with no agent stands ``alone``, and no rail is drawn; one whose agents are
+``folded`` away draws the fold's mark in the rail's place."""
+
+
+@dataclass(frozen=True)
+class ManagerSeat:
+    """One manager of a project. ``id`` is the manager's own, which a restart or a move to
+    another account keeps, where the fleet row's id changes."""
+
+    id: str
+    name: str
+    work: str = ""
+    """What it works on, one line, as the person wrote it when they added it."""
+    wrapping_up: bool = False
+    """A person told it to finish what it has, close its agents, tasks and board, and quit."""
+
+
+class Place(NamedTuple):
+    """One agent's row in a card of several managers."""
+
+    status: FleetAgentStatus
+    seat: str | None
+    """The manager's id, or ``None`` for an agent that is no manager's."""
+    part: RailPart | None
+    hidden: tuple[FleetAgentStatus, ...] = ()
+    """The agents folded away under a manager's row."""
+
+
+def manager_id_of(agent: FleetAgent) -> str | None:
+    """Whose agent it is (a manager's own row names itself); ``None`` where nothing says."""
+    owner = getattr(agent, "manager", None)
+    return owner if isinstance(owner, str) else None
+
+
+def grouped(seats: Sequence[ManagerSeat]) -> bool:
+    """Whether a project is drawn by manager at all: with two or more."""
+    return len(seats) > 1
+
+
+def arranged(
+    statuses: Sequence[FleetAgentStatus],
+    seats: Sequence[ManagerSeat],
+    folded: Iterable[str] = (),
+) -> list[Place]:
+    """``statuses`` (in the card's order) by manager: each manager, then its own agents, before
+    the next one, in ``seats``' order; the agents of no manager last. ``folded`` managers show
+    their own row alone."""
+    if not grouped(seats):
+        return [Place(status, None, None) for status in statuses]
+    shut = set(folded)
+    known = {seat.id for seat in seats}
+    places: list[Place] = []
+    for seat in seats:
+        own = [status for status in statuses if manager_id_of(status.agent) == seat.id]
+        rows = [status for status in own if status.agent.role == MANAGER_ROLE]
+        agents = [status for status in own if status.agent.role != MANAGER_ROLE]
+        if seat.id in shut and rows and agents:
+            places.append(Place(rows[0], seat.id, "folded", tuple(agents)))
+            continue
+        rows += agents
+        for index, status in enumerate(rows):
+            part: RailPart = "middle"
+            if len(rows) == 1:
+                part = "alone"
+            elif index == 0:
+                part = "top"
+            elif index == len(rows) - 1:
+                part = "end"
+            places.append(Place(status, seat.id, part))
+    places += [
+        Place(status, None, None) for status in statuses if manager_id_of(status.agent) not in known
+    ]
+    return places
+
+
+RAIL_CELLS = 2
+"""The cells the rail takes, out of the four an agent's row is indented by: the row's icon, name
+and chip stand where they do in a project with one manager."""
+
+RAILS: Mapping[str, Mapping[RailPart, str]] = {
+    # A thin line that starts and stops at the middle of the row, so two groups never touch.
+    "rail": {"top": "╷ ", "middle": "│ ", "end": "╵ ", "alone": "  ", "folded": "▸ "},
+    # The same, its ends turned to the manager and to its last agent.
+    "bracket": {"top": "╭╴", "middle": "│ ", "end": "╰╴", "alone": "  ", "folded": "▸ "},
+    # A wider bar, in the manager's own soft colour.
+    "colour": {"top": "▖ ", "middle": "▌ ", "end": "▘ ", "alone": "  ", "folded": "▸ "},
+}
+"""The rail's marks, by the row's place on it."""
+
+
+def agents_of(
+    statuses: Iterable[FleetAgentStatus], seat: ManagerSeat, *, own_row: bool = False
+) -> list[FleetAgentStatus]:
+    """The agents of ``seat``, its own row among them with ``own_row``."""
+    return [
+        status
+        for status in statuses
+        if manager_id_of(status.agent) == seat.id and (own_row or status.agent.role != MANAGER_ROLE)
+    ]

@@ -192,6 +192,10 @@ ActionRow, AddButton { color: $rlx-action; }
 Activatable.selected { color: $rlx-selected-text; }
 Panes > .-keyboard Activatable.selected { color: $rlx-highlight-text; }
 AgentView Button.-primary { color: $rlx-label-on-primary; }
+/* One of several managers' tabs, and its board's way to the shared one: words, not fills. */
+AgentView ViewTab { color: $text-muted; }
+AgentView ViewTab.-shown { color: $rlx-selected-text; }
+AgentView #to-project-board { color: $rlx-action; }
 AgentView Button.-warning { color: $rlx-label-on-warning; }
 AgentView Button.-error { color: $rlx-label-on-error; }
 AgentView Button.-success { color: $rlx-label-on-success; }
@@ -965,6 +969,60 @@ def guide_colours(theme: Theme) -> dict[str, str]:
     }
 
 
+LANE_PREFIX = "rlx-lane-"
+"""The soft ground of a selected manager's own agents, one per card stripe: ``$rlx-lane-surface``
+and ``$rlx-lane-panel``. Below the band's (:data:`BAND_SHARE`), which the manager's own row is."""
+
+LANE_SHARE = 0.035
+"""How much of the band's lift a selected manager's agents take over their card's stripe."""
+
+
+def lane_colours(theme: Theme) -> dict[str, str]:
+    """:data:`LANE_PREFIX`'s grounds under ``theme``: each stripe moved :data:`LANE_SHARE` toward
+    the lift :func:`band_colour` lays, so the group reads as one with the manager's band and
+    stays well under it. A theme of the terminal's own ANSI colours has no alpha: the stripe as
+    it is, and the rail alone says whose the agents are."""
+    colours = theme.to_color_system().generate()
+    primary = Color.parse(colours["primary"])
+    stripes = ("surface", "panel")
+    if theme.ansi or primary.ansi is not None:
+        return {f"{LANE_PREFIX}{stripe}": colours[stripe] for stripe in stripes}
+    boost = Color.parse(colours["boost"])
+    lift = (boost if boost.a > 0 else Color.parse(colours["foreground"])).with_alpha(LANE_SHARE)
+    ground = Color.parse(colours["background"])
+    return {
+        f"{LANE_PREFIX}{stripe}": (ground + Color.parse(colours[stripe]) + lift).hex
+        for stripe in stripes
+    }
+
+
+RAIL_STRENGTH = 0.38
+"""How much of the text colour a manager's rail lays over its ground: more than a project group's
+guide line (:data:`GUIDE_STRENGTH`), which runs beside it, and well under the text's own."""
+
+RAIL_TONES: tuple[str, ...] = ("primary", "accent", "secondary", "success", "warning")
+"""The tones a project's managers take in turn, for a rail in each one's own soft colour."""
+
+RAIL_TINT = 0.55
+"""How much of its tone such a rail keeps over the ground: soft, never a signal."""
+
+
+def rail_ink(theme: Theme, index: int | None = None, *, lit: bool = False) -> str:
+    """A rail's ink under ``theme``: the text's colour, faint; ``index``, the manager's place
+    among its project's, its own soft colour instead. ``lit``: its manager is selected, and the
+    rail takes the band's accent."""
+    if theme.ansi:
+        return "bright_black"
+    if lit:
+        return band_accent_colour(theme)
+    colours = theme.to_color_system().generate()
+    ground = Color.parse(colours["surface"])
+    if index is None:
+        return ground.blend(Color.parse(colours["foreground"]), RAIL_STRENGTH).hex
+    tone = Color.parse(colours[RAIL_TONES[index % len(RAIL_TONES)]])
+    return ground.blend(tone, RAIL_TINT).hex
+
+
 def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
     """The variables our apps add to every theme: the mark's (:data:`MARK_VARIABLE`, as
     :func:`mark_colour`), the sidebar's highlight while it holds the keyboard
@@ -999,6 +1057,7 @@ def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
         **chip_colours(theme),
         NEEDS_YOU_VARIABLE: needs_you_colour(theme) or theme.to_color_system().generate()["error"],
         **guide_colours(theme),
+        **lane_colours(theme),
     }
 
 
