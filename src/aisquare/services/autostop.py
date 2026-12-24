@@ -204,7 +204,7 @@ def _first_past(
     board's end."""
     while True:
         page = store.events_since(
-            board, cursor, relevant=relevant, managers=reads, limit=_WAKE_PAGE
+            board, cursor, relevant=relevant, managers=reads, closed_boards=False, limit=_WAKE_PAGE
         )
         for event in page:
             why = said(event)

@@ -913,6 +913,7 @@ def _first_urgent(
             include_kinds=URGENT_KINDS,
             exclude_actor=me.id,
             managers=seat.reads if seat is not None else None,
+            closed_boards=False,
             limit=_URGENT_PAGE,
         )
         found = next((e for e in page if _urgent(store, e, me, project, names, seat)), None)
@@ -1309,27 +1310,24 @@ def _emit(
     a note. ``actor`` is who caused it when not its author (:attr:`TeamEvent.actor`),
     ``meta`` its details (:attr:`TeamEvent.meta`). ``manager`` is whose board it is on, where
     its writer knows and nothing it names says it (an agent's row, with no session to look it
-    up by); left out, ``services.managers.owner_of_event`` says.
+    up by); left out, ``services.managers.addressed`` says, and whom news on no one manager's
+    board is for.
     """
-    if manager is None:
-        manager = managers_service.owner_of_event(
-            store, project_id, kind, session_id=session_id, task_id=task_id, to_role=to_role
-        )
-    stored = store.add_team_event(
-        TeamEvent(
-            id=new_event_id(),
-            project_id=project_id,
-            session_id=session_id,
-            kind=kind,
-            text=text,
-            task_id=task_id,
-            to_role=to_role,
-            created_at=_now(),
-            actor=actor,
-            meta=meta,
-            manager=manager,
-        )
+    event = TeamEvent(
+        id=new_event_id(),
+        project_id=project_id,
+        session_id=session_id,
+        kind=kind,
+        text=text,
+        task_id=task_id,
+        to_role=to_role,
+        created_at=_now(),
+        actor=actor,
+        meta=meta,
+        manager=manager,
     )
+    wakes = kind in MANAGER_WAKE_KINDS or (kind == "agent_exited" and exit_wakes(meta))
+    stored = store.add_team_event(managers_service.addressed(store, event, wakes=wakes))
     insights.record_team_event(
         event_kind=stored.kind,
         text=stored.text,
@@ -3012,7 +3010,7 @@ def add_note(
     """Put a note/decision/question/result on the team pipe.
 
     ``manager``: the one of several whose board it goes on, for a caller that knows (its row);
-    left out, ``services.managers.owner_of_event`` says.
+    left out, ``services.managers.addressed`` says.
 
     ``board_id`` names the board outright, whoever writes and from wherever: ``fleet tell``'s
     note to an agent goes to the board the agent reads (``fleet._board_of_row``), not the
@@ -3473,7 +3471,9 @@ def _whose_new_task(
             raise ValueError(f"--manager {manager}: this project has one manager")
         if not opened:
             return None
-        return own or (managers_service.PROJECT_BOARD if row is None else None)
+        if own is None and (row is None or row.manager is not None):
+            return managers_service.PROJECT_BOARD  # a person's, or its manager's board is closed
+        return own
     if manager in ("project", managers_service.PROJECT_BOARD):
         return managers_service.PROJECT_BOARD
     if manager not in opened:
@@ -3662,6 +3662,15 @@ def last_feedback(task: TeamTask) -> str | None:
     return text[len(prefix) :] if text.startswith(prefix) else None
 
 
+def _claimed(store: ContextStore, task_id: str, session: TeamSession | None) -> TeamTask:
+    """The task ``session`` has just claimed: one on the project board is its manager's from
+    here on, and so is the news of it (``managers.takes``)."""
+    task = store.get_task(task_id)
+    assert task is not None  # just claimed
+    taken = managers_service.takes(store, task, session.id if session is not None else None)
+    return task if taken is None else store.set_task_manager(task.id, taken)
+
+
 def claim_task(ref: str, *, session_ref: str | None = None) -> TeamTask:
     """Atomically claim a task; exactly one concurrent claimer wins.
 
@@ -3679,8 +3688,7 @@ def claim_task(ref: str, *, session_ref: str | None = None) -> TeamTask:
             current = store.get_task(task.id)
             assert current is not None  # it existed a moment ago
             raise ClaimLostError(current)
-        claimed = store.get_task(task.id)
-        assert claimed is not None  # just claimed
+        claimed = _claimed(store, task.id, session)
         event = _emit(
             store,
             claimed.project_id,
@@ -3728,7 +3736,7 @@ def _finish_task(
             read = briefs_service.gate(store, task)
             updated = store.complete_task_if_unchanged(task.id, read)
         else:
-            updated = store.set_task_status(task.id, status)
+            updated = managers_service.in_the_open(store, store.set_task_status(task.id, status))
         if status in CLOSED_STATUSES:
             # Rule 3 of the fleet-row section: the rows spawned for this task
             # have nothing left to be told about it.
@@ -3833,7 +3841,7 @@ def reopen_task(ref: str, *, reason: str, session_ref: str | None = None) -> Tea
         session = _resolve_session(store, session_ref)
         task = _task_to_change(store, ref, lambda: _caller_board_id(store, session, None), session)
         manager = _nudge_target(store, session.id if session else None, task.project_id, task=task)
-        reopened = store.reopen_task(task.id)
+        reopened = managers_service.in_the_open(store, store.reopen_task(task.id))
         event = _emit(
             store,
             reopened.project_id,
@@ -3890,7 +3898,8 @@ def next_task(
                 raise KeyError(task_ref)
             only = named.id
         seat = managers_service.seat_of(store, session.id if session is not None else None)
-        pool = seat.works if seat is not None else None
+        # One it names may be on the project board, which it is then taken from.
+        pool = None if seat is None else seat.works if only is None else seat.reads
         picked: TeamTask | None = None
         while True:
             task = store.next_task(
@@ -3900,8 +3909,7 @@ def next_task(
                 picked = task
                 break
             if store.claim_task(task.id, claimant, lease):
-                claimed = store.get_task(task.id)
-                assert claimed is not None  # just claimed
+                claimed = _claimed(store, task.id, session)
                 event = _emit(
                     store,
                     claimed.project_id,
@@ -4720,6 +4728,7 @@ def hook_prompt_heartbeat(
             exclude_actor=session.id,
             relevant=relevant,
             managers=managers_service.reads(store, session.id),
+            closed_boards=False,
             limit=page * 3 + 1,
         )
         if not events or not orchestrator.delta_enabled() or not reads:
@@ -5037,6 +5046,7 @@ def _wake_candidates(
         exclude_actor=me.id,
         relevant=relevant,
         managers=seat.reads if seat is not None else None,
+        closed_boards=False,
         limit=limit,
     )
 
@@ -7012,6 +7022,7 @@ def _pending_line(store: ContextStore, project: ProjectInfo, me: TeamSession) ->
             me.cursor,
             exclude_session=me.id,
             managers=seat.reads if seat is not None else None,
+            closed_boards=False,
             limit=500,
         )
     )

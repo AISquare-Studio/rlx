@@ -11,10 +11,16 @@ all there is to the first (``store.open_manager_boards``). From then on, while t
 - **a row that says no manager is everyone's**: shown to all, and waking all it would have woken
   alone. An older release writes such rows, and a wake too many is better than one lost;
 - news on a manager's own board wakes it as news always woke the one manager. News on the
-  project board wakes whom it names, or all of them (:data:`EVERY_MANAGER`), and nobody else.
+  project board wakes whom it names, or all of them (:data:`EVERY_MANAGER`);
+- **news is never nobody's**: a task's move there, or anything an agent of no manager's writes,
+  is for its writer's manager, else for every manager with work (:func:`addressed`). Only what
+  a person posts and addresses to nobody wakes nobody (MM0, A);
+- a manager's board that is closed is nobody's to read: what it still names is as if on the
+  project board, and what was written there before is history, no one's unread news.
 
-The one place an event is given its board is :func:`owner_of_event`. An agent's and a task's is
-said by who starts or adds it, else by the store's triggers (``core.store``).
+The one place an event is given its board is :func:`addressed`. An agent's and a task's is said
+by who starts or adds it, else by the store's triggers (``core.store``); a task on the project
+board is a manager's once it, or an agent of its, takes it (:func:`takes`).
 """
 
 from __future__ import annotations
@@ -48,6 +54,7 @@ __all__ = [
     "Part",
     "Seat",
     "acting",
+    "addressed",
     "asked_by_a_person",
     "at_work",
     "boards",
@@ -69,6 +76,7 @@ __all__ = [
     "seat_of",
     "settle",
     "several",
+    "takes",
     "view",
 ]
 
@@ -81,8 +89,9 @@ EVERY_MANAGER: Final = "managers"
 _EVERY_SPELLING: Final = frozenset({EVERY_MANAGER, "all managers", "all-managers"})
 
 FOR_META: Final = "managers"
-"""The ``meta`` key of a post to :data:`EVERY_MANAGER` that is for some of them alone: their
-names (a line that is no one manager's, which an idle one is not woken for)."""
+"""The ``meta`` key of a line that is for some of a project's managers alone: their names. A post
+to :data:`EVERY_MANAGER` that an idle one is not woken for, or news that is on no one manager's
+board (:func:`addressed`)."""
 
 _IN_HAND: Final[frozenset[TaskStatus]] = frozenset({"doing", "review"})
 """A task someone is working on or checking."""
@@ -191,11 +200,12 @@ def refuse_agent(
     row = acting(store, session_id)
     if row is None or row.manager is None or row.project_id != project_id:
         return
-    if len(store.manager_boards(project_id)) < 2:
+    opened = {board.name for board in store.manager_boards(project_id)}
+    if len(opened) < 2:
         return
     agent = store.fleet_agent_by_label(project_id, label, live_only=False)
     owner = _others(row, agent.manager if agent is not None else None)
-    if owner is not None:
+    if owner in opened:  # one whose board is closed has nothing left to be asked
         raise _refusal(row, owner, f"the manager {label}" if label == owner else label)
 
 
@@ -228,8 +238,8 @@ def refuse_task(store: ContextStore, task: TeamTask, session_id: str | None) -> 
         return
     row = acting(store, session_id)
     owner = _others(row, task.manager)
-    if row is None or owner is None or not store.board_managers(task.project_id):
-        return
+    if row is None or owner not in {one.name for one in store.board_managers(task.project_id)}:
+        return  # nobody else's: a board that is closed has no one left to ask
     if task.claimed_by is not None and task.claimed_by in (session_id, row.session_id):
         return
     raise _refusal(row, owner, f"task #{task.number}" if task.number else f"task {task.id}")
@@ -241,7 +251,8 @@ def refuse_note(
     """Refuse (:class:`NotYours`) a post by one manager, or its agent, to the agent of another:
     it is asked of its manager. A post to a manager is how they talk."""
     to = _word(to_role)
-    if not to or not store.board_managers(board_id):
+    opened = {board.name for board in store.board_managers(board_id)}
+    if not to or not opened:
         return
     row = acting(store, session_id)
     if row is None:
@@ -250,7 +261,7 @@ def refuse_note(
     if agent is None or agent.is_manager:
         return
     owner = _others(row, agent.manager)
-    if owner is not None:
+    if owner in opened:
         raise _refusal(row, owner, to)
 
 
@@ -324,6 +335,75 @@ def waiting_on(store: ContextStore, task: TeamTask) -> dict[str, list[TeamTask]]
     return found
 
 
+def takes(store: ContextStore, task: TeamTask, session_id: str | None) -> str | None:
+    """The manager whose board ``task`` goes on as the agent a command is run by (:func:`acting`)
+    claims it: its own, for a task on the project board, or on one that is closed. ``None``: it
+    stays where it is."""
+    row = acting(store, session_id)
+    return _taken_by(store, task, row.manager if row is not None else None)
+
+
+def _taken_by(store: ContextStore, task: TeamTask, manager: str | None) -> str | None:
+    if manager is None or task.manager in (None, manager):
+        return None
+    opened = {board.name for board in store.board_managers(task.project_id)}
+    return manager if manager in opened and task.manager not in opened else None
+
+
+def started_for(store: ContextStore, task: TeamTask, agent: FleetAgent) -> None:
+    """``agent`` was started for ``task``: one on the project board is its manager's now."""
+    name = _taken_by(store, task, agent.manager)
+    if name is not None:
+        store.set_task_manager(task.id, name)
+
+
+def in_the_open(store: ContextStore, task: TeamTask) -> TeamTask:
+    """``task``, put where a manager reads it, when it is open again on a board that is closed:
+    on the project board; with one manager left, on nobody's, as all of its project is."""
+    if task.manager in (None, PROJECT_BOARD) or task.status not in _OPEN:
+        return task
+    named = {board.name for board in store.board_managers(task.project_id)}
+    if task.manager in named:
+        return task
+    if not named and task.manager not in _closed_names(store, task.project_id):
+        return task
+    return store.set_task_manager(task.id, PROJECT_BOARD if named else None)
+
+
+def _closed_names(store: ContextStore, board_id: str) -> set[str]:
+    """The managers whose boards on team board ``board_id`` are closed."""
+    return set(store.manager_names(board_id)) - set(store.manager_names(board_id, open_only=True))
+
+
+def _put_in_the_open(store: ContextStore, opened: Sequence[ManagerBoard]) -> None:
+    """Move what is open on a closed board of a project with several managers to the project
+    board, and say so once, to every manager with work: an older release reopened it, which
+    knows no boards. Those ``opened`` are the project's open ones."""
+    board_id, project_id = opened[0].board_id, opened[0].project_id
+    closed = _closed_names(store, board_id)
+    if not closed:
+        return
+    left = [task for task in store.team_tasks_in(board_id, _OPEN) if task.manager in closed]
+    if not left:
+        return
+    from aisquare.services import fleet, team  # lazy: both import this module
+
+    said = ", ".join(
+        f"{f'#{task.number}' if task.number else task.id} {task.title} ({task.manager}'s)"
+        for task in left
+    )
+    for task in left:
+        store.set_task_manager(task.id, PROJECT_BOARD)
+    are = "are open, and their" if len(left) > 1 else "is open, and its"
+    team.watch_event(
+        board_id,
+        f"{said} {are} manager's board is closed: on the project board now, for one of you",
+        project_id=project_id,
+        to=no_ones(store, project_id),
+    )
+    fleet.nudge_manager(project_id, reason="open_on_a_closed_board", board=board_id)
+
+
 def settle(store: ContextStore, project_id: str, now: datetime) -> list[str]:
     """Close the board of each of the project's several managers that is done with: a person
     stopped the manager, no agent of its runs or is paused, and no task on it is open. The last
@@ -331,12 +411,15 @@ def settle(store: ContextStore, project_id: str, now: datetime) -> list[str]:
     closed.
 
     Never by itself: only a stop ends a manager (``stopped``, on rlx's word), and one that
-    crashed, or is paused, comes back to its board."""
+    crashed, or is paused, comes back to its board. What is open on one closed before goes to
+    the project board (:func:`_put_in_the_open`). What a closed board says is history from here
+    on: no manager's unread news (``store.events_since``'s ``closed_boards``)."""
     from aisquare.services import fleet  # lazy: fleet imports this module
 
     opened = store.manager_boards(project_id)
     if len(opened) < 2:
         return []
+    _put_in_the_open(store, opened)
     heads = store.fleet_label_heads(project_id)
     down = {row.label for row in heads if row.is_manager and fleet.stopped_for_good(row)}
     kept = {
@@ -450,6 +533,45 @@ def names_a_manager(store: ContextStore, board_id: str, to_role: str | None) -> 
     return any(row.label.lower() == to for row in store.fleet_managers(board_id))
 
 
+def addressed(store: ContextStore, event: TeamEvent, *, wakes: bool) -> TeamEvent:
+    """``event``, about to be written, on the board it belongs on (:func:`owner_of_event`, where
+    its writer did not say), and with whom it is for, where that board is no one manager's and it
+    names nobody: its writer's manager, else every manager with work (:data:`FOR_META`). So news
+    that ``wakes`` a project's one manager wakes at least one of several. What a person posts
+    and addresses to nobody is for the board alone (MM0, A)."""
+    manager = event.manager or owner_of_event(
+        store,
+        event.project_id,
+        event.kind,
+        session_id=event.session_id,
+        task_id=event.task_id,
+        to_role=event.to_role,
+    )
+    opened = store.board_managers(event.project_id)
+    if not opened or manager in {board.name for board in opened}:
+        return event.model_copy(update={"manager": manager})
+    if manager is not None:
+        manager = PROJECT_BOARD  # its own, or one that is closed
+    posted = event.session_id is None and event.kind in _NOTES
+    meta = event.meta
+    if wakes and not posted and not _word(event.to_role):
+        row = _row_of(store, event.session_id)
+        if row is None or row.project_id == opened[0].project_id:
+            own = row.manager if row is not None else None
+            named = own in {board.name for board in opened}
+            names = [own] if own and named else at_work(store, opened[0].project_id)
+            meta = {**(meta or {}), **for_these(names)}
+    return event.model_copy(update={"manager": manager, "meta": meta})
+
+
+def _row_of(store: ContextStore, session_id: str | None) -> FleetAgent | None:
+    """The fleet row a line's writer ran as, ``None`` for a person's and one that cannot be
+    read."""
+    if session_id is None:
+        return None
+    return _if_read(lambda: store.last_fleet_agent_for_session(session_id), session_id)
+
+
 def owner_of_event(
     store: ContextStore,
     board_id: str,
@@ -466,20 +588,18 @@ def owner_of_event(
     In this order: one that names a manager other than its writer's own is on the project board,
     and so is one to all of them; ``manager``, from an agent, is its own; one to an agent is on
     that agent's board; a task's move is on the task's; anything else is on its writer's, and a
-    person's on the project board."""
+    person's on the project board. A closed board is nobody's: what would go there is on the
+    project's."""
     open_boards = store.board_managers(board_id)
     if not open_boards:
         return None
-    row = (
-        _if_read(lambda: store.last_fleet_agent_for_session(session_id), session_id)
-        if session_id is not None
-        else None
-    )
+    row = _row_of(store, session_id)
     if row is not None:
         open_boards = [board for board in open_boards if board.project_id == row.project_id]
         if not open_boards:
             return None  # another project's agent, on a hub: its project has one manager
-    own = row.manager if row is not None else None
+    names = {board.name for board in open_boards}
+    own = row.manager if row is not None and row.manager in names else None
     to = _word(to_role)
     if to in _EVERY_SPELLING:
         return PROJECT_BOARD
@@ -492,7 +612,7 @@ def owner_of_event(
     if task_id is not None and (own is None or kind.startswith("task_")):
         task = store.get_task(task_id)
         if task is not None and task.manager is not None:
-            return task.manager
+            return task.manager if task.manager in names else PROJECT_BOARD
     if own is not None:
         return own
     # No session: a person's note, or a line rlx wrote whose writer did not say whose it is. The
@@ -557,21 +677,35 @@ def reads(store: ContextStore, session_id: str | None) -> tuple[str, ...] | None
     return seat.reads if seat is not None else None
 
 
+def _is_for(event: TeamEvent, seat: Seat) -> bool | None:
+    """Whether ``event`` says it is for the manager in ``seat`` (:data:`FOR_META`); ``None``
+    where it says of nobody. Once none of those it names is there, it is for whoever is."""
+    only = event.meta.get(FOR_META) if event.meta is not None else None
+    if not isinstance(only, list):
+        return None
+    return seat.name in only or not {seat.name, *seat.others} & set(map(str, only))
+
+
 def concerns(event: TeamEvent, seat: Seat | None) -> bool | None:
     """Whether ``event``, on a board the manager in ``seat`` reads, is that manager's to act on.
     ``None``: as in a project with one manager, by its kind and whom it names
-    (``team.wake_class``); so is all that is on its own board or says no manager. On the project
-    board: ``True`` when it names the manager, or all of them, else ``False``."""
+    (``team.wake_class``); so is all that is on its own board or says no manager, and news on
+    the project board that is for it (:func:`addressed`). On the project board else: ``True``
+    when it names the manager, or all of them, else ``False``."""
     if seat is None:
         return None
     to = _word(event.to_role)
-    if event.manager is None or event.manager == seat.name or not seat.others:
+    if event.manager == seat.name or not seat.others:
         return True if to == seat.name.lower() else None
+    its = _is_for(event, seat)
+    if event.manager is None:
+        return False if its is False and not to else True if to == seat.name.lower() else None
     if event.manager != PROJECT_BOARD:
         return False
     if to in _EVERY_SPELLING:
-        only = event.meta.get(FOR_META) if event.meta is not None else None
-        return seat.name in only if isinstance(only, list) else True
+        return its is not False
+    if not to:
+        return None if its else False
     if to == MANAGER and MANAGER not in (seat.name, *seat.others):
         return True  # no manager has that name now: whoever is there reads it
     return to == seat.name.lower()

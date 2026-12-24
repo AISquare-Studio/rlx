@@ -8114,9 +8114,15 @@ def spawn(
             if joining is not None:
                 _close_its_board(project, joining)
             raise
+    if several and task is not None:
+        with (
+            contextlib.suppress(Exception),
+            store_session() as store,
+        ):  # the agent runs all the same
+            managers.started_for(store, task, stored)
     if several and stored.manager is None:
         notes.append(
-            "no manager's: its news wakes every manager of the project"
+            "no manager's: its news wakes every manager of the project that has work"
             + prog.shell_advice("; `--manager <name>` says whose it is")
         )
     if stored.label != picked:

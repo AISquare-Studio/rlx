@@ -222,6 +222,7 @@ def refusal(
             exclude_session=session.id,
             exclude_actor=session.id,
             managers=seat.reads if seat is not None else None,
+            closed_boards=False,
             limit=500,
         ):
             if team_service.wakes_its_manager(event, session, seat):
