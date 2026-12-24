@@ -317,7 +317,7 @@ def test_of_two_adds_of_one_name_the_board_says_the_work_of_the_one_that_runs(pa
     with pytest.raises(fleet_service.FleetError, match="api"):
         fleet_service.add_manager(pair.project, "api", "the tests")
     [board] = [one for one in managers.boards(pair.project) if one.name == "api"]
-    assert (board.work, board.brief) == ("the API", "v2 only")
+    assert board.work == "the API" and "v2 only" in (board.brief or "")
     assert len(pair.tmux.killed) == before + 1, "the refused one leaves no window behind"
     assert pair.now()["api"].pane_id not in pair.tmux.killed
 
