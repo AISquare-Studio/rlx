@@ -13,6 +13,7 @@ from aisquare.models import PROJECT_BOARD, FleetAgent, ManagerBoard, TeamEvent
 from aisquare.services import autostop, hooks, managers, wrap_up
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
+from aisquare.services.board_words import said_in_rlx
 from aisquare.services.captain import actions, words
 from aisquare.services.captain.errors import Refused
 from tests import test_fleet_autostop as autostop_suite
@@ -229,6 +230,11 @@ def test_one_line_stays_for_the_person_saying_what_it_finished(pair: Pair) -> No
     assert (ended.name, ended.finished, ended.session_id) == ("docs", 2, pair.docs.session_id)
     assert [title for _, title in ended.tasks] == ["chapter 2", "chapter 1"]
     assert ended.seq == line.seq
+
+    # The app and the phone say these lines with no command in them, and a task's title whole.
+    assert said_in_rlx(line.kind, line.text) == line.text
+    stops = {said_in_rlx(e.kind, e.text).split(" — ")[1] for e in _events(pair, "agent_exited")}
+    assert stops == {"stopped: docs has wrapped up"}
 
     fleet_service.restart(pair.project, "docs")
     assert wrap_up.ended(pair.project) == [], "it is back"
