@@ -47,6 +47,23 @@ again after you return: Changed, below, has the two commands.
   for your password, and only a person can run it. `rlx doctor --live` looks for this too.
   Behind a proxy, and for an agent that is not Claude Code, rlx cannot tell, so the agent is
   left for you to retry. rlx's service does this, or the app where no service runs.
+- **rlx can set the order of your accounts itself, to use each week's allowance before it
+  resets.** Tick *Automatic usage management* on the Accounts page; it is off until you do. A
+  new agent you name no account for, or one that moves off a full account, then goes first to
+  the account whose week resets soonest, whatever its role, and each account is used up to the
+  switch line (85% by default). A Kimi account with no weekly limit goes by its longest limit's
+  reset, its month's. An account whose five hours are 60% used or more, or are filling faster
+  than they reset, is passed over while another has room, and a plan much smaller than your
+  biggest comes after the others. Each account still takes only its fair share of agents, and
+  the one you use yourself still keeps part of its week for you. Once every account is past the
+  line, new agents and a switch by hand use them one by one towards 100%, the one with the most
+  left first; an automatic hand-over never goes past the line, and its agent waits for a reset.
+  While it is on, each account's place stands where its arrows were, each agent's accounts
+  numbered from 1; a dash is an account not used now, and says why when you hover it. The line
+  under the tick names the account a new agent goes to when you do not say which agent to run,
+  and why. Ticking it moves no running agent. Untick it, and your order, its arrows and your
+  choices in App settings are as you left them. App settings ▸ Accounts ▸ *Under the line,
+  prefer* can turn it on too.
 - **Settings ▸ Your week shows what got done with your agents in a week or a month,** as a page
   and a picture to keep. The page has the pull requests merged, the tasks done and the hours
   your agents worked, each beside the period before; how many of those hours you typed nothing
@@ -280,6 +297,12 @@ again after you return: Changed, below, has the two commands.
   *Under the line, prefer* reads *the most left, plan and week* by default, where it read *the
   first in priority order*, and its help says whose account it decides. The order settles ties,
   and says which agent runs when you name none (with `prefer`'s default).
+- **An account with no weekly limit, such as a Kimi Code (beta) one, is picked by its longest
+  limit's reset.** rlx went by its fullest limit's, so a Kimi account further into its five
+  hours than into its month read as resetting within hours, and testers and reviewers, which go
+  to the soonest reset, could be sent to it first. Now its month's reset counts, with
+  *Automatic usage management* on or off. In the reason rlx gives for a pick, a reset a week or
+  more away is a date, not a weekday.
 - **`rlx metrics backfill`, and `rlx metrics stats` over `30d` or `lifetime`, say when Codex
   keeps older sessions compressed,** which rlx does not read: one quiet line with how many are
   not in the figures. Codex does this only where its own setting for it is on.
