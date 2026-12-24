@@ -769,7 +769,7 @@ def account_home() -> Path | None:
     a scratch folder inside it (#6932's sandbox). ``None`` on Windows, where ``Path.home``
     reads ``USERPROFILE``, and for an account with no entry. A read of the user database,
     never of the home."""
-    if sys.platform == "win32":
+    if sys.platform == "win32" or not hasattr(os, "getuid"):
         return None
     import pwd
 
