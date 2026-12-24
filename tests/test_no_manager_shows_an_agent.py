@@ -19,10 +19,12 @@ from typing import Any
 import pytest
 from textual.geometry import Size
 from textual.pilot import Pilot
+from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, Static, Tabs
 
 from aisquare.cli.ui.app import FleetApp
+from aisquare.cli.ui.quit_menu import QuitProgress
 from aisquare.cli.ui.sidebar import ProjectTitle, Sidebar
 from aisquare.cli.ui.terminal import TerminalPane
 from aisquare.cli.ui.views import project as project_view
@@ -443,6 +445,53 @@ def test_a_manager_that_starts_has_the_tab_at_once_and_none_of_the_agents_keys(
     drive(go)
 
 
+@pytest.mark.parametrize("dialog", [False, True], ids=["in the open", "under a dialog"])
+@pytest.mark.parametrize("others", [0, 1], ids=["alone", "an agent beside"])
+@pytest.mark.parametrize("away", ["exited", "paused"])
+def test_the_keyboard_waits_on_the_button_for_a_manager_that_comes_back(
+    script: Script, tmux: FakeTmux, away: str, others: int, dialog: bool
+) -> None:
+    """A restart, *Restart agents* under its progress box, a kill rlx undoes: the manager's row
+    ends, and a new one comes. The keyboard was in its pane. It went nowhere, where the app's
+    keys are live, and the first ``q`` typed at the manager that was back quit the app."""
+    rest = [agent("coder-1", minute=2)][:others]
+    gone = agent("manager", away, exit_status=143 if away == "exited" else None)
+    gone = gone.model_copy(update={"agent": ended(gone.agent, exit_status=143)})
+    script["prj_a"] = [agent("manager"), *rest]
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        tab = await open_project(pilot)
+        main = app.screen
+        pane = tab.query_one("#manager-pane", TerminalPane)
+        pane.focus()
+        await settle(app)
+        if dialog:
+            await app.push_screen(ModalScreen())
+        script["prj_a"] = [gone, *rest]
+        await refreshed(app)
+        await settle(app)
+        button = "#start-manager" if away == "exited" else "#resume-manager"
+        assert main.focused is tab.query_one(button), "never the agent beside it, nor nothing"
+        assert (tab.beside is not None) is bool(others)
+        row = agent("manager", minute=7)
+        again = row.agent.model_copy(update={"id": "agt_a_again", "pane_id": "%8"})
+        script["prj_a"] = [row.model_copy(update={"agent": again}), *rest]
+        tmux.panes["%8"] = FakePane(screen=["the manager again"] * 24)
+        await refreshed(app)
+        await settle(app)
+        if dialog:
+            app.pop_screen()
+            await settle(app)
+        assert focused(app) is pane and pane.pane_id == "%8" and tab.beside is None
+        tmux.input.clear()
+        await pilot.press("q")
+        await settle(app)
+        assert app.is_running and tmux.sent() == [("-H", "71")]
+
+    drive(go)
+
+
 def test_the_button_starts_the_manager_from_over_the_agent(
     script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -578,6 +627,46 @@ def test_its_restart_is_waited_for_and_the_keyboard_follows_it(
         await settle(app)
         assert beside(tab).status.agent.id == "agt_a_again"
         assert focused(app) is beside(tab).pane
+
+    drive(go)
+
+
+def test_restart_agents_brings_the_same_agent_back_to_the_tab_with_the_keyboard(
+    script: Script, tmux: FakeTmux
+) -> None:
+    """*Restart agents* (QR1) stops them all, then starts each again as a new row, under a box
+    that says how far it is: another agent back first does not take the tab meanwhile."""
+
+    def off(status: FleetAgentStatus) -> FleetAgentStatus:
+        return status.model_copy(update={"agent": ended(status.agent)})
+
+    def back(label: str, pane_id: str, minute: int) -> FleetAgentStatus:
+        made = agent(label, minute=minute)
+        new = {"id": f"agt_again_{label}", "pane_id": pane_id}
+        return made.model_copy(update={"agent": made.agent.model_copy(update=new)})
+
+    paused = [off(agent("reviewer-1", "paused")), off(agent("coder-1", "paused", minute=2))]
+    script["prj_a"] = [agent("reviewer-1"), agent("coder-1", minute=2)]
+    for pane_id in ("%21", "%22"):
+        tmux.panes[pane_id] = FakePane(screen=["back again"] * 24)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        tab = await open_project(pilot)
+        beside(tab).pane.focus()
+        await settle(app)
+        await app.push_screen(QuitProgress("Restarting 2 agents", "Escape hides this."))
+        for rows_now in (paused, [paused[0], back("coder-1", "%22", 8)]):
+            script["prj_a"] = rows_now
+            await refreshed(app)
+            await settle(app)
+            assert label_of(tab) == "reviewer-1"
+        script["prj_a"] = [back("coder-1", "%22", 8), back("reviewer-1", "%21", 9)]
+        app.pop_screen()
+        await refreshed(app)
+        await settle(app)
+        assert beside(tab).status.agent.id == "agt_again_reviewer-1"
+        assert focused(app) is beside(tab).pane and beside(tab).pane.pane_id == "%21"
 
     drive(go)
 

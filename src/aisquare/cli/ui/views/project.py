@@ -36,6 +36,7 @@ from textual import on
 from textual.app import ComposeResult
 from textual.containers import Container, Vertical
 from textual.geometry import Region
+from textual.widget import Widget
 from textual.widgets import Button, TabbedContent, TabPane, Tabs
 from textual.worker import Worker, WorkerState
 
@@ -361,6 +362,7 @@ class ManagerTab(Vertical):
             pane.display = False
             if pane.pane_id is not None:
                 pane.attach(None)
+            self._hand_on_keyboard(pane, button, resume)
             return
         header.show_line(status, self.labels.labels, self.usage, named=self.named)
         self.labels.ask(self)
@@ -374,6 +376,18 @@ class ManagerTab(Vertical):
                 pane.server = TmuxServer(status.agent.tmux_socket).at(status.socket_at)
             pane.attach(wanted)
         tell_pane(pane, status)
+        self._hand_on_keyboard(pane, button, resume)
+
+    def _hand_on_keyboard(self, *places: Widget) -> None:
+        """The keyboard, from the one of ``places`` that had it and is hidden now to the one
+        shown instead: from the pane of a manager that went to the button that brings one back,
+        and from there to the pane of the manager that came (a restart, a resume, *Restart
+        agents*, one rlx brought back). Textual looks for the next among the hidden one's
+        siblings, and the buttons are in a bar of their own: the keyboard was nowhere, where the
+        app's keys are live, and the next ``q`` quit (#147)."""
+        focused = self.screen.focused
+        if focused in places and not focused.display:
+            self.screen.set_focus(next((place for place in places if place.display), None))
 
     # --- the agent shown while there is no manager (NM1) ---------------------------------------
 

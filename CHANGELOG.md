@@ -144,6 +144,11 @@ return: Changed, below, has the two commands.
   your PATH, rlx tells agents `aisquare …` instead. If your own Claude Code settings allow
   rlx's commands by name, such as `Bash(aisquare:*)`, add the same rule for `rlx`, or Claude
   Code may ask you about them.
+- **A project with no manager shows its first working agent on the Manager tab,** where the page
+  was empty but for a button. It is the agent's own view: you can type to it, scroll it, and
+  pause, stop or restart it there. *Start manager* stays in the row above it, and a manager you
+  start takes the tab at once. When the agent shown stops, the next one takes its place, and
+  what you were typing never goes to it.
 - **On a busy machine, a spawn you ask for says why it is held in plain words, and *Spawn
   anyway* starts it.** The Spawn dialog, an agent's *Restart* and *Resume*, Settings ▸ Fleet ▸
   *Restart all…* and both *Adopt* buttons read the machine again each time you press, where
