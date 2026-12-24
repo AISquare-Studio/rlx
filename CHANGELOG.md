@@ -286,6 +286,12 @@ you return: Changed, below, has the two commands.
   did not take effect". If PyPI's index is still behind, you stay on the version you have and
   are asked to try again in a minute. The update to 0.10.6 runs the code of the version you
   have, so this helps from the one after it.
+- **An update that stops halfway because your agents are using rlx now tries again by itself.**
+  Now and then an agent's hook or status line wrote a file into the old version as it was being
+  removed; the update stopped there, and rlx was gone. rlx now runs the install again, at most
+  twice. If that fails too, it names the commands that bring rlx and its service back; your
+  agents and your board are kept. The version you have runs the update, so this helps from the
+  update after 0.10.6 on.
 - **`rlx upgrade` finishes, and says how to recover, when rlx's service does not start again.**
   Moving to a newer release, or going back to an earlier one with `rlx upgrade --version`, it
   stops the service and starts it again on the release now installed. When that start failed,
