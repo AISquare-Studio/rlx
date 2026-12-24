@@ -791,7 +791,8 @@ class ClaudeCodeAdapter:
         ``skill_listing = "names"``, :data:`SKILL_NAMES_SETTINGS`, and rlx's kill guard
         (:meth:`kill_guard_settings`, PK1), in one ``--settings``, unless ``args`` already
         carry ``--settings``, which is never merged blindly (P1 WS-1, #280): then both are
-        withheld, with a note each, and the deny rules alone stand. A launch at
+        withheld, with a note each, and the deny rules alone stand. ``[fleet] kill_guard =
+        false`` leaves the guard out, and its deny rules (``harness.denied_for``). A launch at
         ultracode effort (``effort``, as ``team spawn`` resolves it, or ``--effort`` in
         ``args``) keeps ``Workflow``: ultracode IS xhigh plus workflow orchestration, which
         the default deny would have turned off without a word (review of #311). For a
@@ -816,13 +817,15 @@ class ClaudeCodeAdapter:
         if _flag_value(args, "--settings") is not None:
             if listing == "names":
                 notes.append("skill_listing withheld: --settings already given")
-            notes.append(KILL_GUARD_WITHHELD)
+            if fleet.kill_guard:
+                notes.append(KILL_GUARD_WITHHELD)
         else:
             settings: dict[str, Any] = {}
             if listing == "names":
                 settings.update(json.loads(SKILL_NAMES_SETTINGS))
-            settings.update(self.kill_guard_settings())
-            flags += ["--settings", settings_json(settings)]
+            if fleet.kill_guard:
+                settings.update(self.kill_guard_settings())
+            flags += ["--settings", settings_json(settings)] if settings else []
         return harness.ToolPolicy(
             args=flags, notes=notes, denied=sorted(denied), skill_listing=listing, applied=True
         )

@@ -1139,6 +1139,19 @@ class FleetSettings(BaseModel):
     """Whether a program in an agent's pane may set your clipboard (OSC 52, tmux's
     ``set-clipboard``). Off by default: on, any program a pane runs can write it. Applies
     to a server started after the change."""
+    revive_killed: bool = True
+    """Whether rlx brings back an agent that something outside rlx killed (``services.revive``).
+    Off, it stays down until you restart it."""
+    continue_after_outage: bool = True
+    """Whether rlx types "The network is back. Continue where you left off." into an agent whose
+    turn failed because the network was down (``services.net_back``). Off, the agent waits at its
+    prompt until you tell it to go on, and rlx follows no outage."""
+    kill_guard: bool = True
+    """Whether an agent is refused a command that stops processes by name or pattern
+    (``core.kill_guard``, and its deny rules). Off, one agent's mistake can end the others. Read
+    as an agent starts: one already running keeps what it started with. Its role still tells it to
+    stop processes by PID. Only the owner turns it off (``services.settings``), never an agent,
+    whose ``config reset`` puts it back on."""
 
 
 class AgentModelDefault(BaseModel):

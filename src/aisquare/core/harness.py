@@ -444,7 +444,8 @@ def denied_for(role: str, fleet: FleetSettings) -> tuple[set[str], str]:
     fleet agent runs ``pkill``, ``killall``, or ``kill`` of ``-1`` or ``0``, which end other
     agents' processes as well as its own. Built in, not a ``[fleet] deny_tools`` default, so
     a saved list of its own leaves them in force; an ``allow_tools`` that names one, the
-    operator's explicit word, takes it back as it takes back any tool of the safety list."""
+    operator's explicit word, takes it back as it takes back any tool of the safety list, and
+    ``[fleet] kill_guard = false`` leaves them all out, with the guard's hook."""
     from aisquare.core.config import FleetRoleSettings
     from aisquare.core.kill_guard import DENY_RULES
 
@@ -453,7 +454,7 @@ def denied_for(role: str, fleet: FleetSettings) -> tuple[set[str], str]:
     settings = fleet.roles.get(seat) or FleetRoleSettings()
     denied = {
         *(profile.denied_tools if profile else ()),
-        *DENY_RULES,
+        *(DENY_RULES if fleet.kill_guard else ()),
         *fleet.deny_tools,
         *settings.deny_tools,
     }

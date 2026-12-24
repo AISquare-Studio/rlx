@@ -27,7 +27,9 @@ row raises no need at all (``FleetAgentStatus.reviving``): rlx is about to act, 
 then would ring for nothing (the relax principle).
 
 **Never** while a hold is in force (:func:`hold_revives`): ``fleet shutdown`` takes one, as
-rlx's own quit should, so an agent its own shutdown ended is never mistaken for one killed.
+rlx's own quit should, so an agent its own shutdown ended is never mistaken for one killed. Nor
+with ``[fleet] revive_killed`` off (:data:`OFF`): a killed agent's row then reads crashed at
+once, the person's to restart.
 
 **Who looks**: the rlx service, every :data:`EVERY` seconds (``service_host.RevivePart``),
 else an open asq that finds no service hosting it (``cli.ui.app``), as the held-back nudges
@@ -53,6 +55,7 @@ from typing import TYPE_CHECKING, Literal
 
 from aisquare.core import event_time
 from aisquare.core import program as prog
+from aisquare.core.config import load_config
 from aisquare.core.store import FLEET_RETIRED_META, store_session
 from aisquare.services import agent_tmp
 
@@ -317,8 +320,23 @@ def hold_revives(why: str, *, seconds: float) -> None:
         _log.warning("the revive hold could not be written", exc_info=True)
 
 
+OFF = "bringing killed agents back is off"
+"""Why no agent is brought back with ``[fleet] revive_killed`` off."""
+
+
+def _revives_are_off() -> bool:
+    """Whether the person turned this off (``[fleet] revive_killed``); a config that cannot be
+    read says the default, on."""
+    try:
+        return not load_config(copy=False).fleet.revive_killed
+    except Exception:
+        return False
+
+
 def revive_held(store: ContextStore, now: datetime) -> str | None:
-    """Why no agent is brought back now (a hold in force), else ``None``."""
+    """Why no agent is brought back now (turned off, or a hold in force), else ``None``."""
+    if _revives_are_off():
+        return OFF
     raw = store.get_meta(_HOLD)
     if raw is None:
         return None

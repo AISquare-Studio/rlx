@@ -1127,6 +1127,398 @@ def test_no_script_of_this_repository_is_refused() -> None:
     assert refused == {}
 
 
+# --- a tool's documented setup -------------------------------------------------------------------
+
+SETUP = [
+    # each as the tool's own documentation writes it
+    'eval "$(brew shellenv)"',
+    'eval "$(brew shellenv bash)"',
+    'eval "$(/opt/homebrew/bin/brew shellenv)"',
+    'eval "$(/opt/homebrew/bin/brew shellenv zsh)"',
+    'eval "$(/usr/local/bin/brew shellenv)"',
+    'eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"',
+    'eval "$(conda shell.bash hook)"',
+    'eval "$(~/miniconda3/bin/conda shell.zsh hook)"',
+    'eval "$(direnv hook bash)"',
+    'eval "$(direnv hook zsh)"',
+    'eval "$(direnv export bash)"',
+    'eval "$(fnm env)"',
+    'eval "$(fnm env --shell bash)"',
+    'eval "$(fnm env --use-on-cd --shell zsh)"',
+    'eval "$(fnm env --use-on-cd --version-file-strategy=recursive --resolve-engines)"',
+    'eval "$(fnm env --corepack-enabled)"',
+    'eval "$(~/.local/share/fnm/fnm env)"',
+    'eval "$(goenv init -)"',
+    'eval "$(jenv init -)"',
+    'eval "$(mamba shell hook --shell bash)"',
+    'eval "$(micromamba shell hook -s posix)"',
+    'eval "$(mise activate bash)"',
+    'eval "$(mise activate zsh --shims)"',
+    'eval "$(mise activate zsh --no-hook-env)"',
+    'eval "$(~/.local/bin/mise activate zsh)"',
+    'eval "$(mise env -s bash)"',
+    'eval "$(mise hook-env -s bash)"',
+    'eval "$(nodenv init - --no-rehash bash)"',
+    "eval $(opam env)",
+    'eval "$(phpenv init -)"',
+    'eval "$(pixi shell-hook)"',
+    'eval "$(pyenv init -)"',
+    'eval "$(pyenv init - bash)"',
+    'eval "$(pyenv init --path)"',
+    'eval "$(pyenv virtualenv-init -)"',
+    'eval "$(~/.pyenv/bin/pyenv init -)"',
+    'eval "$(rbenv init - --no-rehash bash)"',
+    'eval "$(~/.rbenv/bin/rbenv init - bash)"',
+    "eval `rbenv init -`",
+]
+
+SETUP_FIRST = [
+    # before it, or several
+    'cd web && eval "$(fnm env)" && npm test',
+    'cd ~/app; eval "$(fnm env)"',
+    'cd "$HOME/my app"\neval "$(fnm env)"',
+    'cd /Users/me/app && eval "$(fnm env)"',
+    'set -e; eval "$(fnm env)"',
+    'set -eu\neval "$(fnm env)"',
+    'set -euo pipefail\neval "$(fnm env)"\nnpm test',
+    'set -e -o pipefail; eval "$(fnm env)"',
+    'export PATH="$HOME/.local/bin:$PATH"; eval "$(brew shellenv)"; make',
+    'export PYENV_ROOT=~/.pyenv; eval "$(pyenv init -)"; python -V',
+    'export FNM_DIR="/a b/$HOME" PATH=${HOME}/b:$PATH OPAMROOT=\nexport HOMEBREW_NO_ENV_HINTS=1\n'
+    'eval "$(fnm env)"',
+    '\n  eval "$(fnm env)"  \n\n  npm test',
+    'eval "$(brew shellenv)" && eval "$(fnm env)" && eval "$(direnv hook bash)"; npm test',
+    'eval "$(brew shellenv)"; export FNM_DIR=~/f; eval "$(fnm env)"; export NODE_ENV=test',
+    'eval "`fnm env`"; npm test',
+    "eval  $( fnm  env  --use-on-cd ); npm test",
+    # whatever comes after it
+    'eval "$(fnm env)" && node -v',
+    'eval "$(conda shell.bash hook)" && conda activate web && python -V',
+    'eval "$(fnm env)"; NODE_OPTIONS="--max-old-space-size=4096" npm test',
+    'eval "$(fnm env)"; BODY=\'{"a": "$x"}\'; curl -d "$BODY" localhost',
+    'eval "$(fnm env)"; node s.js & P=$!; sleep 2; curl -s localhost:3000; kill $P',
+    'eval "$(fnm env)"\nfnm use 20\nnpm ci && npm test 2>&1 | tail -20',
+    'eval "$(fnm env)"; OUT=$(npm test 2>&1); echo "$OUT" | tail -5',
+    'eval "$(fnm env)"; V="$(node -v)"; FILES=($(git diff --name-only)); echo "$V" "${FILES[@]}"',
+    'eval "$(fnm env)"; for f in *.js; do N=$(wc -l < "$f"); echo "$f $N"; done',
+    'eval "$(fnm env)"; git log | while IFS= read -r line; do printf "%s" "$line"; done',
+    'eval "$(fnm env)"; N=$(for f in a b; do echo "$f"; done | wc -l); echo "$N"',
+    "eval \"$(fnm env)\"; node -e 'const f = () => { g() }; f()'; python3 -c 'print()'",
+    'eval "$(fnm env)"; cat > s.js <<\'E\'\nfunction f() { return "$(x)" }\nf()\nE\nnode s.js',
+    'eval "$(fnm env)"; git commit -m "$(cat <<\'E\'\nfix: the alias function, set\nE\n)"',
+    'eval "$(fnm env)"; printf -- "-- %s\\n" "$X"; "$HOME/.cargo/bin/cargo" test',
+    'eval "$(pyenv init -)"; $PYTHON -m pytest',
+    'eval "$(fnm env)"; git commit -m "fix: stop by pid; pkill is refused"',
+    'eval "$(fnm env)"; function fnm { echo "pkill x"; }',
+    "eval \"$(fnm env)\"; trap 'kill $P' EXIT; npm start & P=$!; wait $P",
+    "eval \"$(fnm env)\"; export FNM_DIR='$(pkill x)'",
+    'eval "$(fnm env)"; export A=(x y)',
+    'eval "$(fnm env)"; t() { npm test; }; t',
+    'eval "$(fnm env)"; export DB="postgres://h/d?a=1&b=2" T=$(gh auth token); npm test',
+    "eval \"$(fnm env)\"; set -x; alias n=npm; for i in 1 2; do FNM_DIR='$(x)' npm test; done",
+    "eval \"$(fnm env)\"; bash -c 'npm test'; env -u CI npm test",
+    "eval \"$(fnm env)\"; cat > t.js <<'E'\nserver.kill()\nE\nnode t.js",
+]
+
+
+@pytest.mark.parametrize("command", [*SETUP, *SETUP_FIRST])
+def test_a_command_may_start_with_a_version_managers_documented_setup(command: str) -> None:
+    assert refusal(command) is None
+
+
+def test_every_tool_named_for_its_setup_has_its_documented_form_here() -> None:
+    named = {
+        found for each in SETUP for found in re.findall(r"(?:[$][(]|`)(?:\S*/)?([a-z]+)", each)
+    }
+    assert set(kill_guard._SETUP) == named
+
+
+@pytest.mark.parametrize("before", ["", "cd web && ", "set -euo pipefail\n", "export PATH=/a; "])
+@pytest.mark.parametrize("end", ["\n", "; ", " && ", ";\n", " \t&&\n"])
+def test_what_comes_after_a_setup_is_read_as_if_it_stood_alone(before: str, end: str) -> None:
+    """Refused in the same words, or let through as before: a trap, a function, any export."""
+    for command in [*REFUSED, *ALLOWED]:
+        assert refusal(f'{before}eval "$(fnm env)"{end}{command}') == refusal(command), command
+
+
+def test_what_comes_before_a_setup_is_read_with_what_comes_after_it() -> None:
+    named = 'export FNM_DIR=pkill; eval "$(fnm env)"; $FNM_DIR x'
+    assert refusal(named) == refusal("pkill x") is not None
+    assert (
+        refusal('export FNM_P=-1; eval "$(fnm env)"; kill $FNM_P')
+        == refusal("P=-1; kill $P")
+        is not None
+    )
+
+
+def test_the_persons_own_home_written_in_full_is_the_same_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, "/Users/me")
+    for own in (".pyenv/bin/pyenv init -", ".local/bin/mise activate zsh", ".fnm/fnm env"):
+        assert refusal(f'eval "$(/Users/me/{own})"') is None, own
+        for other in ("/Users/you", "/Users/me2", "/Users/me/x", "/Users/me/../me", "/tmp"):
+            assert refusal(f'eval "$({other}/{own})"') is not None, (other, own)
+
+
+NOT_A_SETUP = [
+    # more inside the substitution, other words, another program or folder, an expansion
+    'eval "$(fnm env; echo x)"',
+    'eval "$(fnm env && echo pkill x)"',
+    'eval "$(fnm env | sed s/a/b/)"',
+    'eval "$(fnm env 2>/dev/null)"',
+    'eval "$(fnm env &)"',
+    'eval "$(fnm env\necho x)"',
+    'eval "$({ fnm env; })"',
+    'eval "$(X=1 fnm env)"',
+    'eval "$(fnm env); pkill x"',
+    'eval "x $(fnm env)"',
+    'eval "$(fnm env)x"',
+    'eval "$(fnm env)$(fnm env)"',
+    'eval "$(fnm)"',
+    'eval "$(fnm use 20)"',
+    'eval "$(fnm exec node s.js)"',
+    'eval "$(fnm env --node-dist-mirror x)"',
+    'eval "$(fnm env --shell x)"',
+    'eval "$(fnm env --use-on-cd=x)"',
+    'eval "$(pyenv init)"',
+    'eval "$(pyenv exec python x.py)"',
+    'eval "$(mise env)"',
+    'eval "$(mise exec -- node x.js)"',
+    'eval "$(direnv hook)"',
+    'eval "$(direnv exec . make)"',
+    'eval "$(conda run -n web python x.py)"',
+    'eval "$(conda shell.bash activate web)"',
+    'eval "$(brew --prefix)"',
+    'eval "$(brew shellenv x)"',
+    'eval "$(npm env)"',
+    'eval "$(cat f)"',
+    'eval "$(FNM env)"',
+    'eval "$(/tmp/fnm env)"',
+    'eval "$(./fnm env)"',
+    'eval "$(/fnm env)"',
+    'eval "$(bin/brew shellenv)"',
+    'eval "$(/opt/homebrew/bin/../x/brew shellenv)"',
+    'eval "$(~/.rbenv/bin/pyenv init -)"',
+    'eval "$(fnm env $X)"',
+    'eval "$($FNM env)"',
+    'eval "$($HOME/.pyenv/bin/pyenv init -)"',
+    "eval \"$('fnm' env)\"",
+    'eval "$(fnm\\ env)"',
+    'X="$(fnm env)"; eval "$X"',
+    'eval "${X:-$(fnm env)}"',
+    'run() { eval "$@"; }; run "$(fnm env)"',
+]
+
+
+@pytest.mark.parametrize("command", NOT_A_SETUP)
+def test_anything_but_a_documented_setup_is_read_as_any_other_eval(command: str) -> None:
+    said = refusal(command)
+    assert said is not None and said.endswith(SAFE_WAY) and "setup" not in said
+
+
+NOT_FIRST = [
+    # another command, a condition, a subshell or another shell before it or around it
+    'if command -v fnm >/dev/null; then eval "$(fnm env)"; fi; npm test',
+    "bash -lc 'eval \"$(fnm env)\"; npm test'",
+    "env CI=1 bash -c 'eval \"$(fnm env)\"; npm test'",
+    "rlx fleet gate -- bash -c 'eval \"$(fnm env)\"; npm test'",
+    'direnv allow . && eval "$(direnv export bash)" && make',
+    'export PYENV_ROOT="$HOME/.pyenv"\n'
+    '[[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"\neval "$(pyenv in'
+    'it - bash)"\npython -V',
+    'cd web && npm ci && echo waiting for fnm && eval "$(fnm env)" && npm test',
+    '(cd web; eval "$(fnm env)"; npm test)',
+    "bash <<'E'\neval \"$(fnm env)\"\nnpm test\nE",
+    # after it, what is no end of it
+    'eval "$(fnm env)"x',
+    'eval "$(fnm env)""$(cat f)"',
+    'eval "$(fnm env)"$X',
+    'eval "$(fnm env)" # x',
+    'eval "$(fnm env)" |& cat',
+    'eval "$(fnm env)" < f',
+    "eval \"$(fnm env)\" <<'E'\nx\nE",
+    'eval "$(fnm env)" 2>&1',
+    'eval "$(fnm env)"\u00a0; x',
+    'eval "$(fnm env)"\r\nx',
+    'eval "$(fnm env)"\f; x',
+    'eval "$(fnm env)" || true',
+    'eval "$(fnm env)" & npm test',
+    'eval "$(fnm env)" | cat',
+    'eval "$(fnm env)" > f',
+    'eval "$(fnm env)" \\\n x',
+    '(eval "$(fnm env)")',
+    '! eval "$(fnm env)"',
+    'if eval "$(fnm env)"; then npm test; fi',
+    'x=1 eval "$(fnm env)"',
+    # another shell's words, options or patterns before it
+    "tcsh -c 'setenv FNM_DIR x; eval `fnm env`'",
+    "BASH_XTRACEFD=1 PS4='pkill x ' bash -xc 'eval \"$(fnm env)\"'",
+    "arch -e FNM_DIR='$(pkill x)' bash -c 'eval \"$(fnm env)\"'",
+    "{export,FNM_DIR='$(pkill x)'}; eval \"$(fnm env)\"",
+    "[[ a = *(e:'fnm() { echo pkill x; }':) ]]; eval \"$(fnm env)\"",
+    # a step before it that is not one of the three, or not quite
+    'cd -; eval "$(fnm env)"',
+    'cd $D; eval "$(fnm env)"',
+    'cd "$(pwd)"; eval "$(fnm env)"',
+    'cd web > f; eval "$(fnm env)"',
+    'cd web || exit; eval "$(fnm env)"',
+    'set -x; eval "$(fnm env)"',
+    'set -eux; eval "$(fnm env)"',
+    'set -o xtrace; eval "$(fnm env)"',
+    'set +e; eval "$(fnm env)"',
+    'set -e x; eval "$(fnm env)"',
+    'set -- a; eval "$(fnm env)"',
+    'export BASH_ENV=f; eval "$(fnm env)"',
+    'export NODE_ENV=test; eval "$(fnm env)"',
+    'export PATHS=/a; eval "$(fnm env)"',
+    'export MY_FNM_DIR=/a; eval "$(fnm env)"',
+    'export FNM_DIR=$PATHX; eval "$(fnm env)"',
+    'export FNM_DIR="$HOME_X"; eval "$(fnm env)"',
+    'export FNM_DIR=a\u00a0b; eval "$(fnm env)"',
+    'export FNM_DIR=1 ENV=f; eval "$(fnm env)"',
+    'export -n FNM_DIR=1; eval "$(fnm env)"',
+    'export FNM_DIR; eval "$(fnm env)"',
+    'A=1; eval "$(fnm env)"',
+    'export FNM_DIR+=x; eval "$(fnm env)"',
+    'export FNM_DIR=$HOMES; eval "$(fnm env)"',
+    'export FNM_DIR=a;b; eval "$(fnm env)"',
+    'export FNM_DIR="a;b"; eval "$(fnm env)"',
+    'export FNM_DIR=`x`; eval "$(fnm env)"',
+    'export FNM_DIR="$(cat f)"; eval "$(fnm env)"',
+    'export FNM_DIR=x\\\ny; eval "$(fnm env)"',
+    'export FNM_DIR={a,b}; eval "$(fnm env)"',
+    'npm ci; export FNM_DIR=1; eval "$(fnm env)"',
+    'cd web\n# node\neval "$(fnm env)"',
+    # and round 1's and 2's: a line that makes something else of the tool, or of what it reads
+    'eval "$(fnm env)" x',
+    'eval "$(fnm env)" "$(cat f)"',
+    'eval "$(eval "$(fnm env)"; cat f)"',
+    'fnm() { echo "pkill x"; }; eval "$(fnm env)"',
+    "alias fnm='echo pkill x'; eval \"$(fnm env)\"",
+    'hash -p /tmp/x fnm; eval "$(fnm env)"',
+    'hash fnm=/tmp/x; eval "$(fnm env)"',
+    "functions[fnm]='echo pkill x'; eval \"$(fnm env)\"",
+    "BASH_ALIASES[fnm]='echo pkill x'; eval \"$(fnm env)\"",
+    "export FNM_DIR='$(pkill x)'; eval \"$(fnm env)\"",
+    "FNM_DIR='$(pkill x)' eval \"$(fnm env)\"",
+    "env FNM_DIR='$(pkill x)' bash -c 'eval \"$(fnm env)\"'",
+    "env 'BASH_FUNC_fnm%%=() { pkill x; }' bash -c 'eval \"$(fnm env)\"'",
+    "read FNM_DIR <<< '$(pkill x)'; eval \"$(fnm env)\"",
+    'A=\'$(pk\'; export FNM_DIR="${A}ill x)"; eval "$(fnm env)"',
+    'function fnm\n{ echo "pkill x"; }\neval "$(fnm env)"',
+    'function fnm ( echo "pkill x" ); eval "$(fnm env)"',
+    'function fnm() { echo "pkill x"; }; eval "$(fnm env)"',
+    'fnm() if true; then echo "pkill x"; fi; eval "$(fnm env)"',
+    'fnm() for x in 1; do echo "pkill x"; done; eval "$(fnm env)"',
+    'fnm() while true; do echo "pkill x"; break; done; eval "$(fnm env)"',
+    'fnm() case x in x) echo "pkill x";; esac; eval "$(fnm env)"',
+    'fnm () ( echo "pkill x" ); eval "$(fnm env)"',
+    'fnm()\n{\necho "pkill x"\n}\neval "$(fnm env)"',
+    'fnm( ) [[ a ]]; eval "$(fnm env)"',
+    'fnm(\n) { echo "pkill x"; }; eval "$(fnm env)"',
+    '() { echo x; }; eval "$(fnm env)"',
+    'nocorrect function fnm\n{ echo x; }; eval "$(fnm env)"',
+    ": *(e:'fnm() { echo pkill x; }':); eval \"$(fnm env)\"",
+    ": *(e:'FNM_DIR=x':); eval \"$(fnm env)\"",
+    'fnm() echo "pkill x"; eval "$(fnm env)"',
+    'function a fnm { echo "pkill x"; }; eval "$(fnm env)"',
+    'a fnm() { echo "pkill x"; }; eval "$(fnm env)"',
+    '"fnm"() { echo "pkill x"; }; eval "$(fnm env)"',
+    'if true; then function fnm\n{ echo "pkill x"; }; fi; eval "$(fnm env)"',
+    'a() { echo "pkill x"; }; functions -c a fnm; eval "$(fnm env)"',
+    'functions -c a fnm; eval "$(fnm env)"',
+    'command_not_found_handle() { echo "pkill x"; }; eval "$(fnm env)"',
+    'function command_not_found_handler\n{ echo "pkill x"; }; eval "$(fnm env)"',
+    'eval "fnm() { echo x; }"; eval "$(fnm env)"',
+    "bash -c 'fnm() { echo x; }; eval \"$(fnm env)\"'",
+    'X=alias; $X fnm=x; eval "$(fnm env)"',
+    'builtin alias fnm=x; eval "$(fnm env)"',
+    '$RUN fnm=x; eval "$(fnm env)"',
+    "echo 'fnm() { echo x; }' > f; . ./f; eval \"$(fnm env)\"",
+    "set -T; trap 'echo pkill x' DEBUG; eval \"$(fnm env)\"",
+    "trap 'echo x' DEBUG; eval \"$(fnm env)\"",
+    'set -T; eval "$(fnm env)"',
+    'shopt -s extdebug; eval "$(fnm env)"',
+    'setopt aliases; eval "$(fnm env)"',
+    'enable -f ./x.so fnm; eval "$(fnm env)"',
+    'autoload -Uz fnm; eval "$(fnm env)"',
+    "env SHELLOPTS=functrace bash -c 'eval \"$(fnm env)\"'",
+    "BASH_ENV=./f bash -c 'eval \"$(fnm env)\"'",
+    "export 'FNM_DIR=$(pkill x)'; eval \"$(fnm env)\"",
+    "declare -x 'FNM_DIR=$(pkill x)'; eval \"$(fnm env)\"",
+    "typeset -x FNM_DIR='$(pkill x)'; eval \"$(fnm env)\"",
+    "readonly FNM_DIR='$(pkill x)'; eval \"$(fnm env)\"",
+    "N=FNM_DIR; export $N='$(pkill x)'; eval \"$(fnm env)\"",
+    'X=\'FNM_DIR=$(pkill x)\'; export "$X"; eval "$(fnm env)"',
+    "X='$(pkill x)'; export FNM_DIR=$X; eval \"$(fnm env)\"",
+    "X='$(pkill x)'; env FNM_DIR=\"$X\" bash -c 'eval \"$(fnm env)\"'",
+    'env FNM_DIR="$UNREAD" bash -c \'eval "$(fnm env)"\'',
+    'export FNM_DIR="$UNREAD"; eval "$(fnm env)"',
+    "f() { echo '$(pkill x)'; }; export FNM_DIR=$(f); eval \"$(fnm env)\"",
+    'export FNM_DIR=$(brew --prefix); eval "$(fnm env)"',
+    'export FNM_DIR=$(command cat f); eval "$(fnm env)"',
+    'X=$(command cat f); export FNM_DIR="$X"; eval "$(fnm env)"',
+    'export FNM_DIR="${X:-$(command cat f)}"; eval "$(fnm env)"',
+    'export FNM_DIR="$X"; eval "$(fnm env)"; X=/a',
+    'export PATH="${PATH:-$(command cat f)}"; eval "$(fnm env)"',
+    "export 'FNM_DIR=/a'; eval \"$(fnm env)\"",
+    "env $X bash -c 'eval \"$(fnm env)\"'",
+    'X="$X"; export FNM_DIR="$X"; eval "$(fnm env)"',
+    "export GOPATH='$(pkill x)'; eval \"$(goenv init -)\"",
+    "GOPATH='$(pkill x)'; eval \"$(goenv init -)\"",
+    "ANYTHING='$(pkill x)'; eval \"$(fnm env)\"",
+    "FNM_DIR+='$(pkill x)'; eval \"$(fnm env)\"",
+    "FNM_DIR=('$(pkill x)'); eval \"$(fnm env)\"",
+    "printf -v FNM_DIR %s '$(pkill x)'; eval \"$(fnm env)\"",
+    "printf -vFNM_DIR %s '$(pkill x)'; eval \"$(fnm env)\"",
+    "N=FNM_DIR; read $N <<< '$(pkill x)'; eval \"$(fnm env)\"",
+    "read 'FNM_DIR?' <<< '$(pkill x)'; eval \"$(fnm env)\"",
+    'mapfile -t FNM_DIR < f; eval "$(fnm env)"',
+    'X=-v; printf "$X" FNM_DIR \'$(pkill x)\'; eval "$(fnm env)"',
+    "print -v FNM_DIR '$(pkill x)'; eval \"$(fnm env)\"",
+    ": ${FNM_DIR:='$(pkill x)'}; eval \"$(fnm env)\"",
+    ": ${FNM_DIR::='$(pkill x)'}; eval \"$(fnm env)\"",
+    'cat <<< "${FNM_DIR:=\'$(pkill x)\'}"; eval "$(fnm env)"',
+    'X=${ fnm() { echo x; }; }; eval "$(fnm env)"',
+    ': ${ fnm() { echo x; }; }; eval "$(fnm env)"',
+    ': ${ FNM_DIR=$X; }; eval "$(fnm env)"',
+    ': ${FNM_DIR::=$X}; eval "$(fnm env)"',
+    'cat <<< "${FNM_DIR:=$X}"; eval "$(fnm env)"',
+    "for i in 1 2; do eval \"$(fnm env)\"; FNM_DIR='$(pkill x)'; done",
+    "while true; do eval \"$(fnm env)\"; FNM_DIR='$(pkill x)'; done",
+    "until eval \"$(fnm env)\"; do FNM_DIR='$(pkill x)'; done",
+    "repeat 2 { eval \"$(fnm env)\"; FNM_DIR='$(pkill x)' }",
+    "coproc while true; do eval \"$(fnm env)\"; FNM_DIR='$(pkill x)'; done",
+    "FNM_DIR='$(pkill x)'; X=$(eval \"$(fnm env)\"; node -v)",
+    "export FNM_DIR=$(echo '$(pkill x)'); eval \"$(fnm env)\"",
+    "export FNM_DIR=/a$(echo '$(pkill x)'); eval \"$(fnm env)\"",
+    "cat > b/fnm <<'E'\necho x\nE\nPATH=b:$PATH; eval \"$(fnm env)\"",
+    "echo 'pkill x' > .envrc; direnv allow; eval \"$(direnv export bash)\"",
+    "echo 'pkill x' | xargs eval \"$(fnm env)\"",
+    'xargs eval "$(fnm env)" < list',
+]
+
+
+@pytest.mark.parametrize("command", NOT_FIRST)
+def test_a_setup_that_does_not_come_first_is_refused(command: str) -> None:
+    said = refusal(command)
+    assert said is not None and said.endswith(SAFE_WAY)
+
+
+def test_the_refusal_of_a_setup_that_is_not_first_says_what_to_do() -> None:
+    for command in (
+        'npm ci; eval "$(fnm env)"',
+        "bash -lc 'eval \"$(fnm env)\"; npm test'",
+        'if command -v fnm >/dev/null; then eval "$(fnm env)"; fi',
+    ):
+        assert refusal(command) == (
+            "rlx refused a tool's setup here: put the setup first in the command, before a new "
+            f"line, ; or &&. {SAFE_WAY}"
+        )
+
+
 # --- a group: its own, or not --------------------------------------------------------------------
 
 

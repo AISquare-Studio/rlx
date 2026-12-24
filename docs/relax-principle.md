@@ -72,7 +72,8 @@ Each of these is rlx at work, or another agent's to act on. None takes a row, a 
   rlx resumes itself after 15 seconds, as Restart does (PK1). Its row asks nothing meanwhile, nor
   while the burst guard holds its turn for room; one notice says the batch ("9 agents were killed
   at 11:01; rlx brought them back.") in asq, the menu bar's tooltip and the board. A restart that
-  refuses, a death seen too late, or one during a shutdown is `crashed` as before;
+  refuses, a death seen too late, or one during a shutdown is `crashed` as before. So is every
+  such death with `[fleet] revive_killed` off, when nothing brings the agent back;
 - a read that failed outright (a store locked for a moment fails it as well as tmux would): its
   host says so in a quiet notice.
 
