@@ -364,3 +364,84 @@ def test_a_hold_power_saver_forgets_is_said_to_whom_it_held(pair: Pair) -> None:
 def test_reap_finished_by_itself_looks_at_every_managers_agents(pair: Pair) -> None:
     looked = autostop.reap_finished([pair.project], dry_run=True, asked=True)
     assert {item.verdict.agent.label for item in looked} == {"coder-1", "coder-2"}
+
+
+# --- found on the way through --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("saver", [True, False])
+def test_a_hold_stays_for_the_manager_that_is_still_held(
+    saver: bool, pair: Pair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`manager`'s spawn is let in; `docs`, held by the same hold, is told by the watcher."""
+    now = datetime.now(tz=UTC)
+    hold = fleet_service.Hold(
+        pair.project.id, now - timedelta(seconds=9), now + timedelta(minutes=4), "busy",
+        saver=saver, managers=("manager", "docs"),
+    )  # fmt: skip
+    key = fleet_service._BUSY_HOLD_META + pair.project.id
+    with store_session() as store:
+        store.set_meta(key, hold.as_meta())
+    monkeypatch.setattr(fleet_service, "_power_saver_busy", lambda: None)
+    monkeypatch.setenv("AISQUARE_FLEET_AGENT", pair.manager.id)
+    fleet_service._let_in(pair.project, hold)
+    (left,) = fleet_service.freed_holds()
+    assert left.hold.managers == ("docs",)
+    monkeypatch.setenv("AISQUARE_FLEET_AGENT", pair.docs.id)
+    fleet_service._let_in(pair.project, left.hold)
+    assert fleet_service.holds() == []
+
+
+def test_with_one_manager_a_spawn_let_in_forgets_the_hold(
+    one: FleetAgent, project: ProjectInfo
+) -> None:
+    now = datetime.now(tz=UTC)
+    hold = fleet_service.Hold(project.id, now, now + timedelta(minutes=4), "busy")
+    with store_session() as store:
+        store.set_meta(fleet_service._BUSY_HOLD_META + project.id, hold.as_meta())
+    fleet_service._let_in(project, hold)
+    assert fleet_service.holds() == []
+
+
+def test_a_note_to_a_paused_agent_says_when_it_is_read(pair: Pair) -> None:
+    _resumable(pair.now()["coder-2"], Path(pair.project.root))
+    fleet_service.pause_agent(pair.project, "coder-2", actor="user")
+    code, said = _as(pair, "docs", "note", "hello", "--to", "coder-2")
+    assert code == 0 and "coder-2 is paused: it reads this when it is resumed" in said, said
+    code, said = _as(pair, "manager", "note", "hello", "--to", "coder-2")
+    assert code != 0 and "coder-2 is docs's" in said, "paused, it is still another manager's"
+
+
+def test_a_note_to_a_parked_agent_is_on_the_board_it_wakes_from(pair: Pair) -> None:
+    _park(pair, "coder-2")
+    code, said = _as(pair, "docs", "note", "one more thing", "--to", "coder-2")
+    assert code == 0 and "paused" not in said and "nobody" not in said, said
+    assert "coder-2" in {label for label, row in pair.now().items() if row.ended_at is None}
+
+
+def test_an_agent_reaches_every_manager_or_one_by_its_session(pair: Pair) -> None:
+    pair.read_all()
+    team_service.add_note("news", session_ref=pair.writer.session_id, to_role="managers")
+    assert set(pair.nudged()) == {"manager", "docs"}
+    pair.read_all()
+    event = team_service.add_note(
+        "news", session_ref=pair.writer.session_id, to_role=pair.manager.session_id
+    )
+    assert (event.manager, event.to_role) == (PROJECT_BOARD, "manager")
+    assert pair.nudged() == ["manager"]
+
+
+def test_one_managers_reap_acts_on_another_project_as_ever(pair: Pair) -> None:
+    with store_session() as store:
+        only = managers.own_agents(store, pair.docs.session_id)
+    assert only == managers.Own(pair.project.id, "docs")
+    elsewhere = pair.coder.model_copy(update={"project_id": "prj_other"})
+    assert only.has(pair.now()["coder-2"]) and only.has(pair.now()["docs"])
+    assert only.has(elsewhere) and not only.has(pair.now()["coder-1"])
+
+
+def test_the_last_manager_reaps_everything(pair: Pair) -> None:
+    _close_docs(pair)
+    pair.tmux.die(pair.now()["coder-1"].pane_id, 0)
+    code, said = _as(pair, "manager", "fleet", "reap")
+    assert code == 0 and "--all-managers" not in said, said

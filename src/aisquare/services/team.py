@@ -3056,7 +3056,9 @@ def add_note(
             task_id = task.id
         writer = session.id if session else None
         managers_service.refuse_note(store, board.id, to_role, writer)
-        to_role = managers_service.whom(store, board.id, to_role)
+        by_name = managers_service.by_name(store, board.id, to_role, writer)
+        if by_name is not None:
+            to_role, manager = by_name[0], manager or by_name[1]
         names_one = _addressed_to_manager(to_role) or managers_service.names_a_manager(
             store, board.id, to_role
         )

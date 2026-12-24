@@ -60,6 +60,7 @@ __all__ = [
     "asked_by_a_person",
     "at_work",
     "boards",
+    "by_name",
     "concerns",
     "for_one",
     "for_some",
@@ -85,7 +86,6 @@ __all__ = [
     "takes",
     "unheard",
     "view",
-    "whom",
 ]
 
 MANAGER: Final = "manager"
@@ -373,18 +373,23 @@ def _called(store: ContextStore, project_id: str, to: str) -> FleetAgent | None:
     return row
 
 
-def whom(store: ContextStore, board_id: str, to_role: str | None) -> str | None:
-    """``to_role``, whom a post on ``board_id`` is for, as its readers find it: one of several
-    managers named by its session's id is named by its name. Any other word as it is."""
+def by_name(
+    store: ContextStore, board_id: str, to_role: str | None, writer: str | None
+) -> tuple[str, str] | None:
+    """One of several managers that a post on ``board_id`` names by its session's id: its name,
+    and the board it is told on, by which its readers find it; ``None`` for any other word. The
+    board is said too: from an agent, ``manager`` alone means its own (``writer``'s)."""
     to = _word(to_role)
-    opened = store.board_managers(board_id)
-    if not to or not opened or to in {board.name.lower() for board in opened}:
-        return to_role
-    for project_id in dict.fromkeys(board.project_id for board in opened):
+    opened = {board.name: board.project_id for board in store.board_managers(board_id)}
+    if not to or not opened or to in {name.lower() for name in opened}:
+        return None
+    for project_id in dict.fromkeys(opened.values()):
         row = _called(store, project_id, to)
-        if row is not None and row.is_manager and row.label.lower() != to:
-            return name_of(row)
-    return to_role
+        name = name_of(row)
+        if row is not None and name in opened and row.label.lower() != to:
+            own = _row_of(store, writer)
+            return name, name if own is not None and own.manager == name else PROJECT_BOARD
+    return None
 
 
 _SOMEONE_ELSE: Final = frozenset(
