@@ -73,6 +73,7 @@ from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     tmux,
 )
 from tests.test_two_agents_accounts_in_one_number import _add_on_092, _drop_the_reserve
+from tests.test_ui_shell import PRIVATE_SOCKET
 from tests.test_usage_aware_accounts import _Usage
 
 CLAUDE = core.AGENT
@@ -290,6 +291,8 @@ def _machine(scenario: Scenario, of: ProjectInfo, monkeypatch: pytest.MonkeyPatc
                         # A row from before adapters names no agent: Claude Code's, as every other.
                         agent=None if agents % 2 else CLAUDE,
                         created_at=datetime.now(tz=UTC),
+                        # A project page opens its manager's pane, and asks this server for it.
+                        tmux_socket=PRIVATE_SOCKET,
                     )
                 )
     _settings(pick=scenario.pick, prefer=scenario.prefer, switch_at=SWITCH_AT)
