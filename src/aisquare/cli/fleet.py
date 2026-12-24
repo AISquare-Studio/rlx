@@ -927,7 +927,13 @@ def stop(
             return
         wrap = project_service.fleet_command("wrap-up", target, label)
         stop_now = project_service.fleet_command("stop", target, label, "--now")
-        them, theirs = ("it and them", "their") if leaves.agents else ("it", "its")
+        them, kept = (
+            ("it and them", "their conversations are kept")
+            if leaves.agents
+            else ("it", "its conversation is kept")
+        )
+        if leaves.tasks:
+            kept += ", and its open tasks stay on its board"
         first = (
             "It quits by itself once it is done."
             if leaves.wrapping
@@ -935,7 +941,7 @@ def stop(
         )
         fail(
             f"{leaves.said(label)}: nothing was stopped. {first} To stop {them} now, "
-            f"`{stop_now}`: {theirs} conversations are kept, and its open tasks stay on its board",
+            f"`{stop_now}`: {kept}",
             error="manager_has_work",
             ref=label,
         )

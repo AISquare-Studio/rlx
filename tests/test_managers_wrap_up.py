@@ -410,6 +410,7 @@ def test_a_stop_of_a_manager_with_agents_running_says_the_two_ways(
     code, said = _run(pair.project, monkeypatch, "fleet", "stop", "docs")
     assert code != 0 and "1 agent running (coder-2): nothing was stopped" in said, said
     assert "wrap-up" in said and "--now" in said
+    assert "their conversations are kept" in said and "open task" not in said
     assert pair.now()["docs"].ended_at is None
     fleet_service.pause_agent(pair.project, "docs")
     code, said = _run(pair.project, monkeypatch, "fleet", "stop", "docs")
@@ -426,6 +427,7 @@ def test_a_stop_of_a_manager_with_open_tasks_alone_says_the_two_ways(
     code, said = _run(pair.project, monkeypatch, "fleet", "stop", "docs")
     assert code != 0 and "docs has 1 open task: nothing was stopped" in said, said
     assert "To stop it now" in said and "fleet wrap-up" in said
+    assert "its conversation is kept, and its open tasks stay on its board" in said
     fleet_service.wrap_up(pair.project, "docs", said_by_a_person=True)
     code, said = _run(pair.project, monkeypatch, "fleet", "stop", "docs")
     assert code != 0 and "docs is wrapping up, and has 1 open task" in said, said
