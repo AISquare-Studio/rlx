@@ -98,6 +98,7 @@ from aisquare.cli.common import format_reset, local_time
 from aisquare.cli.ui import adopt_picker, icons, tui_login
 from aisquare.cli.ui.save_model import UNDO_BINDING, SavesAsYouGo
 from aisquare.cli.ui.terminal import InPlaceField, TerminalPane
+from aisquare.cli.ui.theme import OutlinedCheckbox
 from aisquare.cli.ui.ticks import while_running
 from aisquare.core import browser, paths
 from aisquare.core import claude_accounts as core
@@ -2265,7 +2266,7 @@ class AccountsView(SavesAsYouGo, Vertical):
                 yield refresh
                 yield Static(Text("last refreshed never", style="dim"), id="usage-age")
             yield Static("", id="fleet-summary")
-            yield Checkbox(
+            yield OutlinedCheckbox(
                 AUTO_USAGE_LABEL,
                 False,
                 id="auto-usage",

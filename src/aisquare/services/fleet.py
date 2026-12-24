@@ -57,6 +57,7 @@ from aisquare.core import (
     claude_screen,
     claude_sharing,
     codenames,
+    event_time,
     experimental,
     harness,
     launch_seal,
@@ -340,6 +341,18 @@ class NoSuchProject(FleetError):
 
 class NoSuchAgent(FleetError):
     """No live agent with that label in this project."""
+
+
+class AlreadyBack(FleetError):
+    """A restart, a switch or a resume of an agent that another one brought back first, or
+    whose conversation a running agent has under another label (#1014): ``live`` is that
+    agent's row. No second copy was started (:func:`_refuse_a_second_copy`,
+    :func:`_write_row`). The agent is up, so a caller that brings back many (:func:`bulk`,
+    ``services.revive``) reads it as already back, never as a failure."""
+
+    def __init__(self, message: str, live: FleetAgent) -> None:
+        super().__init__(message)
+        self.live = live
 
 
 class RevivesHeld(FleetError):
@@ -6299,6 +6312,7 @@ def spawn(
     ack_wait: float = 0.0,
     board_context: str | None = None,
     replaces: str | None = None,
+    brings_back: str | None = None,
     account_pinned: bool | None = None,
     model: str | None = None,
     effort: str | None = None,
@@ -6424,6 +6438,13 @@ def spawn(
     start's seconds — the new row is not written and its window is killed
     (:class:`NoSuchAgent`): a stop that lands before the replacement exists wins (last
     delta review of #274, m3).
+
+    ``brings_back`` is the row a replacement brings back, whatever started it (always
+    :func:`_respawn`'s; ``None`` for a new agent). A new agent whose label is taken gets the
+    next one (``merge-2``); one brought back is refused instead (:class:`AlreadyBack`), as
+    under another label it was a second copy on the one conversation (#1014). Asked before
+    anything is made (:func:`_refuse_a_second_copy`), and settled by the write of its row
+    (:func:`_write_row`), whose loser closes its own window.
 
     A spawn is a deliberate add (#139): the project is onboarded with the row,
     once the window exists, and not before a refusal could still come (review
@@ -6805,6 +6826,11 @@ def spawn(
     # this spawn starts any window, so before any agent it starts could write the store
     # (`take_census`); a row it meets later is taken when a read meets it.
     take_census()
+    if brings_back is not None and label is not None:
+        # Before the rows are read, and with them the manager's and the tree's own refusals:
+        # another restart that won is said as that, and one that died is no obstacle.
+        resumes = resume.session_id if resume is not None else None
+        _refuse_a_second_copy(project, label, takes_over or resumes)
     with store_session() as store:
         known = store.get_project(project.id)
         rows = store.fleet_agents(project.id, live_only=False)
@@ -6857,6 +6883,8 @@ def spawn(
             (placement.row for placement in standing if placement.agent.role == "manager"),
             None,
         )
+        if existing is not None and brings_back is not None and existing.label == label:
+            raise _already_back(project, existing.label, existing)
         if existing is not None:
             raise FleetError(
                 f"{_name(project)} already has a manager ({existing.id}) — one per project"
@@ -6885,6 +6913,8 @@ def spawn(
             (placement.row for placement in standing if placement.agent.role == CAPTAIN_ROLE),
             None,
         )
+        if captain is not None and brings_back is not None:
+            raise _already_back(project, captain.label, captain)
         if captain is not None:
             raise FleetError(
                 f"the home already has a captain ({captain.id}) — one per home"
@@ -6938,6 +6968,14 @@ def spawn(
             )
             if label is not None and picked != label and role != "manager":
                 why = _why_held(store, project, label, trees, replaces)
+                if brings_back is not None and _fixed_label(role, label) is None:
+                    # Never under another label: that is a second copy, not the agent back.
+                    holder = store.fleet_agent_by_label(project.id, label) or next(
+                        (each.row for each in standing if each.agent.label == label), None
+                    )
+                    if holder is not None:
+                        raise _already_back(project, label, holder)
+                    raise FleetError(f"{why}, so it was not started again under another")
                 notes.append(f"{why} — using {picked!r}")
     if label is not None and picked != label and role == "manager":
         notes.append(f"the manager is always labelled {MANAGER_LABEL!r} (asked: {label!r})")
@@ -7767,7 +7805,12 @@ def spawn(
                 onboard=onboard,
                 codename=codename,
                 replaces=replaces,
+                brings_back=brings_back,
             )
+        except AlreadyBack:
+            if prompt_file is not None:
+                delivery.discard_prompt_file(prompt_file)
+            raise
         except _LostToARelabel as exc:
             unmade = _unmake_tree(project.root, cwd) if makes_tree else ""
             raise FleetError(f"{exc}{unmade}; spawn again") from exc
@@ -8501,7 +8544,14 @@ def _new_session_window(
         candidate = session if attempt == 1 else f"{session}-{attempt}"
         if srv.has_session(candidate):
             continue
-        return open_window(srv, candidate, config=config, notes=notes, create=True, **window)
+        try:
+            return open_window(srv, candidate, config=config, notes=notes, create=True, **window)
+        except TmuxError as exc:
+            # Taken since it was asked, by another start of this project: held as any other
+            # is. Two restarts of its only agent met so, and the second, failed rather than
+            # refused as already back, gave the task of the one that runs away (#1014).
+            if "duplicate session" not in str(exc):
+                raise
     raise TmuxError(
         f"tmux already holds sessions named {session} to {session}-{_SESSION_NAME_TRIES}, none "
         "of them one a launch record of this project names — end them, or rename this project"
@@ -9094,6 +9144,8 @@ def _refuse_occupied_worktree(
             f"{path} is the worktree of an agent that still runs (its row reads ended in the "
             f"store) — spawn under another label, or stop that agent first"
         )
+    if holder is not None and again and holder.label == label:
+        raise _already_back(project, label, holder)  # another restart won the tree with it
     if holder is not None and again:
         raise FleetError(
             f"{path} is the live worktree of {holder.label} ({holder.id}) now, so {label} is "
@@ -9122,6 +9174,7 @@ def _record(
     codename: str,
     total: int = 0,
     replaces: str | None = None,
+    brings_back: str | None = None,
 ) -> FleetAgent:
     """Write the row; on a live-label collision re-pick the label and retry.
 
@@ -9144,6 +9197,13 @@ def _record(
     row on a killed window. ``onboard`` is :func:`spawn`'s, and so is ``codename``, the
     one its session and branch were named by, which the add stores on a row that has
     none (``[projects] capture`` off: nothing was written before the window).
+
+    With ``brings_back`` (:func:`spawn`'s) no label is picked again: refused for a copy that
+    runs (:class:`AlreadyBack`), the start's window is closed and its launch record taken
+    back, as no row will ever name it. The agent never began in that window: its ``launch``
+    waits for the row. The record of a window tmux would not close stays: that ``launch``
+    reads there whose conversation it is, and does not begin a second copy of it
+    (``cli.launch._await_fleet_row``).
     """
     try:
         return _write_row(
@@ -9156,7 +9216,13 @@ def _record(
             onboard=onboard,
             codename=codename,
             replaces=replaces,
+            brings_back=brings_back,
         )
+    except AlreadyBack:
+        if _kill_unrecorded(srv, agent.pane_id):
+            launch_seal.withdraw(agent.id)
+            launch_seal.forget_row_windows(project.id, [agent.id])
+        raise
     except FleetError:
         _kill_unrecorded(srv, agent.pane_id)
         raise
@@ -9183,10 +9249,97 @@ def _unmake_tree(root: Path, tree: Path) -> str:
     return f" — the worktree it made at {tree} was removed"
 
 
-def _kill_unrecorded(srv: TmuxServer, pane_id: str) -> None:
-    """Kill a window whose row could not be written. Best effort: it may be gone."""
+def _kill_unrecorded(srv: TmuxServer, pane_id: str) -> bool:
+    """Kill a window whose row could not be written; whether tmux did. Best effort: it may
+    be gone."""
     with contextlib.suppress(TmuxError):
         srv.kill_window(pane_id)
+        return True
+    return False
+
+
+def _refuse_a_second_copy(
+    project: ProjectInfo, label: str, session_id: str | None, *, but: str | None = None
+) -> None:
+    """Raise :class:`AlreadyBack` when an agent runs that bringing ``label`` back would make a
+    second copy of (#1014): the live one under ``label`` in ``project``, or the live one on
+    the conversation ``session_id``, under any label. ``but`` is the row being replaced, while
+    it is live still.
+
+    Asked by a restart and a switch before they stop anything, and by :func:`spawn` before it
+    makes anything; two that both pass here are settled by the write (:func:`_write_row`).
+    Running is what the window says, never the row alone: a row left live by an agent that is
+    gone is ended here and stops nothing (:func:`_end_what_runs_no_more`)."""
+    while True:  # each turn ends a live row, or is the last
+        with store_session() as store:
+            live = store.fleet_copy_running_as(project.id, label, session_id, but=but)
+        if live is None:
+            return
+        if not _end_what_runs_no_more(live, keeps=session_id):
+            raise _already_back(project, label, live)
+
+
+def _already_back(project: ProjectInfo, label: str, live: FleetAgent) -> AlreadyBack:
+    """The refusal of a second copy of ``label``: which agent has its conversation, and since
+    when."""
+    seconds = max(int((_now() - live.created_at).total_seconds()), 0)
+    since = f"{seconds} s ago" if seconds < 100 else f"at {event_time.stamp(live.created_at)}"
+    who = f"({live.id}, started {since})"
+    if live.label == label and live.project_id == project.id:
+        return AlreadyBack(f"{label} is already back {who} — no second copy was started", live)
+    way = (
+        prog.shell_advice(
+            f"`{project_service.fleet_command('stop', project, live.label)}` ends that one",
+            app=f"stop {live.label} first",
+        )
+        if live.project_id == project.id
+        else "stop that one first"
+    )
+    return AlreadyBack(
+        f"{label}'s conversation is open in {live.label} {who} — no second copy was started; {way}",
+        live,
+    )
+
+
+def _end_what_runs_no_more(live: FleetAgent, *, keeps: str | None) -> bool:
+    """End the live row ``live`` when its agent verifiably runs no more, as a restart ends the
+    row of one it finds lost: died, its exit announced, no manager woken. ``False``, nothing
+    written, for one that runs, may run, or is being handed over (its replacement is coming).
+
+    Asked where its launch record places it, by the strict reads a stop asks
+    (:func:`_stop_row`): a tmux that does not answer, or a server that lost its socket, is no
+    evidence, and nothing is ever typed or killed here. Its claims go back to the pool, except
+    on the session ``keeps``, which the agent being brought back resumes with them."""
+    with store_session() as store:
+        session = store.get_session(live.session_id) if live.session_id else None
+        project = store.get_project(live.project_id)
+    if project is None or _handed_over(live, session, _now()):
+        return False
+    placement = resolve_place(live)
+    status: int | None = None
+    if not isinstance(placement, Placed):
+        if not _cannot_run(live):
+            return False
+    else:
+        pane = placement.pane
+        try:
+            facts = pane.facts_or_raise()
+            if facts is None or pane.outlived(facts.server_started):
+                _refuse_unless_gone(project, placement.agent, pane.server())
+            elif not facts.dead:
+                return False
+            else:
+                status = facts.dead_status
+        except (FleetError, TmuxError):
+            return False
+    with store_session() as store:
+        ended = store.end_fleet_agent_if_live(live.id, exit_status=status, ended_by="died")
+        if ended is not None:
+            released: list[TeamTask] = []
+            if ended.session_id != keeps:
+                released, _ = _release_or_say(store, ended, why="agent lost")
+            _emit_exit(store, ended, released=len(released))
+    return True
 
 
 def _write_row(
@@ -9200,9 +9353,14 @@ def _write_row(
     codename: str,
     total: int = 0,
     replaces: str | None = None,
+    brings_back: str | None = None,
 ) -> FleetAgent:
     """The store half of :func:`_record`: onboard, insert, relabelling past a live collision.
-    ``replaces`` is :func:`spawn`'s: recorded stopped meanwhile, nothing is inserted."""
+    ``replaces`` is :func:`spawn`'s: recorded stopped meanwhile, nothing is inserted. So is
+    ``brings_back``: never relabelled, and nothing is inserted beside a live row that holds
+    its label or its session (``store.bring_back_fleet_agent``, one statement, so of two
+    restarts one is written): :class:`AlreadyBack`, unless that row's agent is gone, which
+    is ended and the write tried again."""
     with store_session() as store:
         if onboard:
             _add_named(store, project, codename)
@@ -9210,13 +9368,21 @@ def _write_row(
             try:
                 written = (
                     store.upsert_fleet_agent(agent)
-                    if replaces is None
-                    else store.upsert_fleet_agent_unless_stopped(agent, replaces)
+                    if brings_back is None and replaces is None
+                    else store.bring_back_fleet_agent(agent, unless_stopped=replaces)
                 )
             except sqlite3.IntegrityError:
                 agent = _relabel(agent, project, store, wanted=wanted, notes=notes)
                 continue
             if written is None:
+                live = store.fleet_copy_running_as(
+                    project.id, agent.label, agent.session_id, but=agent.id
+                )
+                if live is not None and not _end_what_runs_no_more(live, keeps=agent.session_id):
+                    raise _already_back(project, agent.label, live)
+                stopped = store.get_fleet_agent(replaces) if replaces is not None else None
+                if stopped is None or stopped.ended_by != "stopped" or _paused_row(stopped):
+                    continue  # the copy in its way is gone: written on the next try
                 raise NoSuchAgent(
                     f"{agent.label} ({replaces}) was stopped meanwhile — its replacement's "
                     "window was killed"
@@ -15680,7 +15846,11 @@ def _stop_a_paused_agent(
         _forget_park(store, row.id)
         come_back.strike(store, [row.id])  # nor does rlx's next start bring it back (QR1)
         stopped = store.mark_fleet_agent_stopped(row.id)
-        released, failed = _release_or_say(store, stopped, why="agent stopped")
+        released: list[TeamTask] = []
+        failed: str | None = None
+        # A second copy of an agent that runs (#1014): the session and its claims are that one's.
+        if row.session_id is None or store.fleet_agent_for_session(row.session_id) is None:
+            released, failed = _release_or_say(store, stopped, why="agent stopped")
         wakes = _emit_exit(
             store, stopped, actor=actor, released=len(released), reason=reason
         ) and not _managers_own(store, stopped, actor)
@@ -17792,6 +17962,8 @@ def switch(
     # take-back wrote this switch's stale snapshot over it (round 2).
     with store_session() as store:
         _live_agent(store, project, label, agent_id=agent.id)
+    # Still this row's label: another agent on its conversation is a copy under another one.
+    _refuse_a_second_copy(project, agent.label, agent.session_id, but=agent.id)
     if session is not None:
         _mark_handing_over(project, agent, session, "switch", label)
         if after_mark is not None:
@@ -17870,6 +18042,9 @@ def switch(
             ack_wait=ack_wait,
             onto=onto if crossing else None,
         )
+    except AlreadyBack as back:
+        _leave_the_claims_to(back.live, stopped)
+        raise
     except Exception:
         if handed_over.withheld:
             _abandon_handover(stopped)  # no replacement is coming for the parked claims
@@ -18327,6 +18502,8 @@ def _respawn(
         ack_wait=ack_wait,
         account_pinned=account_pinned,
         replaces=replaces,
+        # Whatever asked for it, it is this agent back, never a new one beside it (#1014).
+        brings_back=agent.id,
         # What it runs now, over the recorded launch: a `/model` made since is kept.
         running=_running(agent, session),
         model=model,
@@ -19627,6 +19804,10 @@ def restart(
     # starts owes the manager that wake-up.
     held_back = False
     failures: list[str] = []  # the notes that say what did not happen (`RestartReceipt`)
+    # Another agent on its conversation, under any label (#1014): said before this one is
+    # stopped. One already down that starts fresh begins a conversation of its own.
+    resumes = agent.session_id if agent.ended_at is None or not fresh else None
+    _refuse_a_second_copy(project, agent.label, resumes, but=agent.id)
     if before_stop is not None:
         before_stop()
     # Where its launch record places it: whether it runs is asked there, and a dead pane is
@@ -19765,6 +19946,11 @@ def restart(
             model=model,
             effort=effort,
         )
+    except AlreadyBack as back:
+        # Another restart brought it back first: no exit to announce, no manager to wake.
+        if handed_over is not None or paused:
+            _leave_the_claims_to(back.live, agent)
+        raise
     except Exception:
         if handed_over is not None and handed_over.withheld:
             _abandon_handover(handed_over.agent)  # no replacement is coming for the parked claims
@@ -19931,6 +20117,8 @@ def _tell_a_parked_agent(
         receipt = wake_parked(
             project, row.label, first_line=text, spawned_by=sender or "user", agent_id=row.id
         )
+    except AlreadyBack as back:  # woken by another hand first: the text is for the one that runs
+        return filed(f"{said}; {back}", back.live)
     except Exception as exc:
         # Any error, not only a refusal: a busy store or a tmux that failed mid-start left the
         # text neither delivered nor filed (review of #916, nit 1).
@@ -20725,6 +20913,16 @@ def _abandon_handover(stopped: FleetAgent) -> None:
     )
 
 
+def _leave_the_claims_to(live: FleetAgent, stopped: FleetAgent) -> None:
+    """Another restart brought ``stopped`` back first, as ``live`` (:class:`AlreadyBack`): the
+    claims parked for its replacement are ``live``'s when it resumed the same session. One
+    that started fresh took none of them, so they go back to the pool."""
+    if live.session_id == stopped.session_id:
+        return
+    with contextlib.suppress(Exception), store_session() as store:
+        _team().release_agent_claims(store, stopped, why="it came back with a new session")
+
+
 def _how_started(resumed: bool, *, typed: Typed, brief: bool = False) -> str:
     """How a replacement began, for the board's ``switched`` and ``restarted`` lines.
 
@@ -21284,6 +21482,10 @@ class BulkReceipt:
     """A person's restart (:func:`bulk`'s ``press``) held by auto admission (AD1): its words,
     for the app to say plainly, with *Spawn anyway*. The outcome stays ``failed``, as the CLI
     and ``--json`` have it; ``why`` is the person's words."""
+    already_back: FleetAgent | None = None
+    """The agent that runs, for a restart or a resume that found this one brought back by
+    another hand, or its conversation open under another label (:class:`AlreadyBack`):
+    ``skipped``, ``why`` naming it."""
 
     @property
     def release_failed(self) -> str | None:
@@ -21326,6 +21528,20 @@ class BulkReport:
 
     def of(self, outcome: BulkOutcome) -> list[BulkReceipt]:
         return [receipt for receipt in self.receipts if receipt.outcome == outcome]
+
+    @property
+    def copies(self) -> list[BulkReceipt]:
+        """A resume's: each paused agent it left so because one that runs has its conversation
+        under another label, a second copy #1014 made. No resume brings it back while that one
+        runs, so it keeps no project paused (:func:`_pause_again_where_left`), and the report
+        says how to clear it (:func:`copy_said`)."""
+        return [
+            receipt
+            for receipt in self.receipts
+            if self.action == "resume"
+            and receipt.already_back is not None
+            and receipt.already_back.label != receipt.agent.label
+        ]
 
     @property
     def ok(self) -> bool:
@@ -21885,7 +22101,7 @@ def bulk(
                 where = f"while {doing} {named}"
                 # A manager is restarted after its team (`bulk_plan`): told of those this
                 # run did not bring back (#38).
-                back = {r.agent.id for r in receipts if r.outcome == "done"}
+                back = {r.agent.id for r in receipts if r.outcome == "done" or r.already_back}
                 team = [
                     status
                     for status in now.dead_teams.get(row.project.id, ())
@@ -21899,7 +22115,8 @@ def bulk(
             if on_receipt is not None:
                 on_receipt(receipt)
         if action == "resume":
-            signals, kept = _pause_again_where_left(signals, kept, acting_session)
+            already = [r.agent.id for r in receipts if r.already_back is not None]
+            signals, kept = _pause_again_where_left(signals, kept, acting_session, back=already)
     except KeyboardInterrupt:
         said = f"interrupted {where}; the rest were left as they were"
         report = BulkReport(
@@ -21974,18 +22191,24 @@ def _resumes_clear(
 
 
 def _pause_again_where_left(
-    cleared: Sequence[ProjectInfo], kept: list[tuple[ProjectInfo, int]], session_ref: str | None
+    cleared: Sequence[ProjectInfo],
+    kept: list[tuple[ProjectInfo, int]],
+    session_ref: str | None,
+    *,
+    back: Collection[str] = (),
 ) -> tuple[tuple[ProjectInfo, ...], list[tuple[ProjectInfo, int]]]:
     """After a resume: a project it cleared that still has a paused agent (its resume failed,
     or it was paused again meanwhile) is fleet-paused again, and named among ``kept``: its
     manager spawns nothing beside a team that is not back (m2). Never raises: the resume is
-    done, and a signal that cannot be set leaves it cleared, as it was."""
+    done, and a signal that cannot be set leaves it cleared, as it was. ``back`` are the ids
+    of the rows it refused as already back: a second copy of an agent that runs stays paused
+    whatever is resumed, and paused the project again after every resume (#1014)."""
     still: list[ProjectInfo] = []
     for project in cleared:
         with store_session() as store:
             # Not one auto-stop parked (AS1): finished, it is no part of the owner's pause.
             paused = _paused_heads(store.fleet_label_heads(project.id))
-            left = len(paused.keys() - auto_parked_ids(store))
+            left = len(paused.keys() - auto_parked_ids(store) - set(back))
         if left and orchestrator.team_enabled():
             with suppress(FleetError):
                 pause(project, session_ref=session_ref)
@@ -21993,6 +22216,17 @@ def _pause_again_where_left(
                 continue
         still.append(project)
     return tuple(still), kept
+
+
+def copy_said(receipt: BulkReceipt) -> str:
+    """A resume's closing line for a paused second copy it left (:attr:`BulkReport.copies`):
+    stopped, it is gone for good, and the agent that runs keeps the conversation."""
+    copy, runs = receipt.agent.label, receipt.already_back
+    whose = runs.label if runs is not None else "another agent"
+    return f"{copy} stays paused: {whose} runs its conversation" + prog.shell_advice(
+        f" — `{project_service.fleet_command('stop', receipt.project, copy)}` clears it",
+        app=f" — stop {copy} to clear it",
+    )
 
 
 def _set_pauses(
@@ -22117,6 +22351,8 @@ def _bulk_one(
         # started again meanwhile (#38). Nothing was done to any of them.
         why = ALREADY_EXITED if action in ("stop", "pause") else str(exc)
         return BulkReceipt(project, agent, "skipped", why, dead=dead)
+    except AlreadyBack as back:  # another hand restarted it: it runs, so nothing failed
+        return BulkReceipt(project, agent, "skipped", str(back), dead=dead, already_back=back.live)
     except BusyHeld as held:  # a person's restart, held (AD1): said plainly by the app
         return BulkReceipt(project, agent, "failed", str(held), dead=dead, held=held)
     except FleetError as exc:
