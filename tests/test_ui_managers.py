@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 from textual.pilot import Pilot
-from textual.widgets import Button, Input, RadioButton, Select, TextArea
+from textual.widgets import Button, Input, RadioButton, Select, Static, TextArea
 
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.board import BoardPanel
@@ -42,10 +42,14 @@ from aisquare.cli.ui.stop import StopAgentScreen
 from aisquare.cli.ui.views.agent import AgentView
 from aisquare.cli.ui.views.manager import ManagerView, ViewTabs
 from aisquare.cli.ui.views.project import ProjectView
+from aisquare.cli.ui.wrapped import ConversationScreen, WrappedLine
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus, ManagerBoard, ProjectInfo, TeamTask
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
+from aisquare.services import wrap_up as wrap_up_service
+from aisquare.services.conversation import Conversation
+from aisquare.services.transcript import Page
 from tests.test_ui_shell import (  # noqa: F401 (fixtures)
     drive,
     fleet_app,
@@ -881,6 +885,146 @@ def test_a_refused_stop_now_leaves_everything_and_says_why(
         await until(pilot, lambda: "tmux did not answer" in said(app))
         assert isinstance(app.current_view(), ManagerView)
         await until(pilot, lambda: not [n for n in said(app) if n.startswith("stopping")])
+
+    run(go)
+
+
+# --- the line that stays -------------------------------------------------------------------
+
+
+def wrapped_up(name: str) -> None:
+    """``name`` has wrapped up, as the core leaves it: its board closed, its row ended, and the
+    line that says so on the board."""
+    at = datetime.now(tz=UTC)
+    row = next(each.agent for each in two() if each.agent.label == name)
+    row = row.model_copy(update={"session_id": f"ses_{name}", "ended_at": row.created_at})
+    with store_session() as store:
+        board = next(each for each in store.manager_boards(PID) if each.name == name)
+        store.upsert_fleet_agent(row)
+        store.upsert_task(
+            TeamTask(
+                id=f"tsk_{name}",
+                project_id=PID,
+                key=name,
+                title=f"the last of {name}",
+                manager=name,
+                status="done",
+                created_at=at,
+                updated_at=at,
+            )
+        )
+        store.close_manager_board(PID, name, at)
+        wrap_up_service._say_it_ended(store, PID, row, board)
+
+
+async def open_board(pilot: Pilot[None]) -> BoardPanel:
+    view = await open_project(pilot)
+    view.active = "tab-board"
+    await settle(fleet_app(pilot))
+    await pilot.pause()
+    return view.query_one(BoardPanel)
+
+
+def line_of(board: BoardPanel) -> str | None:
+    line = board.query_one(WrappedLine)
+    return str(line.query_one("#wrapped-said", Static).render()) if line.display else None
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("size", [(140, 40), (80, 24)])
+def test_a_manager_that_has_wrapped_up_leaves_one_line_until_it_is_hidden(
+    size: tuple[int, int],
+) -> None:
+    """The newest first, then the one before; with one manager left too. Hidden, it stays so."""
+    more = ManagerSeat("returns", "returns", "refunds")
+
+    async def go(pilot: Pilot[None]) -> None:
+        board = await open_board(pilot)
+        assert line_of(board) is None
+        wrapped_up("docs")
+        board.refresh_data()
+        said = "docs has wrapped up. It finished 1 task, the last #1 the last of docs."
+        assert line_of(board) == said
+        wrapped_up("api")
+        board.refresh_data()
+        await pilot.pause()
+        assert (line_of(board) or "").startswith("api has wrapped up")
+        for button in board.query("WrappedLine Button"):
+            assert button.region.right <= size[0] and button.region.width >= 4
+        assert await pilot.click("#wrapped-hide")
+        await pilot.pause()
+        assert line_of(board) == said, "the one before it"
+        board.query_one("#wrapped-hide", Button).focus()
+        await pilot.pause(0.3)  # Textual's button takes no second press while it shows the first
+        await pilot.press("enter")
+        await pilot.pause()
+        assert line_of(board) is None
+        assert pilot.app.focused is not None and pilot.app.focused.display
+        board.start_over()
+        await pilot.pause()
+        assert line_of(board) is None, "read again, it is still hidden"
+
+    run(go, seats=[*SEATS, more], size=size)
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_project_with_one_manager_reads_no_line_and_shows_none() -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        assert line_of(await open_board(pilot)) is None
+
+    run(go, seats=SEATS[:1])
+
+
+@pytest.mark.usefixtures("shop")
+def test_its_conversation_is_read_a_page_at_a_time_and_the_text_stays_still(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[tuple[str, int | None]] = []
+
+    def read(project: ProjectInfo, ref: str, *, before: int | None = None) -> Conversation:
+        asked.append((ref, before))
+        which = "new" if before is None else "old"
+        page = Page([f"{which} {n}" for n in range(60)], None if before else "900", not before)
+        return Conversation(ref, "docs", page)
+
+    monkeypatch.setattr("aisquare.services.conversation.read", read)
+
+    async def go(pilot: Pilot[None]) -> None:
+        board = await open_board(pilot)
+        wrapped_up("docs")
+        board.refresh_data()
+        await pilot.pause()
+        await pilot.click("#wrapped-read")
+        await until(pilot, lambda: isinstance(pilot.app.screen, ConversationScreen))
+        screen = pilot.app.screen
+        older = screen.query_one("#conversation-older", Button)
+        pages = screen.query_one("#conversation-pages")
+        await until(pilot, lambda: not older.disabled and pages.scroll_y > 0)
+        assert pages.scroll_y == pages.max_scroll_y, "it opens on the end"
+        from_end = pages.max_scroll_y - pages.scroll_y
+        await pilot.press("o")
+        await until(pilot, lambda: len(asked) == 2 and pages.virtual_size.height == 120)
+        await pilot.pause()
+        assert asked == [("ses_docs", None), ("ses_docs", 900)]
+        assert pages.max_scroll_y - pages.scroll_y == from_end
+        assert older.disabled, "this is where it starts"
+        await pilot.press("escape")
+        await until(pilot, lambda: pilot.app.screen is not screen)
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_conversation_that_is_not_kept_says_so() -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        board = await open_board(pilot)
+        wrapped_up("docs")
+        board.refresh_data()
+        await pilot.pause()
+        await pilot.click("#wrapped-read")
+        await until(pilot, lambda: isinstance(pilot.app.screen, ConversationScreen))
+        text = pilot.app.screen.query_one("#conversation-text", Static)
+        await until(pilot, lambda: "no agent and no session here" in str(text.render()))
 
     run(go)
 

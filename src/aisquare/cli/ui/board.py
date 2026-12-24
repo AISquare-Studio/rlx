@@ -112,6 +112,7 @@ from aisquare.cli.ui.theme import (
     theme_tones,
 )
 from aisquare.cli.ui.ticks import while_running
+from aisquare.cli.ui.wrapped import ConversationScreen, WrappedLine
 from aisquare.core.state_file import read_state
 from aisquare.core.store import unmet_needs
 from aisquare.core.terminal import mac_keyboard
@@ -127,6 +128,8 @@ from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import needs as needs_model
 from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
+from aisquare.services import wrap_up as wrap_up_service
+from aisquare.services.wrap_up import Ended
 
 OPEN_STATUSES = ("todo", "doing", "review", "blocked")
 MANAGERS_SHOWN = 5
@@ -1125,6 +1128,12 @@ class BoardPanel(Vertical):
         news alone."""
         self.managers: tuple[ManagerSeat, ...] = ()
         """The project's managers while this is the board they share (:meth:`share`)."""
+        self._wrapped: Sequence[Ended] = ()
+        """The project's managers that have wrapped up, the newest first (:meth:`_read_wrapped`)."""
+        self._put_away: set[int] = set()
+        """Those whose line a person hid, by the number of its board line."""
+        self._wrapped_due = True
+        """Whether the next refresh reads :attr:`_wrapped`, whatever its events say."""
         self.standalone = standalone
         """Hosted by ``board -w``, not asq: no Manager tab to point at and no left pane to select
         an agent in, so a lane row or a count shows what it counts here (B1 #8, #10)."""
@@ -1239,6 +1248,7 @@ class BoardPanel(Vertical):
 
     def compose(self) -> ComposeResult:
         yield NeedsYouLane(id="needs-you-lane")
+        yield WrappedLine(id="wrapped-line")
         yield BoardSwitch(id="board-switch")
         with Horizontal(id="board-main"):
             with BoardColumn(id="board-side"):
@@ -1333,7 +1343,12 @@ class BoardPanel(Vertical):
                 )
 
     def _view(self) -> dict[str, object]:
-        return {"folds": sorted(self.folds), "filter": self.stream_filter, "pane": self.pane}
+        view: dict[str, object] = {
+            "folds": sorted(self.folds),
+            "filter": self.stream_filter,
+            "pane": self.pane,
+        }
+        return view | ({"put_away": sorted(self._put_away)} if self._put_away else {})
 
     def _restore_view(self) -> None:
         """This project's folds, filter and narrow half, as it last left them (B2). A value
@@ -1351,6 +1366,8 @@ class BoardPanel(Vertical):
                 self.stream_filter = saved["filter"]
             if saved.get("pane") in (WORK, STREAM):
                 self.pane = saved["pane"]
+            if isinstance(saved.get("put_away"), list):
+                self._put_away = {seq for seq in saved["put_away"] if isinstance(seq, int)}
         self._view_saver = Autosave(
             self, key, what="the board's folds and filter", initial=self._view()
         )
@@ -1466,6 +1483,8 @@ class BoardPanel(Vertical):
         self._switches = switches
         self._standing = read.standing
         self._paint_team()
+        if self._wrapped_due or any(event.kind == wrap_up_service.KIND for event in events):
+            self._read_wrapped()
         # Events first: a task_done/dropped this tick flushes the attribution
         # cache BEFORE the archive rebuilds, so the closer is never one frame stale.
         self._append_events(events)
@@ -1491,6 +1510,40 @@ class BoardPanel(Vertical):
             if self.size.width > 0 and self.size.height > 0:
                 self._fit(self.size.width, self.size.height)
             self.start_over()
+
+    def _read_wrapped(self) -> None:
+        """The managers that have wrapped up, for the line that stays: read when the board is
+        first read, or read again for other managers, and when one more has. A manager's own
+        board, and ``board -w``, have no such line."""
+        if self.project is None or self.manager is not None or self.standalone:
+            return
+        with contextlib.suppress(Exception):  # briefly unavailable: the line stays as it was
+            self._wrapped = wrap_up_service.ended(self.project)
+            self._wrapped_due = False
+        self._show_wrapped()
+
+    def _show_wrapped(self) -> None:
+        if self.query_one(WrappedLine).show(self._wrapped, self._put_away) and self.size.height:
+            self._fit(self.size.width, self.size.height)
+
+    @on(WrappedLine.Hidden)
+    def _wrapped_hidden(self, event: WrappedLine.Hidden) -> None:
+        event.stop()
+        # Only those still listed are worth remembering.
+        listed = {one.seq for one in self._wrapped}
+        self._put_away = (self._put_away & listed) | {event.ended.seq}
+        self._remember_view()
+        self._show_wrapped()
+        if not self.query_one(WrappedLine).display:
+            self._keys_target().focus()
+
+    @on(WrappedLine.Read)
+    def _wrapped_read(self, event: WrappedLine.Read) -> None:
+        event.stop()
+        if self.project is not None and event.ended.session_id is not None:
+            self.app.push_screen(
+                ConversationScreen(self.project, event.ended.name, event.ended.session_id)
+            )
 
     def _unread(self, ids: set[str]) -> set[str]:
         """Of ``ids``, those the board has not read and has not found missing before."""
@@ -2235,6 +2288,7 @@ class BoardPanel(Vertical):
             self._select_mode = False
             self.query_one("#feed", OptionList).remove_class("hidden")
             self.query_one("#feedtext", VerticalScroll).remove_class("active")
+        self._wrapped_due = True
         self.query_one("#feed", OptionList).clear_options()
         self._events_by_id.clear()
         self._feed_order.clear()
@@ -2783,6 +2837,7 @@ class BoardPanel(Vertical):
         ceiling = (
             height
             - 1
+            - (1 if self.query_one(WrappedLine).display else 0)
             - floor_of(strip, "height")
             - (0 if self._wide() else 1)  # the switch's line
             - floor_of(self.query_one("#board-main"), "height")
@@ -2791,7 +2846,8 @@ class BoardPanel(Vertical):
             # The shared board lists every manager before the detail pane takes its share: on
             # 80x24 it showed two of three. Tall enough for both, nothing is taken.
             block = min(len(self.managers), MANAGERS_SHOWN) + 2
-            above = strip.outer_size.height + (0 if self._wide() else 1) + block
+            line = 1 if self.query_one(WrappedLine).display else 0
+            above = strip.outer_size.height + line + (0 if self._wide() else 1) + block
             ceiling = min(
                 ceiling, height - above - 2 - floor_of(self.query_one("#tasks"), "height")
             )
