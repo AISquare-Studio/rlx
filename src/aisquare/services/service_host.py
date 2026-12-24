@@ -492,6 +492,8 @@ class RevivePart:
         if looker.failed:
             return PartHealth("error", f"the last look failed: {looker.failed}", extra=extra)
         last = looker.last
+        if last is not None and last.held == revive.OFF:
+            return PartHealth("off", revive.OFF, extra=extra)
         if last is not None and last.held:
             return PartHealth("waiting", f"held: {last.held}", extra=extra)
         return PartHealth("ok", "watching for agents killed from outside rlx", extra=extra)
@@ -658,7 +660,7 @@ class NetPart:
         # The host a stale outage's words name, for the menu bar's flush to check again.
         host = record.stale_host if record is not None and record.stale else None
         extra = {"dns": dns, "host": host, "waiting": ticked.waiting}
-        return PartHealth("ok", ticked.said(), extra=extra)
+        return PartHealth("off" if ticked.off else "ok", ticked.said(), extra=extra)
 
     def stop_part(self) -> None:
         """Waits for a tick still running, at most :data:`POWER_SAVER_STOP_WAIT`."""

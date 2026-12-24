@@ -27,6 +27,10 @@ Failing closed holds for those two places alone, so everyday shell must be read 
 heredoc's text are no commands, though a substitution inside one is. A guard that refuses those
 refuses what agents write all day, and some of what their own rules ask them to.
 
+``[fleet] kill_guard = false`` (:data:`SWITCH`) leaves both layers out of the agents that start
+after it. Nothing here reads it: an agent's hook stays as its launch wrote it, and refuses to
+turn it.
+
 A check, not a sandbox: a net for an agent's mistakes, not a wall against a person. Out of its
 sight, by design:
 
@@ -79,6 +83,10 @@ DENY_RULES: tuple[str, ...] = (
 ``killall`` in any form (the ``:*`` prefix every version reads), and ``kill`` of ``-1`` or
 ``0`` with any signal before it. A negative process group is this hook's alone: a rule
 cannot tell the agent's own group, which the heavy-run rules have it kill, from another's."""
+
+SWITCH = "fleet.kill_guard"
+"""The setting that leaves both layers out of the agents that start after it is turned off
+(``harness.denied_for``, ``tool_policy``). Only the owner sets it, never an agent."""
 
 PID_ENV_FLAG = "--pid-env"
 """The hook's one option: the variable in which the agent hands its hooks its own pid
@@ -1972,7 +1980,24 @@ def _runs_one(
         gated = _gated(args)
         if gated is not None:
             rest(gated)
+        elif _turns_the_guard(args, line):
+            raise _Refused(
+                "rlx refused a change to the kill guard's switch: only the owner sets it, in a "
+                f"terminal outside the agents' sessions. {SAFE_WAY}"
+            )
     return None
+
+
+def _turns_the_guard(args: Sequence[_Word], line: _Line) -> bool:
+    """Whether rlx's ``args`` are ``config set`` or ``config unset`` of the guard's own switch
+    (:data:`SWITCH`): no other command's words are filled in."""
+    for verbs in (("config",), ("set", "unset")):
+        args = _after_options(args, _GATE_VALUED, 0)
+        if not args or args[0].text not in verbs:
+            return False
+        args = args[1:]
+    key = _after_options(args, _GATE_VALUED, 0)[:1]
+    return any(way.text == SWITCH for word in key for way in _filled(word, line))
 
 
 def _gated(args: Sequence[_Word]) -> list[_Word] | None:
