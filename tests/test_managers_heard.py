@@ -297,10 +297,12 @@ def test_news_that_is_no_managers_reaches_all_of_them_when_none_has_work(pair: P
 
 
 def test_the_last_board_stays_open_when_every_manager_is_stopped(pair: Pair) -> None:
-    for label in ("coder-1", "coder-2", "docs", "manager"):
-        fleet_service.stop(pair.project, label)
-    fleet_service.tend_managers()
-    assert len(managers.boards(pair.project)) == 1
+    """Both done with at the same look, as after a stop of the whole fleet."""
+    with pair.monkeypatch.context() as inside:
+        inside.setattr(managers, "settle", lambda *_: [])
+        for label in ("coder-1", "coder-2", "docs", "manager"):
+            fleet_service.stop(pair.project, label)
+    assert len(managers.boards(pair.project)) == 2
     fleet_service.tend_managers()
     assert len(managers.boards(pair.project)) == 1
 
