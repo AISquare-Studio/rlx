@@ -33,7 +33,7 @@ from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import credentials as credentials_store
 from aisquare.core import harness, paths, regular_files, selfcli
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import DEFAULT_AGENT, adapters, get_adapter
+from aisquare.core.agent_adapters import DEFAULT_AGENT, adapters, get_adapter, switched_on
 from aisquare.core.agent_adapters.types import AgentAdapter, LastingInstall
 from aisquare.core.config import (
     LAST_ARGS_ONLY_DENY,
@@ -334,7 +334,7 @@ def _explainability_step(decision: bool | None) -> list[str]:
             f"Explainability: this machine can ship {ships} to {offer.gateway_url}. "
             + (f"{said} " if said else "")
             + "Off until you ask for it"
-            + prog.shell_advice(": aisquare init --explainability")
+            + prog.shell_advice(f": {prog.word()} init --explainability")
         ]
     if not offer.available:
         return [f"Explainability not configured — {offer.reason}"]
@@ -344,7 +344,7 @@ def _explainability_step(decision: bool | None) -> list[str]:
     return [
         f"Explainability on: shipping {ships} to {state.gateway_url}."
         + (f" {said}" if said else "")
-        + prog.shell_advice(" Drain with: aisquare explainability ship")
+        + prog.shell_advice(f" Drain with: {prog.word()} explainability ship")
     ]
 
 
@@ -1884,7 +1884,7 @@ def upgrade(
     if plan.reason is not None:
         raise UpgradeRefused(plan.reason, plan.command)
     unkept = _keep_the_numbers(plan)
-    # Before the installer: nothing is imported after.
+    # Before the installer: nothing is imported after, by these or by what they call.
     from aisquare.services import app_entry, service_host, service_login, watch
 
     say = waiting or (lambda _line: None)
@@ -2181,24 +2181,47 @@ def _start_the_service_again(
     On that install's interpreter (``plan.route.facts.executable``, the one the version check
     asks), never this process's: the installer has replaced what this one runs. And only into
     a release that has the service, which that interpreter is asked first: a move back to
-    0.10.1 restarted into "No such command" (review of #32, #1717); it stays stopped, said."""
+    0.10.1 restarted into "No such command" (review of #32, #1717); it stays stopped, said.
+
+    A start that fails, whatever it raises, is said too, with what recovers from it
+    (:func:`_to_recover`), and ends nothing: the release is in place either way, and its hooks
+    and its report come after (RB1)."""
     command = [str(plan.route.facts.executable), "-P", "-m", "aisquare", "service"]
     asked = install_route.run_captured([*command, "--help"], timeout=VERSION_CHECK_TIMEOUT_SECONDS)
     release, stopped = version or "the release now installed", f"the {service_host.SERVICE}"
     if asked.error is not None:
-        return f"{stopped} stays stopped: {release} could not be asked ({asked.error})"
+        said = f"{stopped} stays stopped: {release} could not be asked ({asked.error})"
+        return said + _to_recover(plan, version)
     if asked.returncode != 0:
         return f"{stopped} stays stopped: {release} has no {service_host.SERVICE}"
     try:
         service = service_host.start_service(argv=[*command, "run"])
-    except service_host.ServiceError as exc:
-        said: str = service_host.not_started(str(exc), again=ran)
-        return said
+    except Exception as exc:
+        why = str(exc)
+        if not isinstance(exc, service_host.ServiceError):
+            why = f"{type(exc).__name__}: {why}"
+        failed: str = service_host.not_started(why, again=ran)
+        return failed + _to_recover(plan, version)
     if not ran:
         why = service_host.why_it_runs_now(by_default)
         on = f"on {service.version}"
         return f"the {service_host.SERVICE} runs now (pid {service.pid}), {on}, {why}"
     return f"the {service_host.SERVICE} runs again (pid {service.pid}), on {service.version}"
+
+
+def _to_recover(plan: UpgradePlan, version: str | None) -> str:
+    """How :func:`_start_the_service_again`'s line ends when the service does not run: the
+    commands that recover. The service's alone where the release that ran is still in place,
+    whose hooks nothing left behind; the hooks' too where it moved, or could not be told.
+    Nothing for a release with no service to start (:func:`lacks_the_service`)."""
+    if version is not None and lacks_the_service(version):
+        return ""
+    if version is not None and install_route.same_version(version, plan.current):
+        return prog.shell_advice(f"; to recover, run `{prog.words('service', 'start')}`")
+    return prog.shell_advice(
+        f"; to recover, run `{prog.words('service', 'start')}`, then "
+        f"`{prog.words('agents', 'refresh-hooks', '--recorded')}`"
+    )
 
 
 def _keep_the_numbers(plan: UpgradePlan) -> str | None:
@@ -3141,7 +3164,15 @@ def _siblings_hiding_hooks(adapter: AgentAdapter) -> list[Path]:
 
 
 def _live_fleet_agents() -> tuple[tuple[_LiveRow, ...], str | None]:
-    """The fleet's live rows (:class:`_LiveRow`), or why they could not be read.
+    """The fleet's live rows (:class:`_LiveRow`), or why they could not be read
+    (:func:`_live_fleet_rows`, its projects' roots left out)."""
+    rows, _roots, error = _live_fleet_rows()
+    return rows, error
+
+
+def _live_fleet_rows() -> tuple[tuple[_LiveRow, ...], tuple[str | None, ...], str | None]:
+    """The fleet's live rows (:class:`_LiveRow`), each one's project root beside it in a
+    tuple of its own, or why they could not be read.
 
     Read with a plain ``query_only`` connection, never through ``store_session``:
     that runs ``ensure_home`` (recreating ``cache/`` and ``log/``) and migrates
@@ -3155,13 +3186,13 @@ def _live_fleet_agents() -> tuple[tuple[_LiveRow, ...], str | None]:
     database = paths.db_path()
     try:
         if not database.is_file() or database.stat().st_size == 0:
-            return (), None
+            return (), (), None
     except OSError as exc:
-        return (), str(exc)
+        return (), (), str(exc)
     try:
         connection = sqlite3.connect(str(database), timeout=2.0)
     except sqlite3.Error as exc:
-        return (), str(exc) or type(exc).__name__
+        return (), (), str(exc) or type(exc).__name__
     try:
         connection.execute("PRAGMA query_only = ON")
         for recorded in _RECORDED:
@@ -3174,10 +3205,10 @@ def _live_fleet_agents() -> tuple[tuple[_LiveRow, ...], str | None]:
             break
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc):
-            return (), None  # a store from before the fleet: nothing can be live
-        return (), str(exc) or type(exc).__name__
+            return (), (), None  # a store from before the fleet: nothing can be live
+        return (), (), str(exc) or type(exc).__name__
     except sqlite3.Error as exc:
-        return (), str(exc) or type(exc).__name__
+        return (), (), str(exc) or type(exc).__name__
     finally:
         connection.close()
     shown = _shown_as(tuple((label, root) for label, _, root, *_ in rows))
@@ -3193,6 +3224,7 @@ def _live_fleet_agents() -> tuple[tuple[_LiveRow, ...], str | None]:
             )
             for label, socket_name, root, created, path, booted, started in rows
         ),
+        tuple(root for _, _, root, *_ in rows),
         None,
     )
 
@@ -3274,6 +3306,20 @@ def running_fleet() -> tuple[tuple[str, ...], int, str | None]:
     """
     live, unlistened, fleet_error = _fleet_answers()
     return tuple(label for label, _ in live), unlistened, fleet_error
+
+
+def running_fleet_tally() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """:func:`running_fleet`'s agents, and the project root of each beside it: what the menu
+    bar's *Quit rlx and stop agents* and *Restart agents* count in their question (QR1). The
+    same read and the same rule: a fleet that cannot be read counts none."""
+    rows, roots, _error = _live_fleet_rows()
+    reads = SocketReads()
+    live = [
+        (row[0], root)
+        for row, root in zip(rows, roots, strict=True)
+        if _may_run(row, reads) is not None
+    ]
+    return tuple(label for label, _ in live), tuple(root or "" for _, root in live)
 
 
 def running_remote() -> str | None:
@@ -3402,7 +3448,7 @@ _TAKEN_REMEDY = {
 
 
 def taken_refusal(command: str, taken: Sequence[Path], *, again: str | None = None) -> str | None:
-    """Why ``aisquare <command>`` (``upgrade`` or ``uninstall``) will not run while another
+    """Why ``rlx <command>`` (``upgrade`` or ``uninstall``) will not run while another
     program's ``rlx`` or ``relax`` is where uv puts this tool's executables
     (``install_route.taken_commands``, #133), naming each, or ``None`` when none is: never
     replaced or deleted unasked, and said in one line with what to do."""
@@ -3411,8 +3457,10 @@ def taken_refusal(command: str, taken: Sequence[Path], *, again: str | None = No
     one = len(taken) == 1
     it = "it" if one else "them"
     cost = _TAKEN_COST.get(command, "which it would change")
+    # While the one taken is `rlx`, typing it again would run that program, not this one.
+    word = prog.FALLBACK if any(path.stem == prog.COMMAND for path in taken) else prog.word()
     remedy = _TAKEN_REMEDY.get(command, _TAKEN_REMEDY["upgrade"]).format(
-        it=it, again=again or f"run `aisquare {command}` again"
+        it=it, again=again or f"run `{word} {command}` again"
     )
     named = " and ".join(str(path) for path in taken)
     return f"{named} {'is another program' if one else 'are other programs'}, {cost}: {remedy}."
@@ -3517,10 +3565,17 @@ def hooks_looked_for() -> str:
     say exactly (the reviewer's MINOR 2 on #91): each hook agent's ``~/<home_name>*`` folders
     and the one its variable names, and this home's connections and account slots
     (:func:`_hook_candidates`). Another home's slots, and folders only it connected, are not
-    looked at; a sweep of every home is 0.10.3's."""
+    looked at; a sweep of every home is 0.10.3's.
+
+    An agent whose experimental switch is off is looked for all the same (the hooks it was
+    connected with while it was on go too: ``agent_adapters.every_agent``), but named only where
+    one of its folders is here (:func:`_agent_homes`): with native Kimi Code off on a machine
+    that never had it, the question reads as 0.10.5's (m2 of the review of #993)."""
     places: list[str] = []
     for agent in hook_agents():
         adapter = get_adapter(agent)
+        if not switched_on(adapter) and not any(map(os.path.isdir, _agent_homes(adapter))):
+            continue
         places += [f"~/{adapter.home_name}*", f"${adapter.home_env}"]
     return (
         f"it looks for rlx's hooks in {', '.join(places)}, and in this home's connections and "

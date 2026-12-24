@@ -41,6 +41,7 @@ from typing import IO, Any, BinaryIO, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from aisquare.core import orchestrator, paths
+from aisquare.core import program as prog
 from aisquare.core.insights import RUN_KEY_ENV_VAR
 from aisquare.core.names import as_text
 from aisquare.core.source_revision import (
@@ -1170,7 +1171,7 @@ def _check_sandboxed(report_id: str, files: Mapping[str, bytes]) -> CommandRepor
     if board is not None and report.project_id is not None and report.project_id != board:
         raise SandboxReportError(
             f"it was taken for the board {report.project_id}, not this agent's ({board}): run "
-            f"`asq exec --project {board} --task … -- …`"
+            f"`{prog.word()} exec --project {board} --task … -- …`"
         )
     return report
 
@@ -1255,7 +1256,7 @@ def _adopt(report_id: str) -> bool:
     if sealed is None:
         raise SandboxReportError(
             f"report {report_id[:12]} was not sealed by this agent's broker when its run "
-            "ended: run the check again with `asq exec` in the sandbox"
+            f"ended: run the check again with `{prog.word()} exec` in the sandbox"
         )
     if not hmac.compare_digest(sealed, _digest(files)):
         raise SandboxReportError(

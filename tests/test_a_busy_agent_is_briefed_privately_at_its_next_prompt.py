@@ -211,6 +211,7 @@ def test_an_attach_that_is_typed_later_leaves_nothing_owed(
     with store_session() as store:
         store.touch_session(mentor.session_id, state="waiting")
     tmux.set_command(mentor.pane_id, "claude")
+    tmux.draws_box = True  # at Claude Code's box, where a tell types (GS1)
 
     receipt = fleet_service.attach_persona(project, "coder-1", "careful")
     prompt = _prompt(mentor, tmux, monkeypatch)

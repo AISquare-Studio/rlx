@@ -160,7 +160,13 @@ from aisquare.cli.ui.views.settings_captain import ExperimentalSection
 from aisquare.cli.ui.views.start_at_login import StartAtLogin
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import experimental, paths, personas
-from aisquare.core.agent_adapters import adapters, claude_provider, get_adapter
+from aisquare.core.agent_adapters import (
+    adapters,
+    claude_provider,
+    get_adapter,
+    registered,
+    requested_adapter,
+)
 from aisquare.core.agent_adapters.codex import APPROVAL_POLICIES
 from aisquare.core.agent_adapters.types import (
     AgentAdapter,
@@ -235,10 +241,34 @@ over ``switch_at`` before a limit (``services.hooks.check_before_limit``). Befor
 config file reached it, and the ``switch_at`` row beside it, read as *switch at*, was taken for
 it."""
 PREFER_MODES: tuple[tuple[str, str], ...] = (
-    ("the first in priority order", "priority"),
+    ("the most left, plan and week", "priority"),
     ("the week that resets soonest", "reset-soonest"),
+    ("automatic usage management", "auto"),
 )
-"""``[accounts] prefer`` (#277): which account under ``switch_at`` a pick takes."""
+"""``[accounts] prefer`` (#277): which account under ``switch_at`` a pick takes. The default's
+word is still ``priority`` in the file, from when it took the first in the order: since 0.10.2
+the balanced pick weighs each account's plan and week, and the order settles ties
+(``services.claude_accounts.balanced_pick``). The third, always listed, is the Accounts page's
+tick (OA10, ``[accounts] auto_usage``): the select shows it chosen while the tick is on;
+choosing it turns the tick on, and another choice turns it off (``_form_accounts``)."""
+_ORDER_SELECTS = ("accounts-pick", "accounts-prefer")
+"""The selects automatic usage management shows through: while it is on, launches pick by
+room and the order is its own (``AccountsSettings.by_room``, ``AccountsSettings.order``), so
+each can turn it off, and Undo puts back all three settings (``_put_order_back``)."""
+PREFER_HELP = (
+    "For most coders. Managers: the longest week; testers and reviewers: the soonest reset."
+)
+"""Said of ``prefer``'s row: whose account it decides (``claude_accounts.agent_tier``)."""
+AUTO_PREFER_HELP = "Every role alike: the allowance that resets soonest is used first."
+"""Said there instead while the row shows automatic usage management, which weighs no role."""
+PREFER_ROW = "accounts-prefer-row"
+
+
+def prefer_help(order: object) -> str:
+    """What ``prefer``'s row says of ``order``, the value its select shows."""
+    return AUTO_PREFER_HELP if order == "auto" else PREFER_HELP
+
+
 _ID_KEPT = re.compile(r"[A-Za-z0-9-]")
 """The characters of a role name its widget ids keep as they are (:func:`widget_suffix`)."""
 SANDBOX_OPTIONS = [
@@ -532,6 +562,12 @@ LIMIT_GB_REFUSED = (
 )
 
 
+def _shown_pick(accounts: AccountsSettings) -> str:
+    """How launches pick, as the select shows it: by room while automatic usage management is
+    on (``AccountsSettings.by_room``), whatever ``pick`` holds."""
+    return "headroom" if accounts.by_room else accounts.pick
+
+
 def display_label(wid: str) -> str:
     """A *Display* switch's words: *Agent marks* with the marks each adapter declares
     (``AgentAdapter.mark``: ``✻ >_`` today), so a new agent's mark is named with no edit
@@ -628,14 +664,17 @@ fields', :data:`ROLE_ID_PREFIX`) and never a fixed id (those are ``bindings-…`
 CALLED_OUT = tuple(
     dict.fromkeys(
         name
-        for adapter in adapters()
+        for adapter in registered()
         if adapter.accounts is not None
         for name in (adapter.accounts.home_env, *adapter.accounts.extra_env)
     )
 )
 """The binding variables the section shows with their values: which directory the role's
 agent runs (each agent's home variable) and where it keeps its temp files (its accounts'
-``extra_env``): the doctor's ``role bindings`` row names the same."""
+``extra_env``): the doctor's ``role bindings`` row names the same. Every agent's this build
+has (``registered``), one behind an experimental switch that is off too: a binding that names
+its home is that agent's whatever the switch says, and a table built at import asks no switch
+(that reads the config)."""
 
 
 def binding_widget_id(kind: str, role: str) -> str:
@@ -837,11 +876,17 @@ def launch_line(role: str, agent: str, settings: FleetRoleSettings) -> Text:
     sandboxed permissions (Codex) its ``sandbox``, ``approval_policy`` and
     ``approve_for_me``, never Claude's mode. The label's flag is left out (it is the
     agent's label, not its permission). A combination an agent refuses reads as that
-    refusal, which is what the spawn would say.
+    refusal, which is what the spawn would say. What a permission sets in the agent's
+    environment comes first, as a shell writes it (``AISQUARE_KIMI_READ_ONLY=1 --auto``).
+    An agent whose experimental switch is off reads as the spawn's refusal of it too, with
+    how to turn it on, never as flags no spawn would pass.
     """
     text = Text(f"  {role} → ", style="dim")
     try:
-        adapter = get_adapter(agent)
+        adapter = requested_adapter(agent)
+    except experimental.ExperimentalAgentOff as exc:
+        text.append(f"{get_adapter(agent).label}: refused at spawn — {exc}", style="red")
+        return text
     except ValueError:
         text.append(f"{agent} is not an agent this version knows", style="yellow")
         return text
@@ -861,9 +906,10 @@ def _append_flags(
 ) -> None:
     role_args = fleet_extra_args(adapter, settings.extra_args, settings.agent_args)
     said: list[str] = []
+    env: dict[str, str] = {}
     try:
         flags, _recorded = fleet_service.permission_flags(
-            adapter, role, role, settings, native=role_args, notes=said
+            adapter, role, role, settings, native=role_args, notes=said, env=env
         )
     except fleet_service.FleetError as exc:
         text.append(f"{adapter.label}: refused at spawn — {exc}", style="red")
@@ -872,7 +918,9 @@ def _append_flags(
     if labelled and flags[-len(labelled) :] == labelled:
         flags = flags[: -len(labelled)]
     shown, store = _without_store_access(adapter, flags)
-    shown += role_args
+    # What the permission sets in its environment, as a shell writes it before a command
+    # (a read-only Kimi Code agent's, which no flag of its says: ``PermissionArgs.env``).
+    shown = [*(f"{name}={value}" for name, value in env.items()), *shown, *role_args]
     text.append(f"{adapter.label} ", style="dim")
     text.append(shlex.join(shown) if shown or store else "(no permission flag)", style="dim")
     if store:
@@ -1504,7 +1552,9 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         yield Section(*self.ACCOUNTS_SECTION)
         yield SettingRow(
             "launches pick",
-            Select(PICK_MODES, value=self.accounts.pick, allow_blank=False, id="accounts-pick"),
+            Select(
+                PICK_MODES, value=_shown_pick(self.accounts), allow_blank=False, id="accounts-pick"
+            ),
             wide=True,
         )
         yield SettingRow(
@@ -1540,9 +1590,11 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         yield SettingRow(
             "under the line, prefer",
             Select(
-                PREFER_MODES, value=self.accounts.prefer, allow_blank=False, id="accounts-prefer"
+                PREFER_MODES, value=self.accounts.order, allow_blank=False, id="accounts-prefer"
             ),
+            help=prefer_help(self.accounts.order),
             wide=True,
+            id=PREFER_ROW,
         )
         yield SettingRow(
             "wait if reset within (min)",
@@ -1798,6 +1850,15 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
                 continue
             line.update(launch_line(role, self._role_agent(role), self._form_role(role)))
 
+    def _paint_prefer_help(self) -> None:
+        """``prefer``'s row says what the order its select shows does, in the panel at once
+        while the mouse or the keyboard is on the row."""
+        row = self.query_one(f"#{PREFER_ROW}", SettingRow)
+        words = prefer_help(self.query_one("#accounts-prefer", Select).value)
+        if row.help != words:
+            row.help = words
+            self.explain_now()
+
     @on(Select.Changed)
     def _form_changed(self, event: Select.Changed) -> None:
         """A pick is kept at once (M5); it changes what a spawn passes, and an agent pick
@@ -1806,6 +1867,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             return
         self._keep_control(event.select)
         self._paint_launch_lines()
+        self._paint_prefer_help()
         control = event.select.id or ""
         if control == "default-agent" or control.startswith(f"{ROLE_ID_PREFIX}family-"):
             self._fill_account_selects()
@@ -1951,10 +2013,10 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         )
         self._show_auto_stop()
         self.accounts = config.accounts
-        self.query_one("#accounts-pick", Select).value = self.accounts.pick
+        self.query_one("#accounts-pick", Select).value = _shown_pick(self.accounts)
         self.query_one("#accounts-switch-at", Input).value = str(self.accounts.switch_at)
         self.query_one("#accounts-on-limit", Select).value = self.accounts.on_limit
-        self.query_one("#accounts-prefer", Select).value = self.accounts.prefer
+        self.query_one("#accounts-prefer", Select).value = self.accounts.order
         self.query_one("#accounts-wait-minutes", Input).value = str(
             self.accounts.wait_if_reset_within_minutes
         )
@@ -2012,6 +2074,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             for widget in self.query(f"#{wid}"):  # gone with its role: nothing to keep
                 self._put_shown(widget, held)
         self._paint_launch_lines()
+        self._paint_prefer_help()
         self._load_accounts()  # the slots as they are now, off the UI thread
         self._load_size()  # what Automatic comes to now, off it too
         self.call_later(self.reload_bindings)
@@ -2285,6 +2348,14 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             value = self.query_one(f"#{wid}", Select).value
             if wid in changed and isinstance(value, str):
                 update[key] = value
+        # Automatic usage management (OA10) shows as the third prefer and as picking by room:
+        # chosen there it is ticked on, the stored prefer kept for when it goes off; another
+        # prefer, or the default account, ticks it off.
+        if update.get("prefer") == "auto":
+            update["prefer"] = current.prefer
+            update["auto_usage"] = True
+        elif "prefer" in update or update.get("pick") == "default":
+            update["auto_usage"] = False
         for wid, key in _ACCOUNT_SWITCHES.items():
             if wid in changed:
                 update[key] = self.query_one(f"#{wid}", Switch).value
@@ -2478,9 +2549,13 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
                     self._said(wid, now), lambda: self._put_number_back(wid, held_value, added)
                 )
             return
+        was = self.accounts
         if not self._save_fields({wid}):
             return
         added = settings_service.added_since(held)
+        if wid in _ORDER_SELECTS:
+            self.kept(self._said(wid, now), lambda: self._put_order_back(wid, before, was, added))
+            return
         self.kept(self._said(wid, now), lambda: self._put_back(wid, before, added))
 
     def _put_number_back(
@@ -2537,6 +2612,29 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             with control.prevent(Switch.Changed):
                 control.value = bool(value)
         return self._save_fields({wid}, unset=unset)
+
+    def _put_order_back(
+        self, wid: str, value: object, was: AccountsSettings, unset: frozenset[Key] = frozenset()
+    ) -> bool:
+        """Undo of how launches pick, or of which account goes first: ``wid`` shows ``value``
+        again, and pick, prefer and automatic usage management are on disk as they were
+        (``was``), since either select can tick it off; not set again, those the change set
+        first (``unset``). Whether they are."""
+        control = self.query_one(f"#{wid}", Select)
+        with control.prevent(Select.Changed):
+            control.value = value
+        try:
+            config = load_config()
+            config.accounts = config.accounts.model_copy(
+                update={"pick": was.pick, "prefer": was.prefer, "auto_usage": was.auto_usage}
+            )
+            save_config(config, unset=unset)
+        except Exception as exc:  # an unreadable file, or one the filesystem would not take
+            self.notify(f"not undone: {exc}", severity="error", timeout=8, markup=False)
+            self._show_file_value({wid})
+            return False
+        self.reload_form(saved={wid})
+        return True
 
     def _app_settings_keep_left_field(self, field: CommitInput) -> None:
         """rlx quitting with ``field`` typed and not left: written now, alone, showing nothing

@@ -58,7 +58,12 @@ _ARGS: dict[str, list[str]] = {
     "auto-stop": ["sid", "--after", "0", "--token", "t"],
     "compact-check": ["sid", "--cursor", "0", "--token", "t"],
     "held": ["--agent", "claude-code", "--command", "rlx share draft", "--file", "draft.json"],
+    "kimi-asks": [],
 }
+#: The guards, which answer a tool call alone (``core.agent_adapters.kimi_asks``): a payload
+#: with none gets no reply. tests/test_kimi_asks.py runs it on a cp1252 pipe with a command
+#: to refuse.
+_GUARDS = {"kimi-asks"}
 #: The detached workers, by the service each runs: they print nothing on stdout, and a
 #: refusal is a line on stderr.
 _DETACHED = {
@@ -114,6 +119,8 @@ def test_every_hook_subcommand_reads_and_writes_utf8_on_cp1252_pipes(
     if command in _DETACHED:
         assert out == ""
         assert REFUSED in err, err  # the fail-open line itself, whole, and no traceback
+    elif command in _GUARDS:
+        assert (out, err) == ("", "")
     else:
         assert "rlx:" not in err, err  # not failed open
         assert out == CONTEXT + "\n"
@@ -156,7 +163,8 @@ def test_a_cp1252_pipe_gets_the_whole_session_start_context_and_the_turns_delta(
     work = tmp_path / "repo"
     work.mkdir()
     project = add_project(work)
-    monkeypatch.setenv("AISQUARE_ROLE", "coder")
+    # A tester: its start pack has the line with the ``✓`` (a coder's no longer does, MS1).
+    monkeypatch.setenv("AISQUARE_ROLE", "tester")
     sid = "cp1252-0000-0000-0000-000000000074"
     base = {"cwd": str(work), "session_id": sid}
 

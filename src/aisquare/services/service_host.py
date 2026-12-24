@@ -56,6 +56,11 @@ from typing import IO, TYPE_CHECKING, Any, Literal, Protocol
 from aisquare.core import atomic, experimental, instances, locking, paths, selfcli
 from aisquare.core.version import PRODUCT_NAME, release_name
 
+# At the top, though only a start needs it: ``rlx upgrade`` starts the service again once its
+# installer has replaced this package, with a release that may have no such module
+# (``services.lifecycle``'s docstring).
+from aisquare.services import agent_marks
+
 if TYPE_CHECKING:
     from aisquare.cli.ui.remote_control import RemoteController
     from aisquare.models import HeadroomSummary
@@ -447,6 +452,56 @@ class NudgePart:
         return None
 
 
+REVIVE_SECONDS = 5.0
+"""How often the agents a signal rlx did not send ended are looked for (``revive.EVERY``)."""
+REVIVE_STOP_WAIT = 20.0
+"""How long the service's stop waits for a look still restarting agents: past it the service
+ends, and the next looker takes the claims it left over (``revive.TAKE_STALE``)."""
+
+
+class RevivePart:
+    """The agents a signal rlx did not send ended (PK1, ``services.revive``), brought back every
+    :data:`REVIVE_SECONDS`, on a thread of its own (``revive.Looker``): a restart takes seconds,
+    and Remote's follow, the nudges and the tray's status may not wait on it. Its status carries
+    the last batch's notice while it is news (``notice``), which the menu bar's tooltip says."""
+
+    name = "revive"
+    every = REVIVE_SECONDS
+    first = 0.0
+
+    def __init__(
+        self,
+        looker: Any = None,
+        notice: Callable[[], str | None] | None = None,
+    ) -> None:
+        self._looker = looker
+        self._notice = notice
+
+    def start_part(self) -> None:
+        return None
+
+    def tick_part(self) -> PartHealth:
+        from aisquare.services import revive
+
+        looker = self._looker
+        if looker is None:
+            looker = self._looker = revive.Looker(revive.service_look)
+        looker.begin()
+        line = (self._notice or revive.notice_line)()
+        extra: dict[str, Any] = {"notice": line} if line else {}
+        if looker.failed:
+            return PartHealth("error", f"the last look failed: {looker.failed}", extra=extra)
+        last = looker.last
+        if last is not None and last.held:
+            return PartHealth("waiting", f"held: {last.held}", extra=extra)
+        return PartHealth("ok", "watching for agents killed from outside rlx", extra=extra)
+
+    def stop_part(self) -> None:
+        looker = self._looker
+        if looker is not None:
+            looker.wait(REVIVE_STOP_WAIT)
+
+
 POWER_SAVER_STOP_WAIT = 20.0
 """How long the service's stop waits for a power saver tick still running (a turn-off resuming
 agents, a pause in its grace): past it the service ends, and the next one takes it up."""
@@ -535,6 +590,80 @@ class PowerSaverPart:
         """Waits for a tick still running, at most :data:`POWER_SAVER_STOP_WAIT`."""
         if not self._idle.wait(POWER_SAVER_STOP_WAIT):
             _log.warning("the service stopped with a power saver tick still running")
+
+
+NET_SECONDS = 5.0
+"""How often the service looks for agents waiting on the network (NR1, :class:`NetPart`): one
+read while none does; the check itself runs at most every ``net_back.CHECK_SECONDS``."""
+
+
+def _in_a_net_worker(run: Callable[[], None]) -> None:
+    threading.Thread(target=run, name="net-back-tick", daemon=True).start()
+
+
+class NetPart:
+    """Agents left waiting by a network outage (NR1): ``net_back.tick_net_back``, which reads
+    whether any agent waits on a turn that failed on the network, checks then whether the API
+    can be found, and types each one's continue once it can. Its record (``dns`` in the
+    status, and ``host``, the API a stale outage remembers as not found) is what the menu bar's
+    *Flush DNS* shows for, and checks again after it. In a worker of its own, as power
+    saver's tick: typing into panes takes seconds, which would hold every other part."""
+
+    name = "net"
+    every = NET_SECONDS
+    first = 0.0
+
+    def __init__(
+        self,
+        tick: Callable[[], object] | None = None,
+        *,
+        start: Callable[[Callable[[], None]], None] = _in_a_net_worker,
+    ) -> None:
+        self._net_tick = tick
+        self._start_a_net_tick = start
+        self._net_idle = threading.Event()
+        self._net_idle.set()
+        self._net_health = PartHealth("ok", "no agent waits on the network")
+
+    def start_part(self) -> None:
+        return None
+
+    def tick_part(self) -> PartHealth:
+        if self._net_idle.is_set():  # only the host's thread starts one: no race to clear it
+            self._net_idle.clear()
+            try:
+                self._start_a_net_tick(self._net_tick_in_its_worker)
+            except Exception:
+                self._net_idle.set()
+                raise
+        return self._net_health
+
+    def _net_tick_in_its_worker(self) -> None:
+        try:
+            self._net_health = self._net_health_now()
+        except Exception as exc:  # the host's own catch is on its thread, not this one
+            _log.exception("the service's network check failed")
+            self._net_health = PartHealth("error", _said(exc))
+        finally:
+            self._net_idle.set()
+
+    def _net_health_now(self) -> PartHealth:
+        from aisquare.services import net_back
+
+        ticked = (self._net_tick or net_back.tick_net_back)()
+        if not isinstance(ticked, net_back.Ticked):
+            return PartHealth("ok", "ticked")
+        record = ticked.record
+        dns = record.state if record is not None and record.open else None
+        # The host a stale outage's words name, for the menu bar's flush to check again.
+        host = record.stale_host if record is not None and record.stale else None
+        extra = {"dns": dns, "host": host, "waiting": ticked.waiting}
+        return PartHealth("ok", ticked.said(), extra=extra)
+
+    def stop_part(self) -> None:
+        """Waits for a tick still running, at most :data:`POWER_SAVER_STOP_WAIT`."""
+        if not self._net_idle.wait(POWER_SAVER_STOP_WAIT):
+            _log.warning("the service stopped with a network tick still running")
 
 
 SWEEP_COMMAND = ("service", "sweep")
@@ -651,6 +780,8 @@ def default_parts() -> list[Part]:
         UsagePart(),
         NudgePart(),
         PowerSaverPart(),
+        NetPart(),
+        RevivePart(),
         SweepPart(),
         ShipPart(),
         TrayPart(),
@@ -1145,8 +1276,9 @@ def not_started(why: str, *, again: bool = False) -> str:
 def _spawn_service(command: Sequence[str], out: IO[bytes]) -> subprocess.Popen[bytes]:
     """The one place an rlx service process is started (``core.spawn.SEAMS``): ``command`` in
     a session of its own, so the terminal that started it can close, its output appended to
-    ``out`` (``service.log``), and without any agent's tracing identity: a service started from
-    an agent's pane hosts the home's work, not that agent's. The suite replaces this
+    ``out`` (``service.log``), and without any agent's tracing identity or marks: a service
+    started from an agent's pane hosts the home's work, not that agent's, and its menu bar is
+    the person's (``agent_marks.persons_env``). The suite replaces this
     (``tests/conftest.py::no_real_service``): a real one outlives the test that started it."""
     from aisquare.core import spawn
 
@@ -1157,7 +1289,7 @@ def _spawn_service(command: Sequence[str], out: IO[bytes]) -> subprocess.Popen[b
         stderr=subprocess.STDOUT,
         start_new_session=True,
         close_fds=True,
-        env=spawn.untraced_env(),
+        env=spawn.untraced_env(agent_marks.persons_env()),
     )
 
 
@@ -1454,6 +1586,7 @@ __all__ = [
     "Part",
     "PartHealth",
     "RemotePart",
+    "RevivePart",
     "ServiceError",
     "ServiceHost",
     "ServiceRemote",

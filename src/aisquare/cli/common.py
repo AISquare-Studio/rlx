@@ -19,7 +19,7 @@ from rich import box
 from rich.table import Table
 from rich.text import Text
 
-from aisquare.core import paths
+from aisquare.core import paths, pricing
 from aisquare.core import program as prog
 from aisquare.core.claude_accounts import format_reset as _format_reset
 from aisquare.core.config import AppConfig
@@ -48,6 +48,7 @@ from aisquare.models import (
 
 if TYPE_CHECKING:  # the ledger's model only, never loaded for another command
     from aisquare.core.agent_adapters.types import AgentAdapter, HookTrustLeft
+    from aisquare.services.memory_use import FactUse, MemoryReport
     from aisquare.services.token_ledger import SessionLedger
 
 
@@ -415,7 +416,8 @@ def _say_keys_still_live(owed: list[PendingRevocation]) -> None:
     from aisquare.services import destinations  # lazy: the explainability modules
 
     stdout_console().print(
-        f"  ⚠ {destinations.describe_owed(owed)} — {destinations.REVOKE_RETRY}", markup=False
+        f"  ⚠ {destinations.describe_owed(owed)} — {destinations.shell_revoke_retry()}",
+        markup=False,
     )
 
 
@@ -932,8 +934,8 @@ def emit_token_summary(summary: TokenSummary) -> None:
         console.print(f"{whose}prices as of {listed['as_of']}: {listed['source']}")
     if summary.unpriced_models:
         console.print(
-            f"⚠ {summary.unpriced_tokens:,} tokens on unpriced models "
-            f"({', '.join(summary.unpriced_models)}) are in the raw totals only"
+            f"⚠ {summary.unpriced_tokens:,} tokens on unpriced models are in the raw totals "
+            f"only: {', '.join(map(pricing.unpriced_name, summary.unpriced_models))}"
         )
     for note in sorted(set(summary.included_models.values())):
         names = sorted(name for name, said in summary.included_models.items() if said == note)
@@ -998,6 +1000,56 @@ def emit_token_ledger(rows: list[SessionLedger], summed: SessionLedger) -> None:
     console.print(
         "INPUT is every request's input summed (fresh + cache write + cache read); "
         "WAKES is wakes/no-action wakes. Every field: --json",
+        style="dim",
+    )
+
+
+def emit_memory_use(report: MemoryReport, *, unused: bool, limit: int) -> None:
+    """Render ``metrics memory``: the report whole under ``--json``; else a line per account
+    and a table of the facts. Names and counts only, never a fact's text."""
+    if get_state().json_output:
+        typer.echo(report.model_dump_json())
+        return
+    console = stdout_console()
+    if not report.facts:
+        console.print("No agent here has saved a memory for this scope.")
+        return
+    since = report.since.astimezone().strftime("%d %b %Y %H:%M") if report.since else None
+    console.print(f"Counted since {since}." if since else "Nothing counted yet.")
+    accounts: dict[int | None, list[FactUse]] = {}
+    for fact in report.facts:
+        accounts.setdefault(fact.account_slot, []).append(fact)
+    for slot, facts in sorted(accounts.items(), key=lambda item: (item[0] is None, item[0] or 0)):
+        opened = sum(fact.opened > 0 for fact in facts)
+        whose = f"account {slot}" if slot is not None else "shared by every account"
+        count = f"{len(facts)} fact" + ("" if len(facts) == 1 else "s")
+        console.print(f"  {whose}: {count}, {opened} opened, {len(facts) - opened} not")
+    shown = [fact for fact in report.facts if not unused or not fact.opened]
+    if not shown:
+        console.print("Every fact has been opened.")
+        return
+    table = Table(show_header=True, header_style="bold", box=box.SIMPLE_HEAD)
+    for column in ("OPENED", "OTHERS"):
+        table.add_column(column, justify="right", no_wrap=True)
+    for column in ("LAST", "EDITED", "ACCT"):
+        table.add_column(column, no_wrap=True)
+    table.add_column("FACT", overflow="fold")  # whole, however narrow: it names the file
+    table.add_column("ROLES")
+    for fact in shown[:limit]:
+        table.add_row(
+            str(fact.opened),
+            str(fact.sessions),
+            f"{fact.last_opened.astimezone():%d %b}" if fact.last_opened else "—",
+            f"{fact.last_edited.astimezone():%d %b}",
+            str(fact.account_slot) if fact.account_slot is not None else "all",
+            fact.fact.stem,
+            ", ".join(fact.roles),
+        )
+    console.print(table)
+    more = len(shown) - limit
+    console.print(
+        "OTHERS: sessions that opened it and did not write it. LAST: last opened."
+        + (f" {more} more: --limit {len(shown)}." if more > 0 else ""),
         style="dim",
     )
 

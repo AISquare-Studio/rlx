@@ -375,7 +375,9 @@ def keep_current_model(routed: Routed) -> list[str]:
     said, when nothing names one, so its line comes once; one when it could not, which never
     stops the launch. A settings.json that is a link is not the slot's to write
     (``claude_sharing.allow_rules``): its line names the file the link points to and what to
-    change there, at every launch until it is changed, as the Doctor's row does."""
+    change there, at every launch until it is changed, as the Doctor's row does. One that is
+    not valid JSON (or no object) is never rewritten: where the marker named a retired id, its
+    line says the marker records the replacement and that file was not rewritten, and why."""
     from aisquare.core import atomic, claude_sharing
 
     if not routed.provider.spec.retired:
@@ -404,7 +406,13 @@ def keep_current_model(routed: Routed) -> list[str]:
             f"{routed.name} still names a model Kimi retired, not rewritten ({exc}): the "
             f"session runs {runs}, and a subagent pinned to the old id may fail"
         ]
-    recorded = "the slot records it now" if linked is None else "the slot's own record says so now"
+    unread = _settings_unread(account) if found is None and named else None
+    if unread is not None:
+        recorded = f"the slot's marker records it now, but {unread}, so it was not rewritten"
+    elif linked is None:
+        recorded = "the slot records it now"
+    else:
+        recorded = "the slot's own record says so now"
     notes = [
         f"{routed.name}: {claude_kimi.retired_said(model, now=runs)}; {recorded}"
         for model in dict.fromkeys(named)
@@ -412,6 +420,22 @@ def keep_current_model(routed: Routed) -> list[str]:
     if linked is not None:
         notes.append(linked_retired_said(routed.name, linked, runs))
     return notes
+
+
+def _settings_unread(account: ClaudeAccount) -> str | None:
+    """Why ``account``'s ``settings.json`` does not read as a JSON object (``its settings.json
+    (<path>) is not valid JSON``), where it is there and does not; ``None`` where it reads, or
+    is not there."""
+    from aisquare.core import claude_sharing
+
+    path = account.config_dir / claude_provider.SETTINGS_NAME
+    if not path.exists():
+        return None
+    try:
+        claude_sharing.read_settings(path, f"its settings.json ({path})")
+    except claude_sharing.SharingError as exc:
+        return str(exc)
+    return None
 
 
 def linked_retired_said(name: str, found: claude_provider.RetiredSettings, runs: str) -> str:

@@ -92,6 +92,7 @@ def test_a_switch_onto_another_account_resumes_the_same_session_with_the_prompt_
     the replacement on the account with room, resuming the transcript the session began on
     the other one: its window carries the switch, and the row, the board session and a later
     restart all go on naming that session and that transcript."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=95, personal=10)
     agent, transcript = _on_slot_two_with_a_transcript(project, tmp_path)
     assert ACCOUNT_PROMPT_OFF in _window_env(tmux, 0).items(), "a first start carries it too"
@@ -133,6 +134,7 @@ def test_a_restart_onto_another_account_resumes_the_same_session_with_the_prompt
 ) -> None:
     """``fleet restart --account``, a take-over onto another slot of the same agent: the
     resume of the other account's session carries the switch, and keeps its id."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     _two_slots_with_usage(monkeypatch, work=10, personal=10)
     agent, transcript = _on_slot_two_with_a_transcript(project, tmp_path)
 

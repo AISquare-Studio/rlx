@@ -812,7 +812,10 @@ def _fleet_model_status(selected: agent_launch.ResolvedAgent, role: str) -> dict
         args = fleet_extra_args(selected.adapter, settings.extra_args, settings.agent_args)
         row["agent_args"] = args
         arguments = agent_launch.prepare_arguments(selected, [*selected.profile.args, *args])
-        resolution = agent_launch.launch_model_for(selected, role, arguments, env_pins=False)
+        # What a fleet spawn resolves before its account, and so its home, is chosen.
+        resolution = agent_launch.launch_model_for(
+            selected, role, arguments, env_pins=False, any_home=True
+        )
         runs, why = fleet.spawn_choice(role, agent=selected.adapter.id)
         row.update(
             resolves_to=runs.model or "",
@@ -1193,9 +1196,10 @@ def bind(
         str | None,
         typer.Option(
             "--account",
-            help="Account this role launches under, one of its agent's own (Claude Code or "
-            "Codex): a slot, alias or email (see `rlx accounts`). Wins over the "
-            "agent's home in --env (CLAUDE_CONFIG_DIR, CODEX_HOME).",
+            help="Account this role launches under, one of its agent's own "
+            f"({claude_accounts_core.account_agents_named()}): a slot, alias or email (see "
+            "`rlx accounts`). Wins over the agent's home in --env "
+            f"({claude_accounts_core.account_homes_named()}).",
             metavar="ACCOUNT",
         ),
     ] = None,
@@ -1419,7 +1423,13 @@ def log(
         return
     console = stdout_console()
     for event in events:
-        who = team_service.short_id(event.session_id) if event.session_id else "cli"
+        who = (
+            team_service.RLX_AUTHOR
+            if team_service.written_by_rlx(event)
+            else team_service.short_id(event.session_id)
+            if event.session_id
+            else "cli"
+        )
         console.print(
             f"{local_time(event.created_at):%H:%M} {who} {event.kind}: {event.text}",
             markup=False,
@@ -1470,7 +1480,7 @@ def show(
 ) -> None:
     """Print one board event in full: what a one-line update points at.
 
-    Agents read each board event as one short line ending in ``aisquare team show <seq>``
+    Agents read each board event as one short line ending in ``rlx team show <seq>``
     when there is more; this prints the rest: who wrote it, who caused it, the task, the
     addressee, its details and the whole text.
     """
@@ -1494,7 +1504,13 @@ def show(
     who = (
         f"{author.label or '-'} ({author.role}) · session {team_service.short_id(author.id)}"
         if author is not None
-        else (f"session {team_service.short_id(event.session_id)}" if event.session_id else "cli")
+        else (
+            f"session {team_service.short_id(event.session_id)}"
+            if event.session_id
+            else team_service.RLX_AUTHOR
+            if team_service.written_by_rlx(event)
+            else "cli"
+        )
     )
     task = shown.task
     lines = [

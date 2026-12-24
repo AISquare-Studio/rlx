@@ -30,6 +30,7 @@ plain_project = fleet_suite.plain_project
 def test_a_restart_starts_a_plain_agent_at_its_projects_root_not_its_recorded_folder(
     tmux: FakeTmux, claude_on_path: Path, plain_project: ProjectInfo, tmp_path: Path
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     agent = fleet_service.spawn(plain_project, "coder", worktree=False).agent
     assert Path(agent.cwd) == plain_project.root
     elsewhere = tmp_path / "where-the-root-was"

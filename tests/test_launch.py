@@ -26,7 +26,9 @@ from aisquare.core.config import (
     AppConfig,
     FleetRoleSettings,
     save_config,
+    split_tool_list,
 )
+from aisquare.core.kill_guard import DENY_RULES
 from aisquare.core.orchestrator import team_project
 from aisquare.core.store import ContextStore, store_session
 from aisquare.models import FleetAgent, LaunchSpec
@@ -1612,7 +1614,7 @@ def _one_deny(argv: list[str]) -> set[str]:
     """The names of the ONE ``--disallowedTools`` token ``argv`` holds."""
     tokens = [arg for arg in argv if arg.startswith(("--disallowedTools", "--disallowed-tools"))]
     assert len(tokens) == 1, argv
-    return set(tokens[0].partition("=")[2].split())
+    return set(split_tool_list(tokens[0].partition("=")[2]))
 
 
 def test_a_reviewer_launched_by_hand_is_denied_the_tools_that_edit(
@@ -1642,7 +1644,13 @@ def test_a_reviewer_restarted_from_a_spec_0_8_2_recorded_gets_one_token(
 ) -> None:
     """A restart replays the spec's arguments, and 0.8.2 recorded its default deny there."""
     assert runner.invoke(app, ["launch", "reviewer", *REVIEWER_ARGS]).exit_code == 0
-    assert _one_deny(spy["argv"]) == {"Edit", "Write", "NotebookEdit", *FLEET_DENY_TOOLS}
+    assert _one_deny(spy["argv"]) == {
+        "Edit",
+        "Write",
+        "NotebookEdit",
+        *FLEET_DENY_TOOLS,
+        *DENY_RULES,  # every fleet agent's since 0.10.6 (PK1)
+    }
 
 
 def test_allow_tools_gives_edit_back_but_never_against_a_deny_on_the_line(

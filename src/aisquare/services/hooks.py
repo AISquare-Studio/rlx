@@ -28,7 +28,7 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -48,11 +48,16 @@ from aisquare.core import (
 from aisquare.core import program as prog
 from aisquare.core import spawn as spawn_core
 from aisquare.core.config import AccountsSettings, load_config
-from aisquare.core.injection import build_block, without_loaded_preferences
+from aisquare.core.injection import (
+    PREFERENCES_CAP,
+    build_block,
+    for_role,
+    without_loaded_preferences,
+)
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.workspace import active_project
 from aisquare.models import ClaudeAccount, FleetAgent, FleetAgentStatus, ProjectInfo, TeamSession
-from aisquare.services import auto_mode, ci_augment, model_memory, quiet_compact
+from aisquare.services import auto_mode, ci_augment, ci_client, model_memory, quiet_compact
 from aisquare.services import claude_accounts as claude_accounts_service
 from aisquare.services import code as code_service
 from aisquare.services import explainability as explainability_service
@@ -136,6 +141,7 @@ def session_start_context(
         project = active_project(store, cwd)
         # Your week's own agent is given what the app listed and no more (``services.share.maker``).
         entries = [] if paths.in_your_week(cwd) else store.entries(project_id=project.id)
+        entries = for_role(entries, orchestrator.env_role())
         recorded = project_service.tracked(store, project)
         stored = store.get_project(project.id) is not None
     # Not what the agent loads itself: a CLAUDE.md section `agents connect` imported rode
@@ -144,7 +150,7 @@ def session_start_context(
         home = config_dir or adapter.config_dir(agents_core.home(), os.environ)
         entries = without_loaded_preferences(entries, adapter.instruction_files(home, cwd))
     _refresh_code_index(project)
-    block = build_block(entries, project) if entries else ""
+    block = build_block(entries, project, room=PREFERENCES_CAP) if entries else ""
     team_block = (
         team_service.hook_session_start(
             session_id,
@@ -156,7 +162,8 @@ def session_start_context(
             agent=agent,
             native_session_id=native_session_id,
             account=account,
-            reserve=len(block) + 2 if block else 0,
+            reserve=(team_service.hook_size(block) + 2 if block else 0)
+            + (_ci_instruction_size(session_id) if recorded else 0),
         )
         if session_id
         else ""
@@ -170,18 +177,38 @@ def session_start_context(
     # the agent is about to do, and the part it should weigh least. Not in a
     # directory nobody added while capture is off: its row would be a turn
     # tied to a project that does not exist.
+    least = "\n\n".join(part for part in (block, _REQUIREMENTS_BLOCK.sub("", team_block)) if part)
     instruction, retrieved = (
-        _session_start_ci(project, session_id, cwd, began=began, stored=stored)
+        _session_start_ci(
+            project,
+            session_id,
+            cwd,
+            began=began,
+            stored=stored,
+            room=team_service.HOOK_OUTPUT_CAP - team_service.hook_size(least) - 8,
+        )
         if recorded
         else ("", "")
     )
     joined = "\n\n".join(part for part in (block, team_block, instruction, retrieved) if part)
-    if len(joined) > team_service.HOOK_OUTPUT_CAP:
+    if team_service.hook_size(joined) >= team_service.HOOK_OUTPUT_CAP:
         # The CI parts come after the board and were not known when the requirements
         # block was sized: if the whole goes over the cap, the block goes, rather than
-        # Claude Code cutting the tail. The board and the rest stay as main had them.
+        # Claude Code showing a preview of it all. The board and the rest stay.
         joined = _REQUIREMENTS_BLOCK.sub("", joined)
     return joined
+
+
+def _ci_instruction_size(session_id: str) -> int:
+    """What the recall tool's standing instruction may take after the board, set aside before
+    the board is sized: nothing while the experiment is off, and never a raise. The switch
+    alone is asked: whether the server lists the tool is a request, made once, after."""
+    try:
+        if not ci_client.enabled():
+            return 0
+        return team_service.hook_size(ci_augment.instruction_for(session_id)) + 2
+    except Exception:
+        return 0
 
 
 #: The session start's requirements block (``briefs.session_requirements``), whole.
@@ -214,6 +241,26 @@ def _observe(
         )
 
 
+def observe_stop(
+    session_id: str,
+    agent: str,
+    native_session_id: str | None,
+    transcript_path: str | None,
+    account: str | None,
+) -> None:
+    """What a ``Stop`` handed of its session, for its row's launch record, as a start or a
+    prompt hands it (:func:`_observe`): an agent that names its transcript only at its turn's
+    end (Kimi Code's ``Stop``, whose ``transcript_path`` its start and prompt never carry)
+    has it recorded there too, so a restart resumes it. Merged with what the record holds
+    (``core.launch_seal``): nothing an earlier hook said is lost. The board session takes it
+    too where it names none (``team.hook_transcript``): Remote's Transcript tab, its
+    needs-you scan and ``metrics ledger`` read it there. Never raises."""
+    if transcript_path:
+        _observe(session_id, agent, native_session_id, transcript_path, account)
+        with suppress(Exception):
+            team_service.hook_transcript(session_id, transcript_path)
+
+
 def _home_of(agent: str) -> str | None:
     """The config dir this hook's agent runs under, as its launch exported it."""
     from aisquare.core.agent_adapters import recorded_adapter
@@ -230,8 +277,13 @@ def _session_start_ci(
     *,
     began: datetime,
     stored: bool,
+    room: int,
 ) -> tuple[str, str]:
     """Consult CI at session start and RECORD the outcome; never raises.
+
+    What it retrieved is left out, and recorded as not injected, when it does not fit the
+    ``room`` the board left: over Claude Code's limit the agent would be shown a 2 KB preview
+    in place of it and the board both.
 
     The row is closed at creation — a session start is a call, not a turn.
     Nothing is written while the experiment is off or unconfigured: those
@@ -255,6 +307,13 @@ def _session_start_ci(
         )
         if not augmentation.configured:
             return "", ""
+        instruction = ""
+        if session_id and augmentation.descriptor and augmentation.descriptor.mcp_pull:
+            instruction = ci_augment.instruction_for(session_id)
+        used = team_service.hook_size(instruction) + team_service.hook_size(augmentation.block)
+        if augmentation.block and augmentation.rendered and used > room:
+            left_out = replace(augmentation.rendered, injected_chars=0, truncated=True)
+            augmentation = replace(augmentation, block="", rendered=left_out)
         if not stored:
             with store_session() as store:
                 project_service.capture(store, project)
@@ -263,9 +322,6 @@ def _session_start_ci(
             insights.record_turn(
                 augmentation.join_facts(session_id), session_id=session_id, project_id=project.id
             )
-        instruction = ""
-        if session_id and augmentation.descriptor and augmentation.descriptor.mcp_pull:
-            instruction = ci_augment.instruction_for(session_id)
         return instruction, augmentation.block
     except Exception:  # the experiment may never cost a session its context
         return "", ""
@@ -545,8 +601,15 @@ def turn_failed(
         return
     if notice is None and (error or "").strip() == "rate_limit":
         # A Kimi-backed slot's quota names no time: its reading on record does, once, for the
-        # plan and the board alike. An Ergo slot's throttle lifts a minute on.
-        notice = _provider_notice(session_id, message)
+        # plan and the board alike. An Ergo slot's throttle lifts a minute on. Words that name
+        # no window are read off the session's own transcript, its newest turn's error (Kimi
+        # Code's wire.jsonl); a wire that names none either leaves the window the slot's usage
+        # shows spent, or a short mark.
+        notice = (
+            _provider_notice(session_id, message)
+            or _transcript_notice(agent, transcript_path)
+            or _unnamed_notice(session_id, agent)
+        )
     plan = _plan_hand_over(session_id, error=error, message=message, notice=notice)
     if plan is not None and plan.go and not hand_over:
         plan = _HandOverPlan(plan.agent, go=False)
@@ -596,7 +659,19 @@ def _provider_notice(
 
     if claude_kimi.limit_window(message) is None and claude_ergo.limit_window(message) is None:
         return None
+    slot, whose = _limited_slot(session_id)
+    # On the hook's own clock, as `_plan_hand_over` weighs the reset against it.
+    return claude_accounts_service.provider_limit_notice(
+        slot, message, now=datetime.now(tz=UTC), agent=whose
+    )
+
+
+def _limited_slot(session_id: str) -> tuple[int | None, str | None]:
+    """The slot the session runs on and whose it is, as :func:`_plan_hand_over` marks it: the
+    fleet row's agent, else the session's (another agent may hold the same number). Best
+    effort: ``(None, None)`` when the store cannot be read."""
     slot: int | None = None
+    whose: str | None = None
     with contextlib.suppress(sqlite3.Error), store_session() as store:
         session = store.get_session(session_id)
         if session is not None:
@@ -604,8 +679,44 @@ def _provider_notice(
             slot = claude_accounts_service.leaving_slot(
                 agent.account_slot if agent is not None else None, session.account
             )
-    # On the hook's own clock, as `_plan_hand_over` weighs the reset against it.
-    return claude_accounts_service.provider_limit_notice(slot, message, now=datetime.now(tz=UTC))
+            whose = (agent.agent if agent is not None else None) or session.agent
+    return slot, whose
+
+
+def _unnamed_notice(session_id: str, agent: str | None) -> claude_accounts_core.LimitNotice | None:
+    """A ``rate_limit`` neither its words nor its transcript put a window to, on an agent whose
+    limits come from its errors (``AgentAccounts.limits_from_errors``: Kimi Code's): the
+    window the slot's usage shows spent, else a short mark
+    (``claude_accounts.unnamed_limit_notice``), so the slot is marked all the same. ``None``
+    for every other agent, without a store read (Claude Code's message names its reset)."""
+    try:
+        if not agent or not claude_accounts_core.kind(agent).limits_from_errors:
+            return None
+    except ValueError:
+        return None
+    slot, whose = _limited_slot(session_id)
+    try:
+        return claude_accounts_service.unnamed_limit_notice(
+            slot, agent=whose or agent, now=datetime.now(tz=UTC)
+        )
+    except Exception:  # a hook never fails on a mark it could not make
+        return None
+
+
+def _transcript_notice(
+    agent: str | None, transcript_path: str | None
+) -> claude_accounts_core.LimitNotice | None:
+    """The usage limit ``agent``'s reader finds at the end of the session's transcript
+    (``AgentAccounts.limit_from_transcript``): Kimi Code's, a ``turn.ended`` its quota failed;
+    ``None`` for every agent that reports its limit in the hook itself (Claude Code's always
+    reads none) and for an agent with no slots or no transcript. Best effort: a transcript that
+    cannot be read is no limit."""
+    if not agent or not transcript_path:
+        return None
+    try:
+        return claude_accounts_core.kind(agent).limit_from_transcript(Path(transcript_path))
+    except Exception:
+        return None
 
 
 @dataclass(frozen=True)

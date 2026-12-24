@@ -49,7 +49,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType, ModuleType
-from typing import Any, Literal, NoReturn, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, TypeVar
 
 from aisquare.core import agents as agent_core
 from aisquare.core import (
@@ -61,6 +61,7 @@ from aisquare.core import (
     harness,
     launch_seal,
     login_session,
+    netcheck,
     orchestrator,
     paths,
     personas,
@@ -82,6 +83,8 @@ from aisquare.core.agent_adapters import (
     adapters,
     get_adapter,
     recorded_adapter,
+    requested_adapter,
+    switch_environment,
 )
 from aisquare.core.agent_adapters.native_models import configured as configured_models
 from aisquare.core.agent_adapters.types import (
@@ -110,7 +113,7 @@ from aisquare.core.config import (
     replacing_the_former_reviewer_default_first,
 )
 from aisquare.core.ids import new_agent_id
-from aisquare.core.locking import holding
+from aisquare.core.locking import acquire, holding, open_lock_file
 from aisquare.core.places import APP_SETTINGS
 from aisquare.core.process_table import PaneProcesses
 from aisquare.core.spawn import TMP_KEY_ENV, git_env, untraced_env
@@ -167,6 +170,7 @@ from aisquare.services import (
     agent_tmp,
     auto_mode,
     autostop,
+    come_back,
     delivery,
     explainability_ops,
     handoff,
@@ -174,6 +178,8 @@ from aisquare.services import (
     manager_seat,
     model_memory,
     pane_idle,
+    quit_words,
+    revive,
     suspended,
 )
 from aisquare.services import claude_accounts as claude_accounts_service
@@ -192,6 +198,9 @@ from aisquare.services.delivery import pane_write as pane_write
 from aisquare.services.delivery import pane_writes as pane_writes
 from aisquare.services.delivery import pasted_unsent as pasted_unsent
 from aisquare.services.delivery import prompt_typed_json as prompt_typed_json
+
+if TYPE_CHECKING:
+    from aisquare.services.net_back import NetRead
 
 FLEET_ROLES: tuple[str, ...] = ("manager", "coder", "tester", "reviewer", "validator", "ui-tester")
 """The fleet's own roles (§3.3). Any harness or ``team bind`` role is accepted too."""
@@ -333,6 +342,16 @@ class NoSuchAgent(FleetError):
     """No live agent with that label in this project."""
 
 
+class RevivesHeld(FleetError):
+    """A revive's start (``spawned_by`` :data:`revive.ACTOR <aisquare.services.revive.ACTOR>`)
+    while revives are held (``revive.held_now``): a shutdown or rlx's quit is taking the agents
+    down. Nothing was started; ``why`` is the hold's."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(f"not brought back: {why}")
+        self.why = why
+
+
 class CapacityRefused(FleetError):
     """A spawn the machine has no room for (#283): ``code`` says which limit.
 
@@ -401,6 +420,18 @@ class EndedMeanwhile(NoSuchAgent):
     Still a :class:`NoSuchAgent` to ``shutdown``, which reads it as a row that went away;
     :func:`bulk` must not read it as an agent it left alone (review of #266, round 3).
     """
+
+
+class ExitHeld(FleetError):
+    """A stop typed no exit command into the agent's pane, and killed nothing, because its
+    input box holds what the exit command would join or run (:func:`_exit_held`): a draft, or
+    Claude Code's shell mode, at any height; or rlx cannot read where it would go, no input box
+    found on its screen. Its message says what and the way on ("send or clear it, then try
+    again": the stop, the pause, the restart or the switch that held; ``--force`` where rlx
+    cannot read the box); the row stays live. Every stop that is not ``--force`` holds so, the
+    owner's and the automatic ones (pause, restart, a hand-over, ``shutdown``) alike: the
+    owner's unsent words are never typed over, and no window is killed in place of the exit
+    while they may stand (GS1's review, rounds 3 and 5)."""
 
 
 class FleetInterrupted(FleetError):
@@ -544,6 +575,7 @@ def type_then_enter(
     label: str,
     *,
     press: str,
+    agent: str | None,
     done: str = "typed into its pane at its prompt",
     what: str = "the text",
     origin: str | None = None,
@@ -555,15 +587,18 @@ def type_then_enter(
     of its own, as Codex takes keys that arrive in one burst for a paste and keeps the Enter
     in it as text (:meth:`PlacedPane.type_line`). The fleet's own text goes through
     :meth:`PlacedPane.deliver_typed`, without its control characters. ``origin`` leaves the
-    marker its turn is recorded by (``core.prompt_origin``). ``dialog`` reads the screen right
-    before the Enter (``services.captain.screen.typing_refused``, TL1): a dialog that came up as
-    the text went in, and no Enter is pressed (``TellResult.dialog``)."""
+    marker its turn is recorded by (``core.prompt_origin``). ``agent`` is the pane's, as its
+    launch record says: a line it takes as its own command is refused
+    (``delivery.TypedCommand``), nothing typed. ``dialog`` reads the screen right before the
+    Enter (``services.captain.screen.typing_refused``, TL1): a dialog that came up as the text
+    went in, and no Enter is pressed (``TellResult.dialog``)."""
     return delivery.type_then_enter(
         server,
         pane_id,
         text,
         label,
         press=press,
+        agent=agent,
         done=done,
         what=what,
         gap=_KEY_GAP,
@@ -760,6 +795,10 @@ class ShutdownReport:
     that the rest of the fleet was left as it was. Rows before it are ended and
     their claims released, committed row by row, so the report is owed even
     then — it travels on :class:`FleetInterrupted` (round 5)."""
+    coming_back: bool = False
+    """The agents it ends come back (``shutdown``'s ``coming_back``), so no claim of theirs is
+    released, and no exit announced: offered to the board, the task of an agent that returns to
+    it went to another."""
     late_scan_failed: str | None = None
     """Why the final re-read of live rows did not happen (a store that refused).
     A scan that did not run cannot vouch for anything, so every project in the
@@ -1028,6 +1067,11 @@ class PlacedPane:
         Code's folder-trust question is read off (``claude_sharing.shows_trust_prompt``)."""
         return list(self.server().capture(self.pane_id).lines)
 
+    def history(self, rows: int) -> list[str]:
+        """Up to ``rows`` rows above its screen, then the screen, each with its escapes, in one
+        frame (``TmuxServer.capture_history``): what :func:`peek` reads."""
+        return list(self.server().capture_history(self.pane_id, history=rows).lines)
+
     def kill(self) -> None:
         self.server().kill_window(self.pane_id)
 
@@ -1035,6 +1079,18 @@ class PlacedPane:
         """Send the one tmux ``key`` (``Escape``), no text: a dialog's own key
         (:func:`_dismissed`). Raises ``TmuxError`` as the tmux call does."""
         self.server().send_keys(self.pane_id, key)
+
+    def start_command(self) -> str:
+        """The command tmux started in it (``#{pane_start_command}``). Raises ``TmuxError`` as
+        the tmux call does."""
+        return self.server().run(
+            "display-message", "-p", "-t", self.pane_id, "#{pane_start_command}"
+        )
+
+    def erase(self, typed: str) -> None:
+        """Take back ``typed``, read unsent in the agent's input box, one Backspace for each
+        character (:func:`undo_a_cut_off_stop`). Raises ``TmuxError`` as the tmux call does."""
+        self.server().send_keys(self.pane_id, *["BSpace"] * len(typed))
 
     def name_window(self, name: str) -> None:
         """Name this pane's window ``name`` (:func:`relabel`). Raises ``TmuxError`` as the
@@ -1066,6 +1122,7 @@ class PlacedPane:
         press: str,
         acked: Callable[[], bool] | None,
         reads_box: bool,
+        agent: str | None,
         done: str = "typed into its pane at its prompt",
         what: str = "the text",
         guard: float | None = None,
@@ -1075,19 +1132,31 @@ class PlacedPane:
         gap: float = _KEY_GAP,
         ours: tuple[str, ...] = (),
         dialog: delivery.DialogRead | None,
+        paste: bool = True,
+        chips: bool = True,
+        ack_grace: float = 0.0,
+        claude_box: bool,
     ) -> delivery.Delivered:
         """``delivery.deliver_typed`` into this pane, the one door's acknowledged way: ``text``
         without its control characters (:func:`_typeable`), its Enter ``gap`` after the text is
         in, a key of its own: :data:`_KEY_GAP` unless the caller knows the agent takes a
         quicker one (:func:`_enter_gap`). ``origin`` leaves the marker the turn it starts is
-        recorded by (``core.prompt_origin``), whichever agent runs here. ``ours``, the other
-        words the same delivery was typed as, sent and not typed again when left in the box.
+        recorded by (``core.prompt_origin``), whichever agent runs here, and ``agent`` is that
+        agent as its launch record says: a line it takes as its own command is refused
+        (``delivery.TypedCommand``), nothing typed. ``ours``, the other words the same
+        delivery was typed as, sent and not typed again when left in the box; ``paste=False``,
+        only that: a box holding none of them is typed nothing. ``chips=False``: none of them is
+        ever a paste chip (``delivery.holds``).
 
         ``dialog``, which every caller names (:func:`_dialog_reader`: the pane's own agent's
         ``typing_refused``), is asked right before the paste: a dialog on the screen and
         nothing is typed, its Enter never answering it for the person (TL1); and with the text
         before each Enter. ``None`` only
-        where the caller has read the screen itself as closely and says so."""
+        where the caller has read the screen itself as closely and says so.
+
+        ``claude_box``, which every caller names too (:func:`claude_box_of`): whether the pane
+        runs Claude Code, whose input box the draft guard reads; any other agent's pane is
+        asked the typing lease alone (``delivery.draft_guard``)."""
         return delivery.deliver_typed(
             self.server(),
             self.pane_id,
@@ -1098,6 +1167,7 @@ class PlacedPane:
             reads_box=reads_box,
             sleep=_sleep,
             monotonic=_monotonic,
+            agent=agent,
             done=done,
             what=what,
             guard=guard,
@@ -1107,9 +1177,13 @@ class PlacedPane:
             origin=origin,
             ours=tuple(_typeable(one) for one in ours),
             dialog=dialog,
+            may_paste=paste,
+            chips=chips,
+            ack_grace=ack_grace,
+            claude_box=claude_box,
         )
 
-    def type_line(self, text: str, *, command: bool = False) -> None:
+    def type_line(self, text: str, *, agent: str | None, command: bool = False) -> None:
         """Type ``text`` at the agent's prompt and submit it: how the fleet types every line.
 
         The text goes in as one bracketed paste, a line break in it part of the message — a
@@ -1122,10 +1196,10 @@ class PlacedPane:
         """
         srv = self.server()
         text = _typeable(text)
-        if command:
+        if command:  # its agent's own exit command (`exit_command_for`), keyed as typed
             srv.send_literal(self.pane_id, text)
         else:
-            srv.paste(self.pane_id, text)
+            delivery.paste(srv, self.pane_id, text, agent=agent)
         _sleep(_KEY_GAP)
         srv.send_keys(self.pane_id, "Enter")
 
@@ -2908,6 +2982,7 @@ def _worktree_for(
     refuse_if_taken: Callable[[], None] | None,
     own: Path | None,
     own_branch: str | None,
+    own_left: LeftOn | None = None,
     common: Path,
     start_point: str | None = None,
 ) -> Path:
@@ -2940,8 +3015,9 @@ def _worktree_for(
     worked on (review of #203, final round, FLEET-2).
 
     A tree ``own`` names that is gone is made again on ``own_branch``, the branch its row
-    recorded it on, or refused when there is none or it is gone (:func:`_remake_worktree`):
-    never made anew from the main checkout's HEAD, without the agent's commits.
+    recorded it on, or the commit it was left on (``own_left``), or refused when neither is
+    there (:func:`_remake_worktree`): never made anew from the main checkout's HEAD, without
+    the agent's commits.
 
     ``refuse_if_taken`` reaches :func:`_reuse_worktree`, which asks it once more
     before switching branches; a tree this call CREATES cannot be another
@@ -2953,7 +3029,7 @@ def _worktree_for(
     which it was taken in.
     """
     if own is not None and not own.exists():
-        return _remake_worktree(root, own, own_branch, notes)
+        return _remake_worktree(root, own, own_branch, own_left, notes)
     path = _tree_path(root, worktree_dir, label, own)
     if path.exists():
         if start_point is not None:
@@ -3025,10 +3101,17 @@ def _branch_exists(root: Path, branch: str) -> bool:
 
 
 def _add_worktree(
-    root: Path, path: Path, branch: str, *, new: bool = False, start_point: str | None = None
+    root: Path,
+    path: Path,
+    branch: str,
+    *,
+    new: bool = False,
+    start_point: str | None = None,
+    detach: bool = False,
 ) -> None:
     """``git worktree add`` at ``path`` on ``branch`` — a new one when ``new``, cut at
-    ``start_point`` (a fork's, :func:`_worktree_for`) or else at HEAD.
+    ``start_point`` (a fork's, :func:`_worktree_for`) or else at HEAD; or with ``detach``,
+    on the commit ``branch`` names, on no branch.
 
     A worktree whose directory was deleted by hand stays registered and blocks ``add`` at
     the same path, and holds its branch from any other tree; ``git worktree prune`` is
@@ -3038,6 +3121,8 @@ def _add_worktree(
     _git(root, "worktree", "prune")
     if new:
         _git_ok(root, "worktree", "add", str(path), "-b", branch, *filter(None, [start_point]))
+    elif detach:
+        _git_ok(root, "worktree", "add", "--detach", str(path), branch)
     else:
         _git_ok(root, "worktree", "add", str(path), branch)
 
@@ -3162,14 +3247,114 @@ def _in_its_recorded_tree(placement: Placement) -> FleetAgent:
     return placement.row
 
 
+LEFT_ON = "fleet-left:"
+"""The prefix of the store meta key that holds, by row id, where an agent's worktree was left:
+``{"commit", "detached", "under_way", "at"}`` (:class:`LeftOn`, :func:`_record_the_branch`)."""
+_COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+_OPERATIONS = {
+    "rebase-merge": "rebase",
+    "rebase-apply/applying": "git am",
+    "rebase-apply": "rebase",
+    "BISECT_START": "bisect",
+    "MERGE_HEAD": "merge",
+    "MERGE_AUTOSTASH": "merge",
+    "CHERRY_PICK_HEAD": "cherry-pick",
+    "REVERT_HEAD": "revert",
+    "sequencer": "cherry-pick",
+}
+"""What git is in the middle of in a worktree, by the state file or folder it keeps there."""
+_SET_ASIDE = ("rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH")
+"""Where one of them keeps the uncommitted changes it began with (``--autostash``): no status
+shows them and no ref holds them."""
+
+
+@dataclass(frozen=True)
+class LeftOn:
+    """Where an agent's worktree stood when it was last asked: at stop, and at reap."""
+
+    commit: str
+    """The commit it was on; in the middle of a rebase or a bisect, the one that began at."""
+    detached: bool
+    """On no branch: a reviewer or a tester that checked out the commit it was to look at."""
+    under_way: str | None = None
+    """What git was in the middle of there (:data:`_OPERATIONS`)."""
+    at: str | None = None
+    """The commit its HEAD was on: in the middle of a rebase or a bisect, none it chose."""
+
+    @property
+    def said(self) -> str:
+        """``commit``, in words."""
+        moved = self.under_way is not None and self.at != self.commit
+        return f"the commit its {self.under_way} began at" if moved else "the commit it was on"
+
+
+@dataclass(frozen=True)
+class _UnderWay:
+    """What git is in the middle of in a worktree (:func:`_under_way`)."""
+
+    what: str
+    set_aside: bool
+    """Whether it holds the uncommitted changes it began with."""
+    branch: str | None = None
+    """The branch a rebase or a bisect began on, its HEAD detached from it since."""
+    commit: str | None = None
+    """The commit one began at."""
+
+
+def _under_way(tree: Path) -> _UnderWay | None:
+    """What git is in the middle of in ``tree``, as its state files say; ``None`` for nothing.
+
+    Raises :class:`FleetError` when git cannot say where they are, and ``OSError`` for one that
+    cannot be looked at."""
+    asked = _git(tree, "rev-parse", "--absolute-git-dir")
+    if asked.returncode != 0:
+        raise FleetError(f"git could not say where it keeps the state of {tree}")
+    state = Path(asked.stdout.strip())
+    what = next((said for name, said in _OPERATIONS.items() if _there(state / name)), None)
+    if what is None:
+        return None
+    branch = commit = None
+    if what == "rebase":
+        for kept in (state / "rebase-merge", state / "rebase-apply"):
+            head = _state_file(kept / "head-name").strip()
+            commit = commit or _state_file(kept / "orig-head").strip() or None
+            if head.startswith("refs/heads/"):
+                branch = head.removeprefix("refs/heads/")
+    elif what == "bisect":
+        began = _state_file(state / "BISECT_START").strip()  # a branch, or a commit
+        if began and _branch_exists(tree, began):
+            tip = _git(tree, "rev-parse", "--verify", "--quiet", f"refs/heads/{began}")
+            branch, commit = began, tip.stdout.strip() or None
+        else:
+            commit = began or None
+    if commit is not None and not _COMMIT.fullmatch(commit):
+        commit = None
+    return _UnderWay(what, any(_there(state / name) for name in _SET_ASIDE), branch, commit)
+
+
+def _there(path: Path) -> bool:
+    """Whether something is at ``path``; ``OSError`` when that cannot be told."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
 def _record_the_branch(store: ContextStore, agent: FleetAgent) -> None:
-    """Record on ``agent``'s row the branch its worktree is on now (:attr:`FleetAgent.branch`),
-    while the tree is there to ask: at stop, and at reap before the tree can go. An agent
-    that ran ``git checkout -b fix/auth`` is restarted there, not on the branch it was
-    spawned on. A tree that is gone, or that git cannot read, leaves what was recorded, and
-    so does a detached HEAD (mid-rebase, mid-bisect, a ``git checkout <sha>``): written over
-    with no branch, the restart of its gone tree was refused while its branch still held the
-    agent's commits (review of #259, round 16)."""
+    """Record for ``agent``'s row the branch its worktree is on now (:attr:`FleetAgent.branch`)
+    and where it stood (:data:`LEFT_ON`), while the tree is there to ask: at stop, and at reap
+    before the tree can go. An agent that ran ``git checkout -b fix/auth`` is restarted there,
+    not on the branch it was spawned on. A tree that is gone, or that git cannot read, leaves
+    what was recorded.
+
+    A detached HEAD leaves the branch: written over with none, the restart of its gone tree
+    was refused while its branch still held the agent's commits (review of #259, round 16).
+    Its commit is where the agent was. In the middle of a rebase or a bisect it is git's, and
+    what that began on is recorded: the branch, or the commit of a HEAD detached before it.
+
+    A stop asks this between the kill and the row's end, so nothing here may fail it: a git
+    that does not answer in time, or a store that refuses the commit, costs the record alone."""
     if not agent.worktree:
         return
     try:
@@ -3178,39 +3363,105 @@ def _record_the_branch(store: ContextStore, agent: FleetAgent) -> None:
         return
     if branch is not None and branch != agent.branch:
         store.record_fleet_agent_branch(agent.id, branch)
+    try:
+        at = _head_of(agent.cwd)
+        under = _under_way(agent.cwd)
+    except (FleetError, OSError):
+        return
+    began = under if branch is None else None
+    commit = (began.commit if began is not None else None) or at
+    if commit is None:
+        return
+    left = {
+        "commit": commit,
+        "detached": branch is None and (began is None or began.branch is None),
+        "under_way": under.what if under is not None else None,
+        "at": at,
+    }
+    with suppress(sqlite3.Error):
+        if began is not None and began.branch is not None and began.branch != agent.branch:
+            store.record_fleet_agent_branch(agent.id, began.branch)
+        store.set_meta(f"{LEFT_ON}{agent.id}", json.dumps(left))
 
 
-def _branch_of_a_gone_tree(root: Path, own: Path, branch: str | None) -> str:
-    """``branch``, the one its row recorded ``own`` on — the worktree an agent worked in,
-    gone now — when :func:`_remake_worktree` can make the tree again there.
+def _left_on(store: ContextStore, agent: FleetAgent) -> LeftOn | None:
+    """Where ``agent``'s row recorded its worktree was left (:func:`_record_the_branch`), or
+    ``None``: a row an earlier release ended, one with no worktree, or a record that does not
+    parse."""
+    try:
+        left = json.loads(store.get_meta(f"{LEFT_ON}{agent.id}") or "null")
+        commit, what, at = left["commit"], left.get("under_way"), left.get("at")
+        if isinstance(commit, str) and _COMMIT.fullmatch(commit):
+            return LeftOn(
+                commit,
+                left["detached"] is True,
+                what if what in _OPERATIONS.values() else None,
+                at if isinstance(at, str) and _COMMIT.fullmatch(at) else None,
+            )
+    except (ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
 
-    Asked of the row, never of git's worktree list, which every spawn's prune empties, nor
+
+def _left_on_record(agent: FleetAgent) -> LeftOn | None:
+    """:func:`_left_on`, for a caller with no store open."""
+    with store_session() as store:
+        return _left_on(store, agent)
+
+
+@dataclass(frozen=True)
+class _Again:
+    """How a gone worktree is made again (:func:`_where_a_gone_tree_was`): on ``branch``, cut
+    again at ``commit`` where it is gone; or on ``commit`` alone, a detached HEAD."""
+
+    branch: str | None = None
+    commit: str | None = None
+
+
+def _where_a_gone_tree_was(
+    root: Path, own: Path, branch: str | None, left: LeftOn | None
+) -> _Again:
+    """Where :func:`_remake_worktree` makes ``own`` again, the worktree an agent worked in,
+    gone now: what its row recorded, the ``branch`` and the commit it was ``left`` on.
+
+    Asked of the record, never of git's worktree list, which every spawn's prune empties, nor
     of anything keyed by the tree's path, which a later agent under the same label reuses
     (review of #259, round 15). Writes nothing, so a restart refused afterwards leaves
-    nothing behind. Raises :class:`FleetError`, saying what it found, when the row recorded
-    no branch, the branch is gone, or another tree has it out: carried on in a new tree,
-    the agent would work without its commits.
+    nothing behind.
+
+    On its branch, at its tip. A reap deletes a ``fleet/…`` branch once the default branch has
+    its work, and with it went the way back of every reviewer and tester that had made no
+    commit: the branch is cut again at the commit the agent was on. One on a detached HEAD is
+    put back on its commit, but where that is its branch's own tip and no other tree has the
+    branch out. One in the middle of a rebase or a bisect goes back to where that began.
+
+    Raises :class:`FleetError`, saying what it found, when neither the branch nor the commit is
+    there, or another tree has the branch out: carried on in a new tree, the agent would work
+    without its commits.
     """
     instead = (
         "carried on in a new tree, it would work without its commits. Spawn a new agent "
         "for its task instead, which checks out the task's branch when there is one"
     )
+    if left is not None and not _has_commit(root, left.commit):
+        left = None
+    there = branch is not None and _branch_exists(root, branch)
+    holder = _holder_of(root, own, branch) if there and branch is not None else None
+    if left is not None and left.detached:
+        if branch is None or not there or holder is not None:
+            return _Again(commit=left.commit)
+        tip = _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+        on_it = tip.stdout.strip() == left.commit
+        return _Again(branch=branch) if on_it else _Again(commit=left.commit)
     if branch is None:
         raise FleetError(
             f"its worktree {own} is gone, and its row records no branch it was on (a "
             "detached HEAD, or an agent spawned before 0.8.1): " + instead
         )
-    if not _branch_exists(root, branch):
+    if not there:
+        if left is not None:
+            return _Again(branch, left.commit)
         raise FleetError(f"its worktree {own} is gone, and so is its branch {branch}: " + instead)
-    gone = own.resolve()
-    holder = next(
-        (
-            tree
-            for tree, b in _worktree_branches(root).items()
-            if b == branch and tree != gone and tree.exists()
-        ),
-        None,
-    )
     if holder is not None:
         # The main checkout cannot be removed — trying an ended agent's work there is common.
         way = (
@@ -3222,22 +3473,85 @@ def _branch_of_a_gone_tree(root: Path, own: Path, branch: str | None) -> str:
             f"its worktree {own} is gone, and its branch {branch} is checked out in {holder} "
             f"now — carry on there, or {way} first"
         )
-    return branch
+    return _Again(branch=branch)
 
 
-def _remake_worktree(root: Path, own: Path, branch: str | None, notes: list[str]) -> Path:
+def _holder_of(root: Path, own: Path, branch: str | None) -> Path | None:
+    """The worktree other than ``own`` that has ``branch`` out."""
+    gone = own.resolve()
+    return next(
+        (
+            tree
+            for tree, b in _worktree_branches(root).items()
+            if b == branch and tree != gone and tree.exists()
+        ),
+        None,
+    )
+
+
+def _has_commit(root: Path, commit: str) -> bool:
+    """Whether the repository still has ``commit``."""
+    return _git(root, "cat-file", "-e", f"{commit}^{{commit}}").returncode == 0
+
+
+def _remade_said(root: Path, own: Path, branch: str | None, left: LeftOn | None) -> str:
+    """What an agent whose worktree ``own`` is made again (:func:`_remake_worktree`) is told
+    with its first message: the branch and the commit it is on, where it stood if that is
+    elsewhere, what git was in the middle of there, and what is not in it. Its next test run
+    failed for want of the ``.venv`` it had made there, with nothing said. One line, as a
+    resumed agent's message is. Raises what :func:`_where_a_gone_tree_was` does."""
+    again = _where_a_gone_tree_was(root, own, branch, left)
+    commit = again.commit
+    if commit is None:
+        tip = _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{again.branch}")
+        commit = tip.stdout.strip()
+    where = f"on branch {again.branch}, at commit" if again.branch is not None else "on commit"
+    detached = "" if again.branch is not None else " (a detached HEAD)"
+    said = [f"Your worktree was gone and has been made again {where} {commit[:12]}{detached}."]
+    if left is not None and left.under_way is not None:
+        at = f", at commit {left.at[:12]}," if left.at is not None else ""
+        said.append(f"The {left.under_way} you were in the middle of there{at} is gone.")
+    if left is not None and left.commit != commit:
+        said.append(f"You left it on commit {left.commit[:12]}.")
+    said.append(
+        "Nothing uncommitted is in it, nor what git ignores (a virtual environment, build "
+        "output): set up again what you need."
+    )
+    return " ".join(said)
+
+
+def _remake_worktree(
+    root: Path, own: Path, branch: str | None, left: LeftOn | None, notes: list[str]
+) -> Path:
     """Make ``own`` again — the worktree a restarted or switched agent worked in, gone
-    now — on ``branch``, the one its row recorded (:func:`_branch_of_a_gone_tree`), so the
-    replacement carries on with every commit there.
+    now — where its row recorded it (:func:`_where_a_gone_tree_was`), so the replacement
+    carries on with every commit there.
 
     A tree deleted by hand, its branch still holding the work, was made again on it until
     round 13 of #259 refused every tree that was gone and blamed ``fleet reap`` (round
-    14). One reap removed is made again on the branch reap kept; a branch reap deleted
-    had nothing the default branch lacks.
+    14). One reap or tidy removed held nothing found only there, so its branch or its
+    commit is all it needs. What git ignored in it is gone, which the agent is told
+    (:func:`_remade_said`): rlx runs no project's own set-up.
     """
-    branch = _branch_of_a_gone_tree(root, own, branch)
-    _add_worktree(root, own, branch)
-    notes.append(f"its worktree {own} was gone — made it again on its branch {branch}")
+    again = _where_a_gone_tree_was(root, own, branch, left)
+    lost = (
+        f"; the {left.under_way} it was in the middle of is gone"
+        if left is not None and left.under_way is not None
+        else ""
+    )
+    if again.branch is None and left is not None:
+        _add_worktree(root, own, left.commit, detach=True)
+        notes.append(
+            f"its worktree {own} was gone — made it again on {left.said}, "
+            f"{left.commit[:12]} (a detached HEAD){lost}"
+        )
+        return own
+    assert again.branch is not None
+    _add_worktree(root, own, again.branch, new=again.commit is not None, start_point=again.commit)
+    cut = f", cut again at {again.commit[:12]}" if again.commit is not None else ""
+    notes.append(
+        f"its worktree {own} was gone — made it again on its branch {again.branch}{cut}{lost}"
+    )
     return own
 
 
@@ -3452,6 +3766,31 @@ LINKED_TREE = "it is a link: nothing goes through it"
 link would act on wherever it points (review of #58)."""
 
 
+def _in_the_middle(tree: Path) -> str | None:
+    """Why ``tree`` is kept while git is in the middle of something in it, or ``None``: a rebase
+    or a merge that set uncommitted changes aside when it began holds them in the tree's own git
+    folder, where no status shows them and no ref does, and they went with a tree that read clean
+    and pushed. The state of any other goes with the tree too."""
+    try:
+        under = _under_way(tree)
+    except OSError as exc:
+        return f"git's own state there could not be read ({_why(exc)})"
+    if under is None:
+        return None
+    aside = ", with the uncommitted changes it set aside" if under.set_aside else ""
+    return f"a {under.what} is under way there{aside}: finish it or abort it, then reap again"
+
+
+def _set_aside_in(tree: Path) -> bool:
+    """Whether git holds uncommitted changes set aside in ``tree`` (:data:`_SET_ASIDE`); True
+    where it cannot be told."""
+    try:
+        under = _under_way(tree)
+    except (FleetError, OSError):
+        return True
+    return under is not None and under.set_aside
+
+
 def _why_kept(root: Path, tree: Path, default: str) -> str | None:
     """Why ``tree`` must stay — what in it exists only there — or ``None`` when nothing does.
 
@@ -3459,7 +3798,8 @@ def _why_kept(root: Path, tree: Path, default: str) -> str | None:
     branch with no ``.gitignore`` for it) is no work: it does not keep the tree, and
     :func:`_reap_tree` deletes it before the tree goes (the owner's disk tidy, #58). Anything
     else changed or untracked does, an edit ``status`` is told not to see too
-    (:func:`_hidden_tracked`), and so does a ref of the tree's own that alone reaches a commit
+    (:func:`_hidden_tracked`), and so does anything git is in the middle of there
+    (:func:`_in_the_middle`), and a ref of the tree's own that alone reaches a commit
     (:func:`_own_refs_alone`). Ignored files are no work: they go with the tree. Its HEAD's
     reflog is not asked of, as ever."""
     if os.path.islink(tree):
@@ -3472,6 +3812,9 @@ def _why_kept(root: Path, tree: Path, default: str) -> str | None:
     hidden = _hidden_tracked(tree)
     if hidden is not None:
         return hidden
+    middle = _in_the_middle(tree)
+    if middle is not None:
+        return middle
     if cachedir.holds_repository(tree, below_only=True):
         # Ignored by git, or a submodule's: its commits are judged by nothing here (#58, C-a).
         return NESTED_REPOSITORY
@@ -3989,7 +4332,8 @@ def unpushed_work(
     project: ProjectInfo, trees: Sequence[Path], branches: Mapping[str, str]
 ) -> list[FreshUnpushed]:
     """What of ``trees`` and ``branches`` (:func:`fleet_trees`, :func:`fleet_branch_tips`)
-    holds work found nowhere else: a tree with changes not committed, or a tree or a branch
+    holds work found nowhere else: a tree with changes not committed, those a rebase under way
+    there set aside (:func:`_set_aside_in`) included, or a tree or a branch
     no tree has out with commits neither the default branch nor any remote-tracking branch
     has (reap's rule, :func:`_why_kept`). A tree git cannot read is said to hold uncommitted
     work: nothing there is known to be safe. Each carries the tip it was judged at, which a
@@ -4025,7 +4369,7 @@ def unpushed_work(
         head = _git(tree, "rev-parse", "--verify", "--quiet", "HEAD")
         tip = head.stdout.strip() if head.returncode == 0 else ""
         commits = alone(tip) if tip else 0  # no HEAD: an unborn branch, nothing committed
-        dirty = status.returncode != 0 or bool(status.stdout.strip())
+        dirty = status.returncode != 0 or bool(status.stdout.strip()) or _set_aside_in(tree)
         if commits or dirty:
             found.append(
                 FreshUnpushed(
@@ -5942,6 +6286,7 @@ def spawn(
     bin_flag: bool = True,
     own_worktree: Path | None = None,
     own_branch: str | None = None,
+    own_left: LeftOn | None = None,
     board_and_hub: tuple[str, str] | None = None,
     session: launch_seal.SessionFacts | None = None,
     start_point: str | None = None,
@@ -6011,11 +6356,11 @@ def spawn(
     such a replacement's too: the tree its launch record names, which it works in
     as it stands — branch, uncommitted work and all — never one the row's label
     names, never put on the branch today's task and codename would name; gone, it is
-    made again on ``own_branch``, the branch the replaced row recorded it on
-    (:func:`_worktree_for`). ``board_and_hub`` is such a replacement's too: the board it
-    reads and records in turn, and the hub its window is given to resolve it, as
-    :func:`_board_and_hub` answered before the replaced agent was stopped; the task is
-    looked up there. A new agent reads the board this process gives it
+    made again on ``own_branch``, the branch the replaced row recorded it on, or the commit
+    it was left on, ``own_left`` (:func:`_worktree_for`). ``board_and_hub`` is such a
+    replacement's too: the board it reads and records in turn, and the hub its window is
+    given to resolve it, as :func:`_board_and_hub` answered before the replaced agent was
+    stopped; the task is looked up there. A new agent reads the board this process gives it
     (:func:`_spawn_board_and_hub`): the board under the hub this process honours, or
     under ``hub`` when the caller names one, ``""`` for none. ``session`` is what the
     replaced agent's record holds of the session a replacement resumes, carried into the
@@ -6393,7 +6738,12 @@ def spawn(
         # Another agent's `[agents.models.<agent>]`, validated and in its own words, with no
         # `AISQUARE_MODEL_<ROLE>` (`_configured`); none for an agent with AISquare's ladders,
         # whose flags `_model_choice` worked out (#441).
-        model_resolution = agent_launch.launch_model_for(selected, role, arguments, env_pins=False)
+        # The home is its account's, chosen below: the model rlx starts it on in place of
+        # its own default is asked of that home there (`agent_launch.default_in_home`).
+        model_resolution = agent_launch.launch_model_for(
+            selected, role, arguments, env_pins=False, any_home=True
+        )
+        replays_default = False
         if spec is None and model_resolution is not None:
             # An agent that keeps its own models: the pick, this spawn's or its last, through
             # its own model slot (SCOPE #113 091, item 2).
@@ -6410,6 +6760,9 @@ def spawn(
             }
             if recorded:
                 model_resolution = model_resolution.model_copy(update=recorded)
+            # No model recorded and none this restart names: the replay starts the agent on
+            # the model rlx starts it on in place of its own default, as its spawn did.
+            replays_default = "model" not in recorded
         # Arguments that name a model are the caller's: a caller who chose the model chose
         # the effort too, and the ladder adds neither (#129 b).
         model_args = (
@@ -6605,9 +6958,17 @@ def spawn(
             )
         refuse_if_taken()
 
+    # Its first message, typed into an agent that takes a line opening so as a command of
+    # its own (Kimi Code's `/`, `!`): refused before anything is made, as a tell's is. A
+    # task's kickoff opens with our own words.
+    if not (task_id is not None and kickoff):
+        refused = delivery.typed_command(selected.adapter.id, prompt)
+        if refused is not None:
+            raise FleetError(f"its first message is not typed: {refused}")
     # The agent's own flags, refused (a sandbox for Claude Code, a Claude mode for Codex,
     # an intent the agent cannot express) before a worktree or a codename is made for a
     # spawn that cannot start.
+    permission_env: dict[str, str] = {}
     native, native_mode = permission_flags(
         selected.adapter,
         role,
@@ -6618,6 +6979,7 @@ def spawn(
         approval_policy=approval_policy,
         native=arguments.argv,
         notes=notes,
+        env=permission_env,
     )
     # Where the session's own id goes (`identity.inject_args`, below): before the label's
     # flags, where main's launch put it (`--session-id <id> --name <label>`), so Claude Code's
@@ -6655,6 +7017,7 @@ def spawn(
                 pick=selected.pick,
                 family=family,
                 task_id=resolved_task_id,  # its tier: a task another one --needs is high (#35)
+                model=models.runs.model,  # a Kimi model runs on a Kimi account (decision 105)
             )
         except claude_accounts_service.NoSuchAccount as exc:
             message = str(exc)
@@ -6676,6 +7039,34 @@ def spawn(
             prog.shell_advice("--account selects an account", app="an Account was chosen")
             + f", and {selected.adapter.label} has no account slots"
         )
+    # The model is the one rlx starts the agent on in place of its own default
+    # (`AgentAdapter.default_model`): nobody's pick, no pin, nothing a spawn recorded.
+    starts_on_default = (
+        model_resolution is not None
+        and model_resolution.source == "default"
+        and arguments.model is None
+        and (models.why.model == "default" if spec is None else replays_default)
+    )
+    if model_resolution is not None and starts_on_default:
+        # The model rlx starts the agent on in place of its own default, asked again of the
+        # home its window runs under now that its account is chosen: one that home cannot run
+        # (Kimi Code refuses a model its config.toml does not list) is left out, and the
+        # agent starts on its own default, which the receipt says. A replay asks too: a
+        # restart is in its spawn's home, and a hand-over on a quota is in another account's.
+        runs_in = choice.account.config_dir if choice.account is not None else selected.config_dir
+        in_home = agent_launch.default_in_home(selected, model_resolution, runs_in)
+        if in_home is not model_resolution:
+            model_resolution = in_home
+            notes.append(model_resolution.notes[-1])
+            try:
+                model_args = agent_launch.resolved_model_args(selected, model_resolution, arguments)
+            except ValueError as exc:
+                raise FleetError(str(exc)) from exc
+            models = replace(
+                models,
+                runs=model_memory.Pick(None, models.runs.effort),
+                why=model_memory.Pick(None, models.why.effort),
+            )
     if choice.account is not None:
         # A model the account's provider cannot run (an Anthropic id on a Kimi-backed or an
         # Amazon Ergo slot) is refused now, before a window that would only say so in its
@@ -6734,19 +7125,28 @@ def spawn(
             home,
             _window_path(config, selected.profile.env),
         )
+    starts_in = (
+        claude_accounts_core.agent_config_dir(choice.account)
+        if choice.account is not None
+        else selected.config_dir
+    )
+    # Its intent's asking, for an agent whose home names the mode a launch with no mode flag
+    # runs in: set so in a slot aisquare made, refused in a home of the user's (#110 reopen).
+    _asks_as_its_intent_says(selected.adapter, starts_in, [*native, *arguments.argv], notes)
+    if resume is not None and not resume.fork and selected.adapter.home_mode is not None:
+        # A resumed session that keeps the mode it last ran in, its intent's flags none: said
+        # on the receipt, the mode named where it can be read (the #110 reopen's known limit).
+        kept = selected.adapter.home_mode.resume_note(
+            starts_in,
+            [*native, *arguments.argv],
+            resume.native_session_id or resume.session_id,
+        )
+        if kept is not None:
+            notes.append(kept)
     # Its hooks where its window starts, for an agent whose hooks are its home's alone:
     # installed now in a slot aisquare made where they are not, a home of the user's refused
     # (started with none, its session never reached the board: SMOKE12 O1, r37 of #113).
-    _hooks_installed_first(
-        selected.adapter,
-        (
-            claude_accounts_core.agent_config_dir(choice.account)
-            if choice.account is not None
-            else selected.config_dir
-        ),
-        cwd or project.root,
-        notes,
-    )
+    _hooks_installed_first(selected.adapter, starts_in, cwd or project.root, notes)
     # The spawn goes ahead: the codename names its tmux session and its branch. A
     # directory with no live row, never seen or forgotten, is captured for it
     # (`ensure_codename`), not listed, and a worktree or a window that then cannot
@@ -6885,6 +7285,13 @@ def spawn(
     # name it (AW1). Every window, not only a move's: a resume on the slot a session was
     # moved to is asked again, as that slot never records itself as the session's owner.
     env.update(selected.adapter.account_move_env())
+    # What its permission sets in its environment, where it has no flag for it
+    # (`PermissionArgs.env`: a read-only Kimi Code agent's, which its hook reads).
+    env.update(permission_env)
+    # An experimental agent's switch as THIS process has it, when it has it: set for one
+    # shell only, the window's own `launch` read the tmux server's and the config, and
+    # refused the agent this spawn had just allowed (`experimental.kimi_environment`).
+    env.update(switch_environment(selected.adapter))
     if experimental.captain_role(role):
         flags += _the_captains_environment(project)
         # The launcher activates a board BEFORE it hands the agent its `-e` pairs,
@@ -7096,6 +7503,7 @@ def spawn(
                     refuse_if_taken=refuse_if_taken,
                     own=own_worktree,
                     own_branch=own_branch,
+                    own_left=own_left,
                     common=common,
                     start_point=start_point,
                 )
@@ -7134,9 +7542,11 @@ def spawn(
             # What was added beside the arguments, where they named none: what a restart
             # starts. The owner's pick or a replay's keep for an agent with ladders
             # (``models``); another agent's pin (``model_resolution``). (An agent's own
-            # default reads "" there: nothing recorded.)
+            # default reads "" there: nothing recorded. Nor is the model rlx starts it on in
+            # place of that default, ``starts_on_default``: a replay asks the home it runs
+            # under then, which a hand-over on a quota changes.)
             model=(
-                model_resolution.model or None
+                (None if starts_on_default else model_resolution.model or None)
                 if model_resolution is not None and arguments.model is None
                 else models.added.model
             ),
@@ -7149,6 +7559,7 @@ def spawn(
             # Its own temporary directory: a replay's (a restart, a switch, a resume) is the
             # one it had; a new agent's, a fork's included, is new (#57).
             tmp_key=agent_tmp.key_for(spec, fork=fork),
+            took_over=takes_over,
         )
         if launch_spec.tmp_key is not None:
             env[TMP_KEY_ENV] = launch_spec.tmp_key
@@ -7174,6 +7585,7 @@ def spawn(
             spec=launch_spec,
             session=session,
             label=picked,
+            starter=launch_seal.this_process(),
         )
         unrecorded = launch_seal.write(launch_record)
         if unrecorded is not None:
@@ -7185,6 +7597,17 @@ def spawn(
         renamed = _stored_codename(project.id)
         if renamed is not None and renamed != codename:
             codename, tmux_session = renamed, session_name(renamed)
+        if spawned_by == revive.ACTOR:
+            # A revive asks once more as its window is about to open (PK1): a quit or a
+            # shutdown that began since its look read the hold is taking the agents down, and
+            # this one would start under it. Its record was written first, so a quit that
+            # began after this read waits for its row (`starts_under_way`); refused, it goes.
+            hold_why = revive.held_now(_now())
+            if hold_why is not None:
+                launch_seal.withdraw(agent_id)
+                if prompt_file is not None:
+                    delivery.discard_prompt_file(prompt_file)
+                raise RevivesHeld(hold_why)
         try:
             # Every pair is this window's alone: `spawn_window` keeps them out of
             # the session environment, so a later spawn — or a window opened by hand
@@ -7323,7 +7746,9 @@ def spawn(
             socket_path=socket_path,
             boot_id=boot,
             server_started_at=server_started,
-            branch=_spawned_on(cwd) if use_worktree else None,
+            # On a detached HEAD, the branch the row it replaces recorded: where its own
+            # commits may be, as its stop leaves it (`_record_the_branch`).
+            branch=(_spawned_on(cwd) or own_branch) if use_worktree else None,
             board=board,
             created_at=created_at,
             persona=chosen_persona,
@@ -7407,6 +7832,7 @@ def spawn(
                 agent_id=stored.id,
                 guard=config.draft_quiet_seconds,
                 done=done,
+                resumed=resume is not None and not resume.fork,
             )
         if typed == "unsent":
             _first_prompt_unsent(stored, "its first message is still in its input box")
@@ -7442,11 +7868,13 @@ def permission_flags(
     approval_policy: str | None = None,
     native: Sequence[str] = (),
     notes: list[str] | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[list[str], str | None]:
     """The permission flags (and the label's) a spawn of ``role`` passes ``adapter``'s agent,
     with the value its launch spec records (``LaunchSpec.permission_mode``), and in ``notes``
     what the receipt says of them (``PermissionArgs.notes``: an ``auto`` run as ``ask`` by
-    an agent with no reviewer of its own).
+    an agent with no reviewer of its own), and in ``env`` what they set in the agent's
+    environment (``PermissionArgs.env``).
 
     One permission for every agent — the role's ``permission``, or ``WRITE:APPROVALS``
     as this spawn's (or a replayed) ``permission_mode`` — is the adapter's to map
@@ -7455,6 +7883,10 @@ def permission_flags(
     ``approval_policy``, take the agent's own path (``AgentAdapter.fleet_args``) with the
     role's agent-specific settings, as they always did. Raises :class:`FleetError` for
     what the agent refuses. ``spawn`` and the Settings page's launch line both ask this.
+
+    Where nothing names a permission, an agent with an intent of its own for the role
+    (``AgentAdapter.default_intent``: Kimi Code's Never Ask) runs that, mapped as a chosen
+    one is and recorded as none: a restart runs the agent's own of that day.
     """
     intent = _permission_intent(
         role,
@@ -7462,6 +7894,9 @@ def permission_flags(
         permission_mode,
         native_given=sandbox is not None or approval_policy is not None,
     )
+    written = intent is not None
+    if intent is None and not permission_mode and sandbox is None and approval_policy is None:
+        intent = adapter.default_intent(role)
     if intent is not None:
         try:
             granted = adapter.permission_args(intent, role, native)
@@ -7470,8 +7905,10 @@ def permission_flags(
         flags = [*granted.args, *adapter.label_args(label).args]
         if notes is not None:
             notes.extend(granted.notes)
+        if env is not None:
+            env.update(granted.env)
         # Recorded as written, so a restart maps it again for whichever agent it starts.
-        return flags, str(intent)
+        return flags, str(intent) if written else None
     mode = role_config.permission_mode if permission_mode is None else permission_mode
     # The role config's modes are in the legacy (Claude Code's) vocabulary; another agent
     # takes only an explicit one, in its own (a replay's "" is "none recorded": its default).
@@ -8366,7 +8803,7 @@ def _file_login_agents() -> str:
     refusal: what an SSH login may start the fleet's server with. ``""`` when none is."""
     names = [
         claude_accounts_core.agent_label(agent)
-        for agent in claude_accounts_core.account_agents()
+        for agent in claude_accounts_core.offered_agents()
         if _keychain_login(agent) is False
     ]
     return " or ".join(f"a {name} agent" for name in names)
@@ -10935,6 +11372,7 @@ def _type_prompt(
     agent_id: str | None = None,
     guard: float | None = None,
     done: list[str] | None = None,
+    resumed: bool = False,
 ) -> tuple[Typed, bool | None]:
     """Wait (bounded) for the agent to come up, then type the prompt: the typed way of
     :mod:`services.delivery`, for an agent whose command line does not take it
@@ -10949,7 +11387,9 @@ def _type_prompt(
     foreground process is up long before, at its folder-trust dialog, which an Enter
     answers ``No, exit``. Only where the board can see that start: it is on, and the
     launch names the session (``--continue`` does not, nor a wrapper the board does not
-    join), or the wait for it never ends (review r4 of #113, finding 4).
+    join), or the wait for it never ends (review r4 of #113, finding 4). So is an agent
+    whose start fires so only for a session it resumes (``capabilities.
+    resumes_at_its_prompt``: Kimi Code), where the launch resumes one (``resumed``).
 
     Otherwise ready means the pane's foreground process is no longer our launcher (or it
     has produced scrollback), and no dialog of the agent's before its start is on its
@@ -10984,6 +11424,9 @@ def _type_prompt(
     draft (``guard``, ``[fleet] draft_quiet_seconds``). A key pressed so is said in
     ``done``, not ``notes``: it is what made the prompt go in, not why it did not.
 
+    Nor a prompt that opens with a command of the agent's own (:func:`_a_typed_command`):
+    not typed, and the note says why.
+
     Never raises: it runs after the row is recorded, and ``restart`` and
     ``switch`` read a raise out of ``spawn`` as "no replacement started" — they
     gave the claims parked for a replacement that was up back to the pool,
@@ -11013,10 +11456,18 @@ def _type_prompt(
     agent, pane = placement.agent, placement.pane
     to = (project, agent.label)
     adapter = recorded_adapter(agent.agent)
-    box = _input_box_of(adapter)
+    refused = delivery.typed_command(agent.agent, prompt)
+    if refused is not None:
+        notes.append(f"the prompt was NOT typed: {refused}")
+        return "no", None
+    box = _input_box_of(adapter, kickoff=True)
+    who = adapter.label if adapter is not None else "the agent"
     if (
         adapter is not None
-        and adapter.capabilities.starts_at_its_prompt
+        and (
+            adapter.capabilities.starts_at_its_prompt
+            or (resumed and adapter.capabilities.resumes_at_its_prompt)
+        )
         and orchestrator.team_enabled()
         and session_id is not None
     ):
@@ -11080,7 +11531,9 @@ def _type_prompt(
             return "no", None
         # Past the trust question and the Security notes: each is drawn where the box would
         # be, and the box comes only once it is answered.
-        if box is not None and not _at_input_box(pane, box, notes, done, folder=folder, to=to):
+        if box is not None and not _at_input_box(
+            pane, box, notes, done, folder=folder, to=to, who=who
+        ):
             return "no", None
     elif "\n" in prompt:
         notes.append(
@@ -11094,8 +11547,18 @@ def _type_prompt(
         if not _past_trust_prompt(pane, notes, folder=folder, to=to, wait=False):
             return "no", None
         if box is not None and not _at_input_box(
-            pane, box, notes, done, folder=folder, to=to, wait=False
+            pane, box, notes, done, folder=folder, to=to, wait=False, who=who
         ):
+            return "no", None
+        # Not up: the line waits in the pty's buffer for Claude Code to read as it starts, no
+        # box drawn yet and none to read, and no one's draft in it. Never one that starts
+        # with `!`, which Claude Code would read as its shell mode (GS1).
+        unsafe = claude_screen.text_unsafe(prompt) if box is not None else None
+        if unsafe is not None:
+            notes.append(
+                f"the prompt was NOT typed: {unsafe}. Send it once the agent is up, without "
+                f"the `!`: {_send_it_later(*to)}"
+            )
             return "no", None
         notes.append(
             f"the agent did not come up within {PROMPT_TIMEOUT:.0f} s — prompt typed anyway"
@@ -11106,23 +11569,59 @@ def _type_prompt(
         notes,
         done,
         to=to,
-        reads_box=box is not None,
+        runs=agent.agent,
+        reads_box=box is not None and ready,
         agent_id=agent_id,
         guard=guard,
         gap=_enter_gap(adapter),
         dialog=_dialog_reader(agent),
+        claude_box=claude_box_of(adapter),
     )
 
 
-def _input_box_of(adapter: AgentAdapter | None) -> AgentScreen | None:
+@contextlib.contextmanager
+def _typed_command_noted(notes: list[str]) -> Iterator[list[str]]:
+    """A prompt the one typing step refused (``delivery.TypedCommand``: a line its agent takes
+    as its own command, as typed), noted as :func:`_type_prompt` notes one it refused first;
+    the list it yields holds the refusal, empty when none."""
+    refused: list[str] = []
+    try:
+        yield refused
+    except delivery.TypedCommand as exc:
+        refused.append(str(exc))
+        notes.append(f"the prompt was NOT typed: {exc}")
+
+
+def _input_box_of(adapter: AgentAdapter | None, *, kickoff: bool = False) -> AgentScreen | None:
     """The screen a spawn's prompt waits on and is read back off (:func:`_at_input_box`,
     ``delivery.deliver_typed``; #32), or ``None``: an agent whose screen reads its own box ready
     (``AgentScreen.ready_on_screen``), Claude Code's input box. An agent that declares none
-    (Codex) is typed into as before, once its process runs."""
+    (Codex) is typed into as before, once its process runs. With ``kickoff`` (a spawn's first
+    prompt alone, :func:`_type_prompt`), also an agent whose screen reads what sits in its box
+    (``AgentScreen.composer_on_screen``): Kimi Code's, whose kickoff typed as its process
+    started was lost under load (#117); its tells and nudges are typed as before."""
     if adapter is None:
         return None
     screen = screen_of(adapter)
-    return screen if screen.ready_on_screen is not None else None
+    if screen.ready_on_screen is not None:
+        return screen
+    return screen if kickoff and screen.composer_on_screen is not None else None
+
+
+KICKOFF_RE_PRESS: tuple[float, ...] = (5.0,)
+"""The wait before the one Enter pressed again into a first prompt read back off an agent's
+own box (``AgentScreen.composer_on_screen``: Kimi Code's), only while it provably still holds
+it; past it and ``delivery.LAST_WAIT`` the prompt is said to be still in the box (#117)."""
+
+
+def claude_box_of(adapter: AgentAdapter | None) -> bool:
+    """Whether ``adapter``'s agent draws Claude Code's input box, read by Claude Code's own
+    reader (``AgentScreen.input_on_screen``), the one the draft guard reads a pane with
+    (``delivery.draft_guard``'s ``claude_box``); an agent this install does not know too, as
+    every pane was read before. Codex reads its composer with a reader of its own: read with
+    Claude Code's, Codex 0.174.0's composer, between two rules, was a box under a mark no
+    reader here knows and its placeholder a draft, and every tell to it was refused (GS1)."""
+    return adapter is None or screen_of(adapter).input_on_screen is claude_screen.input_text
 
 
 def _typed_prompt(
@@ -11132,11 +11631,13 @@ def _typed_prompt(
     done: list[str] | None = None,
     *,
     to: tuple[ProjectInfo, str],
+    runs: str | None,
     reads_box: bool = False,
     agent_id: str | None = None,
     guard: float | None = None,
     gap: float = _KEY_GAP,
     dialog: delivery.DialogRead,
+    claude_box: bool,
 ) -> tuple[Typed, bool | None]:
     """Type ``prompt`` into ``pane`` through the one door (:meth:`PlacedPane.deliver_typed`),
     and how it ended, and whether a turn started on it, a note saying so when it is not
@@ -11144,21 +11645,34 @@ def _typed_prompt(
     ``reads_box``: an agent whose input box is read (:func:`_input_box_of`), whose text is
     checked in the box and whose Enter is pressed again while the box provably holds it.
     ``dialog``: the agent's dialog guard (:func:`_dialog_reader`), asked right before the
-    paste: a dialog up then, and the prompt is not typed, the note saying what is open (TL1)."""
+    paste: a dialog up then, and the prompt is not typed, the note saying what is open (TL1).
+    ``claude_box``: the agent's input box is Claude Code's (:func:`claude_box_of`)."""
+    adapter = recorded_adapter(runs)
+    own_box = reads_box and screen_of(adapter).composer_on_screen is not None
     # One store connection for the whole acknowledgement wait (`delivery.acked_reader`).
-    with store_session() as store:
+    with store_session() as store, _typed_command_noted(notes) as refused:
         delivered = pane.deliver_typed(
             prompt,
             "the agent",
             press="press Enter in its pane",
             acked=delivery.acked_reader(store, agent_id) if agent_id and reads_box else None,
             reads_box=reads_box,
+            agent=runs,
             what="the prompt",
             guard=guard,
             origin=prompt_origin.SPAWN,
             gap=gap,
             dialog=dialog,
+            # An agent whose box is read by its own screen gets ONE more Enter, then is said
+            # plainly to hold it (#117); Claude Code's schedule is delivery.RE_PRESS's.
+            re_press=KICKOFF_RE_PRESS if own_box else delivery.RE_PRESS,
+            # Its first prompt makes its session: two hooks before the acknowledgement, which a
+            # loaded machine keeps waiting past the box letting go of it (#117).
+            ack_grace=delivery.LAST_WAIT if own_box else 0.0,
+            claude_box=claude_box,
         )
+    if refused:
+        return "no", None
     if delivered.dialog is not None and delivered.in_box:
         notes.append(
             f"the prompt was NOT sent: its pane shows {delivered.dialog}, which came up as it "
@@ -11178,6 +11692,14 @@ def _typed_prompt(
             f"again: {_send_it_later(*to)}"
         )
         return "no", None
+    if delivered.refused is not None and delivered.unsafe:
+        # Its box in Claude Code's shell mode, under a mark no reader knows, or not found, or
+        # a prompt that would turn it into the shell mode (GS1): said as it is.
+        notes.append(
+            f"the prompt was NOT typed: {delivered.refused}. Send it once the agent is at its "
+            f"empty prompt: {_send_it_later(*to)}"
+        )
+        return "no", None
     if delivered.refused is not None:
         notes.append(
             f"the prompt was NOT typed: {delivered.refused}, which nothing types over. Send it "
@@ -11194,9 +11716,8 @@ def _typed_prompt(
     if told.typed != "yes" or delivered.acked is False:
         notes.append(f"the prompt: {told.how}")
     if told.typed == "yes" and delivered.presses > 1 and done is not None:
-        done.append(
-            "the prompt sat in Claude Code's input box after its Enter — pressed Enter again"
-        )
+        who = adapter.label if adapter is not None else "the agent"
+        done.append(f"the prompt sat in {who}'s input box after its Enter — pressed Enter again")
     return told.typed, delivered.acked
 
 
@@ -11263,9 +11784,12 @@ def _at_input_box(
     folder: Path | None = None,
     to: tuple[ProjectInfo, str],
     wait: bool = True,
+    who: str = "Claude Code",
 ) -> bool:
     """Whether Claude Code is at its input box, with no dialog over it, ready for the prompt:
     waited for (bounded). The one wait for the box a typed prompt is given (P0-W0, #32 L3).
+    So is Kimi Code at its empty prompt (``screen``'s :meth:`AgentScreen.ready`, #117), whose
+    first prompt waits there too; ``who`` is the agent the note past the wait names.
 
     On the way, Claude Code's first-run Security notes screen ("Press Enter to continue")
     is pressed past, up to :data:`_SECURITY_PRESSES` times: typed there, the prompt was
@@ -11275,10 +11799,12 @@ def _at_input_box(
     for longer than that, the accepted trade-off: the second may reach the trust question).
     The folder-trust question, which can follow it, is :func:`_past_trust_prompt`'s. A
     screen still at the notes, or at another dialog (``screen``'s :meth:`AgentScreen.modal`),
-    is not typed into: its Enter would answer the dialog. Any other screen with no box ready
-    (:meth:`AgentScreen.ready`) by the deadline is typed into as before, and the note says
-    so. A screen tmux will not show is typed as before. Without ``wait``, one look. Read off
-    the pane its launch record places (:meth:`PlacedPane.captured`).
+    is not typed into: its Enter would answer the dialog. Nor is any other screen with no box
+    ready (:meth:`AgentScreen.ready`) by the deadline: rlx types into no Claude Code pane whose
+    box it cannot find, and the note says so (GS1; it was typed into before). A screen tmux will
+    not show is typed as before. Without ``wait``, one look, and only a dialog refuses (the
+    agent not up yet: its pty's buffer takes the line). Read off the pane its launch record
+    places (:meth:`PlacedPane.captured`).
     """
     deadline = _monotonic() + (PROMPT_TIMEOUT if wait else 0.0)
     pressed = 0
@@ -11329,8 +11855,18 @@ def _at_input_box(
                 )
                 return False
             if wait:
+                if screen.input_on_screen is claude_screen.input_text:
+                    # Claude Code's box, never found: typed into blind, its words could land
+                    # anywhere (GS1). An agent's own box (Kimi Code's) is typed past, as before.
+                    notes.append(
+                        f"Claude Code did not draw its input box within {PROMPT_TIMEOUT:.0f} s "
+                        "— the prompt was NOT typed: rlx types into no Claude Code pane whose "
+                        "box it cannot find, where its words could land anywhere. Send it once "
+                        f"its box is up: {_send_it_later(*to)}"
+                    )
+                    return False
                 notes.append(
-                    f"Claude Code did not draw its input box within {PROMPT_TIMEOUT:.0f} s "
+                    f"{who} did not draw its input box within {PROMPT_TIMEOUT:.0f} s "
                     "— prompt typed anyway"
                 )
             return True
@@ -11530,17 +12066,24 @@ def _type_at_its_start(
         return "no", None
     if box is not None and not _at_input_box(pane, box, notes, done, folder=folder, to=to):
         return "no", None
+    if box is None:
+        # A start that fires before its input is read (Kimi Code's resumed one, at launch,
+        # while it still draws the conversation back): its UI's moment, as every box-less
+        # agent's (`_PROMPT_SETTLE`), or the keys are lost (2.9.0).
+        _sleep(_PROMPT_SETTLE)
     return _typed_prompt(
         pane,
         prompt,
         notes,
         done,
         to=to,
+        runs=agent.agent,
         reads_box=box is not None,
         agent_id=agent_id,
         guard=guard,
         gap=_enter_gap(adapter),
         dialog=_dialog_reader(agent),
+        claude_box=claude_box_of(adapter),
     )
 
 
@@ -11584,20 +12127,26 @@ def _started_by_its_hook(record: launch_seal.LaunchRecord) -> bool:
     return record.session is not None and record.session.started_at is not None
 
 
+#: A chooser's cursor, drawn before the row it has chosen (Kimi Code's is U+276F).
+_CHOSEN = "\u276f\u25b6"
+
+
 def _at_a_start_dialog(pane: PlacedPane, adapter: AgentAdapter | None) -> bool:
     """Whether the screen of ``pane`` shows a dialog its agent puts up before its start,
     where an Enter answers it for the human (``AgentScreen.start_dialog_mark``): the
     dialog's own row, its last line on the screen, starts with the mark, in any case (Claude
     Code's ``Enter to confirm · Esc to cancel``, which 2.1.341 writes ``enter to confirm · esc
-    to cancel``: read case-sensitively, the dialog went unseen, CC1). Not the phrase anywhere
-    on the screen: the agent's own output shows it as soon as it opens a file or a
-    conversation that does — this repository's tests and docs, a ``--continue`` — and every
-    ``tell`` became a note, a spawn's prompt held back (review r5 of #113, finding 8). Or its
-    own reader's ``trust`` prompt (``AgentScreen.screen_prompt``), whose last line may be
-    another: Claude Code 2.1.326, on a pane too short for its question about an ``--add-dir``
-    folder, cuts the question off and names the folder under the mark (R19), where the start
-    waited out :data:`START_TIMEOUT` and its note did not say how past it. A screen tmux will
-    not give shows none; never raises."""
+    to cancel``: read case-sensitively, the dialog went unseen, CC1), chosen or not
+    (:data:`_CHOSEN`): Kimi Code's forced upgrade ends on its ``Skip for this run`` row, its
+    cursor before it when Skip is the one choice it offers or a person moved there (S2 on
+    #855). Not the phrase anywhere on the screen: the agent's own output shows it as soon as
+    it opens a file or a conversation that does — this repository's tests and docs, a
+    ``--continue`` — and every ``tell`` became a note, a spawn's prompt held back (review r5
+    of #113, finding 8). Or its own reader's ``trust`` prompt (``AgentScreen.screen_prompt``),
+    whose last line may be another: Claude Code 2.1.326, on a pane too short for its question
+    about an ``--add-dir`` folder, cuts the question off and names the folder under the mark
+    (R19), where the start waited out :data:`START_TIMEOUT` and its note did not say how past
+    it. A screen tmux will not give shows none; never raises."""
     reader = screen_of(adapter) if adapter is not None else None
     mark = reader.start_dialog_mark if reader is not None else None
     if reader is None or not mark:
@@ -11607,7 +12156,7 @@ def _at_a_start_dialog(pane: PlacedPane, adapter: AgentAdapter | None) -> bool:
     except TmuxError:
         return False
     last = next((row.strip() for row in reversed(screen) if row.strip()), "")
-    if last.casefold().startswith(mark.casefold()):
+    if last.lstrip(_CHOSEN).lstrip().casefold().startswith(mark.casefold()):
         return True
     asked = reader.screen_prompt(screen) if reader.screen_prompt is not None else None
     return asked is not None and asked.shape == "trust"
@@ -11709,6 +12258,10 @@ AUTO_PARKED = "autostop:parked:"
 value is the park's JSON, ``{"at", "reason", "tasks"}``. Read with the row's pause: a row is
 auto-parked while it is paused (:func:`_paused_row`) and marked, and the mark of a row that is
 no longer paused (resumed, stopped, reaped) says nothing."""
+AUTO_WOKEN = "autostop-woken:"
+"""The prefix of the store meta key that marks a row a wake of a parked agent started, and each
+row that replaces one, by row id: the agent had handed its work off before this row
+(``services.autostop.finished``)."""
 DONE_DETAIL = "done · wakes when told"
 """What ``fleet ls`` and the sidebar say of an auto-parked agent (AS1)."""
 DONE_CLOSED_DETAIL = "done"
@@ -11786,7 +12339,9 @@ def _woken_for(store: ContextStore, agent: FleetAgent, *, parked: bool) -> str |
     (AS1) whose own task has closed since comes back with none. It is woken for what is
     addressed to it, or for a task it still holds (its session keeps those claims), or brought
     back by the owner's own Resume; a closed task given as its assignment refused every such
-    wake (``spawn for a task that still needs work``)."""
+    wake (``spawn for a task that still needs work``). So with one rlx's own quit or restart of
+    every agent stopped (QR1, ``services.come_back``): a reviewer that waited after its task was
+    done ran until then, so it comes back."""
     if not parked or agent.task_id is None:
         return agent.task_id
     try:
@@ -11918,6 +12473,16 @@ class _Listing:
     """The paused rows auto-stop parked (AS1, :func:`auto_parked`), by row id, each with what
     the listing says of it: :data:`DONE_DETAIL`, or :data:`DONE_CLOSED_DETAIL` once its task
     closed (:func:`_parked_rows`)."""
+    revive_marks: Mapping[str, revive.Mark] = field(default_factory=dict)
+    """Every killed row's revive mark, by row id (``services.revive``, PK1)."""
+    revive_held: bool = False
+    """Whether nothing of this project comes back now: a revive hold is in force
+    (``revive.hold_revives``: a shutdown going on), or the project is paused."""
+    net: NetRead | None = None
+    """The network outage's record and the sessions' network-failure marks (NR1,
+    ``net_back.NetRead``), read only when a turn failed: a row whose failure was the network's
+    says what the newest check of its own API's host found, or that rlx's continue sits in its
+    box (``net_back.row_net``: ``FleetAgentStatus.net`` and its ``detail``)."""
 
 
 NOT_RESTARTED_WINDOW = timedelta(hours=1)
@@ -12029,16 +12594,73 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
     ]
     # What else needs the person on a row (RA3, RA6): a turn that failed on an API error, and a
     # hand-over that stopped its agent and could not start the replacement.
+    failed_turns = _failed_turns(store, agents, {**by_id, **sessions})
     return _Listing(
         current,
         agents,
         sessions,
         by_id,
         _team().handover_failures(store, live),
-        _failed_turns(store, agents, {**by_id, **sessions}),
+        failed_turns,
         _not_restarted(store, agents, _now()),
         _parked_rows(store, agents),
+        *_revive_reads(store, current, agents),
+        net=_net_now(store) if failed_turns else None,
     )
+
+
+def _net_now(store: ContextStore) -> NetRead:
+    """The network outage's record and the marks (NR1), for the rows whose turn failed on the
+    network."""
+    from aisquare.services import net_back  # lazy: read only when a turn failed
+
+    return net_back.read_net(store)
+
+
+def _with_net(status: FleetAgentStatus, failure: str, read: NetRead | None) -> FleetAgentStatus:
+    """``status`` with its failed turn (RA3), and, for one that was the network's (NR1), what its
+    own API's host is found to be (``net_back.row_net``): ``net``, and the row's words in its
+    ``detail`` where it has none (it waits for the network; rlx won't retry it, and why; rlx's
+    continue sits in its box)."""
+    if not netcheck.network_failure(failure):
+        return status.model_copy(update={"turn_failed": failure, "net": None})
+    from aisquare.services import net_back  # lazy: only for a turn that failed on the network
+
+    net, detail = net_back.row_net(status.agent, read)
+    update: dict[str, Any] = {"turn_failed": failure, "net": net}
+    if detail is not None and status.detail is None:
+        update["detail"] = detail
+    return status.model_copy(update=update)
+
+
+def _revive_reads(
+    store: ContextStore, project: ProjectInfo, agents: Sequence[FleetAgent]
+) -> tuple[dict[str, revive.Mark], bool]:
+    """What a listing flags its killed rows by (:func:`_with_revives`): the revive marks, and
+    whether nothing comes back now: a hold in force, or the project paused (the owner's pause
+    holds rlx's starts as well, so its killed rows read crashed, never ``reviving``). The pause
+    is read only for a listing with a killed row. A store that cannot say flags nothing: the
+    rows raise the needs they always did."""
+    try:
+        marks = revive.revive_marks(store)
+        held = revive.revive_held(store, _now()) is not None
+        killed = any(
+            row.ended_by == "died" and revive.killed_by_signal(row.exit_status) for row in agents
+        )
+        return marks, held or (killed and _pause_holds_revives(store, project))
+    except sqlite3.Error:
+        return {}, False
+
+
+def _pause_holds_revives(store: ContextStore, project: ProjectInfo) -> bool:
+    """Whether ``project`` is paused, read in ``store`` as :func:`is_paused` reads it: a
+    board that cannot be read says not paused."""
+    if not orchestrator.team_enabled():
+        return False
+    try:
+        return bool(_pause_where_on(project, _team().board_signals_in(store)))
+    except Exception:
+        return False
 
 
 def _parked_rows(store: ContextStore, agents: Sequence[FleetAgent]) -> dict[str, str]:
@@ -12161,10 +12783,38 @@ def _statuses(
         for status in statuses
     ]
     statuses = _with_session_failures(statuses, listing, now, only_needed=needed)
+    statuses = _with_revives(statuses, listing, now)
     statuses = _with_suspended(statuses, placements, views)
     return _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
     )
+
+
+def _with_revives(
+    statuses: list[FleetAgentStatus], listing: _Listing, now: datetime
+) -> list[FleetAgentStatus]:
+    """``statuses``, each row a signal from outside rlx ended flagged (PK1,
+    ``revive.revive_flags``): ``reviving`` while rlx is due to bring it back, which raises no
+    need, and ``killed_again`` for one left for the person, whose need says why."""
+    newest: dict[str, FleetAgent] = {}
+    for row in listing.agents:
+        if row.label not in newest or row.created_at > newest[row.label].created_at:
+            newest[row.label] = row
+    flags = revive.revive_flags(
+        statuses,
+        listing.revive_marks,
+        {label: row.id for label, row in newest.items()},
+        now,
+        on_hold=listing.revive_held,
+    )
+    if not flags:
+        return statuses
+    return [
+        status.model_copy(update={flags[status.agent.id]: True})
+        if status.agent.id in flags
+        else status
+        for status in statuses
+    ]
 
 
 def _with_suspended(
@@ -12293,7 +12943,7 @@ def _with_session_failures(
             and session.state == "waiting"
             and session.id in listing.failed_turns
         ):
-            status = status.model_copy(update={"turn_failed": listing.failed_turns[session.id]})
+            status = _with_net(status, listing.failed_turns[session.id], listing.net)
         flagged.append(status)
     return flagged
 
@@ -12840,6 +13490,10 @@ def tell(
     with store_session() as store:
         # Its record read once (r6, 11).
         row, record = _live_row(store, project, label, agent_id=agent_id)
+    recorded = record.agent if isinstance(record, launch_seal.LaunchRecord) else row.agent
+    refused = delivery.typed_command(recorded, text)
+    if refused is not None:
+        raise FleetError(f"not told to {label}: {refused}")
     placement = resolve_place(row, record)
     why = placement.why if isinstance(placement, Unplaced) else placement.rewritten
     if not isinstance(placement, Placed) or why is not None:
@@ -12968,30 +13622,37 @@ def tell(
             return TellResult("no", noted(_at_a_dialog(shown, adapter, project), agent))
         # One store connection for the acknowledgement wait (`delivery.prompted_since`).
         with store_session() as store:
-            done = pane.deliver_typed(
-                text,
-                label,
-                press="press Enter in its pane",
-                # A session no hook reported will send no `UserPromptSubmit` either: its box
-                # letting go of the text is the screen's word that it was sent (TL1).
-                acked=(
-                    delivery.prompted_since(store, agent.session_id, _now())
-                    if agent.session_id is not None and not unreported
-                    else None
-                ),
-                reads_box=_input_box_of(adapter) is not None,
-                done="typed into its pane (it was waiting)",
-                guard=settings().draft_quiet_seconds,
-                origin=prompt_origin.TELL,
-                gap=_enter_gap(adapter),
-                dialog=_dialog_reader(agent),
-            )
+            try:
+                done = pane.deliver_typed(
+                    text,
+                    label,
+                    press="press Enter in its pane",
+                    # A session no hook reported will send no `UserPromptSubmit` either: its
+                    # box letting go of the text is the screen's word that it was sent (TL1).
+                    acked=(
+                        delivery.prompted_since(store, agent.session_id, _now())
+                        if agent.session_id is not None and not unreported
+                        else None
+                    ),
+                    reads_box=_input_box_of(adapter) is not None,
+                    agent=recorded,
+                    done="typed into its pane (it was waiting)",
+                    guard=settings().draft_quiet_seconds,
+                    origin=prompt_origin.TELL,
+                    gap=_enter_gap(adapter),
+                    dialog=_dialog_reader(agent),
+                    claude_box=claude_box_of(adapter),
+                )
+            except delivery.TypedCommand as exc:  # the text as typed, its controls gone
+                raise FleetError(f"not told to {label}: {exc}") from exc
         if done.dialog is not None:
             # A dialog came up between the look above and the paste, and nothing was typed; or
             # as the text went in (`in_box`), and no Enter followed it (TL1).
             said = _at_a_dialog(done.dialog, adapter, project, pasted=done.in_box)
             return TellResult("no", noted(said, agent))
-        if done.refused is not None and done.in_box:
+        if done.refused is not None and (done.in_box or done.unsafe):
+            # Typed and left unsent; or nothing typed for the box's or the text's own sake
+            # (GS1): either said as it stands.
             return TellResult("no", noted(done.refused, agent))
         if done.refused is not None:
             return TellResult("no", noted(f"{done.refused}, which nothing types over", agent))
@@ -13544,12 +14205,14 @@ class _ModelChoice:
         ]
 
 
-SPAWN_SOURCES = ("picked", "native", "configured", "remembered", "recorded", "running")
+SPAWN_SOURCES = ("picked", "native", "configured", "remembered", "default", "recorded", "running")
 """The words :func:`_model_choice` says each of a spawn's model and effort came from: this
 spawn's pick (the Spawn dialog's fields, ``fleet restart … --model``), its arguments (the
 role's, its binding's, its own: ``native`` as ``team harness`` says of a flag), its
-``[agents.models.<agent>]`` (``configured``), the owner's last pick (``remembered``); for a
-replay, what its spawn recorded, or what the agent runs now."""
+``[agents.models.<agent>]`` (``configured``), the user's last pick (``remembered``), the
+model rlx starts the agent on in place of its own default (``default``:
+``AgentAdapter.default_model``, Kimi Code's K3.1 Pro); for a replay, what its spawn recorded,
+or what the agent runs now."""
 
 
 def _model_choice(
@@ -13619,7 +14282,7 @@ def _model_choice(
         )
         kept = model_memory.remembered(agent=kind.id)
         passed = kind.native_choice([*harness.binding_args(role), *role_args, *extra])
-        own, why = _own_runs(passed, chose, _configured(kind, role), kept)
+        own, why = _own_runs(passed, chose, _configured(kind, role), kept, kind.default_model())
         return _ModelChoice(role_args, extra, model_memory.Pick(), own, chose, kept, why)
     bound = harness.binding_args(role)
     # The owner's last pick names a model of the agent's own, so only a binary whose name
@@ -13762,13 +14425,15 @@ def _own_runs(
     picked: model_memory.Pick,
     pinned: model_memory.Pick,
     kept: model_memory.Pick,
+    default: str | None = None,
 ) -> tuple[model_memory.Pick, model_memory.Pick]:
     """What a new spawn of an agent that keeps its own models runs (:func:`_model_choice`'s
     ``runs``), each of the model and the effort on its own, as its argv passes it, and which
     rung decided each (its ``why``, :data:`SPAWN_SOURCES`): what its native arguments name
     (``named``: the binding's, the role's, the spawn's), else this spawn's pick, else
-    ``[agents.models.<agent>]`` (``pinned``), else its last pick (``kept``), else its own
-    default (``None``). A cleared field (``""``) is no pick, and forgets the last: the pin
+    ``[agents.models.<agent>]`` (``pinned``), else its last pick (``kept``), else the model
+    rlx starts it on (``default``, ``AgentAdapter.default_model``), else its own default
+    (``None``). A cleared field (``""``) is no pick, and forgets the last: the pin
     runs, else its default. :func:`_own_pick` and ``agent_launch.resolved_model_args`` give
     its argv the same order. Native arguments that name the model take the effort too (#129
     b): the argv then passes no other effort, so none is said (#43 reopen, tester-43 (3))."""
@@ -13785,10 +14450,17 @@ def _own_runs(
             if value:
                 return str(value), source
         last = getattr(kept, name) if chose is None else None
-        return last, "remembered" if last else None
+        if last or name != "model" or not default:
+            return last, "remembered" if last else None
+        return default, "default"
 
     (model, model_why), (effort, effort_why) = one("model"), one("effort")
     return model_memory.Pick(model, effort), model_memory.Pick(model_why, effort_why)
+
+
+_UNDER_THE_LAST_PICK = frozenset({"native-default", "default"})
+"""A resolution's sources the user's last pick replaces (:func:`_own_pick`): nothing named,
+or only the model rlx starts the agent on."""
 
 
 def _own_pick(resolution: harness.ModelResolution, models: _ModelChoice) -> harness.ModelResolution:
@@ -13799,13 +14471,14 @@ def _own_pick(resolution: harness.ModelResolution, models: _ModelChoice) -> harn
     over its own last pick (``models.kept``), as Claude Code's are (#441). A cleared field
     (``""``) is no pick: the pins run, else its default. What its native arguments name wins
     over all of it (``agent_launch.resolved_model_args``). :func:`_own_runs` is the same order,
-    for the answer the Spawn dialog reads (:func:`spawn_runs`)."""
+    for the answer the Spawn dialog reads (:func:`spawn_runs`). The last pick is over the
+    model rlx starts the agent on, too (``default``, ``AgentAdapter.default_model``)."""
     update: dict[str, str] = {}
     for name, source in (("model", "source"), ("effort", "effort_source")):
         chose, kept = getattr(models.picked, name), getattr(models.kept, name)
         if chose:
             update[name], update[source] = chose, "picked"
-        elif chose is None and kept and getattr(resolution, source) == "native-default":
+        elif chose is None and kept and getattr(resolution, source) in _UNDER_THE_LAST_PICK:
             update[name], update[source] = kept, "remembered"
     return resolution.model_copy(update=update) if update else resolution
 
@@ -14048,6 +14721,10 @@ def role_agent(
       no usage (``measure=False``), so it never crosses for an account's room.
     - With none named, the accounts rung weighs the family :func:`ladder_family` says (#277),
       and may cross (f163791d).
+    - A Kimi model, which two agents claim, has its own rung (``agent_adapters.model_runner``,
+      decision 105): Claude Code on an enabled Kimi-backed slot first; Kimi Code CLI
+      (experimental) where the default agent is it or only a slot of its own is enabled;
+      ``ValueError`` naming both ways to add one where neither is, and where Codex is named.
     A ``replay`` names its agent and asks no rung of these. What the Spawn dialog's Agent field
     names (``(role's: …)``) and its label reads (:func:`launch_default`): asked another way,
     the field named Claude Code while the spawn ran Codex. Raises ``ValueError`` as
@@ -14062,6 +14739,7 @@ def role_agent(
         measure=named is None,
         family=None if replay else _rung_family(role, agent_args, model, effort, config),
         model_agent=agent_launch.model_owner(named),
+        named_model=named,
     )
 
 
@@ -14110,6 +14788,7 @@ def launch_default(
         family=claude_accounts_service.session_family(kind.id, runs.model),
         agent=kind.id,
         pick=pick,
+        model=runs.model,
     )
 
 
@@ -14366,6 +15045,7 @@ def _stop_row(
     reason: str | None = None,
     ended_by: EndedBy = "stopped",
     paused: bool = False,
+    comes_back: bool = False,
 ) -> StopReceipt:
     """``/exit`` the agent in ``agent``'s pane, wait ``grace`` seconds, then kill its window.
 
@@ -14422,6 +15102,10 @@ def _stop_row(
     dialog's key), and takes the mark back once the row is ended or the stop raised
     (:func:`_mark_stopping`): a listing between the ``/exit`` and the end leaves the row to
     this stop, and the needs model rings for nothing.
+
+    ``comes_back`` is rlx's own quit, which brings the agent back (``shutdown``'s
+    ``coming_back``): its session keeps its claims, and no ``agent_exited`` goes out, as nothing
+    finished.
 
     ``nudge=False`` is a RESTART's, as for :func:`_end_dead_rows`: the exit is
     still announced, but the manager is not woken for an agent that is coming
@@ -14573,11 +15257,16 @@ def _stop_row(
                     "pane the fleet has no record of"
                 )
             if not force and killed is None and window is not None and not window.dead:
+                kept = _exit_held(pane, place) if place is not None else None
+                if kept is not None:
+                    raise ExitHeld(kept)
                 killed = _exit_withheld(pane, place) if place is not None else None
                 if killed is not None and dismiss_dialog and place is not None:
                     dismissed, killed = _dismissed(pane, place, killed)
                     if dismissed is not None:
                         window = _window()  # a dialog whose key quits the agent left it dead
+                if killed is None and dismissed is None and place is not None:
+                    killed = _dialog_to_exit(pane, place)
             if (
                 not force
                 and killed is None
@@ -14585,7 +15274,7 @@ def _stop_row(
                 and window is not None
                 and not window.dead
             ):
-                pane.type_line(exit_command_for(place), command=True)
+                pane.type_line(exit_command_for(place), agent=place.agent, command=True)
                 exited_here = True
                 deadline = _monotonic() + grace
                 dead_seen: float | None = None
@@ -14671,11 +15360,12 @@ def _stop_row(
                     # bring back (#38; #274 delta review 2, m2).
                     if ended_by == "stopped":
                         current = store.mark_fleet_agent_stopped(current.id)
-                    return StopReceipt(
-                        current,
-                        *_release_or_say(store, current, why="agent stopped"),
-                        dismissed=dismissed,
+                    given = (
+                        ([], None)
+                        if comes_back
+                        else _release_or_say(store, current, why="agent stopped")
                     )
+                    return StopReceipt(current, *given, dismissed=dismissed)
                 if current is not None and exited_here and handover:
                     # A hand-over's row is one no listing ends while its mark holds
                     # (`_handed_over`), so with the mark holding, whoever ended it meanwhile
@@ -14704,7 +15394,7 @@ def _stop_row(
             released: list[TeamTask] = []
             release_failed: str | None = None
             wakes = False
-            if not handover:
+            if not handover and not comes_back:
                 released, release_failed = _release_or_say(store, ended, why="agent stopped")
                 wakes = _emit_exit(
                     store, ended, actor=actor, force=force, released=len(released), reason=reason
@@ -14768,6 +15458,108 @@ def _exit_withheld(pane: PlacedPane, agent: FleetAgent) -> str | None:
         f"its pane showed {adapter.label} at a dialog or a draft, not its empty prompt, "
         f"where {adapter.exit_command} and its Enter would have answered it: its window "
         "was killed without one"
+    )
+
+
+def _dialog_to_exit(pane: PlacedPane, agent: FleetAgent) -> str | None:
+    """Why :func:`_stop_row` types no exit command into ``agent``'s pane and kills its window
+    instead, as ``--force`` does, or ``None`` to type it: Claude Code's screen shows no input box
+    but a dialog its own reader names (``captain.screen.modal_showing``: a permission prompt, a
+    question, a picker), where ``/exit`` and its Enter would answer it (GS1's review, round 4).
+    The menu guess names nothing here (``captain.screen.MENU_SAID``: a numbered list on a screen
+    with no box is as often the owner's, round 6's review).
+    The window is killed with no key pressed, and the receipt names what showed: the agent's
+    ``SessionEnd`` hook does not run, so the note it leaves on the board may be missing. No box
+    and nothing named is held before this (:func:`_exit_held`). Asked of an agent whose screen
+    says where typed words go (``AgentScreen.unsafe_on_screen``, Claude Code's) alone: another's
+    dialogs are read by :func:`_exit_withheld`. A screen tmux cannot read is no such evidence.
+    Never raises."""
+    from aisquare.core.claude_screen import NO_BOX_REFUSED
+
+    if recorded_adapter(agent.agent) is None:
+        return None
+    try:
+        rows = pane.captured()
+    except TmuxError:
+        return None
+    if pane_screen.input_unsafe(agent, rows) != NO_BOX_REFUSED:
+        return None
+    named = pane_screen.dialog_named(agent, rows)
+    if named is None:
+        return None
+    return (
+        f"its exit command could not be typed: its screen shows {named}, not its input box, so "
+        "its window was killed without one, and its session-end note may be missing"
+    )
+
+
+def _exit_held(pane: PlacedPane, agent: FleetAgent) -> str | None:
+    """Why :func:`_stop_row` neither types the exit command into ``agent``'s pane nor kills its
+    window, in the words :class:`ExitHeld` says, or ``None`` to go on
+    (``captain.screen.input_held``).
+
+    Claude Code's input box in its shell mode, or under a mark no reader here knows: ``/exit``
+    and its Enter ran there as a shell command, the owner's ``!`` draft and the exit joined
+    (``echo …/exit``, measured on 2.1.352, GS1's review, round 3). Its box at its prompt holding
+    text (its own suggestion and hints are no text): the exit joined that draft, and its Enter
+    sent both. Killing the window instead would lose the draft, so nothing is done; the owner
+    sends or clears it and tries again, or, where rlx cannot tell that text from Claude Code's own
+    (``captain.screen.UNSURE_HELD``), stops it with ``--force``. No box found on its screen and
+    no dialog its own reader names there either (``unnamed_no_box``: a screen no reader here
+    knows, the transcript view, a numbered list only the menu guess reads) is held the same
+    way, ``--force`` named: typed there, ``/exit`` and its Enter went into whatever showed; and
+    a window killed in its place took with it a draft the box reader could not find (a session
+    name too long for the pane, a draft quoting a menu: GS1's review, round 5). A plain stop
+    never kills a window it cannot read; at a dialog a reader names, :func:`_dialog_to_exit`
+    kills it. A background agent's view open is held too, its box
+    that agent's. Nor is a screen tmux cannot read any evidence. Never raises."""
+    if recorded_adapter(agent.agent) is None:
+        return None
+    try:
+        rows = pane.captured()
+    except TmuxError:
+        return None
+    from aisquare.core.claude_screen import (
+        AGENT_VIEW_REFUSED,
+        AGENTS_SCREEN_REFUSED,
+        NO_BOX_REFUSED,
+    )
+
+    held = pane_screen.input_held(agent, rows, unnamed_no_box=True)
+    if held is None:
+        return None
+    if held == AGENT_VIEW_REFUSED:
+        return (
+            f"{agent.label} was not stopped: {held}. Pick main in the agent list under its input "
+            "box, then try again; nothing was typed or killed"
+        )
+    if held == AGENTS_SCREEN_REFUSED:
+        return (
+            f"{agent.label} was not stopped: {held}. Go back to its session in its pane, then try "
+            "again; nothing was typed or killed"
+        )
+    if held == NO_BOX_REFUSED:
+        return (
+            f"rlx cannot find {agent.label}'s input box on its screen, so it cannot tell where "
+            "its exit command would go; look at its pane, then try again"
+            + prog.shell_advice(", or stop it with --force")
+            + ". Nothing was typed or killed"
+        )
+    if held == pane_screen.DRAFT_HELD:
+        return (
+            f"{agent.label} has unsent text in its input box; send or clear it, then try "
+            "again. Nothing was typed or killed"
+        )
+    if held == pane_screen.UNSURE_HELD:
+        return (
+            f"rlx cannot tell whether the text in {agent.label}'s input box is yours or Claude "
+            "Code's own suggestion; send or clear it, then try again"
+            + prog.shell_advice(", or stop it with --force")
+            + ". Nothing was typed or killed"
+        )
+    return (
+        f"{agent.label} was not stopped: {held}, and its exit command would go there. Clear "
+        "its input box, then try again; nothing was typed or killed"
     )
 
 
@@ -14886,6 +15678,7 @@ def _stop_a_paused_agent(
         if auto_parked(store, row) is None and not _the_owners(actor, store):
             raise _paused_by_the_owner(project, row.label)
         _forget_park(store, row.id)
+        come_back.strike(store, [row.id])  # nor does rlx's next start bring it back (QR1)
         stopped = store.mark_fleet_agent_stopped(row.id)
         released, failed = _release_or_say(store, stopped, why="agent stopped")
         wakes = _emit_exit(
@@ -15702,6 +16495,8 @@ def _release_in(store: ContextStore, agent: FleetAgent, report: ShutdownReport) 
     the release, not the report — and is NAMED in it (``release_failures``),
     where a ``suppress(Exception)`` used to leave the stuck claim unmentioned.
     """
+    if report.coming_back:
+        return
     released, failed = _release_or_say(store, agent, why="fleet shutdown")
     _count_release(report, agent, released, failed)
 
@@ -15753,7 +16548,8 @@ def _record_self_exit(agent: FleetAgent, dead_status: int | None, report: Shutdo
             store.end_fleet_agent(agent.id, exit_status=dead_status, ended_by="stopped")
             ended = store.mark_fleet_agent_stopped(agent.id)
             _release_in(store, ended, report)
-            _emit_exit(store, ended)
+            if not report.coming_back:
+                _emit_exit(store, ended)
     except Exception as exc:  # a vanished row (KeyError), a locked store
         report.failed.append(ShutdownRow(agent, f"its row could not be ended ({exc})"))
         _not_down(report, agent.project_id)
@@ -15926,6 +16722,7 @@ def _shutdown_row(
             placement=placement,
             beside=beside,
             actor=actor,
+            comes_back=report.coming_back,
         )
     except NoSuchAgent as exc:
         _row_that_went_away(agent, str(exc), report)
@@ -16477,9 +17274,13 @@ def shutdown(
     grace: float = 5.0,
     forget: bool = False,
     actor: str | None = None,
+    coming_back: bool = False,
 ) -> ShutdownReport:
     """Stop this project's live agents (every project's with ``project=None``). ``actor`` is
-    who asked, on each ``agent_exited`` (:func:`stop`'s).
+    who asked, on each ``agent_exited`` (:func:`stop`'s). ``coming_back`` is rlx's own
+    quit, whose agents come back (``services.quit_choices``): every ``fleet-paused`` signal and
+    every claim stays as it is, so a project the owner paused is still paused when they do, and
+    each is on its task still.
 
     The one place a row may be ended without tmux confirming its pane died. Every
     other path — ``stop``, ``reap`` — refuses that: a server that cannot be reached
@@ -16533,7 +17334,7 @@ def shutdown(
     tmux (round 28 of #257).
     """
     config = settings()
-    report = ShutdownReport()
+    report = ShutdownReport(coming_back=coming_back)
     # Where the run is, for the one sentence an interrupt owes: every
     # KeyboardInterrupt inside this function — before the first row, during a
     # row's stop, in the kill phase, the late scan or the pause pass — raises
@@ -16541,6 +17342,9 @@ def shutdown(
     # the slow half used to escape as click's `Aborted!` with nothing printed,
     # after every row was ended and every claim released (rounds 5 to 7).
     phase = "before anything was stopped"
+    # No agent this shutdown ends is mistaken for one killed from outside and brought back
+    # (PK1): the hold lasts the shutdown, and a minute past it for the panes still dying.
+    revive.hold_revives(revive.SHUTDOWN_HOLD_WHY, seconds=revive.SHUTDOWN_HOLD.total_seconds())
     try:
         unusable = _shutdown_tmux(config, forget=forget)
         targets = _shutdown_targets(project, say=True)
@@ -16573,8 +17377,9 @@ def shutdown(
             )
             phase = "during the final scan for rows spawned during the shutdown"
             _record_late_rows(project, handled, report, config, snapshot=targets)
-            phase = "while reconciling the fleet-paused signals"
-            _clear_pause([current for current, _ in targets], report)
+            if not coming_back:
+                phase = "while reconciling the fleet-paused signals"
+                _clear_pause([current for current, _ in targets], report)
 
         try:
             for current, placements in targets:
@@ -16612,6 +17417,8 @@ def shutdown(
         # interrupt instead of being thrown away with it.
         report.interrupted = f"interrupted {phase}; the rest of the fleet was left as it was"
         raise FleetInterrupted(report) from None
+    finally:
+        revive.hold_revives(revive.SHUTDOWN_HOLD_WHY, seconds=revive.SHUTDOWN_TAIL.total_seconds())
     return report
 
 
@@ -16906,12 +17713,17 @@ def switch(
             raise FleetError(
                 f"the captain keeps its agent on a hand-over — {label!r} was not stopped"
             )
+        if paths.in_your_week(Path(record.cwd)):  # held by its own agent's arguments
+            raise FleetError(
+                f"Your week's agent keeps its agent on a hand-over — {label!r} was not stopped"
+            )
         _refuse_a_cross_agent_start(
             project,
             record,
             onto,
             home=target.config_dir if target is not None else None,
             branch=agent.branch,
+            left=_left_on_record(agent),
             notes=notes,
         )
         fresh = True
@@ -16944,7 +17756,12 @@ def switch(
                 "another account's home — the replacement starts fresh with a hand-off prompt"
             )
         _refuse_a_replay_that_cannot_start(
-            project, record, target.config_dir, branch=agent.branch, notes=notes
+            project,
+            record,
+            target.config_dir,
+            branch=agent.branch,
+            left=_left_on_record(agent),
+            notes=notes,
         )
     try:
         # The replacement's window opens in the fleet's server, which from SSH on macOS starts
@@ -17167,7 +17984,7 @@ def _handover_target(
 
     if agent is not None:
         try:
-            whose = get_adapter(agent).id
+            whose = requested_adapter(agent).id
         except ValueError as exc:
             raise FleetError(str(exc)) from exc
         return among(to, whose, strict=automatic), whose
@@ -17248,6 +18065,7 @@ def _refuse_a_cross_agent_start(
     *,
     home: Path | None,
     branch: str | None,
+    left: LeftOn | None = None,
     role: str | None = None,
     notes: list[str] | None = None,
 ) -> None:
@@ -17276,8 +18094,10 @@ def _refuse_a_cross_agent_start(
             + prog.shell_advice("change the role's binding", app=IN_THE_PRESET)
             + "; nothing was stopped"
         )
-    if selected.adapter.capabilities.sandboxes_tools:
+    flags: list[str] = []
+    if selected.adapter.capabilities.sandboxes_tools or selected.adapter.home_mode is not None:
         flags, _ = permission_flags(selected.adapter, runs_as, label, role_settings(runs_as))
+    if selected.adapter.capabilities.sandboxes_tools:
         _refuse_an_install_the_sandbox_writes(
             [selected.binary.binary, *flags],
             Path(record.cwd),
@@ -17285,17 +18105,17 @@ def _refuse_a_cross_agent_start(
             home or selected.config_dir,
             _window_path(None, selected.profile.env),
         )
+    starts_in = _config_dir_in(selected.adapter, home) if home is not None else selected.config_dir
+    _asks_as_its_intent_says(
+        selected.adapter, starts_in, flags, notes, nothing="nothing was stopped"
+    )
     _hooks_installed_first(
-        selected.adapter,
-        _config_dir_in(selected.adapter, home) if home is not None else selected.config_dir,
-        Path(record.cwd),
-        notes,
-        nothing="nothing was stopped",
+        selected.adapter, starts_in, Path(record.cwd), notes, nothing="nothing was stopped"
     )
     _refuse_an_env_file_it_cannot_read(runs_as)
     tree = Path(record.cwd)
     if record.worktree and not tree.exists():
-        _branch_of_a_gone_tree(project.root, tree, branch)
+        _where_a_gone_tree_was(project.root, tree, branch, left)
     config = settings()
     srv = server(config)
     _refuse_a_freed_socket(srv, config, srv.listener())
@@ -17423,6 +18243,10 @@ def _respawn(
             if resume is not None and prompt
             else (f"{prompt}\n{team_line}" if prompt else team_line)
         )
+    left = _left_on_record(agent)
+    if prompt and record.worktree and not Path(record.cwd).exists():
+        said = _remade_said(project.root, Path(record.cwd), agent.branch, left)
+        prompt += f"{' ' if resume is not None else chr(10)}{said}"
     # A take-over from the Spawn dialog may run the label as another role (card
     # tsk_01m3ns5a736s): the recorded launch was the old role's, so it is replayed only
     # for the same role, and the new one launches as today's config says for it, still
@@ -17486,6 +18310,7 @@ def _respawn(
         bin_flag=False,
         own_worktree=Path(record.cwd) if record.worktree else None,
         own_branch=agent.branch,
+        own_left=left,
         board_and_hub=board_and_hub,
         session=(
             record.session.model_copy(update={"seam_persona": began_as or ""})
@@ -17508,6 +18333,11 @@ def _respawn(
         effort=effort,
         picks=False,  # a replacement is no new choice of the owner's (3386)
     )
+    # A woken agent's replacement is one still (`autostop.finished`): its result is from before
+    # the wake, and unmarked, a restart or a switch of it kept its seat for good again.
+    with contextlib.suppress(Exception), store_session() as store:
+        if store.get_meta(f"{AUTO_WOKEN}{agent.id}") is not None:
+            store.set_meta(f"{AUTO_WOKEN}{receipt.agent.id}", agent.id)
     # Said once the replacement is up, for what it really took from the record: a
     # recorded binary that has left the PATH was replaced by today's resolution, which
     # the spawn's own note names, and "the binary is the recorded one" beside it said
@@ -17668,6 +18498,53 @@ def _config_dir_in(adapter: AgentAdapter, home: Path) -> Path:
     for an agent whose variable names the folder its config dir is in wrote beside that
     folder, where the agent never reads it (review r37 of #113, finding 2)."""
     return adapter.accounts.config_dir(home) if adapter.accounts is not None else home
+
+
+def _asks_as_its_intent_says(
+    adapter: AgentAdapter,
+    home: Path,
+    argv: Sequence[str],
+    notes: list[str] | None,
+    *,
+    nothing: str = "nothing was started",
+) -> None:
+    """A launch with ``argv`` in ``home`` never run looser than its intent asks, for an agent no
+    flag puts in a mode that asks (``AgentAdapter.home_mode``: Kimi Code starts in its home's
+    ``default_permission_mode``, which its own ``/yolo`` writes, when ``argv`` name no mode
+    of its own, as an ``ask`` intent's do). A home's setting that would is set to asking in a
+    slot aisquare made, with the note that says so, and refused in a home the user owns, which
+    aisquare does not write at a launch, naming the file and the setting; a machine's policy,
+    which no launch overrides, is refused wherever (the #110 reopen: an ``ask`` intent ran
+    with no question asked, in Never Ask). ``nothing`` says what was left as it was."""
+    keeper = adapter.home_mode
+    if keeper is None:
+        return
+    looser = keeper.looser(home, argv)
+    if looser is None:
+        return
+    where = f"{looser.path} sets {looser.setting}"
+    if not looser.pinnable:
+        raise FleetError(
+            f"{adapter.label} would run this launch without asking what its intent asks: "
+            f"{where}, its machine's policy, which overrides every home's and every flag of a "
+            f"launch — {nothing}; with {looser.asking} there it asks"
+        )
+    if claude_accounts_core.managed_slot(home, adapter.id) is None:
+        raise FleetError(
+            f"{adapter.label} would run this launch without asking what its intent asks: "
+            f"{where}, in a home of yours that rlx does not write at a launch, and "
+            f"{adapter.label} starts in that mode when no flag names one — {nothing}; with "
+            f"{looser.asking} there, or the line taken out, it asks"
+        )
+    try:
+        said = keeper.pin(home)
+    except (OSError, ValueError) as exc:
+        raise FleetError(
+            f"{adapter.label} would run this launch without asking what its intent asks: "
+            f"{where}, which could not be set to ask ({exc}) — {nothing}"
+        ) from exc
+    if notes is not None:
+        notes.append(said)
 
 
 def _hooks_installed_first(
@@ -17898,12 +18775,27 @@ def _refuse_a_replay_spawn_refuses(project: ProjectInfo, agent: FleetAgent, role
         )
 
 
+def _recorded_launch_args(
+    adapter: AgentAdapter, record: launch_seal.LaunchRecord, permission_mode: str | None
+) -> list[str]:
+    """The agent's arguments as a replay's window's `launch` passes them: after the `--` of
+    the recorded command line (the extra ones, for a record from before there was one); with
+    a new permission mode, that mode's in place of the recorded ones."""
+    command = list(record.spec.command)
+    native = command[command.index("--") + 1 :] if "--" in command else list(record.spec.extra_args)
+    if permission_mode:
+        given = _replay_permission_args(adapter, record, record.label or "", permission_mode)
+        native = [*given, *record.spec.extra_args]
+    return native
+
+
 def _refuse_a_replay_that_cannot_start(
     project: ProjectInfo,
     record: launch_seal.LaunchRecord,
     home: Path | None = None,
     permission_mode: str | None = None,
     branch: str | None = None,
+    left: LeftOn | None = None,
     pick: model_memory.Pick | None = None,
     notes: list[str] | None = None,
 ) -> None:
@@ -17946,9 +18838,9 @@ def _refuse_a_replay_that_cannot_start(
     That one was asked only inside the spawn, after the stop had typed ``/exit``: an agent
     whose own server listens at another path was stopped, and its replacement refused,
     which left it down (review of #259, round 2). And a worktree that is gone with no
-    branch to make it again on (:func:`_branch_of_a_gone_tree`, which writes nothing), in
-    ``project``'s root; ``branch`` is the one its row recorded the tree on. A refusal names
-    ``project`` in the commands it gives.
+    branch or commit to make it again on (:func:`_where_a_gone_tree_was`, which writes
+    nothing), in ``project``'s root; ``branch`` is the one its row recorded the tree on, and
+    ``left`` the commit. A refusal names ``project`` in the commands it gives.
     """
     replayed = _launch_binary(
         project,
@@ -17983,19 +18875,9 @@ def _refuse_a_replay_that_cannot_start(
         except ValueError as exc:
             raise FleetError(f"{exc} — nothing was stopped") from exc
     account = home or (Path(record.account_home) if record.account_home else None)
+    asks = selected.adapter.capabilities.sandboxes_tools or selected.adapter.home_mode is not None
+    native = _recorded_launch_args(selected.adapter, record, permission_mode) if asks else []
     if selected.adapter.capabilities.sandboxes_tools:
-        # The agent's arguments as its window's `launch` passes them: after the `--` of
-        # the recorded command line (the extra ones, for a record from before there was one);
-        # with a new permission mode, that mode's in place of the recorded ones.
-        command = list(record.spec.command)
-        native = (
-            command[command.index("--") + 1 :] if "--" in command else list(record.spec.extra_args)
-        )
-        if permission_mode:
-            given = _replay_permission_args(
-                selected.adapter, record, record.label or "", permission_mode
-            )
-            native = [*given, *record.spec.extra_args]
         _refuse_an_install_the_sandbox_writes(
             [record.binary, *native],
             Path(record.cwd),
@@ -18003,17 +18885,19 @@ def _refuse_a_replay_that_cannot_start(
             account or selected.config_dir,
             _window_path(None, selected.profile.env),
         )
+    starts_in = (
+        _config_dir_in(selected.adapter, account) if account is not None else selected.config_dir
+    )
+    _asks_as_its_intent_says(
+        selected.adapter, starts_in, native, notes, nothing="nothing was stopped"
+    )
     _hooks_installed_first(
-        selected.adapter,
-        _config_dir_in(selected.adapter, account) if account is not None else selected.config_dir,
-        Path(record.cwd),
-        notes,
-        nothing="nothing was stopped",
+        selected.adapter, starts_in, Path(record.cwd), notes, nothing="nothing was stopped"
     )
     _refuse_an_env_file_it_cannot_read(record.role)
     tree = Path(record.cwd)
     if record.worktree and not tree.exists():
-        _branch_of_a_gone_tree(project.root, tree, branch)
+        _where_a_gone_tree_was(project.root, tree, branch, left)
     config = settings()
     srv = server(config)
     _refuse_a_freed_socket(srv, config, srv.listener())
@@ -18162,6 +19046,121 @@ def _within(path: Path, root: Path) -> bool:
     compares two directories."""
     inside, top = _resolved_or_spelled(path), _resolved_or_spelled(root)
     return inside == top or top in inside.parents
+
+
+def undo_a_cut_off_stop(agent: FleetAgent, state: str) -> None:
+    """Take back what a stop that was cut off left on ``agent``, for rlx's own quit of every
+    agent, killed between its steps (``services.quit_choices``, which knows the stop was its
+    own and is over).
+
+    The hand-over mark on its session (:func:`_mark_handing_over`), which refuses the next
+    stop and restart for :data:`HANDOVER_GRACE`: the session reads ``state`` again, its own
+    from before. And the exit command, typed with its Enter never sent
+    (:meth:`PlacedPane.type_line`): the next stop typed a second one behind it
+    (``/exit/exit``), which exits nothing, and a person's own Enter would have ended the
+    agent. Erased only when the box holds that command and nothing else. Never raises."""
+    if agent.session_id is not None:
+        with suppress(sqlite3.Error), store_session() as store:
+            store.unmark_handover(agent.session_id, state)
+    placement = resolve_place(agent)
+    if not isinstance(placement, Placed):
+        return
+    with suppress(TmuxError, OSError):
+        if not _its_agent(placement.agent, placement.pane.facts()):
+            return
+        left = _exit_left_typed(placement.agent, placement.pane.captured())
+        if left:
+            placement.pane.erase(left)
+
+
+def end_cut_off_starts(agent: FleetAgent, since: datetime) -> int:
+    """Close each window a start of ``agent`` left when it was cut off after it opened the
+    window and before it wrote the row; how many. For rlx's own quit and restart of every agent
+    (``services.quit_choices``), about to start ``agent`` again: that window runs a second copy
+    of it, resuming the same session, on no list, and the next start made the project a second
+    tmux session beside it.
+
+    A start is cut off when the launch record it wrote before its window, since ``since`` and
+    for this project and label, has no row in the store and the process that ran it is gone
+    (``launch_seal.starter_gone``). While that process runs the start is under way, a person's
+    *Resume* say, and is left alone: its window closed, its row would name a dead one. Asked
+    before the row is looked for, so a start that ends well in between is not taken for one cut
+    off. Never raises."""
+    closed = 0
+    with suppress(sqlite3.Error, TmuxError, OSError):
+        cut_off = [
+            record
+            for record in launch_seal.written_since(since)
+            if (record.project_id, record.label) == (agent.project_id, agent.label)
+            and launch_seal.starter_gone(record)
+        ]
+        if not cut_off:
+            return 0
+        with store_session() as store:
+            cut_off = [one for one in cut_off if store.get_fleet_agent(one.id) is None]
+            live = {row.pane_id for row in store.live_fleet_agents()} if cut_off else set()
+        for pane in _windows_of(cut_off, live) if cut_off else []:
+            pane.kill()
+            closed += 1
+    return closed
+
+
+def starts_under_way(since: datetime, *, by_others: bool = False) -> bool:
+    """Whether any start recorded ``since`` has yet to write its row, its process running: what
+    rlx's own quit (``services.quit_choices``) waits out, as a row written after its last look
+    would name a window it closed, and the agent be on no list. A start refused in a process
+    that runs on reads so too, so the caller bounds its wait. ``by_others`` leaves out those of
+    this very process."""
+    with suppress(sqlite3.Error, OSError):
+        running = [
+            one
+            for one in launch_seal.written_since(since)
+            if not launch_seal.starter_gone(one)
+            and not (by_others and one.starter is not None and one.starter.pid == os.getpid())
+        ]
+        if running:
+            with store_session() as store:
+                return any(store.get_fleet_agent(one.id) is None for one in running)
+    return False
+
+
+def _windows_of(
+    cut_off: Sequence[launch_seal.LaunchRecord], live: Collection[str]
+) -> list[PlacedPane]:
+    """The windows the ``cut_off`` starts left on today's server: each in an ``asq-`` session,
+    the fleet's own (:func:`_swept_sessions`), named with the start's label, its command naming
+    the id of its record or of its session. Never a window in a session a person opened there,
+    nor a row's in ``live``."""
+    config = settings()
+    labels = {record.label for record in cut_off}
+    named = {record.id for record in cut_off}
+    named |= {record.session.id for record in cut_off if record.session is not None}
+    found: list[PlacedPane] = []
+    for address in _shutdown_sockets([], config):
+        for session in _swept_sessions(_server_at(address, config), address, config, skip=()):
+            for window in session.panes():
+                if window.name not in labels or window.pane_id in live:
+                    continue
+                pane = PlacedPane(
+                    session.address, window.pane_id, _now(), config, window.server_started
+                )
+                if any(name in pane.start_command() for name in named):
+                    found.append(pane)
+    return found
+
+
+def _exit_left_typed(agent: FleetAgent, rows: Sequence[str]) -> str:
+    """The exit command as it sits unsent in ``agent``'s input box on the screen ``rows``, once
+    or more, or ``""``: read by the agent's own reader (``AgentScreen.input_on_screen``), else
+    off a prompt line that holds nothing else, as the menu of commands a typed ``/`` opens
+    under the box can hide its edge from that reader."""
+    command = exit_command_for(agent)
+    adapter = recorded_adapter(agent.agent)
+    reader = screen_of(adapter).input_on_screen if adapter is not None else None
+    boxes = [reader(rows)] if reader is not None else []
+    prompt = re.compile(rf"^\s*[❯›>]\s*((?:{re.escape(command)})+)\s*$")  # noqa: RUF001
+    boxes += [found[1] for row in claude_screen.strip_escapes(rows) if (found := prompt.match(row))]
+    return next((box for box in boxes if box and not box.replace(command, "")), "")
 
 
 def exit_command_for(agent: FleetAgent) -> str:
@@ -18433,6 +19432,8 @@ def restart(
         if agent_id is not None and agent.id != agent_id:
             raise _replaced(project, label, agent, agent_id)
         parked = auto_parked(store, agent) is not None
+        # Stopped by rlx's own quit or restart of every agent, and not back yet (QR1).
+        by_the_quit = come_back.on_the_list(store, agent.id)
         owners = _the_owners(spawned_by, store)
         if _paused_row(agent) and not parked and not owners:
             # An agent may not resume a paused teammate: the pause is the owner's. Auto-stop's
@@ -18464,7 +19465,8 @@ def restart(
             # `spawn`'s refusal for the task (done, dropped, gone from the board), on the
             # board the replacement will read, as `switch` asks it.
             board_and_hub = _board_and_hub(store, current, agent, session)
-            task = _task_for(store, board_and_hub[0], _woken_for(store, agent, parked=parked))
+            wanted = _woken_for(store, agent, parked=parked or by_the_quit)
+            task = _task_for(store, board_and_hub[0], wanted)
         except FleetError as exc:
             raise FleetError(f"cannot {verb} {label!r}: {exc}") from exc
         recent = _handoff_events(store, agent)
@@ -18490,6 +19492,13 @@ def restart(
         )
     try:
         _require_role(runs_as)
+        # Its first message, typed into an agent that takes a line opening so as a command of
+        # its own (Kimi Code's `/`, `!`): refused here, before anything is stopped, as the
+        # replacement's spawn would refuse it once the agent was gone (the #110 tester's
+        # should-fix 1, round 5).
+        refused = delivery.typed_command(onto or record.agent, first_line)
+        if refused is not None:
+            raise FleetError(f"its first message is not typed: {refused} — nothing was stopped")
         if onto is not None:
             if runs_as == record.role:
                 _refuse_a_replay_spawn_refuses(project, agent, record.role)
@@ -18502,6 +19511,7 @@ def restart(
                 record,
                 permission_mode=permission_mode,
                 branch=agent.branch,
+                left=_left_on_record(agent),
                 pick=model_memory.Pick(model, effort),
                 notes=installed,
             )
@@ -18531,6 +19541,7 @@ def restart(
                 onto,
                 home=choice.account.config_dir if choice.account is not None else None,
                 branch=agent.branch,
+                left=_left_on_record(agent),
                 role=runs_as,
                 notes=installed,
             )
@@ -18548,13 +19559,19 @@ def restart(
             )
             if replays is not None and choice.account is not None:
                 # The account it restarts on, which a take-over's `account` may make another
-                # than the record's: its hooks there before anything is stopped (SMOKE12 O1).
+                # than the record's: its intent's asking there and its hooks, before anything
+                # is stopped (#110's reopen; SMOKE12 O1).
+                starts_in = claude_accounts_core.agent_config_dir(choice.account)
+                if replays.home_mode is not None:
+                    _asks_as_its_intent_says(
+                        replays,
+                        starts_in,
+                        _recorded_launch_args(replays, record, permission_mode),
+                        installed,
+                        nothing="nothing was stopped",
+                    )
                 _hooks_installed_first(
-                    replays,
-                    claude_accounts_core.agent_config_dir(choice.account),
-                    Path(record.cwd),
-                    installed,
-                    nothing="nothing was stopped",
+                    replays, starts_in, Path(record.cwd), installed, nothing="nothing was stopped"
                 )
         # The replacement's spawn opens its window where no server may listen: from SSH on
         # macOS it would refuse to start one there for an agent whose login is in the
@@ -18695,13 +19712,10 @@ def restart(
         if runs_as == "manager" and not experimental.captain_role(agent.role)
         else None
     )
-    # A parked agent whose own task closed comes back for none (`_woken_for`): spawn refuses
-    # a closed task as an assignment.
-    returning = (
-        agent.model_copy(update={"task_id": None})
-        if parked and task is None and agent.task_id is not None
-        else agent
-    )
+    # A parked agent whose own task closed comes back for none (`_woken_for`), and so does one
+    # rlx's quit stopped: spawn refuses a closed task as an assignment.
+    for_none = (parked or by_the_quit) and task is None and agent.task_id is not None
+    returning = agent.model_copy(update={"task_id": None}) if for_none else agent
     try:
         receipt, resumed, more = _respawn(
             project,
@@ -18721,7 +19735,7 @@ def restart(
             ),
             spawned_by=spawned_by,
             size=size,
-            resume_prompt=first_line or _restart_prompt(agent, woken=parked),
+            resume_prompt=first_line or _restart_prompt(agent, woken=parked or for_none),
             told=first_line,
             takes_over=handed_over is not None or paused,
             # Paused, it has no process whose seat and memory its replacement takes over;
@@ -18771,11 +19785,21 @@ def restart(
         with contextlib.suppress(Exception), store_session() as store:
             store.mark_fleet_agent_stopped(agent.id)
             _forget_park(store, agent.id)
+            if parked:
+                store.set_meta(f"{AUTO_WOKEN}{receipt.agent.id}", agent.id)
+    if by_the_quit:
+        with contextlib.suppress(Exception), store_session() as store:
+            come_back.strike(store, [agent.id])  # it is back
+    from aisquare.services import revive
+
     started = (
         "woken (it had finished and was stopped)"
         if parked
         else "resumed after a pause"
         if paused
+        # PK1: rlx's own, after a signal from outside rlx: the board says who restarted it.
+        else "brought back by rlx (a signal from outside rlx ended it)"
+        if spawned_by == revive.ACTOR
         else "restarted"
     )
     # The suppression is entered FIRST, as in `switch`: a store that cannot be opened
@@ -18939,17 +19963,21 @@ def _crossing_to(record: launch_seal.LaunchRecord, to_agent: str | None, label: 
     """The agent a take-over or a fork of ``record``'s row starts on when it is another than
     the record's (``to_agent``, the Spawn dialog's Agent), as its adapter names it; ``None``
     for the record's own. Refused for an agent this install does not know, and for the
-    captain, which keeps its agent."""
+    captain and Your week's agent, which keep theirs."""
     if to_agent is None:
         return None
     try:
-        onto = get_adapter(to_agent).id
+        onto = requested_adapter(to_agent).id
     except ValueError as exc:
         raise FleetError(f"{exc} — nothing was done") from exc
     if not handoff.crosses(record, onto):
         return None
     if experimental.captain_role(record.role):
         raise FleetError(f"the captain keeps its agent — {label!r} was not touched")
+    if paths.in_your_week(Path(record.cwd)):
+        # Held to two commands and one file by its launch's own arguments, which are its
+        # agent's and go to no other (``AgentAdapter.confined_args``).
+        raise FleetError(f"Your week's agent keeps its agent — {label!r} was not touched")
     return onto
 
 
@@ -19489,15 +20517,27 @@ def _head_of(tree: Path) -> str | None:
 def _fork_point(
     project: ProjectInfo, source: FleetAgent, tree: Path, notes: list[str]
 ) -> str | None:
-    """Where a fork's branch is cut: the commit its source's tree is on, else the tip of the
-    branch its row recorded (review of #240, R1-F7: an exited source whose worktree was
-    removed gave ``None``, and the fork was cut at the checkout's HEAD while it resumed a
-    conversation about commits it lacked). Neither there, the fork starts at the checkout's
-    HEAD, and its receipt says so. ``tree`` is the source's as its launch record names it
-    (#113), never the row's column."""
+    """Where a fork's branch is cut: the commit its source's tree is on, or was left on where
+    it was on no branch (:data:`LEFT_ON`), else the tip of the branch its row recorded (review
+    of #240, R1-F7: an exited source whose worktree was removed gave ``None``, and the fork was
+    cut at the checkout's HEAD while it resumed a conversation about commits it lacked), else
+    the commit it was left on, its branch gone. None of them there, the fork starts at the
+    checkout's HEAD, and its receipt says so. ``tree``
+    is the source's as its launch record names it (#113), never the row's column."""
     head = _head_of(tree) if tree.is_dir() else None
     if head is not None:
         return head
+    left = _left_on_record(source)
+    if left is not None and not _has_commit(project.root, left.commit):
+        left = None
+    at_its_commit = (
+        f"{source.label}'s worktree is gone — the fork is cut at {left.said}, {left.commit[:12]}"
+        if left is not None
+        else ""
+    )
+    if left is not None and left.detached:
+        notes.append(at_its_commit)
+        return left.commit
     if source.branch is not None:
         done = _git(
             project.root,
@@ -19511,6 +20551,9 @@ def _fork_point(
                 f"{source.label}'s worktree is gone — the fork is cut at its branch {source.branch}"
             )
             return done.stdout.strip()
+    if left is not None:
+        notes.append(at_its_commit)
+        return left.commit
     notes.append(
         f"{source.label}'s worktree and branch are gone — the fork starts at "
         f"{project.root.name}'s HEAD, without any commit {source.label} made there"
@@ -19534,7 +20577,7 @@ def _fork_prompt(
             f"You are a fork of {source.label}: you have its conversation up to now, but you run "
             "in your own worktree on your own branch with no claims, and "
             f"{source.label} keeps working in its own tree, so never touch that tree or its "
-            "task. Re-read `aisquare board` and `git status` here, then say what you will "
+            f"task. Re-read `{prog.word()} board` and `git status` here, then say what you will "
             "take on."
         )
     lines = [
@@ -19548,7 +20591,7 @@ def _fork_prompt(
         lines.append(f"{source.label}'s last board entries:")
         lines.extend(f"- {event.kind}: {event.text}" for event in tail)
     lines.append(
-        "Start by reading `aisquare board`, then `git status` and `git log --oneline -5` in "
+        f"Start by reading `{prog.word()} board`, then `git status` and `git log --oneline -5` in "
         "your own worktree, and say what you will take on."
     )
     return "\n".join(lines)
@@ -19740,18 +20783,18 @@ def _restart_prompt(agent: FleetAgent, *, woken: bool = False) -> str:
     if woken:
         return (
             f"You are {agent.label}, woken with your session: you had finished and were "
-            "stopped. Re-read `aisquare board` and `git status`, act on whatever is addressed "
-            "to you, then carry on."
+            f"stopped. Re-read `{prog.word()} board` and `git status`, act on whatever is "
+            "addressed to you, then carry on."
         )
     if _paused_row(agent):
         # `fleet resume`: the owner paused it, and nothing of its work went anywhere.
         return (
             f"You are {agent.label}, resumed after `fleet pause` with your session, claims and "
-            "worktree as you left them: re-read `aisquare board` and `git status`, then "
+            f"worktree as you left them: re-read `{prog.word()} board` and `git status`, then "
             "continue exactly where you left off without redoing work that is already committed."
         )
     return (
-        f"You are {agent.label}, restarted and resumed mid-session: re-read `aisquare board` "
+        f"You are {agent.label}, restarted and resumed mid-session: re-read `{prog.word()} board` "
         "and `git status`, then continue exactly where you left off without redoing work "
         "that is already committed."
     )
@@ -19777,7 +20820,7 @@ def _resume_prompt(agent: FleetAgent, reason: str | None, *, automatic: bool = T
     noun = claude_accounts_core.agent_noun(agent.agent)
     return (
         f"You are {agent.label}, moved to another {noun} account {why} and resumed "
-        "mid-task: re-read `aisquare board` and `git status`, then continue exactly where "
+        f"mid-task: re-read `{prog.word()} board` and `git status`, then continue exactly where "
         "you left off without redoing work that is already committed."
     )
 
@@ -19836,8 +20879,8 @@ def _handoff_prompt(
         lines.append("The previous session's last board entries:")
         lines.extend(f"- {event.kind}: {event.text}" for event in tail)
     lines.append(
-        "Start by reading `aisquare board`"
-        + (f" and `aisquare task show {task.id}`" if task is not None else "")
+        f"Start by reading `{prog.word()} board`"
+        + (f" and `{prog.word()} task show {task.id}`" if task is not None else "")
         + ", then `git status` and `git log --oneline -5` in this directory; continue from "
         "where the previous session left off and do not redo work that is already committed."
     )
@@ -20017,18 +21060,72 @@ def pause_agent(
             with suppress(Exception):  # the courtesy, not the record
                 _emit_exit(store, ended, actor=actor, reason=finished, parked=True)
         elif _paused_row(ended):
-            resume = project_service.fleet_command("resume", project)
-            with suppress(Exception):  # the courtesy, not the record
-                _team()._emit(
-                    store,
-                    _board_of_row(ended),
-                    "agent_paused",
-                    f"{ended.label} paused — its claims, worktree and session are kept; "
-                    f"`{resume}` brings it back",
-                    session_id=ended.session_id,
-                    actor=actor,
-                )
+            _say_paused(store, project, ended, actor)
     return replace(receipt, agent=ended)
+
+
+def _say_paused(
+    store: ContextStore, project: ProjectInfo, ended: FleetAgent, actor: str | None
+) -> None:
+    resume = project_service.fleet_command("resume", project)
+    with suppress(Exception):  # the courtesy, not the record
+        _team()._emit(
+            store,
+            _board_of_row(ended),
+            "agent_paused",
+            f"{ended.label} paused — its claims, worktree and session are kept; "
+            f"`{resume}` brings it back",
+            session_id=ended.session_id,
+            actor=actor,
+        )
+
+
+def pause_over_a_stop(
+    agent: FleetAgent, *, held: Collection[str] = (), actor: str | None = None
+) -> FleetAgent | None:
+    """Record ``agent``, which rlx's own quit has stopped through its shutdown, as paused
+    (``services.quit_choices``): as :func:`pause_agent` leaves one, so a *Resume agents* finds
+    it, no reap takes its tree, and its claims, which that shutdown kept (``coming_back``), are
+    leased to it for as long as it waits. ``None`` when its row had not ended.
+
+    ``held`` is the tasks its session had as it was last paused. One that is free now is given
+    back: resumed, and its window closed under it a moment later, its own ``SessionEnd`` found
+    its row live and no mark on its session, and released it before the shutdown could end the
+    row (board 13546). One that another has taken since is theirs. ``actor`` is who asked, for
+    the board to say so as a pause does; ``None`` says nothing."""
+    with store_session() as store:
+        ended = store.mark_fleet_agent_paused(agent.id, over_a_stop=True)
+        if ended is not None and ended.session_id is not None:
+            with suppress(sqlite3.Error):  # the board's courtesy; the row is paused either way
+                session = store.get_session(ended.session_id)
+                if session is not None and session.ended_at is None:
+                    store.end_session(ended.session_id, release_claims=False)
+                store.renew_leases(ended.session_id, _now() + PAUSED_LEASE)
+                for task_id in held:
+                    _give_back(store, task_id, ended)
+    if ended is not None and actor is not None:
+        with suppress(Exception):  # said once it is paused, whatever becomes of the saying
+            project = project_of(ended)
+            with store_session() as store:
+                _say_paused(store, project, ended, actor)
+    return ended
+
+
+def _give_back(store: ContextStore, task_id: str, agent: FleetAgent) -> None:
+    """``task_id`` back on the paused ``agent``'s session, if nobody has it."""
+    task = store.get_task(task_id)
+    if task is None or task.status != "todo" or agent.session_id is None:
+        return
+    if store.claim_task(task_id, agent.session_id, _now() + PAUSED_LEASE):
+        with suppress(Exception):  # the courtesy, not the record
+            _team()._emit(
+                store,
+                task.project_id,
+                "task_claimed",
+                f"{task.title} (still {agent.label}'s, which comes back)",
+                session_id=agent.session_id,
+                task_id=task_id,
+            )
 
 
 # --- every agent at once: ``fleet restart|stop --all``, ``fleet pause|resume`` and Settings ▸ Fleet
@@ -20289,7 +21386,8 @@ def bulk_plan(
     agents alone (``paused``, the listing's own state for them): every other row is left
     (:data:`NOT_PAUSED`). One whose
     task is done or dropped is acted on all the same, to end its pause (``BulkRow.closes``);
-    a paused manager's is left, as a restart leaves it. A pause takes each project's manager
+    a paused manager's is left, as a restart leaves it. One rlx's own quit stopped is resumed
+    whatever its task (``services.come_back``). A pause takes each project's manager
     first, as a stop does; a resume brings it back last, as a restart does.
 
     ``projects`` keeps the plan to those projects (``fleet pause -P``, a card's menu), each
@@ -20333,6 +21431,8 @@ def bulk_plan(
         # Only the owner ends a pause (`_the_owners`): an agent's resume is refused row by row,
         # before anything is written (review of the #457 fold, m1 and m2).
         owners = action != "resume" or _the_owners(acting_session or "user", store)
+        # What rlx's own quit stopped comes back, its task closed or not (QR1).
+        by_the_quit = come_back.listed_ids(store) if action == "resume" else frozenset()
     # Each project's label heads, from the one read above (`_label_heads` for one project):
     # read again per project, a plan asked the store 1 + N times (last delta review, n6).
     heads_of: dict[str, dict[str, FleetAgent]] = {}
@@ -20360,7 +21460,9 @@ def bulk_plan(
             if managers_only:  # before the board is asked about any coder's task
                 statuses = [status for status in statuses if status.agent.role == "manager"]
             if action == "resume":
-                closed = _closed_tasks([s for s in statuses if s.state == "paused"])
+                closed = _closed_tasks(
+                    [s for s in statuses if s.state == "paused" and s.agent.id not in by_the_quit]
+                )
             else:
                 closed = _closed_tasks(statuses) if action == "restart" else {}
         except Exception as exc:  # one project's listing is its line, never the others'
@@ -20612,6 +21714,61 @@ def _closed_tasks(statuses: Sequence[FleetAgentStatus]) -> dict[str, str]:
     return closed
 
 
+class BesideAQuit(FleetError):
+    """A restart, stop, pause or resume of many agents asked for while rlx stops, restarts or
+    brings back every agent (``services.quit_choices``). Nothing was done."""
+
+    def __init__(self) -> None:
+        super().__init__(quit_words.ALREADY_WORKING)
+
+
+@contextlib.contextmanager
+def _beside_no_quit() -> Iterator[None]:
+    """Keep rlx's own stop, restart and return of every agent (``services.quit_choices``) off for
+    the block, whichever process asks for one, and refuse the block (:class:`BesideAQuit`) while
+    one runs: a *Resume agents* pressed, or ``fleet resume`` typed, during a *Restart agents*
+    started again the agents it was stopping (board 13247). Their lock, shared, so two of these
+    run beside each other as they always did. A home that takes no lock refuses nobody, and
+    Windows, where rlx runs no agents, has no shared one: the block is refused there, and keeps
+    nobody off."""
+    held: int | None = None
+    try:
+        try:
+            lock = paths.quit_choices_lock_path()
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            held = open_lock_file(lock, mode=0o600)
+            acquire(held, wait_s=0, shared=True)
+        except TimeoutError:
+            raise BesideAQuit from None
+        except OSError:
+            pass  # no lock to be had here: nobody is kept off, as before there was one
+        yield
+    finally:
+        if held is not None:
+            os.close(held)
+
+
+def quit_under_way() -> bool:
+    """Whether rlx's own stop, restart or return of every agent (``services.quit_choices``) runs
+    now, in any process and any thread of this one: their lock asked for shared and let go at
+    once, so the asking keeps nobody off for longer than it takes. PK1's revive asks it before
+    each restart, and brings nothing back under one. A home that takes no lock has none."""
+    try:
+        held = open_lock_file(paths.quit_choices_lock_path(), create=False)
+    except OSError:
+        return False
+    try:
+        acquire(held, wait_s=0, shared=True)
+    except TimeoutError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(held)
+    return False
+
+
+@_beside_no_quit()
 def bulk(
     action: BulkAction,
     *,
@@ -20639,6 +21796,9 @@ def bulk(
     resumes its session when its transcript is on disk. One agent's failure is its own
     receipt, never the end of the rest. ``on_receipt`` is called with each receipt as it is
     made, in this thread: the CLI prints it, asq toasts it.
+
+    Never beside rlx's own stop, restart or return of every agent: refused, nothing done
+    (:class:`BesideAQuit`), and those are refused while this runs.
 
     ``shown`` is the plan a person confirmed (asq's dialog). The plan is read again here
     all the same, and only the rows ``shown`` acts on are acted on: an agent started since
@@ -22391,6 +23551,7 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
                 press="press Enter in its pane",
                 acked=delivery.prompted_since(store, session.id, now),
                 reads_box=_input_box_of(recorded_adapter(manager.agent)) is not None,
+                agent=manager.agent,
                 what="the nudge",
                 guard=settings().draft_quiet_seconds,
                 re_press=_NUDGE_RE_PRESS,
@@ -22401,6 +23562,7 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
                 # sent with an Enter, as today's is, never read as a person's draft (WK1).
                 ours=prompt_origin.WAKE_TEXTS,
                 dialog=_dialog_reader(manager),
+                claude_box=claude_box_of(recorded_adapter(manager.agent)),
             )
             if done.refused is not None:
                 if not store.get_meta(deferred):
@@ -22498,7 +23660,9 @@ def send_deferred_nudges(targets: Sequence[FleetAgent]) -> int:
     )
 
 
-def quiet_prompt_refusal(agent: FleetAgent) -> str | None:
+def quiet_prompt_refusal(
+    agent: FleetAgent, *, ours: tuple[str, ...] = (), chips: bool = True
+) -> str | None:
     """Why typing into ``agent``'s pane now could land somewhere but an empty, idle input
     box, or ``None`` (P1 WS-4's quiet compaction, #281).
 
@@ -22508,7 +23672,11 @@ def quiet_prompt_refusal(agent: FleetAgent) -> str | None:
     box: a human's half-typed draft is the one thing a ``/compact`` must never be typed
     into. Then P0-W2's own guard (:func:`delivery.draft_guard`), which adds someone typing
     into the pane in ``asq`` within ``[fleet] draft_quiet_seconds``. Never raises: a row no
-    record places, or tmux that cannot answer, is a refusal too.
+    record places, or tmux that cannot answer, is a refusal too. ``ours``: the words rlx itself
+    typed into this box before (NR1's continue, ``netcheck.CONTINUE_TEXTS``), which are no
+    draft when they are all it holds: its Enter sends them (:func:`type_line`). ``chips=False``:
+    none of ``ours`` is ever a paste chip, so a box showing one holds a person's paste, a draft
+    (``delivery.holds``).
     """
     placement = resolve_place(agent)
     if not isinstance(placement, Placed):
@@ -22526,39 +23694,105 @@ def quiet_prompt_refusal(agent: FleetAgent) -> str | None:
     if dialog is not None:
         return f"{dialog} is showing"
     if not pane_screen.ready(placement.agent, lines):
-        return "it is not idle at its prompt"
-    if claude_screen.composer_text(lines):
-        return "a draft is in its input box"
+        # Its input box in Claude Code's shell mode, under a mark no reader knows, or not found
+        # at all, said as what it is (GS1); a box at its prompt with a turn running is busy.
+        unsafe = pane_screen.input_unsafe(placement.agent, lines)
+        return unsafe or "it is not idle at its prompt"
+    held = claude_screen.composer_text(lines)
+    if held and not any(delivery.holds(held, one, chips=chips) for one in ours):
+        return delivery.DRAFT_REFUSED
     try:
         return delivery.draft_guard(
-            pane.server(), pane.pane_id, quiet=settings().draft_quiet_seconds
+            pane.server(),
+            pane.pane_id,
+            ours=ours or None,
+            quiet=settings().draft_quiet_seconds,
+            chips=chips,
+            claude_box=claude_box_of(recorded_adapter(placement.agent.agent)),
         )
     except (TmuxError, OSError) as exc:
         return f"tmux would not show its pane ({exc})"
 
 
-def type_line(agent: FleetAgent, text: str, *, acked: Callable[[], bool]) -> delivery.Delivered:
+def box_text_of(agent: FleetAgent) -> str | None:
+    """What ``agent``'s Claude Code input box holds, read only (``claude_screen.composer_text``:
+    ``""`` for an empty box), or ``None`` where it cannot be told: a row no record places, a
+    pane that does not run it, tmux that cannot answer, no box drawn. Nothing is typed or
+    pressed (NR1: a continue rlx gave up on, which the person may clear instead of sending)."""
+    placement = resolve_place(agent)
+    if not isinstance(placement, Placed):
+        return None
+    pane = placement.pane
+    try:
+        if not _its_agent(placement.agent, pane.facts()):
+            return None
+        lines = pane.captured()
+    except (TmuxError, OSError):
+        return None
+    return claude_screen.composer_text(lines)
+
+
+def type_line(
+    agent: FleetAgent,
+    text: str,
+    *,
+    acked: Callable[[], bool],
+    ours: tuple[str, ...] = (),
+    paste: bool = True,
+    chips: bool = True,
+) -> delivery.Delivered:
     """Type one line into ``agent``'s pane, where its launch record places it, and press
     Enter, through the first message's own verified delivery
     (:meth:`PlacedPane.deliver_typed`): pasted, seen in the box, Enter pressed again only
     while the box provably still holds it. The caller asked :func:`quiet_prompt_refusal`
     first, and P0-W2's guard (``guard=``) asks again right before the paste, and refuses the
-    Enter when a human's text appeared beside it. A row no record places is typed nothing."""
+    Enter when a human's text appeared beside it. A row no record places is typed nothing.
+    ``ours``: the other words this line was typed as, sent with an Enter when the box holds
+    them, never typed again beside them; ``paste=False``: only that, nothing pasted;
+    ``chips=False``: neither it nor ``ours`` is ever a paste chip (``delivery.holds``)."""
     placement = resolve_place(agent)
     if not isinstance(placement, Placed):
         why = f"its pane is not placed ({placement.why})"
         return delivery.Delivered(TellResult("no", why), None, 0, refused=why)
+    refused = delivery.typed_command(placement.agent.agent, text)
+    if refused is not None:
+        return delivery.Delivered(TellResult("no", refused), None, 0, refused=refused)
+    try:
+        return _delivered_line(
+            placement, agent.label, text, acked, ours=ours, paste=paste, chips=chips
+        )
+    except delivery.TypedCommand as exc:
+        return delivery.Delivered(TellResult("no", str(exc)), None, 0, refused=str(exc))
+
+
+def _delivered_line(
+    placement: Placed,
+    label: str,
+    text: str,
+    acked: Callable[[], bool],
+    *,
+    ours: tuple[str, ...],
+    paste: bool,
+    chips: bool,
+) -> delivery.Delivered:
+    """:func:`type_line`'s delivery, into the pane its record places, with its ``ours``,
+    ``paste`` and ``chips``."""
     return placement.pane.deliver_typed(
         text,
-        agent.label,
+        label,
         press="press Enter in its pane",
         acked=acked,
         reads_box=_input_box_of(recorded_adapter(placement.agent.agent)) is not None,
+        agent=placement.agent.agent,
         what="the line",
         guard=settings().draft_quiet_seconds,
         origin=prompt_origin.UPKEEP,
         gap=_enter_gap(recorded_adapter(placement.agent.agent)),
+        ours=ours,
         dialog=_dialog_reader(placement.agent),
+        paste=paste,
+        chips=chips,
+        claude_box=claude_box_of(recorded_adapter(placement.agent.agent)),
     )
 
 
@@ -22610,3 +23844,51 @@ def attach_argv(project: ProjectInfo) -> list[str]:
             "it by hand"
         )
     )
+
+
+PEEK_LINES = 40
+"""How many rows ``fleet peek`` prints when not told: a screen's worth, the captain's
+``read_pane`` default."""
+PEEK_MAX = 500
+"""The most rows ``fleet peek`` prints: its screen and history above it."""
+
+
+@dataclass(frozen=True)
+class Peek:
+    """An agent's pane as text (:func:`peek`)."""
+
+    agent: FleetAgent
+    """The row where its launch record places it."""
+    lines: list[str]
+    """Its last rows, oldest first, as its own agent shows them to a reader of plain text."""
+    unread: str | None = None
+    """Why its own text in its input could not be told from typed text, when it could not
+    (``PaneText.unread``)."""
+
+
+def peek(project: ProjectInfo, label: str, lines: int = PEEK_LINES) -> Peek:
+    """The last ``lines`` rows (1 to :data:`PEEK_MAX`) of live agent ``label``'s pane, read
+    only: nothing is typed or pressed. Read where its launch record places it
+    (:func:`resolve_place`), as every act on its pane is, and shown as its own agent shows its
+    screen to one who cannot see its styles (``captain.screen.pane_as_text``): Claude Code's
+    suggested next prompt as ``(Claude Code suggests: "…", not typed)`` and a hint in its box as
+    ``(Claude Code's hint: "…", not typed)``, never as words after its prompt, which agents
+    reading a pane with ``tmux capture-pane -p`` took for the owner's unsent words (GS1); where
+    they cannot be told, :attr:`Peek.unread` says why. Blank rows at the end are dropped.
+    :class:`NoSuchAgent` for no such live agent; :class:`FleetError` for a pane no record
+    places or tmux will not show."""
+    count = max(1, min(lines, PEEK_MAX))
+    with store_session() as store:
+        row = _live_agent(store, project, label)
+    placement = resolve_place(row)
+    if not isinstance(placement, Placed):
+        raise FleetError(f"cannot read {label}'s pane: {placement.why}")
+    try:
+        captured = placement.pane.history(count)
+    except TmuxError as exc:
+        raise FleetError(f"tmux would not show {label}'s pane ({exc})") from exc
+    shown = pane_screen.pane_as_text(placement.agent, captured)
+    rows = list(shown.rows)
+    while rows and not rows[-1].strip():
+        rows.pop()
+    return Peek(placement.agent, rows[-count:], shown.unread)

@@ -1124,7 +1124,7 @@ def _brief(number: int = 3) -> WorkBrief:
 
 def test_a_brief_correction_s_reopen_says_rlx_s_part_in_rlx_s_words_and_the_title_whole() -> None:
     """Reviewer #5763, finding 1: a brief's correction reopens each linked task in review or
-    done as task_reopened '<title> — B3 r2: corrected R1; read `asq brief show B3`' (briefs.py,
+    done as task_reopened '<title> — B3 r2: corrected R1; read `rlx brief show B3`' (briefs.py,
     _reopen_text), shown whole. rlx's part is cut, as the app has no page that reads a brief;
     the title, an author's, stays whole, a command in it too. At a shell, whole."""
     from aisquare.services import briefs
@@ -1140,8 +1140,8 @@ def test_a_brief_correction_s_reopen_says_rlx_s_part_in_rlx_s_words_and_the_titl
         }
     )
     brief = _brief()
-    stored = briefs._reopen_text(task, brief, f"corrected R1; read `asq brief show {brief.label}`")
-    assert stored.endswith("corrected R1; read `asq brief show B3`"), "the premise: briefs.py's"
+    stored = briefs._reopen_text(task, brief, f"corrected R1; read `rlx brief show {brief.label}`")
+    assert stored.endswith("corrected R1; read `rlx brief show B3`"), "the premise: briefs.py's"
     for kind in ("task_reopened", "task_blocked"):
         phone = remote_server.remote_board_text(kind, stored)
         assert phone == _in_asq(kind, stored) == "make `rlx doctor` say why — B3 r2: corrected R1"
@@ -1296,13 +1296,13 @@ def test_the_task_reader_says_why_a_correction_reopened_it_in_rlx_s_words(
 ) -> None:
     """Reviewer #5889, finding 1: the board line of a brief correction's reopen was said in
     rlx's words, and asq's task reader still showed why it was reopened as stored, 'reopened
-    because: B1 r3: corrected R1; read `asq brief show B1`', through team.stopped_because. By a
+    because: B1 r3: corrected R1; read `rlx brief show B1`', through team.stopped_because. By a
     real correction: asq's reader says it as the line is said, its history too; the phone's
     board says the line so (the phone has no task reader); at a shell, ``task show`` and the
     detail keep it whole."""
     task = _reopened_by_a_correction()
     why = team_service.stopped_because(task)
-    assert why == f"{REOPENED_WHY}; read `asq brief show B1`", "the premise: stored whole"
+    assert why == f"{REOPENED_WHY}; read `rlx brief show B1`", "the premise: stored whole"
 
     shown = CliRunner().invoke(cli, ["task", "show", task.id])
     assert shown.exit_code == 0 and f"{why}" in shown.output, shown.output
@@ -1336,5 +1336,5 @@ def test_a_reader_that_shows_why_as_stored_fails_the_check(
         reader = _the_reader(board_home, task)
     finally:
         program.leave_app()
-    assert f"reopened because: {REOPENED_WHY}; read `asq brief show B1`" in reader
+    assert f"reopened because: {REOPENED_WHY}; read `rlx brief show B1`" in reader
     assert PHONE_GUARD.search(reader) is not None

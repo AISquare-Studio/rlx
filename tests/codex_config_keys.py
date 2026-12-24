@@ -13,7 +13,8 @@ Codex launch is a ``-c`` pair, so a key off that list is a launch that never sta
 
 from __future__ import annotations
 
-import json
+import itertools
+import re
 import sys
 import tomllib
 from collections.abc import Mapping, Sequence
@@ -200,9 +201,76 @@ def codex_home(root: Path) -> Path:
     return home
 
 
+#: A key no Codex has: what the native canary also passes, for the refusal that shows Codex
+#: checks ``-c`` keys where the canary asks it to (CX3).
+MADE_UP = "rlx_made_up_key"
+#: The first Codex that refuses a key off its list (openai/codex#65357).
+REFUSES_FROM = (0, 175, 0)
+
+
 def config_values(args: Sequence[str]) -> list[str]:
-    """Each ``-c``/``--config`` value of ``args``, in order."""
-    return [args[at + 1] for at, arg in enumerate(args[:-1]) if arg in ("-c", "--config")]
+    """Each ``-c``/``--config`` value of ``args``, in order, however it is spelt: the flag and its
+    value, ``--config=<pair>``, ``-c<pair>``."""
+    values = []
+    words = iter(args)
+    for word in words:
+        if word in ("-c", "--config"):
+            values += [value for value in (next(words, None),) if value is not None]
+        elif word.startswith("--config="):
+            values.append(word.removeprefix("--config="))
+        elif word.startswith("-c") and not word.startswith("--"):
+            values.append(word.removeprefix("-c").removeprefix("="))
+    return values
+
+
+def refuses_unknown(version: str) -> bool:
+    """Whether the Codex whose ``--version`` says ``version`` refuses a ``-c`` key off its list
+    (:data:`REFUSES_FROM`); a version that does not read is taken as a newer one."""
+    found = re.search(r"(\d+)\.(\d+)\.(\d+)", version)
+    return found is None or tuple(map(int, found.groups())) >= REFUSES_FROM
+
+
+def features_off(args: Sequence[str]) -> list[str]:
+    """Each feature ``args`` switch off with ``--disable``, in order."""
+    return [name for flag, name in itertools.pairwise(args) if flag == "--disable"]
+
+
+#: The features Codex keeps on whatever a config or ``--disable`` says, each with the feature
+#: whose tools they are. ``unified_exec``: only managed requirements switch it off
+#: (``normalize_candidate`` in Codex's ``core/src/config/managed_features.rs``, read at
+#: 0.174.0), so ``features list`` shows it on after ``--disable unified_exec`` or
+#: ``-c features.unified_exec=false`` (CI's 0.164.0, 0.166.0, 0.174.0 and 0.179.0, and
+#: 0.174.0 here). Its ``exec_command`` and ``write_stdin`` are offered only beside
+#: ``shell_tool`` (``add_shell_tools`` in ``core/src/tools/spec_plan.rs``), which rlx switches
+#: off with it.
+KEPT_ON: Mapping[str, str] = MappingProxyType({"unified_exec": "shell_tool"})
+
+
+def left_on(listed: str, features: Sequence[str]) -> list[str]:
+    """Those of ``features`` that ``features list``, run with each disabled, does not show off:
+    its rows are ``<name>  <stage>  <true or false>``. One at the stage ``removed`` is let
+    through: its code is gone, and Codex may show its default still (``worktrees``). So is one
+    of :data:`KEPT_ON` whose tools' feature is among ``features`` and shown off."""
+    rows = {row.split()[0]: row.split()[1:] for row in listed.splitlines() if row.strip()}
+
+    def off(name: str) -> bool:
+        return name in rows and (rows[name][-1] == "false" or "removed" in rows[name])
+
+    def kept(name: str) -> bool:
+        tools = KEPT_ON.get(name)
+        return name in rows and tools is not None and tools in features and off(tools)
+
+    return [name for name in features if not off(name) and not kept(name)]
+
+
+def unproven(returncode: int, stderr: str, passed: str = f"-c {MADE_UP}=1") -> str | None:
+    """Why a run given :data:`MADE_UP` (as ``passed``) does not show that Codex checks the names
+    it is passed there, or ``None``: it must be refused, and the refusal must name it."""
+    if returncode == 0:
+        return f"Codex took {passed} (exit 0, stderr {stderr.strip()!r})"
+    if MADE_UP not in stderr:
+        return f"Codex failed without naming {MADE_UP}: exit {returncode}, {stderr.strip()!r}"
+    return None
 
 
 def emitted(home: Path, cwd: Path, scratch: Path) -> dict[str, list[str]]:
@@ -211,15 +279,13 @@ def emitted(home: Path, cwd: Path, scratch: Path) -> dict[str, list[str]]:
     and the ``-c`` values it passes for a launch in ``cwd`` with Codex's home ``home``: every
     one, each write scope and reviewer included. ``settings_layer`` gives the settings Codex's
     own launch slots answer, which it passes as ``-c`` pairs (none today). ``scratch`` holds the
-    files a call needs (the store, a persona block, a schema)."""
+    files a call needs (the store, a persona block)."""
     adapter = get_adapter("codex")
     assert isinstance(adapter, codex.CodexAdapter)
     store = scratch / "store"
     block = scratch / "skeptic-0123456789ab.md"
     text = 'Question every claim, "quoted" or not.'
     block.write_text(text + "\n", encoding="utf-8")
-    schema = scratch / "answer.schema.json"
-    schema.write_text(json.dumps({"type": "object"}), encoding="utf-8")
     python = sys.executable
     mcp = adapter.mcp_args(python, ["-m", "aisquare", "mcp"], ["AISQUARE_HOME"])
     teams = adapter.disable_native_teams()
@@ -259,8 +325,9 @@ def emitted(home: Path, cwd: Path, scratch: Path) -> dict[str, list[str]]:
         "codex.CodexAdapter.system_prompt_args": adapter.system_prompt_args(
             block, text, [], home, cwd=cwd
         ),
+        # With no version known, as before 0.130.0: the one that still passes its -c.
         "codex.CodexAdapter.headless_call": adapter.headless_call(
-            schema, scratch / "answer.json", None, home=home, cwd=cwd
+            scratch / "answer.schema.json", scratch / "answer.json", None, home=home, cwd=cwd
         ),
     }
     return {site: config_values(args or ()) for site, args in passed.items()}

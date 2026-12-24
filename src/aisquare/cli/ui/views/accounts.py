@@ -7,7 +7,9 @@ docs/plans/claude-accounts.md. Two halves, one page:
   as a native card rather than a pane: the one-time code and the link appear
   here, the browser is opened when one can reach the user, and a thread
   worker polls (``services.device_flow``) until the approval lands or *Cancel*
-  is pressed. *Sign out* revokes and forgets, as ``aisquare logout`` does.
+  is pressed. *Sign out* revokes and forgets, as ``aisquare logout`` does. Hidden while
+  ``ui.tui_login.TUI_LOGIN`` is off, as it ships: nothing of it is drawn, the stored
+  session is not read and no credits are asked for.
 - **Coding agent accounts** — ONE table (:data:`LAYOUT`) of every agent's slots, in the
   one priority order a launch that names no agent picks its agent from (owner, PR #113):
   one aligned row per slot that ``services.claude_accounts`` knows, in priority order:
@@ -74,7 +76,7 @@ import asyncio
 import contextlib
 import math
 import threading
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -89,11 +91,11 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.timer import Timer
 from textual.widget import Widget
-from textual.widgets import Button, Input, Static
+from textual.widgets import Button, Checkbox, Input, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.common import format_reset, local_time
-from aisquare.cli.ui import adopt_picker, icons
+from aisquare.cli.ui import adopt_picker, icons, tui_login
 from aisquare.cli.ui.save_model import UNDO_BINDING, SavesAsYouGo
 from aisquare.cli.ui.terminal import InPlaceField, TerminalPane
 from aisquare.cli.ui.ticks import while_running
@@ -101,7 +103,7 @@ from aisquare.core import browser, paths
 from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import claude_provider, get_adapter, mark_of, stage_mark_of
 from aisquare.core.agent_adapters.claude_provider import ERGO as ERGO_NAME
-from aisquare.core.config import FleetSettings
+from aisquare.core.config import FleetSettings, Key
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import (
@@ -125,7 +127,8 @@ from aisquare.services import credits as credits_service
 from aisquare.services import destinations, device_flow, iam
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
-from aisquare.services.claude_accounts import AccountKey, account_key
+from aisquare.services import settings as settings_service
+from aisquare.services.claude_accounts import AccountKey, AutoPlace, AutoUsage, account_key
 from aisquare.services.credits import WorkspaceCredits
 
 if TYPE_CHECKING:
@@ -159,6 +162,26 @@ REMOVE_WORKER = "claude-remove"
 ARRANGE_WORKER = "claude-arrange"
 RENAME_WORKER = "claude-rename"
 SESSIONS_WORKER = "machine-sessions"
+AUTO_USAGE_WORKER = "accounts-auto-usage"
+"""Reads ``[accounts]`` and, while automatic usage management is on, the live fleet: the tick
+as the file holds it and the line under it (``read_auto_usage``), off the UI thread."""
+AUTO_USAGE_LABEL = "Automatic usage management"
+AUTO_USAGE_TIP = (
+    "Spends first the allowance that resets soonest, so it is used rather than lost: the "
+    "account whose week resets next, unless its five hours are nearly used. Best with several "
+    "accounts whose weeks reset on different days."
+)
+"""The tick's tip (OA10)."""
+AUTO_ORDER_NOTE = (
+    "Automatic usage management sets each agent's order: 1 is used first, the next once it is "
+    "full or has its share of agents. — is not used now."
+)
+"""What the table's order means while the tick is on, in :data:`ORDER_NOTE`'s place, and in no
+more rows than it."""
+AUTO_ORDER_MOVE = (
+    "Automatic usage management is on, so rlx sets the order. Untick it to move an account."
+)
+"""What *↑*/*↓* say while the tick is on: they move nothing."""
 ADOPT_LIST_WORKER = adopt_picker.ADOPT_LIST_WORKER
 """Reads the conversations *Adopt a conversation…* offers: ``adopt_picker.AdoptFlow``'s."""
 ADOPT_WORKER = adopt_picker.ADOPT_WORKER
@@ -505,6 +528,11 @@ drops to :data:`NARROW_LAYOUT`.
 MOVE_COLUMNS: tuple[Column, ...] = (Column("up", "↑", 1), Column("down", "↓", 1))
 """The *↑*/*↓* buttons, the first columns of every line: the order IS the arrangement."""
 
+PLACE_COLUMN = Column("place", "use", 3)
+"""An account's place in automatic usage management's order, in *↑*/*↓*'s cells while the tick is
+on (``AccountsTable.-auto``): exactly as wide as the two, so nothing beside it moves. Not in
+:data:`LAYOUT`, as it is one or the other."""
+
 WINDOWS: tuple[str, ...] = (SESSION_WINDOW, WEEK_WINDOW, MONTH_WINDOW)
 """The windows the table has a column each for, in its order: the keys of their cells."""
 
@@ -752,6 +780,25 @@ ORDER_NOTE = (
 """What the table's order means, said above it (owner, PR #113)."""
 
 
+def place_text(place: AutoPlace | None) -> Text:
+    """An account's place while automatic usage management is on: ``1``, or a dim ``—`` for one
+    it does not use now (or whose place is not read yet)."""
+    if place is None or place.place is None:
+        return Text("—", style="dim")
+    return Text(str(place.place), style="bold" if place.place == 1 else "")
+
+
+def place_tooltip(place: AutoPlace | None) -> str | None:
+    """What an account's place means, or why it has none."""
+    if place is None:
+        return None
+    if place.place is None:
+        return f"Not used now: {place.why}"
+    if place.place == 1:
+        return "Used first"
+    return "Used when the lower numbers have no room, or have their share of agents"
+
+
 def needs_login(status: ClaudeAccountStatus, usage: ClaudeUsage | None) -> bool:
     """Whether the row offers *Log in*: no login, no token, an expired one, or one refused (401).
 
@@ -884,14 +931,21 @@ DISABLED_WORD = "disabled"
 BETA_MEANS = "it works, it is new, and it may change"
 """What a beta kind of account is, for a person: the name's hover on its row says it."""
 
+EXPERIMENTAL_MEANS = "it is off until you turn it on, and it may change or go"
+"""What an experimental agent's account is, for a person (native Kimi Code's, behind
+``[experimental] kimi``): the name's hover on its row says it."""
+
 
 def stage_word(status: ClaudeAccountStatus) -> str:
     """``beta`` for an account of a kind rlx ships as beta (a Kimi Code or Amazon Ergo
-    account: its provider row's ``release_stage``), ``""`` for a stable kind's (Claude Code's,
-    Codex's)."""
+    account: its provider row's ``release_stage``), ``experimental`` for an experimental
+    agent's (native Kimi Code's: its adapter's, ``stage_mark_of``), ``""`` for a stable kind's
+    (Claude Code's, Codex's)."""
     provider = status.provider
     found = claude_provider.provider_row(provider.name) if provider is not None else None
-    return found.release_stage if found is not None and found.release_stage != "stable" else ""
+    if found is not None:
+        return found.release_stage if found.release_stage != "stable" else ""
+    return stage_mark_of(status.account.agent).strip().removeprefix("(").removesuffix(")")
 
 
 def name_text(status: ClaudeAccountStatus) -> Text:
@@ -904,7 +958,8 @@ def name_text(status: ClaudeAccountStatus) -> Text:
 
     An account of a beta kind (Kimi Code, Amazon Ergo: :func:`stage_word`) says ``beta`` on
     that line too, dim, after ``disabled`` where both are said: the word the add menu's
-    ``(beta)`` says, where a mark after the name would be cut.
+    ``(beta)`` says, where a mark after the name would be cut. An experimental agent's account
+    (native Kimi Code's) says ``experimental`` there, in the same way.
 
     A provider's slot with no alias is named by its kind, as ``display_name`` names it for
     every surface: ``Amazon Ergo``, never ``Amazon Bedrock key`` (the key it signs in with,
@@ -993,7 +1048,9 @@ def account_cells(
     cells["slot"] = Text(str(account.slot), style="bold", justify="right")
     cells["agent"] = agent_mark(account.agent, dark)  # the theme's darkness picks its colour
     cells["name"] = name_text(status)
-    if status.identity is not None and status.subscription:
+    if status.identity is not None and status.workspace is not None:
+        cells["plan"] = workspace_plan_cell(status.subscription, status.workspace)
+    elif status.identity is not None and status.subscription:
         cells["plan"] = plan_cell(status.subscription)
     problem = accounts_service.usage_problem(status, usage) is not None
     spend = usage.spend if usage is not None and usage.available else None
@@ -1079,6 +1136,30 @@ def spend_tooltip(usage: ClaudeUsage | None) -> str | None:
     if spend.unpriced:
         said += f" ({spend.unpriced} request(s) of a model with no price left out)"
     return said
+
+
+def workspace_plan_cell(plan: str | None, workspace: str) -> Text:
+    """A Kimi Code CLI login's plan cell (#5): its tier, and under it the workspace it is on
+    (``Ultra`` / ``Acme Studio``), the personal one as ``Personal``. The row is two lines tall,
+    so each has one line of the column: a tier or a workspace wider than it ends in ``…``
+    (``Acme Stud…``), and the cell's tooltip says both whole (:func:`plan_tooltip`), as the
+    name's does."""
+    return Text(f"{plan or '—'}\n{workspace}", style="dim")
+
+
+def plan_tooltip(status: ClaudeAccountStatus) -> Text | None:
+    """The plan cell's hover for a Kimi Code CLI login on a workspace: ``Ultra · workspace Acme
+    Studio``, whole, and the login's lack of Kimi Code with its fix (``status.refused``);
+    ``None`` for every other row, whose cell says its plan whole. A ``Text``, never markup: the
+    workspace's name is its admin's to choose, and a tooltip given a ``str`` reads it as markup
+    (``Acme [/dev]`` would raise ``MarkupError``, ``[Research]`` would vanish)."""
+    if status.workspace is None:
+        return None
+    said = f"{status.subscription or '—'} · workspace {status.workspace}"
+    refused = status.refused
+    if refused is not None:
+        said += f"\n{refused.short}: {refused.why}\nfix: {refused.fix}"
+    return Text(said)
 
 
 def _two_lines(bar: Text, reset: Text) -> Text:
@@ -1223,21 +1304,27 @@ its ▾ (an agent's id, or one of ``account_menus.KEY_KINDS``), no row until one
 
 
 def _remembered_add_kind() -> str | None:
-    """The kind last chosen from the add button's ▾; ``None`` when there is none, or the store
-    cannot say."""
+    """The kind last chosen from the add button's ▾, as it was kept (``account_menus.kept_kind``:
+    a Kimi-key choice rc/0.10.5 kept as ``kimi`` is the key's); ``None`` when there is none, or
+    the store cannot say."""
+    from aisquare.cli.ui.account_menus import kept_kind
+
     try:
         with store_session() as store:
-            return store.ui_state(ADD_KIND_KEY)
+            word = store.ui_state(ADD_KIND_KEY)
     except Exception:
         return None
+    return None if word is None else kept_kind(word)
 
 
 def _remember_add_kind(kind: str) -> None:
-    """Keep ``kind`` for the next start; a store that will not take it costs the memory, never
-    the choice."""
+    """Keep ``kind`` for the next start, as ``account_menus.kept_as`` keeps it; a store that will
+    not take it costs the memory, never the choice."""
+    from aisquare.cli.ui.account_menus import kept_as
+
     try:
         with store_session() as store:
-            store.set_ui_state(ADD_KIND_KEY, kind)
+            store.set_ui_state(ADD_KIND_KEY, kept_as(kind))
     except Exception:
         return
 
@@ -1247,23 +1334,47 @@ def add_label(name: str) -> str:
     return f"+ Add {name} account"
 
 
+NATIVE = "native"
+"""What the add menu writes after the name of an agent that bears a Claude Code provider's name
+(Kimi Code's), told apart from the entry that runs Claude Code on that provider's key: in one
+parenthesis with its release stage, *Kimi Code (native, experimental)* (:func:`native_mark`)."""
+
+
+def native_mark(agent: str) -> str:
+    """``" (native, experimental)"``: :data:`NATIVE` and ``agent``'s release stage in one
+    parenthesis, the add menu's mark after Kimi Code's name (``AccountKind.stage``, dim, where a
+    beta kind's ``(beta)`` is), and ``" (native)"`` once the agent is stable, whose stage mark
+    is none (``types.stage_mark``). Two parentheses read as two asides (the manager, #861)."""
+    stage = stage_mark_of(agent).strip().removeprefix("(").removesuffix(")")
+    return f" ({', '.join(word for word in (NATIVE, stage) if word)})"
+
+
 def account_kinds(
     overview: AccountsOverview | None, *, dark: bool = True, chosen: str | None = None
 ) -> list[AccountKind]:
     """Every kind of account the add button's ▾ adds (#106), in its order: Claude Code, each
-    other agent with account slots (Codex), Kimi — Claude Code on a Kimi Code Console key — and
-    Amazon Ergo — Claude Code on an Amazon Bedrock API key —, each installed when Claude Code
-    is. Each by its agent's mark and its name with its release stage (``types.stage_mark``,
-    ``AccountKind.stage``: Kimi Code's and Amazon Ergo's ``(beta)``, the provider row's
-    ``release_stage``), and what is installed or how to install it. Every kind is
-    listed, installed or not: Codex's *Add* hid until Codex was installed, and the owner asked
-    where Codex was. Before the page's first frame (``overview`` ``None``) what is installed is
-    not known yet: every kind reads as installed, with nothing said of it, as *+ Add* was
-    enabled until a frame said otherwise.
+    other agent with account slots (Codex, Kimi Code), Kimi — Claude Code on a Kimi Code Console
+    key — and Amazon Ergo — Claude Code on an Amazon Bedrock API key —, each installed when
+    Claude Code is. Each by its agent's mark and its name with its release stage
+    (``types.stage_mark``, ``AccountKind.stage``: Kimi Code's and Amazon Ergo's ``(beta)``, the
+    provider row's ``release_stage``), and what is installed or how to install it. An agent
+    whose name is that provider's too (``claude_provider.LABEL``: Kimi Code the agent) reads
+    ``(native, experimental)`` after it, as its mark (:func:`native_mark`), and the Kimi-key
+    entry then reads ``claude_provider.MENU_NAME``, so the two Kimi entries are told apart
+    (#112); with no native entry listed it reads as before.
+
+    Every kind is listed, installed or not: Codex's *Add* hid until Codex was installed, and
+    the owner asked where Codex was. An opt-in agent (``AgentAccounts.opt_in``, Kimi Code's) is
+    the exception, listed only where the frame offers it (its ``installs``,
+    ``core.offered_agents``: installed or with a slot here, decision 103, and only with
+    ``experimental.kimi`` on), so a machine without it reads as before. Before the page's
+    first frame (``overview`` ``None``) what is installed is not known yet: every other kind
+    reads as installed, with nothing said of it, as *+ Add* was enabled until a frame said
+    otherwise, and an opt-in agent is not listed.
 
     One is the default, the button's own (``AccountKind.default``): ``chosen``, the kind last
     chosen from the ▾, or Claude Code where that is none, not installed, or no longer listed."""
-    from aisquare.cli.ui.account_menus import ERGO, KIMI, AccountKind
+    from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY, AccountKind
 
     unread = ClaudeInstall(installed=True)  # no frame yet: nothing known, nothing refused
     claude = overview.claude if overview is not None else unread
@@ -1274,18 +1385,26 @@ def account_kinds(
     claude_mark = marks.get(core.AGENT, Text())
     kinds.append(AccountKind(core.AGENT, claude_mark, core.agent_label(core.AGENT), said, ready))
     for agent in other_agents():
+        if core.kind(agent).opt_in and agent not in installs:
+            continue  # decision 103: offered only where installed or with a slot
         found = installs.get(agent) if overview is not None else unread
         installed, words = install_words(agent, found)
         mark = marks.get(agent, Text())
-        name, stage = core.agent_label(agent), stage_mark_of(agent)
+        name = core.agent_label(agent)
+        # The agent the Kimi-key entry below is not: its parenthesis says so (native_mark).
+        stage = native_mark(agent) if name == claude_provider.LABEL else stage_mark_of(agent)
         kinds.append(AccountKind(agent, mark, name, words or "installed", installed, stage=stage))
-    kimi = (
-        "Claude Code on a Kimi Code Console key"
-        if ready
-        else f"needs Claude Code · {install_hint(core.AGENT)}"
-    )
+    # Past Claude Code's own entry, the first: an agent's named Kimi Code is the native one.
+    native = any(each.name == claude_provider.LABEL for each in kinds[1:])
+    if not ready:
+        kimi = f"needs Claude Code · {install_hint(core.AGENT)}"
+    elif native:
+        kimi = "a Kimi Code Console key"  # its name says Claude Code on it
+    else:
+        kimi = "Claude Code on a Kimi Code Console key"
+    kimi_name = claude_provider.MENU_NAME if native else claude_provider.LABEL
     stage = claude_provider.KIMI_ROW.stage_mark
-    kinds.append(AccountKind(KIMI, claude_mark, claude_provider.LABEL, kimi, ready, stage=stage))
+    kinds.append(AccountKind(KIMI_KEY, claude_mark, kimi_name, kimi, ready, stage=stage))
     ergo = (
         "Claude Code on an Amazon Bedrock API key"
         if ready
@@ -1326,6 +1445,13 @@ class _ClaudeLogin:
     same way (:meth:`AccountsView._login_polled`)."""
 
 
+def _complete_landed(account: ClaudeAccount) -> ClaudeAccountStatus:
+    """A sign-in that landed, completed off the UI thread: who it is asked first where the
+    agent's login names nobody (``refresh_profile``: Kimi Code's ``/me``), then wired."""
+    accounts_service.refresh_profile(account)
+    return accounts_service.complete_sign_in(account)
+
+
 def _poll_sign_in(login: _ClaudeLogin) -> tuple[_ClaudeLogin, ClaudeIdentity | Exception | None]:
     """Whether ``login``'s sign-in landed, off the UI thread: the window it was asked for,
     with the identity, ``None`` for not yet, or what the read raised. Caught here, so that a
@@ -1357,12 +1483,15 @@ def _column_css() -> str:
         f"AccountsTable .col-{column.key} {{ width: {column.width}; }}"
         for column in (*LAYOUT, PROBLEM_COLUMN, MORE_COLUMN)
     ]
+    full.append(f"AccountsTable .auto-place {{ width: {PLACE_COLUMN.width}; }}")
     rules = [
         f"AccountsTable .col-{MORE_COLUMN.key} {{ display: none; }}",
         *(f"AccountsTable.-narrow .col-{key} {{ display: none; }}" for key in NARROW_HIDDEN),
         "AccountsTable.-narrow .account-actions { display: none; }",
         f"AccountsTable.-narrow .col-{MORE_COLUMN.key} {{ display: block; }}",
         "AccountsTable.-narrow AccountRow.-fix .problem-fix { display: block; }",
+        *(f"AccountsTable.-auto .col-{column.key} {{ display: none; }}" for column in MOVE_COLUMNS),
+        "AccountsTable.-auto .auto-place { display: block; }",
         f"AccountsTable.-no-month .col-{_MONTH.key} {{ display: none; }}",
         f"AccountsTable.-no-month .col-{PROBLEM_COLUMN.key} {{ "
         f"width: {problem_width(months=False)}; }}",
@@ -1416,6 +1545,7 @@ class AccountsTable(Vertical):
     AccountsTable #account-rows { width: auto; height: auto; }
     AccountsTable .cell { height: 1; margin: 0 1 0 0; text-wrap: nowrap; text-overflow: ellipsis; }
     AccountsTable .account-actions { width: auto; height: 1; }
+    AccountsTable .auto-place { display: none; height: 1; margin: 0 1 0 0; }
     """ + _column_css()
 
     def __init__(self, *children: Widget, id: str | None = None) -> None:
@@ -1468,6 +1598,7 @@ class AccountsHeader(Horizontal):
         return Text(title, no_wrap=True)
 
     def compose(self) -> ComposeResult:
+        yield Static(self._title(PLACE_COLUMN), classes="auto-place")
         for column in (*LAYOUT, MORE_COLUMN):
             yield Static(self._title(column), classes=f"cell col-{column.key}")
 
@@ -1526,7 +1657,8 @@ class AccountRow(Vertical, can_focus=True):
     buttons, and under them each of its windows when they are called otherwise
     (:func:`windows_text`).
 
-    *↑*/*↓*, first, move it in the priority order (the end stops are disabled) —
+    *↑*/*↓*, first, move it in the priority order (the end stops are disabled; while automatic
+    usage management is on, its place in that order stands there instead, :attr:`place`) —
     the first enabled, signed-in row is the machine default; after its plan, the row's action
     (:func:`row_action`): *Log in* when the slot has no login or its token is missing, expired
     or rejected (:func:`needs_login`), *Log in again* — the same sign-in, as a secondary
@@ -1592,6 +1724,8 @@ class AccountRow(Vertical, can_focus=True):
         self.last = True
         self.marked = False
         """Whether the row shows its agent's mark before its name (:func:`marks_shown`)."""
+        self.place: AutoPlace | None = None
+        """Its place while automatic usage management is on; ``None`` while it is off."""
         self.openings = 0
         """How often the name's field has opened: a write closes only the opening it came from."""
         self.prefill = ""
@@ -1613,6 +1747,7 @@ class AccountRow(Vertical, can_focus=True):
 
     def compose(self) -> ComposeResult:
         with Horizontal(classes="account-line"):
+            yield Static(id=f"account-place-{self.key}", classes="auto-place")
             yield from self._cells()
             with Horizontal(classes="account-actions"):
                 for stem, label, width in _ACTIONS:
@@ -1770,8 +1905,10 @@ class AccountRow(Vertical, can_focus=True):
         last: bool | None = None,
         trend: UsageTrend | None = None,
         marked: bool | None = None,
+        place: AutoPlace | None = None,
     ) -> None:
         self.status = status
+        self.place = place
         self.usage = usage
         self.trend = trend
         if first is not None:
@@ -1839,16 +1976,21 @@ class AccountRow(Vertical, can_focus=True):
             cell.update(cells[column.key])
             if column.key == "name" or column.key in WINDOWS:
                 # The whole value, for the cell that cut it short with an ellipsis, and a
-                # window's whole reset. As text, never markup: the name's says the alias, and
-                # a kept reading's says why the newer try failed (hover_text).
+                # window's whole reset. As text, never markup: the name's says the alias and a
+                # Kimi workspace, whose name its admin chooses (plan_tooltip), and a kept
+                # reading's says why the newer try failed (hover_text).
                 cell.tooltip = hover_text(self._cell_tooltip(column.key, cells[column.key]))
             elif column.key == "agent":
                 cell.tooltip = core.agent_label(account.agent) + stage_mark_of(account.agent)
+            elif column.key == "plan":
+                cell.tooltip = plan_tooltip(self.status)  # a Kimi Code CLI login's, whole (#5)
         # No usage to show: why in words across the usage cells, the whole and the fix on hover.
         why = problem_tooltip(self.status, self.usage)
         problem = self.cell(PROBLEM_COLUMN.key)
         problem.update(cells[SESSION_WINDOW] if why is not None else Text())
-        problem.tooltip = hover_text(why)  # the provider's own words: never markup
+        # The provider's own words, and a Kimi Code CLI login's refusal names its workspace,
+        # whose name its admin chooses (plan_tooltip): never markup.
+        problem.tooltip = hover_text(why)
         problem.display = why is not None
         self.query_one(f"#account-problem-{self.key}", Horizontal).display = why is not None
         for key in WINDOWS:
@@ -1874,6 +2016,9 @@ class AccountRow(Vertical, can_focus=True):
         inline.label = action or "Log in"
         inline.tooltip = tooltip
         self.set_class(why is not None and fix and action is not None, "-fix")
+        place = self.query_one(f"#account-place-{self.key}", Static)
+        place.update(place_text(self.place))
+        place.tooltip = hover_text(place_tooltip(self.place))
         self.query_one(f"#account-up-{self.key}", Button).disabled = self.first
         self.query_one(f"#account-down-{self.key}", Button).disabled = self.last
         toggle = self.query_one(f"#account-toggle-{self.key}", Button)
@@ -1935,14 +2080,23 @@ class AccountRow(Vertical, can_focus=True):
                 if not core.auto_selectable(account)
                 else ""
             )
-            name = text.plain.split("\n", 1)[0]  # its first line: the second, disabled or beta
+            name = text.plain.split("\n", 1)[0]  # its first line: the second, disabled or a stage
             said = f"{name}{disabled} — double-click (or Enter / F2) to rename"
             plan = f" · {self.status.subscription}" if self.status.subscription else ""
+            if self.status.workspace is not None:
+                plan += f" · workspace {self.status.workspace}"
+            refused = self.status.refused
+            if refused is not None:
+                plan += f"\n{refused.short}: {refused.why}\nfix: {refused.fix}"
             provider = self.status.provider
             model = f" · {provider.model}" if provider is not None else ""
             found = claude_provider.provider_row(provider.name) if provider is not None else None
             stage = stage_word(self.status)
             beta = f"\n{found.label} is in {stage}: {BETA_MEANS}" if found and stage else ""
+            if stage and found is None:  # an agent's own account: its adapter's stage
+                label = core.agent_label(self.status.account.agent)
+                means = EXPERIMENTAL_MEANS if stage == "experimental" else BETA_MEANS
+                beta = f"\n{label} is {stage}: {means}"
             return f"{said}\nslot {self.ref}{plan}{model}{beta}"
         if key in (SESSION_WINDOW, MONTH_WINDOW) and (spent := spend_tooltip(self.usage)):
             return spent  # pay per token: its dollars and how they were reckoned
@@ -1989,6 +2143,8 @@ class AccountsView(SavesAsYouGo, Vertical):
     AccountsView #usage-bar #claude-add { margin: 0 1 0 0; }
     AccountsView #usage-bar #accounts-add-kinds { min-width: 3; }
     AccountsView #usage-age { width: auto; height: 1; color: $text-muted; }
+    AccountsView #auto-usage { margin-top: 1; }
+    AccountsView #auto-usage-line { height: auto; color: $text-muted; padding-left: 4; }
     AccountsView #accounts-notice { height: auto; margin-top: 1; }
     AccountsView #accounts-next-row { height: auto; }
     AccountsView #accounts-next { width: auto; height: auto; padding-top: 1; }
@@ -2017,6 +2173,9 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._server = server
         self._read_session = session_reader
         self.sign_in_cwd = sign_in_cwd
+        self._aisquare_login = tui_login.TUI_LOGIN
+        """Whether this page has the AISquare section. Off, :attr:`session` stays ``None``,
+        which is what keeps the credits unread (:meth:`refresh_credits`)."""
         self.overview: AccountsOverview | None = None
         self.session: iam.Session | None = None
         self._credits_for: iam.Session | None = None
@@ -2061,21 +2220,27 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._completing = core.AGENT
         """The agent of the slot whose hooks the last sign-in is wiring (``_complete_finished``)."""
         self._on_screen = False
+        self._auto_usage: bool | None = None
+        """Automatic usage management as the file held it at the last read or save; ``None``
+        before the first read, the tick disabled meanwhile."""
+        self._places: Mapping[AccountKey, AutoPlace] = {}
+        """Each account's place while it is on, as last read; empty while it is off."""
 
     # --- layout ------------------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
         self._add_kind = _remembered_add_kind()  # before the button is drawn: its words say it
         with VerticalScroll(id="accounts-body"):
-            yield Static(Text("AISquare", style="bold"), classes="section-title")
-            yield Static(aisquare_status_text(None), id="aisquare-status")
-            yield Static("", id="aisquare-credits")
-            yield Static("", id="aisquare-code")
-            with Horizontal(classes="actions", id="aisquare-actions"):
-                yield Button("Sign in", id="aisquare-sign-in", variant="primary")
-                yield Button("Sign out", id="aisquare-sign-out")
-                yield Button("Cancel", id="aisquare-cancel", variant="warning")
-                yield Static("", id="aisquare-outcome")
+            if self._aisquare_login:
+                yield Static(Text("AISquare", style="bold"), classes="section-title")
+                yield Static(aisquare_status_text(None), id="aisquare-status")
+                yield Static("", id="aisquare-credits")
+                yield Static("", id="aisquare-code")
+                with Horizontal(classes="actions", id="aisquare-actions"):
+                    yield Button("Sign in", id="aisquare-sign-in", variant="primary")
+                    yield Button("Sign out", id="aisquare-sign-out")
+                    yield Button("Cancel", id="aisquare-cancel", variant="warning")
+                    yield Static("", id="aisquare-outcome")
             yield Static(
                 Text("Coding agent accounts", style="bold"),
                 id="accounts-title",
@@ -2094,6 +2259,15 @@ class AccountsView(SavesAsYouGo, Vertical):
                 yield refresh
                 yield Static(Text("last refreshed never", style="dim"), id="usage-age")
             yield Static("", id="fleet-summary")
+            yield Checkbox(
+                AUTO_USAGE_LABEL,
+                False,
+                id="auto-usage",
+                tooltip=AUTO_USAGE_TIP,
+                compact=True,
+                disabled=True,
+            )
+            yield Static("", id="auto-usage-line")
             with AccountsTable(id="accounts-table"):
                 yield AccountsHeader(id="accounts-header")
                 yield Vertical(id="account-rows")
@@ -2111,8 +2285,9 @@ class AccountsView(SavesAsYouGo, Vertical):
                 yield Button("Cancel sign-in", id="login-cancel", variant="warning")
 
     def on_mount(self) -> None:
-        self.query_one("#aisquare-code", Static).display = False
-        self.query_one("#aisquare-cancel", Button).display = False
+        if self._aisquare_login:
+            self.query_one("#aisquare-code", Static).display = False
+            self.query_one("#aisquare-cancel", Button).display = False
         self.query_one("#login-box", Vertical).display = False
         self.query_one("#accounts-next-row", Horizontal).display = False
         self._paint_aisquare()
@@ -2128,6 +2303,7 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._on_screen = True
         core.forget_keychain_reads()
         self.refresh_readings()
+        self.read_auto_usage()  # the file may have changed meanwhile (App settings)
 
     def on_hide(self) -> None:
         self._on_screen = False
@@ -2190,8 +2366,11 @@ class AccountsView(SavesAsYouGo, Vertical):
         """
         if overview is not self.overview:  # the shell re-hands its last frame on a click
             self._settle_saved(overview)
+        listed = self._standing(self.overview)
         self.overview = overview
-        previous, self.session = self.session, self._read_session()
+        previous = self.session
+        if self._aisquare_login:
+            self.session = self._read_session()
         if not self.is_mounted:
             return
         self._paint_aisquare()
@@ -2202,12 +2381,21 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._asked &= signed_in  # one that left or signed out is asked again on its return
         if signed_in - self._asked:
             self.refresh_usage()
+        if self._auto_usage and self._standing(overview) != listed:
+            self.read_auto_usage()  # one added, disabled, removed or signed out: places anew
+
+    @staticmethod
+    def _standing(overview: AccountsOverview | None) -> list[tuple[ClaudeAccount, bool]]:
+        """What of a frame an account's place depends on, beside its usage."""
+        return [(s.account, s.signed_in) for s in overview.accounts] if overview else []
 
     def _env_token(self) -> bool:
         """Whether ``AISQUARE_TOKEN`` is what aisquare is using — not a session this page owns."""
         return self.session is not None and self.session.source == "env"
 
     def _paint_aisquare(self) -> None:
+        if not self._aisquare_login:
+            return
         busy = self._cancel_sign_in is not None
         self.query_one("#aisquare-status", Static).update(aisquare_status_text(self.session))
         signed_in = self.session is not None
@@ -2284,8 +2472,25 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._paint_add()
         table = self.query_one("#accounts-table", AccountsTable)
         table.show_months(accounts_service.month_column(overview.accounts))
-        self._paint_rows(self.query_one("#account-rows", Vertical), list(overview.accounts))
+        self._paint_rows(
+            self.query_one("#account-rows", Vertical), self._in_order(overview.accounts)
+        )
         self._paint_fleet_summary(overview)
+
+    def _in_order(self, statuses: Sequence[ClaudeAccountStatus]) -> list[ClaudeAccountStatus]:
+        """``statuses`` as the table lists them: in the priority order they come in, or while
+        automatic usage management is on in its own, each agent's together (they are numbered
+        apart), those it does not use now last."""
+        if not self._places:
+            return list(statuses)
+        agents = list(dict.fromkeys(status.account.agent for status in statuses))
+        last = AutoPlace(None)
+
+        def place(status: ClaudeAccountStatus) -> tuple[int, float]:
+            found = self._places.get(account_key(status.account), last)
+            return agents.index(status.account.agent), found.place or math.inf
+
+        return sorted(statuses, key=place)
 
     def _paint_rows(self, holder: Vertical, statuses: list[ClaudeAccountStatus]) -> None:
         """Every agent's rows into the one table, in the one priority order; ↑/↓ end stops
@@ -2307,6 +2512,7 @@ class AccountsView(SavesAsYouGo, Vertical):
                 row.usage = self.usage.get(whose)
                 row.trend = self.trends.get(whose)
                 row.first, row.last, row.marked = first, last, marked
+                row.place = self._places.get(whose)
                 if index < len(holder.children):
                     holder.mount(row, before=index)
                 else:
@@ -2319,6 +2525,7 @@ class AccountsView(SavesAsYouGo, Vertical):
                     last=last,
                     trend=self.trends.get(whose),
                     marked=marked,
+                    place=self._places.get(whose),
                 )
                 if index < len(holder.children) and holder.children[index] is not row:
                     holder.move_child(row, before=index)
@@ -2353,6 +2560,81 @@ class AccountsView(SavesAsYouGo, Vertical):
             readings=self.usage,
         )
         self.query_one("#fleet-summary", Static).update(Text(sentence or "", style="bold"))
+
+    # --- automatic usage management (OA10) -----------------------------------------------------
+
+    def read_auto_usage(self) -> None:
+        """Read the tick as the file holds it, and its line on the readings this page shows
+        (``read_auto_usage``), off the UI thread; a read under way gives way to this one."""
+        if not self.is_mounted:
+            return
+        statuses = list(self.overview.accounts) if self.overview is not None else []
+        readings = dict(self.usage)
+        self.run_worker(
+            lambda: accounts_service.read_auto_usage(statuses, readings),
+            name=AUTO_USAGE_WORKER,
+            group=AUTO_USAGE_WORKER,
+            exclusive=True,
+            thread=True,
+            exit_on_error=False,
+        )
+
+    def _show_auto_usage(self, found: AutoUsage) -> None:
+        """The tick as ``found`` holds it, its line under it, and the table in its order: on,
+        each account's place where *↑*/*↓* were; off, the arrows and the priority order. Set
+        here, the tick's change saves nothing."""
+        settings = found.settings
+        self._auto_usage = settings.auto_usage
+        box = self.query_one("#auto-usage", Checkbox)
+        if box.value != settings.auto_usage:
+            with box.prevent(Checkbox.Changed):
+                box.value = settings.auto_usage
+        box.disabled = False
+        self.query_one("#auto-usage-line", Static).update(Text(found.line))
+        table = self.query_one("#accounts-table", AccountsTable)
+        if not (settings.auto_usage or table.has_class("-auto")):
+            return
+        self._places = found.places
+        table.set_class(settings.auto_usage, "-auto")
+        note = AUTO_ORDER_NOTE if settings.auto_usage else ORDER_NOTE
+        self.query_one("#accounts-order", Static).update(Text(note))
+        if self.overview is not None:
+            self._paint_claude(self.overview)
+
+    @on(Checkbox.Changed, "#auto-usage")
+    def _auto_usage_ticked(self, event: Checkbox.Changed) -> None:
+        """The tick, saved alone at once, with Undo; its line read again. One set to what the
+        file already holds writes nothing."""
+        event.stop()
+        if self._auto_usage is None or event.value == self._auto_usage:
+            return
+        held = settings_service.held_keys()
+        if not self._save_auto_usage(event.value):
+            return
+        back, added = not event.value, settings_service.added_since(held)
+        self.kept(
+            f"{AUTO_USAGE_LABEL.lower()}: {'on' if event.value else 'off'}",
+            lambda: self._save_auto_usage(back, unset=added),
+        )
+
+    def _save_auto_usage(self, on: bool, *, unset: Collection[Key] = ()) -> bool:
+        """Save the tick as ``on``, shown, and read its line again; whether the file took it. One
+        the file would not take goes back, and a toast says why. ``unset``: an Undo's
+        (``settings.added_since``)."""
+        box = self.query_one("#auto-usage", Checkbox)
+        try:
+            settings = settings_service.set_auto_usage(on, unset=unset)
+        except Exception as exc:  # an unreadable file is not written over
+            with box.prevent(Checkbox.Changed):
+                box.value = bool(self._auto_usage)
+            self.notify(f"not saved: {exc}", severity="warning", timeout=8, markup=False)
+            return False
+        self._auto_usage = settings.auto_usage
+        if box.value != on:
+            with box.prevent(Checkbox.Changed):
+                box.value = on
+        self.read_auto_usage()
+        return True
 
     def _ref_of(self, account: ClaudeAccount) -> str:
         """How a command names ``account``: its row's ref, else as the last frame lists it."""
@@ -2606,8 +2888,9 @@ class AccountsView(SavesAsYouGo, Vertical):
         for row in self.rows():
             if (key := account_key(row.status.account)) in fetched:
                 usage, trend = fetched[key]
-                row.show(row.status, usage, trend=trend)
+                row.show(row.status, usage, trend=trend, place=row.place)
         self._paint_fleet_summary()
+        self.read_auto_usage()
 
     # --- AISquare: the device flow as a card ------------------------------------------------------
 
@@ -2759,7 +3042,8 @@ class AccountsView(SavesAsYouGo, Vertical):
         its sign-in below, or its provider's box; whether either opened. One whose agent is not
         installed says how to install it, and makes nothing, as a sign-in refused while another
         is open does."""
-        from aisquare.cli.ui.account_menus import KEY_KINDS
+        from aisquare.cli.ui.account_menus import ERGO, KEY_KINDS
+        from aisquare.core.agent_adapters import claude_provider
 
         entry = next((each for each in account_kinds(self.overview) if each.kind == kind), None)
         if entry is not None and not entry.installed:
@@ -2772,7 +3056,7 @@ class AccountsView(SavesAsYouGo, Vertical):
             )
             return False
         if kind in KEY_KINDS:
-            self.open_key_box(kind)
+            self.open_key_box(ERGO_NAME if kind == ERGO else claude_provider.KIMI)
             return True
         before = self.login
         self.begin_claude_sign_in(None, agent=kind)  # a fresh slot of that agent's
@@ -2866,6 +3150,8 @@ class AccountsView(SavesAsYouGo, Vertical):
                 self.begin_claude_sign_in(ref)
         elif what == "remove":
             self.remove_claude_account(ref)
+        elif what in ("up", "down") and self._auto_usage:
+            self._notice(AUTO_ORDER_MOVE)
         elif what in ("up", "down"):
             direction: accounts_service.Direction = "up" if what == "up" else "down"
             self.arrange_accounts(
@@ -2877,10 +3163,13 @@ class AccountsView(SavesAsYouGo, Vertical):
             disabling = not held
             outcome = "disabled — never picked automatically" if disabling else "enabled"
             if not disabling:
-                from aisquare.core.agent_adapters import claude_provided
+                from aisquare.core.agent_adapters import claude_kimi, claude_provided
 
-                if (note := claude_provided.enabled_note(row.status.account)) is not None:
-                    outcome += f" — {note}"  # as `accounts enable` says
+                if core.needs_opt_in(row.status.account):
+                    # As `accounts enable` says: a provider-backed slot's note, else a Kimi
+                    # Code CLI one's.
+                    note = claude_provided.enabled_note(row.status.account)
+                    outcome += f" — {note or claude_kimi.ENABLED_NOTE}"
             self.arrange_accounts(
                 lambda: accounts_service.set_disabled(ref, disabling),
                 done=f"✓ slot {ref} {outcome}",
@@ -3282,7 +3571,7 @@ class AccountsView(SavesAsYouGo, Vertical):
                 f"✓ {self._name_of(account)} signed in as {email} — wiring its hooks…", "ok"
             )
         self.run_worker(
-            lambda: accounts_service.complete_sign_in(account),
+            lambda: _complete_landed(account),
             name=COMPLETE_WORKER,
             group=COMPLETE_WORKER,
             thread=True,
@@ -3430,6 +3719,9 @@ class AccountsView(SavesAsYouGo, Vertical):
                 self._show_credits(*worker.result)
         elif self._adopt.adoption_answered(worker, state):
             pass  # the list read, or the adoption: said on the notice line
+        elif worker.name == AUTO_USAGE_WORKER:
+            if state is WorkerState.SUCCESS and isinstance(worker.result, AutoUsage):
+                self._show_auto_usage(worker.result)
         elif worker.name == SESSIONS_WORKER:
             if state is WorkerState.SUCCESS and isinstance(worker.result, list):
                 self.query_one("#machine-sessions", Static).update(

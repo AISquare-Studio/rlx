@@ -391,7 +391,9 @@ def test_init_reports_the_refusal_as_a_note_and_records_nothing(
     assert "Could not connect cursor: rlx can't connect Cursor yet" in " ".join(notes), notes
     listed = runner.invoke(app, ["--json", "agents", "list"])
     connected = {agent["name"]: agent["connected"] for agent in json.loads(listed.stdout)}
-    assert connected == {"claude-code": False, "cursor": False, "codex": False}, connected
+    assert connected == {"claude-code": False, "cursor": False, "codex": False, "kimi": False}, (
+        connected
+    )
 
 
 @pytest.mark.parametrize(("name", "label", "planned"), _DETECT_ONLY)

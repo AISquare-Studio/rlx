@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from aisquare.core.pricing import Price, RequestTokens
     from aisquare.core.process_table import PaneProcesses
     from aisquare.core.usage import Usage
-    from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage
+    from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage, PlanRefusal
 
 
 @dataclass(frozen=True)
@@ -88,6 +88,20 @@ def merged_settings(*layers: Mapping[str, Any]) -> dict[str, Any]:
 
 
 ScreenShape = Literal["trust", "chooser", "yn", "dialog"]
+
+
+@dataclass(frozen=True)
+class PaneText:
+    """An agent's pane as text for one who cannot see its styles (``AgentScreen.shown_on_screen``,
+    GS1)."""
+
+    rows: list[str]
+    """One row per row captured, its escapes stripped, and what the agent drew in its own input
+    that nobody typed written out as what it is."""
+    unread: str | None = None
+    """Why the agent's own text in its input could not be told from typed text on this screen,
+    said plainly (no input box to read, no hint to learn its hint colour from): such text then
+    stands in :attr:`rows` as drawn. ``None``: it could."""
 
 
 @dataclass(frozen=True)
@@ -150,11 +164,13 @@ class InstallRoute:
     platforms: frozenset[str] = frozenset()
 
 
-ReleaseStage = Literal["stable", "beta"]
+ReleaseStage = Literal["stable", "beta", "experimental"]
 """How far aisquare's support for an agent has come (:attr:`AgentAdapter.release_stage`), or
 for a kind of account on another provider's key (``claude_provider.Provider.release_stage``:
-Kimi Code, Amazon Ergo): ``stable``, or ``beta`` while it works, is new, and may change.
-Leaving beta is that one line of the agent's adapter, or of the provider's row."""
+Kimi Code, Amazon Ergo): ``stable``; ``beta`` while it works, is new, and may change; or
+``experimental``, an agent behind a switch of its own that is off by default (native Kimi
+Code, ``[experimental] kimi``), which may change or go. Leaving either is that one line of the
+agent's adapter, or of the provider's row."""
 
 
 class Staged(Protocol):
@@ -169,7 +185,8 @@ def stage_mark(staged: Staged) -> str:
     person chooses or sees it (Spawn's agent picker and account list, the Accounts page's add
     menu and ``aisquare accounts``, doctor's agent rows, Welcome, ``aisquare agents``, an
     ``--agent`` option's help, ``accounts add``'s ``--kimi`` and ``--ergo``, persona Export's
-    destinations): ``" (beta)"`` for a ``beta`` one, and ``""`` for a ``stable`` one, whose
+    destinations): ``" (beta)"`` for a ``beta`` one, ``" (experimental)"`` for an
+    ``experimental`` one, and ``""`` for a ``stable`` one, whose
     name reads exactly as it did before the slot (``tests/test_release_stage.py`` holds Claude
     Code's to that)."""
     stage = staged.release_stage
@@ -392,6 +409,36 @@ class AgentCapabilities:
     A session that starts (not a compaction) is then ``waiting`` until a prompt says
     otherwise, and one that has not started is not typed into. Codex's fires with its
     first prompt."""
+    resumes_at_its_prompt: bool = False
+    """The agent's ``SessionStart`` for a session it RESUMES fires as it comes to rest at its
+    prompt, though a new session's fires with its first prompt: Kimi Code's, whose ``-S <id>``
+    starts the session at launch (source ``resume``) and whose new session is made by its first
+    message (measured on 2.9.0). A resumed session is then ``waiting``, as under
+    :attr:`starts_at_its_prompt`, and a resumed replacement's prompt (a restart's) is typed
+    once that start has come: typed two seconds after its process ran, as a new one is,
+    the keys reached it while it was still replaying the conversation, and were lost."""
+    orders_its_turns: bool = False
+    """The agent's hooks number its turns in order (``turn_id`` an integer, 0 first: Kimi Code's,
+    which its ``PermissionRequest``, ``PermissionResult``, ``Stop`` and ``Interrupt`` all carry)
+    and run as processes it does not wait for, so they can land out of order. A turn's end (its
+    ``stop`` or ``interrupt``) is recorded before it writes ``waiting``, and a ``tool_done`` or
+    an ``attention`` of a turn already over changes no state (``services.agent_events``): a
+    ``PermissionResult`` that landed after its own turn's end, an approval refused with Esc,
+    left the row ``working`` while the agent waited at its prompt (#117). Only the session's
+    own agent's turns are ordered, by hooks that say they are its (:attr:`AgentEvent.own_turn`):
+    its subagents number their turns afresh, each its own clock under the same session."""
+    command_prefixes: tuple[str, ...] = ()
+    """The characters that make a line typed into the agent one of its own commands, not a
+    message, where the fleet cannot see what the command opens: rlx types into it no line
+    whose first character is one, past every blank, control and format character (what Kimi
+    Code drops before it reads the line), and refuses it plainly: ``delivery.typed_command``,
+    the one check, enforced in ``delivery.paste``, the one step every typed message takes.
+    Kimi Code's ``/`` (its ``/auto``, ``/yolo``, ``/yes`` and ``/permission`` open a mode picker
+    that the next line typed confirms: two tells, ``/auto`` and ``ok``, put an ``ask`` agent in
+    Never Ask, tester's q4 on #833) and ``!`` (a ``!`` pasted into its empty prompt is its
+    shell mode, which runs the rest as a command of the person's). Its screen read
+    (``AgentAdapter.screen``, KB3) does not lift it: a typed ``/auto`` is unsafe whatever the
+    screen shows (decision 110)."""
     takes_a_quick_enter: bool = False
     """The agent submits an Enter that comes ``delivery.ENTER_GAP`` (0.1 s) after its text is
     seen in its input box, as 0.9.2 typed every Claude Code ``fleet tell``. Without it, the
@@ -428,6 +475,12 @@ class AgentCapabilities:
     (``core.spawn.agent_identity_env_vars``), and from the agent ``aisquare launch`` starts.
     A shell holding any of them is that agent's tool shell, whose
     :attr:`AgentAdapter.home_env` is the spawner's own (``core.spawn.tool_shell_homes``)."""
+    tool_child_secrets: tuple[str, ...] = ()
+    """Credentials the agent reads from its own environment and hands on, whole, to every
+    command, MCP server and hook it starts (Kimi Code's ``KIMI_MODEL_*``, read on its source),
+    a name or a prefix ending in ``*`` (:func:`held_secrets`): every session rlx starts on the
+    agent leaves each out of its environment, inherited or bound, and ``aisquare launch`` and
+    ``accounts run`` say so, as no other seam keeps one from the commands its agent runs."""
     process_env: str | None = None
     """The variable the agent sets in every process it starts, its hooks included (Claude
     Code's ``CLAUDECODE``): a command run where it is set runs under that agent, so a
@@ -447,6 +500,11 @@ class AgentCapabilities:
     """The agent exports OpenTelemetry to a local receiver AISquare starts
     (:meth:`AgentAdapter.telemetry_args`). Remote's explainability card judges its sessions
     by that lane, not the proxy's (``services.explainability_ops._check_lane``)."""
+    least_version: str | None = None
+    """The oldest release of it AISquare drives (Kimi Code's ``2.9.0``, whose screens, hooks
+    and modes it was built and measured on): an older one installed is the doctor's warning
+    and Welcome's (:func:`older_than_least`), with the agent's install route to upgrade.
+    ``None``: no floor is named (Claude Code's and Codex's, as before)."""
     own_doctor_check: bool = False
     """``services.diagnostics`` has a dedicated check for this agent (Claude Code's hook
     timeouts, plugin route and config-dir siblings), so the per-adapter row skips it; Welcome's
@@ -690,6 +748,15 @@ class AgentScreen:
     chosen option can have it (round 3). Never asked before a paste, and never :meth:`drawn`
     itself: the captain's ``say`` and the hand-over's look read that, and a draft there is a
     person's. ``None``: no input is read so."""
+    view_on_screen: Callable[[Sequence[str]], bool] | None = None
+    """Whether the agent's screen (its visible rows) has the shape of a view of its own drawn in
+    place of its input, read by a mark that the pane's size does not change (Codex's
+    ``codex.view_on_screen``: its last chevron is a chosen option's, or a view's own input's).
+    What the dialog guard (``services.captain.screen.typing_refused``, TL1) asks besides a menu's
+    shape, whose options and key hint a narrow or short pane wraps and cuts. The agent's input
+    holding a numbered list can have that shape too, so it is no dialog where the input holds
+    exactly the text just pasted, or fills the pane with a part of it. ``None``: no screen is
+    read as one, a menu's shape alone is."""
     suspended_on_screen: Callable[[Sequence[str]], bool] | None = None
     """Whether the agent's screen (its visible rows) says it suspended itself and waits to be
     continued (Claude Code's ``claude_screen.suspended_showing``, CZ1). A pane's first process
@@ -697,6 +764,51 @@ class AgentScreen:
     has no parent in its session), so ``ps`` cannot tell it; it reads nothing until a
     ``SIGCONT``. asq's pane offers Resume while it shows (``services.suspended``). ``None``:
     the screen is not read for it, and only a process ``ps`` shows stopped is."""
+    composer_on_screen: Callable[[Sequence[str]], str | None] | None = None
+    """What sits in the agent's input box (its visible rows, escapes stripped), as typed and
+    joined with a space, ``""`` for an empty box, ``None`` with no box drawn: what a spawn's
+    first prompt is read back off (``services.delivery.deliver_typed``), in the box after its
+    paste and gone after its Enter. An agent that declares it has that prompt typed once its
+    empty prompt is drawn (:meth:`ready`, no :meth:`modal` over it), not once its process runs,
+    and its Enter pressed again ONCE while the box provably still holds it, then said plainly
+    (``services.fleet._type_prompt``; #117). Kimi Code's (``kimi_screen.composer_text``): a
+    kickoff typed as it started was lost under load. ``None``: Claude Code's box is read by its
+    own module (``claude_screen.composer_text``), Codex's by none, each as before."""
+    paste_chip: re.Pattern[str] | None = None
+    """What the agent draws in its input box for a long paste, in place of its text (Kimi Code's
+    ``[paste #1 +60 lines]``), read as the paste itself by :attr:`composer_on_screen`'s reader
+    (``services.delivery.holds``); ``None`` with :attr:`composer_on_screen`: none is drawn."""
+
+    shown_on_screen: Callable[[Sequence[str]], PaneText] | None = None
+    """The rows as captured (escapes kept) as one who cannot see their styles must read them
+    (:class:`PaneText`): escapes stripped, one row per row, and what the agent draws in its own
+    input that nobody typed written out as what it is, or why it could not be told. Claude
+    Code's ``claude_screen.shown_rows``: its suggested next prompt, drawn dim or in its hint
+    colour in its input box, as ``(Claude Code suggests: "…", not typed)``, and a hint there as
+    ``(Claude Code's hint: "…", not typed)`` (GS1). Stripped of its escapes it read as text
+    someone typed and did not send, and agents reading another's pane took it for the owner's
+    words. What ``fleet peek`` prints and the captain's ``read_pane`` hands its model
+    (``services.captain.screen.pane_as_text``). ``None``: the rows with their escapes
+    stripped, as they are."""
+    unsafe_on_screen: Callable[[Sequence[str]], str | None] | None = None
+    """Why no text may be typed into the agent's own input on this screen (the rows as
+    captured, escapes kept), in plain words, or ``None`` where it may (GS1). Claude Code's
+    ``claude_screen.box_unsafe``: its input box in its shell mode (``!`` where its prompt
+    mark stands), where typed words run as a shell command, a mark no reader here knows, or
+    no box found at all. fleet tell typed into an owner's ``!`` draft, and Claude Code ran
+    the two joined as one command. Asked where rlx types into an input it does not see ready
+    (``services.captain.screen.input_unsafe``): the fleet's ``/compact`` and its auto-stop,
+    Adopt, the captain's paste; ``services.delivery`` asks Claude Code's own before every
+    paste and every Enter. ``None``: the screen is not read for it."""
+
+    doubted_on_screen: Callable[[Sequence[str]], bool] | None = None
+    """Whether what :attr:`modal_on_screen` names on this screen (the rows as captured) may be
+    no dialog at all, but the owner's draft or a view of the agent's own (GS1's review, round 7):
+    a stop kills no window there, and the captain presses no Enter
+    (``services.captain.screen.dialog_named``). Claude Code's ``claude_screen.dialog_doubted``:
+    its transcript's search row, whose keys read as a dialog's, and its input box cut short by a
+    pane of 11 rows or fewer, a draft's own words read as one. ``None``: nothing named is
+    doubted."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else
@@ -799,6 +911,10 @@ class AgentEvent:
     reason: str | None = None
     stop_hook_active: bool = False
     turn_id: str | None = None
+    own_turn: bool = False
+    """``turn_id`` is a turn of the session's own agent, not of a subagent it runs, as the hook
+    itself says: the turns an agent that ``orders_its_turns`` orders (Kimi Code numbers each
+    agent's turns apart, and a subagent's hooks come under the session's id, #117)."""
     error: str | None = None
     message: str | None = None
     details: str | None = None
@@ -887,6 +1003,17 @@ class PermissionArgs:
 
     args: tuple[str, ...]
     notes: tuple[str, ...] = ()
+    named: str | None = None
+    """The agent's own name for the mode ``args`` run it in, where its permission is a mode
+    of its own rather than Claude Code's or a sandbox (Kimi Code's ``Ask When Needed
+    (--yolo)``): what the Spawn dialog's Permission field calls the intent, offering that
+    agent the intents it takes, by these names, in place of Claude Code's modes (KB3). ``None``
+    for an agent that names none (the field reads as it did)."""
+    env: Mapping[str, str] = field(default_factory=dict)
+    """What the intent sets in the agent's environment, for an agent with no flag for a part
+    of it (Kimi Code's ``read_only``: no flag keeps it from writing files without its Plan
+    mode, which waits for a person; its ``PreToolUse`` hook reads this and refuses its
+    file-writing tools). A fleet spawn carries it into the window (``fleet.permission_flags``)."""
 
 
 def stepped_down(
@@ -988,6 +1115,38 @@ def version_in(output: str) -> str | None:
     ``2.1.250 (Claude Code)``, aisquare's own), or ``None`` when it printed none."""
     match = _VERSION_TOKEN.search(output)
     return match.group(0) if match else None
+
+
+def _release(version: str) -> tuple[tuple[int, ...], bool] | None:
+    """``version``'s dotted numbers, and whether it is their release rather than a
+    pre-release of them (``2.10.0-beta.1`` is ``((2, 10, 0), False)``, which semver orders
+    below ``2.10.0``; ``+build`` metadata is no pre-release); ``None`` with no numbers."""
+    text = version.strip().removeprefix("v")
+    match = re.match(r"\d+(?:\.\d+)*", text)
+    if match is None:
+        return None
+    numbers = tuple(int(part) for part in match.group(0).split("."))
+    return numbers, not text[match.end() :].startswith("-")
+
+
+def older_than_least(capabilities: AgentCapabilities, version: str | None) -> bool:
+    """Whether ``version``, an installed release, is older than the oldest the agent's
+    capabilities name (:attr:`AgentCapabilities.least_version`), as semver orders them: its
+    numbers compared (``2.10.0`` is newer than ``2.9.0``, ``2.9`` is ``2.9.0``), and a
+    pre-release below its release (``2.9.0-beta.1`` is older than ``2.9.0``). ``False`` with
+    no floor, or no version read: an unknown is not called old."""
+    least = capabilities.least_version
+    found = _release(version) if version is not None else None
+    floor = _release(least) if least is not None else None
+    if found is None or floor is None:
+        return False
+    width = max(len(found[0]), len(floor[0]))
+
+    def ordered(release: tuple[tuple[int, ...], bool]) -> tuple[int, ...]:
+        numbers, final = release
+        return (*numbers, *(0,) * (width - len(numbers)), int(final))
+
+    return ordered(found) < ordered(floor)
 
 
 def package_version(binary: str, *, depth: int = 4) -> str | None:
@@ -1165,6 +1324,69 @@ class AgentMcpRegistration(Protocol):
     def registered(self, home: Path, name: str, package: str) -> bool:
         """Whether config dir ``home`` has a server called ``name``, or one that starts
         ``package`` under another name: an install then leaves it as it is."""
+        ...
+
+
+class AgentHooksFile(Protocol):
+    """An agent's hooks file in a format of its own, read and written as the one document
+    ``core.agents`` edits: its other settings as they are, and ``hooks`` an object of each
+    event's groups, ``{"matcher"?, "hooks": [handler, …]}`` (Claude Code's ``settings.json``
+    shape, which Codex's ``hooks.json`` shares). Kimi Code's ``config.toml`` holds its hooks
+    as ``[[hooks]]`` tables, one handler each, beside every other setting it has. Each method
+    raises ``ValueError`` for text it cannot read or keep."""
+
+    def read(self, text: str) -> dict[str, Any]:
+        """``text`` as the shared document; ``{}`` for none."""
+        ...
+
+    def write(self, text: str, settings: Mapping[str, Any]) -> str:
+        """The file's text once it holds ``settings``, from its current ``text``: what it
+        held beside the hooks, comments and order included, as it was."""
+        ...
+
+    def take_back(self, path: Path) -> None:
+        """What the agent's home keeps of rlx's beside its hooks, taken back out as they go
+        (``agents disconnect``, uninstall), its hooks file at ``path``: Kimi Code's launch
+        settings, where a launch wrote them and they read as it did. A file it cannot read or
+        write is left as it is."""
+        ...
+
+
+@dataclass(frozen=True)
+class LooserMode:
+    """A setting outside a launch's arguments that runs it looser than they ask
+    (:meth:`AgentHomeMode.looser`): the ``setting`` as its file spells it, the ``path`` of
+    that file, whether it is the home's own (``pinnable``: a slot rlx made is rlx's to set
+    right) or a machine's policy, which no launch overrides, and the setting that asks
+    (``asking``), as the file would spell it."""
+
+    setting: str
+    path: Path
+    pinnable: bool
+    asking: str
+
+
+class AgentHomeMode(Protocol):
+    """For an agent that no flag puts in a mode that asks: the home's setting a launch with
+    no mode flag of the agent's runs in, the mode an ``ask`` intent gives it (Kimi Code's
+    ``default_permission_mode`` in ``config.toml``, which its own ``/yolo`` writes). A spawn
+    asks it of the home its window starts in, and never runs an ``ask`` intent looser."""
+
+    def looser(self, home: Path, args: Sequence[str]) -> LooserMode | None:
+        """What would run a launch with ``args`` in ``home`` looser than asking: ``None`` where
+        ``args`` name a mode of the agent's own, or nothing does (it asks)."""
+        ...
+
+    def pin(self, home: Path) -> str:
+        """``home``'s own setting put at asking, the rest of its file as it was; the note that
+        says so. ``OSError`` or ``ValueError`` where it cannot be."""
+        ...
+
+    def resume_note(self, home: Path, args: Sequence[str], session_id: str) -> str | None:
+        """The line a restart's receipt says of a session ``session_id`` of ``home`` resumed
+        with ``args``, where the agent brings back the mode the session last ran in rather
+        than the one ``args`` ask for: that mode, named where it can be read. ``None`` where
+        ``args`` set the resumed session's mode themselves."""
         ...
 
 
@@ -1360,6 +1582,14 @@ class AgentTranscript(Protocol):
         ``projects/<folder>/<id>.jsonl``, a subagent's one level further down being no
         conversation of its own; Codex's ``sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl``).
         Reads names, opens no file; none where ``home`` cannot be listed. Never raises."""
+        ...
+
+    def compressed(self, home: Path) -> Iterator[Path]:
+        """Each transcript under config dir ``home`` that the agent keeps compressed, which this
+        reader does not read and :meth:`conversations` does not list, by the path it has when it is
+        plain (what a scan's state names it by): Codex's ``rollout-….jsonl.zst``. ``metrics stats``
+        and ``metrics backfill`` say how many sessions are not counted for it
+        (``usage_stats.compressed_sessions``). Reads names, opens no file. Never raises."""
         ...
 
     def opening(self, file: Path) -> tuple[str | None, str | None]:
@@ -1674,8 +1904,9 @@ class AgentAdapter(Protocol):
     id: str
     label: str
     release_stage: ReleaseStage
-    """``stable``, or ``beta`` (:data:`ReleaseStage`): a beta agent's name carries
-    :func:`stage_mark` wherever a person chooses or sees it, a stable one's nothing."""
+    """``stable``, ``beta`` or ``experimental`` (:data:`ReleaseStage`): a beta or experimental
+    agent's name carries :func:`stage_mark` wherever a person chooses or sees it, a stable
+    one's nothing."""
     mark: AgentMark | None
     """Its rows' mark where one table or list holds more than one agent's accounts
     (:class:`AgentMark`: Claude Code's ``✻``, Codex's ``>_``); ``None`` for an agent with
@@ -1756,6 +1987,18 @@ class AgentAdapter(Protocol):
         """How the agent's own CLI registers an MCP server at user scope, and how its config
         says one is there (:class:`AgentMcpRegistration`); ``None`` for an agent whose
         install registers none."""
+        ...
+
+    @property
+    def hooks_file(self) -> AgentHooksFile | None:
+        """How its hooks file (:attr:`settings_name`) is read and written, where it is not
+        JSON (:class:`AgentHooksFile`); ``None`` for a JSON one."""
+        ...
+
+    @property
+    def home_mode(self) -> AgentHomeMode | None:
+        """Where its home names the mode an ``ask`` intent runs it in, for an agent no flag
+        puts in a mode that asks (:class:`AgentHomeMode`); ``None`` where one does."""
         ...
 
     @property
@@ -1846,6 +2089,15 @@ class AgentAdapter(Protocol):
         refresh: bool,
         effort: str | None,
     ) -> harness.ModelResolution | None: ...
+    def default_model(self, home: Path | None = None) -> str | None:
+        """The model rlx starts it on where nothing names one: under a launch's own arguments,
+        the spawn's pick, ``[agents.models.<agent>]`` and the user's last pick, in place of
+        the agent's own default (Kimi Code: K3.1 Pro, where its own is another). ``home`` is
+        the config dir it would start under, once known: ``None`` there for a model that home
+        cannot run, which a spawn then leaves out, with a note. ``None`` for an agent that
+        starts on its own default (Claude Code, Codex)."""
+        ...
+
     def native_args(self, args: list[str]) -> list[str]:
         """``args`` with AISquare's spellings of native values made native (effort aliases)."""
         ...
@@ -1944,6 +2196,12 @@ class AgentAdapter(Protocol):
         Raises ``ValueError`` for an intent the agent cannot express."""
         ...
 
+    def default_intent(self, role: str) -> PermissionIntent | None:
+        """The intent a spawn of ``role`` runs it with where neither the role's settings nor
+        the spawn names a permission, for an agent whose own differs from every agent's
+        (:meth:`PermissionIntent.for_role`): Kimi Code's Never Ask. ``None`` for that one."""
+        ...
+
     def store_access(self, write: WriteScope, store: Path) -> list[str]:
         """Launch arguments that run a session sandboxed at ``write`` with the aisquare
         store in ``store`` (:func:`store_dir`) read-only in its sandbox, all of it
@@ -1985,6 +2243,16 @@ class AgentAdapter(Protocol):
         the more specific path winning: the adapter spells each in its sandbox's terms and
         decides none. ``None`` where ``args`` run no sandbox of :meth:`store_access`'s (the
         agent unsandboxed, or a sandbox the operator chose), which no broker serves."""
+        ...
+
+    def sandbox_mount_point(self, path: Path) -> bool:
+        """Whether ``path``, an empty file at a path its sandbox holds read-only
+        (:meth:`broker_access`'s ``protect``), is the mount point the agent's sandbox made
+        there, on the disk, for a command of it still running, by the agent's own record of
+        it: no file of the checkout. A brokered call reads the checkout while that command
+        runs (``services.store_broker.sandbox_mount_targets``), and a report the sandbox
+        saved would read as changed since it ran. ``False`` for any file the agent cannot
+        say it made, and for an agent that sandboxes nothing."""
         ...
 
     def fleet_args(
@@ -2170,7 +2438,14 @@ class AgentAdapter(Protocol):
         ...
 
     def headless_call(
-        self, schema: Path, out: Path, model: str | None, *, home: Path, cwd: Path
+        self,
+        schema: Path,
+        out: Path,
+        model: str | None,
+        *,
+        home: Path,
+        cwd: Path,
+        version: str | None = None,
     ) -> list[str] | None:
         """Arguments to the agent's binary for ONE headless turn whose answer is JSON that
         the JSON Schema in the file ``schema`` describes (``persona import --engine
@@ -2181,7 +2456,9 @@ class AgentAdapter(Protocol):
         :meth:`headless_answer` reads its answer from what it printed or wrote to ``out``.
         ``None`` for an agent without such a call: the engine ladder goes on to the next
         engine; ``ValueError`` for one whose tools cannot be switched off here. Run with the
-        environment of the agent's manager account, in ``cwd``."""
+        environment of the agent's manager account, in ``cwd``. ``version`` is the binary's, as
+        its install says it (:meth:`layout_version`), ``None`` where it says none: for arguments
+        only some versions take (Codex's)."""
         ...
 
     def headless_answer(self, stdout: str, out: Path) -> object | None:
@@ -2652,6 +2929,49 @@ class AgentAccounts(Protocol):
     Codex's names where device-code sign-in is turned on. ``""`` for an agent with no browser
     sign-in to choose."""
 
+    opt_in: bool
+    """Whether an automatic pick (headroom, the order's rank 1, a hand-over, one crossing onto
+    it from another agent) takes an account of it only once the owner opted it in: ``accounts
+    enable``, or naming it the machine's default (``core.claude_accounts.needs_opt_in``,
+    whose marker field is a Kimi-backed slot's, ``claude_kimi.AUTO_FIELD``). A flag and a
+    role binding run it all the same. Kimi Code's (decision 100, as a Kimi-backed Claude
+    Code slot's, decision 9): a Kimi plan's quota is spent only where the owner said. False
+    for Claude Code's and Codex's.
+
+    Nor does rlx offer such an agent where it is not here (decision 103): until it is
+    installed or has a slot, ``aisquare accounts`` lists no install of it and its last line
+    names no ``--agent`` for it, a hand-over has nowhere on it to go and the SSH refusal names
+    it not (``core.claude_accounts.offered_agents``); the accounts commands' ``--agent`` help
+    names it never. A machine without it reads as it did before it had accounts."""
+
+    limits_from_errors: bool
+    """Whether an account of it whose usage cannot be read now still has room in a pick while
+    no limit mark is in force on it (``services.claude_accounts.headroom_decision``), as a
+    Kimi-backed Claude Code slot has: its limits come from the errors its sessions hit (each
+    quota its ``StopFailure`` names marks the account), and a reading is a figure on top.
+    Kimi Code's: it renews its access token in its own sessions alone, so a slot idle past
+    the token's life reads ``token_expired`` until one starts there. False for Claude Code's
+    and Codex's, whose readings are their limits."""
+
+    regions: tuple[str, ...]
+    """The regions its sign-in can be pointed at, in rlx's names (``global``, ``china``) as
+    ``accounts add --region`` takes them, the first the one a new slot gets unless told
+    (:meth:`prepare_slot`): Kimi Code's, whose ``kimi login`` signs in to one of two. ``()``
+    for an agent whose one sign-in serves everywhere (Claude Code's, Codex's): ``--region``
+    is refused for it."""
+
+    def prepare_slot(self, home: Path, region: str | None) -> None:
+        """Ready a new slot's ``home`` before its first sign-in runs (``core.claude_accounts.
+        create_account``): Kimi Code's names the region its ``kimi login`` signs in to,
+        ``region`` (one of :attr:`regions`) or the first of them. Nothing for an agent with no
+        :attr:`regions`. ``OSError`` when the home cannot be written."""
+        ...
+
+    profile: SlotProfile | None
+    """What rlx itself keeps in a slot to say who is signed in there, when the agent's own
+    login names nobody: Kimi Code's ``/me`` answer (decision 104). ``None`` for an agent whose
+    login file names its person (Claude Code's ``.claude.json``, Codex's ``auth.json``)."""
+
     def plain_home(self, home: Path, plain: Mapping[str, str]) -> Path:
         """The plain home, from the shell's own launch variables (``plain``)."""
         ...
@@ -2750,7 +3070,8 @@ class FolderTrust(Protocol):
     (``services.claude_accounts.share_for_launch``), so an agent on an account that was
     never asked does not stop at the question a yes on another account answered.
 
-    ``file_name`` names the file that holds them in a note. A scope's ``folder`` is the
+    ``file_name`` names the file that holds them in a note, or the folder (Kimi Code's
+    ``workspace-trust/``, one record a trusted root). A scope's ``folder`` is the
     folder resolved and its ``key`` what a yes there records, the canonical repository
     root in a git checkout, else the folder (``core.claude_sharing.trust_scope``, which
     both Claude Code and Codex 0.162.1 record by): :meth:`scope` reads it in the agent's
@@ -2778,6 +3099,49 @@ class FolderTrust(Protocol):
         ...
 
 
+class SlotProfile(Protocol):
+    """Who a slot is signed in as, kept by rlx in the slot (:attr:`AgentAccounts.profile`):
+    the name a person reads there (an email, else a nickname) and the plan tier, for display
+    alone (decision 104). Never an id, never a token; and what it names never reaches the
+    store, a log, the board or metrics: a usage wait is keyed by a digest of it
+    (``services.claude_accounts._login_key``), a removed slot's role bindings are not
+    retargeted to it, and the slot's removal deletes :attr:`files` rather than keep them in
+    the retired folder."""
+
+    files: tuple[str, ...]
+    """The files it is kept in, by their names in the slot's home."""
+
+    def refresh(
+        self, account: ClaudeAccount, *, now: datetime, fetch: UsageFetch, force: bool = False
+    ) -> None:
+        """Ask the agent's service who ``account``'s login is, when the profile is missing, old
+        or another login's (or ``force``: the person just changed the login in the agent), and
+        keep the answer: what a sign-in that landed runs
+        (``services.claude_accounts.complete_sign_in``), so a new login reads as itself at
+        once. Best effort: a refusal, the network or a file that cannot be written leave the
+        profile as it was."""
+        ...
+
+    def workspace(self, account: ClaudeAccount) -> str | None:
+        """The name of the workspace ``account``'s login is on (Kimi Code's personal one or a
+        Kimi Business one), for display; ``None`` while unread."""
+        ...
+
+    def refused(self, account: ClaudeAccount, *, ref: str) -> PlanRefusal | None:
+        """Whether ``account``'s login is on a plan or workspace the agent's service refuses
+        to serve it on (Kimi Code's: no Kimi Code), with the fix, which names ``ref`` in its
+        commands, each a shell's (``core.program.shell_advice``); ``None`` otherwise. Such a
+        login is out of every automatic choice (``services.claude_accounts.auto_pickable``)."""
+        ...
+
+    def note_turn(self, account: ClaudeAccount, failure: str | None, *, now: datetime) -> bool:
+        """How a turn on ``account`` ended, from its hooks: ``failure`` is the words it failed
+        with, ``None`` for a turn that ended. The service's refusal of the plan is kept
+        (:meth:`refused` reads it after), and a turn that ends clears it. Whether the turn was
+        that refusal. Reads the slot's own files alone: every turn's end of the agent asks."""
+        ...
+
+
 def trusted_by(records: Mapping[str, bool], scope: TrustScope) -> str | None:
     """The entry of ``records`` (:meth:`FolderTrust.read`) that trusts ``scope``'s folder,
     or ``None``: the first of ``scope.covering`` the records hold decides."""
@@ -2786,3 +3150,12 @@ def trusted_by(records: Mapping[str, bool], scope: TrustScope) -> str | None:
         if said is not None:
             return key if said else None
     return None
+
+
+def held_secrets(patterns: Sequence[str], names: Iterable[str]) -> list[str]:
+    """Each of ``names`` (an environment's) that ``patterns`` name
+    (:attr:`AgentCapabilities.tool_child_secrets`: a whole name, or a prefix ending in ``*``),
+    sorted; never a value."""
+    exact = {pattern for pattern in patterns if not pattern.endswith("*")}
+    prefixes = tuple(pattern[:-1] for pattern in patterns if pattern.endswith("*"))
+    return sorted({name for name in names if name in exact or name.startswith(prefixes)})
