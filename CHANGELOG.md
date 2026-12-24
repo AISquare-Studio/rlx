@@ -286,6 +286,10 @@ you return: Changed, below, has the two commands.
   did not take effect". If PyPI's index is still behind, you stay on the version you have and
   are asked to try again in a minute. The update to 0.10.6 runs the code of the version you
   have, so this helps from the one after it.
+- **Two agents that report at the same moment no longer leave the manager deaf.** Both typed
+  the line that wakes it, neither sent it, and every later wake waited until you cleared the
+  manager's input box. One of them wakes it now, and a box already stuck like this clears by
+  itself. Words of yours in the box stay untouched.
 - **An update that stops halfway because your agents are using rlx now tries again by itself.**
   Now and then an agent's hook or status line wrote a file into the old version as it was being
   removed; the update stopped there, and rlx was gone. rlx now runs the install again, at most

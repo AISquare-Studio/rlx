@@ -16408,8 +16408,9 @@ def test_every_write_still_wakes_for_a_result_debounced(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, wake: str | None
 ) -> None:
     """The default, unset or set: a result types the nudge, a second write inside the 5 s
-    debounce does not, and a Stop goes on for news (the original's own tests run as they
-    were: owed, deferred for a draft and a dialog)."""
+    debounce does not and is held until a prompt has read it (WK1), and a Stop goes on for
+    news (the original's own tests run as they were: owed, deferred for a draft and a
+    dialog)."""
     manager = fleet_service.spawn(project, "manager").agent
     assert manager.session_id is not None
     if wake is not None:
@@ -16422,7 +16423,10 @@ def test_every_write_still_wakes_for_a_result_debounced(
     team_service.add_note("ready for review", session_ref=coder.session_id, kind="result")
     team_service.add_note("and this", session_ref=coder.session_id, kind="result")
     assert _pastes(tmux) == [NUDGE_TEXT]
-    assert not _held(manager.session_id)
+    assert _held(manager.session_id), "no prompt has read the second yet"
+    _last_prompt(manager.session_id, timedelta(seconds=-1))
+    assert fleet_service.retry_deferred_nudges() == 0 and _pastes(tmux) == [NUDGE_TEXT]
+    assert not _held(manager.session_id), "the first wake's prompt read both"
     decision = team_service.hook_stop(manager.session_id, project.root)
     assert decision is not None and "ready for review" in decision.reason
 
