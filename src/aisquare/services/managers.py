@@ -42,6 +42,7 @@ _log = logging.getLogger(__name__)
 
 __all__ = [
     "EVERY_MANAGER",
+    "OPEN",
     "PROJECT_BOARD",
     "Address",
     "NotYours",
@@ -55,10 +56,13 @@ __all__ = [
     "for_one",
     "for_some",
     "for_these",
+    "has_open_task",
     "name_of",
     "name_refusal",
     "names_a_manager",
     "no_ones",
+    "open_tasks",
+    "open_tasks_in",
     "owner_of_event",
     "part_of",
     "reads",
@@ -88,7 +92,8 @@ names (a line that is no one manager's, which an idle one is not woken for)."""
 _IN_HAND: Final[frozenset[TaskStatus]] = frozenset({"doing", "review"})
 """A task someone is working on or checking."""
 
-_OPEN: Final[frozenset[TaskStatus]] = frozenset({"todo", "doing", "review", "blocked"})
+OPEN: Final[frozenset[TaskStatus]] = frozenset({"todo", "doing", "review", "blocked"})
+"""Every task that is not closed."""
 
 _NOTES: Final = frozenset({"note", "decision", "question", "result"})
 
@@ -352,7 +357,7 @@ def waiting_on(store: ContextStore, task: TeamTask) -> dict[str, list[TeamTask]]
     if task.manager is None or not store.board_managers(task.project_id):
         return {}
     found: dict[str, list[TeamTask]] = {}
-    for other in store.team_tasks_in(task.project_id, _OPEN):
+    for other in store.team_tasks_in(task.project_id, OPEN):
         if task.id in other.needs and other.manager not in (None, task.manager, PROJECT_BOARD):
             found.setdefault(other.manager or "", []).append(other)
     return found
@@ -382,11 +387,36 @@ def settle(store: ContextStore, project_id: str, now: datetime) -> list[str]:
     for board in opened:
         if board.name not in down or board.name in kept or len(opened) - len(closed) < 2:
             continue
-        if store.has_team_task_in(board.board_id, _OPEN, managers=(board.name,)):
+        if has_open_task(store, board):
             continue
         if store.close_manager_board(project_id, board.name, now):
             closed.append(board.name)
     return closed
+
+
+def has_open_task(store: ContextStore, board: ManagerBoard) -> bool:
+    """Whether a task on ``board`` is open."""
+    return store.has_team_task_in(board.board_id, OPEN, managers=(board.name,))
+
+
+def open_tasks_in(store: ContextStore, project_id: str) -> dict[str, int]:
+    """:func:`open_tasks`, through a store the caller holds open."""
+    opened = store.manager_boards(project_id)
+    if not opened:
+        return {}
+    found = {board.name: 0 for board in opened} | {PROJECT_BOARD: 0}
+    for task in store.team_tasks_in(opened[0].board_id, OPEN):
+        if task.manager in found:
+            found[task.manager] += 1
+    return found
+
+
+def open_tasks(project: ProjectInfo) -> dict[str, int]:
+    """How many open tasks (:data:`OPEN`) each of the project's managers has on its board, by its
+    name, and the board they share (:data:`PROJECT_BOARD`) has; empty in a project with one
+    manager."""
+    with store_session() as store:
+        return open_tasks_in(store, project.id)
 
 
 def boards(project: ProjectInfo) -> list[ManagerBoard]:

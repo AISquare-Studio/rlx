@@ -15456,6 +15456,172 @@ def stop(
     )
 
 
+class WrappingUp(NamedTuple):
+    """What :func:`wrap_up` found and did."""
+
+    board: ManagerBoard
+    begun: bool
+    """``False``: it was wrapping up already, and was told nothing more."""
+    agents: tuple[str, ...]
+    """Its agents that run now, by label."""
+    tasks: int
+    """How many tasks on its board are open."""
+    waits: str | None
+    """Why it starts later than now (paused, at its limit), or ``None``."""
+    own: str | None = None
+    """What it means, for the manager that ran the command itself and is sent no note."""
+
+
+class StoppedManager(NamedTuple):
+    """What :func:`stop_manager` stopped: the manager first, then its agents."""
+
+    receipts: tuple[StopReceipt, ...]
+    failed: tuple[tuple[str, str], ...]
+    """The agents that would not stop, each with why."""
+
+
+_A_PERSONS_END: Final = (
+    "whether a manager wraps up is a person's decision: a manager does it only in a turn that a "
+    "person's own message started, for itself alone"
+)
+
+
+def _open_board(
+    store: ContextStore, project: ProjectInfo, name: str, actor: str
+) -> tuple[ManagerBoard, FleetAgent]:
+    """The open board of the manager ``name`` and its newest row, for a person's word on it
+    (``actor``); the reason it is refused."""
+    boards = store.manager_boards(project.id)
+    if not boards:
+        raise FleetError(f"{_name(project)} has one manager: tell it what to finish, then stop it")
+    board = next((one for one in boards if one.name == name), None)
+    if board is None:
+        raise FleetError(
+            f"{_name(project)} has no manager called {name!r}: it has "
+            f"{', '.join(one.name for one in boards)}"
+        )
+    managers.refuse_agent(store, project.id, name, _session_of(actor))
+    if not managers.asked_by_a_person(store, _session_of(actor)):
+        raise FleetError(_A_PERSONS_END)
+    row = store.fleet_agent_by_label(project.id, name, live_only=False)
+    if row is None or (row.ended_at is not None and not _paused_row(row)):
+        raise FleetError(
+            f"{name} is not running"
+            + prog.shell_advice(
+                f": `{project_service.fleet_command('restart', project, name)}` starts it again"
+            )
+        )
+    return board, row
+
+
+def _running_agents(store: ContextStore, project: ProjectInfo, name: str) -> list[FleetAgent]:
+    """The agents of the manager ``name`` that run now, itself not among them."""
+    return [
+        row
+        for row in store.fleet_agents(project.id, live_only=True)
+        if row.manager == name and not row.is_manager
+    ]
+
+
+def wrap_up(project: ProjectInfo, name: str, *, actor: str = "user") -> WrappingUp:
+    """Tell the manager ``name``, one of several, to finish what it has, after which rlx stops
+    its agents, closes its board and quits it (``services.wrap_up``; MM0, 10). It is woken with
+    what that means. A person's decision: ``actor`` is ``user``, or the manager's own session,
+    in a turn its person's message started. ``managers.NotYours`` for another manager."""
+    from aisquare.services import wrap_up as wrapping  # lazy: it imports this module
+
+    with store_session() as store:
+        board, row = _open_board(store, project, name, actor)
+        if board.wrapping_since is None and len(store.manager_boards(project.id)) < 2:
+            raise FleetError(
+                f"{name} is the project's one manager: tell it what to finish, then stop it"
+            )
+        begun = wrapping.begin(store, board, row.session_id)
+        asked_by = managers.acting(store, _session_of(actor))
+        agents = tuple(one.label for one in _running_agents(store, project, name))
+        tasks = managers.open_tasks_in(store, project.id).get(name, 0)
+    if asked_by is not None and asked_by.id == row.id:
+        means = f"You are to {wrapping.what_it_means(name, row.session_id)}."
+        return WrappingUp(board, begun, agents, tasks, None, means)
+    if begun:
+        _team().add_note(
+            f"A person tells you to wrap up: {wrapping.what_it_means(name)}.",
+            to_role=name,
+            board_id=board.board_id,
+        )
+    waits = "it is paused: it wraps up once it is resumed" if row.ended_at is not None else None
+    if waits is None and status_of(row).state == "limited":
+        waits = "it is at its usage limit: it wraps up once that resets"
+    return WrappingUp(board, begun, agents, tasks, waits)
+
+
+def manager_that_asks(actor: str) -> str | None:
+    """The name of the manager that runs a command itself, or ``None``: a person, or another
+    agent, does."""
+    with store_session() as store:
+        return managers.name_of(managers.acting(store, _session_of(actor)))
+
+
+def carry_on(project: ProjectInfo, name: str, *, actor: str = "user") -> bool:
+    """Take back :func:`wrap_up`: the manager ``name`` is told to go on as before. Whether it was
+    wrapping up."""
+    with store_session() as store:
+        board, row = _open_board(store, project, name, actor)
+        was = store.set_manager_wrapping(project.id, name, None)
+        asked_by = managers.acting(store, _session_of(actor))
+    if was and (asked_by is None or asked_by.id != row.id):
+        _team().add_note(
+            "A person tells you to carry on: you are not wrapping up any more.",
+            to_role=name,
+            board_id=board.board_id,
+        )
+    return was
+
+
+def stop_manager(
+    project: ProjectInfo, name: str, *, actor: str = "user", force: bool = False
+) -> StoppedManager:
+    """Stop the manager ``name``, one of several, and its running agents now (MM0, C): itself
+    first, so that no exit of theirs wakes it. Each as :func:`stop` stops it: its conversation
+    is kept, ``fleet restart`` brings it back with it, and an open task stays on the manager's
+    board. One paused stays paused. An agent that would not stop is named, the rest stop."""
+    with store_session() as store:
+        agents = _running_agents(store, project, name)
+    receipts = [stop(project, name, force=force, actor=actor, nudge=False)]
+    failed: list[tuple[str, str]] = []
+    for agent in agents:
+        try:
+            receipts.append(
+                stop(project, agent.label, agent_id=agent.id, force=force, actor=actor, nudge=False)
+            )
+        except NoSuchAgent:
+            continue  # it ended by itself meanwhile
+        except FleetError as exc:
+            failed.append((agent.label, str(exc)))
+    return StoppedManager(tuple(receipts), tuple(failed))
+
+
+def leaves_agents(project: ProjectInfo, label: str) -> str | None:
+    """What a stop of ``label`` would leave without a manager, and the two ways to end it
+    instead (MM0, C); ``None`` where there is nothing to ask: it is no manager of several, or
+    none of its agents runs."""
+    with store_session() as store:
+        boards = store.manager_boards(project.id)
+        if len(boards) < 2 or label not in {one.name for one in boards}:
+            return None
+        row = store.fleet_agent_by_label(project.id, label, live_only=True)
+        agents = [one.label for one in _running_agents(store, project, label)]
+    if row is None or not agents:
+        return None
+    count = f"{len(agents)} agent{'s' if len(agents) > 1 else ''}"
+    return (
+        f"{label} has {count} running ({', '.join(agents)}): nothing was stopped. To let it "
+        f"finish first, `{project_service.fleet_command('wrap-up', project, label)}`. To stop it "
+        f"and them now, `{project_service.fleet_command('stop', project, label, '--now')}`: their "
+        "conversations are kept, and its open tasks stay on its board"
+    )
+
+
 def _end_store_ended(
     store: ContextStore, agent_id: str, exit_status: int | None, ended_by: EndedBy = "stopped"
 ) -> FleetAgent | None:
@@ -23039,6 +23205,9 @@ def _emit_exit(
             manager=agent.manager,
         )
     with contextlib.suppress(Exception):  # of several managers, a board this was the last of
+        name = managers.name_of(agent)
+        if name is not None and why is None and stopped_for_good(agent):
+            store.set_manager_wrapping(agent.project_id, name, None)  # stopped: that is its end
         managers.settle(store, agent.project_id, _now())
     return bool(_team().exit_wakes(meta))
 
@@ -23979,15 +24148,23 @@ def tend_managers() -> int:
     news on its board that wakes it, and none sent since that news was written, is sent its
     nudge; how many were. An older release writes lines that wake nobody but ``manager``, and a
     write can end between its line and its nudge. Closes the boards that are done with too
-    (``managers.settle``). A project with one manager is not read. Never raises."""
+    (``managers.settle``), and has a manager that has wrapped up ended (``services.wrap_up``).
+    A project with one manager is not read. Never raises."""
+    from aisquare.services import hooks
+    from aisquare.services import wrap_up as wrap_up_service  # lazy: both import this module
+
     sent = 0
+    finished: list[str] = []
     try:
         with store_session() as store:
             projects = store.projects_with_several_managers()
             for project_id in projects:
                 managers.settle(store, project_id, _now())
+                finished += wrap_up_service.due(store, project_id)
                 for row, record in _seated_managers(store, project_id):
                     sent += _nudge_one(store, row, record, owe=False, board=None, missed=True)
+        for session_id in finished:
+            hooks.start_wrap_up_check(session_id)
     except Exception:
         return sent
     return sent

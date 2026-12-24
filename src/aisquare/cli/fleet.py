@@ -883,6 +883,14 @@ def stop(
     force: Annotated[
         bool, typer.Option("--force", help="Kill without the agent's graceful exit command.")
     ] = False,
+    now: Annotated[
+        bool,
+        typer.Option(
+            "--now",
+            help="With one of several managers: stop its running agents with it. Without this, a "
+            "manager whose agents run is not stopped.",
+        ),
+    ] = False,
     every: EveryAgent = False,
     managers: ManagersOnly = False,
     as_session: SessionRef = None,
@@ -895,22 +903,30 @@ def stop(
     The board's `agent_exited` names who stopped it: --as SESSION, else the session of
     the fleet window you run it in, else `user`. A manager's own stop wakes no one.
 
+    One of several managers with agents running is not stopped alone: `fleet wrap-up`
+    lets it finish first, and --now stops it and them, their conversations kept.
+
     With --all, every running agent in every project is stopped so, one line
     each by project, then a count; --managers stops the managers alone. It exits
     1 when any of them failed, and 130 when interrupted, after saying how far it
     got.
     """
-    label = _one_or_every(ctx, label, every, managers, project, {"--force": force})
+    label = _one_or_every(ctx, label, every, managers, project, {"--force": force, "--now": now})
     if label is None:
         _refuse_for_all(None, "stopping", as_session)
         _bulk("stop", managers_only=managers, acting_session=as_session)
         return
     target = _project(project)
     _refuse_anothers(target, label, as_session)
+    actor = fleet_service.acting_as(as_session)
+    leaves = fleet_service.leaves_agents(target, label)
+    if leaves is not None:
+        if now:
+            _stop_with_its_agents(target, label, actor=actor, force=force)
+            return
+        fail(leaves, error="agents_running", ref=label)
     try:
-        receipt = fleet_service.stop(
-            target, label, force=force, actor=fleet_service.acting_as(as_session)
-        )
+        receipt = fleet_service.stop(target, label, force=force, actor=actor)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     agent = receipt.agent
@@ -932,6 +948,92 @@ def stop(
         # longer exists is not a clean stop, whichever command produced it, and
         # a script gating on the code must not read it as one (round 5).
         raise typer.Exit(code=1)
+
+
+def _stop_with_its_agents(target: ProjectInfo, label: str, *, actor: str, force: bool) -> None:
+    """``fleet stop --now`` of one of several managers: it and its running agents."""
+    try:
+        done = fleet_service.stop_manager(target, label, actor=actor, force=force)
+    except fleet_service.FleetError as exc:
+        _fail_fleet(exc)
+    if get_state().json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "stopped": [_stop_json(receipt) for receipt in done.receipts],
+                    "failed": [{"label": one, "detail": why} for one, why in done.failed],
+                }
+            )
+        )
+    else:
+        console = stdout_console()
+        for receipt in done.receipts:
+            console.print(f"✓ stopped {receipt.agent.label} ({receipt.agent.id})")
+            for line in _stop_notes(receipt, target):
+                console.print(f"  {line}", markup=False)
+        for one, why in done.failed:
+            console.print(f"✗ {one} was not stopped: {why}", markup=False)
+    if done.failed or any(receipt.release_failed for receipt in done.receipts):
+        raise typer.Exit(code=1)
+
+
+@app.command("wrap-up")
+def wrap_up(
+    name: Annotated[
+        str | None, typer.Argument(help="The manager; its own name, when it runs this itself.")
+    ] = None,
+    cancel: Annotated[
+        bool, typer.Option("--cancel", help="Take it back: the manager carries on as before.")
+    ] = False,
+    project: ProjectRef = None,
+    as_session: SessionRef = None,
+) -> None:
+    """Tell one of several managers to finish what it has, and quit.
+
+    It takes on nothing new, finishes its tasks and lets its agents finish. Then rlx stops
+    its agents, closes its board and quits it. A person's decision: a manager runs it only
+    when a person asks it to, for itself."""
+    target = _project(project)
+    actor = fleet_service.acting_as(as_session)
+    try:
+        name = name or fleet_service.manager_that_asks(actor)
+        if name is None:
+            fail("name the manager that wraps up", error="usage", exit_code=2)
+        if cancel:
+            was = fleet_service.carry_on(target, name, actor=actor)
+            if get_state().json_output:
+                typer.echo(json.dumps({"manager": name, "wrapping_up": False, "changed": was}))
+            else:
+                stdout_console().print(
+                    f"✓ {name} carries on" if was else f"{name} was not wrapping up"
+                )
+            return
+        done = fleet_service.wrap_up(target, name, actor=actor)
+    except (fleet_service.FleetError, managers_service.NotYours) as exc:
+        _fail_fleet(exc)
+    if get_state().json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "manager": name,
+                    "wrapping_up": True,
+                    "changed": done.begun,
+                    "agents": list(done.agents),
+                    "open_tasks": done.tasks,
+                    "waits": done.waits,
+                }
+            )
+        )
+        return
+    console = stdout_console()
+    console.print(f"✓ {name} is wrapping up" + ("" if done.begun else " already"))
+    has = f"{done.tasks} open task{'' if done.tasks == 1 else 's'}"
+    has += f", and running: {', '.join(done.agents)}" if done.agents else ", and no agent running"
+    console.print(f"  it has {has}; it quits by itself once that is done", markup=False)
+    if done.waits is not None:
+        console.print(f"  ⚠ {done.waits}", markup=False)
+    if done.own:
+        console.print(f"  {done.own}", markup=False)
 
 
 def _one_or_every(

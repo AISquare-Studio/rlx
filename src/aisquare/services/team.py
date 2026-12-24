@@ -6919,6 +6919,7 @@ def _start_pack(
         pack += _assignment_lines(assigned, me)
     if seat is not None and seat.others:
         pack += _several_lines(store, home, me, seat)
+    pack += _wrapping_lines(store, home.id, me, name)
     pack += _protocol_lines(me, assigned=assigned, fleet=fleet, manager=name)
     pack += _parent_briefing(store, home.id)
     pack.append(_pending_line(store, project, me))
@@ -6941,6 +6942,18 @@ def _start_pack(
     shown = _fit(lists, room - _STATE_LEAST)
     state = _state_lines(home.id, now, room - _lines_size(shown), name)
     return "\n".join([*pack, *persona, *shown, *state, "</aisquare-team>"])
+
+
+def _wrapping_lines(
+    store: ContextStore, project_id: str, me: TeamSession, name: str | None
+) -> list[str]:
+    """What a manager that a person told to wrap up is told of it at each start (MM1)."""
+    mine = next((b for b in store.manager_boards(project_id) if b.name == name), None)
+    if mine is None or mine.wrapping_since is None:
+        return []
+    from aisquare.services import wrap_up  # lazy: it imports this module
+
+    return wrap_up.start_pack_lines(mine, me.id)
 
 
 def _several_lines(

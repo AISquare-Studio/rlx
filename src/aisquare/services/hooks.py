@@ -447,6 +447,7 @@ def turn_stopped(
     auto_mode.record_refusals(session_id)
     if decision is None:
         _arm_auto_stop(session_id)
+        _arm_wrap_up(session_id, last_message)
         from aisquare.core.agent_adapters import recorded_adapter
 
         # Only an agent with a command that compacts it (`capabilities.compact`): what the
@@ -516,6 +517,30 @@ def _arm_auto_stop(session_id: str) -> None:
         from aisquare.services import autostop
 
         autostop.arm(session_id, detach=_detach)
+
+
+def _arm_wrap_up(session_id: str, last_message: str | None) -> None:
+    """A manager's Stop while it wraps up (MM1): ``wrap_up.arm`` notes how its turn ended, and
+    starts the worker that ends it when nothing is left. Never costs a Stop."""
+    with contextlib.suppress(Exception):
+        from aisquare.services import wrap_up
+
+        wrap_up.arm(session_id, last_message=last_message, detach=_detach)
+
+
+def start_wrap_up_check(session_id: str) -> None:
+    """Start the worker that looks whether ``session_id``'s manager has wrapped up, for one
+    whose own Stop started none (``fleet.tend_managers``)."""
+    from aisquare.services import wrap_up
+
+    _detach(wrap_up.worker(session_id))
+
+
+def wrap_up_check(session_id: str) -> str:
+    """The worker of a manager that wraps up (``rlx hook wrap-up``): see ``wrap_up.check``."""
+    from aisquare.services import wrap_up
+
+    return wrap_up.check(session_id)
 
 
 def auto_stop(session_id: str, *, after: float, token: str) -> str:

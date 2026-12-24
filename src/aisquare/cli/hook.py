@@ -294,6 +294,21 @@ def auto_stop(
         return
 
 
+@app.command("wrap-up", hidden=True)
+def wrap_up(
+    session_id: Annotated[str, typer.Argument(help="The manager's session id.")],
+) -> None:
+    """The detached half of a manager's Wrap up (no output; started by ``stop``).
+
+    Not an agent's hook: it looks whether the manager has finished what it had, and then stops
+    its agents, quits it and closes its board (``services.wrap_up``)."""
+    try:
+        hooks_service.wrap_up_check(session_id)
+    except Exception as exc:  # it stays up, wrapping up, and is looked at again
+        _cost_of_failing_open("wrap-up", exc, cost="the manager was not ended")
+        return
+
+
 @app.command("compact-check", hidden=True)
 def compact_check(
     session_id: Annotated[str, typer.Argument(help="The manager's session id.")],
