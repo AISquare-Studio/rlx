@@ -18,8 +18,9 @@ whole group; ``kill`` of a process group that is not the agent's own (:func:`_ow
 command line that runs a program that picks processes and also kills anything it does not spell
 out; and, failing closed, anything it cannot read where a program or a kill's target would be.
 Allowed: ``kill <pid>``, the agent's own jobs and process groups (``$!``, kept in a variable or
-not), the pickers on their own, and every mention of those names as an argument (a search, a
-commit message, a file's name).
+not), the pickers on their own, every mention of those names as an argument (a search, a
+commit message, a file's name), and a version manager's documented setup where the command starts
+with it (``eval "$(fnm env)"``, :func:`_past_the_setup`).
 
 Failing closed holds for those two places alone, so everyday shell must be read as what it is
 (:class:`_ShellText`): a ``case``'s patterns, ``[[ … ]]``, an array's words, arithmetic and a
@@ -214,6 +215,43 @@ _FILE_READERS = {"cat": 1, "head": 1, "tail": 1, "sed": 2, "awk": 2, "cut": 2, "
 _FILTERS = _FILE_READERS.keys() | {"tr", "sort", "uniq"}
 #: Programs that print what they work out, never a pid something else keeps.
 _CALCULATORS = frozenset({"expr", "bc", "dc", "seq", "jot"})
+_SETUP = {
+    "brew": r"shellenv(?: (?:bash|zsh|sh))?",
+    "conda": r"shell\.(?:bash|zsh|posix) hook",
+    "direnv": r"(?:hook|export) (?:bash|zsh)",
+    "fnm": r"env(?: (?:--shell(?: |=)(?:bash|zsh)|--use-on-cd|--corepack-enabled|--resolve-engines"
+    r"|--version-file-strategy(?: |=)recursive))*",
+    **dict.fromkeys(
+        ("goenv", "jenv", "nodenv", "phpenv", "rbenv"),
+        r"init -(?: --no-rehash)?(?: (?:bash|zsh))?",
+    ),
+    **dict.fromkeys(
+        ("mamba", "micromamba"), r"shell hook (?:-s |--shell(?: |=))(?:bash|zsh|posix)"
+    ),
+    "mise": r"activate(?: (?:bash|zsh|--shims|--quiet|-q|--no-hook-env))*"
+    r"|(?:hook-)?env -s (?:bash|zsh)",
+    "opam": r"env",
+    "pixi": r"shell-hook",
+    "pyenv": r"init -(?: --no-rehash)?(?: (?:bash|zsh))?|init --path|virtualenv-init -",
+}
+"""The version managers and shell hooks whose documentation has a shell ``eval`` what they print,
+each with the words it documents for that. nvm, asdf, rustup and SDKMAN document a file to source
+or a folder for the ``PATH``, which need no line here."""
+_SETUP_FOLDERS = (
+    "/opt/homebrew/bin /usr/local/bin /usr/bin /home/linuxbrew/.linuxbrew/bin ~/.local/bin"
+)
+_CONDA_FOLDERS = (
+    "~/miniconda3/bin ~/anaconda3/bin ~/miniforge3/bin /opt/conda/bin /opt/miniconda3/bin "
+    "/opt/anaconda3/bin"
+)
+_FOLDERS_OF = {
+    "conda": _CONDA_FOLDERS,
+    "mamba": _CONDA_FOLDERS,
+    "fnm": "~/.fnm ~/.local/share/fnm",
+}
+"""The folders a tool is documented to be in, beside those above and its own (``~/.pyenv/bin``)."""
+_READ_AT_START = "BASH_ENV|ENV|ZDOTDIR|SHELLOPTS|BASHOPTS"
+"""The names a shell takes its options, or a file to run, from as it starts."""
 _DEPTH = 8
 """How deep strings inside strings are read (``sh -c "bash -c '…'"``): past it, refused."""
 _GRAMMAR_WORDS = 16
@@ -563,14 +601,59 @@ def refusal(command: str, *, pid_env: str | None = None) -> str | None:
     text = _HOLES.sub("\ufffd", command)
     _Clock.ends, _Clock.joins = time.process_time() + _SECONDS, _JOINED
     try:
+        text = _past_the_setup(text)
         _read_through(text, _Line(pid_env), depth=0)
     except _Refused as refused:
+        if "eval of" in refused.said and _setups(os.path.expanduser("~"))[0].search(text):
+            return (
+                "rlx refused a tool's setup here: put the setup first in the command, before a new "
+                f"line, ; or &&. {SAFE_WAY}"
+            )
         return refused.said
     except Exception as fault:
         return _faulted(fault)
     finally:
         _Clock.ends = float("inf")
     return None
+
+
+@functools.cache
+def _setups(home: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """What matches a tool's setup as its documentation writes it (:data:`_SETUP`), and what
+    matches one step of a command that starts with one (:func:`_past_the_setup`): that setup, or
+    what may stand before it. ``home``: the person's own, which is ``~`` written in full."""
+    tools = []
+    for tool, words in _SETUP.items():
+        folders = f"{_SETUP_FOLDERS} {_FOLDERS_OF.get(tool, '')} ~/.{tool}/bin".split()
+        inside = "|".join(re.escape(each).replace("\\~", "~") for each in folders)
+        inside = inside.replace("~", f"(?:~|{re.escape(home)})")
+        tools.append(f"(?:(?:{inside})/)?{tool} (?:{words})".replace(" ", r"[ \t]+"))
+    ran = rf"[ \t]*(?:{'|'.join(tools)})[ \t]*"
+    setup = rf'eval[ \t]+(?:"\$\({ran}\)"|\$\({ran}\)|`{ran}`|"`{ran}`")'
+    plain = r"[\w./:~+,@%=-]|\$(?:HOME|PATH)\b|\$\{(?:HOME|PATH)\}"
+    value = rf"""(?:{plain}|"(?:{plain}|[ ])*"|'[\w./:~+,@%= -]*')*"""
+    before = (
+        rf"cd[ \t]+(?!-){value}"
+        r"|set(?:[ \t]+-(?:[eu]+|[eu]*o[ \t]+pipefail))+"
+        rf"|export(?:[ \t]+(?!(?:{_READ_AT_START})=)[A-Za-z_][A-Za-z0-9_]*={value})+"
+    )
+    step = rf"[ \t\n]*(?:(?P<setup>{setup})|{before})[ \t]*(?:\Z|\n|;|&&)"
+    return re.compile(setup), re.compile(step)
+
+
+def _past_the_setup(text: str) -> str:
+    """``text`` with ``:`` for each documented setup it starts with, for the rest to be read as if
+    it stood alone. Before a setup may stand another, a ``cd`` to a plain folder, ``set -e``,
+    ``-u`` or ``-o pipefail``, and an ``export`` of plain values to names no shell reads as it
+    starts (:data:`_READ_AT_START`); nothing else."""
+    if "eval" not in text:
+        return text
+    at, read = 0, ""
+    while (step := _setups(os.path.expanduser("~"))[1].match(text, at)) is not None:
+        start, end = step.span("setup")
+        read += step.group() if start < 0 else f"{text[at:start]}:{text[end : step.end()]}"
+        at = step.end()
+    return read + text[at:]
 
 
 def _read_through(
