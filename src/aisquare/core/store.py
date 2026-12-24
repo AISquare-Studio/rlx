@@ -2208,6 +2208,7 @@ class ContextStore(Protocol):
     def fleet_agent_by_label(
         self, project_id: str, label: str, *, live_only: bool = True
     ) -> FleetAgent | None: ...
+    def fleet_managers(self, project_id: str, *, live_only: bool = True) -> list[FleetAgent]: ...
     def end_fleet_agent(
         self, agent_id: str, *, exit_status: int | None = None, ended_by: EndedBy
     ) -> FleetAgent: ...
@@ -7177,6 +7178,18 @@ class SqliteStore:
             (project_id, label),
         ).fetchone()
         return self._bound_fleet_agent(row) if row is not None else None
+
+    def fleet_managers(self, project_id: str, *, live_only: bool = True) -> list[FleetAgent]:
+        """The project's manager rows (:attr:`FleetAgent.is_manager`), oldest first
+        (``live_only``: its live ones). By role, picked in SQL: every spawn, restart and
+        switch adds a row that is never deleted."""
+        clause = " AND ended_at IS NULL" if live_only else ""
+        rows = self._conn.execute(
+            f"SELECT {self._fleet_agent_read}, {_FLEET_AGENT_BINDING} FROM fleet_agent "
+            f"WHERE project_id = ? AND role = 'manager'{clause} ORDER BY created_at, id",
+            (project_id,),
+        ).fetchall()
+        return [_row_to_bound_fleet_agent(row) for row in rows]
 
     def end_fleet_agent(
         self, agent_id: str, *, exit_status: int | None = None, ended_by: EndedBy

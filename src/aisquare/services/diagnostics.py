@@ -2434,15 +2434,17 @@ def _check_dead_managers() -> list[DoctorCheck]:
             restarts = []
             for project in projects:
                 live = store.fleet_agents(project.id, live_only=True)
-                if not live or any(agent.role == "manager" for agent in live):
+                if not live or any(agent.is_manager for agent in live):
                     continue
-                last = store.fleet_agent_by_label(project.id, "manager", live_only=False)
-                if last is not None and last.ended_at is not None:
+                managers = store.fleet_managers(project.id, live_only=False)
+                if managers:
                     headless.append(
                         f"{project.codename or project.root.name or project.id} "
                         f"({len(live)} agent(s) still running)"
                     )
-                    restarts.append(project_service.fleet_command("restart", project, "manager"))
+                    restarts.append(
+                        project_service.fleet_command("restart", project, managers[-1].label)
+                    )
     except Exception:  # the database line reports a broken store
         return []
     if not headless:

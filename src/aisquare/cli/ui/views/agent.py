@@ -841,7 +841,7 @@ def pause_question(status: FleetAgentStatus) -> Text:
         "it was.",
         style="dim",
     )
-    if status.agent.label == fleet_service.MANAGER_LABEL:
+    if status.agent.is_manager:
         text.append(
             "\nThis is the project's manager; the agents it started keep running.",
             style="yellow",

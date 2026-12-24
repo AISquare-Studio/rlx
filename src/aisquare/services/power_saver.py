@@ -896,7 +896,7 @@ def never_paused(row: FleetAgent) -> bool:
     whatever the captain switch says now): never paused by power saver."""
     from aisquare.services import fleet as fleet_service
 
-    return row.role == "manager" or fleet_service.is_the_captains_row(row)
+    return row.is_manager or fleet_service.is_the_captains_row(row)
 
 
 def never_lowered(row: FleetAgent) -> bool:
@@ -1292,7 +1292,7 @@ def _managers(rows: Iterable[FleetAgent]) -> list[FleetAgent]:
     found = []
     for row in rows:
         board = row.board or row.project_id
-        if row.role == "manager" and board not in seen:
+        if row.is_manager and board not in seen:
             seen.add(board)
             found.append(row)
     return found

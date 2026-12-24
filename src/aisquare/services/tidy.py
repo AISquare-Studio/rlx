@@ -3069,11 +3069,10 @@ def _ask_manager(project_id: str, text: str) -> str | None:
     if not orchestrator.team_enabled():
         return None
     with store_session() as store:
-        manager = store.fleet_agent_by_label(
-            project_id, fleet_service.MANAGER_LABEL, live_only=True
-        )
-    if manager is None or manager.role != "manager":
+        managers = store.fleet_managers(project_id)
+    if not managers:
         return None
+    manager = managers[-1]
     board = fleet_service.board_of_row(manager)
     try:
         team_service.watch_event(board, text, urgent=False, project_id=project_id)

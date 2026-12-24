@@ -106,7 +106,7 @@ def plan(
         tables = store.reset_project(project.id, memory=memory, prompts=prompts, apply=False)
     live = sorted(
         (row for row in rows if row.ended_at is None),
-        key=lambda row: row.label != fleet_service.MANAGER_LABEL,
+        key=lambda row: not row.is_manager,
     )
     try:
         sessions = _sessions(project, live=bool(live), dry_run=dry_run)

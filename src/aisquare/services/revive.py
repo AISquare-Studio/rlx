@@ -622,7 +622,7 @@ def _work_over(statuses: Sequence[FleetAgentStatus]) -> dict[str, str]:
     with store_session() as store:
         for status in statuses:
             row = status.agent
-            if row.task_id is not None or row.id in closed or row.role == "manager":
+            if row.task_id is not None or row.id in closed or row.is_manager:
                 continue
             board = fleet._board_of_row(row)
             try:
@@ -701,7 +701,7 @@ def _revive(
     # Each project whose restart this look was held for room, by its first held row: the rest
     # of its batch waits with it, never tried until that hold has passed.
     held_projects: dict[str, Revived] = {}
-    ordered = sorted(due, key=lambda pair: pair[1].agent.label == fleet.MANAGER_LABEL)
+    ordered = sorted(due, key=lambda pair: pair[1].agent.is_manager)
     for project, status in ordered:
         row = status.agent
         if row.id in closed:

@@ -827,7 +827,7 @@ def schedule_of(store: ContextStore, me: TeamSession) -> tuple[manager_seat.Poli
     if me.role != MANAGER_ROLE:
         return None
     row = store.fleet_agent_for_session(me.id)
-    if row is None or row.ended_at is not None or row.label != MANAGER_ROLE:
+    if row is None or row.ended_at is not None or not row.is_manager:
         return None
     policy = manager_seat.policy(store, row.project_id)
     return (policy, row.project_id) if policy.scheduled else None
@@ -991,7 +991,7 @@ def _manager_stamp(
         kind == "note" and writer is None and to == MANAGER_ROLE
     ):
         return None
-    if store.fleet_agent_by_label(project, MANAGER_ROLE, live_only=True) is None:
+    if not store.fleet_managers(project):
         return None
     return {manager_seat.EVENT_PROJECT: project}
 
@@ -1915,7 +1915,7 @@ def _reading_manager(
     from the phone woke the older project's, and its own waited on (review of #259, round 26,
     5/11).
     """
-    managers = [row for row in live if row.label == MANAGER_ROLE and row.board == board_id]
+    managers = [row for row in live if row.is_manager and row.board == board_id]
     if len(managers) == 1:
         return managers[0].project_id
     if isinstance(cwd, _Nowhere):
@@ -4658,7 +4658,7 @@ def _own_manager_row(store: ContextStore, session: TeamSession) -> str | None:
     typed its wake into that pane (review of #259, round 26, 7/11).
     """
     row = store.fleet_agent_for_session(session.id)
-    return row.project_id if row is not None and row.label == MANAGER_ROLE else None
+    return row.project_id if row is not None and row.is_manager else None
 
 
 def continuation_key(session_id: str, when: datetime) -> str:

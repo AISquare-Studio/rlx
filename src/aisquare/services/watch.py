@@ -637,12 +637,24 @@ def for_the_manager(item: WatchItem) -> bool:
     not (:data:`FOR_THE_PERSON_KINDS`), nor the manager's own turn ending on a question
     (``asked`` about it): that question is to its person, who sees it in asq and on the phone,
     where these items stay."""
-    from aisquare.services import fleet as fleet_service
-
     if item.kind in FOR_THE_PERSON_KINDS:
         return False
     agent = str(item.detail.get("agent") or "").strip().lower()
-    return not (item.kind == "asked" and agent == fleet_service.MANAGER_LABEL)
+    return not (item.kind == "asked" and _names_a_manager(item.project_id, agent))
+
+
+def _names_a_manager(project_id: str, label: str) -> bool:
+    """Whether ``label`` (lower case) is what a manager of the project is called: the reserved
+    label, else that of a live manager row. No store read for the reserved one."""
+    from aisquare.services import fleet as fleet_service
+
+    if label == fleet_service.MANAGER_LABEL:
+        return True
+    try:
+        with store_session() as store:
+            return any(row.label.lower() == label for row in store.fleet_managers(project_id))
+    except Exception:
+        return False
 
 
 def _urgent(item: WatchItem) -> bool:
@@ -663,24 +675,22 @@ def _standby_on_questions(items: Iterable[WatchItem], notes: list[str]) -> None:
     the phone's test) goes into standby, while nothing is in flight on its board
     (``team.standby_on_its_question``, R12): its person is who it waits on, and watch's
     routine lines stop waking it until their next prompt. Never costs the tick."""
-    from aisquare.services import fleet as fleet_service
     from aisquare.services import team as team_service
 
-    asked = {
-        item.project_id
-        for item in items
-        if item.kind == "asked"
-        and str(item.detail.get("agent") or "").strip().lower() == fleet_service.MANAGER_LABEL
-    }
+    asked: dict[str, set[str]] = {}
+    for item in items:
+        if item.kind == "asked":
+            label = str(item.detail.get("agent") or "").strip().lower()
+            asked.setdefault(item.project_id, set()).add(label)
     for project_id in sorted(asked):
         try:
             with store_session() as store:
-                row = store.fleet_agent_by_label(
-                    project_id, fleet_service.MANAGER_LABEL, live_only=True
-                )
-                session = store.get_session(row.session_id) if row and row.session_id else None
-                if session is not None:
-                    team_service.standby_on_its_question(store, session)
+                for row in store.fleet_managers(project_id):
+                    if row.label.lower() not in asked[project_id] or not row.session_id:
+                        continue
+                    session = store.get_session(row.session_id)
+                    if session is not None:
+                        team_service.standby_on_its_question(store, session)
         except Exception as exc:
             notes.append(f"standby of {project_id}'s manager: {type(exc).__name__}: {exc}")
 
@@ -795,9 +805,8 @@ def _deliver(project_id: str, items: Sequence[WatchItem], path: Path) -> bool:
     from aisquare.services import team as team_service
 
     with store_session() as store:
-        manager = store.fleet_agent_by_label(
-            project_id, fleet_service.MANAGER_LABEL, live_only=True
-        )
+        managers = store.fleet_managers(project_id)
+    manager = managers[-1] if managers else None
     board = fleet_service.board_of_row(manager) if manager is not None else project_id
     team_service.watch_event(
         board, event_text(items, path), urgent=any(map(_urgent, items)), project_id=project_id

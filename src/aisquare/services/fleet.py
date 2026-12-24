@@ -209,8 +209,12 @@ PLAIN_ROLE = harness.PLAIN_ROLE
 """No role: a plain session of its agent, on the board with no standing cycle or mission.
 Not one of :data:`FLEET_ROLES`, whose every member the manager's loop and the docs brief."""
 
+MANAGER_ROLE = "manager"
+"""The role of a project's manager: what says a row is one (``FleetAgent.is_manager``)."""
+
 MANAGER_LABEL = "manager"
-"""A label the fleet reserves: exactly one manager per project."""
+"""A label the fleet reserves for the manager role: the name of the project's manager. A
+name only: whether a row is a manager's is asked of its role."""
 
 CAPTAIN_ROLE = "captain"
 CAPTAIN_LABEL = "captain"
@@ -2129,7 +2133,7 @@ def relabel_refusal(agent: FleetAgent) -> str | None:
     follow: its label is the next spawn's to take. A paused one (:func:`_paused_row`) runs
     nothing either, and keeps its label for ``fleet resume``, which brings it back under it:
     resumed, it is renamed as any running agent is."""
-    if agent.role == "manager" or agent.label == MANAGER_LABEL:
+    if agent.is_manager or agent.label == MANAGER_LABEL:
         return (
             f"the manager is always labelled {MANAGER_LABEL!r} — the fleet and the board find "
             "it by that name, so it is not renamed"
@@ -6574,7 +6578,7 @@ def spawn(
     role_config = role_settings(role, config)
     chosen_persona = _chosen_persona(project, role, persona, role_config, notes)
     reads = _board_context(role, board_context, spec, role_config)
-    if reads != role_config.board_context and role == MANAGER_LABEL and board_context is None:
+    if reads != role_config.board_context and role == MANAGER_ROLE and board_context is None:
         # A note the app toasts: its setting's key at a shell only (manager #5655 on #86).
         notes.append(
             prog.shell_advice(
@@ -6868,7 +6872,7 @@ def spawn(
         # A paused manager is the project's manager still: its label is fixed, so a second
         # one took it, and `fleet resume` then found the label started again and left the
         # paused one with its claims parked for good. Its own resume replaces it.
-        paused = next((a for a in _paused_heads(rows).values() if a.label == MANAGER_LABEL), None)
+        paused = next((a for a in _paused_heads(rows).values() if a.is_manager), None)
         if paused is not None and paused.id != replaces:
             raise FleetError(
                 f"{_name(project)}'s manager is paused ({paused.id}) — "
@@ -11765,7 +11769,7 @@ def _first_prompt_unsent(agent: FleetAgent, why: str) -> bool:
             )
     except Exception:
         return False
-    if agent.role != MANAGER_LABEL:
+    if not agent.is_manager:
         with contextlib.suppress(Exception):
             nudge_manager(
                 agent.project_id,
@@ -12548,7 +12552,7 @@ def _not_restarted(
             row.ended_at is None
             or now - row.ended_at > NOT_RESTARTED_WINDOW
             or row.paused_at is not None
-            or row.label == MANAGER_LABEL
+            or row.is_manager
             or row.exit_status not in (0, None)
             or row.session_id is None
             or newest[row.label] is not row
@@ -12896,9 +12900,7 @@ def _taking_manager(statuses: Sequence[FleetAgentStatus], now: datetime) -> Flee
     the label's newest live row, in none of :data:`_NOT_TAKING`, on a board session not
     ended or younger than :data:`_MANAGER_STARTING` (``remote_needs._needs_nudged``)."""
     seats = [
-        status
-        for status in statuses
-        if status.agent.label == MANAGER_LABEL and status.agent.ended_at is None
+        status for status in statuses if status.agent.is_manager and status.agent.ended_at is None
     ]
     if not seats:
         return None
@@ -13346,29 +13348,55 @@ def status_of(
     return _with_trust_prompts([status], [placement], by_id)[0]
 
 
+def _seated_managers(
+    store: ContextStore, project_id: str
+) -> list[tuple[FleetAgent, launch_seal.LaunchRecord | str]]:
+    """The project's live managers, oldest first, each with its launch record: the rows whose
+    record says the manager role (:attr:`FleetAgent.is_manager`, where it keeps none).
+
+    The record's role, not the row's: a manager row set to `coder` was no manager to the UI,
+    which offered to start a second (review r9 of #113, finding 9). So the reserved label is
+    asked for too, whatever its row says, and each is the row :func:`_by_label` finds, as a
+    stop by its label acts on it."""
+    labels = dict.fromkeys(row.label for row in store.fleet_managers(project_id))
+    found: dict[str, tuple[FleetAgent, launch_seal.LaunchRecord | str]] = {}
+    for label in [*labels] if MANAGER_LABEL in labels else [MANAGER_LABEL, *labels]:
+        seated = _by_label(store, project_id, label, live_only=True)
+        if seated is None:
+            continue
+        agent, record = seated
+        role = record.role if isinstance(record, launch_seal.LaunchRecord) else agent.role
+        if role == MANAGER_ROLE:
+            found.setdefault(agent.id, seated)
+    return sorted(found.values(), key=lambda pair: (pair[0].created_at, pair[0].id))
+
+
+def manager_label(project: ProjectInfo) -> str:
+    """What the project's manager is called: its live one's label, else the reserved one,
+    which the next to start takes. What a caller that means "the manager" names it by."""
+    with store_session() as store:
+        rows = store.fleet_managers(project.id)
+    return rows[0].label if rows else MANAGER_LABEL
+
+
 def manager_of(project: ProjectInfo) -> FleetAgent | None:
     """The project's live manager, if any."""
     with store_session() as store:
-        found = _by_label(store, project.id, MANAGER_LABEL, live_only=True)
-    if found is None:
-        return None
-    agent, record = found
-    # The record's role, not the row's: a manager row set to `coder` was no manager to the
-    # UI, which offered to start a second (review r9 of #113, finding 9).
-    role = record.role if isinstance(record, launch_seal.LaunchRecord) else agent.role
-    return agent if role == "manager" else None
+        found = _seated_managers(store, project.id)
+    return found[0][0] if found else None
 
 
 def paused_manager_of(project: ProjectInfo) -> FleetAgentStatus | None:
     """The project's PAUSED manager, as a listing shows it (``paused``, :data:`PAUSED_DETAIL`):
-    the newest row of its label, when ``fleet pause`` ended it (:func:`_paused_row`); else
+    the newest manager row, when ``fleet pause`` ended it (:func:`_paused_row`); else
     ``None``. Read of the store alone: a paused agent has no window to ask tmux about. What
     the Manager tab shows with no frame to read it from (``ProjectView``), where
     :func:`manager_of`'s ``None`` read as no manager yet and offered *Start manager*, which
     :func:`spawn` refuses beside a paused one (review of the #457 fold, n3)."""
     with store_session() as store:
-        agent = store.fleet_agent_by_label(project.id, MANAGER_LABEL, live_only=False)
-    if agent is None or agent.role != "manager" or not _paused_row(agent):
+        rows = store.fleet_managers(project.id, live_only=False)
+    agent = rows[-1] if rows else None
+    if agent is None or not _paused_row(agent):
         return None
     return FleetAgentStatus(agent=agent, state="paused", detail=PAUSED_DETAIL)
 
@@ -14837,7 +14865,7 @@ def _board_context(
             f"--board-context must be one of {', '.join(orchestrator.BOARD_CONTEXTS)}, "
             f"not {chosen!r}"
         )
-    if role == MANAGER_LABEL and chosen != "all":
+    if role == MANAGER_ROLE and chosen != "all":
         if flag is not None:
             raise FleetError("a manager reads the whole board: --board-context all, or none given")
         return "all"  # a config value; `config` warns, and doctor says so
@@ -15692,8 +15720,7 @@ def _managers_own(store: ContextStore, ended: FleetAgent, actor: str | None) -> 
     its own ``fleet stop`` is no news to it (``team.wake_class``'s ``own``)."""
     if actor is None:
         return False
-    manager = store.fleet_agent_by_label(ended.project_id, MANAGER_LABEL)
-    return manager is not None and manager.session_id == actor
+    return any(row.session_id == actor for row in store.fleet_managers(ended.project_id))
 
 
 def _refuse_unless_gone(project: ProjectInfo, agent: FleetAgent, srv: TmuxServer) -> None:
@@ -15798,7 +15825,7 @@ def _manager_first(agents: list[FleetAgent]) -> list[FleetAgent]:
     down. Taking it down first narrows the window (``_record_late_rows`` closes
     it). ``sorted`` is stable, so the rest keep their spawn order.
     """
-    return sorted(agents, key=lambda agent: agent.label != MANAGER_LABEL)
+    return sorted(agents, key=lambda agent: not agent.is_manager)
 
 
 def _shutdown_targets(
@@ -21262,7 +21289,7 @@ class BulkPlan:
     def managers(self) -> BulkPlan:
         """The same read, the managers' rows alone: the dialog's *Managers only* switch,
         which redraws from the read it has rather than asking tmux again."""
-        rows = tuple(row for row in self.rows if row.agent.role == "manager")
+        rows = tuple(row for row in self.rows if row.agent.is_manager)
         return replace(self, managers_only=True, rows=rows)
 
 
@@ -21458,7 +21485,7 @@ def bulk_plan(
                     if status.state == "paused" and not status.done
                 )
             if managers_only:  # before the board is asked about any coder's task
-                statuses = [status for status in statuses if status.agent.role == "manager"]
+                statuses = [status for status in statuses if status.agent.is_manager]
             if action == "resume":
                 closed = _closed_tasks(
                     [s for s in statuses if s.state == "paused" and s.agent.id not in by_the_quit]
@@ -21472,11 +21499,11 @@ def bulk_plan(
             # The manager LAST: brought back after its team, its first message names only
             # the agents still dead (`_dead_team_line`), and it is never told to restart one
             # this run is about to (#38).
-            statuses.sort(key=lambda status: status.agent.label == MANAGER_LABEL)
+            statuses.sort(key=lambda status: status.agent.is_manager)
         else:
             # The manager first, as `shutdown` takes it down first: the one agent that spawns
             # others, so a stop of its coders before it has nobody to wake (`_manager_first`).
-            statuses.sort(key=lambda status: status.agent.label != MANAGER_LABEL)
+            statuses.sort(key=lambda status: not status.agent.is_manager)
         for status in statuses:
             agent = status.agent
             skip: str | None
@@ -21489,12 +21516,12 @@ def bulk_plan(
                     DONE_LEFT if status.done else None if status.state == "paused" else NOT_PAUSED
                 )
                 if skip is None and not owners:
-                    why = closed.get(agent.id) if agent.label != MANAGER_LABEL else None
+                    why = closed.get(agent.id) if not agent.is_manager else None
                     refused = str(_paused_by_the_owner(project, agent.label, closes=why))
                 elif skip is None and agent.id in closed:
                     # Its task closed while it was paused: nothing is left to resume, and its
                     # pause is ended (m4). A manager's is refused by `restart`, as before.
-                    if agent.label == MANAGER_LABEL:
+                    if agent.is_manager:
                         skip = closed[agent.id]
                     else:
                         closes = closed[agent.id]
@@ -23481,10 +23508,10 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
     #113, finding 1; r6, finding 1). ``board`` as for :func:`nudge_manager`."""
     try:
         with store_session() as store:
-            found = _by_label(store, project_id, MANAGER_LABEL, live_only=True)
-            if found is None:
+            seated = _seated_managers(store, project_id)
+            if not seated:
                 return False
-            row, record = found
+            row, record = seated[0]
             if row.session_id is None:
                 return False
             placement = resolve_place(row, record)
@@ -23547,7 +23574,7 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
             # own, so a Codex manager does not keep it unsent in its composer.
             done = pane.deliver_typed(
                 NUDGE_TEXT,
-                MANAGER_LABEL,
+                manager.label,
                 press="press Enter in its pane",
                 acked=delivery.prompted_since(store, session.id, now),
                 reads_box=_input_box_of(recorded_adapter(manager.agent)) is not None,
@@ -23639,7 +23666,7 @@ def deferred_nudge_targets(
             continue
         session = store.get_session(session_id)
         prompted = session.prompted_at if session is not None else None
-        gone = row is None or row.ended_at is not None or row.label != MANAGER_LABEL
+        gone = row is None or row.ended_at is not None or not row.is_manager
         if gone or (prompted is not None and prompted >= datetime.fromisoformat(since)):
             store.set_meta(f"{NUDGE_DEFERRED}{session_id}", "")
             continue

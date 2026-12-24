@@ -1214,7 +1214,7 @@ def start_fleet(
         return FleetStart(tuple(steps))
     running = [status.agent for status in listed if status.state in RUNNING]
     if manager:
-        existing = next((agent for agent in running if agent.role == "manager"), None)
+        existing = next((agent for agent in running if agent.is_manager), None)
         if existing is not None:
             done(FleetStep(existing.label, "manager", "running", existing.id, existing))
         elif not done(

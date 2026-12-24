@@ -665,8 +665,9 @@ def _ask_manager(target: ProjectInfo, text: str, timeout: int) -> Outcome:
     sender = captain_state.ensure_session(target)
     with store_session() as store:
         cursor = store.latest_seq(target.id)
-    _before_telling(target, fleet.MANAGER_LABEL, "asked")
-    fleet.tell(target, fleet.MANAGER_LABEL, f"{text}\n\n{reply_line()}", sender=sender)
+    manager = fleet.manager_label(target)
+    _before_telling(target, manager, "asked")
+    fleet.tell(target, manager, f"{text}\n\n{reply_line()}", sender=sender)
     captain_state.set_waiting(target.id)
     try:
         deadline = _clock() + wait

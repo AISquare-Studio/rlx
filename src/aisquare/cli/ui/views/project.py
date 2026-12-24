@@ -95,7 +95,7 @@ def no_manager_text(
 def manager_status(agents: Sequence[FleetAgentStatus]) -> FleetAgentStatus | None:
     """The live manager among ``agents``, if any."""
     for status in agents:
-        if status.agent.label == fleet_service.MANAGER_LABEL and status.agent.ended_at is None:
+        if status.agent.is_manager and status.agent.ended_at is None:
             return status
     return None
 
@@ -103,9 +103,7 @@ def manager_status(agents: Sequence[FleetAgentStatus]) -> FleetAgentStatus | Non
 def exited_manager(agents: Sequence[FleetAgentStatus]) -> FleetAgentStatus | None:
     """The latest ENDED manager row among ``agents`` — listed while its window stands (#138)."""
     ended = [
-        status
-        for status in agents
-        if status.agent.label == fleet_service.MANAGER_LABEL and status.agent.ended_at is not None
+        status for status in agents if status.agent.is_manager and status.agent.ended_at is not None
     ]
     return max(ended, key=lambda s: s.agent.ended_at or s.agent.created_at, default=None)
 

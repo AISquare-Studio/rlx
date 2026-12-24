@@ -273,8 +273,8 @@ def briefing(store: ContextStore, project_id: str) -> list[str]:
         ]
         named = []
         for member in members:
-            manager = store.fleet_agent_by_label(member.id, "manager", live_only=True)
-            named.append(f"{member.codename or member.id}{' (manager up)' if manager else ''}")
+            up = " (manager up)" if store.fleet_managers(member.id) else ""
+            named.append(f"{member.codename or member.id}{up}")
         lines.append(f"  {group.name}: {', '.join(named) or 'no members yet'}")
     lines += [
         f'Delegate with `{prog.word()} task add "…" --project <member> --origin <task>`; members\'',

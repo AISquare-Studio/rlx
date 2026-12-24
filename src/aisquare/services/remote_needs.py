@@ -2294,9 +2294,7 @@ def _needs_manager(rows: Sequence[FleetAgent]) -> FleetAgent | None:
     """The ``manager`` row: the newest live, else the newest. Of any kind, with a session or
     not, as ``fleet.nudge_manager`` picks it (``fleet_agent_by_label``): the newest with a
     session judged an older row the nudge never picks (review of #243, round 24, 8/8)."""
-    from aisquare.services.fleet import MANAGER_LABEL
-
-    seats = [row for row in rows if row.label == MANAGER_LABEL]
+    seats = [row for row in rows if row.is_manager]
     return max(seats, key=lambda row: (row.ended_at is None, row.created_at), default=None)
 
 
@@ -2813,7 +2811,7 @@ def _needs_crashed(
     another board is not woken for it (``fleet.nudge_manager``): its crash is a card
     (review of #259, round 26, 4/11).
     """
-    from aisquare.services.fleet import MANAGER_LABEL, _board_of_row
+    from aisquare.services.fleet import _board_of_row
 
     newest: dict[str, datetime] = {}
     for row in rows:
@@ -2824,7 +2822,7 @@ def _needs_crashed(
             continue
         if row.paused_at is not None:
             continue  # `fleet pause` stopped it, to be resumed: no crash
-        if row.label == MANAGER_LABEL or _board_of_row(row) == manager_board:
+        if row.is_manager or _board_of_row(row) == manager_board:
             continue
         clean = row.exit_status in (0, None)
         abandoned = clean and _needs_handover_failed(_needs_exit_of(row, exits))

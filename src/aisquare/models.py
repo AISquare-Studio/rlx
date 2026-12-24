@@ -2415,6 +2415,13 @@ class FleetAgent(BaseModel):
     boot_id: str | None = None
     """The boot it was spawned in (``core.tmux.boot_id``): a row from another boot is
     no running agent. ``None`` on rows spawned before 0.8.0, or where none is kept."""
+
+    @property
+    def is_manager(self) -> bool:
+        """Whether it is a manager of its project: by its role, never by its label, which is a
+        name. A numbered seat (``manager2``) is an agent like any other, as it always was."""
+        return self.role == "manager"
+
     server_started_at: datetime | None = None
     """When its server started, as it said at spawn (``#{start_time}``, whole seconds):
     the identity of the server its ``pane_id`` names, since every server numbers its
