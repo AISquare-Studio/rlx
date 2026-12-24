@@ -18,8 +18,9 @@ whole group; ``kill`` of a process group that is not the agent's own (:func:`_ow
 command line that runs a program that picks processes and also kills anything it does not spell
 out; and, failing closed, anything it cannot read where a program or a kill's target would be.
 Allowed: ``kill <pid>``, the agent's own jobs and process groups (``$!``, kept in a variable or
-not), the pickers on their own, and every mention of those names as an argument (a search, a
-commit message, a file's name).
+not), the pickers on their own, every mention of those names as an argument (a search, a
+commit message, a file's name), and the setup a version manager or a shell hook documents
+(``eval "$(fnm env)"``, :data:`_SETUP`), as its own docs write it.
 
 Failing closed holds for those two places alone, so everyday shell must be read as what it is
 (:class:`_ShellText`): a ``case``'s patterns, ``[[ … ]]``, an array's words, arithmetic and a
@@ -101,6 +102,7 @@ _RESERVED = frozenset(
     {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until"}
 )
 _LOOPS = frozenset({"for", "select", "foreach"})
+_REPEATS = _LOOPS | {"while", "until", "repeat"}
 #: Words a ``(`` may follow with no space between and still open a subshell or a pattern; after
 #: any other, it is zsh's, in a file name's pattern (``**/*.(py|sh)``).
 _BEFORE_GROUP = _RESERVED | {"time", "in", "esac", "coproc", "always"}
@@ -206,6 +208,61 @@ _FILE_READERS = {"cat": 1, "head": 1, "tail": 1, "sed": 2, "awk": 2, "cut": 2, "
 _FILTERS = _FILE_READERS.keys() | {"tr", "sort", "uniq"}
 #: Programs that print what they work out, never a pid something else keeps.
 _CALCULATORS = frozenset({"expr", "bc", "dc", "seq", "jot"})
+_IN_A_SHELL = r"(?:bash|zsh)"
+_ENV_INIT = rf"init -(?: --no-rehash)?(?: {_IN_A_SHELL})?"
+_SETUP: dict[str, re.Pattern[str]] = {
+    tool: re.compile(words)
+    for tool, words in {
+        "brew": r"shellenv(?: (?:bash|zsh|sh))?",
+        "conda": r"shell\.(?:bash|zsh|posix) hook",
+        "direnv": rf"(?:hook|export) {_IN_A_SHELL}",
+        "fnm": rf"env(?: (?:--shell[ =]{_IN_A_SHELL}|--use-on-cd|--corepack-enabled"
+        r"|--resolve-engines|--version-file-strategy[ =]recursive))*",
+        "goenv": _ENV_INIT,
+        "jenv": _ENV_INIT,
+        "mamba": r"shell hook (?:-s |--shell[ =])(?:bash|zsh|posix)",
+        "micromamba": r"shell hook (?:-s |--shell[ =])(?:bash|zsh|posix)",
+        "mise": rf"activate(?: (?:{_IN_A_SHELL}|--shims|--quiet|-q|--no-hook-env))*"
+        rf"|(?:hook-)?env -s {_IN_A_SHELL}",
+        "nodenv": _ENV_INIT,
+        "opam": r"env",
+        "phpenv": _ENV_INIT,
+        "pixi": r"shell-hook",
+        "pyenv": rf"{_ENV_INIT}|init --path|virtualenv-init -",
+        "rbenv": _ENV_INIT,
+    }.items()
+}
+"""The version managers and shell hooks whose documentation has a shell ``eval`` what they print,
+each with the words it documents for that (:func:`_sets_a_tool_up`). nvm, asdf, rustup and
+SDKMAN document a file to source or a folder for the ``PATH``, which need no line here."""
+_SETUP_FOLDERS = frozenset(
+    {"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/home/linuxbrew/.linuxbrew/bin"}
+    | {"~/.local/bin"}
+)
+"""The folders those tools are documented to be in, beside each one's own (``~/.pyenv/bin``)."""
+_CONDA_FOLDERS = frozenset(
+    {"~/miniconda3/bin", "~/anaconda3/bin", "~/miniforge3/bin", "/opt/conda/bin"}
+    | {"/opt/miniconda3/bin", "/opt/anaconda3/bin"}
+)
+_FOLDERS_OF: dict[str, frozenset[str]] = {
+    "conda": _CONDA_FOLDERS,
+    "mamba": _CONDA_FOLDERS,
+    "fnm": frozenset({"~/.fnm", "~/.local/share/fnm"}),
+}
+_REMAKES_A_SHELL = frozenset(
+    "alias autoload bind bindkey coproc disable emulate enable fc float function functions "  # noqa: SIM905
+    "getln getopts hash history integer private rehash sched set setopt shopt trap unalias "
+    "unfunction unhash unsetopt vared zcompile zformat zle zmodload zparseopts zpty "
+    "zregexparse zstyle".split()
+)
+"""What changes how a shell reads or runs the commands after it, or fills a name out of sight."""
+_READ_AT_START = frozenset({"BASH_ENV", "ENV", "ZDOTDIR", "SHELLOPTS", "BASHOPTS"})
+"""The names a shell takes its options or a file to run from."""
+_FILLS_INSIDE = re.compile(r"\$\{(?:[\s|]|[^}=]{0,200}=|[^}=]{200})")
+"""``${name:=word}``, bash's ``${ command; }``, which runs in the shell itself, and any too long
+to be a name's own."""
+_PLAIN_VALUE = re.compile(r"[\w./:~+,@%= -]*")
+"""A folder, a list of them, a version, an option: no character a shell reads as its own."""
 _DEPTH = 8
 """How deep strings inside strings are read (``sh -c "bash -c '…'"``): past it, refused."""
 _GRAMMAR_WORDS = 16
@@ -218,6 +275,7 @@ _SECONDS = 2.0
 take: past it, refused. The hook's own timeout would let the command run."""
 _APART = re.compile(r"[\s;&<>]")
 _EMPTY = re.compile(r"\([ \t]*\)")
+_EMPTY_ANYHOW = re.compile(r"\(\s*\)")
 _PLAIN = re.compile(r"[^\\'\"`$<>#\s;|&()]+")
 _PLAIN_QUOTED = re.compile(r'[^\\"`$]+')
 """Text with nothing in it for the shell to read, outside quotes and inside them."""
@@ -437,6 +495,9 @@ class _Script:
     pipelines: list[list[_Command]] = field(default_factory=lambda: [[_Command()]])
     nested: _Bodies = field(default_factory=_Bodies)
     functions: set[str] = field(default_factory=set)
+    defines: bool = False
+    """Whether it defines one, by any spelling (:attr:`functions` has those whose body is read), or
+    may: a ``(`` right after a word, which in a pattern of zsh's can run a command too."""
 
 
 @dataclass
@@ -486,6 +547,12 @@ class _Line:
     functions: set[str] = field(default_factory=set)
     """The functions it defines, and how many arguments each shifts away (:attr:`shifts`)."""
     shifts: dict[str, int] = field(default_factory=dict)
+    altered: bool = False
+    """Whether it may change what a tool's setup prints (:func:`_sets_a_tool_up`): anywhere, a
+    function, an alias, a trap, an option of the shell; ahead of what is being judged, a loop."""
+    handed: list[tuple[str, _Word]] = field(default_factory=list)
+    """The values that must be plain for one: what each name was assigned ahead of what is being
+    judged, in turn, and with no name all that ``export`` and its like, or ``env``, are given."""
     within: str = ""
     """The function the command being judged is in."""
 
@@ -602,12 +669,18 @@ def _verdict(text: str, line: _Line, *, depth: int, within: str | None = None) -
     around = line.within
     script = _script_of(text, around if within is None else within)
     line.functions |= script.functions
+    line.altered |= script.defines or _FILLS_INSIDE.search(text.replace("\\\n", "")) is not None
     try:
+        ahead = line.altered, line.handed
+        if not line.gathering:  # read before what stands ahead of it, whose shell it leaves as is
+            line.altered, line.handed = True, []
         for inside, body in script.nested.found:
             picked = len(line.picks)
             _verdict(body, line, depth=depth + 1, within=inside)
             if len(line.picks) > picked:
                 line.picking.add(body)
+        if not line.gathering:
+            line.altered, line.handed = ahead
         for pipeline in script.pipelines:
             picked = len(line.picks)
             for at, command in enumerate(pipeline):
@@ -721,6 +794,8 @@ class _ShellText:
                 new_command(piped=False)  # zsh's `if [[ … ]] { … }`, `{ … } always { … }`
             elif done.bare_is("}") and braces and before and not (listing or condition):
                 new_command(piped=False)  # zsh's `{ … }`, with no `;` before its end
+            if done.bare_is("function") and not (listing or condition or _past_grammar(before)):
+                script.defines = True
             command_now().words.append(done)
             if listing:
                 return
@@ -886,6 +961,7 @@ class _ShellText:
                 if not word.quoted and word.text in _BEFORE_GROUP:
                     end_word()  # `if(`, `in(`: as with a space between
                     continue
+                script.defines = True
                 close = self.substitution_end(i + 1)
                 if self._ends[i + 1] is None or _APART.search(text, i, close):
                     # It closes nothing, or holds what no pattern does: commands, all of it.
@@ -906,13 +982,15 @@ class _ShellText:
                             if not text[i + 1 : past - 1].strip():
                                 # `name()`: what a function is called, no command
                                 called = word or command_now().words[-1]
-                                word, naming = None, called.text
+                                word, naming, script.defines = None, called.text, True
                                 command_now().words.clear()
                             elif command_now().words[-1:] and not text.startswith("((", i):
                                 new_command(piped=False)  # zsh's `for x (…)`: its body is next
                             word = None
                         i = past
                         continue
+                if _EMPTY_ANYHOW.match(text, i):  # zsh's `f g() …`, and its `() …`
+                    script.defines = True
                 held_name = naming
                 new_command(piped=False)
                 parens += 1
@@ -1627,12 +1705,16 @@ def _judge(command: _Command, line: _Line, *, depth: int, upstream: Sequence[_Co
                 _gives_name(line, hole.name, [hole.default])
     for at, word in enumerate(command.words[:_GRAMMAR_WORDS]):
         if not word.quoted and word.text in _LOOPS and at + 1 < len(command.words):
-            if [each.text for each in command.words[at + 2 : at + 3]] in ([], ["do"]):
+            after = [each.text for each in command.words[at + 2 : at + 3]]
+            if line.gathering and after in ([], ["do"]):
                 # `for x do`, `for x; do`: over the arguments it is given
                 given = _parameter(_argument(line, "@"), many=True)
                 _gives_name(line, command.words[at + 1].text, [given])
             break
     words = _past_grammar(command.words)
+    opening = command.words[: len(command.words) - len(words) + 1]
+    if not line.gathering and any(word.bare_is(loop) for word in opening for loop in _REPEATS):
+        line.altered = True
     while words and _assigns(words[0], line):
         words = words[1:]
     if not words:
@@ -1681,6 +1763,10 @@ def _assigns(word: _Word, line: _Line) -> bool:
     if found is None:
         return False
     name, index, more = found.groups()
+    if not line.gathering:
+        line.handed.append((name, word.part(found.end())))
+        line.altered |= word.elements is not None or index is not None
+    line.altered |= name in _READ_AT_START
     if word.elements is not None:
         if line.gathering:
             arrays = line.arrays.setdefault(name, [])
@@ -1793,6 +1879,12 @@ def _runs_one(
     names = _programs(words[0])
     if words[0].text in line.functions:
         _called_with(line, words[0].text, args)
+    if not _REMAKES_A_SHELL.isdisjoint(names or ()):
+        line.altered = True
+    elif not line.gathering:
+        first = [word for word in args[:1] if word.expansions() or word.text.startswith("-")]
+        fills = _READS if not first else _READS | {"printf", "print"}  # `printf -v NAME …`
+        line.altered |= names is None or not fills.isdisjoint(names)
     if names is None:
         if any(_SHELL_PARAM.search(hole.name) for hole in words[0].expansions()):
             for shell in ("bash", "zsh"):  # `$SHELL`, `$0`: each reads its options its own way
@@ -1824,7 +1916,9 @@ def _runs_one(
             raise _unreadable("a script sourced from a command's output")
         for file in args[:1]:
             _runs_written(file, (), line, depth=depth)
+            line.altered |= any(written in line.scripts for written in _file_names(file, line))
     elif name in _DECLARES:
+        _hands(args, line)
         for word in args:
             _assigns(word, line)
     elif name in _READS:
@@ -1862,6 +1956,7 @@ def _runs_one(
         pass  # the command its -c was handed
     elif name == "env":
         split, after = _env(args)
+        _hands(args[: len(args) - len(after)], line)
         if split is not None:
             _script_word(split, line, depth=depth)
         else:
@@ -2017,7 +2112,10 @@ def _script_of_words(words: Sequence[_Word], line: _Line, *, depth: int) -> None
 
 def _eval(args: Sequence[_Word], line: _Line, *, depth: int) -> None:
     """Read what ``eval`` runs, each parameter in the value the line gives it: refused when an
-    expansion it cannot read would be part of it."""
+    expansion it cannot read would be part of it, but for a tool's documented setup
+    (:func:`_sets_a_tool_up`)."""
+    if not line.gathering and _sets_a_tool_up(args, line):
+        return
     ways = [_Word()]
     for word in args:
         ways = [way.joined(one) for way in ways for one in _filled(word, line)]
@@ -2026,6 +2124,59 @@ def _eval(args: Sequence[_Word], line: _Line, *, depth: int) -> None:
         if way.expansions() or len(ways) > _VALUES:
             raise _unreadable("eval of what an expansion gives")
         _verdict(way.text, line, depth=depth + 1)
+
+
+def _hands(words: Sequence[_Word], line: _Line) -> None:
+    """Note what ``export`` and its like, or ``env``, is given: each word a ``NAME=value`` whose
+    name is spelled out, or :attr:`_Line.altered`."""
+    for word in words:
+        found = _ASSIGNMENT.match(word.text)
+        if found is None or not all(word.bare[: found.end()]) or word.elements is not None:
+            line.altered = True
+        else:
+            line.altered |= found.group(2) is not None or found.group(1) in _READ_AT_START
+            line.handed.append(("", word.part(found.end())))
+
+
+def _sets_a_tool_up(args: Sequence[_Word], line: _Line) -> bool:
+    """Whether what ``eval`` is given is one substitution and nothing else, in it one command and
+    nothing else, and that command a tool's setup as its documentation writes it: its name, alone
+    or in a folder it is documented to be in, and its own words for it (:data:`_SETUP`), none of
+    them quoted or put in by an expansion. Only on a line that leaves its shell as it is and
+    gives plain values (:attr:`_Line.altered`, :attr:`_Line.handed`), and that writes neither a
+    file of the tool's name nor one that names a program that kills."""
+    hole = args[0].hole_of(args[0].text) if len(args) == 1 and len(args[0].text) == 1 else None
+    if hole is None or hole.kind != _SUB or hole.name or line.fed or line.altered:
+        return False
+    program, _, words = re.sub(r"[ \t]+", " ", hole.body.strip(" \t")).partition(" ")
+    folder, _, tool = program.rpartition("/")
+    documented = _SETUP.get(tool)
+    if documented is None or documented.fullmatch(words) is None:
+        return False
+    home = os.path.expanduser("~")  # an agent writes its own out in full
+    folder = "~" + folder.removeprefix(home) if folder.startswith(f"{home}/") else folder
+    folders = _SETUP_FOLDERS | _FOLDERS_OF.get(tool, frozenset()) | {f"~/.{tool}/bin"}
+    written = [word.text for said in line.scripts.values() for word in said]
+    return (
+        (program == tool or folder in folders)
+        and tool not in line.scripts
+        and not any(map(_NAMES_A_KILLER.search, written))
+        and _gives_plain_values(line)
+    )
+
+
+def _gives_plain_values(line: _Line) -> bool:
+    """Whether each of :attr:`_Line.handed` is written out: plain words and folders
+    (:data:`_PLAIN_VALUE`), the person's home, ``PATH``, and names given such a value before."""
+    known = {"HOME", "PATH"}
+    for name, value in sorted(line.handed, key=lambda given: not given[0]):
+        if not _PLAIN_VALUE.fullmatch(_HOLES.sub("", value.text)):
+            return False
+        for hole in value.expansions():
+            if hole.kind != _PARAM or hole.name not in known or hole.default is not None:
+                return False
+        known.add(name)
+    return True
 
 
 def _feeds_a_command(
