@@ -15,6 +15,7 @@ from aisquare.core.config import (
     DONT_ASK_STOP,
     ICON_STYLES,
     POWER_SAVER_RANGES,
+    AccountsSettings,
     AppConfig,
     Key,
     PowerSaverSettings,
@@ -221,6 +222,18 @@ def set_display_choice(key: str, on: bool, *, unset: Collection[Key] = ()) -> Ui
     setattr(config.ui, key, on)
     save_config(config, chosen=[("ui", key)], unset=unset)
     return config.ui
+
+
+def set_auto_usage(on: bool, *, unset: Collection[Key] = ()) -> AccountsSettings:
+    """Automatic usage management (OA10), ticked on the Accounts page: saved alone at its
+    toggle, even at the default, and ``[accounts]`` as the file now holds it. ``pick`` and
+    ``prefer`` stay as they are: while it is on, launches pick by room in its order
+    (``AccountsSettings.by_room``, ``AccountsSettings.order``), and off, they apply again.
+    ``unset``, and what it raises, as :func:`set_display_choice`."""
+    config = load_config()
+    config.accounts.auto_usage = on
+    save_config(config, chosen=[("accounts", "auto_usage")], unset=unset)
+    return config.accounts
 
 
 def set_icon_style(style: str, *, unset: Collection[Key] = ()) -> UiSettings:
