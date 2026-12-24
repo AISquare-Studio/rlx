@@ -2467,6 +2467,21 @@ def whose_new_agent(
         return manager
 
 
+def _refuse_anothers_task(
+    store: ContextStore, project: ProjectInfo, task: TeamTask, manager: str | None
+) -> None:
+    """Refuse to start an agent of ``manager``'s for the task of another of the project's
+    managers: it could not claim it (``managers.refuse_task``)."""
+    named = {one.name for one in store.manager_boards(project.id)} - {manager}
+    if task.manager in named:
+        ref = task.number or task.id
+        raise FleetError(
+            f"task {f'#{task.number}' if task.number else task.id} is {task.manager}'s, and an "
+            f"agent of {manager}'s cannot claim it: move the task first"
+            + prog.shell_advice(f" (`{prog.word()} task move {ref} --to {manager}`)")
+        )
+
+
 def _keep_its_board_open(project: ProjectInfo, name: str) -> None:
     """Open the board of the manager ``name`` again, where it was closed (``managers.settle``)
     and the project still has another: it is started again, so it is one of several once more."""
@@ -7331,6 +7346,8 @@ def spawn(
         if several and manager is None and task is not None:
             seated = {one.name for one in store.manager_boards(project.id)}
             manager = task.manager if task.manager in seated else None
+        elif several and task is not None and spec is None and replaces is None:
+            _refuse_anothers_task(store, project, task, manager)
         statuses = store.task_statuses(board) if task is not None and kickoff else {}
         if fork:
             # Held by nothing, where a spawn's label is kept apart from the live agents

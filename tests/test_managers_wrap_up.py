@@ -540,6 +540,29 @@ def _nothing_done(pair: Pair) -> bool:
 QUESTION = "docs has 1 agent running (coder-2). Let it wrap up first, or stop it and them now?"
 
 
+def test_news_that_is_no_managers_goes_to_one_that_stays(pair: Pair) -> None:
+    """`docs` wraps up with an agent still at work, `manager` has none: `manager` is told."""
+    fleet_service.stop(pair.project, "coder-1")
+    helper = pair.start("coder", label="helper")
+    _told(pair)
+    task, _ = team_service.add_task("shared", cwd=pair.project.root)
+    pair.read_all()
+    team_service.finish_task(task.id, session_ref=helper.session_id)
+    assert pair.nudged() == ["manager"]
+
+
+def test_one_that_wrapped_up_comes_back_on_a_persons_word(pair: Pair) -> None:
+    fleet_service.wrap_up(pair.project, "docs")
+    for label in ("coder-2", "docs"):
+        fleet_service.stop(pair.project, label, actor=wrap_up.ACTOR)
+    fleet_service.tend_managers()
+    _turn_of(pair.manager, "agent:wake")
+    with pair.monkeypatch.context() as inside:
+        inside.setenv("AISQUARE_FLEET_AGENT", pair.manager.id)
+        code, said = _run(pair.project, inside, "fleet", "restart", "docs")
+    assert code != 0 and "a person's decision" in said, said
+
+
 @pytest.mark.parametrize("said", ["stop docs", "stop docs now", "Stop it.", "yes", "not now"])
 def test_the_captain_asks_which_way_and_does_nothing(pair: Pair, said: str) -> None:
     for confirm in (False, True):
