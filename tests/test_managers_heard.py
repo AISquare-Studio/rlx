@@ -115,6 +115,20 @@ def test_a_person_starts_a_managers_agent_for_it(pair: Pair) -> None:
     assert _whose(task) == "docs"
 
 
+def test_no_agent_is_started_for_another_managers_task(pair: Pair) -> None:
+    """A person named `docs` and a task of `manager`'s: its agent could not claim it."""
+    task, _ = team_service.add_task("the API", session_ref=pair.manager.session_id)
+    before = set(pair.now())
+    number = str(task.number)
+    code, said = _run(
+        pair.project,
+        pair.monkeypatch,
+        *("fleet", "spawn", "tester", "--manager", "docs", "--task", number),
+    )
+    assert code != 0 and f"task move {number} --to docs" in said, said
+    assert set(pair.now()) == before and _whose(task) == "manager"
+
+
 def test_a_spawn_that_fails_takes_no_task(pair: Pair) -> None:
     task = _persons_task(pair)
     with pair.monkeypatch.context() as inside:
@@ -199,6 +213,18 @@ def test_what_is_no_managers_wakes_those_that_have_work(pair: Pair) -> None:
     assert _waits_for(pair, "manager") is None
 
 
+def test_what_is_no_managers_does_not_wait_for_a_stopped_one(pair: Pair) -> None:
+    """`docs` was stopped with a task in hand, and `manager` has none: `manager` is told."""
+    row = _nobodys(pair, label="helper")
+    task, _ = team_service.add_task("the guide", session_ref=pair.docs.session_id)
+    team_service.claim_task(task.id, session_ref=pair.writer.session_id)
+    fleet_service.stop(pair.project, "coder-1")
+    fleet_service.stop(pair.project, "docs")
+    pair.read_all()
+    team_service.finish_task(_persons_task(pair).id, session_ref=row.session_id)
+    assert pair.nudged() == ["manager"]
+
+
 def test_a_persons_post_that_names_nobody_still_wakes_nobody(pair: Pair) -> None:
     for kind in ("note", "decision", "result", "question"):
         team_service.add_note("lunch", kind=kind, cwd=pair.project.root)
@@ -264,6 +290,25 @@ def test_with_one_manager_left_a_reopened_task_is_the_next_ones_to_see(pair: Pai
     assert pair.nudged() == ["manager"]
     _third(pair)
     assert _whose(task) == "manager", "never on a board that nobody reads"
+
+
+@pytest.mark.parametrize(("added", "whose"), [("api", "manager"), ("docs", "docs")])
+def test_open_work_an_older_release_left_goes_with_the_next_manager_added(
+    added: str, whose: str, pair: Pair
+) -> None:
+    """0.10.6 reopened it while one manager was left, which no net looks at. Another added: it
+    is the first's, as all its project is; `docs` itself back: it has its own again."""
+    task, _ = team_service.add_task("chapter 3", session_ref=pair.docs.session_id)
+    team_service.finish_task(task.id, session_ref=pair.writer.session_id)
+    _close_docs(pair)
+    now = datetime.now(tz=UTC)
+    board = ManagerBoard(
+        project_id=pair.project.id, name=added, board_id=pair.project.id, added_at=now
+    )
+    with store_session() as store:
+        store.reopen_task(task.id)
+        store.open_manager_boards(None, board)
+    assert _whose(task) == whose
 
 
 def test_an_agent_started_again_after_its_board_closed_is_heard(pair: Pair) -> None:

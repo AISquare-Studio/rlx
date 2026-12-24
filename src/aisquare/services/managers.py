@@ -452,17 +452,22 @@ def for_these(names: Iterable[str]) -> dict[str, object]:
 
 def at_work(store: ContextStore, project_id: str) -> list[str]:
     """The project's managers that have work: a live agent of their own, or a task being done or
-    checked on their board. All of them when none has, so a line for them is lost on nobody."""
+    checked on their board. All of them when none has, so a line for them is lost on nobody; and
+    not one that was stopped, while another is there to read it."""
+    from aisquare.services import fleet  # lazy: fleet imports this module
+
     opened = store.manager_boards(project_id)
-    live = store.fleet_agents(project_id, live_only=True)
-    busy = {row.manager for row in live if not row.is_manager}
-    busy |= {
+    heads = store.fleet_label_heads(project_id)
+    stopped = {name_of(row) for row in heads if row.is_manager and fleet.stopped_for_good(row)}
+    there = [board for board in opened if board.name not in stopped] or opened
+    busy = {row.manager for row in heads if not row.is_manager and row.ended_at is None}
+    names = [
         board.name
-        for board in opened
-        if store.has_team_task_in(board.board_id, _IN_HAND, managers=(board.name,))
-    }
-    names = [board.name for board in opened]
-    return [name for name in names if name in busy] or names
+        for board in there
+        if board.name in busy
+        or store.has_team_task_in(board.board_id, _IN_HAND, managers=(board.name,))
+    ]
+    return names or [board.name for board in there]
 
 
 def for_one(name: str) -> Address:
