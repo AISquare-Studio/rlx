@@ -914,5 +914,4 @@ def _record_facts(record: Mapping[str, Any]) -> list[TranscriptFact]:
     text = human_prompt(record)
     if text is None or not text.strip():
         return []
-    wake = " ".join(text.split()) == prompt_origin.WAKE_TEXT
-    return [TranscriptFact(stamp, FACT_PROMPT, "wake" if wake else "text")]
+    return [TranscriptFact(stamp, FACT_PROMPT, "wake" if prompt_origin.is_wake(text) else "text")]
