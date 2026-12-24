@@ -2470,7 +2470,6 @@ def whose_new_agent(
     its agent, for another's, or for its task."""
     with store_session() as store:
         opened = [one.name for one in store.manager_boards(project.id)]
-        row = managers.acting(store, actor)
         if len(opened) < 2:
             only = opened[0] if opened else MANAGER_LABEL
             if manager not in (None, only):
@@ -2482,6 +2481,7 @@ def whose_new_agent(
             raise FleetError(
                 f"{_name(project)} has no manager called {manager!r}: it has {', '.join(opened)}"
             )
+        row = managers.acting(store, actor)
         if row is not None and row.project_id == project.id and row.manager is not None:
             if manager not in (None, row.manager):
                 raise managers.NotYours(

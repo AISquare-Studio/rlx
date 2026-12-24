@@ -1931,10 +1931,10 @@ def test_reap_server_down_reaches_the_service_as_a_keyword(
 
     assert runner.invoke(app, ["fleet", "reap", "--server-down"]).exit_code == 0
     args, kwargs = reap.calls[-1]
-    assert args == (PROJECT,) and kwargs == {"server_down": True, "end_parks": True}
+    assert args == (PROJECT,) and kwargs == {"server_down": True, "end_parks": True, "only": None}
     assert runner.invoke(app, ["fleet", "reap", "--all"]).exit_code == 0
     args, kwargs = reap.calls[-1]
-    assert args == (None,) and kwargs == {"server_down": False, "end_parks": True}
+    assert args == (None,) and kwargs == {"server_down": False, "end_parks": True, "only": None}
 
 
 def test_reap_json(runner: CliRunner, resolved: Seen, monkeypatch: pytest.MonkeyPatch) -> None:

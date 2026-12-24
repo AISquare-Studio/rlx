@@ -2743,7 +2743,7 @@ def _refuse_the_fleets_signal(store: ContextStore, name: str, session: TeamSessi
     """The fleet's own signal (``fleet-paused``) stops every manager's agents: not one of
     several managers' to set, nor its agent's (``managers.refuse_a_persons``)."""
     writer = session.id if session is not None else None
-    row = managers_service.acting(store, writer)
+    row = managers_service.one_of_several(store, writer)
     if row is not None:
         managers_service.refuse_a_persons(
             store, row.project_id, f"setting the signal {name}", writer
