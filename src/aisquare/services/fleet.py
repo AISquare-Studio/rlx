@@ -6913,6 +6913,8 @@ def spawn(
             (placement.row for placement in standing if placement.agent.role == CAPTAIN_ROLE),
             None,
         )
+        if captain is not None and brings_back is not None:
+            raise _already_back(project, captain.label, captain)
         if captain is not None:
             raise FleetError(
                 f"the home already has a captain ({captain.id}) — one per home"
@@ -15837,7 +15839,11 @@ def _stop_a_paused_agent(
         _forget_park(store, row.id)
         come_back.strike(store, [row.id])  # nor does rlx's next start bring it back (QR1)
         stopped = store.mark_fleet_agent_stopped(row.id)
-        released, failed = _release_or_say(store, stopped, why="agent stopped")
+        released: list[TeamTask] = []
+        failed: str | None = None
+        # A second copy of an agent that runs (#1014): the session and its claims are that one's.
+        if row.session_id is None or store.fleet_agent_for_session(row.session_id) is None:
+            released, failed = _release_or_say(store, stopped, why="agent stopped")
         wakes = _emit_exit(
             store, stopped, actor=actor, released=len(released), reason=reason
         ) and not _managers_own(store, stopped, actor)
@@ -21469,9 +21475,10 @@ class BulkReceipt:
     """A person's restart (:func:`bulk`'s ``press``) held by auto admission (AD1): its words,
     for the app to say plainly, with *Spawn anyway*. The outcome stays ``failed``, as the CLI
     and ``--json`` have it; ``why`` is the person's words."""
-    already_back: bool = False
-    """A restart's or a resume's that found the agent brought back by another hand
-    (:class:`AlreadyBack`): ``skipped``, ``why`` naming the agent that runs."""
+    already_back: FleetAgent | None = None
+    """The agent that runs, for a restart or a resume that found this one brought back by
+    another hand, or its conversation open under another label (:class:`AlreadyBack`):
+    ``skipped``, ``why`` naming it."""
 
     @property
     def release_failed(self) -> str | None:
@@ -21514,6 +21521,20 @@ class BulkReport:
 
     def of(self, outcome: BulkOutcome) -> list[BulkReceipt]:
         return [receipt for receipt in self.receipts if receipt.outcome == outcome]
+
+    @property
+    def copies(self) -> list[BulkReceipt]:
+        """A resume's: each paused agent it left so because one that runs has its conversation
+        under another label, a second copy #1014 made. No resume brings it back while that one
+        runs, so it keeps no project paused (:func:`_pause_again_where_left`), and the report
+        says how to clear it (:func:`copy_said`)."""
+        return [
+            receipt
+            for receipt in self.receipts
+            if self.action == "resume"
+            and receipt.already_back is not None
+            and receipt.already_back.label != receipt.agent.label
+        ]
 
     @property
     def ok(self) -> bool:
@@ -22087,7 +22108,8 @@ def bulk(
             if on_receipt is not None:
                 on_receipt(receipt)
         if action == "resume":
-            signals, kept = _pause_again_where_left(signals, kept, acting_session)
+            already = [r.agent.id for r in receipts if r.already_back is not None]
+            signals, kept = _pause_again_where_left(signals, kept, acting_session, back=already)
     except KeyboardInterrupt:
         said = f"interrupted {where}; the rest were left as they were"
         report = BulkReport(
@@ -22162,18 +22184,24 @@ def _resumes_clear(
 
 
 def _pause_again_where_left(
-    cleared: Sequence[ProjectInfo], kept: list[tuple[ProjectInfo, int]], session_ref: str | None
+    cleared: Sequence[ProjectInfo],
+    kept: list[tuple[ProjectInfo, int]],
+    session_ref: str | None,
+    *,
+    back: Collection[str] = (),
 ) -> tuple[tuple[ProjectInfo, ...], list[tuple[ProjectInfo, int]]]:
     """After a resume: a project it cleared that still has a paused agent (its resume failed,
     or it was paused again meanwhile) is fleet-paused again, and named among ``kept``: its
     manager spawns nothing beside a team that is not back (m2). Never raises: the resume is
-    done, and a signal that cannot be set leaves it cleared, as it was."""
+    done, and a signal that cannot be set leaves it cleared, as it was. ``back`` are the ids
+    of the rows it refused as already back: a second copy of an agent that runs stays paused
+    whatever is resumed, and paused the project again after every resume (#1014)."""
     still: list[ProjectInfo] = []
     for project in cleared:
         with store_session() as store:
             # Not one auto-stop parked (AS1): finished, it is no part of the owner's pause.
             paused = _paused_heads(store.fleet_label_heads(project.id))
-            left = len(paused.keys() - auto_parked_ids(store))
+            left = len(paused.keys() - auto_parked_ids(store) - set(back))
         if left and orchestrator.team_enabled():
             with suppress(FleetError):
                 pause(project, session_ref=session_ref)
@@ -22181,6 +22209,17 @@ def _pause_again_where_left(
                 continue
         still.append(project)
     return tuple(still), kept
+
+
+def copy_said(receipt: BulkReceipt) -> str:
+    """A resume's closing line for a paused second copy it left (:attr:`BulkReport.copies`):
+    stopped, it is gone for good, and the agent that runs keeps the conversation."""
+    copy, runs = receipt.agent.label, receipt.already_back
+    whose = runs.label if runs is not None else "another agent"
+    return f"{copy} stays paused: {whose} runs its conversation" + prog.shell_advice(
+        f" — `{project_service.fleet_command('stop', receipt.project, copy)}` clears it",
+        app=f" — stop {copy} to clear it",
+    )
 
 
 def _set_pauses(
@@ -22306,7 +22345,7 @@ def _bulk_one(
         why = ALREADY_EXITED if action in ("stop", "pause") else str(exc)
         return BulkReceipt(project, agent, "skipped", why, dead=dead)
     except AlreadyBack as back:  # another hand restarted it: it runs, so nothing failed
-        return BulkReceipt(project, agent, "skipped", str(back), dead=dead, already_back=True)
+        return BulkReceipt(project, agent, "skipped", str(back), dead=dead, already_back=back.live)
     except BusyHeld as held:  # a person's restart, held (AD1): said plainly by the app
         return BulkReceipt(project, agent, "failed", str(held), dead=dead, held=held)
     except FleetError as exc:

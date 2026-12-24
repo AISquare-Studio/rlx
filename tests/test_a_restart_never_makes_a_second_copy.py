@@ -30,6 +30,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli import launch as launch_module
 from aisquare.cli.app import app
+from aisquare.cli.ui.views import fleet_bulk
 from aisquare.core import launch_seal, orchestrator
 from aisquare.core import tmux as tmux_core
 from aisquare.core.store import store_session
@@ -46,7 +47,10 @@ from aisquare.services import (
     revive,
 )
 from aisquare.services import fleet as fleet_service
+from aisquare.services import project as project_service
 from aisquare.services import team as team_service
+from aisquare.services.captain import brain
+from aisquare.services.captain import state as captain_state
 from tests import test_fleet_auto_admission as admission_suite
 from tests import test_fleet_service as fleet_suite
 from tests.test_fleet_auto_admission import Machine
@@ -99,6 +103,10 @@ def _killed(tmux: FakeTmux, project: ProjectInfo, agent: FleetAgent) -> FleetAge
     row = _row(agent.id)
     assert (row.ended_by, row.exit_status) == ("died", SIGTERM), "the premise"
     return row
+
+
+def _utcnow() -> datetime:
+    return datetime.now(tz=UTC)
 
 
 def _row(agent_id: str) -> FleetAgent:
@@ -435,6 +443,43 @@ def test_a_manager_comes_back_once(
         _restart(project, "manager")
 
     _one_copy(tmux, project, dead)
+
+
+@pytest.mark.parametrize(
+    "role", ["manager", pytest.param("captain", marks=pytest.mark.needs_captain)]
+)
+def test_the_one_manager_or_captain_another_restart_brought_back_is_already_back(
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+) -> None:
+    """The other restart lands after this one's early look: the guard that keeps one manager a
+    project, and one captain a home, met it, and called an agent that is back a refusal."""
+    if role == "captain":
+        brain.start()
+        where = captain_state.home_project()
+        [one] = _live(where)
+    else:
+        where, one = project, fleet_service.spawn(project, role).agent
+    _on_disk(one, tmp_path)
+    dead = _killed(tmux, where, one)
+    look = fleet_service._refuse_a_second_copy
+    other = [lambda: _restart(where, one.label)]
+
+    def then_the_other(*args: Any, **kwargs: Any) -> None:
+        look(*args, **kwargs)
+        if other and "but" not in kwargs:  # spawn's own look, not the restart's before it
+            other.pop()()
+
+    monkeypatch.setattr(fleet_service, "_refuse_a_second_copy", then_the_other)
+
+    with pytest.raises(fleet_service.AlreadyBack, match=f"{one.label} is already back"):
+        _restart(where, one.label)
+
+    assert other == []
+    _one_copy(tmux, where, dead)
 
 
 @pytest.mark.parametrize("fresh", [False, True])
@@ -856,6 +901,110 @@ def test_pause_and_resume_still_bring_the_agent_back(
 
     assert [receipt.outcome for receipt in report.receipts] == ["done"]
     _one_copy(tmux, project, agent)
+
+
+def _two_paused_copies(project: ProjectInfo, tmp_path: Path) -> tuple[FleetAgent, FleetAgent]:
+    """``merge`` and ``merge-2`` on one conversation, as #1014 left them, after Pause all."""
+    agent = _agent(project, tmp_path)
+    twin = _copy_of(project, agent, "merge-2")
+    fleet_service.bulk("pause", projects=[project])
+    rows = _row(agent.id), _row(twin.id)
+    assert all(row.paused_at is not None for row in rows), "the premise"
+    assert fleet_service.is_paused(project), "the premise"
+    return rows
+
+
+def test_resume_all_of_two_copies_brings_one_back_and_ends_the_projects_pause(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """The copy refused as already back stays paused, and no resume will ever bring it back: it
+    paused the project again after each one, whose manager then spawned nothing and whose
+    killed agents rlx left down."""
+    agent, twin = _two_paused_copies(project, tmp_path)
+
+    for _ in range(2):  # and the next Resume all is no different
+        report = fleet_service.bulk("resume", projects=[project])
+
+        assert report.ok and report.kept == ()
+        assert not fleet_service.is_paused(project)
+        [back] = _live(project)
+        assert (back.label, back.session_id) == (LABEL, agent.session_id)
+        assert _row(twin.id).paused_at is not None
+        said = {receipt.agent.label: receipt.why for receipt in report.of("skipped")}
+        assert f"open in {LABEL} ({back.id}" in (said["merge-2"] or "")
+
+
+def test_a_resume_that_failed_still_keeps_the_project_paused_beside_a_copy(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the copy is not counted: an agent that did not come back is, as before."""
+    fleet_service.spawn(project, "coder", label="other", worktree=False)
+    _two_paused_copies(project, tmp_path)
+    real = fleet_service.restart
+
+    def one_fails(project: ProjectInfo, label: str, **kwargs: Any) -> Any:
+        if label == "other":
+            raise fleet_service.FleetError("tmux refused the window (fake)")
+        return real(project, label, **kwargs)
+
+    monkeypatch.setattr(fleet_service, "restart", one_fails)
+
+    report = fleet_service.bulk("resume", projects=[project])
+
+    assert [(kept.id, left) for kept, left in report.kept] == [(project.id, 1)]
+    assert fleet_service.is_paused(project)
+
+
+def test_resume_all_says_how_to_clear_the_copy_and_that_leaves_the_running_agent_alone(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The closing line, at a shell and in the app; and what it says to do, done: the copy is
+    gone for good, and the agent that runs keeps its session and the task it holds."""
+    agent, twin = _two_paused_copies(project, tmp_path)
+    task = _add_task(project, "merge the queue")
+    monkeypatch.chdir(project.root)
+
+    result = CliRunner().invoke(app, ["fleet", "resume"])
+
+    said = " ".join(result.output.split())
+    with store_session() as store:
+        named = store.get_project(project.id)  # by the codename its fleet has
+    assert named is not None and named.codename is not None
+    stop = project_service.fleet_command("stop", named, "merge-2")
+    assert result.exit_code == 0, result.output
+    assert f"merge-2 stays paused: {LABEL} runs its conversation — `{stop}` clears it" in said
+    assert "stays fleet-paused" not in said and "brings them back" not in said
+    report = fleet_service.bulk("resume", projects=[project])
+    assert "merge-2 stays paused" in fleet_bulk.summary_text(report)
+    assert "projects still paused" not in fleet_bulk.summary_text(report)
+
+    with store_session() as store:  # the start hook of the one that is back
+        store.touch_session(agent.session_id or "", state="working")
+    team_service.claim_task(task.id, session_ref=agent.session_id or "")
+    fleet_service.stop(project, "merge-2")
+
+    assert (_row(twin.id).ended_by, _row(twin.id).paused_at) == ("stopped", None)
+    with store_session() as store:
+        held = store.get_task(task.id)
+        session = store.get_session(agent.session_id or "")
+    assert held is not None and (held.status, held.claimed_by) == ("doing", agent.session_id)
+    assert session is not None and session.ended_at is None
+    report = fleet_service.bulk("resume", projects=[project])
+    assert [receipt.agent.label for receipt in report.receipts] == [LABEL] and report.copies == []
+
+
+def test_power_saver_says_it_leaves_a_copy_paused(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """Turned off, it forgets the agent: said, or nothing would tell of it again."""
+    agent = _agent(project, tmp_path)
+    twin = _copy_of(project, agent, "merge-2")
+    fleet_service.pause_agent(project, "merge-2", agent_id=twin.id)
+
+    with pytest.raises(power_saver.StaysPaused, match=f"conversation is open in {LABEL} "):
+        power_saver._resume(power_saver.Paused(twin.id, project.id, "merge-2", _utcnow()))
+
+    assert [row.id for row in _live(project)] == [agent.id]
 
 
 def test_a_stop_of_the_dead_row_as_it_restarts_still_wins(

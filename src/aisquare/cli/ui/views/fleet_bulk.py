@@ -698,6 +698,7 @@ def summary_text(report: fleet_service.BulkReport) -> str:
     if report.kept:
         kept = [f"{project_name(project)} ({left} still paused)" for project, left in report.kept]
         parts.append("projects still paused: " + ", ".join(kept))
+    parts.extend(fleet_service.copy_said(receipt) for receipt in report.copies)
     skipped = [f"{named(r)} — {r.why}" for r in report.of("skipped")]
     failed = [f"{named(r)} — {r.why}" for r in report.of("failed")]
     unread = [f"{project_name(project)} — {why}" for project, why in report.unread]
