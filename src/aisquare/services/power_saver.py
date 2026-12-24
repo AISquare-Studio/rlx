@@ -1016,7 +1016,9 @@ def _note_to_manager(row: FleetAgent, text: str) -> None:
     from aisquare.services import fleet as fleet_service
     from aisquare.services import team as team_service
 
-    team_service.add_note(text, to_role="manager", board_id=fleet_service._board_of_row(row))
+    team_service.add_note(
+        text, to_role="manager", board_id=fleet_service._board_of_row(row), manager=row.manager
+    )
 
 
 def _idle(row: FleetAgent) -> bool:

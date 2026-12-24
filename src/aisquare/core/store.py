@@ -50,6 +50,7 @@ from aisquare.models import (
     EndedBy,
     FleetAgent,
     LaunchSpec,
+    ManagerBoard,
     OutcomeSessionRow,
     OutcomeTurnRow,
     PendingRevocation,
@@ -575,6 +576,59 @@ def _redate_team_meta(connection: sqlite3.Connection) -> None:
         )
 
 
+#: The triggers v52 makes, by the table each is on, ``IF NOT EXISTS``: whose a new agent or
+#: task is, where its writer named no manager and the project has several (MM1).
+#:
+#: An agent: that of the row whose session it goes on with (a restart, a switch, a resume),
+#: else that of the manager or agent that started it, else that of the newest row of its label.
+#: A manager's is itself. A task: that of the manager or agent that added it; a person's is on
+#: the project board. One added by an agent nothing says the manager of stays nobody's.
+_OWNER_TRIGGERS = {
+    "fleet_agent": """
+CREATE TRIGGER IF NOT EXISTS fleet_agent_manager AFTER INSERT ON fleet_agent
+WHEN NEW.manager IS NULL AND (SELECT COUNT(*) FROM manager_board
+    WHERE project_id = NEW.project_id AND closed_at IS NULL) > 1
+BEGIN
+ UPDATE fleet_agent SET manager = COALESCE(
+    (SELECT manager FROM fleet_agent WHERE project_id = NEW.project_id AND id <> NEW.id
+        AND manager IS NOT NULL AND session_id = NEW.session_id
+        ORDER BY created_at DESC LIMIT 1),
+    CASE WHEN NEW.role = 'manager' THEN NEW.label END,
+    (SELECT manager FROM fleet_agent WHERE project_id = NEW.project_id AND id <> NEW.id
+        AND manager IS NOT NULL AND session_id = NEW.spawned_by
+        ORDER BY created_at DESC LIMIT 1),
+    (SELECT manager FROM fleet_agent WHERE project_id = NEW.project_id AND id <> NEW.id
+        AND manager IS NOT NULL AND label = NEW.label
+        ORDER BY created_at DESC LIMIT 1))
+ WHERE id = NEW.id;
+END;
+""",
+    "team_task": """
+CREATE TRIGGER IF NOT EXISTS team_task_manager AFTER INSERT ON team_task
+WHEN NEW.manager IS NULL AND (SELECT COUNT(*) FROM manager_board
+    WHERE board_id = NEW.project_id AND closed_at IS NULL) > 1
+BEGIN
+ UPDATE team_task SET manager = CASE
+    WHEN NEW.created_by IS NOT NULL AND EXISTS (
+        SELECT 1 FROM fleet_agent WHERE session_id = NEW.created_by)
+    THEN (SELECT manager FROM fleet_agent WHERE session_id = NEW.created_by
+        ORDER BY created_at DESC LIMIT 1)
+    ELSE '@project' END
+ WHERE id = NEW.id;
+END;
+""",
+}
+
+
+def _own_new_rows(connection: sqlite3.Connection) -> None:
+    """v51 → v52 (MM1): :data:`_OWNER_TRIGGERS`, each where its table is, as
+    :func:`_date_team_meta_writes` makes its own."""
+    for table, trigger in _OWNER_TRIGGERS.items():
+        if _has_table(connection, table):
+            for statement in _statements(trigger):
+                connection.execute(statement)
+
+
 _PREPARE: dict[int, Callable[[sqlite3.Connection], None]] = {
     11: _retire_v1_metric_table,
     12: _converge_v11_fork,
@@ -582,6 +636,7 @@ _PREPARE: dict[int, Callable[[sqlite3.Connection], None]] = {
     29: _index_task_numbers,
     44: _date_team_meta_writes,
     45: _redate_team_meta,
+    51: _own_new_rows,
 }
 
 
@@ -1541,6 +1596,28 @@ CREATE TABLE IF NOT EXISTS memory_use (
 );
 CREATE INDEX IF NOT EXISTS memory_use_fact ON memory_use (fact, at);
 """
+# v52: several managers in one project (MM1): whose a task, an agent and an event is
+# (``manager``, NULL while the project has one), and a row per manager once it has had two.
+# The older releases that open this store after it (0.10.6 and before read a newer one) write
+# rows that name no manager, so two triggers (:data:`_OWNER_TRIGGERS`, made in
+# :data:`_PREPARE` where their tables are) say whose a new agent and a new task are. They do
+# nothing in a project with one open manager board, or none. An event from such a release keeps
+# NULL, which every manager reads.
+_SCHEMA_V52 = """
+CREATE TABLE IF NOT EXISTS manager_board (
+    project_id     TEXT NOT NULL,
+    name           TEXT NOT NULL,
+    board_id       TEXT NOT NULL,
+    work           TEXT,
+    brief          TEXT,
+    added_by       TEXT,
+    added_at       TEXT NOT NULL,
+    split_from     TEXT,
+    split_session  TEXT,
+    closed_at      TEXT,
+    PRIMARY KEY (project_id, name)
+);
+"""
 # Ordered migrations; index i upgrades the db from user_version i to i+1.
 _MIGRATIONS = (
     _SCHEMA_V1,
@@ -1594,6 +1671,7 @@ _MIGRATIONS = (
     _SCHEMA_V49,
     _SCHEMA_V50,
     _SCHEMA_V51,
+    _SCHEMA_V52,
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 
@@ -1699,6 +1777,14 @@ _PRODUCTS: dict[int, _Products] = {
     48: _Products(("account_rank",)),
     49: _Products(columns=(("usage_session", "agent", "TEXT"),)),
     50: _Products(("memory_use", "memory_use_fact")),
+    51: _Products(
+        ("manager_board", "fleet_agent_manager", "team_task_manager"),
+        (
+            ("team_task", "manager", "TEXT"),
+            ("team_event", "manager", "TEXT"),
+            ("fleet_agent", "manager", "TEXT"),
+        ),
+    ),
 }
 
 _PROJECT_COLUMNS = (
@@ -1775,16 +1861,22 @@ _USAGE_COLUMNS = (
 _USAGE_RETENTION = timedelta(days=7)
 _TASK_COLUMNS = (
     "id, project_id, number, key, title, detail, status, role, needs, "
-    "claimed_by, claim_expires_at, created_by, created_at, updated_at"
+    "claimed_by, claim_expires_at, created_by, created_at, updated_at, manager"
 )
 _EVENT_COLUMNS = (
-    "seq, id, project_id, session_id, kind, text, task_id, to_role, created_at, actor, meta"
+    "seq, id, project_id, session_id, kind, text, task_id, to_role, created_at, actor, meta, "
+    "manager"
+)
+_BOARD_COLUMNS = (
+    "project_id, name, board_id, work, brief, added_by, added_at, split_from, split_session, "
+    "closed_at"
 )
 _FLEET_AGENT_FIELDS = (
     "id", "project_id", "label", "role", "binary", "tmux_socket", "pane_id", "session_id",
     "cwd", "worktree", "task_id", "spawned_by", "created_at", "ended_at", "exit_status",
     "account_slot", "launch_spec", "socket_path", "boot_id", "server_started_at", "branch",
     "board", "agent", "persona", "ended_by", "first_prompt", "first_prompt_at", "paused_at",
+    "manager",
 )  # fmt: skip
 _FLEET_AGENT_COLUMNS = ", ".join(_FLEET_AGENT_FIELDS)
 
@@ -1929,7 +2021,13 @@ class ContextStore(Protocol):
     def team_tasks(
         self, project_id: str, *, status: TaskStatus | None = None
     ) -> list[TeamTask]: ...
-    def has_team_task_in(self, project_id: str, statuses: Collection[TaskStatus]) -> bool: ...
+    def has_team_task_in(
+        self,
+        project_id: str,
+        statuses: Collection[TaskStatus],
+        *,
+        managers: Collection[str] | None = None,
+    ) -> bool: ...
     def team_tasks_in(
         self, project_id: str, statuses: Collection[TaskStatus]
     ) -> list[TeamTask]: ...
@@ -1953,6 +2051,7 @@ class ContextStore(Protocol):
         status: TaskStatus = "todo",
         prefer: str | None = None,
         only: str | None = None,
+        managers: Collection[str] | None = None,
     ) -> TeamTask | None: ...
     def task_statuses(self, project_id: str) -> dict[str, str]: ...
     def adopt_fleet_agent_session(
@@ -2063,6 +2162,7 @@ class ContextStore(Protocol):
         include_kinds: Collection[str] = (),
         exclude_actor: str | None = None,
         relevant: Relevance | None = None,
+        managers: Collection[str] | None = None,
         limit: int = 50,
     ) -> list[TeamEvent]: ...
     def recent_events(
@@ -2071,6 +2171,7 @@ class ContextStore(Protocol):
         *,
         exclude_kinds: Collection[str] = (),
         relevant: Relevance | None = None,
+        managers: Collection[str] | None = None,
         limit: int = 10,
     ) -> list[TeamEvent]: ...
     def filtered_events(
@@ -2084,6 +2185,7 @@ class ContextStore(Protocol):
         task_id: str | None = None,
         to_role: str | None = None,
         exclude_kinds: Collection[str] = (),
+        managers: Collection[str] | None = None,
         limit: int = 30,
     ) -> list[TeamEvent]: ...
     def team_events_since(
@@ -2137,6 +2239,7 @@ class ContextStore(Protocol):
     def fleet_manager_board(self, project_id: str) -> str | None: ...
     def fleet_agent_for_session(self, session_id: str) -> FleetAgent | None: ...
     def fleet_agent_of_session(self, session_id: str) -> FleetAgent | None: ...
+    def last_fleet_agent_for_session(self, session_id: str) -> FleetAgent | None: ...
     def fleet_labels_for_sessions(self, session_ids: Collection[str]) -> dict[str, str]: ...
     def fleet_session_ids(self) -> set[str]: ...
     def land_fleet_session(self, agent_id: str) -> bool: ...
@@ -2209,6 +2312,14 @@ class ContextStore(Protocol):
         self, project_id: str, label: str, *, live_only: bool = True
     ) -> FleetAgent | None: ...
     def fleet_managers(self, project_id: str, *, live_only: bool = True) -> list[FleetAgent]: ...
+    def manager_boards(self, project_id: str, *, open_only: bool = True) -> list[ManagerBoard]: ...
+    def board_managers(self, board_id: str) -> list[ManagerBoard]: ...
+    def projects_with_several_managers(self) -> list[str]: ...
+    def open_manager_boards(
+        self, first: ManagerBoard | None, added: ManagerBoard
+    ) -> list[ManagerBoard]: ...
+    def close_manager_board(self, project_id: str, name: str, at: datetime) -> bool: ...
+    def set_task_manager(self, task_id: str, manager: str) -> TeamTask: ...
     def end_fleet_agent(
         self, agent_id: str, *, exit_status: int | None = None, ended_by: EndedBy
     ) -> FleetAgent: ...
@@ -2345,6 +2456,7 @@ def _row_to_fleet_agent(row: sqlite3.Row) -> FleetAgent:
         first_prompt=row["first_prompt"],
         first_prompt_at=_maybe_dt(row["first_prompt_at"]),
         paused_at=_maybe_dt(row["paused_at"]),
+        manager=row["manager"],
     )
 
 
@@ -2620,6 +2732,22 @@ def _row_to_task(row: sqlite3.Row) -> TeamTask:
         created_by=row["created_by"],
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),
+        manager=row["manager"],
+    )
+
+
+def _row_to_manager_board(row: sqlite3.Row) -> ManagerBoard:
+    return ManagerBoard(
+        project_id=row["project_id"],
+        name=row["name"],
+        board_id=row["board_id"],
+        work=row["work"],
+        brief=row["brief"],
+        added_by=row["added_by"],
+        added_at=datetime.fromisoformat(row["added_at"]),
+        split_from=row["split_from"],
+        split_session=row["split_session"],
+        closed_at=_maybe_dt(row["closed_at"]),
     )
 
 
@@ -2669,6 +2797,7 @@ def _row_to_event(row: sqlite3.Row) -> TeamEvent:
         created_at=datetime.fromisoformat(row["created_at"]),
         actor=row["actor"],
         meta=json.loads(row["meta"]) if row["meta"] else None,
+        manager=row["manager"],
     )
 
 
@@ -3272,8 +3401,10 @@ class SqliteStore:
                 )
                 removed[table] = cursor.rowcount
             # The repository's cached profile (its root and remote) goes with it; not counted
-            # in ``removed``, which names the tables a purge reports.
+            # in ``removed``, which names the tables a purge reports. So do its managers' boards
+            # (MM1), whose briefs are a person's words.
             self._conn.execute("DELETE FROM repo_profile WHERE repo_id = ?", (project_id,))
+            self._conn.execute("DELETE FROM manager_board WHERE project_id = ?", (project_id,))
             # The tombstone: the transcripts outlive the rows, and the next sweep would read them
             # again. Written last, so the purge above does not delete it.
             self._conn.execute(
@@ -3491,6 +3622,8 @@ class SqliteStore:
                 self._conn.execute(f"DELETE FROM {table} WHERE {where}", params).rowcount
                 for table, where, params in keys
             )
+            # It starts again with one manager (MM1). Not counted, as it holds no work.
+            self._conn.execute("DELETE FROM manager_board WHERE project_id = ?", (project_id,))
         return removed
 
     def project_activity(self) -> dict[str, str]:
@@ -4208,7 +4341,7 @@ class SqliteStore:
         cursor = self._conn.execute(
             f"INSERT INTO team_task ({_TASK_COLUMNS}) "
             "VALUES (?, ?, (SELECT COALESCE(MAX(number), 0) + 1 FROM team_task "
-            "WHERE project_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "WHERE project_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT (project_id, key) DO NOTHING",
             (
                 task.id,
@@ -4225,6 +4358,7 @@ class SqliteStore:
                 self._canonical_session_id(task.created_by) if task.created_by else None,
                 task.created_at.isoformat(),
                 task.updated_at.isoformat(),
+                task.manager,
             ),
         )
         created = cursor.rowcount == 1
@@ -4295,16 +4429,24 @@ class SqliteStore:
             ).fetchall()
         return [_row_to_task(row) for row in rows]
 
-    def has_team_task_in(self, project_id: str, statuses: Collection[TaskStatus]) -> bool:
+    def has_team_task_in(
+        self,
+        project_id: str,
+        statuses: Collection[TaskStatus],
+        *,
+        managers: Collection[str] | None = None,
+    ) -> bool:
         """Whether the board holds a task in any of ``statuses``: one ``EXISTS`` on the
-        ``(project_id, status)`` index, never the board's every task read and decoded."""
+        ``(project_id, status)`` index, never the board's every task read and decoded.
+        ``managers``: on those managers' boards alone, as :meth:`next_task` narrows it."""
         wanted = sorted(statuses)
         if not wanted:
             return False
         marks = ", ".join("?" for _ in wanted)
         row = self._conn.execute(
-            f"SELECT EXISTS (SELECT 1 FROM team_task WHERE project_id = ? AND status IN ({marks}))",
-            (project_id, *wanted),
+            f"SELECT EXISTS (SELECT 1 FROM team_task WHERE project_id = ? AND status IN ({marks}) "
+            f"{_and_managers(managers)})",
+            (project_id, *wanted, *(managers or ())),
         ).fetchone()
         return bool(row[0])
 
@@ -4475,6 +4617,7 @@ class SqliteStore:
         status: TaskStatus = "todo",
         prefer: str | None = None,
         only: str | None = None,
+        managers: Collection[str] | None = None,
     ) -> TeamTask | None:
         """The oldest *ready* task in ``status`` a session of ``role`` could pick up.
 
@@ -4489,6 +4632,8 @@ class SqliteStore:
         ``prefer`` puts one task first in the order — the one a fleet agent was
         spawned for — under exactly the same status, role and readiness rules
         as every other candidate: one predicate, one query, not a copy of it.
+
+        ``managers`` narrows the pool to those managers' boards, and what says no manager.
         """
         clauses = ["project_id = ?", "status = ?"]
         params: list[str] = [project_id, status]
@@ -4498,6 +4643,9 @@ class SqliteStore:
         if only is not None:
             clauses.append("id = ?")
             params.append(only)
+        if managers is not None:
+            clauses.append(_and_managers(managers).removeprefix("AND "))
+            params.extend(managers)
         order = "ORDER BY id"
         if prefer is not None:
             order = "ORDER BY (id = ?) DESC, id"
@@ -5317,8 +5465,8 @@ class SqliteStore:
                 meta_value = {**meta_value, "session_id": event.session_id}
             cursor = self._conn.execute(
                 "INSERT INTO team_event (id, project_id, session_id, kind, text, "
-                "task_id, to_role, created_at, actor, meta) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "task_id, to_role, created_at, actor, meta, manager) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 _event_values(event),
             )
             stamped = {**meta_value, "seq": cursor.lastrowid}
@@ -5334,7 +5482,8 @@ class SqliteStore:
         """One ``team_event`` row in the caller's transaction, returned with its ``seq``."""
         cursor = self._conn.execute(
             "INSERT INTO team_event (id, project_id, session_id, kind, text, "
-            "task_id, to_role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "task_id, to_role, created_at, manager) VALUES (?, ?, ?, ?, ?, ?, ?, ?, "
+            "COALESCE(?, (SELECT manager FROM team_task WHERE id = ?)))",
             (
                 event.id,
                 event.project_id,
@@ -5344,6 +5493,8 @@ class SqliteStore:
                 event.task_id,
                 event.to_role,
                 event.created_at.isoformat(),
+                event.manager,
+                event.task_id,
             ),
         )
         return event.model_copy(update={"seq": cursor.lastrowid})
@@ -5533,7 +5684,8 @@ class SqliteStore:
             )
         cursor = self._conn.execute(
             "INSERT INTO team_event (id, project_id, session_id, kind, text, "
-            "task_id, to_role, created_at, actor, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "task_id, to_role, created_at, actor, meta, manager) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             _event_values(event),
         )
         self._commit()
@@ -5596,6 +5748,7 @@ class SqliteStore:
         task_id: str | None = None,
         to_role: str | None = None,
         exclude_kinds: Collection[str] = (),
+        managers: Collection[str] | None = None,
         limit: int = 30,
     ) -> list[TeamEvent]:
         """Matching events for ``team log``'s filters, oldest-first.
@@ -5636,6 +5789,9 @@ class SqliteStore:
             # comes back short on a board where the excluded kind is common.
             clauses.append(f"kind NOT IN ({', '.join('?' * len(exclude_kinds))})")
             params.extend(exclude_kinds)
+        if managers is not None:
+            clauses.append(_and_managers(managers).removeprefix("AND "))
+            params.extend(managers)
         paging = since_seq is not None
         rows = self._conn.execute(
             f"SELECT {_EVENT_COLUMNS} FROM team_event "
@@ -5654,6 +5810,7 @@ class SqliteStore:
         include_kinds: Collection[str] = (),
         exclude_actor: str | None = None,
         relevant: Relevance | None = None,
+        managers: Collection[str] | None = None,
         limit: int = 50,
     ) -> list[TeamEvent]:
         """A cursor page: the OLDEST ``limit`` events past ``seq``, oldest first.
@@ -5676,7 +5833,8 @@ class SqliteStore:
             "WHERE project_id = ? AND seq > ? "
             "AND (session_id IS NULL OR session_id != ?) "
             "AND (actor IS NULL OR actor != ?) "
-            f"{_and_not_kinds(exclude_kinds)}{_and_kinds(include_kinds)}{keep}ORDER BY seq LIMIT ?",
+            f"{_and_not_kinds(exclude_kinds)}{_and_kinds(include_kinds)}{_and_managers(managers)}"
+            f"{keep}ORDER BY seq LIMIT ?",
             (
                 project_id,
                 seq,
@@ -5684,6 +5842,7 @@ class SqliteStore:
                 exclude_actor or "",
                 *exclude_kinds,
                 *include_kinds,
+                *(managers or ()),
                 *kept,
                 limit,
             ),
@@ -5748,6 +5907,7 @@ class SqliteStore:
         *,
         exclude_kinds: Collection[str] = (),
         relevant: Relevance | None = None,
+        managers: Collection[str] | None = None,
         limit: int = 10,
     ) -> list[TeamEvent]:
         """A window: the NEWEST ``limit`` events, oldest first. ``exclude_kinds`` is left
@@ -5757,8 +5917,9 @@ class SqliteStore:
         keep, kept = _relevant_clause(relevant)
         rows = self._conn.execute(
             f"SELECT {_EVENT_COLUMNS} FROM team_event "
-            f"WHERE project_id = ? {_and_not_kinds(exclude_kinds)}{keep}ORDER BY seq DESC LIMIT ?",
-            (project_id, *exclude_kinds, *kept, limit),
+            f"WHERE project_id = ? {_and_not_kinds(exclude_kinds)}{_and_managers(managers)}{keep}"
+            "ORDER BY seq DESC LIMIT ?",
+            (project_id, *exclude_kinds, *(managers or ()), *kept, limit),
         ).fetchall()
         return [_row_to_event(row) for row in reversed(rows)]
 
@@ -6059,6 +6220,7 @@ class SqliteStore:
                 agent.first_prompt,
                 agent.first_prompt_at.isoformat() if agent.first_prompt_at else None,
                 agent.paused_at.isoformat() if agent.paused_at else None,
+                agent.manager,
                 *((unless_stopped,) if unless_stopped is not None else ()),
             ),
         )
@@ -7191,6 +7353,144 @@ class SqliteStore:
         ).fetchall()
         return [_row_to_bound_fleet_agent(row) for row in rows]
 
+    def last_fleet_agent_for_session(self, session_id: str) -> FleetAgent | None:
+        """The fleet row ``session_id`` runs in, or the newest it ran in: whose an exit is, said
+        once its row has ended (:meth:`fleet_agent_for_session` reads the live ones alone)."""
+        row = self._conn.execute(
+            f"SELECT {self._fleet_agent_read}, {_FLEET_AGENT_BINDING} FROM fleet_agent "
+            "WHERE session_id = ? ORDER BY ended_at IS NULL DESC, created_at DESC, id DESC LIMIT 1",
+            (session_id,),
+        ).fetchone()
+        if row is not None:
+            return _row_to_bound_fleet_agent(row)
+        return self.fleet_agent_for_session(session_id)
+
+    # --- several managers in one project (MM1) -------------------------------------------
+
+    def manager_boards(self, project_id: str, *, open_only: bool = True) -> list[ManagerBoard]:
+        """The project's manager boards, in the order they were added (``open_only``: those not
+        closed). None in a project whose only manager never had another."""
+        clause = " AND closed_at IS NULL" if open_only else ""
+        rows = self._conn.execute(
+            f"SELECT {_BOARD_COLUMNS} FROM manager_board "
+            f"WHERE project_id = ?{clause} ORDER BY added_at, rowid",
+            (project_id,),
+        ).fetchall()
+        return [_row_to_manager_board(row) for row in rows]
+
+    def board_managers(self, board_id: str) -> list[ManagerBoard]:
+        """The open manager boards kept on team board ``board_id``, of the projects that have
+        several: whose names the ``manager`` of a task or an event there may be. Empty for a
+        board where every project has one manager: nothing on it says whose it is."""
+        rows = self._conn.execute(
+            f"SELECT {_BOARD_COLUMNS} FROM manager_board AS mine "
+            "WHERE board_id = ? AND closed_at IS NULL AND (SELECT COUNT(*) FROM manager_board "
+            "WHERE project_id = mine.project_id AND closed_at IS NULL) > 1 "
+            "ORDER BY added_at, rowid",
+            (board_id,),
+        ).fetchall()
+        return [_row_to_manager_board(row) for row in rows]
+
+    def projects_with_several_managers(self) -> list[str]:
+        """The projects with more than one open manager board, by id."""
+        rows = self._conn.execute(
+            "SELECT project_id FROM manager_board WHERE closed_at IS NULL "
+            "GROUP BY project_id HAVING COUNT(*) > 1 ORDER BY project_id"
+        ).fetchall()
+        return [str(row["project_id"]) for row in rows]
+
+    def open_manager_boards(
+        self, first: ManagerBoard | None, added: ManagerBoard
+    ) -> list[ManagerBoard]:
+        """Open ``added``'s board beside the project's others, in one transaction, and return
+        those now open.
+
+        ``first``: the manager the project has had alone, whose board was never written down.
+        It is now, and with it (or, where one board was left open, with that one) goes all
+        that says no manager so far: every task, agent and event of the project becomes that
+        manager's. On a team board the project shares with others (a hub), those of its own
+        agents alone. A board opened again keeps what is on it."""
+        project_id = added.project_id
+        with self.transaction():
+            if first is not None:
+                self._put_manager_board(first)
+            alone = self.manager_boards(project_id)
+            if len(alone) == 1 and alone[0].name != added.name:
+                self._own_everything(alone[0])
+            self._put_manager_board(added)
+            return self.manager_boards(project_id)
+
+    def _put_manager_board(self, board: ManagerBoard) -> None:
+        self._conn.execute(
+            f"INSERT INTO manager_board ({_BOARD_COLUMNS}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) "
+            "ON CONFLICT (project_id, name) DO UPDATE SET closed_at = NULL, "
+            "board_id = excluded.board_id, work = COALESCE(excluded.work, work), "
+            "brief = COALESCE(excluded.brief, brief), "
+            "split_from = COALESCE(excluded.split_from, split_from), "
+            "split_session = COALESCE(excluded.split_session, split_session)",
+            (
+                board.project_id,
+                board.name,
+                board.board_id,
+                board.work,
+                board.brief,
+                board.added_by,
+                board.added_at.isoformat(),
+                board.split_from,
+                board.split_session,
+            ),
+        )
+
+    def _own_everything(self, board: ManagerBoard) -> None:
+        """Every row of ``board``'s project that says no manager becomes its manager's
+        (:meth:`open_manager_boards`)."""
+        self._conn.execute(
+            "UPDATE fleet_agent SET manager = ? WHERE project_id = ? AND manager IS NULL",
+            (board.name, board.project_id),
+        )
+        if board.board_id == board.project_id:
+            for table in ("team_task", "team_event"):
+                self._conn.execute(
+                    f"UPDATE {table} SET manager = ? WHERE project_id = ? AND manager IS NULL",
+                    (board.name, board.board_id),
+                )
+            return
+        sessions = "(SELECT session_id FROM fleet_agent WHERE project_id = ? "
+        sessions += "AND session_id IS NOT NULL)"
+        self._conn.execute(
+            "UPDATE team_task SET manager = ? WHERE project_id = ? AND manager IS NULL "
+            f"AND (created_by IN {sessions} OR claimed_by IN {sessions})",
+            (board.name, board.board_id, board.project_id, board.project_id),
+        )
+        self._conn.execute(
+            "UPDATE team_event SET manager = ? WHERE project_id = ? AND manager IS NULL "
+            f"AND session_id IN {sessions}",
+            (board.name, board.board_id, board.project_id),
+        )
+
+    def close_manager_board(self, project_id: str, name: str, at: datetime) -> bool:
+        """Close one manager's board: whether it was open. Its rows keep its name."""
+        cursor = self._conn.execute(
+            "UPDATE manager_board SET closed_at = ? "
+            "WHERE project_id = ? AND name = ? AND closed_at IS NULL",
+            (at.isoformat(), project_id, name),
+        )
+        self._commit()
+        return cursor.rowcount == 1
+
+    def set_task_manager(self, task_id: str, manager: str) -> TeamTask:
+        """Put a task on another board of its project: a manager's, or the project board."""
+        self._conn.execute(
+            "UPDATE team_task SET manager = ?, updated_at = ? WHERE id = ?",
+            (manager, _now_iso(), task_id),
+        )
+        self._commit()
+        task = self.get_task(task_id)
+        if task is None:
+            raise KeyError(task_id)
+        return task
+
     def end_fleet_agent(
         self, agent_id: str, *, exit_status: int | None = None, ended_by: EndedBy
     ) -> FleetAgent:
@@ -7859,6 +8159,7 @@ def _event_values(event: TeamEvent) -> tuple[object, ...]:
         event.created_at.isoformat(),
         event.actor,
         None if event.meta is None else json.dumps(event.meta, sort_keys=True),
+        event.manager,
     )
 
 
@@ -8119,6 +8420,17 @@ def _and_kinds(kinds: Collection[str]) -> str:
     """``AND kind IN (?, …) `` for a query that keeps ``kinds`` alone, or nothing; the caller
     hands ``*kinds`` to the query at that place."""
     return f"AND kind IN ({', '.join('?' * len(kinds))}) " if kinds else ""
+
+
+def _and_managers(managers: Collection[str] | None) -> str:
+    """``AND (manager IS NULL OR manager IN (?, …)) `` for a query that keeps what is on the
+    boards of ``managers`` (names, and the project board's), or nothing for ``None``; the caller
+    hands ``*managers`` to the query at that place. What says no manager is everyone's: written
+    by a release that knows one manager a project, or by an agent whose manager nothing says, it
+    is shown to all rather than to none (MM1)."""
+    if managers is None:
+        return ""
+    return f"AND (manager IS NULL OR manager IN ({', '.join('?' * len(managers))})) "
 
 
 def _and_not_kinds(kinds: Collection[str]) -> str:

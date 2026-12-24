@@ -2113,17 +2113,23 @@ def _needs_interrupted_item(
 # --- the board ----------------------------------------------------------------------------
 
 
-def is_needs_board_event(event: TeamEvent, *, author_role: str | None, manager_live: bool) -> bool:
+def is_needs_board_event(
+    event: TeamEvent, *, author_role: str | None, manager_live: bool, to_manager: bool = False
+) -> bool:
     """Whether a board event asks the HUMAN something, or reports to them (SPEC §4.4).
 
     On main the manager asks the human with ``note --kind question`` and no
     ``--to``, coders ask ``--to manager``, and the manager's final report is a
     ``result``. So: anything a manager asks or reports; a question addressed to
     the human, or to nobody; and a coder's question or result to a manager that
-    is not there to read it. The human's own writes are never items.
+    is not there to read it. The human's own writes are never items. ``to_manager``: it names
+    one of several managers, or all of them (MM1), whoever wrote it: the human's only while
+    none it names is there.
     """
     if event.session_id is None:
         return False
+    if to_manager:
+        return event.kind in ("question", "result") and not manager_live
     to = (event.to_role or "").strip().lower()
     manager_author = _needs_is_manager(author_role)
     if event.kind == "question":
@@ -2144,6 +2150,7 @@ def needs_from_board(
     stopped: datetime | None = None,
     own_board: bool = True,
     board: str | None = None,
+    seats: _Seats | None = None,
 ) -> list[NeedsItem]:
     """The board's open questions and results for the human (:func:`is_needs_board_event`).
 
@@ -2170,7 +2177,9 @@ def needs_from_board(
     reading manager. On a board several projects share, such a post is a card whatever the
     manager: which of them it woke is the writer's directory's to say, which the board does
     not record (review of #259, round 25, 7/10). ``board`` is the board ``events`` were read
-    on, which each item keeps (``NeedsItem.board``).
+    on, which each item keeps (``NeedsItem.board``). ``seats``: the project's several managers
+    (MM1), of which each event has its own to be judged by, in place of ``manager_live`` and
+    ``stopped``.
     """
     from aisquare.services.fleet import RECENTLY_ENDED
 
@@ -2195,15 +2204,20 @@ def needs_from_board(
             label = row.label if row is not None else own
             names = {n.strip().lower() for n in (label, own, role) if n and n.strip()}
             open_still = event.session_id not in moved_on and not names & addressed
+            live, gone, named = manager_live, stopped, False
+            if seats is not None:
+                live, gone, named = seats.needs_judged(event, row, board)
             taken = (row is not None or own_board) and (
-                manager_live
+                live
                 or (
                     event.kind == "result"
-                    and stopped is not None
-                    and event.created_at - stopped <= RECENTLY_ENDED
+                    and gone is not None
+                    and event.created_at - gone <= RECENTLY_ENDED
                 )
             )
-            if open_still and is_needs_board_event(event, author_role=role, manager_live=taken):
+            if open_still and is_needs_board_event(
+                event, author_role=role, manager_live=taken, to_manager=named
+            ):
                 items.append(
                     _needs_board_item(
                         event, project=project, row=row, author=label or role, board=board
@@ -2274,8 +2288,8 @@ def _needs_nudged(
     news on the board it reads (round 26, 4/11), which the caller asks of each item's
     board (:func:`_needs_scan_project`). A row whose
     session never registered (no aisquare hooks) takes nothing (review of #243, round 24,
-    5/8). A manager session no row holds, or a numbered seat (``manager-2``), is sent
-    nothing. On a board several projects share, as under ``AISQUARE_TEAM_HUB``, an item
+    5/8). A manager session no row holds is sent nothing. On a board several projects
+    share, as under ``AISQUARE_TEAM_HUB``, an item
     is the project's whose row posted it (:func:`_needs_board_once`): a post by a session
     no row holds is a card, more cards on a hub, never a silent stall
     (:func:`needs_from_board`). A manager that is down is its own project's either way,
@@ -2296,6 +2310,88 @@ def _needs_manager(rows: Sequence[FleetAgent]) -> FleetAgent | None:
     session judged an older row the nudge never picks (review of #243, round 24, 8/8)."""
     seats = [row for row in rows if row.is_manager]
     return max(seats, key=lambda row: (row.ended_at is None, row.created_at), default=None)
+
+
+class _Seats:
+    """The managers of one project's scan, each with whether it takes what its agents post
+    (:func:`_needs_nudged`): one, for every agent there, in a project with one; of several
+    (MM1), each agent's own, by its row's ``manager``."""
+
+    def __init__(
+        self, rows: Sequence[FleetAgent], statuses: list[FleetAgentStatus], now: datetime
+    ) -> None:
+        from aisquare.services import managers  # lazy: it opens on the store's module
+
+        self.first = _needs_manager(rows)
+        """The project's manager; of several, the newest live."""
+        by_name: dict[str, list[FleetAgent]] = {}
+        for row in rows:
+            name = managers.name_of(row)
+            if name is not None:
+                by_name.setdefault(name, []).append(row)
+        # Nothing on its rows says whose they are: one manager, whatever its rows are called.
+        several = any(row.manager is not None for seats in by_name.values() for row in seats)
+        self.named = {
+            name: found
+            for name, seats in by_name.items()
+            if several and (found := _needs_manager(seats)) is not None
+        }
+        self._live = {
+            row.id
+            for row in (self.first, *self.named.values())
+            if row is not None and _needs_nudged(row, statuses, now) is not None
+        }
+
+    @property
+    def needs_every(self) -> list[FleetAgent]:
+        """Every manager, each by its newest row."""
+        if self.named:
+            return list(self.named.values())
+        return [] if self.first is None else [self.first]
+
+    def needs_manager_of(self, agent: FleetAgent | None) -> FleetAgent | None:
+        """The manager of ``agent``."""
+        name = agent.manager if agent is not None else None
+        return self.first if name is None else self.named.get(name, self.first)
+
+    def needs_taker(self, agent: FleetAgent | None) -> FleetAgent | None:
+        """The manager of ``agent``, while it takes what its agents post."""
+        found = self.needs_manager_of(agent)
+        return found if found is not None and found.id in self._live else None
+
+    def needs_board_of(self, agent: FleetAgent | None) -> str | None:
+        """The board the manager of ``agent`` takes its agents' items on."""
+        from aisquare.services.fleet import _board_of_row
+
+        found = self.needs_taker(agent)
+        return None if found is None else _board_of_row(found)
+
+    def needs_judged(
+        self, event: TeamEvent, author: FleetAgent | None, board: str | None
+    ) -> tuple[bool, datetime | None, bool]:
+        """What ``needs_from_board`` judges one post on ``board`` by: whether a manager it is
+        for takes it, when that one stopped, and whether it names a manager other than its
+        writer's own (:func:`is_needs_board_event`'s ``to_manager``)."""
+        from aisquare.services import managers
+        from aisquare.services.fleet import _board_of_row
+
+        own = self.needs_manager_of(author)
+        asked = [own]
+        named = False
+        to = (event.to_role or "").strip().lower()
+        if len(self.named) > 1 and to:
+            by_word = {name.lower(): row for name, row in self.named.items()}
+            others = [row for row in self.named.values() if author is None or row.id != author.id]
+            if managers.to_every_manager(to):
+                asked, named = list(others), True
+            elif to in by_word and (author is None or by_word[to].id != author.id):
+                asked, named = [by_word[to]], True
+            if to == managers.MANAGER and author is not None and not author.is_manager:
+                asked, named = [own], True  # an agent's `manager` is its own
+        there = [row for row in asked if row is not None and _board_of_row(row) == board]
+        live = any(row.id in self._live for row in there)
+        ended = [row.ended_at for row in there if row.ended_at is not None]
+        return live, max(ended, default=None), named
 
 
 @dataclass(frozen=True)
@@ -2420,10 +2516,7 @@ def _needs_scan_project(
     )
     elsewhere = _needs_elsewhere(sources, rows, board_id, day, reads)
     days = [*board, *(e for _, read in elsewhere for e in read if e.kind in _NEEDS_FLEET_KINDS)]
-    manager = _needs_manager(rows)
-    taking = _needs_nudged(manager, statuses, now)
-    # The board the manager that takes its agents' items reads: it takes those on that board.
-    hears = None if taking is None else _board_of_row(taking)
+    seats = _Seats(rows, statuses, now)
     # Each board's questions and results, and their authors, judged on that board.
     asked = [(board_id, board), *elsewhere]
     sessions = {
@@ -2438,6 +2531,7 @@ def _needs_scan_project(
     tails: dict[str, TranscriptTail | None] = {}
     for status in statuses:
         tail = tails[status.agent.id] = _needs_tail_of(sources, status, reads)
+        taking = seats.needs_taker(status.agent)
         derived = needs_from_agent(
             status,
             tail,
@@ -2451,7 +2545,8 @@ def _needs_scan_project(
             manager_live=(
                 taking is not None
                 and taking.id != status.agent.id
-                and hears == _board_of_row(status.agent)
+                # The board the manager that takes its agents' items reads: it takes those there.
+                and seats.needs_board_of(status.agent) == _board_of_row(status.agent)
             ),
             accounts=accounts,
             hands_over=sources.hands_over,
@@ -2472,18 +2567,20 @@ def _needs_scan_project(
             days,
             project=project,
             now=now,
-            manager_board=hears,
+            manager_board=seats.needs_board_of,
             task_status=lambda ref: reads.needs_read(partial(sources.task_status, ref), "a task"),
         )
     )
-    if manager is None or manager.id not in reviving:
-        items.extend(_needs_manager_down(manager, days, project=project, now=now))
+    for manager in seats.needs_every:
+        if manager.id not in reviving:
+            items.extend(_needs_manager_down(manager, days, project=project, now=now))
     items.extend(
         _needs_fleet_down(statuses, project=project, now=now, first_seen=first_seen, seen=seen)
     )
     # A result to a manager that stopped is news only where it read: on another board no
     # manager took it, and it is still a card (review of #259, round 28, 4/10).
-    read_by = None if manager is None else _board_of_row(manager)
+    first = seats.first
+    read_by = None if first is None else _board_of_row(first)
     for on, read in asked:
         items.extend(
             needs_from_board(
@@ -2492,10 +2589,11 @@ def _needs_scan_project(
                 rows,
                 project=project,
                 now=now,
-                manager_live=hears == on,
-                stopped=manager.ended_at if manager is not None and read_by == on else None,
+                manager_live=seats.needs_board_of(first) == on,
+                stopped=first.ended_at if first is not None and read_by == on else None,
                 own_board=own and on == board_id,
                 board=on,
+                seats=seats if seats.named else None,
             )
         )
     posters = {row.session_id for row in rows if row.session_id}
@@ -2793,7 +2891,7 @@ def _needs_crashed(
     *,
     project: ProjectInfo,
     now: datetime,
-    manager_board: str | None,
+    manager_board: Callable[[FleetAgent], str | None],
     task_status: Callable[[str], str | None],
 ) -> list[NeedsItem]:
     """Agents that died with a failing exit status in the last hour, with nobody on it.
@@ -2804,10 +2902,10 @@ def _needs_crashed(
     nothing took the agent's place, and the exit it announced says so
     (``fleet.HANDOVER_FAILED``, read from the day's ``exits``). An agent whose task
     is closed (``task_status``) did its work; one the fleet woke a live manager for
-    (:func:`_needs_nudged`, which reads ``manager_board``, the board its exit went on) is
+    (:func:`_needs_nudged`, which reads ``manager_board``, of the row its exit was, the board
+    that exit went on) is
     the manager's; one that was restarted since — a newer row holds its label — was
-    handled. The ``manager`` row's own crash is ``manager_down``; a numbered seat's is a
-    crash like any agent's, which the fleet wakes the ``manager`` for. A manager that reads
+    handled. A manager's own crash is ``manager_down``. A manager that reads
     another board is not woken for it (``fleet.nudge_manager``): its crash is a card
     (review of #259, round 26, 4/11).
     """
@@ -2822,7 +2920,7 @@ def _needs_crashed(
             continue
         if row.paused_at is not None:
             continue  # `fleet pause` stopped it, to be resumed: no crash
-        if row.is_manager or _board_of_row(row) == manager_board:
+        if row.is_manager or _board_of_row(row) == manager_board(row):
             continue
         clean = row.exit_status in (0, None)
         abandoned = clean and _needs_handover_failed(_needs_exit_of(row, exits))
@@ -2900,9 +2998,8 @@ def _needs_manager_down(
     and on a shared board its crew may be another project's (round 22, 2/7). It goes when
     a manager is back, or its day is over.
 
-    ``manager`` is the row the fleet nudges (:func:`_needs_manager`): a numbered seat that
-    runs is woken for nothing, so it hid the ``manager``'s crash, reported nowhere (review
-    of #243, round 22, 5/7); one that ends is :func:`_needs_crashed`'s.
+    ``manager`` is the row the fleet nudges (:func:`_needs_manager`); of several (MM1), each in
+    turn (:class:`_Seats`): one that runs hides no other's crash (review of #243, round 22, 5/7).
     """
     from aisquare.services.fleet import RECENTLY_ENDED
 

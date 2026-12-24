@@ -491,7 +491,7 @@ def test_migrations_reach_the_current_schema_version() -> None:
     # usage reading (an agent's daily per-model quotas), v49 one priority order over every
     # agent's accounts (account_rank), v50 the agent of a usage session (usage_session.agent:
     # the opt-in share keeps Claude Code's alone)
-    assert version == SCHEMA_VERSION == 51
+    assert version == SCHEMA_VERSION == 52
 
 
 def test_a_v14_store_gains_nullable_persona_columns_through_the_persona_step() -> None:
@@ -2185,7 +2185,7 @@ def test_one_schema_is_mains_v32_with_the_persona_columns_and_the_rcs_v21_with_m
     fresh = _built(SCHEMA_VERSION)
     persona = _built(33)
 
-    assert SCHEMA_VERSION == 51
+    assert SCHEMA_VERSION == 52
     ours = _pr_113_steps()
     assert fresh == _built(43) | ours
     assert _built(43) == _built(42) | _ORIGIN_STEP
@@ -2302,7 +2302,7 @@ def test_every_store_in_the_wild_reaches_the_persona_step_with_its_rows(
     _schema_again, rows_again = _contents(db)
     version, shape, notnull = _persona_shape(db)
 
-    assert version == SCHEMA_VERSION == 51, label
+    assert version == SCHEMA_VERSION == 52, label
     assert shape == _built(SCHEMA_VERSION), label
     assert notnull == {"team_session": 0, "fleet_agent": 0}, label
     assert old_session is not None and old_session.persona == persona, label
@@ -2345,7 +2345,7 @@ def test_a_v47_stores_usage_reading_reaches_v48_and_reads_as_its_session_and_wee
         store.close()
     version, shape, _notnull = _persona_shape(db)
 
-    assert version == SCHEMA_VERSION == 51
+    assert version == SCHEMA_VERSION == 52
     assert shape == _built(SCHEMA_VERSION)
     assert _built(48) - _built(47) == {("column", "claude_usage.windows")}
     assert (old.session_percent, old.week_percent, old.token_fingerprint) == (12.0, 40.0, "fp")
@@ -2384,7 +2384,7 @@ def test_a_store_from_main_0_9_0_reaches_head_with_the_coding_agent_steps() -> N
 
     version, shape, _notnull = _persona_shape(db)
     assert (version, missing) == (SCHEMA_VERSION, [])
-    assert SCHEMA_VERSION == 51
+    assert SCHEMA_VERSION == 52
     assert shape == _built(SCHEMA_VERSION), "not the schema a fresh store has"
     assert shape >= _PARENT_COLUMNS | _BRIEF_STEP | _USAGE_STATS_STEP | _MAINS_092 | _pr_113_steps()
     assert after == before, "a row the store held changed on a column it had"
@@ -2433,7 +2433,7 @@ def test_a_store_from_main_0_9_1_reaches_head_with_the_coding_agent_steps() -> N
 
     version, shape, _notnull = _persona_shape(db)
     assert (version, missing) == (SCHEMA_VERSION, [])
-    assert SCHEMA_VERSION == 51
+    assert SCHEMA_VERSION == 52
     assert shape == _built(SCHEMA_VERSION), "not the schema a fresh store has"
     assert shape >= _PARENT_COLUMNS | _BRIEF_STEP | _USAGE_STATS_STEP | _MAINS_092 | _pr_113_steps()
     assert after == before, "a row the store held changed on a column it had"
@@ -2482,7 +2482,7 @@ def test_a_store_from_main_0_9_2_reaches_head_with_the_coding_agent_steps() -> N
 
     version, shape, _notnull = _persona_shape(db)
     assert (version, missing) == (SCHEMA_VERSION, [])
-    assert SCHEMA_VERSION == 51
+    assert SCHEMA_VERSION == 52
     assert shape == _built(SCHEMA_VERSION), "not the schema a fresh store has"
     assert shape >= _PARENT_COLUMNS | _BRIEF_STEP | _USAGE_STATS_STEP | _MAINS_092 | _pr_113_steps()
     assert after == before, "a row the store held changed on a column it had"
@@ -2614,7 +2614,7 @@ def test_a_fresh_store_is_built_with_the_persona_step() -> None:
     open_store().close()
     version, shape, notnull = _persona_shape(_db_path())
 
-    assert version == SCHEMA_VERSION == 51
+    assert version == SCHEMA_VERSION == 52
     assert shape == _built(SCHEMA_VERSION)
     assert {("column", "team_session.persona"), ("column", "fleet_agent.persona")} <= shape
     assert notnull == {"team_session": 0, "fleet_agent": 0}
@@ -2700,7 +2700,7 @@ def test_the_two_v34_steps_are_v34_and_v35_each_idempotent() -> None:
     Run twice on one store, each leaves what it left once."""
     from aisquare.core.store import _MIGRATIONS, _PRODUCTS, _Products, _run_step
 
-    assert SCHEMA_VERSION == len(_MIGRATIONS) == 51
+    assert SCHEMA_VERSION == len(_MIGRATIONS) == 52
     assert _MIGRATIONS[33] == ""
     assert _PRODUCTS[33] == _Products(columns=(("fleet_agent", "ended_by", "TEXT"),))
     assert _PRODUCTS[34] == _Products(
@@ -2887,7 +2887,7 @@ def test_the_first_prompt_step_is_v36_past_mains_two_and_idempotent() -> None:
     it left once."""
     from aisquare.core.store import _MIGRATIONS, _PRODUCTS, _Products, _run_step
 
-    assert SCHEMA_VERSION == len(_MIGRATIONS) == 51  # #113's v44 to v50 follow main's v43
+    assert SCHEMA_VERSION == len(_MIGRATIONS) == 52  # #113's v44 to v50 follow main's v43
     assert _MIGRATIONS[35] == ""
     assert _PRODUCTS[33] == _Products(columns=(("fleet_agent", "ended_by", "TEXT"),))
     assert _PRODUCTS[35] == _Products(
@@ -2925,7 +2925,7 @@ def test_the_event_actor_step_is_v37_past_the_first_prompt_and_idempotent() -> N
     left once."""
     from aisquare.core.store import _MIGRATIONS, _PRODUCTS, _Products, _run_step
 
-    assert SCHEMA_VERSION == len(_MIGRATIONS) == 51  # #113's v44 to v50 follow main's v43
+    assert SCHEMA_VERSION == len(_MIGRATIONS) == 52  # #113's v44 to v50 follow main's v43
     assert _MIGRATIONS[36] == ""
     assert _PRODUCTS[36] == _Products(
         columns=(("team_event", "actor", "TEXT"), ("team_event", "meta", "TEXT"))
@@ -2957,7 +2957,7 @@ def test_the_parent_step_is_v38_past_the_event_actor_and_idempotent() -> None:
     leaves what it left once."""
     from aisquare.core.store import _MIGRATIONS, _PRODUCTS, _Products, _run_step
 
-    assert SCHEMA_VERSION == len(_MIGRATIONS) == 51  # #113's v44 to v50 follow main's v43
+    assert SCHEMA_VERSION == len(_MIGRATIONS) == 52  # #113's v44 to v50 follow main's v43
     assert _MIGRATIONS[37] == ""
     assert _PRODUCTS[37] == _Products(
         columns=(
@@ -3168,7 +3168,7 @@ def test_the_brief_step_is_v39_and_idempotent() -> None:
     leaves what it left once."""
     from aisquare.core.store import _MIGRATIONS, _PRODUCTS, _Products, _run_step
 
-    assert SCHEMA_VERSION == len(_MIGRATIONS) == 51  # 0.9.2's v41-v43 and #113's v44-v50 follow it
+    assert SCHEMA_VERSION == len(_MIGRATIONS) == 52  # 0.9.2's v41-v43 and #113's v44-v50 follow it
     assert _PRODUCTS[38] == _Products(("brief", "brief_number"))
     conn = sqlite3.connect(":memory:")
     try:
@@ -3341,7 +3341,7 @@ def test_the_usage_stats_step_is_v40_and_idempotent() -> None:
     twice on one store, it leaves what it left once; a fresh store has all of it."""
     from aisquare.core.store import _MIGRATIONS, _PRODUCTS, _Products, _run_step
 
-    assert SCHEMA_VERSION == len(_MIGRATIONS) == 51  # 0.9.2's v41-v43 and #113's v44-v50 follow it
+    assert SCHEMA_VERSION == len(_MIGRATIONS) == 52  # 0.9.2's v41-v43 and #113's v44-v50 follow it
     assert _PRODUCTS[39] == _Products(
         ("repo_profile", "feature_use", "usage_turn_recorded"),
         (
@@ -3448,7 +3448,7 @@ def test_the_pause_step_is_v42_and_idempotent() -> None:
     left once; a fresh store has it."""
     from aisquare.core.store import _MIGRATIONS, _PRODUCTS, _Products, _run_step
 
-    assert SCHEMA_VERSION == len(_MIGRATIONS) == 51  # #113's v44 to v50 follow main's v43
+    assert SCHEMA_VERSION == len(_MIGRATIONS) == 52  # #113's v44 to v50 follow main's v43
     assert _MIGRATIONS[41] == ""
     assert _PRODUCTS[41] == _Products(columns=(("fleet_agent", "paused_at", "TEXT"),))
     conn = sqlite3.connect(":memory:")
@@ -3493,8 +3493,9 @@ def test_a_store_at_the_v40_schema_gains_the_pause_step_and_keeps_every_row() ->
     assert rows["PRAGMA user_version"] == [(SCHEMA_VERSION,)]
     # The columns past v40 are 0.9.2's ``paused_at`` (v42), then #113's ``agent`` (v44),
     # which its backfill says of a row started as ``claude``.
-    assert [row[:-2] for row in rows["fleet_agent"]] == before, "every column it had, unchanged"
-    assert [row[-2:] for row in rows["fleet_agent"]] == [(None, "claude-code")]
+    # And v52's ``manager``, which a project with one manager leaves NULL.
+    assert [row[:-3] for row in rows["fleet_agent"]] == before, "every column it had, unchanged"
+    assert [row[-3:] for row in rows["fleet_agent"]] == [(None, "claude-code", None)]
     open_store().close()
     assert _contents(db) == (schema, rows), "a second open changes nothing"
 
@@ -3505,7 +3506,7 @@ def test_the_origin_step_is_v43_and_idempotent() -> None:
     a fresh store has it."""
     from aisquare.core.store import _MIGRATIONS, _PRODUCTS, _Products, _run_step
 
-    assert SCHEMA_VERSION == len(_MIGRATIONS) == 51  # #113's v44 to v50 follow main's v43
+    assert SCHEMA_VERSION == len(_MIGRATIONS) == 52  # #113's v44 to v50 follow main's v43
     assert _MIGRATIONS[42] == ""
     assert _PRODUCTS[42] == _Products(columns=(("metric", "origin", "TEXT"),))
     conn = sqlite3.connect(":memory:")
@@ -3578,7 +3579,7 @@ def test_a_store_at_the_v40_schema_reaches_the_schema_a_fresh_store_has() -> Non
     open_store().close()
     schema, rows = _contents(db)
 
-    assert rows["PRAGMA user_version"] == [(SCHEMA_VERSION,)] == [(51,)]
+    assert rows["PRAGMA user_version"] == [(SCHEMA_VERSION,)] == [(52,)]
     assert schema == _fresh_schema(), "a migrated v40 store is not a fresh store's schema"
 
 
@@ -3606,7 +3607,7 @@ def test_a_store_at_456s_v41_gains_the_pause_step_and_keeps_its_codename_aliases
     assert rows["PRAGMA user_version"] == [(SCHEMA_VERSION,)]
     assert rows["project_codename_alias"] == before["project_codename_alias"]
     # Past v41: 0.9.2's ``paused_at`` (v42), then #113's ``agent`` (v44).
-    assert [row[:-2] for row in rows["fleet_agent"]] == before["fleet_agent"]
+    assert [row[:-3] for row in rows["fleet_agent"]] == before["fleet_agent"]
     assert agent is not None and agent.paused_at is None and agent.ended_by == "stopped"
     assert found == ["prj_used"], "the alias still names its project"
     assert schema == _fresh_schema()
@@ -5412,10 +5413,11 @@ def test_a_fleet_row_is_read_as_the_columns_it_is_written_with_whatever_follows_
     read = store_module._read_list(later, {"board": "COALESCE(board, project_id)"})
     # #113's ``agent``, 0.8.2's ``persona`` (v33), #274's ``ended_by`` (v34), #295's first
     # message's two (v36) and 0.9.2's ``paused_at`` (v42) are the columns after it now,
-    # appended as the branch merged 0.8.1, 0.8.2, #274, #295 and 0.9.2, each read as written.
+    # appended as the branch merged 0.8.1, 0.8.2, #274, #295 and 0.9.2, each read as written,
+    # and MM1's ``manager`` (v52).
     assert read.endswith(
         ", COALESCE(board, project_id) AS board, agent, persona, ended_by, first_prompt, "
-        "first_prompt_at, paused_at, later"
+        "first_prompt_at, paused_at, manager, later"
     ), read
 
     cursor = store._conn.execute(  # type: ignore[attr-defined]

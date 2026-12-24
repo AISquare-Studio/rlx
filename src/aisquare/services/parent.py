@@ -45,6 +45,7 @@ from typing import Any
 from aisquare.core import program as prog
 from aisquare.core.store import ContextStore, GroupSettings
 from aisquare.models import ProjectGroup, ProjectInfo, TeamEvent
+from aisquare.services import managers
 
 DEFAULT_KINDS: tuple[str, ...] = ("question", "task_blocked", "result", "linked")
 """What routes up by default. ``question`` is a question to the manager, to the parent, or
@@ -210,13 +211,15 @@ def route_up(store: ContextStore, event: TeamEvent) -> list[str]:
         if not urgent and last and now - datetime.fromisoformat(str(last)) < ROUTE_WINDOW:
             store.set_meta(key, json.dumps({"at": last, "folded": folded + 1}))
         elif member is not None:
+            to = _whose(store, event, parent.project.id)
             team_service._emit(
                 store,
                 parent.project.id,
                 "routed",
                 routed_text(store, event, member, folded),
-                to_role="manager",
-                meta={"from": event.project_id, "seq": event.seq, "kind": event.kind},
+                to_role=to.to_role,
+                meta={"from": event.project_id, "seq": event.seq, "kind": event.kind, **to.meta},
+                manager=to.manager,
             )
             store.set_meta(key, json.dumps({"at": now.isoformat(), "folded": 0}))
             wake.append(parent.project.id)
@@ -245,6 +248,17 @@ def route_up(store: ContextStore, event: TeamEvent) -> list[str]:
                 store.set_meta(f"linked_all_done:{origin[0]}", _now().isoformat())
                 wake.append(origin[1])
     return wake
+
+
+def _whose(store: ContextStore, event: TeamEvent, parent_id: str) -> managers.Address:
+    """Whom a routed ``event`` is for among the parent's managers: the one whose task it was
+    delegated from, else all that have work (``services.managers``)."""
+    if event.task_id is not None:
+        origin = store.task_origins(event.project_id).get(event.task_id)
+        task = store.get_task(origin[0]) if origin is not None else None
+        if task is not None and task.manager not in (None, managers.PROJECT_BOARD):
+            return managers.for_one(task.manager)
+    return managers.no_ones(store, parent_id)
 
 
 def _all_done(store: ContextStore, origin_task_id: str) -> bool:

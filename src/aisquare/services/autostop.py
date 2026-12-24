@@ -100,6 +100,7 @@ from aisquare.models import (
     TeamSession,
     TeamTask,
 )
+from aisquare.services import managers
 from aisquare.services.captain import screen
 
 ACTOR = "auto-stop"
@@ -196,11 +197,15 @@ def _first_past(
     cursor: int,
     relevant: Relevance,
     said: Callable[[TeamEvent], str | None],
+    reads: tuple[str, ...] | None = None,
 ) -> str | None:
     """What ``said`` says of the first line past ``cursor`` it says anything of, among those
-    ``relevant`` keeps, paging to the board's end."""
+    ``relevant`` keeps, on the boards of ``reads`` (``managers.Seat.reads``), paging to the
+    board's end."""
     while True:
-        page = store.events_since(board, cursor, relevant=relevant, limit=_WAKE_PAGE)
+        page = store.events_since(
+            board, cursor, relevant=relevant, managers=reads, limit=_WAKE_PAGE
+        )
         for event in page:
             why = said(event)
             if why is not None:
@@ -291,6 +296,7 @@ def finished(
         else:
             return keep("it has written no result since it was spawned")
     label, roles = _called(agent)
+    seat = managers.seat_of(store, agent.session_id, row=agent)
     # Only the lines addressed to it, asked of the query itself (AS2), as :func:`waiting_for`
     # asks for what wakes it: the oldest of them past its cursor, however far behind it sits.
     # The oldest 200 lines past the cursor were read before: a line to it behind them was
@@ -305,10 +311,12 @@ def finished(
             if _is_to(event, label, roles)
             else None
         ),
+        seat.reads if seat is not None else None,
     )
     if unread is not None:
         return keep(unread)
-    if agent.task_id is None and own is None and _queued(store, session.project_id, role):
+    pool = seat.works if seat is not None else None
+    if agent.task_id is None and own is None and _queued(store, session.project_id, role, pool):
         return keep(f"a task is queued that a {role} would take")
     return Verdict(agent, reason, None, tuple(dict.fromkeys(kept)))
 
@@ -344,14 +352,17 @@ def _handed_off(
     return None
 
 
-def _queued(store: ContextStore, project_id: str, role: str) -> bool:
+def _queued(
+    store: ContextStore, project_id: str, role: str, pool: tuple[str, ...] | None = None
+) -> bool:
     """Whether ``task next`` would hand a task-less ``role`` something: the review pool for a
-    checking role, its role's ready tasks for any other."""
+    checking role, its role's ready tasks for any other; on the boards of ``pool``
+    (``managers.Seat.works``)."""
     if role in _REVIEW_ROLES:
-        return store.next_task(project_id, status="review") is not None
+        return store.next_task(project_id, status="review", managers=pool) is not None
     if role == "validator":
         return False  # it gates once, when it is spawned
-    return store.next_task(project_id, role=role) is not None
+    return store.next_task(project_id, role=role, managers=pool) is not None
 
 
 def pane_refusal(agent: FleetAgent, lines: Sequence[str] | None = None) -> str | None:
@@ -632,6 +643,8 @@ class _Ears:
     roles: frozenset[str]
     kept: frozenset[str]
     since: datetime
+    reads: tuple[str, ...] | None = None
+    """The boards it reads, of one of several managers (``managers.Seat.reads``)."""
 
     @property
     def relevant(self) -> Relevance:
@@ -647,6 +660,8 @@ class _Ears:
         before its park, is never one: :func:`wake_for` asks one line of every parked
         agent's ears, whichever board each reads (AS2)."""
         if event.project_id != self.session.project_id or event.seq <= self.session.cursor:
+            return None
+        if None not in (self.reads, event.manager) and event.manager not in (self.reads or ()):
             return None
         if _is_to(event, self.label, self.roles):
             return f"a {event.kind} addressed to it (#{event.seq})"
@@ -675,12 +690,14 @@ def _ears(store: ContextStore, agent: FleetAgent) -> _Ears | None:
     except ValueError:
         since = agent.ended_at or agent.created_at
     label, roles = _called(agent)
+    seat = managers.seat_of(store, agent.session_id, row=agent)
     return _Ears(
         session=session,
         label=label,
         roles=roles,
         kept=frozenset(each for each in park.get("tasks") or () if isinstance(each, str)),
         since=since,
+        reads=seat.reads if seat is not None else None,
     )
 
 
@@ -698,7 +715,9 @@ def waiting_for(store: ContextStore, agent: FleetAgent) -> str | None:
     if ears is None:
         return None
     session = ears.session
-    return _first_past(store, session.project_id, session.cursor, ears.relevant, ears.hears)
+    return _first_past(
+        store, session.project_id, session.cursor, ears.relevant, ears.hears, ears.reads
+    )
 
 
 _Due = tuple[FleetAgent, str, ProjectInfo | None]

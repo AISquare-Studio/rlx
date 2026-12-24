@@ -198,7 +198,7 @@ def _refusals(project: ProjectInfo, monkeypatch: pytest.MonkeyPatch) -> dict[str
         patched.setattr(experimental, "captain_enabled", lambda: False)
         patched.setattr(experimental, "captain_role", lambda role: role == "captain")
         patched.setattr(fleet_service, "is_the_captains_row", lambda agent: True)
-        patched.setattr(fleet_service, "_fixed_label", lambda role, label: None)
+        patched.setattr(fleet_service, "_fixed_label", lambda role, label, **_: None)
         for name, build in builds.items():
             with program.at_a_shell():
                 shell = _refusal(build)

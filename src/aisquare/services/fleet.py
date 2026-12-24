@@ -176,6 +176,7 @@ from aisquare.services import (
     handoff,
     install_route,
     manager_seat,
+    managers,
     model_memory,
     pane_idle,
     quit_words,
@@ -2124,19 +2125,52 @@ def label_from_text(text: str, role: str) -> str:
     return label
 
 
+def _its_manager(agent: FleetAgent) -> str | None:
+    """Whose agent the one that replaces ``agent``, or is forked from it, is (MM1): the manager
+    its row says, or, for a manager itself, the name it goes by. ``None`` in a project whose one
+    manager is called ``manager``: nothing says it there."""
+    if agent.manager is not None or not agent.is_manager or agent.label == MANAGER_LABEL:
+        return agent.manager
+    return agent.label
+
+
+def stopped_for_good(agent: FleetAgent) -> bool:
+    """Whether ``agent`` ended on a person's or rlx's stop and is not to come back by itself: not
+    one that died, crashed or is paused."""
+    return agent.ended_at is not None and agent.ended_by == "stopped" and not _paused_row(agent)
+
+
+def _keep_its_board_open(project: ProjectInfo, name: str) -> None:
+    """Open the board of the manager ``name`` again, where it was closed (``managers.settle``)
+    and the project still has another: it is started again, so it is one of several once more."""
+    with store_session() as store:
+        boards = store.manager_boards(project.id, open_only=False)
+        mine = next((one for one in boards if one.name == name), None)
+        if mine is None or mine.closed_at is None:
+            return
+        if any(one.closed_at is None for one in boards):
+            store.open_manager_boards(None, mine.model_copy(update={"closed_at": None}))
+
+
 def relabel_refusal(agent: FleetAgent) -> str | None:
     """Why ``agent`` cannot be renamed (:func:`relabel`), or ``None`` when it can — what the
     sidebar asks before it offers a rename, with no store read.
 
-    The manager and the captain run under the one label their role has (:func:`_fixed_label`),
-    which the fleet and the board find them by. An ended agent runs nothing a name could
+    A manager runs under the name it was started with, and the captain under the one label its
+    role has (:func:`_fixed_label`), which the fleet and the board find them by. An ended
+    agent runs nothing a name could
     follow: its label is the next spawn's to take. A paused one (:func:`_paused_row`) runs
     nothing either, and keeps its label for ``fleet resume``, which brings it back under it:
     resumed, it is renamed as any running agent is."""
-    if agent.is_manager or agent.label == MANAGER_LABEL:
+    if agent.label == MANAGER_LABEL:
         return (
             f"the manager is always labelled {MANAGER_LABEL!r} — the fleet and the board find "
             "it by that name, so it is not renamed"
+        )
+    if agent.is_manager:
+        return (
+            f"{agent.label} is a manager — its tasks and agents are found by that name, so it is "
+            "not renamed"
         )
     if agent.role == CAPTAIN_ROLE or is_the_captains_row(agent):
         return (
@@ -2388,8 +2422,10 @@ def _the_captains_environment(project: ProjectInfo) -> list[str]:
     return brain.launch_args(project.root)
 
 
-def _fixed_label(role: str, wanted: str | None) -> str | None:
+def _fixed_label(role: str, wanted: str | None, *, manager: str | None = None) -> str | None:
     """The one label ``role`` may run under, the manager's or the captain's, else ``None``.
+    ``manager``: the name a manager of its own name goes by (:func:`_its_manager`), which is
+    then its label.
 
     The rules :func:`next_label` applies before it asks who holds a label: ``wanted`` must
     be a label, and a reserved one belongs to its role. Asked on their own by a fork, whose
@@ -2413,7 +2449,7 @@ def _fixed_label(role: str, wanted: str | None) -> str | None:
     if wanted == MANAGER_LABEL and role != "manager":
         raise FleetError(f"the label {MANAGER_LABEL!r} is reserved for the manager role")
     if role == "manager":
-        return MANAGER_LABEL
+        return manager or MANAGER_LABEL
     if not experimental.captain_enabled():
         return None  # off, `captain` is a label like any other, as on main (#240, R1-F1)
     if wanted == CAPTAIN_LABEL and role != CAPTAIN_ROLE:
@@ -2440,6 +2476,7 @@ def next_label(
     held: Collection[str] = (),
     trees: Path | None = None,
     replaces: str | None = None,
+    manager: str | None = None,
 ) -> str:
     """The label a new agent gets: the asked one, or ``<role>-<task>`` / ``<role>-<n>``,
     suffixed ``-2``, ``-3`` while a LIVE or PAUSED agent already holds it (§5.7) — or one
@@ -2459,8 +2496,9 @@ def next_label(
     an agent with none of its own yet): a label whose tree there a live or paused agent works
     in is held too. That agent was relabelled (:func:`relabel`), which moves no tree, and its
     tree keeps the label it was spawned under, which no other agent may start in.
+    ``manager`` as for :func:`_fixed_label`.
     """
-    fixed = _fixed_label(role, wanted)
+    fixed = _fixed_label(role, wanted, manager=manager)
     if fixed is not None:
         return fixed
 
@@ -6309,8 +6347,13 @@ def spawn(
     running: model_memory.Running | None = None,
     picks: bool = True,
     press: PersonsPress | None = None,
+    manager: str | None = None,
 ) -> SpawnReceipt:
     """Start an agent for ``project`` in the fleet's tmux server and record it.
+
+    ``manager`` is whose agent it is, of several managers (MM1), and for a manager the name it
+    goes by, which is its label: what a replacement and a fork carry on from the row they come
+    from (:func:`_its_manager`). ``None``: the store says whose, by who starts it.
 
     THE FIRST MESSAGE (P0-W1a, #122) is ``prompt``, and with ``task_id`` and ``kickoff`` a
     kickoff before it that names the task as the agent's ASSIGNED TO YOU block does
@@ -6857,8 +6900,14 @@ def spawn(
     if role == "manager":
         # The record's role, not the row's: a manager row set to `coder` was no manager
         # to this guard, and a second started beside it (review r9 of #113, finding 9).
+        # Of several (MM1) each is one: only another of its own name is a second.
         existing = next(
-            (placement.row for placement in standing if placement.agent.role == "manager"),
+            (
+                placement.row
+                for placement in standing
+                if placement.agent.role == "manager"
+                and (manager is None or placement.agent.label == manager)
+            ),
             None,
         )
         if existing is not None:
@@ -6872,7 +6921,14 @@ def spawn(
         # A paused manager is the project's manager still: its label is fixed, so a second
         # one took it, and `fleet resume` then found the label started again and left the
         # paused one with its claims parked for good. Its own resume replaces it.
-        paused = next((a for a in _paused_heads(rows).values() if a.is_manager), None)
+        paused = next(
+            (
+                a
+                for a in _paused_heads(rows).values()
+                if a.is_manager and (manager is None or a.label == manager)
+            ),
+            None,
+        )
         if paused is not None and paused.id != replaces:
             raise FleetError(
                 f"{_name(project)}'s manager is paused ({paused.id}) — "
@@ -6939,6 +6995,7 @@ def spawn(
                 held=held,
                 trees=trees,
                 replaces=replaces,
+                manager=manager,
             )
             if label is not None and picked != label and role != "manager":
                 why = _why_held(store, project, label, trees, replaces)
@@ -7758,7 +7815,10 @@ def spawn(
             persona=chosen_persona,
             first_prompt="pending" if first is not None else None,
             first_prompt_at=_now() if first is not None else None,
+            manager=manager,
         )
+        if role == "manager" and manager is not None:
+            _keep_its_board_open(project, manager)
         try:
             stored = _record(
                 fleet_agent,
@@ -9285,6 +9345,8 @@ def _relabel(
     the tree it made.
     """
     if agent.role == "manager":
+        if agent.manager is not None:
+            raise FleetError(f"{_name(project)} already has a manager called {agent.label}")
         raise FleetError(f"{_name(project)} already has a manager — one per project")
     if experimental.captain_role(agent.role):
         raise FleetError("the home already has a captain — one per home")
@@ -9713,6 +9775,9 @@ class Hold:
     while rlx was over the person's limit. A retry reads power saver again, never the hold
     alone; the person's own spawn is never held by it, and turning power saver off releases
     it (:func:`release_power_saver_holds`)."""
+    managers: tuple[str, ...] | None = None
+    """Of several managers (MM1), those whose spawn it held, by name; empty, where nothing says
+    whose: every one's. ``None`` in a project with one, and in a hold an older release wrote."""
 
     @property
     def kind(self) -> str:
@@ -9727,6 +9792,7 @@ class Hold:
                 "signal": self.signal,
                 "project": self.project_name,
                 "kind": self.kind,
+                **({} if self.managers is None else {"managers": list(self.managers)}),
             }
         )
 
@@ -9758,6 +9824,7 @@ class Hold:
             name = said.get("project")
             burst = said.get("kind") == "burst"
             saver = said.get("kind") == HOLD_POWER_SAVER
+            whose = said.get("managers")
         except (ValueError, KeyError, TypeError, AttributeError):
             return None
         if held_at.utcoffset() is None or until.utcoffset() is None:
@@ -9772,7 +9839,8 @@ class Hold:
             return None
         name = name if isinstance(name, str) else ""
         until = min(until, held_at + HELD_SPAWN_WAIT, _now() + HELD_SPAWN_WAIT)
-        return cls(project_id, held_at, until, signal, name, burst=burst, saver=saver)
+        asked = tuple(map(str, whose)) if isinstance(whose, list) else None
+        return cls(project_id, held_at, until, signal, name, burst, saver, asked)
 
 
 def holds() -> list[Hold]:
@@ -10316,6 +10384,7 @@ def _hold_project(store: ContextStore, fresh: Hold, *, live: int, floor: int) ->
     wakes the manager when it frees up."""
     text = store.get_meta(_BUSY_HOLD_META + fresh.project_id)
     kept = Hold.from_meta(fresh.project_id, text) if text else None
+    fresh = replace(fresh, managers=_whose_spawn(store, fresh.project_id))
     if (
         kept is not None
         and kept.kind == fresh.kind
@@ -10323,6 +10392,13 @@ def _hold_project(store: ContextStore, fresh: Hold, *, live: int, floor: int) ->
         <= fresh.held_at
         < kept.until  # one begun "later" than a race's skew (a clock set back): replaced
     ):
+        if fresh.managers is None or fresh.managers == kept.managers:
+            return kept
+        # Another of several managers held by it: it is told too when the hold frees up.
+        both = (*(kept.managers or ()), *fresh.managers)
+        whose = tuple(dict.fromkeys(both)) if kept.managers and fresh.managers else ()
+        kept = replace(kept, managers=whose)
+        store.set_meta(_BUSY_HOLD_META + fresh.project_id, kept.as_meta())
         return kept
     store.set_meta(_BUSY_HOLD_META + fresh.project_id, fresh.as_meta())
     _log_admission(
@@ -10336,6 +10412,18 @@ def _hold_project(store: ContextStore, fresh: Hold, *, live: int, floor: int) ->
         },
     )
     return fresh
+
+
+def _whose_spawn(store: ContextStore, project_id: str) -> tuple[str, ...] | None:
+    """Of the project's several managers, the one this process spawns for, by the row it runs
+    as; empty where nothing says; ``None`` in a project with one (:attr:`Hold.managers`)."""
+    if len(store.manager_boards(project_id)) < 2:
+        return None
+    own = orchestrator.env_fleet_agent()
+    row = store.get_fleet_agent(own) if own is not None else None
+    if row is None or row.project_id != project_id or row.manager is None:
+        return ()
+    return (row.manager,)
 
 
 def _busy_floor(config: FleetSettings) -> int:
@@ -11765,6 +11853,7 @@ def _first_prompt_unsent(agent: FleetAgent, why: str) -> bool:
                 "prompt_unsent",
                 f"{agent.label}: first prompt not taken — {why}",
                 session_id=agent.session_id,
+                manager=agent.manager,
                 meta={manager_seat.EVENT_PROJECT: agent.project_id},
             )
     except Exception:
@@ -17930,6 +18019,7 @@ def switch(
             "switched",
             f"{label} moved from {from_name} to {to_name}{why} — {how}",
             session_id=receipt.agent.session_id,
+            manager=receipt.agent.manager,
         )
     return SwitchReceipt(
         stopped=stopped,
@@ -18354,6 +18444,7 @@ def _respawn(
         ack_wait=ack_wait,
         account_pinned=account_pinned,
         replaces=replaces,
+        manager=_its_manager(agent),
         # What it runs now, over the recorded launch: a `/model` made since is kept.
         running=_running(agent, session),
         model=model,
@@ -18790,7 +18881,7 @@ def _refuse_a_replay_spawn_refuses(project: ProjectInfo, agent: FleetAgent, role
     """
     keep = "nothing was stopped: stop it and spawn it again under another label"
     try:
-        _fixed_label(role, agent.label)
+        _fixed_label(role, agent.label, manager=_its_manager(agent))
     except FleetError as exc:
         raise FleetError(f"{exc} — {keep}") from exc
     if experimental.captain_role(role) and not is_home_project(project):
@@ -19055,6 +19146,7 @@ def _say_refused(project_id: str, agent: FleetAgent, what: str, why: str, way_ou
             "note",
             f"{agent.label}: {what} — {why}; {way_out}",
             session_id=agent.session_id,
+            manager=agent.manager,
         )
         store.set_meta(key, why)
 
@@ -19838,6 +19930,7 @@ def restart(
             "restarted",
             f"{label} {started}{onto_named} — {how}",
             session_id=receipt.agent.session_id,
+            manager=receipt.agent.manager,
         )
     return RestartReceipt(
         replaced=agent,
@@ -20291,6 +20384,7 @@ def hand_off(
         running=running,  # the model and effort its source runs now
         picks=False,  # a fork is no new choice of the owner's (3386)
         press=press,
+        manager=agent.manager,
     )
     resumed = resume is not None
     how = (
@@ -20307,6 +20401,7 @@ def hand_off(
             "forked",
             f"{receipt.agent.label} forked from {source} — {how}",
             session_id=receipt.agent.session_id,
+            manager=receipt.agent.manager,
         )
     return HandoffReceipt(
         mode="fork",
@@ -21104,6 +21199,7 @@ def _say_paused(
             f"`{resume}` brings it back",
             session_id=ended.session_id,
             actor=actor,
+            manager=ended.manager,
         )
 
 
@@ -22608,7 +22704,10 @@ def _emit_exit(
             session_id=agent.session_id,
             actor=actor,
             meta=meta,
+            manager=agent.manager,
         )
+    with contextlib.suppress(Exception):  # of several managers, a board this was the last of
+        managers.settle(store, agent.project_id, _now())
     return bool(_team().exit_wakes(meta))
 
 
@@ -23082,6 +23181,7 @@ def relabel(
                 f"{label} is now {renamed.label}{by}",
                 actor=actor,
                 meta={"agent": renamed.id, "from": label, "to": renamed.label},
+                manager=renamed.manager,
             )
     _relabel_records(project, label, renamed)
     _rename_window(renamed, notes)
@@ -23505,100 +23605,164 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
     the manager's launch record places, by its record's agent's rules (:func:`resolve_place`),
     never its row's: a delivery runs from a sandboxed agent's own hooks, outside its
     sandbox, and the row was the sandbox's to write before its broker (review r5 of
-    #113, finding 1; r6, finding 1). ``board`` as for :func:`nudge_manager`."""
+    #113, finding 1; r6, finding 1). ``board`` as for :func:`nudge_manager`.
+
+    Every live manager of the project is asked, each for itself (MM1): the writer names none, so
+    a wake cannot go to the wrong one, and one that has nothing unread for it is not woken. Its
+    news is what is on its own board, and what names it on the project's. ``True`` when any was
+    sent."""
     try:
         with store_session() as store:
-            seated = _seated_managers(store, project_id)
-            if not seated:
-                return False
-            row, record = seated[0]
-            if row.session_id is None:
-                return False
-            placement = resolve_place(row, record)
-            why = placement.why if isinstance(placement, Unplaced) else placement.rewritten
-            if not isinstance(placement, Placed) or why is not None:
-                _say_refused(
-                    project_id,
-                    row,
-                    "it is not woken",
-                    why or "",
-                    "it reads the board when prompted",
-                )
-                return False
-            manager, pane = placement.agent, placement.pane  # its place and agent: the record's
-            if board is not None and _board_of_row(manager) != board:
-                return False
-            session = store.get_session(row.session_id)
-            if session is None or session.ended_at is not None:
-                return False
-            # Due only for news it wakes for, unread (``team.pending_wake``, R12): its own
-            # result, an echo of news it has read, or a line its standby holds wakes nobody,
-            # whichever write asked. An owed one was always asked this; now every one is.
-            # A scheduled manager's routine news not due yet is held for the tickers (#41).
-            pending = _team().pending_wake(store, session)
-            now = _now()
-            if pending.now is None:
-                if pending.held:
-                    _hold(store, session, now)
-                return False
-            key = f"nudge:{session.id}"
-            last = store.get_meta(key)
-            if last is not None and now - datetime.fromisoformat(last) < NUDGE_DEBOUNCE:
-                return False
-            if pending.scheduled and not _claim(store, key, last, now):
-                return False  # another process took this wake: the rlx service, asq or watch
-            try:
-                facts = pane.facts_or_raise()
-            except TmuxError:
-                if owe:
-                    store.set_meta(NUDGE_OWED + project_id, now.isoformat())
-                return False
-            if facts is None or not _its_agent(manager, facts):
-                return False  # not the agent, or the id is another agent's on another server
-            view = _PaneView(
-                facts.dead, facts.dead_status, facts.current_command, facts.last_output
+            sent = [
+                _nudge_one(store, row, record, owe=owe, board=board)
+                for row, record in _seated_managers(store, project_id)
+            ]
+    except Exception:
+        return False
+    return any(sent)
+
+
+TEND_EVERY = 15.0
+"""How often a process asks :func:`tend_managers`, in seconds: its tickers run far more often."""
+_tended_at: float | None = None
+
+
+def tend_due(store: ContextStore) -> bool:
+    """Whether this process is to ask :func:`tend_managers` now: some project has several
+    managers, and it last asked :data:`TEND_EVERY` seconds ago. One read, in the caller's own
+    session."""
+    global _tended_at
+    if not store.projects_with_several_managers():
+        return False
+    now = time.monotonic()
+    if _tended_at is not None and now - _tended_at < TEND_EVERY:
+        return False
+    _tended_at = now
+    return True
+
+
+def tend_managers() -> int:
+    """The net under the wakes of projects with several managers (MM1), asked by whatever sends
+    held-back nudges (``rlx watch``, the rlx service, asq; :func:`tend_due`): each manager with
+    news on its board that wakes it, and none sent since that news was written, is sent its
+    nudge; how many were. An older release writes lines that wake nobody but ``manager``, and a
+    write can end between its line and its nudge. Closes the boards that are done with too
+    (``managers.settle``). A project with one manager is not read. Never raises."""
+    sent = 0
+    try:
+        with store_session() as store:
+            projects = store.projects_with_several_managers()
+            for project_id in projects:
+                managers.settle(store, project_id, _now())
+                for row, record in _seated_managers(store, project_id):
+                    sent += _nudge_one(store, row, record, owe=False, board=None, missed=True)
+    except Exception:
+        return sent
+    return sent
+
+
+def _nudge_one(
+    store: ContextStore,
+    row: FleetAgent,
+    record: launch_seal.LaunchRecord | str,
+    *,
+    owe: bool,
+    board: str | None,
+    missed: bool = False,
+) -> bool:
+    """:func:`_nudge` for one live manager of its project, ``row`` as its launch ``record``
+    places it. Never raises: what one cannot be asked costs no other its wake. ``missed``: only
+    for news no nudge was sent since (:func:`tend_managers`), so a manager whose hooks say
+    nothing of what it reads is not typed to at every tick."""
+    project_id = row.project_id
+    try:
+        if row.session_id is None:
+            return False
+        placement = resolve_place(row, record)
+        why = placement.why if isinstance(placement, Unplaced) else placement.rewritten
+        if not isinstance(placement, Placed) or why is not None:
+            _say_refused(
+                project_id,
+                row,
+                "it is not woken",
+                why or "",
+                "it reads the board when prompted",
             )
-            state, _ = _derive(manager, session, view, observed=True, now=now)
-            if not _at_its_prompt(pane, manager, session, state, now):
-                return False
-            deferred = f"{NUDGE_DEFERRED}{session.id}"
-            if _dialog_on_its_screen(pane, manager) is not None:
-                # A dialog on its screen, as `tell` asks: a picker the human left open (Claude
-                # Code's /config, /resume, R25), its account prompt or a menu no reader names
-                # (TL1), where the Enter after the line would answer it. Held back as a draft
-                # holds it back, and retried the same way.
-                if not store.get_meta(deferred):
-                    store.set_meta(deferred, now.isoformat())
-                return False
-            # Typed as `tell` types a line (`PlacedPane.deliver_typed`): its Enter a key of its
-            # own, so a Codex manager does not keep it unsent in its composer.
-            done = pane.deliver_typed(
-                NUDGE_TEXT,
-                manager.label,
-                press="press Enter in its pane",
-                acked=delivery.prompted_since(store, session.id, now),
-                reads_box=_input_box_of(recorded_adapter(manager.agent)) is not None,
-                agent=manager.agent,
-                what="the nudge",
-                guard=settings().draft_quiet_seconds,
-                re_press=_NUDGE_RE_PRESS,
-                last_wait=_NUDGE_LAST_WAIT,
-                origin=prompt_origin.WAKE,
-                gap=_enter_gap(recorded_adapter(manager.agent)),
-                # An older rlx's nudge whose Enter was dropped before the upgrade is ours too:
-                # sent with an Enter, as today's is, never read as a person's draft (WK1).
-                ours=prompt_origin.WAKE_TEXTS,
-                dialog=_dialog_reader(manager),
-                claude_box=claude_box_of(recorded_adapter(manager.agent)),
-            )
-            if done.refused is not None:
-                if not store.get_meta(deferred):
-                    store.set_meta(deferred, now.isoformat())
-                return False
-            store.set_meta(key, now.isoformat())
-            if store.get_meta(deferred):
-                store.set_meta(deferred, "")  # sent: nothing is held back any more
-            return done.told.typed == "yes"
+            return False
+        manager, pane = placement.agent, placement.pane  # its place and agent: the record's
+        if board is not None and _board_of_row(manager) != board:
+            return False
+        session = store.get_session(row.session_id)
+        if session is None or session.ended_at is not None:
+            return False
+        # Due only for news it wakes for, unread (``team.pending_wake``, R12): its own
+        # result, an echo of news it has read, or a line its standby holds wakes nobody,
+        # whichever write asked. An owed one was always asked this; now every one is.
+        # A scheduled manager's routine news not due yet is held for the tickers (#41).
+        pending = _team().pending_wake(store, session)
+        now = _now()
+        if pending.now is None:
+            if pending.held:
+                _hold(store, session, now)
+            return False
+        key = f"nudge:{session.id}"
+        last = store.get_meta(key)
+        if last is not None and now - datetime.fromisoformat(last) < NUDGE_DEBOUNCE:
+            return False
+        if missed and last is not None and datetime.fromisoformat(last) > pending.now.created_at:
+            return False
+        if pending.scheduled and not _claim(store, key, last, now):
+            return False  # another process took this wake: the rlx service, asq or watch
+        try:
+            facts = pane.facts_or_raise()
+        except TmuxError:
+            if owe:
+                store.set_meta(NUDGE_OWED + project_id, now.isoformat())
+            return False
+        if facts is None or not _its_agent(manager, facts):
+            return False  # not the agent, or the id is another agent's on another server
+        view = _PaneView(facts.dead, facts.dead_status, facts.current_command, facts.last_output)
+        state, _ = _derive(manager, session, view, observed=True, now=now)
+        if not _at_its_prompt(pane, manager, session, state, now):
+            return False
+        deferred = f"{NUDGE_DEFERRED}{session.id}"
+        if _dialog_on_its_screen(pane, manager) is not None:
+            # A dialog on its screen, as `tell` asks: a picker the human left open (Claude
+            # Code's /config, /resume, R25), its account prompt or a menu no reader names
+            # (TL1), where the Enter after the line would answer it. Held back as a draft
+            # holds it back, and retried the same way.
+            if not store.get_meta(deferred):
+                store.set_meta(deferred, now.isoformat())
+            return False
+        # Typed as `tell` types a line (`PlacedPane.deliver_typed`): its Enter a key of its
+        # own, so a Codex manager does not keep it unsent in its composer.
+        done = pane.deliver_typed(
+            NUDGE_TEXT,
+            manager.label,
+            press="press Enter in its pane",
+            acked=delivery.prompted_since(store, session.id, now),
+            reads_box=_input_box_of(recorded_adapter(manager.agent)) is not None,
+            agent=manager.agent,
+            what="the nudge",
+            guard=settings().draft_quiet_seconds,
+            re_press=_NUDGE_RE_PRESS,
+            last_wait=_NUDGE_LAST_WAIT,
+            origin=prompt_origin.WAKE,
+            gap=_enter_gap(recorded_adapter(manager.agent)),
+            # An older rlx's nudge whose Enter was dropped before the upgrade is ours too:
+            # sent with an Enter, as today's is, never read as a person's draft (WK1).
+            ours=prompt_origin.WAKE_TEXTS,
+            dialog=_dialog_reader(manager),
+            claude_box=claude_box_of(recorded_adapter(manager.agent)),
+        )
+        if done.refused is not None:
+            if not store.get_meta(deferred):
+                store.set_meta(deferred, now.isoformat())
+            return False
+        store.set_meta(key, now.isoformat())
+        if store.get_meta(deferred):
+            store.set_meta(deferred, "")  # sent: nothing is held back any more
+        return done.told.typed == "yes"
     except Exception:
         return False
 
@@ -23640,9 +23804,10 @@ def retry_deferred_nudges(*, scheduled_only: bool = False) -> int:
     try:
         with store_session() as store:
             targets = deferred_nudge_targets(store, scheduled_only=scheduled_only)
+            tend = tend_due(store)
     except Exception:
         return 0
-    return send_deferred_nudges(targets)
+    return send_deferred_nudges(targets) + (tend_managers() if tend else 0)
 
 
 def deferred_nudge_targets(

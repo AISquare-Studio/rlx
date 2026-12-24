@@ -73,7 +73,7 @@ import re
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from aisquare.core import netcheck
 from aisquare.core.agent_adapters import claude_provider, claude_screen
@@ -82,7 +82,7 @@ from aisquare.core.config import SILENCE_ALL, SILENCE_CRITICAL, Silence
 from aisquare.services import team as team_service
 
 if TYPE_CHECKING:
-    from aisquare.models import FleetAgentStatus
+    from aisquare.models import FleetAgent, FleetAgentStatus
 
 WAITING = "waiting"
 FAILED = "failed"
@@ -486,6 +486,18 @@ def _replaces_a_manager(status: FleetAgentStatus) -> bool:
     )
 
 
+_SEAT: Final = "/"
+"""Between a project's id and a manager's name in :func:`_seat`: in neither."""
+
+
+def _seat(agent: FleetAgent) -> str:
+    """The manager's seat ``agent`` holds or held: its project's one, by the project's id, or,
+    of several (MM1), its own by its name."""
+    if agent.manager is None:
+        return agent.project_id
+    return f"{agent.project_id}{_SEAT}{agent.manager}"
+
+
 def _assess(
     statuses: Iterable[FleetAgentStatus], *, now: datetime | None
 ) -> tuple[list[tuple[FleetAgentStatus, str | None]], dict[str, Need | None]]:
@@ -494,27 +506,32 @@ def _assess(
     A row's ``lost`` or ``crashed`` is dropped when a newer row of its project holds its label
     (a restart or a respawn took it on), and a manager's goes to its project as
     ``manager_down`` when no manager holds the seat (:func:`_replaces_a_manager`): one row for
-    the project, never one for the row as well. A project whose every live row's server went
-    unasked (``unheard``) is ``fleet_down``, the rows a stop or a hand-over is ending left out."""
+    the project, never one for the row as well. Of several managers each has a seat of its own
+    (:func:`_seat`): one that is up hides none that is down. A project whose every live row's
+    server went unasked (``unheard``) is ``fleet_down``, the rows a stop or a hand-over is ending
+    left out."""
     rows = list(statuses)
     newest: dict[tuple[str, str], datetime] = {}
     for status in rows:
         key = (status.agent.project_id, status.agent.label)
         newest[key] = max(newest.get(key, status.agent.created_at), status.agent.created_at)
-    seated = {status.agent.project_id for status in rows if _replaces_a_manager(status)}
+    seated = {_seat(status.agent) for status in rows if _replaces_a_manager(status)}
     assessed: list[tuple[FleetAgentStatus, str | None]] = []
     projects: dict[str, Need | None] = {}
     for status in rows:
         project_id = status.agent.project_id
         projects.setdefault(project_id, None)
+        if _is_manager(status):
+            projects.setdefault(_seat(status.agent), None)  # seen, so its going down rings
         kind = agent_need(status, now=now)
         if kind in (LOST, CRASHED):
             newer = newest[(project_id, status.agent.label)] > status.agent.created_at
             if newer:
                 kind = None
             elif _is_manager(status):
-                if project_id not in seated and projects[project_id] is None:
-                    projects[project_id] = Need(
+                seat = _seat(status.agent)
+                if seat not in seated and projects.get(seat) is None:
+                    projects[seat] = Need(
                         MANAGER_DOWN,
                         status.agent.label,
                         agent_id=status.agent.id,
@@ -531,6 +548,8 @@ def _assess(
     silent = {pid for pid, live in by_project.items() if all(s.unheard for s in live)}
     for project_id in silent:
         # tmux silent says more than a manager down it could not see: the one row is this one.
+        for seat in [key for key in projects if key.startswith(f"{project_id}{_SEAT}")]:
+            projects[seat] = None
         projects[project_id] = Need(FLEET_DOWN, FLEET_SUBJECT, said=FLEET_DOWN_SAID)
     return assessed, projects
 

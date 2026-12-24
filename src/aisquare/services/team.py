@@ -65,6 +65,7 @@ from aisquare.models import (
     CLOSED_STATUSES,
     FleetAgent,
     FleetAgentStatus,
+    ManagerBoard,
     ProjectInfo,
     TaskStatus,
     TeamEvent,
@@ -72,6 +73,7 @@ from aisquare.models import (
     TeamTask,
 )
 from aisquare.services import manager_seat, mcp_host, model_memory
+from aisquare.services import managers as managers_service
 from aisquare.services import project as project_service
 
 #: The fail-open reads of the fleet row say here what they swallowed. Nothing
@@ -347,6 +349,20 @@ HAND_STANDBY_QUIET = timedelta(hours=24)
 agent of its own runs): quiet past it, it reads gone (:func:`standing_by`)."""
 
 
+def wakes_its_manager(
+    event: TeamEvent, me: TeamSession, seat: managers_service.Seat | None
+) -> bool:
+    """:func:`wake_class` for the manager ``me`` among its project's others (``seat``,
+    ``services.managers.seat_of``): what is on its own board as ever, what is on the project
+    board only when it names ``me`` or every manager (MM1). ``None``: its project's one manager,
+    which every rule here was written for."""
+    kind = wake_class(event, me)
+    if kind == "own":
+        return False
+    mine = managers_service.concerns(event, seat)
+    return kind == "wake" if mine is None else mine
+
+
 def is_echo(store: ContextStore, event: TeamEvent, me: TeamSession) -> bool:
     """Whether ``event`` only repeats what ``me`` has already read: a task's review or done
     right after its author's own word to the manager, about it. The coder's "DONE, moving to
@@ -460,7 +476,12 @@ def answered_since(
     if not relevant.task_ids and not relevant.names:
         return False
     for later in store.events_since(
-        board_id, seq, exclude_session=session_id, relevant=relevant, limit=200
+        board_id,
+        seq,
+        exclude_session=session_id,
+        relevant=relevant,
+        managers=managers_service.reads(store, session_id),
+        limit=200,
     ):
         if before is not None and later.seq >= before:
             return False
@@ -471,9 +492,12 @@ def answered_since(
     return False
 
 
-def work_in_flight(store: ContextStore, board_id: str) -> bool:
-    """Whether a task on ``board_id`` is being worked on or tested (:data:`IN_FLIGHT`)."""
-    return store.has_team_task_in(board_id, IN_FLIGHT)
+def work_in_flight(
+    store: ContextStore, board_id: str, managers: Collection[str] | None = None
+) -> bool:
+    """Whether a task on ``board_id`` is being worked on or tested (:data:`IN_FLIGHT`): on the
+    boards of ``managers`` alone, for one of several (``services.managers.reads``)."""
+    return store.has_team_task_in(board_id, IN_FLIGHT, managers=managers)
 
 
 @dataclass(frozen=True)
@@ -520,12 +544,15 @@ def standby_of(store: ContextStore, me: TeamSession, *, tidy: bool = True) -> St
         return None
     if standby.why == "explicit":
         return standby
-    returned = store.filtered_events(me.project_id, since_iso=standby.since.isoformat(), limit=200)
+    reads = managers_service.reads(store, me.id)
+    returned = store.filtered_events(
+        me.project_id, since_iso=standby.since.isoformat(), managers=reads, limit=200
+    )
     if any(e.kind in WORK_RETURNS_KINDS and e.created_at > standby.since for e in returned):
         if tidy:
             store.delete_meta(STANDBY_META + me.id)
         return None
-    if work_in_flight(store, me.project_id):
+    if work_in_flight(store, me.project_id, reads):
         return None
     return standby
 
@@ -732,7 +759,7 @@ def standby_on_its_question(store: ContextStore, me: TeamSession) -> Standby | N
         return standby
     if store.get_meta(STANDBY_OFF_META + me.id):
         return None  # turned off since that turn ended: it holds until the next one
-    if work_in_flight(store, me.project_id):
+    if work_in_flight(store, me.project_id, managers_service.reads(store, me.id)):
         return None
     return begin_standby(store, me, why="asked")
 
@@ -771,12 +798,17 @@ def held_in_standby(event: TeamEvent) -> bool:
 
 
 def manager_wakes(
-    store: ContextStore, event: TeamEvent, me: TeamSession, standby: Standby | None
+    store: ContextStore,
+    event: TeamEvent,
+    me: TeamSession,
+    standby: Standby | None,
+    seat: managers_service.Seat | None = None,
 ) -> bool:
-    """Whether ``event`` wakes the manager ``me``: :func:`wake_class`, less an echo of news it
-    has read (:func:`is_echo`) and, in standby, what standby holds (:func:`held_in_standby`).
-    The one rule every door reads: the nudge, the Stop hook, its deferral."""
-    if wake_class(event, me) != "wake" or is_echo(store, event, me):
+    """Whether ``event`` wakes the manager ``me``: :func:`wakes_its_manager` (``seat``, where
+    its project has several), less an echo of news it has read (:func:`is_echo`) and, in
+    standby, what standby holds (:func:`held_in_standby`). The one rule every door reads: the
+    nudge, the Stop hook, its deferral."""
+    if not wakes_its_manager(event, me, seat) or is_echo(store, event, me):
         return False
     return standby is None or not held_in_standby(event)
 
@@ -844,15 +876,18 @@ def pending_wake(store: ContextStore, me: TeamSession) -> Pending:
     due yet is ``held``: a nudge records it for the tickers to send once it is."""
     standby = standby_of(store, me)
     scheduled = schedule_of(store, me)
+    seat = managers_service.seat_of(store, me.id)
     if scheduled is None:
-        candidates = _wake_candidates(store, me)
-        return Pending(next((e for e in candidates if manager_wakes(store, e, me, standby)), None))
+        candidates = _wake_candidates(store, me, seat=seat)
+        return Pending(
+            next((e for e in candidates if manager_wakes(store, e, me, standby, seat)), None)
+        )
     policy, project = scheduled
-    urgent = _first_urgent(store, me, project)
+    urgent = _first_urgent(store, me, project, seat)
     if urgent is not None:
         return Pending(urgent, scheduled=True)
-    window = _wake_candidates(store, me, limit=SCHEDULED_DELTA_LIMIT * 3 + 1)
-    routine = [event for event in window if manager_wakes(store, event, me, standby)]
+    window = _wake_candidates(store, me, limit=SCHEDULED_DELTA_LIMIT * 3 + 1, seat=seat)
+    routine = [event for event in window if manager_wakes(store, event, me, standby, seat)]
     if not routine:
         return Pending(scheduled=True)
     through = _due_through(store, me, policy, standby, routine[-1].seq)
@@ -860,7 +895,12 @@ def pending_wake(store: ContextStore, me: TeamSession) -> Pending:
     return Pending(due, held=due is None, scheduled=True)
 
 
-def _first_urgent(store: ContextStore, me: TeamSession, project: str) -> TeamEvent | None:
+def _first_urgent(
+    store: ContextStore,
+    me: TeamSession,
+    project: str,
+    seat: managers_service.Seat | None = None,
+) -> TeamEvent | None:
     """The first event past ``me``'s cursor that wakes it at once (:func:`_urgent`), read a page
     of :data:`URGENT_KINDS` at a time until the board ends."""
     names = _own_names(store, me)
@@ -872,16 +912,22 @@ def _first_urgent(store: ContextStore, me: TeamSession, project: str) -> TeamEve
             exclude_session=me.id,
             include_kinds=URGENT_KINDS,
             exclude_actor=me.id,
+            managers=seat.reads if seat is not None else None,
             limit=_URGENT_PAGE,
         )
-        found = next((e for e in page if _urgent(store, e, me, project, names)), None)
+        found = next((e for e in page if _urgent(store, e, me, project, names, seat)), None)
         if found is not None or len(page) < _URGENT_PAGE:
             return found
         cursor = page[-1].seq
 
 
 def _urgent(
-    store: ContextStore, event: TeamEvent, me: TeamSession, project: str, names: frozenset[str]
+    store: ContextStore,
+    event: TeamEvent,
+    me: TeamSession,
+    project: str,
+    names: frozenset[str],
+    seat: managers_service.Seat | None = None,
 ) -> bool:
     """Whether ``event`` wakes ``me``, the scheduled manager of fleet ``project``, at once:
 
@@ -893,13 +939,17 @@ def _urgent(
       a crash): each for its fleet.
 
     An agent's note, a result, a task's move, a question to another agent and watch's routine
-    lines are routine: they wait for their due time (:func:`pending_wake`)."""
+    lines are routine: they wait for their due time (:func:`pending_wake`). What is on the
+    project board is urgent only where it names ``me`` or every manager (``seat``, MM1)."""
     kind = event.kind
+    mine = managers_service.concerns(event, seat)
+    if mine is False:
+        return False
     if kind in ("question", "note"):
         if kind == "note" and event.session_id is not None:
             return False
         to = (event.to_role or "").strip().lower()
-        if to and to != MANAGER_ROLE:
+        if to and to != MANAGER_ROLE and not managers_service.to_every_manager(to):
             return to in names
         if kind == "note" and not to:
             return False
@@ -1248,6 +1298,7 @@ def _emit(
     to_role: str | None = None,
     actor: str | None = None,
     meta: dict[str, object] | None = None,
+    manager: str | None = None,
 ) -> TeamEvent:
     """Write one board event — and, when configured, spool it for the gateway.
 
@@ -1256,8 +1307,14 @@ def _emit(
     but the gateway never hears about is exactly the gap #50 exists to close.
     It runs after the commit and cannot raise, so a full disk costs a span, not
     a note. ``actor`` is who caused it when not its author (:attr:`TeamEvent.actor`),
-    ``meta`` its details (:attr:`TeamEvent.meta`).
+    ``meta`` its details (:attr:`TeamEvent.meta`). ``manager`` is whose board it is on, where
+    its writer knows and nothing it names says it (an agent's row, with no session to look it
+    up by); left out, ``services.managers.owner_of_event`` says.
     """
+    if manager is None:
+        manager = managers_service.owner_of_event(
+            store, project_id, kind, session_id=session_id, task_id=task_id, to_role=to_role
+        )
     stored = store.add_team_event(
         TeamEvent(
             id=new_event_id(),
@@ -1270,6 +1327,7 @@ def _emit(
             created_at=_now(),
             actor=actor,
             meta=meta,
+            manager=manager,
         )
     )
     insights.record_team_event(
@@ -1488,7 +1546,11 @@ def note_refusal(project_id: str, text: str, *, key: str) -> bool:
         # launch's refusals of this kind were never noted again (review r12 of #113, 10).
         if not store.set_meta_once(key, _now().isoformat()):
             return False
-        _emit(store, project_id, "note", text, to_role="manager")
+        row = orchestrator.env_fleet_agent()
+        agent = store.get_fleet_agent(row) if row is not None else None
+        # Its own manager's to see to, of several: no session is named, so the row says whose.
+        whose = agent.manager if agent is not None else None
+        _emit(store, project_id, "note", text, to_role="manager", manager=whose)
     return True
 
 
@@ -1916,8 +1978,8 @@ def _reading_manager(
     5/11).
     """
     managers = [row for row in live if row.is_manager and row.board == board_id]
-    if len(managers) == 1:
-        return managers[0].project_id
+    if len({row.project_id for row in managers}) == 1:
+        return managers[0].project_id  # one project's: each of its managers is asked (MM1)
     if isinstance(cwd, _Nowhere):
         return None
     here = (cwd or Path.cwd()).resolve()
@@ -2856,8 +2918,12 @@ def add_note(
     cwd: Path | None = None,
     board_id: str | None = None,
     project_id: str | None = None,
+    manager: str | None = None,
 ) -> TeamEvent:
     """Put a note/decision/question/result on the team pipe.
+
+    ``manager``: the one of several whose board it goes on, for a caller that knows (its row);
+    left out, ``services.managers.owner_of_event`` says.
 
     ``board_id`` names the board outright, whoever writes and from wherever: ``fleet tell``'s
     note to an agent goes to the board the agent reads (``fleet._board_of_row``), not the
@@ -2889,8 +2955,11 @@ def add_note(
                 _out_of_board(f"--task {task_ref}: that task belongs to another project's board")
             task_id = task.id
         writer = session.id if session else None
-        wakes = kind in ("result", "question") or _addressed_to_manager(to_role)
-        manager = _nudge_target(store, writer, board.id, cwd) if wakes else board.id
+        names_one = _addressed_to_manager(to_role) or managers_service.names_a_manager(
+            store, board.id, to_role
+        )
+        wakes = kind in ("result", "question") or names_one
+        fleet = _nudge_target(store, writer, board.id, cwd) if wakes else board.id
         event = _emit(
             store,
             board.id,
@@ -2899,7 +2968,8 @@ def add_note(
             session_id=writer,
             task_id=task_id,
             to_role=to_role,
-            meta=_manager_stamp(store, kind, writer, to_role, manager),
+            meta=_manager_stamp(store, kind, writer, to_role, fleet),
+            manager=manager,
         )
         _route_up(store, event)
         to = (to_role or "").strip().lower()
@@ -2911,19 +2981,19 @@ def add_note(
             else None
         )
     stored = _record_delivery(event, board)
-    if named is not None and not (kind == "question" and named == manager):
+    if named is not None and not (kind == "question" and named == fleet):
         # Named by its session id or its own name, a scheduled manager in another fleet on a
         # hub, or the one a person's note names: urgent for it (`_urgent`), and woken now.
         _nudge_manager(named, reason=f"{kind}_to_manager", board=board.id)
     if kind in ("result", "question"):
-        _nudge_manager(manager, reason=kind, board=board.id)
-    elif _addressed_to_manager(to_role):
+        _nudge_manager(fleet, reason=kind, board=board.id)
+    elif names_one:
         # §7.3 path 2 lists `note --to manager` among the writes that wake a
         # waiting manager, and only the KIND was consulted here: a note
         # addressed to the manager reached a waiting one on no path at all —
         # 'note' is not a MANAGER_WAKE_KIND either, so its Stop hook did not
         # deliver it and it sat past the cursor until some unrelated event.
-        _nudge_manager(manager, reason=f"{kind}_to_manager", board=board.id)
+        _nudge_manager(fleet, reason=f"{kind}_to_manager", board=board.id)
     _flush_routed()
     return stored
 
@@ -3482,8 +3552,31 @@ def _finish_task(
         )
         _route_up(store, event)
         board = _board_of(store, updated.project_id)
+        waiting = managers_service.waiting_on(store, updated) if status in CLOSED_STATUSES else {}
+        boards = {one.name: one for one in store.board_managers(updated.project_id)}
+        if status in CLOSED_STATUSES:
+            for project_id in {one.project_id for one in boards.values()}:
+                managers_service.settle(store, project_id, _now())
     _record_delivery(event, board)
+    for name, tasks in waiting.items():
+        _tell_the_waiting(updated, boards[name], tasks)
     return updated, board, manager
+
+
+def _tell_the_waiting(done: TeamTask, theirs: ManagerBoard, tasks: list[TeamTask]) -> None:
+    """One line on ``theirs``, another manager's board, that ``done``, which its ``tasks``
+    needed, is closed (MM1): news on its own board alone wakes a manager. Never raises: the
+    task is closed either way."""
+    needing = ", ".join(f"#{task.number}" if task.number else task.id for task in tasks)
+    which = f"#{done.number}" if done.number else done.id
+    with suppress(Exception):
+        watch_event(
+            theirs.board_id,
+            f"{which} is {done.status} ({done.title}): {needing} on your board needed it",
+            project_id=theirs.project_id,
+            to=managers_service.for_one(theirs.name),
+        )
+        _nudge_manager(theirs.project_id, reason="needed_task_closed", board=theirs.board_id)
 
 
 def _launch_meta(session: TeamSession | None) -> dict[str, object] | None:
@@ -3603,9 +3696,13 @@ def next_task(
             if named is None:
                 raise KeyError(task_ref)
             only = named.id
+        seat = managers_service.seat_of(store, session.id if session is not None else None)
+        pool = seat.works if seat is not None else None
         picked: TeamTask | None = None
         while True:
-            task = store.next_task(board.id, role=role, status=status, prefer=prefer, only=only)
+            task = store.next_task(
+                board.id, role=role, status=status, prefer=prefer, only=only, managers=pool
+            )
             if task is None or not claim:
                 picked = task
                 break
@@ -3798,7 +3895,11 @@ def _briefing_events(
     if not reads:
         return []
     return store.recent_events(
-        project_id, exclude_kinds=HUMAN_BOARD_KINDS, relevant=relevant, limit=_BOARD_EVENTS
+        project_id,
+        exclude_kinds=HUMAN_BOARD_KINDS,
+        relevant=relevant,
+        managers=managers_service.reads(store, session.id) if session is not None else None,
+        limit=_BOARD_EVENTS,
     )
 
 
@@ -4092,11 +4193,11 @@ def hook_session_start(
                 fleet=fleet,
                 cwd=cwd,
                 room=START_CAP - reserve - hook_size(collision),
+                named=named,
             )
         # Presence is board state, not feed traffic: /clear cycles, resumes and
         # ephemeral `claude -p` children would otherwise spam join/left pairs.
-        sessions = store.team_sessions(project.id)
-        tasks = store.team_tasks(project.id)
+        sessions, tasks = _own_board(store, project.id, session, named)
         events = _briefing_events(store, project.id, session)
         links = _link_marks(project.id, store)
         standing = standing_by(store, sessions)
@@ -4134,6 +4235,28 @@ def hook_session_start(
             if hook_size(linked) > left:
                 linked = _requirements_block(store, session, assigned, left)
         return shown + linked
+
+
+def _own_board(
+    store: ContextStore, board_id: str, me: TeamSession, named: FleetAgent | None
+) -> tuple[list[TeamSession], list[TeamTask]]:
+    """The sessions and tasks ``me`` is briefed with: the board's; for an agent of one of
+    several managers, those of that manager's own agents, the managers', and the tasks on its
+    board and the project's (MM1). ``named``: the row its window names, where it is known."""
+    sessions = store.team_sessions(board_id)
+    tasks = store.team_tasks(board_id)
+    seat = managers_service.seat_of(store, me.id, row=named)
+    if seat is None or not seat.others:
+        return sessions, tasks
+    theirs = {
+        row.session_id
+        for row in store.live_fleet_agents()
+        if row.session_id and not row.is_manager and not seat.sees(row.manager)
+    }
+    return (
+        [session for session in sessions if session.id == me.id or session.id not in theirs],
+        [task for task in tasks if seat.sees(task.manager)],
+    )
 
 
 def _requirements_block(
@@ -4339,11 +4462,11 @@ def hook_prompt_heartbeat(
             assigned = _assignment(store, session.id, project.id, named=named)
             store.renew_leases(session.id, now + timedelta(minutes=orchestrator.lease_minutes()))
             _settle_owed_persona(store, session)  # this injection briefs the persona itself
-            sessions = store.team_sessions(project.id)
+            sessions, tasks = _own_board(store, project.id, session, named)
             return _render_board(
                 project,
                 sessions,
-                store.team_tasks(project.id),
+                tasks,
                 _briefing_events(store, project.id, session),
                 me=session,
                 assigned=assigned,
@@ -4353,6 +4476,9 @@ def hook_prompt_heartbeat(
                 fleet=_cycle_project(store, project, cwd, session.id, named=named),
                 cwd=cwd,
                 standing=standing_by(store, sessions),
+                manager=managers_service.name_of(
+                    named or store.fleet_agent_for_session(session.id)
+                ),
             )
         session = agent_sessions.adopt_local_session(store, session)
         # What this turn runs with, where the start said nothing of it (Codex's effort).
@@ -4400,6 +4526,7 @@ def hook_prompt_heartbeat(
             exclude_kinds=HUMAN_BOARD_KINDS,
             exclude_actor=session.id,
             relevant=relevant,
+            managers=managers_service.reads(store, session.id),
             limit=page * 3 + 1,
         )
         if not events or not orchestrator.delta_enabled() or not reads:
@@ -4691,6 +4818,7 @@ def _wake_candidates(
     relevant: Relevance | None = None,
     *,
     limit: int = _DELTA_LIMIT * 3 + 1,
+    seat: managers_service.Seat | EllipsisType | None = ...,
 ) -> list[TeamEvent]:
     """The board since a manager's cursor, exactly as its next prompt would read it.
 
@@ -4703,8 +4831,11 @@ def _wake_candidates(
     it woke nobody until something else was written (review of #240, finding 11).
     ``relevant`` is ``me``'s board context (:func:`_board_reading`), applied in the query
     as the prompt's delta applies it: a manager reads everything. ``limit``: a scheduled
-    manager's delta reads a longer page (:data:`SCHEDULED_DELTA_LIMIT`).
+    manager's delta reads a longer page (:data:`SCHEDULED_DELTA_LIMIT`). In a project with
+    several managers, the boards ``me`` reads alone (``seat``, asked for when left out).
     """
+    if isinstance(seat, EllipsisType):
+        seat = managers_service.seat_of(store, me.id)
     return store.events_since(
         me.project_id,
         me.cursor,
@@ -4712,6 +4843,7 @@ def _wake_candidates(
         exclude_kinds=HUMAN_BOARD_KINDS,
         exclude_actor=me.id,
         relevant=relevant,
+        managers=seat.reads if seat is not None else None,
         limit=limit,
     )
 
@@ -4772,11 +4904,12 @@ def _manager_wakeup(
             page=SCHEDULED_DELTA_LIMIT,
         )
     standby = standby_of(store, me)
+    seat = managers_service.seat_of(store, me.id)
     return _wakeup(
         store,
         me,
         stop_hook_active=stop_hook_active,
-        wakes=lambda e: manager_wakes(store, e, me, standby),
+        wakes=lambda e: manager_wakes(store, e, me, standby, seat),
     )
 
 
@@ -5468,21 +5601,35 @@ def hook_note(project_id: str, text: str, *, session_id: str | None = None) -> N
 
 
 def watch_event(
-    board_id: str, text: str, *, urgent: bool = True, project_id: str | None = None
+    board_id: str,
+    text: str,
+    *,
+    urgent: bool = True,
+    project_id: str | None = None,
+    to: managers_service.Address | None = None,
 ) -> None:
     """``aisquare watch``'s one line for a project with new items (P2-W2, #284): kind
     ``watch``, addressed to the manager, so it wakes it (:func:`wake_class`) and a working
     manager is handed it at its turn's end. Counts and a path, never an excerpt. ``urgent``
     (``meta``) says whether a manager in standby is woken for it (:func:`held_in_standby`);
     ``project_id``, the fleet whose items they are, which fleet's manager on a hub it is for
-    (:func:`_for_its_fleet`)."""
+    (:func:`_for_its_fleet`); ``to``, which of several managers."""
     if not orchestrator.team_enabled():
         return
     meta: dict[str, object] = {"urgent": urgent}
     if project_id is not None:
         meta[manager_seat.EVENT_PROJECT] = project_id
+    to = to or managers_service.Address(MANAGER_ROLE)
     with store_session() as store:
-        _emit(store, board_id, "watch", text, to_role=MANAGER_ROLE, meta=meta)
+        _emit(
+            store,
+            board_id,
+            "watch",
+            text,
+            to_role=to.to_role,
+            meta={**meta, **to.meta},
+            manager=to.manager,
+        )
 
 
 def hook_notice(project_id: str, text: str, *, session_id: str | None = None) -> None:
@@ -6146,6 +6293,7 @@ def _render_board(
     names: Mapping[str, str] | None = None,
     standing: Collection[str] = frozenset(),
     room: int = START_CAP,
+    manager: str | None = None,
 ) -> str:
     """The board as an agent reads it, and for ``me`` the protocol and its role's cycle, whose
     fleet commands name ``fleet`` (:func:`_cycle_project`). ``briefing`` is a session's first
@@ -6158,7 +6306,8 @@ def _render_board(
     ``None``. ``standing``: the sessions on standby (:func:`standing_by`), marked
     ``(on standby)`` where a quiet one is ``(stale)``. ``me``'s is at most ``room``
     (:func:`hook_size`): its assignment, the protocol and its cycle whole, then its persona,
-    then the lists, each saying what it left out (:func:`_fit`)."""
+    then the lists, each saying what it left out (:func:`_fit`). ``manager``: what ``me`` is
+    called, when it is a manager of another name than the first's (its state file is by it)."""
     now = _now()
     numbers = {t.id: t.number for t in tasks if t.number is not None}
     lines = ["<aisquare-team>"]
@@ -6268,7 +6417,8 @@ def _render_board(
         for one in lists:
             lines += [one.head, *one.lines, *one.pointer(0)]
         return "\n".join([*lines, "</aisquare-team>"])
-    tail = _protocol_lines(me, assigned=assigned, fleet=fleet, lead=_lead(sessions))
+    lead = _lead(sessions)
+    tail = _protocol_lines(me, assigned=assigned, fleet=fleet, lead=lead, manager=manager)
     # The newline before the closing tag is no line's own, so counting it is the margin's.
     room -= _lines_size([*lines, *tail, "</aisquare-team>"])
     if briefing:
@@ -6302,6 +6452,7 @@ def _protocol_lines(
     assigned: Assignment | None,
     fleet: ProjectInfo | None,
     lead: str = MANAGER_ROLE,
+    manager: str | None = None,
 ) -> list[str]:
     """The protocol and ``me``'s role cycle: what a board (:func:`_render_board`) and a
     manager's start pack (:func:`_start_pack`) always say whole.
@@ -6312,7 +6463,8 @@ def _protocol_lines(
     rlx = prog.word()
     sid = short_id(me.id)
     role = base_role(me.role)
-    cycle = _role_cycle(me, fleet, assigned.task if assigned is not None else None, lead=lead)
+    task = assigned.task if assigned is not None else None
+    cycle = _role_cycle(me, fleet, task, lead=lead, manager=manager)
     reads = "all" if role == MANAGER_ROLE else orchestrator.board_context()
     lines = [
         f"Protocol: {_REACHES[reads]}; `{rlx} team show <seq>` prints one whole, `{rlx} board` "
@@ -6402,16 +6554,18 @@ def rules_dir(root: Path) -> Path:
     return root / ".aisquare" / "rules"
 
 
-def _state_lines(project_id: str, now: datetime, room: int = START_CAP) -> list[str]:
+def _state_lines(
+    project_id: str, now: datetime, room: int = START_CAP, manager: str | None = None
+) -> list[str]:
     """The pack's resume section: ``project_id``'s manager's state file, clipped to ``room``
     (:func:`hook_size`) and :data:`_STATE_CLIP`, with its age; or where to write one; or why it
     was not read. Read through ``paths.read_manager_state``, below the home with no link
     followed, a regular file of a bounded size or nothing: a sandboxed manager may write its
     directory, and this runs outside any sandbox (#78 reopen). What it would not read is never
     quoted."""
-    path = paths.manager_state_file(project_id)
+    path = paths.manager_state_file(project_id, manager)
     try:
-        read = paths.read_manager_state(project_id)
+        read = paths.read_manager_state(project_id, manager)
     except FileNotFoundError:
         return [f"Resume: no state file yet: write one at {path} before you stop."]
     except OSError as exc:
@@ -6516,6 +6670,7 @@ def _start_pack(
     fleet: ProjectInfo | None,
     cwd: Path | None,
     room: int = START_CAP,
+    named: FleetAgent | None = None,
 ) -> str:
     """A manager's context at every SessionStart, in place of the plain board: at most ``room``
     (:func:`hook_size`), what :data:`START_CAP` leaves it (P1 WS-4, #281). It was 20,000
@@ -6530,12 +6685,22 @@ def _start_pack(
     project's ``.aisquare/rules/*.md`` by path and first line. Last, its state file
     (:func:`paths.manager_state_file`) in the room left, :data:`_STATE_LEAST` of it at least:
     the one part the manager can read whole with one command.
+
+    One of several managers (``services.managers``) is told so first, with its brief, and shown
+    its own tasks and agents and what is on the project board. ``named``: the row its window
+    names.
     """
     now = _now()
     home = fleet or project
+    row = named or store.fleet_agent_for_session(me.id)
+    seat = managers_service.seat_of(store, me.id, row=row)
+    name = managers_service.name_of(row)
     tasks = store.team_tasks(project.id)
     sessions = store.team_sessions(project.id)
     agents = store.fleet_agents(home.id, live_only=True)
+    if seat is not None:
+        tasks = [task for task in tasks if seat.sees(task.manager)]
+        agents = [agent for agent in agents if seat.sees(agent.manager)]
     numbers = {t.id: t.number for t in tasks if t.number is not None}
     labels = {a.session_id: a.label for a in agents if a.session_id}
     authors = {**authors_of(sessions), **labels}
@@ -6547,11 +6712,14 @@ def _start_pack(
     ]
     if assigned is not None:
         pack += _assignment_lines(assigned, me)
-    pack += _protocol_lines(me, assigned=assigned, fleet=fleet)
+    if seat is not None and seat.others:
+        pack += _several_lines(store, home.id, me, seat)
+    pack += _protocol_lines(me, assigned=assigned, fleet=fleet, manager=name)
     pack += _parent_briefing(store, home.id)
     pack.append(_pending_line(store, project, me))
     lists = [
-        *_question_lists(store, project, authors, numbers),
+        *(_shared_lists(store, project, authors, numbers) if seat and seat.others else ()),
+        *_question_lists(store, project, authors, numbers, seat.reads if seat else None),
         *_task_lists(tasks, numbers, labels, _link_marks(project.id, store)),
         *_agent_lists(home, me, agents, sessions, numbers),
         *_rules_lists(home.root),
@@ -6566,8 +6734,55 @@ def _start_pack(
     )
     room -= _lines_size(persona)
     shown = _fit(lists, room - _STATE_LEAST)
-    state = _state_lines(home.id, now, room - _lines_size(shown))
+    state = _state_lines(home.id, now, room - _lines_size(shown), name)
     return "\n".join([*pack, *persona, *shown, *state, "</aisquare-team>"])
+
+
+def _several_lines(
+    store: ContextStore, project_id: str, me: TeamSession, seat: managers_service.Seat
+) -> list[str]:
+    """What one of several managers is told of the others, and of what is its own (MM1)."""
+    rlx = prog.word()
+    sid = short_id(me.id)
+    others = ", ".join(seat.others)
+    said = [
+        f"You are {seat.name}, one of {len(seat.others) + 1} managers of this project, all equal "
+        f"(the {'others' if len(seat.others) > 1 else 'other'}: {others}). Your tasks and agents "
+        "are yours alone, and so are theirs: never stop, restart or give work to another "
+        "manager's agent, nor take its tasks. Ask that manager.",
+        f'Reach one: `{rlx} note "…" --to <name> --as {sid}`; all: `--to managers`. What you post '
+        "with `--to` nobody stays on your own board. A task on the project board is no one's "
+        "until a person or a manager takes it.",
+    ]
+    brief = next((b.brief for b in store.manager_boards(project_id) if b.name == seat.name), None)
+    if brief:
+        said.append(f"Your part, as the person who added you put it: {_line_text(brief)}")
+    return said
+
+
+_SHARED_DECISIONS: Final = 12
+"""How many of the project board's decisions a manager's start pack shows, the newest."""
+
+
+def _shared_lists(
+    store: ContextStore,
+    project: ProjectInfo,
+    authors: Mapping[str, str],
+    numbers: Mapping[str, int],
+) -> list[_Cuttable]:
+    """The start pack's decisions of the board several managers share (MM1): what holds for the
+    whole project is said there once, and each of them starts with it."""
+    shared = managers_service.PROJECT_BOARD
+    found = store.filtered_events(
+        project.id, kind="decision", managers=(shared,), limit=_SHARED_DECISIONS
+    )
+    lines = [
+        f"  - {short_line(event, authors, numbers)}" for event in found if event.manager == shared
+    ]
+    if not lines:
+        return []
+    more = f" — `{prog.word()} team log --kind decision`"
+    return [_Cuttable("decisions for the whole project (the project board):", lines, more, rank=0)]
 
 
 def _question_lists(
@@ -6575,10 +6790,16 @@ def _question_lists(
     project: ProjectInfo,
     authors: Mapping[str, str],
     numbers: Mapping[str, int],
+    managers: Collection[str] | None = None,
 ) -> list[_Cuttable]:
     """The start pack's unanswered questions: the first to take its room."""
     asked = _unanswered(
-        store.recent_events(project.id, exclude_kinds=HUMAN_BOARD_KINDS, limit=_QUESTION_LOOKBACK),
+        store.recent_events(
+            project.id,
+            exclude_kinds=HUMAN_BOARD_KINDS,
+            managers=managers,
+            limit=_QUESTION_LOOKBACK,
+        ),
         authors,
     )
     if not asked:
@@ -6590,9 +6811,16 @@ def _question_lists(
 def _pending_line(store: ContextStore, project: ProjectInfo, me: TeamSession) -> str:
     """How many wake events wait past the manager's cursor."""
     standby = standby_of(store, me)
+    seat = managers_service.seat_of(store, me.id)
     pending = sum(
-        manager_wakes(store, event, me, standby)
-        for event in store.events_since(project.id, me.cursor, exclude_session=me.id, limit=500)
+        manager_wakes(store, event, me, standby, seat)
+        for event in store.events_since(
+            project.id,
+            me.cursor,
+            exclude_session=me.id,
+            managers=seat.reads if seat is not None else None,
+            limit=500,
+        )
     )
     return f"wake events pending past your cursor: {pending}"
 
@@ -7407,6 +7635,7 @@ def _role_cycle(
     task: TeamTask | None = None,
     *,
     lead: str = MANAGER_ROLE,
+    manager: str | None = None,
 ) -> list[str]:
     """The standing work cycle for a role — injected so nobody has to paste it.
 
@@ -7432,7 +7661,7 @@ def _role_cycle(
     # word that starts with `#` begins a comment, and `--task #12 --as …` ran as `--task`
     # alone (review of #338). A tester's cycle verifies that one and stops (#129 a).
     spawned_for = None if task is None else (task.id if task.number is None else str(task.number))
-    state_file = str(_cycle_state_file(project, me.project_id))
+    state_file = str(_cycle_state_file(project, me.project_id, manager))
     escalate = base_role(me.role) == MANAGER_ROLE and _has_parent(
         project.id if project else me.project_id
     )
@@ -7484,11 +7713,13 @@ def _role_cycle(
     return [*told, *cycle]
 
 
-def _cycle_state_file(project: ProjectInfo | None, board_id: str) -> Path:
+def _cycle_state_file(
+    project: ProjectInfo | None, board_id: str, manager: str | None = None
+) -> Path:
     """The state file a cycle names (:func:`harness.role_cycle`'s ``state_file``, a manager's
     alone keeping one): its fleet project's (:func:`_cycle_project`), else its board's
-    (``board_id``). Under a hub, one manager per project."""
-    return paths.manager_state_file(project.id if project else board_id)
+    (``board_id``). Under a hub, one manager per project; ``manager``, which of several."""
+    return paths.manager_state_file(project.id if project else board_id, manager)
 
 
 def own_state_dir(role: str | None, cwd: Path, fleet_agent: str | None) -> Path | None:
@@ -7518,14 +7749,14 @@ def own_state_dir(role: str | None, cwd: Path, fleet_agent: str | None) -> Path 
         )
         return None
     project: ProjectInfo | None = board
+    named: FleetAgent | None = None
     with suppress(Exception), store_session() as store:
-        named = None
         if fleet_agent:
             with suppress(AmbiguousIdError):
                 row = store.get_fleet_agent(fleet_agent)
                 named = row if row is not None and row.ended_at is None else None
         project = _cycle_project(store, board, cwd, None, named=named)
-    return _cycle_state_file(project, board.id).parent
+    return _cycle_state_file(project, board.id, managers_service.name_of(named)).parent
 
 
 _NO_CYCLE_PROJECT = "<project>"

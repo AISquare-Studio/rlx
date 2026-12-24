@@ -636,6 +636,11 @@ def _manager_dir(project_id: str) -> Path:
     return paths.manager_state_file(project_id).parent
 
 
+def _managers_dir(project_id: str) -> Path:
+    """``~/.rlx/projects/<id>/managers/``: the same of every manager past the first (MM1)."""
+    return paths.manager_state_file(project_id, "another").parent.parent
+
+
 def _files(root: Path) -> int:
     """How many files ``root`` holds, at any depth; 0 for none, one that cannot be read, or a
     symbolic link, which a reset keeps rather than follows (:func:`_clear_on_disk`): the plan
@@ -653,7 +658,7 @@ def _on_disk(project_id: str) -> dict[str, int]:
     files and its manager's state files."""
     return {
         "evidence": _files(_evidence_root(project_id)),
-        "manager_state": _files(_manager_dir(project_id)),
+        "manager_state": _files(_manager_dir(project_id)) + _files(_managers_dir(project_id)),
     }
 
 
@@ -672,16 +677,17 @@ def _clear_on_disk(project: ProjectInfo, report: FreshReport) -> tuple[dict[str,
     briefs citing it are gone) and its manager's state (a blank manager must not read the old
     goal back). What went, counted, and why the manager's state stayed when it did (``None``
     when it went), which withholds the new manager; any other failure is a kept entry."""
-    counted = _on_disk(project.id)
     gone = {"evidence": 0, "manager_state": 0}
     stale: str | None = None
     for key, root in (
         ("evidence", _evidence_root(project.id)),
         ("manager_state", _manager_dir(project.id)),
+        ("manager_state", _managers_dir(project.id)),
     ):
         if not root.exists() and not root.is_symlink():
             continue
         try:
+            held = _files(root)
             if root.is_symlink():  # its target is not ours to delete, nor the link to guess at
                 raise OSError("it is a symbolic link, not followed")
             shutil.rmtree(root)
@@ -690,5 +696,5 @@ def _clear_on_disk(project: ProjectInfo, report: FreshReport) -> tuple[dict[str,
             if key == "manager_state":
                 stale = f"{root}: {_why(exc)}"
             continue
-        gone[key] = counted[key]
+        gone[key] += held
     return gone, stale

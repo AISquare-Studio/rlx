@@ -118,7 +118,7 @@ from aisquare.core import atomic, cachedir, claude_accounts, locking, paths, pro
 from aisquare.core.config import TidySettings, load_config
 from aisquare.core.store import FLEET_HELD, ContextStore, store_session
 from aisquare.models import FleetAgent, ProjectInfo
-from aisquare.services import agent_tmp
+from aisquare.services import agent_tmp, managers
 from aisquare.services import fleet as fleet_service
 
 ENDED_WORKTREE = "ended worktree"
@@ -3069,18 +3069,20 @@ def _ask_manager(project_id: str, text: str) -> str | None:
     if not orchestrator.team_enabled():
         return None
     with store_session() as store:
-        managers = store.fleet_managers(project_id)
-    if not managers:
+        seated = store.fleet_managers(project_id)
+        to = managers.no_ones(store, project_id)  # of several, those that have work (MM1)
+    if not seated:
         return None
-    manager = managers[-1]
+    manager = seated[-1]
     board = fleet_service.board_of_row(manager)
     try:
-        team_service.watch_event(board, text, urgent=False, project_id=project_id)
+        team_service.watch_event(board, text, urgent=False, project_id=project_id, to=to)
     except Exception:
         return None
     with contextlib.suppress(Exception):  # the line is there: the manager reads it at its turn
         fleet_service.nudge_manager(project_id, reason="tidy", board=board)
-    return manager.label
+    asked = to.meta.get(managers.FOR_META)
+    return ", ".join(map(str, asked)) if isinstance(asked, list) else manager.label
 
 
 def _ask_at(ask: dict[str, Any] | None) -> datetime | None:

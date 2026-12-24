@@ -51,6 +51,7 @@ from aisquare.core.agent_adapters.types import AgentTranscript, CompactCommand
 from aisquare.core.config import FleetSettings, load_config
 from aisquare.core.store import ContextStore, store_session
 from aisquare.models import FleetAgent, TeamSession
+from aisquare.services import managers
 from aisquare.services import team as team_service
 
 COMPACT_INSTRUCTIONS = (
@@ -155,15 +156,15 @@ def _reader(session: TeamSession | None) -> AgentTranscript | None:
     return adapter.transcript_reader if adapter is not None else None
 
 
-def _state_age(project_id: str) -> datetime | str:
-    """When ``project_id``'s manager last wrote its state file, by its ``lstat``
-    (``paths.stat_manager_state``: below the home, no link followed, the file never opened);
+def _state_age(project_id: str, manager: str | None = None) -> datetime | str:
+    """When ``project_id``'s manager (``manager``, by name) last wrote its state file, by its
+    ``lstat`` (``paths.stat_manager_state``: below the home, no link followed, never opened);
     else why there is none to go by. A link, a FIFO or anything but a regular file there is
     not its state, and a link to a file someone else keeps fresh passed for a fresh one, by
     a ``stat`` that followed it (#78 reopen)."""
-    state = paths.manager_state_file(project_id)
+    state = paths.manager_state_file(project_id, manager)
     try:
-        info = paths.stat_manager_state(project_id)
+        info = paths.stat_manager_state(project_id, manager)
     except FileNotFoundError:
         return f"it has no state file at {state}"
     except OSError as exc:
@@ -174,8 +175,11 @@ def _state_age(project_id: str) -> datetime | str:
 def _last_wake(store: ContextStore, session: TeamSession, cursor: int) -> datetime | None:
     """When the newest wake-class event the manager has been handed (at or before its
     cursor) was written: its state file must be newer than the last decision it acted on."""
-    for event in store.recent_events(session.project_id, limit=100):
-        if event.seq <= cursor and team_service.wake_class(event, session) == "wake":
+    seat = managers.seat_of(store, session.id)
+    for event in store.recent_events(
+        session.project_id, managers=seat.reads if seat is not None else None, limit=100
+    ):
+        if event.seq <= cursor and team_service.wakes_its_manager(event, session, seat):
             return event.created_at
     return None
 
@@ -211,14 +215,16 @@ def refusal(
         if pending is not None:
             return f"a {pending.kind} is pending (#{pending.seq})"
     else:
+        seat = managers.seat_of(store, session.id)
         for event in store.events_since(
             session.project_id,
             cursor,
             exclude_session=session.id,
             exclude_actor=session.id,
+            managers=seat.reads if seat is not None else None,
             limit=500,
         ):
-            if team_service.wake_class(event, session) == "wake":
+            if team_service.wakes_its_manager(event, session, seat):
                 return f"a {event.kind} is pending (#{event.seq})"
     reader = _reader(session)
     size = (
@@ -236,7 +242,7 @@ def refusal(
         minutes=settings.quiet_compact_cooldown
     ):
         return f"it was compacted {int((now - mark.typed_at).total_seconds() // 60)} min ago"
-    written = _state_age(agent.project_id)
+    written = _state_age(agent.project_id, managers.name_of(agent))
     if isinstance(written, str):
         return written
     if now - written > timedelta(minutes=settings.quiet_compact_state_max_age):

@@ -1146,13 +1146,27 @@ def brief_evidence_dir(project_id: str, brief_id: str) -> Path:
     return aisquare_home() / "briefs" / project_id / brief_id
 
 
-def manager_state_file(project_id: str) -> Path:
+FIRST_MANAGER = "manager"
+"""The name of a project's first manager, whose state file is where the one manager's was."""
+
+
+def _manager_state_names(project_id: str, manager: str | None) -> tuple[str, ...]:
+    """The state file of ``project_id``'s manager called ``manager``, below the aisquare home,
+    one name at a time: the first's in ``manager/``, every other's in a folder of its own under
+    ``managers/``, a sibling, so the folder one sandboxed manager may write holds no other's."""
+    own = ("manager",) if manager in (None, FIRST_MANAGER) else ("managers", str(manager))
+    return ("projects", project_id, *own, "state.md")
+
+
+def manager_state_file(project_id: str, manager: str | None = None) -> Path:
     """Where a project's manager keeps its state (P1 WS-4, #281): goal, decisions, open items
     and next step, rewritten as a plan step completes. Its start pack reads it back after a
     compaction or a restart, and a quiet compaction waits for a fresh one: each through
     :func:`read_manager_state`, never a plain open, as a sandboxed manager may write its
-    directory (``services.store_broker.own_state_dir``)."""
-    return project_data_dir(project_id) / "manager" / "state.md"
+    directory (``services.store_broker.own_state_dir``). ``manager``: which of several, by name
+    (MM1); left out, the first."""
+    names = _manager_state_names(project_id, manager)[2:]
+    return project_data_dir(project_id).joinpath(*names)
 
 
 #: The most of a manager's state file aisquare reads (:func:`read_manager_state`): 16 times
@@ -1174,7 +1188,7 @@ class ReadBelow:
     info: os.stat_result
 
 
-def read_manager_state(project_id: str) -> ReadBelow:
+def read_manager_state(project_id: str, manager: str | None = None) -> ReadBelow:
     """The state file of ``project_id``'s manager (:func:`manager_state_file`), read below the
     aisquare home by :func:`read_below` at most :data:`MANAGER_STATE_LIMIT` bytes. Its
     directory is the one a sandboxed manager's launch lets its sandbox write (SMOKE13 N1),
@@ -1185,7 +1199,7 @@ def read_manager_state(project_id: str) -> ReadBelow:
     there."""
     return read_below(
         aisquare_home(),
-        ("projects", project_id, "manager", "state.md"),
+        _manager_state_names(project_id, manager),
         MANAGER_STATE_LIMIT,
     )
 
@@ -1234,11 +1248,11 @@ def read_below(root: Path, names: Sequence[str], limit: int) -> ReadBelow:
         os.close(descriptor)
 
 
-def stat_manager_state(project_id: str) -> os.stat_result:
+def stat_manager_state(project_id: str, manager: str | None = None) -> os.stat_result:
     """The ``lstat`` of ``project_id``'s manager's state file (:func:`stat_below`), for when
     it was written: a link is not its state file, nor its target's age its age, and a FIFO
     there is no file at all (#78 reopen). Raises as :func:`read_manager_state` does."""
-    return stat_below(aisquare_home(), ("projects", project_id, "manager", "state.md"))
+    return stat_below(aisquare_home(), _manager_state_names(project_id, manager))
 
 
 def stat_below(root: Path, names: Sequence[str]) -> os.stat_result:

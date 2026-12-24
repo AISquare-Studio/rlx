@@ -1845,6 +1845,7 @@ def test_spawn_retries_the_label_when_the_live_index_trips(
         held: Collection[str] = (),
         trees: Path | None = None,
         replaces: str | None = None,
+        manager: str | None = None,
     ) -> str:
         calls.append(wanted)
         if len(calls) == 1:
@@ -1906,6 +1907,7 @@ def test_spawn_never_puts_a_second_live_agent_in_one_worktree(
         held: Collection[str] = (),
         trees: Path | None = None,
         replaces: str | None = None,
+        manager: str | None = None,
     ) -> str:
         if racing["on"]:
             racing["on"] = False
@@ -22573,6 +22575,7 @@ def test_the_auto_mode_evidence_is_read_before_the_window_starts(
         held: Collection[str] = (),
         trees: Path | None = None,
         replaces: str | None = None,
+        manager: str | None = None,
     ) -> str:
         calls.append(wanted)
         if len(calls) == 1:
