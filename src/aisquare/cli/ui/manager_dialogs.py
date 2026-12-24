@@ -1,15 +1,16 @@
 """Adding a manager to a project, and stopping one that has agents.
 
-Both are a person's decision (no agent opens either), and both only answer what was chosen: the
-shell acts. Every name in them is data, appended as text.
+Both are a person's decision, and no agent opens either. *Add manager* starts the manager and
+closes once it runs, so a refusal is said beside what was typed; Stop only answers what was
+chosen. Every name in them is data, appended as text.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 from rich.text import Text
 from textual import on
@@ -18,9 +19,19 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen
+from textual.widget import Widget
 from textual.widgets import Button, Input, Label, RadioButton, RadioSet, Select, Static, TextArea
+from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.managers import ManagerSeat
+from aisquare.services import fleet as fleet_service
+from aisquare.services import managers as managers_service
+
+ADD_VIA = "rlx app: Add manager"
+"""Which button a person's press here is logged as."""
+
+ADD_WORKER = "add-manager"
 
 NAME_MAX = 24
 """The longest name a manager takes: a label, as the sidebar's rows hold it."""
@@ -48,9 +59,11 @@ class ProjectBoardWanted(Message):
 
 def suggested_name(work: str, taken: Sequence[str] = ()) -> str:
     """A name for a manager from what it works on: its first telling word (``returns and
-    refunds`` is ``returns``), told apart from the names in use."""
-    words = re.findall(r"[a-z0-9]+", work.lower())
-    word = next((w for w in words if len(w) > 2 and w not in _SMALL_WORDS), "")[:NAME_MAX]
+    refunds`` is ``returns``), told apart from the names in use. Never one that means something
+    else to rlx (``managers.name_refusal``)."""
+    words = [w[:NAME_MAX] for w in re.findall(r"[a-z0-9]+", work.lower()) if len(w) > 2]
+    telling = (w for w in words if w not in _SMALL_WORDS)
+    word = next((w for w in telling if managers_service.name_refusal(w) is None), "")
     if not word:
         return ""
     name, n = word, 2
@@ -61,7 +74,7 @@ def suggested_name(work: str, taken: Sequence[str] = ()) -> str:
 
 @dataclass(frozen=True)
 class NewManager:
-    """What the Add dialog answers."""
+    """What the Add dialog asks for."""
 
     name: str
     work: str
@@ -71,8 +84,13 @@ class NewManager:
     """What it needs to know, for a split; empty, the manager it leaves writes it."""
 
 
-class AddManagerScreen(ModalScreen[NewManager | None]):
-    """A name, what it works on, and how it starts: empty, or split off from a running one."""
+Add = Callable[[NewManager, fleet_service.PersonsPress], fleet_service.SpawnReceipt]
+"""Starts the manager asked for, off the UI thread; a ``FleetError`` is the reason it could not."""
+
+
+class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
+    """A name, what it works on, and how it starts: empty, or, with ``splits``, split off from a
+    running one. It answers the receipt of the manager it started."""
 
     DEFAULT_CSS = """
     AddManagerScreen { align: center middle; }
@@ -98,6 +116,7 @@ class AddManagerScreen(ModalScreen[NewManager | None]):
     AddManagerScreen #add-manager-from:disabled { visibility: hidden; }
     AddManagerScreen .add-note { height: auto; padding-left: 11; color: $text-muted; }
     AddManagerScreen #add-manager-status { height: auto; color: $text-error; display: none; }
+    AddManagerScreen #add-manager-status.-doing { color: $text-muted; }
     AddManagerScreen #add-manager-buttons { height: auto; align-horizontal: right;
                                             margin-top: 1; }
     AddManagerScreen #add-manager-buttons Button { margin-left: 2; }
@@ -109,14 +128,24 @@ class AddManagerScreen(ModalScreen[NewManager | None]):
         self,
         project: str,
         seats: Sequence[ManagerSeat],
+        add: Add,
         *,
+        splits: bool = False,
         split_from: str | None = None,
     ) -> None:
         super().__init__()
         self.project_called = project
         self.seats = tuple(seats)
+        self._add = add
+        self._splits = splits and bool(self.seats)
         self._split = split_from
         self._named_by_hand = False
+        self._adding = False
+        self._asked: NewManager
+        self._was_on: Widget | None = None
+        self._answer: tuple[Worker[Any], WorkerState] | None = None
+        """What the start answered while another screen was on top: ``dismiss`` closes the top
+        one, so it waits (as the Spawn dialog's does)."""
 
     def compose(self) -> ComposeResult:
         head = Text("Add a manager to ")
@@ -137,7 +166,8 @@ class AddManagerScreen(ModalScreen[NewManager | None]):
                         max_length=NAME_MAX,
                         placeholder="suggested from the line above",
                     )
-                with Horizontal(classes="add-row"):
+                with Horizontal(classes="add-row", id="add-manager-start-row") as row:
+                    row.display = self._splits
                     yield Label("Starts")
                     with RadioSet(id="add-manager-start"):
                         yield RadioButton("Empty", value=self._split is None, id="add-empty")
@@ -165,7 +195,7 @@ class AddManagerScreen(ModalScreen[NewManager | None]):
 
     @property
     def splitting(self) -> bool:
-        return bool(self.query_one("#add-split", RadioButton).value)
+        return self._splits and bool(self.query_one("#add-split", RadioButton).value)
 
     def _source(self) -> ManagerSeat | None:
         chosen = self.query_one("#add-manager-from", Select).value
@@ -205,6 +235,8 @@ class AddManagerScreen(ModalScreen[NewManager | None]):
 
     @on(Button.Pressed, "#add-manager-submit")
     def _submit(self) -> None:
+        if self._adding:
+            return
         name = self.query_one("#add-manager-name", Input).value.strip()
         work = self.query_one("#add-manager-work", TextArea).text.strip()
         why = None
@@ -212,24 +244,90 @@ class AddManagerScreen(ModalScreen[NewManager | None]):
             why = "Give it a name, or say what it works on."
         elif name in {seat.name for seat in self.seats}:
             why = f"There is a manager called {name}."
+        elif not work:
+            why = "Say what it works on: it starts from that."
+        else:
+            why = managers_service.name_refusal(name)
         if why is not None:
-            status = self.query_one("#add-manager-status", Static)
-            status.update(Text(why))
-            status.display = True
+            self._say(why)
             return
         source = self._source() if self.splitting else None
-        self.dismiss(
-            NewManager(
-                name,
-                work,
-                split_from=source.id if source is not None else None,
-                brief=self.query_one("#add-manager-brief", TextArea).text.strip(),
-            )
+        new = NewManager(
+            name,
+            work,
+            split_from=source.id if source is not None else None,
+            brief=self.query_one("#add-manager-brief", TextArea).text.strip(),
         )
+        self._start(new, fleet_service.PersonsPress(via=ADD_VIA))
+
+    def _say(self, words: str | None, *, wrong: bool = True) -> None:
+        status = self.query_one("#add-manager-status", Static)
+        status.update(Text(words or ""))
+        status.set_class(not wrong, "-doing")
+        status.display = words is not None
+
+    def _start(self, new: NewManager, press: fleet_service.PersonsPress) -> None:
+        self._starting(True)
+        self._say(f"starting {new.name} …", wrong=False)
+        self._asked = new
+        self.run_worker(
+            lambda: self._add(new, press),
+            name=ADD_WORKER,
+            group=ADD_WORKER,
+            thread=True,
+            exit_on_error=False,  # a FleetError is an answer to show, not a crash
+        )
+
+    def _starting(self, running: bool) -> None:
+        self._adding = running
+        if running:
+            self._was_on = self.focused
+        for button in self.query("#add-manager-buttons Button").results(Button):
+            button.disabled = running
+        self.query_one("#add-manager-fields").disabled = running
+        if not running and self._was_on is not None:
+            self._was_on.focus()  # what is disabled loses it, and Tab had nowhere to go on from
+
+    def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        if event.worker.name == ADD_WORKER:
+            self._answered(event.worker, event.state)
+
+    def _answered(self, worker: Worker[Any], state: WorkerState) -> None:
+        if state not in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
+            return
+        if not self.is_active:
+            self._answer = (worker, state)
+            return
+        if state is WorkerState.SUCCESS:
+            self.dismiss(worker.result)
+            return
+        self._starting(False)
+        error, new = worker.error, self._asked
+        if isinstance(error, fleet_service.BusyHeld):
+            self._say(None)
+            offer_spawn_anyway(
+                self.app,
+                error,
+                f"{new.name} was not added.",
+                ADD_VIA,
+                lambda press: self._start(new, press),
+            )
+        elif isinstance(error, fleet_service.FleetError):
+            self._say(str(error))
+        elif error is not None:
+            self._say(f"{type(error).__name__}: {error}")
+        else:
+            self._say(None)
+
+    def on_screen_resume(self) -> None:
+        answer, self._answer = self._answer, None
+        if answer is not None:
+            self.call_next(self._answered, *answer)
 
     @on(Button.Pressed, "#add-manager-cancel")
     def action_cancel(self) -> None:
-        self.dismiss(None)
+        if not self._adding:  # it starts either way: the dialog closes when it has
+            self.dismiss(None)
 
 
 StopChoice = Literal["wrap-up", "stop-now"]

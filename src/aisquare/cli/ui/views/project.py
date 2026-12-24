@@ -679,8 +679,10 @@ class ProjectView(TabbedContent):
         refresh_seconds: float = 2.0,
         usage: Mapping[AccountKey, float] | None = None,
         named: bool = False,
+        seats: Sequence[ManagerSeat] = (),
     ) -> None:
-        super().__init__(id=id)
+        # Several managers: it opens on the board they share, as it has no Manager tab.
+        super().__init__(id=id, initial="tab-board" if grouped(seats) else "")
         self.project = project
         self.refresh_seconds = refresh_seconds
         # TabbedContent composes ITSELF from the panes handed to it — this is
@@ -703,7 +705,7 @@ class ProjectView(TabbedContent):
             self.compose_add_child(pane)
         self._pending: list[FleetAgentStatus] | None = None
         """A snapshot pushed before the tabs mounted, applied at mount."""
-        self.seats: tuple[ManagerSeat, ...] = ()
+        self.seats: tuple[ManagerSeat, ...] = tuple(seats)
         """The project's managers: with two or more, its Board is the one they share, and each
         manager's own view and board are its row's (``views/manager.py``)."""
         self._drawn = False
@@ -777,6 +779,11 @@ class ProjectView(TabbedContent):
         for button in self.query("#add-manager"):
             cells = len(str(button.label)) + 2  # type: ignore[attr-defined]
             button.styles.offset = (max(0, self.size.width - cells), 0)
+
+    @property
+    def home_tab(self) -> str:
+        """The tab this project's home is: its manager's, or the board several of them share."""
+        return "tab-board" if grouped(self.seats) else "tab-manager"
 
     def show_managers(self, seats: Sequence[ManagerSeat]) -> None:
         """The project's managers, from the shell's frame. With two or more the tabs are

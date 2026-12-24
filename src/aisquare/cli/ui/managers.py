@@ -16,13 +16,24 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
-from aisquare.models import FleetAgent, FleetAgentStatus
+from aisquare.models import PROJECT_BOARD, FleetAgent, FleetAgentStatus, ManagerBoard
+
+__all__ = [
+    "MANAGER_ROLE",
+    "PROJECT_BOARD",
+    "RAILS",
+    "RAIL_CELLS",
+    "ManagerSeat",
+    "Place",
+    "RailPart",
+    "agents_of",
+    "arranged",
+    "grouped",
+    "manager_id_of",
+    "seats_of",
+]
 
 MANAGER_ROLE = "manager"
-
-PROJECT_BOARD = "@project"
-"""What a board read names for the board a project's managers share, where a manager's own is
-named by its id."""
 
 RailPart = Literal["top", "middle", "end", "alone", "folded"]
 """Where a row stands on its manager's rail: the manager at the ``top``, its last agent at the
@@ -32,8 +43,8 @@ RailPart = Literal["top", "middle", "end", "alone", "folded"]
 
 @dataclass(frozen=True)
 class ManagerSeat:
-    """One manager of a project. ``id`` is the manager's own, which a restart or a move to
-    another account keeps, where the fleet row's id changes."""
+    """One manager of a project. ``id`` is what its tasks, agents and events carry (its name),
+    which a restart or a move to another account keeps, where the fleet row's id changes."""
 
     id: str
     name: str
@@ -58,8 +69,12 @@ class Place(NamedTuple):
 
 def manager_id_of(agent: FleetAgent) -> str | None:
     """Whose agent it is (a manager's own row names itself); ``None`` where nothing says."""
-    owner = getattr(agent, "manager", None)
-    return owner if isinstance(owner, str) else None
+    return agent.manager
+
+
+def seats_of(boards: Iterable[ManagerBoard]) -> tuple[ManagerSeat, ...]:
+    """The seats of a project's open manager boards, in their order."""
+    return tuple(ManagerSeat(board.name, board.name, board.work or "") for board in boards)
 
 
 def grouped(seats: Sequence[ManagerSeat]) -> bool:

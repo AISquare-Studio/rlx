@@ -1187,7 +1187,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                 yield Static(id="spawn-role-note", classes="spawn-note")
                 if any(grouped(seats) for seats in self._managers.values()):
                     with Horizontal(classes="spawn-row", id="spawn-manager-row") as row:
-                        row.display = bool(self._seats())
+                        row.display = self._asks_manager()
                         yield Label("Manager")
                         yield Select(
                             self._manager_options(),
@@ -2109,11 +2109,22 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         for field in self.query("#spawn-manager").results(Select):
             field.set_options(self._manager_options())
             field.value = self._manager_first()
-            self.query_one("#spawn-manager-row").display = bool(self._seats())
+        self._show_manager_row()
+
+    def _asks_manager(self) -> bool:
+        """Whether the form asks whose agent it is: not for the captain, and not for one that
+        carries on from a teammate, which is that teammate's manager's."""
+        return bool(self._seats()) and not self._captain and self._source is None
+
+    def _show_manager_row(self) -> None:
+        for row in self.query("#spawn-manager-row"):
+            row.display = self._asks_manager()
 
     @property
     def chosen_manager(self) -> str | None:
-        """Whose agent this will be; ``None`` for nobody's, and in a project of one manager."""
+        """Whose agent this will be; ``None`` for nobody's, and where it is not asked."""
+        if not self._asks_manager():
+            return None
         for field in self.query("#spawn-manager").results(Select):
             if isinstance(field.value, str) and field.value != NO_MANAGER:
                 return field.value
@@ -2347,6 +2358,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             "#spawn-args",
         ):
             self.query_one(selector).disabled = source is not None
+        self._show_manager_row()
         self._lock_other_screens()  # Pick…: the teammate's lock, and a running spawn's
         submit = self.query_one("#spawn-submit", ConfirmButton)
         submit.disarm()  # armed for what the form said before
@@ -2743,7 +2755,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         ):
             persona = None  # the role's default — or no persona where there is no default
         effort = self._effort_value()
+        manager = self.chosen_manager
         return {
+            **({} if manager is None else {"manager": manager}),
             "label": None if self._label_fixed() or label == self._prefill else label,
             "task_id": self._task_value() or None,
             "worktree": worktree,

@@ -7,7 +7,8 @@ says nothing changed there.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,10 @@ from textual.widgets import Button, Input, RadioButton, Select, TextArea
 
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.board import BoardPanel
+from aisquare.cli.ui.busy_hold import BusyHoldScreen
 from aisquare.cli.ui.manager_dialogs import (
+    ADD_VIA,
+    AddManager,
     AddManagerScreen,
     NewManager,
     StopManagerScreen,
@@ -36,7 +40,9 @@ from aisquare.cli.ui.stop import StopAgentScreen
 from aisquare.cli.ui.views.agent import AgentView
 from aisquare.cli.ui.views.manager import ManagerView, ViewTabs
 from aisquare.cli.ui.views.project import ProjectView
-from aisquare.models import FleetAgentStatus
+from aisquare.core.store import store_session
+from aisquare.models import FleetAgent, FleetAgentStatus, ManagerBoard
+from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from tests.test_ui_shell import (  # noqa: F401 (fixtures)
     drive,
@@ -99,16 +105,36 @@ def shop(tmp_path: Path, script: dict[str, list[FleetAgentStatus]]) -> None:  # 
     script[PID] = two()
 
 
+def set_boards(seats: Sequence[ManagerSeat]) -> None:
+    """The project's managers in the store: with one, none is written, as for any project."""
+    now = datetime.now(tz=UTC)
+    with store_session() as store:
+        for board in store.manager_boards(PID):
+            store.close_manager_board(PID, board.name, now)
+        opened = [
+            ManagerBoard(
+                project_id=PID,
+                name=seat.name,
+                board_id=PID,
+                work=seat.work,
+                added_at=now + timedelta(seconds=n),
+            )
+            for n, seat in enumerate(seats)
+        ]
+        for n, board in enumerate(opened[1:]):
+            store.open_manager_boards(opened[0] if n == 0 else None, board)
+
+
 def run(
     go: Any, *, seats: Sequence[ManagerSeat] = SEATS, size: tuple[int, int] = (140, 40)
 ) -> None:
     async def with_managers(pilot: Pilot[None]) -> None:
         app = fleet_app(pilot)
-        app.sidebar.managers = {PID: tuple(seats)}
         app.refresh_data()
         await settle(app)
         await go(pilot)
 
+    set_boards(seats)
     drive(with_managers, size=size)
 
 
@@ -335,7 +361,7 @@ def test_the_projects_page_is_the_shared_board_with_several_and_todays_with_one(
         assert view.query_one("#add-manager", Button).region.width
         assert boards and boards[-1] == PROJECT_BOARD
         app = fleet_app(pilot)
-        app.sidebar.managers = {PID: SEATS[:1]}  # one of them was stopped: as it always was
+        set_boards(SEATS[:1])  # the other's board was closed: as it always was
         app.refresh_data()
         await settle(app)
         assert view.get_tab("tab-manager").display
@@ -343,6 +369,25 @@ def test_the_projects_page_is_the_shared_board_with_several_and_todays_with_one(
         assert not view.query_one("#add-manager", Button).display
 
     run(go)
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize(
+    ("seats", "tab"), [(SEATS, "tab-board"), (SEATS[:1], "tab-manager")], ids=["several", "one"]
+)
+def test_home_is_the_shared_board_with_several_managers_and_the_manager_with_one(
+    seats: tuple[ManagerSeat, ...], tab: str
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        view = app.current_view()  # what the app opens on
+        assert isinstance(view, ProjectView) and view.active == tab
+        view.active = "tab-settings"
+        await app.go_home()
+        await settle(app)
+        assert view.active == tab
+
+    run(go, seats=seats)
 
 
 @pytest.mark.usefixtures("shop")
@@ -380,6 +425,7 @@ def test_on_80x24_the_shared_board_shows_every_one_of_three_managers() -> None:
         ("search by colour", ("search",), "search-2"),
         ("", (), ""),
         ("a b", (), ""),
+        ("the project user guide", (), "guide"),  # two words that mean something else to rlx
     ],
 )
 def test_a_name_is_suggested_from_what_it_works_on(
@@ -402,17 +448,148 @@ def answers(screen: Any, act: Any) -> list[Any]:
     return got
 
 
+class Adding:
+    """What *Add manager* starts a manager with: every call, and a scripted answer."""
+
+    def __init__(self, *refusals: Exception) -> None:
+        self.calls: list[tuple[NewManager, bool, str]] = []
+        self.refusals = list(refusals)
+
+    def __call__(
+        self, new: NewManager, press: fleet_service.PersonsPress
+    ) -> fleet_service.SpawnReceipt:
+        self.calls.append((new, press.anyway, press.via))
+        if self.refusals:
+            raise self.refusals.pop(0)
+        return started(new.name)
+
+
+def started(name: str) -> fleet_service.SpawnReceipt:
+    agent: FleetAgent = owned(name, "manager", name).agent
+    return fleet_service.SpawnReceipt(agent=agent, asked_label=name, tmux_session="shop")
+
+
+async def until(pilot: Pilot[None], true: Callable[[], bool]) -> None:
+    """Wait for the dialog's worker to answer."""
+    for _ in range(200):
+        await pilot.pause(0.02)
+        if true():
+            return
+    raise AssertionError("it never answered")
+
+
+async def fill(pilot: Pilot[None], work: str, name: str | None = None) -> AddManagerScreen:
+    screen = pilot.app.screen
+    assert isinstance(screen, AddManagerScreen)
+    if name is not None:
+        screen.query_one("#add-manager-name", Input).value = name
+        await pilot.pause()
+    screen.query_one("#add-manager-work", TextArea).insert(work)
+    await pilot.pause()
+    return screen
+
+
 @pytest.mark.usefixtures("shop")
 def test_adding_a_manager_that_starts_empty() -> None:
     async def act(pilot: Pilot[None]) -> None:
-        pilot.app.screen.query_one("#add-manager-work", TextArea).insert("returns and refunds")
-        await pilot.pause()
-        assert pilot.app.screen.query_one("#add-manager-name", Input).value == "returns"
-        assert not pilot.app.screen.query_one("#add-manager-brief-row").display
+        screen = await fill(pilot, "returns and refunds")
+        assert screen.query_one("#add-manager-name", Input).value == "returns"
+        assert not screen.query_one("#add-manager-brief-row").display
+        assert not screen.query_one("#add-manager-start-row").display, "a split is not there yet"
         await pilot.click("#add-manager-submit")
+        await until(pilot, lambda: pilot.app.screen is not screen)
 
-    got = answers(AddManagerScreen("shop", SEATS), act)
-    assert got == [NewManager("returns", "returns and refunds")]
+    add = Adding()
+    got = answers(AddManagerScreen("shop", SEATS, add), act)
+    assert add.calls == [(NewManager("returns", "returns and refunds"), False, ADD_VIA)]
+    assert [receipt.agent.label for receipt in got] == ["returns"]
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_refused_manager_is_said_beside_what_was_typed_and_can_be_tried_again() -> None:
+    async def act(pilot: Pilot[None]) -> None:
+        screen = await fill(pilot, "returns and refunds")
+        await pilot.click("#add-manager-submit")
+        await until(pilot, lambda: not screen.query_one("#add-manager-submit", Button).disabled)
+        assert "an agent is called" in str(screen.query_one("#add-manager-status").render())
+        assert screen.query_one("#add-manager-work", TextArea).text == "returns and refunds"
+        submit = screen.query_one("#add-manager-submit", Button)
+        assert pilot.app.focused is submit, "the keyboard goes on from where it was"
+        screen.query_one("#add-manager-name", Input).value = "refunds"
+        await until(pilot, lambda: not submit.has_class("-active"))  # a press's 0.2 s effect
+        assert screen.query_one("#add-manager-submit").region.bottom <= 24, "said and in reach"
+        await pilot.click("#add-manager-submit")
+        await until(pilot, lambda: pilot.app.screen is not screen)
+
+    add = Adding(fleet_service.FleetError("an agent is called 'returns' already"))
+    got = answers(AddManagerScreen("shop", SEATS, add), act)
+    assert [new.name for new, _, _ in add.calls] == ["returns", "refunds"]
+    assert [receipt.agent.label for receipt in got] == ["refunds"]
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_manager_held_on_a_busy_computer_is_started_by_spawn_anyway_alone() -> None:
+    async def act(pilot: Pilot[None]) -> None:
+        screen = await fill(pilot, "returns")
+        await pilot.click("#add-manager-submit")
+        await until(pilot, lambda: isinstance(pilot.app.screen, BusyHoldScreen))
+        await pilot.click("#busy-hold-anyway")
+        await until(pilot, lambda: pilot.app.screen not in (screen, held_by(pilot)))
+
+    def held_by(pilot: Pilot[None]) -> object:
+        return pilot.app.screen if isinstance(pilot.app.screen, BusyHoldScreen) else None
+
+    add = Adding(fleet_service.BusyHeld("Busy.", "It may slow.", "load 4", kind="busy"))
+    got = answers(AddManagerScreen("shop", SEATS, add), act)
+    assert [anyway for _, anyway, _ in add.calls] == [False, True]
+    assert [receipt.agent.label for receipt in got] == ["returns"]
+
+
+@pytest.mark.usefixtures("shop")
+def test_add_manager_starts_it_in_the_project_asked_and_opens_it(
+    script: dict[str, list[FleetAgentStatus]],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[tuple[str, str, str, str]] = []
+
+    def add(project: Any, name: str, work: str, *, press: Any) -> fleet_service.SpawnReceipt:
+        asked.append((project.id, name, work, press.via))
+        script[PID] = [*two(), owned(name, "manager", name, minute=9)]
+        set_boards([*SEATS, ManagerSeat(name, name, work)])
+        return started(name)
+
+    monkeypatch.setattr(fleet_service, "add_manager", add)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        app.post_message(AddManager(PID))
+        await until(pilot, lambda: isinstance(app.screen, AddManagerScreen))
+        await fill(pilot, "returns and refunds")
+        await pilot.click("#add-manager-submit")
+        await until(pilot, lambda: "returns" in shown(app))
+        await settle(app)
+        assert asked == [(PID, "returns", "returns and refunds", ADD_VIA)]
+        assert [seat.name for seat in app.sidebar.managers[PID]] == ["docs", "api", "returns"]
+        view = app.current_view()
+        assert isinstance(view, ManagerView) and view.status.agent.label == "returns"
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_project_with_no_manager_is_offered_its_first(
+    script: dict[str, list[FleetAgentStatus]],  # noqa: F811
+) -> None:
+    script[PID] = [owned("coder-pages", "coder", None)]
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        app.post_message(AddManager(PID))
+        await until(pilot, lambda: isinstance(app.screen, SpawnDialog))
+        await settle(app)
+        assert app.screen.query_one("#spawn-role", Select).value == "manager"
+
+    run(go, seats=())
 
 
 @pytest.mark.usefixtures("shop")
@@ -426,9 +603,12 @@ def test_adding_a_manager_split_off_from_a_running_one_fits_80x24() -> None:
         screen.query_one("#add-manager-brief", TextArea).insert("Start with retries.")
         assert screen.query_one("#add-manager-submit").region.bottom <= 24
         await pilot.click("#add-manager-submit")
+        await until(pilot, lambda: pilot.app.screen is not screen)
 
-    got = answers(AddManagerScreen("shop", SEATS), act)
-    assert got == [NewManager("webhooks", "webhooks", "api", "Start with retries.")]
+    add = Adding()
+    answers(AddManagerScreen("shop", SEATS, add, splits=True), act)
+    asked = NewManager("webhooks", "webhooks", "api", "Start with retries.")
+    assert add.calls == [(asked, False, ADD_VIA)]
 
 
 @pytest.mark.usefixtures("shop")
@@ -446,7 +626,9 @@ def test_a_name_typed_by_hand_is_kept_and_one_in_use_is_refused() -> None:
         assert "called api" in str(screen.query_one("#add-manager-status").render())
         await pilot.press("escape")
 
-    assert answers(AddManagerScreen("shop", SEATS), act) == [None]
+    add = Adding()
+    assert answers(AddManagerScreen("shop", SEATS, add), act) == [None]
+    assert not add.calls, "nothing was started"
 
 
 @pytest.mark.usefixtures("shop")
@@ -464,22 +646,18 @@ def test_stopping_a_manager_with_agents_answers_what_was_chosen(
 
 
 @pytest.mark.usefixtures("shop")
-def test_stop_asks_how_only_for_one_of_several_managers_with_agents() -> None:
-    async def several(pilot: Pilot[None]) -> None:
-        await open_manager(pilot, "docs")
-        await pilot.click("#agent-stop")
-        await pilot.pause()
-        assert isinstance(pilot.app.screen, StopManagerScreen)
-        assert (pilot.app.screen.seat, pilot.app.screen.agents) == (DOCS, 2)
+@pytest.mark.parametrize("seats", [SEATS, SEATS[:1]], ids=["several", "one"])
+def test_stop_on_a_manager_asks_what_it_always_asked(seats: tuple[ManagerSeat, ...]) -> None:
+    """*Wrap up* and *Stop now* come with the core that does them: until then no button here
+    answers a choice nothing carries out."""
 
-    async def lone(pilot: Pilot[None]) -> None:
+    async def go(pilot: Pilot[None]) -> None:
         await open_manager(pilot, "docs")
         await pilot.click("#agent-stop")
         await pilot.pause()
         assert isinstance(pilot.app.screen, StopAgentScreen)
 
-    run(several)
-    run(lone, seats=SEATS[:1])
+    run(go, seats=seats)
 
 
 @pytest.mark.usefixtures("shop")
@@ -493,8 +671,10 @@ def test_spawn_asks_whose_agent_it_is_and_opens_on_the_selected_group() -> None:
         assert isinstance(dialog, SpawnDialog)
         assert dialog.query_one("#spawn-manager-row").display
         assert dialog.chosen_manager == "api"
+        assert dialog.spawn_kwargs()["manager"] == "api"
         dialog.query_one("#spawn-manager", Select).value = "@none"
         assert dialog.chosen_manager is None
+        assert "manager" not in dialog.spawn_kwargs()
 
     async def lone(pilot: Pilot[None]) -> None:
         app = await open_manager(pilot, "docs")
@@ -505,6 +685,24 @@ def test_spawn_asks_whose_agent_it_is_and_opens_on_the_selected_group() -> None:
         assert isinstance(dialog, SpawnDialog)
         assert not dialog.query("#spawn-manager-row"), "nothing to ask: the form it always was"
         assert dialog.chosen_manager is None
+        assert "manager" not in dialog.spawn_kwargs()
 
     run(go)
     run(lone, seats=SEATS[:1])
+
+
+@pytest.mark.usefixtures("shop")
+def test_one_that_carries_on_from_a_teammate_is_that_teammates_managers() -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "coder-routes")
+        app.post_message(SpawnAgent(PID))
+        await settle(app)
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, SpawnDialog)
+        dialog._source = owned("coder-pages", "coder", "docs")
+        dialog._apply_handoff()
+        assert not dialog.query_one("#spawn-manager-row").display
+        assert dialog.chosen_manager is None, "the service keeps the teammate's own"
+
+    run(go)

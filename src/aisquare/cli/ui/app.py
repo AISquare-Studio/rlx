@@ -91,10 +91,16 @@ from aisquare.cli.ui.groups import (
 from aisquare.cli.ui.manager_dialogs import (
     AddManager,
     AddManagerScreen,
+    NewManager,
     ProjectBoardWanted,
-    StopManagerScreen,
 )
-from aisquare.cli.ui.managers import MANAGER_ROLE, agents_of, grouped, manager_id_of
+from aisquare.cli.ui.managers import (
+    MANAGER_ROLE,
+    ManagerSeat,
+    grouped,
+    manager_id_of,
+    seats_of,
+)
 from aisquare.cli.ui.power_saver_mark import PowerSaverShown
 from aisquare.cli.ui.project_menu import (
     ADD_MANAGER,
@@ -700,6 +706,8 @@ class _FleetRead:
     before Settings switched it on found nothing of it, which is not "no captain"."""
     fleet_paused: frozenset[str] = frozenset()
     """The projects whose ``fleet-paused`` signal reads on (``FleetSnapshot.fleet_paused``)."""
+    managers: dict[str, tuple[ManagerSeat, ...]] = field(default_factory=dict)
+    """The managers of each project that has several (MM2); a project with one is no key."""
     asqs: tuple[instances.Instance, ...] | None = None
     """The asqs live on this home (#20), for the chip under the status line; ``None`` when the
     read did not ask (a read a test builds) or the registry could not be read."""
@@ -897,6 +905,10 @@ def _read_fleet(
             tend = nudges and fleet_service.tend_due(store)
             # Which are fleet-paused, for their Resume (one read of the signals, any board).
             fleet_paused = fleet_service.fleet_paused_projects(store, projects)
+            managers = {  # one read more, of an empty table, where no project has several
+                each: seats_of(store.manager_boards(each))
+                for each in store.projects_with_several_managers()
+            }
             # The header's count: `fleet capacity`'s figure, from the rows, not the cards, which
             # leave out a folded group's members, hidden directories and forgotten projects.
             live = fleet_service.live_ids(store)
@@ -943,6 +955,7 @@ def _read_fleet(
         live_total,
         home=home,
         fleet_paused=fleet_paused,
+        managers=managers,
         board_seq=board_seq,
         tasks_done=tasks_done,
         net=net,
@@ -2618,9 +2631,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         return snapshot.projects[0].id
 
     async def go_home(self) -> None:
-        """Home (L1 of the UX audit): the last-used project's Manager tab, its manager's view,
-        at start, on the logo and on the ``home`` key; Welcome while no project is listed, as
-        ``w`` opens it whenever asked."""
+        """Home (L1 of the UX audit): the last-used project's Manager tab, its manager's view (the
+        Project board, where it has several), at start, on the logo and on the ``home`` key;
+        Welcome while no project is listed, as ``w`` opens it whenever asked."""
         project_id = self.home_project()
         if project_id is None:
             await self.action_welcome()
@@ -2631,7 +2644,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             None,
         )
         if view is not None:
-            view.active = "tab-manager"
+            view.active = view.home_tab
 
     async def action_home(self) -> None:
         await self.go_home()
@@ -3135,6 +3148,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             groups=read.groups,
             live=read.live,
             always_show_paths=self.always_show_project_path,
+            managers=read.managers,
         )
         sidebar.show_live_total(read.live_total)
         self._feed_open_views(self.snapshot)
@@ -3849,14 +3863,19 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         session to attach to at once, not "no live tmux session" until the next tick
         (review of #267, 7). Not a frame whose fleet read failed open, as
         :meth:`_feed_open_views` does not push one."""
-        view = ProjectView(project, id=view_id, usage=self.shown_usage, named=self.agents_named)
+        view = ProjectView(
+            project,
+            id=view_id,
+            usage=self.shown_usage,
+            named=self.agents_named,
+            seats=self.sidebar.managers.get(project.id, ()),
+        )
         snapshot = self.snapshot
         if snapshot is not None and snapshot.notices.get(project.id) is None:
             view.refresh_status(
                 snapshot.agents.get(project.id, []),
                 fleet_paused=project.id in snapshot.fleet_paused,
             )
-        view.show_managers(self.sidebar.managers.get(project.id, ()))
         return view
 
     async def on_agent_selected(self, event: AgentSelected) -> None:
@@ -3934,8 +3953,19 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if project is None:
             self.notify("that project is no longer listed", severity="warning", timeout=4)
             return
+        listed = self.snapshot.agents.get(project.id, []) if self.snapshot else []
+        if not any(status.agent.is_manager for status in listed):
+            # Its first has the whole project: the Spawn dialog, which opens on that role.
+            self.notify("start the project's first manager, then add another", timeout=6)
+            self.post_message(SpawnAgent(project.id))
+            return
+
+        def add(new: NewManager, press: fleet_service.PersonsPress) -> fleet_service.SpawnReceipt:
+            return fleet_service.add_manager(project, new.name, new.work, press=press)
+
         seats = self.sidebar.managers.get(project.id, ())
-        self.push_screen(AddManagerScreen(project_service.display_name(project), seats))
+        name = project_service.display_name(project)
+        self.push_screen(AddManagerScreen(name, seats, add), callback=self.spawn_finished)
 
     def on_captain_requested(self, event: CaptainRequested) -> None:
         """*▶ Start captain*: the captain's view when live, else the Spawn dialog preset to it.
@@ -4950,16 +4980,6 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if project is None or status is None:
             self.notify("that agent is no longer listed", severity="warning", timeout=4)
             return
-        seats = self.sidebar.managers.get(project.id, ())
-        seat = next((each for each in seats if each.id == manager_id_of(status.agent)), None)
-        if grouped(seats) and seat is not None and status.agent.role == MANAGER_ROLE:
-            listed = self.snapshot.agents.get(project.id, []) if self.snapshot else []
-            running = [s for s in agents_of(listed, seat) if s.state in ALIVE_STATES]
-            if running:
-                self.push_screen(
-                    StopManagerScreen(seat, agents=len(running), tasks=self._open_tasks_of(seat.id))
-                )
-                return
         # Read at the press (R17): a box ticked in another asq on this home holds here at once.
         self.confirm_stop = settings_service.asks_first(STOP)
         if self.confirm_stop or event.ask:
@@ -4968,10 +4988,6 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.push_screen(StopAgentScreen(project, status), callback=self.stop_finished)
             return
         self._stop_at_once(project, status.agent)
-
-    def _open_tasks_of(self, manager_id: str) -> int:
-        """How many tasks are open on that manager's board (the prototype's: MM1 answers it)."""
-        return 0
 
     def _stop_at_once(self, project: ProjectInfo, agent: FleetAgent) -> None:
         """``[ui] confirm_stop`` is off: the stop the dialog's Stop runs, with no dialog.
