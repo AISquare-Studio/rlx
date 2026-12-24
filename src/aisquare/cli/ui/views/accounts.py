@@ -98,6 +98,7 @@ from aisquare.cli.common import format_reset, local_time
 from aisquare.cli.ui import adopt_picker, icons, tui_login
 from aisquare.cli.ui.save_model import UNDO_BINDING, SavesAsYouGo
 from aisquare.cli.ui.terminal import InPlaceField, TerminalPane
+from aisquare.cli.ui.theme import OutlinedCheckbox
 from aisquare.cli.ui.ticks import while_running
 from aisquare.core import browser, paths
 from aisquare.core import claude_accounts as core
@@ -167,9 +168,9 @@ AUTO_USAGE_WORKER = "accounts-auto-usage"
 as the file holds it and the line under it (``read_auto_usage``), off the UI thread."""
 AUTO_USAGE_LABEL = "Automatic usage management"
 AUTO_USAGE_TIP = (
-    "Spends first the allowance that resets soonest, so it is used rather than lost: the "
-    "account whose week resets next, unless its five hours are nearly used. Best with several "
-    "accounts whose weeks reset on different days."
+    "Spends first the allowance that resets soonest, so it is used rather than lost: each "
+    "coding agent's account whose week resets next, unless its five hours are nearly used. "
+    "Best with several accounts whose weeks reset on different days."
 )
 """The tick's tip (OA10)."""
 AUTO_ORDER_NOTE = (
@@ -178,8 +179,14 @@ AUTO_ORDER_NOTE = (
 )
 """What the table's order means while the tick is on, in :data:`ORDER_NOTE`'s place, and in no
 more rows than it."""
+AUTO_ORDER_NOTE_AGENTS = (
+    "Your order picks the agent: the first with room. Automatic usage management orders each "
+    "agent's accounts, 1 first. — is not used now."
+)
+""":data:`AUTO_ORDER_NOTE` where the table lists accounts of more than one agent: which one a
+launch that names none runs is the person's order's (``claude_accounts.agent_pick``)."""
 AUTO_ORDER_MOVE = (
-    "Automatic usage management is on, so rlx sets the order. Untick it to move an account."
+    "Automatic usage management is on, so rlx orders each agent's accounts. Untick it to move one."
 )
 """What *↑*/*↓* say while the tick is on: they move nothing."""
 ADOPT_LIST_WORKER = adopt_picker.ADOPT_LIST_WORKER
@@ -2259,7 +2266,7 @@ class AccountsView(SavesAsYouGo, Vertical):
                 yield refresh
                 yield Static(Text("last refreshed never", style="dim"), id="usage-age")
             yield Static("", id="fleet-summary")
-            yield Checkbox(
+            yield OutlinedCheckbox(
                 AUTO_USAGE_LABEL,
                 False,
                 id="auto-usage",
@@ -2596,7 +2603,9 @@ class AccountsView(SavesAsYouGo, Vertical):
             return
         self._places = found.places
         table.set_class(settings.auto_usage, "-auto")
-        note = AUTO_ORDER_NOTE if settings.auto_usage else ORDER_NOTE
+        agents = {agent for agent, _slot in found.places}
+        on = AUTO_ORDER_NOTE_AGENTS if len(agents) > 1 else AUTO_ORDER_NOTE
+        note = on if settings.auto_usage else ORDER_NOTE
         self.query_one("#accounts-order", Static).update(Text(note))
         if self.overview is not None:
             self._paint_claude(self.overview)

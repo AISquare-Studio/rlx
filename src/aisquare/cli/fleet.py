@@ -1061,6 +1061,8 @@ def _emit_bulk(report: fleet_service.BulkReport, console: Console, *, as_json: b
             f"`{project_service.fleet_command('resume', project)}` brings them back",
             markup=False,
         )
+    for receipt in report.copies:
+        console.print(f"⏸ {fleet_service.copy_said(receipt)}", markup=False)
     if report.interrupted:
         console.print(f"⚠ {report.interrupted}", markup=False)
     released = sum(

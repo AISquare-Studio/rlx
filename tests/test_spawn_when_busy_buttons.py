@@ -140,6 +140,35 @@ def test_restart_of_an_exited_agent_is_held_in_plain_words_and_spawn_anyway_rest
     assert not [m for m in messages() if "could not restart" in m], "no red toast"
 
 
+@pytest.mark.parametrize("where", ["header", "menu"])
+def test_a_restart_of_an_agent_that_is_already_back_is_news_not_an_error(
+    tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Another restart brought it back first (#1014): the agent is up, so no red toast says it
+    could not be restarted."""
+    row = one_coder(tmp_path, script, "exited").agent
+    settings_service.stop_asking_first("restart")
+    said = "coder-auth is already back (agt_new, started 3 s ago) — no second copy was started"
+
+    def already(project: ProjectInfo, label: str, **rest: object) -> fleet_service.RestartReceipt:
+        raise fleet_service.AlreadyBack(said, row.model_copy(update={"id": "agt_new"}))
+
+    monkeypatch.setattr(fleet_service, "restart", already)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        await settle(app)
+        if where == "header":
+            await press(pilot, await open_view(pilot, app, CODER), "restart")
+        else:
+            await choose(pilot, app, await right_click(pilot, app, CODER), "Restart")
+        await settle_until(app, lambda: any("coder-auth" in m for m in messages()))
+
+    drive(go)
+    about_it = [n for n in agent_actions.POSTED if "coder-auth" in str(n.message)]
+    assert [(str(n.message), n.severity) for n in about_it] == [(said, "information")]
+
+
 @pytest.mark.parametrize("answer", ["cancel", "escape"])
 def test_a_held_restart_cancelled_restarts_nothing(
     tmp_path: Path, script: Script, held: HeldOnce, answer: str

@@ -113,12 +113,12 @@ rlx fleet switch coder-1 --to work  # move a running agent, its session resumed 
 ```
 
 A new agent starts on an account under 85% used, weighed by its plan and what is left of its
-week: managers go where the week runs longest, testers and reviewers where it resets soonest
-(`rlx config set accounts.prefer reset-soonest` sends most coders there too). Your order
-(`rlx accounts order 2 1`) settles ties, which agent runs when you name none (with `prefer`'s
-default), and the account when no usage can be read. At a limit, an agent moves to an account
-picked the same way and resumes there, unless the limit lifts within 15 minutes. When its own
-agent's accounts are all full, it can start fresh on another agent's, with a brief of the work.
+week. Unless *Automatic usage management* is on, managers go where the week runs longest, testers
+and reviewers where it resets soonest (`rlx config set accounts.prefer reset-soonest` sends most
+coders there). Your order (`rlx accounts order 2 1`) settles ties, which agent runs when you name
+none (with `prefer`'s default or that switch on), and the account when no usage can be read. At a
+limit, an agent resumes on one picked the same way, unless the limit lifts within 15 minutes.
+When its agent's accounts are all full, it can start fresh on another agent's, with a brief.
 
 ### Run Claude Code on your Kimi Code subscription
 

@@ -14,8 +14,8 @@ allow rlx's commands by name, such as `Bash(aisquare:*)`, add the same rule for 
 agents now type. A stop, pause or restart leaves a Claude Code agent running while your unsent
 text is in its input box. The app shows no AISquare sign-in for now; `rlx login` still works.
 If you go back to 0.10.5, restart your agents once there too (Settings ▸ Fleet ▸ *Restart
-all…*). Once it saves your settings, coders and testers read every board line again after you
-return: Changed, below, has the two commands.
+all…*). Once 0.10.5 saves your settings, coders and testers read every board line again after
+you return: Changed, below, has the two commands.
 
 ### Added
 
@@ -38,7 +38,8 @@ return: Changed, below, has the two commands.
   has room, and says so once: on its board, in the app, and for an hour in the menu bar icon's
   tooltip. An agent you stopped or paused stays down, and so does one whose task is closed. One
   killed again within 10 minutes is left for you, as a need that says to open it and resume it.
-  rlx's service does this, or the app where no service runs.
+  rlx's service does this, or the app where no service runs. `rlx config set
+  fleet.revive_killed false` turns it off: a killed agent then stays down until you restart it.
 - **rlx picks your Claude Code agents back up after a network outage.** An agent whose turn
   failed because the network was down used to wait at its prompt until you came. Now it reads
   *waits for the network*, and once rlx finds the agent's API again, looking at most every 30
@@ -50,24 +51,27 @@ return: Changed, below, has the two commands.
   in its menu bar or tray icon; macOS asks for your password, and only a person can run it.
   `rlx doctor --live` looks for this too. Behind a proxy, and for an agent that is not Claude
   Code, rlx cannot tell, so the agent is left for you to retry. rlx's service does this, or the
-  app where no service runs.
-- **rlx can set the order of your accounts itself, to use each week's allowance before it
+  app where no service runs. `rlx config set fleet.continue_after_outage false` turns it off:
+  such an agent then waits at its prompt until you tell it to go on, and only `rlx doctor
+  --live` still looks for a remembered "not found".
+- **rlx can order each coding agent's accounts itself, to use each week's allowance before it
   resets.** Tick *Automatic usage management* on the Accounts page; it is off until you do. A
   new agent you name no account for, or one that moves off a full account, then goes first to
-  the account whose week resets soonest, whatever its role, and each account is used up to the
-  switch line (85% by default). A Kimi account with no weekly limit goes by its longest limit's
-  reset, its month's. An account whose five hours are 60% used or more, or are filling faster
-  than they reset, is passed over while another has room, and a plan much smaller than your
-  biggest comes after the others. Each account still takes only its fair share of agents, and
-  the one you use yourself still keeps part of its week for you. Once every account is past the
-  line, new agents and a switch by hand use them one by one towards 100%, the one with the most
-  left first; an automatic hand-over never goes past the line, and its agent waits for a reset.
-  While it is on, each account's place stands where its arrows were, each agent's accounts
-  numbered from 1; a dash is an account not used now, and says why when you hover it. The line
-  under the tick names the account a new agent goes to when you do not say which agent to run,
-  and why. Ticking it moves no running agent. Untick it, and your order, its arrows and your
-  choices in App settings are as you left them. App settings ▸ Accounts ▸ *Under the line,
-  prefer* can turn it on too.
+  the account of its own coding agent whose week resets soonest, whatever its role, and each
+  account is used up to the switch line (85% by default). When you do not say which coding
+  agent to run, your order still picks it: the first account with room decides. A Kimi account
+  with no weekly limit goes by its longest limit's reset, its month's. An account whose five
+  hours are 60% used or more, or are filling faster than they reset, is passed over while
+  another has room, and a plan much smaller than your biggest comes after the others. Each
+  account still takes only its fair share of agents, and the one you use yourself still keeps
+  part of its week for you. Once every account is past the line, new agents and a switch by
+  hand use them one by one towards 100%, the one with the most left first; an automatic
+  hand-over never goes past the line, and its agent waits for a reset. While it is on, each
+  account's place stands where its arrows were, each agent's accounts numbered from 1; a dash
+  is an account not used now, and says why when you hover it. The line under the tick names the
+  account a new agent goes to when you do not say which agent to run, and why. Ticking it moves
+  no running agent. Untick it, and your order, its arrows and your choices in App settings are
+  as you left them. App settings ▸ Accounts ▸ *Under the line, prefer* can turn it on too.
 - **Settings ▸ Your week shows what got done with your agents in a week or a month,** as a page
   and a picture to keep. The page has the pull requests merged, the tasks done and the hours
   your agents worked, each beside the period before; how many of those hours you typed nothing
@@ -144,6 +148,11 @@ return: Changed, below, has the two commands.
   your PATH, rlx tells agents `aisquare …` instead. If your own Claude Code settings allow
   rlx's commands by name, such as `Bash(aisquare:*)`, add the same rule for `rlx`, or Claude
   Code may ask you about them.
+- **A project with no manager shows its first working agent on the Manager tab,** where the page
+  was empty but for a button. It is the agent's own view: you can type to it, scroll it, and
+  pause, stop or restart it there. *Start manager* stays in the row above it, and a manager you
+  start takes the tab at once. When the agent shown stops, the next one takes its place, and
+  what you were typing or pasting never goes to it.
 - **On a busy machine, a spawn you ask for says why it is held in plain words, and *Spawn
   anyway* starts it.** The Spawn dialog, an agent's *Restart* and *Resume*, Settings ▸ Fleet ▸
   *Restart all…* and both *Adopt* buttons read the machine again each time you press, where
@@ -158,7 +167,9 @@ return: Changed, below, has the two commands.
   process group not its own, and is told the way that works: `kill <pid>`, after checking its
   command line. Where what rlx cannot read could make a command one of these, it refuses too.
   Its role's instructions say the same, and so do a Codex agent's. It is a check for an agent's
-  mistakes, not a sandbox, and your own Claude Code sessions are untouched.
+  mistakes, not a sandbox, and your own Claude Code sessions are untouched. `rlx config set
+  fleet.kill_guard false` turns the refusals off for agents that start after it, so one agent's
+  mistake can then end the others. Only you can turn it off, not an agent.
 - **Coders and testers are now told only what concerns them.** Each message used to bring every
   line the team had written since the last one, and on real boards 9 in 10 were about somebody
   else's work. Now they get the lines about their own tasks, the ones sent to them or that name
@@ -216,6 +227,27 @@ return: Changed, below, has the two commands.
   a permission prompt or a question, a stop closes the window without typing, and says the
   agent's session-end note may be missing. rlx and its agents never type a message that starts
   with `!` into Claude Code or Kimi Code; what you type yourself in Remote is sent as written.
+- **Enter, typed at a manager that has just ended, no longer starts another one.** On the
+  Manager tab the keyboard moved to *Start manager* as the manager ended, so the Enter of your
+  sentence pressed it. And after you pressed *Start manager* yourself, no part of the app had
+  the keyboard, and the next `q` quit rlx. The keyboard now waits on the tabs, and is back in
+  the manager's pane once there is one. Tab still goes from the tabs to *Start manager*, so Tab
+  and then Enter starts one.
+- **Restarting an agent twice at about the same time no longer starts a second copy of it.**
+  Two restarts that overlapped both went through, and the second came up as `merge-2` beside
+  `merge`, both at work in the same conversation. rlx's own return of a killed agent, new in
+  this release, could meet your restart the same way. Now the first one brings the agent back;
+  the other starts nothing and says it is already back, which agent that is and since when, and
+  the agent keeps its task. *Restart all…* and *Resume all…* say so too, and do not count it as
+  failed. In the few seconds before the agent has drawn its screen, the other may say instead
+  that it cannot find the agent's input box, and *Restart all…* counts that one as failed; it
+  still starts nothing. The same goes for a move to another account, and for an agent whose
+  conversation is still open in another one: that one is named, with how to stop it. Where an
+  earlier release left two copies, pausing and resuming all brings one back, leaves the other
+  paused and says how to clear it. An agent whose window is gone is brought back as before, and
+  a new agent whose label is taken still gets the next one (`merge-2`). Two agents started at
+  the same moment in a project with none running now both come up, where the second could fail
+  with `duplicate session`.
 - **A manager on a busy board starts with its whole briefing again.** Claude Code shows only a
   2 KB preview of anything over 10,000 characters that rlx hands it at the start of a session,
   and a manager's briefing could be twice that, so the manager often started without its open
@@ -254,6 +286,12 @@ return: Changed, below, has the two commands.
   did not take effect". If PyPI's index is still behind, you stay on the version you have and
   are asked to try again in a minute. The update to 0.10.6 runs the code of the version you
   have, so this helps from the one after it.
+- **An update that stops halfway because your agents are using rlx now tries again by itself.**
+  Now and then an agent's hook or status line wrote a file into the old version as it was being
+  removed; the update stopped there, and rlx was gone. rlx now runs the install again, at most
+  twice. If that fails too, it names the commands that bring rlx and its service back; your
+  agents and your board are kept. The version you have runs the update, so this helps from the
+  update after 0.10.6 on.
 - **`rlx upgrade` finishes, and says how to recover, when rlx's service does not start again.**
   Moving to a newer release, or going back to an earlier one with `rlx upgrade --version`, it
   stops the service and starts it again on the release now installed. When that start failed,
@@ -316,7 +354,8 @@ return: Changed, below, has the two commands.
 - **App settings and `rlx accounts order --help` say how an account is picked since 0.10.2.**
   *Under the line, prefer* reads *the most left, plan and week* by default, where it read *the
   first in priority order*, and its help says whose account it decides. The order settles ties,
-  and says which agent runs when you name none (with `prefer`'s default).
+  and says which agent runs when you name none (with `prefer`'s default, or with *Automatic
+  usage management* on).
 - **An account with no weekly limit, such as a Kimi Code (beta) one, is picked by its longest
   limit's reset.** rlx went by its fullest limit's, so a Kimi account further into its five
   hours than into its month read as resetting within hours, and testers and reviewers, which go

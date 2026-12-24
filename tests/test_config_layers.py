@@ -348,6 +348,10 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "auto_stop_idle_minutes": 5.0,
             "auto_stop_roles": ["coder", "runner", "tester", "reviewer", "validator", "ui-tester"],
             "deny_tools": list(FLEET_DENY_TOOLS),
+            # What rlx does by itself since 0.10.6, each with its switch (KG1): on.
+            "revive_killed": True,
+            "continue_after_outage": True,
+            "kill_guard": True,
             "first_prompt": "argv",
             "prompt_ack_seconds": 45.0,
             "busy_quiet_seconds": 30,

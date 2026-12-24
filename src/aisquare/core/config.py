@@ -1139,6 +1139,19 @@ class FleetSettings(BaseModel):
     """Whether a program in an agent's pane may set your clipboard (OSC 52, tmux's
     ``set-clipboard``). Off by default: on, any program a pane runs can write it. Applies
     to a server started after the change."""
+    revive_killed: bool = True
+    """Whether rlx brings back an agent that something outside rlx killed (``services.revive``).
+    Off, it stays down until you restart it."""
+    continue_after_outage: bool = True
+    """Whether rlx types "The network is back. Continue where you left off." into an agent whose
+    turn failed because the network was down (``services.net_back``). Off, the agent waits at its
+    prompt until you tell it to go on, and rlx follows no outage."""
+    kill_guard: bool = True
+    """Whether an agent is refused a command that stops processes by name or pattern
+    (``core.kill_guard``, and its deny rules). Off, one agent's mistake can end the others. Read
+    as an agent starts: one already running keeps what it started with. Its role still tells it to
+    stop processes by PID. Only the owner turns it off (``services.settings``), never an agent,
+    whose ``config reset`` puts it back on."""
 
 
 class AgentModelDefault(BaseModel):
@@ -1306,8 +1319,8 @@ class AccountsSettings(BaseModel):
     (``services.claude_accounts.balanced_pick``) — or, when every account is over it,
     takes the one with the most room left; ``default`` takes the machine default
     (#145). With accounts of more than one agent, the first in the order with room says
-    which agent a launch that names none runs (with ``prefer``'s default; ``agent_pick``,
-    there). Usage is the undocumented endpoint Claude Code's own
+    which agent a launch that names none runs (with ``prefer``'s default, or ``auto_usage``
+    on; ``agent_pick``, there). Usage is the undocumented endpoint Claude Code's own
     ``/usage`` reads (docs/plans/claude-accounts.md §5), so ``headroom`` is best
     effort: an account whose usage cannot be read is skipped with a note, and
     when none can be read the machine default decides as before.
@@ -1354,10 +1367,12 @@ class AccountsSettings(BaseModel):
     tick): while on, every choice ``prefer`` orders spends first the week that resets soonest,
     for every tier, passing over an account whose five hours are nearly used or filling faster
     than they reset, and a plan too small to take an agent
-    (``services.claude_accounts.balanced_pick``'s ``auto``). It takes ``prefer``'s place while
-    on (:attr:`order`), and a launch then picks by room whatever ``pick`` says
-    (:attr:`by_room`): a launch on the default account spends nothing by its reset. ``prefer``
-    is kept as it was, so turning it off returns to it. A file without it (0.10.2's) is off.
+    (``services.claude_accounts.balanced_pick``'s ``auto``). Which agent a launch that names
+    none runs stays the order's (``agent_pick``, there): the tick orders the accounts within
+    it. It takes ``prefer``'s place while on (:attr:`order`), and a launch then picks by room
+    whatever ``pick`` says (:attr:`by_room`): a launch on the default account spends nothing by
+    its reset. ``prefer`` is kept as it was, so turning it off returns to it. A file without it
+    (0.10.2's) is off.
 
     ``cross_agent_handover``, on by default, lets a limit's hand-over cross agents once the
     agent's own other accounts were all read over ``switch_at`` (or it has none): the

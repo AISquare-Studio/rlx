@@ -15,11 +15,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar, cast
 
 import pytest
+from textual.color import Color
 from textual.pilot import Pilot
 from textual.widgets import Checkbox, Select, Static
 
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import AppSettingsSelected
+from aisquare.cli.ui.theme import contrast_ratio, on_faded_side
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.cli.ui.views.accounts import (
     AUTO_USAGE_LABEL,
@@ -70,7 +72,7 @@ ON_LINE = "Using three@example.com first: its week resets in 10h with 96% left."
 
 
 def _reading(account: ClaudeAccount) -> ClaudeUsage:
-    week, hours = {1: (0.0, 96), 2: (2.0, 48), 3: (4.0, 10)}[account.slot]
+    week, hours = {1: (0.0, 96), 2: (2.0, 48), 3: (4.0, 10), 4: (6.0, 5)}[account.slot]
     return ClaudeUsage(
         available=True,
         session_percent=5.0,
@@ -235,6 +237,118 @@ def test_the_tick_and_its_line_read_whole_at_120_columns(theme: str) -> None:
     assert low == []
 
 
+# ------------------------------------------------------------------------- the tick's outline
+
+
+OUTLINE_READS = 3.0
+"""WCAG 2's floor for a control's outline (1.4.11), against the ground behind it."""
+
+
+def _cells(app: FleetApp, box: Checkbox) -> list[tuple[str, str, str]]:
+    """``box``'s row as the screen draws it, cell by cell: the character, its ink, its ground."""
+    region = box.region
+    assert region.height == 1 and app.screen.region.contains_region(region), region
+    (strip,) = app.screen._compositor.render_full_update(simplify=True).strips[region.y]
+    drawn = []
+    for text, style, _ in strip.crop(region.x, region.right):
+        assert style is not None and style.color is not None and style.bgcolor is not None
+        ink, ground = style.color.get_truecolor().hex, style.bgcolor.get_truecolor().hex
+        drawn += [(char, ink, ground) for char in text]
+    return drawn
+
+
+def _ratio(ink: str, ground: str) -> float:
+    return contrast_ratio(Color.parse(ink), Color.parse(ground))
+
+
+@pytest.mark.parametrize("size", [(190, 50), WIDE])
+@pytest.mark.parametrize("theme", ["rlx", "textual-light"])
+def test_the_tick_is_an_outlined_box_on_and_off(theme: str, size: tuple[int, int]) -> None:
+    """``[ ]`` off and ``[✓]`` on, read off the screen: the outline at 3:1 or more on the ground
+    behind it, with the keyboard in the sidebar (the page faded), at rest, hovered and focused;
+    the ✓ too while the page has the keyboard. The label starts over its line's words."""
+
+    async def go(pilot: Pilot[None]) -> dict[tuple[bool, str], list[tuple[str, str, str]]]:
+        app = fleet_app(pilot)
+        app.theme = theme
+        view = await _read(pilot)
+        box, line = _tick(view), view.query_one("#auto-usage-line", Static)
+        sidebar, elsewhere = app.focused, view.query_one("#usage-refresh")
+        assert sidebar is not None and view not in sidebar.ancestors
+        seen = {}
+        for on in (False, True):
+            box.value = on
+            await settle(app)
+            app.clear_notifications()
+            for state in ("faded", "rest", "hovered", "focused"):
+                keyboard = {"faded": sidebar, "focused": box}.get(state, elsewhere)
+                keyboard.focus()
+                await pilot.hover(box if state == "hovered" else line)
+                await pilot.pause()
+                assert (box.has_focus, box.mouse_hover) == (state == "focused", state == "hovered")
+                assert on_faded_side(box) == (state == "faded")
+                seen[on, state] = _cells(app, box)
+        assert line.region.x == box.region.x and line.styles.padding.left == 4
+        return seen
+
+    low = []
+    for (on, state), cells in _run(go, size=size).items():
+        text = "".join(char for char, _, _ in cells)
+        assert text == f"[{'✓' if on else ' '}] {AUTO_USAGE_LABEL} ", (on, state)
+        left, tick, right = (round(_ratio(ink, ground), 2) for _, ink, ground in cells[:3])
+        read = [left, right, tick] if on and state != "faded" else [left, right]
+        if min(read) < OUTLINE_READS:
+            low.append((on, state, read))
+    assert low == []
+
+
+def test_the_whole_tick_takes_a_click_and_enter_and_space() -> None:
+    """Each cell of the box and the label's two ends, by the mouse; Enter and Space."""
+
+    async def go(pilot: Pilot[None]) -> list[bool]:
+        app = fleet_app(pilot)
+        view = await _read(pilot)
+        box, seen = _tick(view), []
+        for x in (0, 1, 2, 4, box.region.width - 1):
+            await pilot.click(box, offset=(x, 0))
+            await settle(app)
+            seen.append(box.value)
+        for key in ("enter", "space"):
+            await pilot.press(key)
+            await settle(app)
+            seen.append(box.value)
+        return seen
+
+    assert _run(go) == [True, False, True, False, True, False, True]
+
+
+@pytest.mark.parametrize("theme", ["rlx", "textual-light"])
+def test_another_checkbox_on_the_page_keeps_its_look(theme: str) -> None:
+    """One built as every other in the app is: Textual's half blocks, in the box's own fill."""
+
+    async def go(pilot: Pilot[None]) -> tuple[list[list[tuple[str, str, str]]], str, str]:
+        app = fleet_app(pilot)
+        app.theme = theme
+        view = await _read(pilot)
+        other = Checkbox("Another", compact=True)
+        await view.query_one("#accounts-body").mount(other, after="#auto-usage-line")
+        view.query_one("#usage-refresh").focus()
+        seen = []
+        for on in (False, True):
+            other.value = on
+            await settle(app)
+            seen.append(_cells(app, other))
+        colours = app.theme_variables
+        ground, fill = Color.parse(colours["surface"]), Color.parse(colours["panel"])
+        return seen, ground.hex.lower(), fill.hex.lower()
+
+    (off, on), ground, fill = _run(go)
+    for cells, mark in ((off, " "), (on, "✓")):
+        assert "".join(char for char, _, _ in cells) == f"▐{mark}▌ Another "
+        assert cells[0] == ("▐", fill, ground) and cells[2] == ("▌", fill, ground)
+        assert cells[1][2] == fill
+
+
 # --------------------------------------------------------------------- the order on the page
 
 
@@ -300,6 +414,32 @@ def test_on_the_arrows_give_way_to_the_places_and_off_they_are_back(
         "narrow": narrow,
     }
     assert seen["off"] == seen["before"]
+
+
+@pytest.mark.parametrize("size", [(190, 50), WIDE, (80, 40)])
+def test_the_note_says_the_order_picks_the_agent_where_there_are_two(size: tuple[int, int]) -> None:
+    """With a Codex account beside the Claude Code ones, the note above the table says, while the
+    tick is on, that the person's order picks the agent, in no more rows than it took off."""
+    codex = _status(4, "codex@example.com")
+    codex = codex.model_copy(
+        update={"account": codex.account.model_copy(update={"agent": "codex"})}
+    )
+
+    async def go(pilot: Pilot[None]) -> list[tuple[object, object]]:
+        view = await _read(pilot)
+        seen = [_table(view)]
+        _tick(view).value = True
+        await settle(fleet_app(pilot))
+        await pilot.pause()
+        seen.append(_table(view))
+        return [(each["note"], each["note rows"]) for each in seen]
+
+    three = list(_frame().accounts)
+    (off, rows), (on, on_rows) = _run(go, size=size, frames=[_overview(*three, codex)])
+    assert off == accounts_view.ORDER_NOTE
+    assert on == accounts_view.AUTO_ORDER_NOTE_AGENTS
+    assert str(on).startswith("Your order picks the agent")
+    assert cast(int, on_rows) <= cast(int, rows)
 
 
 def test_an_account_not_used_now_has_a_dash_last_and_its_hover_says_why() -> None:

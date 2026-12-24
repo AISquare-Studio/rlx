@@ -18,13 +18,18 @@ whole group; ``kill`` of a process group that is not the agent's own (:func:`_ow
 command line that runs a program that picks processes and also kills anything it does not spell
 out; and, failing closed, anything it cannot read where a program or a kill's target would be.
 Allowed: ``kill <pid>``, the agent's own jobs and process groups (``$!``, kept in a variable or
-not), the pickers on their own, and every mention of those names as an argument (a search, a
-commit message, a file's name).
+not), the pickers on their own, every mention of those names as an argument (a search, a
+commit message, a file's name), and a version manager's documented setup where the command starts
+with it (``eval "$(fnm env)"``, :func:`_past_the_setup`).
 
 Failing closed holds for those two places alone, so everyday shell must be read as what it is
 (:class:`_ShellText`): a ``case``'s patterns, ``[[ … ]]``, an array's words, arithmetic and a
 heredoc's text are no commands, though a substitution inside one is. A guard that refuses those
 refuses what agents write all day, and some of what their own rules ask them to.
+
+``[fleet] kill_guard = false`` (:data:`SWITCH`) leaves both layers out of the agents that start
+after it. Nothing here reads it: an agent's hook stays as its launch wrote it, and refuses to
+turn it.
 
 A check, not a sandbox: a net for an agent's mistakes, not a wall against a person. Out of its
 sight, by design:
@@ -78,6 +83,10 @@ DENY_RULES: tuple[str, ...] = (
 ``killall`` in any form (the ``:*`` prefix every version reads), and ``kill`` of ``-1`` or
 ``0`` with any signal before it. A negative process group is this hook's alone: a rule
 cannot tell the agent's own group, which the heavy-run rules have it kill, from another's."""
+
+SWITCH = "fleet.kill_guard"
+"""The setting that leaves both layers out of the agents that start after it is turned off
+(``harness.denied_for``, ``tool_policy``). Only the owner sets it, never an agent."""
 
 PID_ENV_FLAG = "--pid-env"
 """The hook's one option: the variable in which the agent hands its hooks its own pid
@@ -206,6 +215,46 @@ _FILE_READERS = {"cat": 1, "head": 1, "tail": 1, "sed": 2, "awk": 2, "cut": 2, "
 _FILTERS = _FILE_READERS.keys() | {"tr", "sort", "uniq"}
 #: Programs that print what they work out, never a pid something else keeps.
 _CALCULATORS = frozenset({"expr", "bc", "dc", "seq", "jot"})
+_SETUP = {
+    "brew": r"shellenv(?: (?:bash|zsh|sh))?",
+    "conda": r"shell\.(?:bash|zsh|posix) hook",
+    "direnv": r"(?:hook|export) (?:bash|zsh)",
+    "fnm": r"env(?: (?:--shell(?: |=)(?:bash|zsh)|--use-on-cd|--corepack-enabled|--resolve-engines"
+    r"|--version-file-strategy(?: |=)recursive))*",
+    **dict.fromkeys(
+        ("goenv", "jenv", "nodenv", "phpenv", "rbenv"),
+        r"init -(?: --no-rehash)?(?: (?:bash|zsh))?",
+    ),
+    **dict.fromkeys(
+        ("mamba", "micromamba"), r"shell hook (?:-s |--shell(?: |=))(?:bash|zsh|posix)"
+    ),
+    "mise": r"activate(?: (?:bash|zsh|--shims|--quiet|-q|--no-hook-env))*"
+    r"|(?:hook-)?env -s (?:bash|zsh)",
+    "opam": r"env",
+    "pixi": r"shell-hook",
+    "pyenv": r"init -(?: --no-rehash)?(?: (?:bash|zsh))?|init --path|virtualenv-init -",
+}
+"""The version managers and shell hooks whose documentation has a shell ``eval`` what they print,
+each with the words it documents for that. nvm, asdf, rustup and SDKMAN document a file to source
+or a folder for the ``PATH``, which need no line here."""
+_SETUP_FOLDERS = (
+    "/opt/homebrew/bin /usr/local/bin /usr/bin /home/linuxbrew/.linuxbrew/bin ~/.local/bin"
+)
+_CONDA_FOLDERS = (
+    "~/miniconda3/bin ~/anaconda3/bin ~/miniforge3/bin /opt/conda/bin /opt/miniconda3/bin "
+    "/opt/anaconda3/bin"
+)
+_FOLDERS_OF = {
+    "conda": _CONDA_FOLDERS,
+    "mamba": _CONDA_FOLDERS,
+    "fnm": "~/.fnm ~/.local/share/fnm",
+}
+"""The folders a tool is documented to be in, beside those above and its own (``~/.pyenv/bin``)."""
+_SETUP_NAMES = (
+    r"PATH|OPAM[A-Z]+|(?:CONDA|DIRENV|FNM|GOENV|HOMEBREW|JENV|MAMBA|MISE|NODENV|PHPENV|PIXI|PYENV"
+    r"|RBENV)_[A-Z0-9_]+"
+)
+"""The names a command may export before a setup: ``PATH``, and those tools' own."""
 _DEPTH = 8
 """How deep strings inside strings are read (``sh -c "bash -c '…'"``): past it, refused."""
 _GRAMMAR_WORDS = 16
@@ -555,14 +604,59 @@ def refusal(command: str, *, pid_env: str | None = None) -> str | None:
     text = _HOLES.sub("\ufffd", command)
     _Clock.ends, _Clock.joins = time.process_time() + _SECONDS, _JOINED
     try:
+        text = _past_the_setup(text)
         _read_through(text, _Line(pid_env), depth=0)
     except _Refused as refused:
+        if "eval of" in refused.said and _setups(os.path.expanduser("~"))[0].search(text):
+            return (
+                "rlx refused a tool's setup here: put the setup first in the command, before a new "
+                f"line, ; or &&. {SAFE_WAY}"
+            )
         return refused.said
     except Exception as fault:
         return _faulted(fault)
     finally:
         _Clock.ends = float("inf")
     return None
+
+
+@functools.cache
+def _setups(home: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """What matches a tool's setup as its documentation writes it (:data:`_SETUP`), and what
+    matches one step of a command that starts with one (:func:`_past_the_setup`): that setup, or
+    what may stand before it. ``home``: the person's own, which is ``~`` written in full."""
+    tools = []
+    for tool, words in _SETUP.items():
+        folders = f"{_SETUP_FOLDERS} {_FOLDERS_OF.get(tool, '')} ~/.{tool}/bin".split()
+        inside = "|".join(re.escape(each).replace("\\~", "~") for each in folders)
+        inside = inside.replace("~", f"(?:~|{re.escape(home)})")
+        tools.append(f"(?:(?:{inside})/)?{tool} (?:{words})".replace(" ", r"[ \t]+"))
+    ran = rf"[ \t]*(?:{'|'.join(tools)})[ \t]*"
+    setup = rf'eval[ \t]+(?:"\$\({ran}\)"|\$\({ran}\)|`{ran}`|"`{ran}`")'
+    plain = r"[\w./:~+,@%=-]|\$(?:HOME|PATH)\b|\$\{(?:HOME|PATH)\}"
+    value = rf'(?:{plain}|"(?:{plain}|[ ])*")*'
+    before = (
+        rf"cd[ \t]+(?!-){value}"
+        r"|set(?:[ \t]+-(?:[eu]+|[eu]*o[ \t]+pipefail))+"
+        rf"|export(?:[ \t]+(?:{_SETUP_NAMES})={value})+"
+    )
+    step = rf"[ \t\n]*(?:(?P<setup>{setup})|{before})[ \t]*(?:\Z|\n|;|&&)"
+    return re.compile(setup), re.compile(step)
+
+
+def _past_the_setup(text: str) -> str:
+    """``text`` with ``:`` for each documented setup it starts with, for the rest to be read as if
+    it stood alone. Before a setup may stand another, a ``cd`` to a plain folder, ``set -e``,
+    ``-u`` or ``-o pipefail``, and an ``export`` of plain values to :data:`_SETUP_NAMES`; nothing
+    else."""
+    if "eval" not in text:
+        return text
+    at, read = 0, ""
+    while (step := _setups(os.path.expanduser("~"))[1].match(text, at)) is not None:
+        (start, end), (_, after) = step.span("setup"), step.span()
+        read += step.group() if start < 0 else f"{text[at:start]}:{text[end:after]}"
+        at = after
+    return read + text[at:]
 
 
 def _read_through(
@@ -1877,7 +1971,24 @@ def _runs_one(
         gated = _gated(args)
         if gated is not None:
             rest(gated)
+        elif _turns_the_guard(args, line):
+            raise _Refused(
+                "rlx refused a change to the kill guard's switch: only the owner sets it, in a "
+                f"terminal outside the agents' sessions. {SAFE_WAY}"
+            )
     return None
+
+
+def _turns_the_guard(args: Sequence[_Word], line: _Line) -> bool:
+    """Whether rlx's ``args`` are ``config set`` or ``config unset`` of the guard's own switch
+    (:data:`SWITCH`): no other command's words are filled in."""
+    for verbs in (("config",), ("set", "unset")):
+        args = _after_options(args, _GATE_VALUED, 0)
+        if not args or args[0].text not in verbs:
+            return False
+        args = args[1:]
+    key = _after_options(args, _GATE_VALUED, 0)[:1]
+    return any(way.text == SWITCH for word in key for way in _filled(word, line))
 
 
 def _gated(args: Sequence[_Word]) -> list[_Word] | None:
