@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from textual import events
 from textual.geometry import Size
 from textual.pilot import Pilot
 from textual.screen import ModalScreen
@@ -24,17 +25,20 @@ from textual.widget import Widget
 from textual.widgets import Button, Static, Tabs
 
 from aisquare.cli.ui.app import FleetApp
+from aisquare.cli.ui.confirm_action import ConfirmActionScreen
 from aisquare.cli.ui.quit_menu import QuitProgress
 from aisquare.cli.ui.sidebar import ProjectTitle, Sidebar
 from aisquare.cli.ui.terminal import TerminalPane
+from aisquare.cli.ui.views import agent as agent_view
 from aisquare.cli.ui.views import project as project_view
-from aisquare.cli.ui.views.agent import AgentView
+from aisquare.cli.ui.views.agent import AgentView, MoveOffer
 from aisquare.cli.ui.views.project import ManagerTab, stand_in
 from aisquare.core import tmux as tmux_core
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgentStatus
 from aisquare.services import delivery
 from aisquare.services import fleet as fleet_service
+from aisquare.services import settings as settings_service
 from aisquare.services.captain import state as captain_state
 from tests import test_ui_shell as ui_suite
 from tests.pane_harness import FakePane, FakeTmux, bracketed_paste, post_terminal_input
@@ -260,6 +264,28 @@ def test_a_manager_that_stopped_keeps_its_words_and_its_way_back(
     drive(go)
 
 
+def test_a_fleet_that_cannot_be_read_says_why_and_shows_no_agent_from_before(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one-line header has no room for the reason, and the agents listed are an older read's."""
+    script["prj_a"] = [agent("coder-1")]
+
+    def unreadable(project: Any) -> Any:
+        raise fleet_service.FleetUnavailable("tmux 3.1 is too old (need 3.2)")
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        tab = await open_project(pilot)
+        assert label_of(tab) == "coder-1"
+        monkeypatch.setattr(fleet_service, "manager_of", unreadable)
+        tab.refresh_from_service()
+        await settle(app)
+        assert tab.beside is None
+        assert "fleet unavailable: tmux 3.1 is too old (need 3.2)" in "\n".join(rows(app, tab))
+
+    drive(go)
+
+
 # --- which agent ---------------------------------------------------------------------------
 
 
@@ -448,12 +474,13 @@ def test_a_manager_that_starts_has_the_tab_at_once_and_none_of_the_agents_keys(
 @pytest.mark.parametrize("dialog", [False, True], ids=["in the open", "under a dialog"])
 @pytest.mark.parametrize("others", [0, 1], ids=["alone", "an agent beside"])
 @pytest.mark.parametrize("away", ["exited", "paused"])
-def test_the_keyboard_waits_on_the_button_for_a_manager_that_comes_back(
+def test_the_keyboard_waits_on_the_tabs_for_a_manager_that_comes_back(
     script: Script, tmux: FakeTmux, away: str, others: int, dialog: bool
 ) -> None:
     """A restart, *Restart agents* under its progress box, a kill rlx undoes: the manager's row
     ends, and a new one comes. The keyboard was in its pane. It went nowhere, where the app's
-    keys are live, and the first ``q`` typed at the manager that was back quit the app."""
+    keys are live, and the first ``q`` typed at the manager that was back quit the app. Nor does
+    it wait on the button: the Enter of the sentence started a second manager."""
     rest = [agent("coder-1", minute=2)][:others]
     gone = agent("manager", away, exit_status=143 if away == "exited" else None)
     gone = gone.model_copy(update={"agent": ended(gone.agent, exit_status=143)})
@@ -471,8 +498,7 @@ def test_the_keyboard_waits_on_the_button_for_a_manager_that_comes_back(
         script["prj_a"] = [gone, *rest]
         await refreshed(app)
         await settle(app)
-        button = "#start-manager" if away == "exited" else "#resume-manager"
-        assert main.focused is tab.query_one(button), "never the agent beside it, nor nothing"
+        assert isinstance(main.focused, Tabs), "not the button, the agent beside it, nor nothing"
         assert (tab.beside is not None) is bool(others)
         row = agent("manager", minute=7)
         again = row.agent.model_copy(update={"id": "agt_a_again", "pane_id": "%8"})
@@ -521,6 +547,7 @@ def test_the_button_starts_the_manager_from_over_the_agent(
         pane = tab.query_one("#manager-pane", TerminalPane)
         assert tab.beside is None and pane.pane_id == "%9", "at once, before the next frame"
         assert sizes == [pane.content_size]
+        assert focused(app) is pane, "greyed while it starts, the button left it with nobody"
 
     drive(go)
 
@@ -575,6 +602,108 @@ def test_another_project_and_back_is_the_same_view_of_the_same_agent(script: Scr
     drive(go)
 
 
+@pytest.mark.parametrize("gone", ["reviewer-1", "manager"])
+def test_a_paste_for_the_one_that_left_never_reaches_the_next(
+    script: Script, tmux: FakeTmux, gone: str
+) -> None:
+    """A paste no widget took goes to the one live pane on screen (#288): the next agent's by
+    then, and the Enter after it sent it. Until the person has been in that one's pane."""
+    left = agent(gone, "exited", minute=0, exit_status=1)
+    script["prj_a"] = [agent(gone, minute=0), agent("coder-1", minute=2)]
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        tab = await open_project(pilot)
+        pane = tab.query_one("#manager-pane", TerminalPane)
+        await pilot.click(pane if gone == "manager" else beside(tab).pane, offset=(5, 5))
+        script["prj_a"] = [left, agent("coder-1", minute=2)]
+        await refreshed(app)
+        await settle(app)
+        assert label_of(tab) == "coder-1"
+        tmux.input.clear()
+        post_terminal_input(app, bracketed_paste("git push --force"))
+        await pilot.press("enter")
+        assert "not pasted: coder-1 is here now" in await ui_suite._toasts(app)
+        assert isinstance(focused(app), Tabs), "the Enter started no manager"
+        pasted = [call for call in tmux.input if call[0] in ("load-buffer", "paste-buffer")]
+        assert not pasted and not tmux.sent()
+        await pilot.click(beside(tab).pane, offset=(5, 5))
+        post_terminal_input(app, bracketed_paste("ls"))
+        await settle(app)
+        assert ("paste-buffer", "%2") in [call[:2] for call in tmux.input]
+
+    drive(go, notifications=True)
+
+
+@pytest.mark.parametrize("meanwhile", ["nothing", "restarted", "stopped"])
+def test_back_from_another_window_the_keyboard_is_where_it_was(
+    script: Script, tmux: FakeTmux, meanwhile: str
+) -> None:
+    """Textual holds the keyboard nowhere while another window is in front, and gives it back to
+    the widget that had it: not to one removed meanwhile, and the next ``q`` quit the app."""
+    other, again = agent("coder-1", minute=2), agent("reviewer-1", minute=6)
+    new = again.agent.model_copy(update={"id": "agt_a_again", "pane_id": "%8"})
+    tmux.panes["%8"] = FakePane(screen=["back again"] * 24)
+    script["prj_a"] = [agent("reviewer-1"), other]
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        tab = await open_project(pilot)
+        view = beside(tab)
+        view.pane.focus()
+        await settle(app)
+        app.post_message(events.AppBlur())
+        await settle(app)
+        assert focused(app) is None
+        if meanwhile == "restarted":
+            script["prj_a"] = [other, again.model_copy(update={"agent": new})]
+        elif meanwhile == "stopped":
+            script["prj_a"] = [other]
+        await refreshed(app)
+        await settle(app)
+        assert focused(app) is None, "the other window has it"
+        app.post_message(events.AppFocus())
+        await settle(app)
+        if meanwhile == "stopped":
+            assert isinstance(focused(app), Tabs)
+        else:
+            assert focused(app) is beside(tab).pane
+            assert (beside(tab) is view) is (meanwhile == "nothing")
+
+    drive(go)
+
+
+def test_the_wait_for_an_agent_outlasts_a_look_at_another_window(
+    script: Script, tmux: FakeTmux
+) -> None:
+    """Back in front, Textual puts the keyboard on the tabs again: not the person's move."""
+    row = agent("reviewer-1", minute=6)
+    new = row.agent.model_copy(update={"id": "agt_a_again", "pane_id": "%8"})
+    tmux.panes["%8"] = FakePane(screen=["back again"] * 24)
+    script["prj_a"] = [agent("reviewer-1")]
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        tab = await open_project(pilot)
+        beside(tab).pane.focus()
+        script["prj_a"] = []
+        await refreshed(app)
+        await settle(app)
+        assert isinstance(focused(app), Tabs)
+        for front in (False, True, False):
+            app.post_message(events.AppFocus() if front else events.AppBlur())
+            await settle(app)
+        script["prj_a"] = [row.model_copy(update={"agent": new})]
+        await refreshed(app)
+        await settle(app)
+        assert focused(app) is None
+        app.post_message(events.AppFocus())
+        await settle(app)
+        assert focused(app) is beside(tab).pane
+
+    drive(go)
+
+
 # --- its own buttons, and the shell's --------------------------------------------------------
 
 
@@ -618,7 +747,7 @@ def test_its_restart_is_waited_for_and_the_keyboard_follows_it(
         app.refresh_data()
         await until(app, lambda: view.status.state == "exited")
         assert tab.beside is view, "the view that waits for the restart's answer stays"
-        view.pane.focus()
+        assert isinstance(focused(app), Tabs), "greyed, the button left it with nobody (#147)"
         restart.set()
         await settle(app)
         assert not view.acting and tab.beside is view, "one frame without the new row is let by"
@@ -627,6 +756,137 @@ def test_its_restart_is_waited_for_and_the_keyboard_follows_it(
         await settle(app)
         assert beside(tab).status.agent.id == "agt_a_again"
         assert focused(app) is beside(tab).pane
+
+    drive(go)
+
+
+@pytest.mark.parametrize(
+    ("pressed", "asks", "others"),
+    [
+        ("restart", True, 1),
+        ("restart", False, 1),
+        ("restart", True, 0),
+        ("pause", True, 1),
+        ("pause", False, 1),
+        ("move", False, 1),
+        ("move", False, 0),
+    ],
+)
+def test_a_button_pressed_on_the_tab_leaves_the_keyboard_with_its_agent_or_on_the_tabs(
+    script: Script,
+    tmux: FakeTmux,
+    monkeypatch: pytest.MonkeyPatch,
+    pressed: str,
+    asks: bool,
+    others: int,
+) -> None:
+    """The view greys its buttons while the call runs, the one just pressed with them, and
+    Textual left the keyboard with nobody, or with the sidebar as the box closed: the ``q`` of
+    what was typed next quit the app. An agent restarted or moved has it again; one paused has
+    left, and it stays on the tabs."""
+    if pressed == "move":
+        offer = MoveOffer(ref="claude-code:3", name="spare", left=80.0)
+        monkeypatch.setattr(agent_view, "move_offer", lambda status: offer)
+    old = agent("reviewer-1", "limited" if pressed == "move" else "working")
+    new = old.agent.model_copy(update={"id": "agt_a_again", "pane_id": "%8"})
+    rest, off = [agent("coder-1", minute=2)][:others], ended(old.agent)
+    tmux.panes["%8"] = FakePane(screen=["back again"] * 24)
+    script["prj_a"] = [old, *rest]
+    go_on = threading.Event()
+
+    def answer(project: Any, label: str, **kwargs: Any) -> Any:
+        go_on.wait(20)
+        if pressed == "pause":
+            script["prj_a"] = [old.model_copy(update={"agent": off, "state": "paused"}), *rest]
+            return fleet_service.StopReceipt(off, [])
+        script["prj_a"] = [*rest, FleetAgentStatus(agent=new, state="working")]
+        if pressed == "move":
+            return fleet_service.SwitchReceipt(off, new, 1, 3, True, "asq-amber-otter")
+        return fleet_service.RestartReceipt(off, new, True, True, "asq-amber-otter")
+
+    for name in ("restart", "pause_agent", "switch"):
+        monkeypatch.setattr(fleet_service, name, answer)
+    monkeypatch.setattr(settings_service, "asks_first", lambda kind: asks)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        tab = await open_project(pilot)
+        view = beside(tab)
+        await pilot.click(view.query_one(f"#agent-{pressed}", Button))
+        if asks:
+            await until(app, lambda: isinstance(app.screen, ConfirmActionScreen))
+            await pilot.press("enter")
+        await until(app, lambda: view.acting)
+        assert isinstance(focused(app), Tabs)
+        await pilot.press("q")
+        assert app.is_running
+        go_on.set()
+        await settle(app)
+        await refreshed(app)
+        await settle(app)
+        tmux.input.clear()
+        await pilot.press("q")
+        await settle(app)
+        assert app.is_running
+        if pressed == "pause":
+            assert label_of(tab) == "coder-1" and isinstance(focused(app), Tabs)
+            assert not tmux.sent()
+        else:
+            assert beside(tab).status.agent.id == "agt_a_again"
+            assert focused(app) is beside(tab).pane and tmux.sent() == [("-H", "71")]
+
+    drive(go)
+
+
+def test_a_restart_that_is_refused_leaves_the_keyboard_on_the_tabs(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script["prj_a"] = [agent("reviewer-1")]
+
+    def refused(project: Any, label: str, **kwargs: Any) -> Any:
+        raise fleet_service.FleetError("no room")
+
+    monkeypatch.setattr(fleet_service, "restart", refused)
+    monkeypatch.setattr(settings_service, "asks_first", lambda kind: False)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        tab = await open_project(pilot)
+        await pilot.click(beside(tab).query_one("#agent-restart", Button))
+        await settle(app)
+        assert label_of(tab) == "reviewer-1" and not beside(tab).acting
+        assert isinstance(focused(app), Tabs)
+
+    drive(go)
+
+
+def test_a_restart_answered_with_a_manager_on_the_tab_is_not_remembered(
+    script: Script, restart: threading.Event
+) -> None:
+    """The row it started was kept until the manager went: the tab opened on the first agent,
+    and jumped to that one a frame later."""
+    first = agent("coder-1", minute=0)
+    script["prj_a"] = [agent("reviewer-1")]
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        tab = await open_project(pilot)
+        view = beside(tab)
+        await pilot.click(view.query_one("#agent-restart", Button))
+        await until(app, lambda: view.acting)
+        script["prj_a"] = [agent("manager", minute=7)]
+        app.refresh_data()
+        await until(app, lambda: tab.beside is None)
+        restart.set()
+        await settle(app)
+        again = agent("reviewer-1", minute=8)
+        again = again.model_copy(
+            update={"agent": again.agent.model_copy(update={"id": "agt_a_again"})}
+        )
+        script["prj_a"] = [first, again]
+        for _ in range(2):
+            await refreshed(app)
+            assert label_of(tab) == "coder-1"
 
     drive(go)
 

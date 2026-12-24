@@ -160,6 +160,11 @@ def stand_in(
     return next((s for s in active if not fleet_service.is_the_captains_row(s.agent)), None)
 
 
+def _displayed(widget: Widget) -> bool:
+    """Whether nothing hides ``widget``: neither itself nor anything it is in."""
+    return all(node.display for node in widget.ancestors_with_self if isinstance(node, Widget))
+
+
 class ManagerTab(Vertical):
     """The manager's live session — or the button that starts one.
 
@@ -227,6 +232,15 @@ class ManagerTab(Vertical):
         self._restarted: FleetAgent | None = None
         """The row a Restart or a Move of :attr:`beside`'s started, until a frame lists it
         (:meth:`_choose`)."""
+        self.changed_hands = False
+        """Whether the tab went from one agent, or the manager, to another by itself, and the
+        person has not been in the new one's pane, or away and back, since. A paste no widget
+        took is not for that one (``FleetApp.on_paste``)."""
+        self._held_by: str | None = None
+        """The label whose pane the tab showed last."""
+        self._waits_for: str | None = None
+        """The label whose return takes the keyboard, which waits on the tabs meanwhile
+        (:meth:`_rest_keyboard`); ``None`` once it is anywhere else."""
 
     def compose(self) -> ComposeResult:
         with Container(id="manager-bar"):
@@ -250,6 +264,8 @@ class ManagerTab(Vertical):
         yield bar.row
 
     def on_mount(self) -> None:
+        self.watch(self.screen, "focused", self._keyboard_moved, init=False)
+        self.watch(self.app, "app_focus", self._window_in_front, init=False)
         if self.agents is None:
             self.refresh_from_service()
         else:  # handed before the mount, so its first paint is the frame's
@@ -351,6 +367,7 @@ class ManagerTab(Vertical):
         chosen = self._choose() if status is None and unavailable is None else None
         self.set_class(chosen is not None, "-beside")
         button.compact = resume.compact = chosen is not None
+        self._note_who_holds(status or chosen)
         self._show_beside(chosen)
         if status is None:
             header.show_text(
@@ -358,11 +375,12 @@ class ManagerTab(Vertical):
                 if chosen is None
                 else Text(no_manager_line(self.project, exited=exited), style="bold")
             )
+            if self._keyboard_in(pane):
+                self._rest_keyboard(fleet_service.MANAGER_LABEL)
             button.display = not paused
             pane.display = False
             if pane.pane_id is not None:
                 pane.attach(None)
-            self._hand_on_keyboard(pane, button, resume)
             return
         header.show_line(status, self.labels.labels, self.usage, named=self.named)
         self.labels.ask(self)
@@ -376,18 +394,121 @@ class ManagerTab(Vertical):
                 pane.server = TmuxServer(status.agent.tmux_socket).at(status.socket_at)
             pane.attach(wanted)
         tell_pane(pane, status)
-        self._hand_on_keyboard(pane, button, resume)
+        if self.screen.focused in (button, resume):
+            self.screen.set_focus(pane)
+        self._keyboard_back()
 
-    def _hand_on_keyboard(self, *places: Widget) -> None:
-        """The keyboard, from the one of ``places`` that had it and is hidden now to the one
-        shown instead: from the pane of a manager that went to the button that brings one back,
-        and from there to the pane of the manager that came (a restart, a resume, *Restart
-        agents*, one rlx brought back). Textual looks for the next among the hidden one's
-        siblings, and the buttons are in a bar of their own: the keyboard was nowhere, where the
-        app's keys are live, and the next ``q`` quit (#147)."""
+    # --- where the keyboard is ------------------------------------------------------------------
+    #
+    # Whatever the tab shows next, the keyboard is in the pane of the agent shown, on the tabs,
+    # or where the person put it. Never nowhere: the app's own keys are live there, and the next
+    # ``q`` typed at an agent quits (#147). Textual moves it off a widget that is greyed (a
+    # Restart, a Pause, *Start manager*), hidden or removed: to a button beside it, hidden or
+    # not, else to nothing, from where the sidebar takes it as a dialog closes.
+
+    @property
+    def _in_view(self) -> bool:
+        """Whether the project's page is the one shown, and this its tab."""
+        return _displayed(self)
+
+    def _keyboard_in(self, widget: Widget) -> bool:
         focused = self.screen.focused
-        if focused in places and not focused.display:
-            self.screen.set_focus(next((place for place in places if place.display), None))
+        return focused is not None and widget in focused.ancestors_with_self
+
+    def _keyboard_moved(self, before: Widget | None, now: Widget | None) -> None:
+        """The screen's keyboard moved: heard as it does, so nothing is typed in between."""
+        if not self.is_attached:
+            return
+        if not self.app.app_focus:
+            # Another window is in front: Textual holds it nowhere until this one is again.
+            if before is not None and not isinstance(before, Tabs):
+                self._waits_for = self._whose(before)
+        elif now is not None and not self._taken(before, now):
+            if before is not None or not isinstance(now, Tabs):  # else it was put back there
+                self._waits_for = None
+            if isinstance(now, TerminalPane) and self in now.ancestors:
+                self.changed_hands = False
+        elif self._in_view:
+            whose = self._waits_for if before is None else self._whose(before)
+            if now is None:
+                self._rest_keyboard(whose)
+            else:  # not from in here: Textual still has ``now``'s Focus to send
+                self.call_next(self._keyboard_off, now, whose)
+
+    def _taken(self, before: Widget | None, now: Widget) -> bool:
+        """Whether Textual moved it to ``now``, and not the person or this tab: off a button that
+        was greyed or hidden to the next one, or to one hidden by now."""
+        if self not in now.ancestors:
+            return False
+        if not _displayed(now):
+            return True
+        return (
+            not isinstance(now, TerminalPane)
+            and before is not None
+            and self in before.ancestors
+            and not (before.focusable and _displayed(before))
+        )
+
+    def _whose(self, widget: Widget) -> str | None:
+        """The label of the agent ``widget`` of this tab is about; ``None`` for one elsewhere."""
+        for node in widget.ancestors_with_self:
+            if isinstance(node, AgentView):
+                return node.status.agent.label if self in node.ancestors else None
+            if node is self:
+                return fleet_service.MANAGER_LABEL
+        return None
+
+    def _rest_keyboard(self, whose: str | None) -> None:
+        """The keyboard on the page's tabs, where no key does anything but switch them, until
+        ``whose`` agent is back (:meth:`_keyboard_back`) or the person moves it. Not on the
+        button: the Enter of a sentence typed at a manager that ended started another beside
+        the one coming back."""
+        tabbed = next((up for up in self.ancestors if isinstance(up, TabbedContent)), None)
+        self.screen.set_focus(tabbed.query(Tabs).first() if tabbed is not None else None)
+        self._waits_for = whose
+
+    def _keyboard_off(self, widget: Widget, whose: str | None) -> None:
+        if self.screen.focused is widget and self._in_view:
+            self._rest_keyboard(whose)
+
+    def _keyboard_back(self) -> None:
+        """The keyboard into the pane of the agent it waits for, if that one is shown now."""
+        if self._waits_for is None or not self.app.app_focus or not self._in_view:
+            return
+        view = self.beside
+        if self.status is not None:
+            label, pane = self.status.agent.label, self.query_one("#manager-pane", TerminalPane)
+        elif view is not None and view.is_mounted and not view.acting:
+            label, pane = view.status.agent.label, view.pane
+        else:
+            return
+        if label == self._waits_for:
+            self.screen.set_focus(pane)
+
+    def _window_in_front(self, front: bool) -> None:
+        """This window is in front again: Textual gave the keyboard back to the widget that had
+        it, unless that one went meanwhile. The agent it waits for may have come meanwhile."""
+        if front and self.is_attached and self._in_view:
+            if self.screen.focused is None:
+                self._rest_keyboard(self._waits_for)
+            self._keyboard_back()
+
+    def _note_who_holds(self, status: FleetAgentStatus | None) -> None:
+        if status is None:
+            return  # an empty page: whoever comes next is told from the last one shown
+        label = status.agent.label
+        if self._held_by not in (None, label) and self._in_view:
+            self.changed_hands = True
+        self._held_by = label
+
+    def on_show(self) -> None:
+        """Opened, or gone back to: what it shows is what the person came to."""
+        self.changed_hands = False
+        if self.screen.focused is None and self._in_view:
+            self._rest_keyboard(None)
+
+    def on_hide(self) -> None:
+        self._waits_for = None
 
     # --- the agent shown while there is no manager (NM1) ---------------------------------------
 
@@ -419,17 +540,18 @@ class ManagerTab(Vertical):
 
     @on(AgentRestarted)
     def _beside_restarted(self, event: AgentRestarted) -> None:
-        """Not stopped here: the shell says it, as for an agent's own view."""
-        self._restarted = event.agent
+        """Not stopped here: the shell says it, as for an agent's own view. Kept only from the
+        view on the tab: a manager may have taken it meanwhile."""
+        if self.beside is not None and self.beside.status.agent.id == event.replaced.id:
+            self._restarted = event.agent
 
     def _show_beside(self, status: FleetAgentStatus | None) -> None:
         """Show ``status``'s agent under the header, or no agent (``None``).
 
         The view is the agent's own and stays with it; another agent gets another view. The
-        keyboard goes with an agent that was restarted, as its own view's does (#147). It never
-        goes from one agent to the next, or to the manager: what was being typed was for the
-        one that left. It goes to the tabs, and not to the sidebar or to nothing, where the
-        app's keys are live and the next ``q`` would quit (#147)."""
+        keyboard goes with an agent that was restarted or moved, as its own view's does (#147).
+        It never goes from one agent to the next, or to the manager: what was being typed was
+        for the one that left. It rests on the tabs (:meth:`_rest_keyboard`)."""
         if self._left:
             self.call_after_refresh(self._remove_left)
         view = self.beside
@@ -437,13 +559,9 @@ class ManagerTab(Vertical):
             if status != view.status:
                 view.refresh_status(status)
             return
-        follow = False
         if view is not None:
-            focused = self.screen.focused
-            if focused is not None and view in focused.ancestors_with_self:
-                follow = status is not None and status.agent.label == view.status.agent.label
-                tabs = next((up for up in self.ancestors if isinstance(up, TabbedContent)), None)
-                self.screen.set_focus(tabs.query(Tabs).first() if tabs is not None else None)
+            if self._keyboard_in(view):
+                self._rest_keyboard(view.status.agent.label)
             view.display = False
             self._left.append(view)
             self.call_after_refresh(self._remove_left)
@@ -453,8 +571,7 @@ class ManagerTab(Vertical):
                 status, escape_key=self.escape_key, usage=self.usage, named=self.named
             )
             self.mount(self.beside)
-            if follow:
-                self.beside.focus_pane()
+            self.beside.call_after_refresh(self._keyboard_back)  # it has no pane before
 
     def _remove_left(self) -> None:
         """Remove the views no longer shown, hidden first, and removed after a refresh, so a

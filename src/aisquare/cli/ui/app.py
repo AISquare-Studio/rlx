@@ -239,7 +239,7 @@ from aisquare.cli.ui.views.fleet_bulk import (
     may_not_start,
     report_toast,
 )
-from aisquare.cli.ui.views.project import ProjectView
+from aisquare.cli.ui.views.project import ManagerTab, ProjectView
 from aisquare.cli.ui.views.settings_captain import CaptainSwitched, RemoteSwitched
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import clipboard, experimental, feature_use, instances, netcheck, paths
@@ -4744,7 +4744,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         screen (an agent, the manager, a sign-in), which takes the keyboard too; with none,
         or more than one, it goes nowhere and one toast says which. An input or a dialog
         keeps its own paste: it stops the event, or is a screen of its own; a text area
-        takes it without stopping it, so it is named here.
+        takes it without stopping it, so it is named here. Nor does it go to an agent that
+        took a project's Manager tab by itself (``ManagerTab.changed_hands``, NM1): it was
+        meant for the one that left, and the Enter after it would send it.
         """
         log_paste(event.text, self.focused)
         if self.screen is not self.screen_stack[0]:
@@ -4766,6 +4768,16 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             )
             return
         (pane,) = live
+        tab = next((node for node in pane.ancestors if isinstance(node, ManagerTab)), None)
+        if tab is not None and tab.changed_hands:
+            self.notify(
+                f"not pasted: {pane.label or 'another agent'} is here now — click its pane, "
+                "then paste again",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return
         pane.focus()
         pane.paste_text(event.text)
 

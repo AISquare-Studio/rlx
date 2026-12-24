@@ -1214,11 +1214,6 @@ class AgentView(Vertical):
         the answer, nor say it."""
         return self._busy()
 
-    def focus_pane(self) -> None:
-        """Give its pane the keyboard once it is drawn; a view mounted this instant has none
-        yet."""
-        self.call_after_refresh(lambda: self.pane.focus())
-
     def show_silence(self) -> None:
         """Silence mode (OA2) turned on or off: the info line's needs-you mark again."""
         if self.is_mounted:
