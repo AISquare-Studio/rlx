@@ -224,13 +224,15 @@ return: Changed, below, has the two commands.
   this release, could meet your restart the same way. Now the first one brings the agent back;
   the other starts nothing and says it is already back, which agent that is and since when, and
   the agent keeps its task. *Restart all* and *Resume all* say so too, and do not count it as
-  failed. The same goes for a move to another account, and for an agent whose conversation is
-  still open in another one: that one is named, with how to stop it. Where an earlier release
-  left two copies, pausing and resuming all brings one back, leaves the other paused and says
-  how to clear it. An agent whose window is gone is brought back as before, and a new agent
-  whose label is taken still gets the next one (`merge-2`). Two agents started at the same
-  moment in a project with none running now both come up, where the second could fail with
-  `duplicate session`.
+  failed. In the few seconds before the agent has drawn its screen, the other may say instead
+  that it cannot find the agent's input box, and *Restart all* counts that one as failed; it
+  still starts nothing. The same goes for a move to another account, and for an agent whose
+  conversation is still open in another one: that one is named, with how to stop it. Where an
+  earlier release left two copies, pausing and resuming all brings one back, leaves the other
+  paused and says how to clear it. An agent whose window is gone is brought back as before, and
+  a new agent whose label is taken still gets the next one (`merge-2`). Two agents started at
+  the same moment in a project with none running now both come up, where the second could fail
+  with `duplicate session`.
 - **A manager on a busy board starts with its whole briefing again.** Claude Code shows only a
   2 KB preview of anything over 10,000 characters that rlx hands it at the start of a session,
   and a manager's briefing could be twice that, so the manager often started without its open
