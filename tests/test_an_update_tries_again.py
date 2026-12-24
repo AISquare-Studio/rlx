@@ -154,11 +154,11 @@ def test_an_install_that_never_finishes_names_what_brings_rlx_back(
         assert ("to recover, run `rlx service start`, then `rlx agents" in said) is ran, said
         return
     by_hand = f"Run it again by hand: {command}"
-    start = "Then run `rlx service start`, and `rlx agents refresh-hooks --recorded`"
+    start = f"{install_route.INSTALLER_ONE_LINER} — then run `rlx service start` and `rlx agents"
     assert "the upgrade failed: uv exited 2" in said and by_hand in said, said
     assert install_route.INSTALLER_ONE_LINER in said, said
     assert (start in said[said.index(by_hand) :]) is ran, said
-    assert said.endswith("Your agents and your board are kept"), said
+    assert f"(its output is above). Your agents and your board are kept. {by_hand}" in said, said
     assert "stays stopped" not in _flat(result.output), "how to start it is said once, last"
 
 
@@ -240,5 +240,5 @@ def test_a_process_whose_own_install_is_removed_under_it_still_tries_again(
         assert "· the rlx service runs again (pid 4242), on 0.10.5" in said, said
     else:
         assert done.returncode == 1, done.stderr
-        assert "service start`, and `" in _flat(done.stderr), done.stderr
+        assert "service start` and `" in _flat(done.stderr), done.stderr
         assert "Your agents and your board are kept" in _flat(done.stderr), done.stderr
