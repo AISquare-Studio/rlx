@@ -64,6 +64,8 @@ OWN = "cccc3333-0000-0000-0000-000000000000"
 """The native id of the launch's own session."""
 NESTED = "dddd4444-0000-0000-0000-000000000000"
 """The native id of a session an agent one of the launch's tools started runs."""
+SECOND = "eeee5555-0000-0000-0000-000000000000"
+"""The native id of a second session in the launch's own process."""
 LAUNCH_PID = "4242"
 """The pid the launch ran as (``LAUNCH_PID_ENV``), which Claude Code hands its own hooks."""
 NESTED_MARK = {
@@ -188,6 +190,64 @@ def test_a_nested_agents_hook_after_a_day_idle_binds_nothing(
     _hook(agent, "UserPromptSubmit", work, home, OWN, prompt="you there?")
     assert _link() == key
     assert _error(_run("note", "as the nested one", "--as", nested)) == "not_your_session"
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+def test_a_turns_end_after_a_day_idle_puts_the_link_back(
+    agent: str,
+    work: Path,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not a prompt alone: an agent whose turn ran past the expiry has its link back by the
+    turn's end."""
+    home = tmp_path / "home"
+    _from_the_launch(monkeypatch)
+    key = _started(agent, work, home)
+    _a_day_idle(key)
+
+    _hook(agent, "Stop", work, home, OWN)
+
+    assert _link() == key
+    assert _error(_run("note", "done", "--as", key)) is None
+    assert _error(_run("note", "as the other", "--as", THEIRS)) == "not_your_session"
+
+
+def test_a_claude_code_sessions_end_after_a_day_idle_puts_no_link_back(
+    work: Path,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session that is over is not the launch's to act as again."""
+    home = tmp_path / "home"
+    _from_the_launch(monkeypatch)
+    key = _started("claude-code", work, home)
+    _a_day_idle(key)
+
+    _hook("claude-code", "SessionEnd", work, home, OWN)
+
+    assert _link() is None
+    assert _error(_run("note", "after the end", "--as", key)) == "not_your_session"
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+def test_a_prompt_leaves_a_link_that_is_there_alone(
+    agent: str,
+    work: Path,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A prompt puts back a missing link and moves none: a second session's, from the launch's
+    own process, leaves the launch acting as the session it is linked to, not as the second."""
+    home = tmp_path / "home"
+    _from_the_launch(monkeypatch)
+    key = _started(agent, work, home)
+
+    second = _hook(agent, "UserPromptSubmit", work, home, SECOND, prompt="a second session")
+
+    assert second != key and _link() == key
+    assert _error(_run("note", "still at work", "--as", key)) is None
+    assert _error(_run("note", "as the second", "--as", second)) == "not_your_session"
 
 
 # --- a restarted agent whose first hook has not run (reviewer-gs1, board 14452) ----------------
