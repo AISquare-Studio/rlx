@@ -514,7 +514,9 @@ def test_the_owners_answer_stops_it_and_its_agents(pair: Pair) -> None:
         _captain_stops(pair, "stop docs")
     with pytest.raises(Refused, match="wrap up first, or stop"):
         _captain_stops(pair, "yes")
-    assert _nothing_done(pair), "a yes chooses neither"
+    with pytest.raises(Refused, match="wrap up first, or stop"):
+        _captain_stops(pair, "not now")
+    assert _nothing_done(pair), "neither chooses"
     assert '"stopped": ["docs", "coder-2"]' in _captain_stops(pair, "stop them now")
     now = pair.now()
     assert now["docs"].ended_at is not None and now["coder-2"].ended_at is not None
