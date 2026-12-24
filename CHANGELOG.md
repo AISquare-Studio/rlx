@@ -13,8 +13,9 @@ already running keeps the instructions and rules it started with. If your Claude
 allow rlx's commands by name, such as `Bash(aisquare:*)`, add the same rule for `rlx`, which
 agents now type. A stop, pause or restart leaves a Claude Code agent running while your unsent
 text is in its input box. The app shows no AISquare sign-in for now; `rlx login` still works.
-If you go back to 0.10.5 and it saves your settings, coders and testers read every board line
-again after you return: Changed, below, has the two commands.
+If you go back to 0.10.5, restart your agents once there too (Settings ▸ Fleet ▸ *Restart
+all…*). Once it saves your settings, coders and testers read every board line again after you
+return: Changed, below, has the two commands.
 
 ### Added
 
