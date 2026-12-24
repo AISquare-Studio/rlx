@@ -254,6 +254,14 @@ return: Changed, below, has the two commands.
   did not take effect". If PyPI's index is still behind, you stay on the version you have and
   are asked to try again in a minute. The update to 0.10.6 runs the code of the version you
   have, so this helps from the one after it.
+- **`rlx upgrade` finishes, and says how to recover, when rlx's service does not start again.**
+  Moving to a newer release, or going back to an earlier one with `rlx upgrade --version`, it
+  stops the service and starts it again on the release now installed. When that start failed,
+  the report gave only the reason, and some failures, such as a log file rlx could not write,
+  ended the upgrade in an error before your agents' hooks were connected again. Now the rest of
+  the upgrade is done, and the line names what puts it right: `rlx service start`, and after a
+  change of release `rlx agents refresh-hooks --recorded` too. Like the fix above, this helps
+  from 0.10.6 on.
 - **rlx says when the fleet's watcher still runs the release from before an update,** and how
   to restart it: the upgrade's last line, the app's note after *Restart & update* and the
   Doctor each name it. The new `rlx watch --restart`, and the Doctor's *Restart the watcher*,
