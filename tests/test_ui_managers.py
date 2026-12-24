@@ -509,7 +509,7 @@ def test_on_80x24_the_shared_board_shows_every_one_of_three_managers() -> None:
         await pilot.pause()
         block = view.query_one("#sessions")
         assert block.content_size.height >= 3
-        assert view.query_one("#tasks").region.height >= 4
+        assert view.query_one("#tasks").region.height >= 6, "three rows of tasks to read"
         assert view.query_one("#detailwrap").region.height >= 3
 
     run(go, seats=(*SEATS, ManagerSeat("web", "web")), size=(80, 24))

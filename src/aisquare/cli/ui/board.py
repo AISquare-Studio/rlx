@@ -134,6 +134,9 @@ from aisquare.services.wrap_up import Ended
 OPEN_STATUSES = ("todo", "doing", "review", "blocked")
 MANAGERS_SHOWN = 5
 """How many managers the shared board makes room for on a short screen; more scroll."""
+
+SHARED_TASKS = 6
+"""The rows the shared board's tasks keep there: the border, the titles, and three to read."""
 WORK_SHOWN = 10
 """The fewest cells worth giving to what a manager works on, in the shared board's block."""
 
@@ -2843,12 +2846,11 @@ class BoardPanel(Vertical):
             - floor_of(self.query_one("#board-main"), "height")
         )
         if self.managers:
-            # The shared board lists every manager before the detail pane takes its share: on
-            # 80x24 it showed two of three. Tall enough for both, nothing is taken.
+            # The shared board lists every manager, and as many tasks as a board always did,
+            # before the detail pane takes its share: on 80x24 it showed two managers of three,
+            # or one row of tasks. Tall enough for all, nothing is taken.
             block = min(len(self.managers), MANAGERS_SHOWN) + 2
             line = 1 if self.query_one(WrappedLine).display else 0
             above = strip.outer_size.height + line + (0 if self._wide() else 1) + block
-            ceiling = min(
-                ceiling, height - above - 2 - floor_of(self.query_one("#tasks"), "height")
-            )
+            ceiling = min(ceiling, height - above - 2 - SHARED_TASKS)
         detail.styles.max_height = max(floor_of(detail, "height"), ceiling)
