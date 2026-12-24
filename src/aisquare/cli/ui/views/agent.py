@@ -158,6 +158,7 @@ def info_line(
     task: str | None = None,
     mark_style: str | None = None,
     role_style: str | None = None,
+    word: str | None = None,
 ) -> Text:
     """``□ coder-auth  ▶ working  dev · 87%  #14 Agent view…  claude-opus-5-5 high · skeptic``
     — one agent at a glance.
@@ -196,6 +197,9 @@ def info_line(
     are left for it, as a sidebar row cuts and drops its own, so a line never ends in a
     bare ``·``; a line that does not fit even without it drops it whole.
 
+    ``word`` stands for the state's own while it works or waits: a manager told to wrap up says
+    ``wrapping up``. One that needs the person, or has ended, says that.
+
     ``width`` is the row's, once it has one (:class:`InfoLine`). A line wider than it gives
     way in its LABEL first, as the sidebar's rows do: the label is ellipsised so that
     ``<icon> <label…>  <chip> <state>  <account> · <pct>%`` and the ``…`` that cuts the rest
@@ -209,7 +213,8 @@ def info_line(
     theme's ink (``theme.needs_you_style``, OA3), else the sidebar's ``STATE_CHIP`` style.
     """
     label = Text(status.agent.label, style=LABEL_STYLE)
-    text, essential = _info_line(status, label, labels, usage, named, task, mark_style, role_style)
+    fields = (labels, usage, named, task, mark_style, role_style, word)
+    text, essential = _info_line(status, label, *fields)
     badge = persona_badge(status)
     if width is None or text.cell_len + badge.cell_len <= width:
         text.append_text(badge)
@@ -227,7 +232,7 @@ def info_line(
     room = width - rest - (essential - label.cell_len)
     if label.cell_len > room:
         label.truncate(max(room, LABEL_KEEP + 1), overflow="ellipsis")
-        text, _ = _info_line(status, label, labels, usage, named, task, mark_style, role_style)
+        text, _ = _info_line(status, label, *fields)
     return text
 
 
@@ -240,6 +245,7 @@ def _info_line(
     task: str | None = None,
     mark_style: str | None = None,
     role_style: str | None = None,
+    said: str | None = None,
 ) -> tuple[Text, int]:
     """:func:`info_line` with ``label`` as given, and the cells up to the end of what a narrow
     row keeps whole: the label, the state, and the account with its use. The task, and the
@@ -247,7 +253,7 @@ def _info_line(
     agent = status.agent
     session = status.session
     chip, chip_style = STATE_CHIP.get(status.state, ("·", "dim"))
-    word: str = status.state
+    word: str = said if said and status.state in ("working", "waiting") else status.state
     if status.state == "attention" and mark_style is not None:
         chip_style = mark_style
     if says_suspended(status):
@@ -279,10 +285,10 @@ def _info_line(
             text.append_text(used_percent_text(percent))
     essential = text.cell_len
     if task:
-        said = Text(task, style=TASK_STYLE)
-        said.truncate(TASK_KEEP, overflow="ellipsis")
+        title = Text(task, style=TASK_STYLE)
+        title.truncate(TASK_KEEP, overflow="ellipsis")
         text.append(SEPARATOR)
-        text.append_text(said)
+        text.append_text(title)
     if named and agent.agent:
         text.append(SEPARATOR)
         text.append(agent.agent, style=AGENT_STYLE)
@@ -613,7 +619,14 @@ class InfoLine(Static):
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)
         self._line: (
-            tuple[FleetAgentStatus, Mapping[int, str], Mapping[AccountKey, float], bool, str | None]
+            tuple[
+                FleetAgentStatus,
+                Mapping[int, str],
+                Mapping[AccountKey, float],
+                bool,
+                str | None,
+                str | None,
+            ]
             | None
         ) = None
         self._painted: tuple[object, ...] | None = None
@@ -630,10 +643,11 @@ class InfoLine(Static):
         *,
         named: bool = False,
         task: str | None = None,
+        word: str | None = None,
     ) -> None:
         """Paint ``status``'s info line, and keep it fitted to the width from here on;
-        ``named`` and ``task`` as :func:`info_line` takes them."""
-        self._line = (status, labels, usage, named, task)
+        ``named``, ``task`` and ``word`` as :func:`info_line` takes them."""
+        self._line = (status, labels, usage, named, task, word)
         self._paint()
 
     def show_text(self, text: Text) -> None:
@@ -658,7 +672,7 @@ class InfoLine(Static):
         wanted = (*self._line, width, mark_style, role_style, icons.drawn(), quiet)
         if wanted != self._painted:
             self._painted = wanted
-            status, labels, usage, named, task = self._line
+            status, labels, usage, named, task, word = self._line
             # Silence mode (OA2): the state it waits at, with no needs-you mark.
             (status,) = needs_model.drawn([status], silenced=quiet)
             self.update(
@@ -671,6 +685,7 @@ class InfoLine(Static):
                     task=task,
                     mark_style=mark_style,
                     role_style=role_style,
+                    word=word,
                 ),
                 layout=layout,
             )

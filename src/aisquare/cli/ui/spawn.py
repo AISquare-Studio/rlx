@@ -156,7 +156,7 @@ import random
 import shlex
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any, ClassVar
@@ -192,6 +192,7 @@ from aisquare.cli.ui.attach import (
     args_hint,
 )
 from aisquare.cli.ui.confirm_button import ConfirmButton
+from aisquare.cli.ui.managers import ManagerSeat, grouped
 from aisquare.cli.ui.persona_dialogs import ImportPersonaScreen
 from aisquare.cli.ui.sidebar import short_path
 from aisquare.cli.ui.views.accounts import agent_mark, marks_shown
@@ -243,6 +244,8 @@ DEFAULT_WORKER = "spawn-default-account"
 """The worker that reads what a spawn with no account runs on (:func:`read_launch_default`):
 the registry, the config, and through the shared cache the usage a headroom pick reads."""
 
+NO_MANAGER = "@none"
+"""The Manager field's *(none)*: no agent, and so no manager, can have the name."""
 ROLE_AGENT_WORKER = "spawn-role-agent"
 """The worker that asks which agent the role launches on, for the role, the Binary typed and
 the model the form names (:data:`AgentKey`), off the UI thread: the answer reads the config
@@ -732,9 +735,16 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         ]
         | None = read_launch_default,
         role_default: Callable[[Sequence[FleetAgentStatus]], str] | None = None,
+        managers: Mapping[str, Sequence[ManagerSeat]] | None = None,
+        manager: str | None = None,
     ) -> None:
         super().__init__()
         self.project = project
+        self._managers = managers or {}
+        """The managers of each project that has several, by project id: only there does the
+        form ask whose the agent is."""
+        self._manager_asked = manager
+        """The manager the field opens on: the one whose group holds the highlighted row."""
         self._role_reader = role_default if role is None else None
         """What the Role field opens on with no ``role=`` preset, read from the project's
         listing (the sidebar's *Spawn agent*: :func:`default_role`, OA7); ``None``: the preset
@@ -1175,6 +1185,15 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                         id="spawn-role",
                     )
                 yield Static(id="spawn-role-note", classes="spawn-note")
+                with Horizontal(classes="spawn-row", id="spawn-manager-row") as row:
+                    row.display = bool(self._seats())
+                    yield Label("Manager")
+                    yield Select(
+                        self._manager_options(),
+                        value=self._manager_first(),
+                        allow_blank=False,
+                        id="spawn-manager",
+                    )
                 if not self._captain:
                     # A hand-off from a teammate (card tsk_01m3ns5a736s). ``(none)`` is
                     # the plain spawn, field for field. Each teammate is its ROW's
@@ -2072,6 +2091,31 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         if project is not None and project.id != self.project.id:
             self._switch_project(project)
 
+    def _seats(self) -> Sequence[ManagerSeat]:
+        """The project's managers when it has several, else none: nothing to ask."""
+        seats = self._managers.get(self.project.id, ())
+        return seats if grouped(seats) and not self._captain else ()
+
+    def _manager_options(self) -> list[tuple[str, str]]:
+        return [*((seat.name, seat.id) for seat in self._seats()), ("(none)", NO_MANAGER)]
+
+    def _manager_first(self) -> str:
+        asked = self._manager_asked
+        return asked if asked and any(asked == seat.id for seat in self._seats()) else NO_MANAGER
+
+    def _offer_managers(self) -> None:
+        """The Manager field for the project the form is on now."""
+        field = self.query_one("#spawn-manager", Select)
+        field.set_options(self._manager_options())
+        field.value = self._manager_first()
+        self.query_one("#spawn-manager-row").display = bool(self._seats())
+
+    @property
+    def chosen_manager(self) -> str | None:
+        """Whose agent this will be; ``None`` for nobody's, and in a project of one manager."""
+        value = self.query_one("#spawn-manager", Select).value
+        return value if isinstance(value, str) and value != NO_MANAGER else None
+
     def _switch_project(self, project: ProjectInfo) -> None:
         """Re-read what hangs on the project, as ``__init__`` read it for the first.
 
@@ -2088,6 +2132,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         self._show_busy(None)  # the hold said was the last project's
         self._manager_live = self._read_manager_live()
         self._offer_roles()  # the manager's prompt: "already running" here, or not
+        self._offer_managers()
         if self._manager_live:
             self.call_after_refresh(self._grey_out_manager)
         self._reset_tasks()

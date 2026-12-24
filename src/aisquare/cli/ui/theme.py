@@ -1007,10 +1007,22 @@ RAIL_TINT = 0.55
 """How much of its tone such a rail keeps over the ground: soft, never a signal."""
 
 
+_RAIL_INKS: dict[tuple[str, int | None, bool], str] = {}
+
+
 def rail_ink(theme: Theme, index: int | None = None, *, lit: bool = False) -> str:
     """A rail's ink under ``theme``: the text's colour, faint; ``index``, the manager's place
     among its project's, its own soft colour instead. ``lit``: its manager is selected, and the
-    rail takes the band's accent."""
+    rail takes the band's accent. Worked out once per theme name, as :func:`role_inks` is:
+    every row of every frame asks."""
+    key = (theme.name, index, lit)
+    ink = _RAIL_INKS.get(key)
+    if ink is None:
+        ink = _RAIL_INKS[key] = _rail_ink(theme, index, lit=lit)
+    return ink
+
+
+def _rail_ink(theme: Theme, index: int | None, *, lit: bool) -> str:
     if theme.ansi:
         return "bright_black"
     if lit:

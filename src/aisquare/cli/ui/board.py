@@ -129,6 +129,8 @@ from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
 
 OPEN_STATUSES = ("todo", "doing", "review", "blocked")
+MANAGERS_SHOWN = 5
+"""How many managers the shared board makes room for on a short screen; more scroll."""
 WORK_SHOWN = 10
 """The fewest cells worth giving to what a manager works on, in the shared board's block."""
 
@@ -1486,6 +1488,8 @@ class BoardPanel(Vertical):
         self.managers = seats
         if self.is_mounted:
             self.query_one("#sessions", Static).border_title = "managers" if seats else "team"
+            if self.size.width > 0 and self.size.height > 0:
+                self._fit(self.size.width, self.size.height)
             self.start_over()
 
     def _unread(self, ids: set[str]) -> set[str]:
@@ -2776,11 +2780,19 @@ class BoardPanel(Vertical):
         )
         detail = self.query_one("#detailwrap")
         strip = self.query_one(NeedsYouLane)
-        detail.styles.max_height = max(
-            floor_of(detail, "height"),
+        ceiling = (
             height
             - 1
             - floor_of(strip, "height")
             - (0 if self._wide() else 1)  # the switch's line
-            - floor_of(self.query_one("#board-main"), "height"),
+            - floor_of(self.query_one("#board-main"), "height")
         )
+        if self.managers:
+            # The shared board lists every manager before the detail pane takes its share: on
+            # 80x24 it showed two of three. Tall enough for both, nothing is taken.
+            block = min(len(self.managers), MANAGERS_SHOWN) + 2
+            above = strip.outer_size.height + (0 if self._wide() else 1) + block
+            ceiling = min(
+                ceiling, height - above - 2 - floor_of(self.query_one("#tasks"), "height")
+            )
+        detail.styles.max_height = max(floor_of(detail, "height"), ceiling)

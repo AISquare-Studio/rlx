@@ -1,0 +1,510 @@
+"""Several managers in one project, as the app draws them (board task 205): the sidebar's groups
+and their line, one manager's view and board, the shared board, and the Add and Stop dialogs.
+
+A project with one manager must look and work as it always did, so most of these have a twin that
+says nothing changed there.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+from textual.pilot import Pilot
+from textual.widgets import Button, Input, RadioButton, Select, TextArea
+
+from aisquare.cli.ui.app import FleetApp
+from aisquare.cli.ui.board import BoardPanel
+from aisquare.cli.ui.manager_dialogs import (
+    AddManagerScreen,
+    NewManager,
+    StopManagerScreen,
+    suggested_name,
+)
+from aisquare.cli.ui.managers import PROJECT_BOARD, RAIL_CELLS, ManagerSeat, agents_of, arranged
+from aisquare.cli.ui.sidebar import (
+    AgentRow,
+    AgentSelected,
+    ProjectCard,
+    ProjectSelected,
+    SpawnAgent,
+)
+from aisquare.cli.ui.spawn import SpawnDialog
+from aisquare.cli.ui.stop import StopAgentScreen
+from aisquare.cli.ui.views.agent import AgentView
+from aisquare.cli.ui.views.manager import ManagerView, ViewTabs
+from aisquare.cli.ui.views.project import ProjectView
+from aisquare.models import FleetAgentStatus
+from aisquare.services import team as team_service
+from tests.test_ui_shell import (  # noqa: F401 (fixtures)
+    drive,
+    fleet_app,
+    no_real_tmux,
+    script,
+    seed,
+    settle,
+    status,
+)
+
+DOCS = ManagerSeat("docs", "docs", "the guides")
+API = ManagerSeat("api", "api", "the public API")
+SEATS = (DOCS, API)
+PID = "prj_shop"
+
+
+def owned(
+    label: str, role: str, manager: str | None, state: str = "working", minute: int = 0
+) -> Any:
+    row = status(PID, label, role, state, minute=minute)
+    return row.model_copy(update={"agent": row.agent.model_copy(update={"manager": manager})})
+
+
+def two() -> list[FleetAgentStatus]:
+    """Two managers, listed as the fleet lists them: by when they started, mixed."""
+    return [
+        owned("docs", "manager", "docs", minute=0),
+        owned("api", "manager", "api", minute=1),
+        owned("coder-routes", "coder", "api", "attention", minute=2),
+        owned("coder-pages", "coder", "docs", minute=3),
+        owned("tester-links", "tester", "docs", minute=4),
+        owned("stray", "coder", None, minute=5),
+    ]
+
+
+def shown(app: FleetApp) -> list[str]:
+    return [row.status.agent.label for row in app.sidebar.query(AgentRow) if row.display]
+
+
+def row_of(app: FleetApp, label: str) -> AgentRow:
+    return next(row for row in app.sidebar.query(AgentRow) if row.status.agent.label == label)
+
+
+def text_of(row: AgentRow) -> str:
+    return "".join(segment.text for segment in row.render_line(0))
+
+
+async def open_manager(pilot: Pilot[None], label: str) -> FleetApp:
+    app = fleet_app(pilot)
+    app.post_message(AgentSelected(PID, row_of(app, label).status.agent.id))
+    await settle(app)
+    await pilot.pause()
+    return app
+
+
+@pytest.fixture
+def shop(tmp_path: Path, script: dict[str, list[FleetAgentStatus]]) -> None:  # noqa: F811
+    seed(tmp_path, (PID, "shop", None))
+    script[PID] = two()
+
+
+def run(
+    go: Any, *, seats: Sequence[ManagerSeat] = SEATS, size: tuple[int, int] = (140, 40)
+) -> None:
+    async def with_managers(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        app.sidebar.managers = {PID: tuple(seats)}
+        app.refresh_data()
+        await settle(app)
+        await go(pilot)
+
+    drive(with_managers, size=size)
+
+
+# --- whose agents are whose ----------------------------------------------------------------
+
+
+def test_each_manager_is_followed_by_its_own_agents_and_nobodys_come_last() -> None:
+    places = arranged(two(), SEATS)
+    assert [(p.status.agent.label, p.seat, p.part) for p in places] == [
+        ("docs", "docs", "top"),
+        ("coder-pages", "docs", "middle"),
+        ("tester-links", "docs", "end"),
+        ("api", "api", "top"),
+        ("coder-routes", "api", "end"),
+        ("stray", None, None),
+    ]
+
+
+def test_one_manager_keeps_the_order_it_was_given_and_no_line() -> None:
+    rows = two()
+    assert [(p.status, p.part) for p in arranged(rows, SEATS[:1])] == [(r, None) for r in rows]
+    assert [(p.status, p.part) for p in arranged(rows, ())] == [(r, None) for r in rows]
+
+
+def test_a_manager_with_no_agents_has_no_line() -> None:
+    places = arranged([owned("docs", "manager", "docs"), owned("api", "manager", "api")], SEATS)
+    assert [p.part for p in places] == ["alone", "alone"]
+
+
+def test_a_folded_group_keeps_its_agents_off_screen_and_counts_them() -> None:
+    places = arranged(two(), SEATS, folded={"docs"})
+    head = places[0]
+    assert (head.part, len(head.hidden), head.shown) == ("folded", 2, True)
+    assert [p.status.agent.label for p in places if not p.shown] == ["coder-pages", "tester-links"]
+
+
+def test_a_managers_agents_are_counted_without_its_own_row() -> None:
+    assert [s.agent.label for s in agents_of(two(), DOCS)] == ["coder-pages", "tester-links"]
+    assert len(agents_of(two(), DOCS, own_row=True)) == 3
+
+
+# --- the sidebar ---------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("shop")
+def test_the_sidebar_groups_by_manager_and_the_line_takes_none_of_the_name() -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        assert shown(app) == ["docs", "coder-pages", "tester-links", "api", "coder-routes", "stray"]
+        columns = [
+            row_of(app, name).content_region.x + text_of(row_of(app, name)).index(name)
+            for name in ("coder-pages", "stray")
+        ]
+        assert columns[0] == columns[1], "names line up as before"
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_with_one_manager_the_rows_are_the_ones_drawn_without_any() -> None:
+    drawn: list[list[str]] = []
+
+    async def go(pilot: Pilot[None]) -> None:
+        drawn.append([text_of(row) for row in fleet_app(pilot).sidebar.query(AgentRow)])
+
+    run(go, seats=())
+    run(go, seats=SEATS[:1])
+    assert drawn[0] == drawn[1]
+
+
+@pytest.mark.usefixtures("shop")
+def test_selecting_a_manager_lights_its_group_and_no_other() -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        assert {r.status.agent.label for r in app.sidebar.query(AgentRow) if r.lit} == {
+            "docs", "coder-pages", "tester-links",
+        }  # fmt: skip
+        assert not row_of(app, "docs").has_class("-in-lane"), "its own row keeps its own band"
+        app = await open_manager(pilot, "coder-pages")
+        assert not [r for r in app.sidebar.query(AgentRow) if r.lit], "an agent lights nothing"
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_click_on_the_line_folds_the_group_and_opens_nothing() -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        before = app.sidebar.selected_key
+        await pilot.click(row_of(app, "api"), offset=(2, 0))
+        await pilot.pause()
+        assert shown(app) == ["docs", "coder-pages", "tester-links", "api", "stray"]
+        assert app.sidebar.selected_key == before
+        assert "· 1 ●" in text_of(row_of(app, "api")), "one that needs you is still seen"
+        app.refresh_data()
+        await settle(app)
+        assert "coder-routes" not in shown(app), "a frame leaves the fold alone"
+        await pilot.click(row_of(app, "api"), offset=(2, 0))
+        await pilot.pause()
+        assert "coder-routes" in shown(app)
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_click_beside_the_line_still_opens_the_agent() -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        row = row_of(app, "api")
+        await pilot.click(row, offset=(2 + RAIL_CELLS, 0))
+        await settle(app)
+        assert app.sidebar.selected_key == row.selection_key
+        assert "coder-routes" in shown(app)
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_space_folds_the_highlighted_group_and_the_arrows_pass_over_it() -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        app.sidebar.focus()
+        await pilot.press("space")
+        assert shown(app) == ["docs", "api", "coder-routes", "stray"]
+        await pilot.press("down")
+        await settle(app)
+        assert app.sidebar.selected_key == row_of(app, "api").selection_key
+        await pilot.press("up", "space")
+        assert "coder-pages" in shown(app)
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_space_on_an_agent_of_nobodys_folds_the_card_as_before() -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "stray")
+        app.sidebar.focus()
+        await pilot.press("space")
+        assert app.sidebar.query_one(ProjectCard).collapsed
+
+    run(go)
+
+
+# --- one manager's view, and the board they share ------------------------------------------
+
+
+@pytest.fixture
+def boards(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """Which board each read asked for; ``"all"`` when it named none."""
+    asked: list[object] = []
+    real = team_service.board_read
+
+    def read(*args: Any, manager: object = "all", **kwargs: Any) -> Any:
+        asked.append(manager)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(team_service, "board_read", read)
+    return asked
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_managers_board_tab_reads_that_managers_board_alone(boards: list[object]) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        view = app.current_view()
+        assert isinstance(view, ManagerView)
+        assert not view.query(BoardPanel), "no board is built until it is asked for"
+        boards.clear()  # what the page open at the start read
+        await pilot.click("#manager-tab-board")
+        await settle(app)
+        await pilot.pause()
+        board = view.query_one(BoardPanel)
+        assert board.display and set(boards) == {"docs"}
+        assert {s.agent.label for s in board.agents or []} == {
+            "docs",
+            "coder-pages",
+            "tester-links",
+        }
+        tabs, stop = view.query_one(ViewTabs), view.query_one("#agent-stop")
+        assert tabs.region.y == stop.region.y and tabs.region.x < stop.region.x
+        await pilot.click("#to-project-board")
+        await settle(app)
+        page = app.current_view()
+        assert isinstance(page, ProjectView) and page.active == "tab-board"
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_an_agent_and_a_lone_manager_open_the_view_they_always_did() -> None:
+    async def agent(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "coder-pages")
+        assert type(app.current_view()) is AgentView
+
+    async def lone(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        assert type(app.current_view()) is AgentView
+
+    run(agent)
+    run(lone, seats=SEATS[:1])
+
+
+async def open_project(pilot: Pilot[None]) -> ProjectView:
+    app = fleet_app(pilot)
+    app.post_message(ProjectSelected(PID))
+    await settle(app)
+    await pilot.pause()
+    view = app.current_view()
+    assert isinstance(view, ProjectView)
+    return view
+
+
+@pytest.mark.usefixtures("shop")
+def test_the_projects_page_is_the_shared_board_with_several_and_todays_with_one(
+    boards: list[object],
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        view = await open_project(pilot)
+        assert (
+            view.active == "tab-board" and str(view.get_tab("tab-board").label) == "Project board"
+        )
+        assert not view.get_tab("tab-manager").display
+        assert view.query_one("#add-manager", Button).region.width
+        assert boards and boards[-1] == PROJECT_BOARD
+        app = fleet_app(pilot)
+        app.sidebar.managers = {PID: SEATS[:1]}  # one of them was stopped: as it always was
+        app.refresh_data()
+        await settle(app)
+        assert view.get_tab("tab-manager").display
+        assert str(view.get_tab("tab-board").label) == "Board"
+        assert not view.query_one("#add-manager", Button).display
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_one_manager_projects_board_read_names_no_board(boards: list[object]) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        view = await open_project(pilot)
+        view.active = "tab-board"
+        await settle(fleet_app(pilot))
+        assert boards and set(boards) == {"all"}
+
+    run(go, seats=SEATS[:1])
+
+
+@pytest.mark.usefixtures("shop")
+def test_on_80x24_the_shared_board_shows_every_one_of_three_managers() -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        view = await open_project(pilot)
+        await pilot.pause()
+        block = view.query_one("#sessions")
+        assert block.content_size.height >= 3
+        assert view.query_one("#tasks").region.height >= 4
+        assert view.query_one("#detailwrap").region.height >= 3
+
+    run(go, seats=(*SEATS, ManagerSeat("web", "web")), size=(80, 24))
+
+
+# --- adding one, and stopping one ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("work", "taken", "name"),
+    [
+        ("returns and refunds", (), "returns"),
+        ("the new search page", (), "search"),
+        ("search by colour", ("search",), "search-2"),
+        ("", (), ""),
+        ("a b", (), ""),
+    ],
+)
+def test_a_name_is_suggested_from_what_it_works_on(
+    work: str, taken: tuple[str, ...], name: str
+) -> None:
+    assert suggested_name(work, taken) == name
+
+
+def answers(screen: Any, act: Any) -> list[Any]:
+    """What ``screen`` dismisses with after ``act``."""
+    got: list[Any] = []
+
+    async def go(pilot: Pilot[None]) -> None:
+        pilot.app.push_screen(screen, got.append)
+        await pilot.pause()
+        await act(pilot)
+        await pilot.pause()
+
+    drive(go, size=(80, 24))
+    return got
+
+
+@pytest.mark.usefixtures("shop")
+def test_adding_a_manager_that_starts_empty() -> None:
+    async def act(pilot: Pilot[None]) -> None:
+        pilot.app.screen.query_one("#add-manager-work", TextArea).insert("returns and refunds")
+        await pilot.pause()
+        assert pilot.app.screen.query_one("#add-manager-name", Input).value == "returns"
+        assert not pilot.app.screen.query_one("#add-manager-brief-row").display
+        await pilot.click("#add-manager-submit")
+
+    got = answers(AddManagerScreen("shop", SEATS), act)
+    assert got == [NewManager("returns", "returns and refunds")]
+
+
+@pytest.mark.usefixtures("shop")
+def test_adding_a_manager_split_off_from_a_running_one_fits_80x24() -> None:
+    async def act(pilot: Pilot[None]) -> None:
+        screen = pilot.app.screen
+        screen.query_one("#add-manager-work", TextArea).insert("webhooks")
+        screen.query_one("#add-split", RadioButton).value = True
+        screen.query_one("#add-manager-from", Select).value = "api"
+        await pilot.pause()
+        screen.query_one("#add-manager-brief", TextArea).insert("Start with retries.")
+        assert screen.query_one("#add-manager-submit").region.bottom <= 24
+        await pilot.click("#add-manager-submit")
+
+    got = answers(AddManagerScreen("shop", SEATS), act)
+    assert got == [NewManager("webhooks", "webhooks", "api", "Start with retries.")]
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_name_typed_by_hand_is_kept_and_one_in_use_is_refused() -> None:
+    async def act(pilot: Pilot[None]) -> None:
+        screen = pilot.app.screen
+        screen.query_one("#add-manager-name", Input).value = "api"
+        await pilot.pause()
+        screen.query_one("#add-manager-work", TextArea).insert("returns")
+        await pilot.pause()
+        assert screen.query_one("#add-manager-name", Input).value == "api"
+        await pilot.click("#add-manager-submit")
+        await pilot.pause()
+        assert pilot.app.screen is screen, "refused: the dialog stays open"
+        assert "called api" in str(screen.query_one("#add-manager-status").render())
+        await pilot.press("escape")
+
+    assert answers(AddManagerScreen("shop", SEATS), act) == [None]
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize(
+    ("press", "answer"),
+    [("#stop-wrap-up", "wrap-up"), ("#stop-now", "stop-now"), ("#stop-manager-cancel", None)],
+)
+def test_stopping_a_manager_with_agents_answers_what_was_chosen(
+    press: str, answer: str | None
+) -> None:
+    async def act(pilot: Pilot[None]) -> None:
+        await pilot.click(press)
+
+    assert answers(StopManagerScreen(DOCS, agents=2, tasks=1), act) == [answer]
+
+
+@pytest.mark.usefixtures("shop")
+def test_stop_asks_how_only_for_one_of_several_managers_with_agents() -> None:
+    async def several(pilot: Pilot[None]) -> None:
+        await open_manager(pilot, "docs")
+        await pilot.click("#agent-stop")
+        await pilot.pause()
+        assert isinstance(pilot.app.screen, StopManagerScreen)
+        assert (pilot.app.screen.seat, pilot.app.screen.agents) == (DOCS, 2)
+
+    async def lone(pilot: Pilot[None]) -> None:
+        await open_manager(pilot, "docs")
+        await pilot.click("#agent-stop")
+        await pilot.pause()
+        assert isinstance(pilot.app.screen, StopAgentScreen)
+
+    run(several)
+    run(lone, seats=SEATS[:1])
+
+
+@pytest.mark.usefixtures("shop")
+def test_spawn_asks_whose_agent_it_is_and_opens_on_the_selected_group() -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "coder-routes")
+        app.post_message(SpawnAgent(PID))
+        await settle(app)
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, SpawnDialog)
+        assert dialog.query_one("#spawn-manager-row").display
+        assert dialog.chosen_manager == "api"
+        dialog.query_one("#spawn-manager", Select).value = "@none"
+        assert dialog.chosen_manager is None
+
+    async def lone(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        app.post_message(SpawnAgent(PID))
+        await settle(app)
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, SpawnDialog)
+        assert not dialog.query_one("#spawn-manager-row").display
+        assert dialog.chosen_manager is None
+
+    run(go)
+    run(lone, seats=SEATS[:1])

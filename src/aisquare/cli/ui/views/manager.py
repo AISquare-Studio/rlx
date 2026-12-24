@@ -163,7 +163,8 @@ class ManagerView(AgentView):
                 self.labels.labels,
                 self.usage,
                 named=self.named,
-                task="wrapping up" if self.seat.wrapping_up else self.current_task.words,
+                task=self.current_task.words,
+                word="wrapping up" if self.seat.wrapping_up else None,
             )
 
     def _fit_actions(self) -> None:

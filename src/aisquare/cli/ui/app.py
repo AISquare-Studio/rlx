@@ -4864,6 +4864,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 projects=listed,
                 accounts=self._accounts,
                 role_default=default_role,
+                managers=self.sidebar.managers,
+                manager=self.sidebar.selected_seat(),
             ),
             callback=self.spawn_finished,
         )

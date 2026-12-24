@@ -1959,6 +1959,17 @@ class AgentRow(Activatable):
         wraps = bool(seats) and self.is_a_manager and seats[self.seat_index].wrapping_up
         self.word = WRAPPING_UP if wraps and place.seat is not None else None
         self.set_class(self.part is not None, "-railed")
+        self.display = place.shown
+
+    @property
+    def folds(self) -> bool:
+        """Whether its manager's group can fold: it has a line, or is folded already."""
+        return self.part is not None and self.part != "alone"
+
+    def _on_rail(self, event: events.Click) -> bool:
+        """Whether a click landed on the group's line, or on a folded group's ``▸``."""
+        at = event.get_content_offset(self)
+        return self.folds and at is not None and at.x < RAIL_CELLS
 
     def _after(self, styles: Mapping[str, str], selected: bool) -> Text | None:
         """`` · 3``, a folded manager's agents counted, with the needs-you dot while one of
@@ -2151,6 +2162,12 @@ class AgentRow(Activatable):
             event.stop()
             event.prevent_default()
             sidebar.open_agent_menu(self.status.agent.id)
+            return
+        if sidebar is not None and event.button == 1 and self._on_rail(event):
+            # The group's line folds it, as a card's ▾ folds the card; it opens nothing.
+            event.stop()
+            event.prevent_default()
+            sidebar.toggle_seat(self)
             return
         if (
             sidebar is not None
@@ -2817,6 +2834,17 @@ class ProjectCard(Vertical):
         """The dim line under the name alone, the rest of the card as it is."""
         self.subtitle = subtitle
         self._paint_decorations()
+
+    def toggle_seat(self, seat: str) -> None:
+        """Fold ``seat``'s agents away under its row, or show them again. Nothing is read: the
+        rows are the frame's."""
+        self.folded_seats ^= {seat}
+        places = {place.status.agent.id: place for place in self.places()}
+        for row in self.query(AgentRow):
+            place = places.get(row.status.agent.id)
+            if place is not None:
+                row.place(place, self.seats)
+                row.paint()
 
     def toggle(self) -> None:
         """Collapse or expand the agent rows; the header stays."""
@@ -3996,7 +4024,25 @@ class Sidebar(Vertical):
         if target is not None:
             self.post_message(TogglePin(target[0], target[1]))  # type: ignore[arg-type]
 
+    def selected_seat(self) -> str | None:
+        """The manager whose group holds the highlighted row; ``None`` in a project of one."""
+        for row in self.query(AgentRow):
+            if row.selection_key == self.selected_key:
+                return row.seat
+        return None
+
+    def toggle_seat(self, row: AgentRow) -> None:
+        """Fold the group of ``row``'s manager, or open it again."""
+        for card in row.ancestors:
+            if isinstance(card, ProjectCard) and row.seat is not None:
+                card.toggle_seat(row.seat)
+
     def action_toggle_collapse(self) -> None:
+        for row in self.query(AgentRow):
+            # In a project of several managers a row's nearest fold is its manager's group.
+            if row.selection_key == self.selected_key and row.folds:
+                self.toggle_seat(row)
+                return
         target = self._cursor_target()
         if target is None:
             return
@@ -4551,14 +4597,17 @@ class Sidebar(Vertical):
         # Over EVERY row, the ones hidden in a folded card or group too: a row that kept
         # the class while hidden was a second highlight the moment it came back.
         lane: str | None = None
+        seated: list[AgentRow] = []
         for row in self.query(Activatable):
             row.show_selected(row.selection_key == self.selected_key)
             if isinstance(row, AgentRow):
-                if row.has_class("selected") and row.is_a_manager:
-                    lane = row.seat
+                if row.seat is not None or row.lit:
+                    seated.append(row)
+                    if row.has_class("selected") and row.is_a_manager:
+                        lane = row.seat
                 row.paint()  # its ⋯ follows the highlight (R17)
-        for row in self.query(AgentRow):
-            row.show_lane(lane is not None and row.seat == lane)
+        for row in seated:
+            row.show_lane(row.seat is not None and row.seat == lane)
         self._show_active_menus()
 
     def _show_active_menus(self) -> None:

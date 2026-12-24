@@ -7,7 +7,7 @@ rail runs beside them, one end at the manager and the other at its last agent
 (:func:`arranged`, :data:`RAILS`).
 
 Everything here is a pure function of what it is handed: a :class:`ManagerSeat` per manager and
-the frame's agents, each of which names its manager (``manager_id``).
+the frame's agents, each of which names its manager (``manager``).
 """
 
 from __future__ import annotations
@@ -52,6 +52,8 @@ class Place(NamedTuple):
     part: RailPart | None
     hidden: tuple[FleetAgentStatus, ...] = ()
     """The agents folded away under a manager's row."""
+    shown: bool = True
+    """``False`` for an agent folded away: its row is kept, off screen, as a folded card's are."""
 
 
 def manager_id_of(agent: FleetAgent) -> str | None:
@@ -71,8 +73,8 @@ def arranged(
     folded: Iterable[str] = (),
 ) -> list[Place]:
     """``statuses`` (in the card's order) by manager: each manager, then its own agents, before
-    the next one, in ``seats``' order; the agents of no manager last. ``folded`` managers show
-    their own row alone."""
+    the next one, in ``seats``' order; the agents of no manager last. Of a ``folded`` manager's
+    group its own row alone is shown."""
     if not grouped(seats):
         return [Place(status, None, None) for status in statuses]
     shut = set(folded)
@@ -84,6 +86,7 @@ def arranged(
         agents = [status for status in own if status.agent.role != MANAGER_ROLE]
         if seat.id in shut and rows and agents:
             places.append(Place(rows[0], seat.id, "folded", tuple(agents)))
+            places += [Place(status, seat.id, "middle", shown=False) for status in agents]
             continue
         rows += agents
         for index, status in enumerate(rows):
