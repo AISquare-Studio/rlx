@@ -2113,8 +2113,11 @@ class ContextStore(Protocol):
     def set_project_nickname(self, project_id: str, nickname: str | None) -> ProjectInfo: ...
     def codenames_in_use(self) -> set[str]: ...
     def upsert_fleet_agent(self, agent: FleetAgent) -> FleetAgent: ...
-    def upsert_fleet_agent_unless_stopped(
-        self, agent: FleetAgent, replaces: str
+    def bring_back_fleet_agent(
+        self, agent: FleetAgent, *, unless_stopped: str | None = None
+    ) -> FleetAgent | None: ...
+    def fleet_copy_running_as(
+        self, project_id: str, label: str, session_id: str | None, *, but: str | None = None
     ) -> FleetAgent | None: ...
     def mark_prompted(
         self, session_id: str, at: datetime, *, agent_id: str | None = None
@@ -5989,29 +5992,73 @@ class SqliteStore:
         :meth:`mark_first_prompt_unsent`), so an upsert of a row read before its
         ``UserPromptSubmit`` cannot put an ``acked`` message back to ``pending``.
         """
-        stored = self._upsert_fleet_agent(agent, None)
+        stored = self._upsert_fleet_agent(agent)
         assert stored is not None  # nothing guards it
         return stored
 
-    def upsert_fleet_agent_unless_stopped(
-        self, agent: FleetAgent, replaces: str
+    def bring_back_fleet_agent(
+        self, agent: FleetAgent, *, unless_stopped: str | None = None
     ) -> FleetAgent | None:
-        """:meth:`upsert_fleet_agent` for the row that brings ``replaces`` back: nothing is
-        written, and ``None`` returned, when that row is recorded stopped by then. One
-        statement, so an owner's ``fleet stop`` that lands at any point before the new row
-        exists wins (last delta review of #274, m3). A paused row (``paused_at``) is stopped
-        and still the resume's to bring back; the stop that ends its pause clears the mark."""
-        return self._upsert_fleet_agent(agent, replaces)
+        """:meth:`upsert_fleet_agent` for a row that brings an agent back (a restart, a
+        switch, a resume): nothing is written, and ``None`` returned, when a live row already
+        holds its label in the project, or its session under any label in any project
+        (:meth:`fleet_copy_running_as` names it). Two restarts of one agent at once each
+        started a copy on the one conversation, the second as ``merge-2`` (#1014). Never an
+        ``IntegrityError`` for the label, which a new agent's row is renamed on.
+
+        Nor when the row ``unless_stopped`` is recorded stopped by then, so an owner's ``fleet
+        stop`` that lands at any point before the new row exists wins (last delta review of
+        #274, m3). A paused row (``paused_at``) is stopped and still the resume's to bring
+        back; the stop that ends its pause clears the mark. One statement for all of it."""
+        clause, holding = self._holds_label_or_session(
+            agent.project_id, agent.label, agent.session_id, agent.id
+        )
+        guard = f"WHERE NOT EXISTS (SELECT 1 FROM fleet_agent WHERE {clause}) "
+        if unless_stopped is None:
+            return self._upsert_fleet_agent(agent, guard, holding)
+        guard += (
+            "AND NOT EXISTS (SELECT 1 FROM fleet_agent "
+            "WHERE id = ? AND ended_by = 'stopped' AND paused_at IS NULL) "
+        )
+        return self._upsert_fleet_agent(agent, guard, (*holding, unless_stopped))
+
+    @staticmethod
+    def _holds_label_or_session(
+        project_id: str, label: str, session_id: str | None, but: str | None
+    ) -> tuple[str, tuple[str | None, ...]]:
+        """The condition a live row other than ``but`` meets when it holds ``label`` in
+        ``project_id``, or ``session_id`` anywhere (its own column, else the session its
+        launch bound, as :meth:`_bound_fleet_agent` reads it), and its parameters. The one
+        rule :meth:`bring_back_fleet_agent` refuses by and :meth:`fleet_copy_running_as`
+        answers by."""
+        return (
+            "ended_at IS NULL AND id IS NOT ? AND ((project_id = ? AND label = ?) "
+            "OR COALESCE(session_id, (SELECT value FROM team_meta "
+            "WHERE key = 'fleet-session:' || fleet_agent.id)) = ?)",
+            (but, project_id, label, session_id),
+        )
+
+    def fleet_copy_running_as(
+        self, project_id: str, label: str, session_id: str | None, *, but: str | None = None
+    ) -> FleetAgent | None:
+        """The live row that holds ``label`` in ``project_id``, else the newest live one on
+        ``session_id``, under any label and in any project; never the row ``but``. ``None``
+        when there is none, so nothing stops an agent of that label and session from being
+        brought back (:meth:`bring_back_fleet_agent`)."""
+        clause, holding = self._holds_label_or_session(project_id, label, session_id, but)
+        row = self._conn.execute(
+            f"SELECT {self._fleet_agent_read} FROM fleet_agent WHERE {clause} "
+            "ORDER BY (project_id = ? AND label = ?) DESC, created_at DESC, id DESC LIMIT 1",
+            (*holding, project_id, label),
+        ).fetchone()
+        return self._bound_fleet_agent(row) if row is not None else None
 
     def _upsert_fleet_agent(
-        self, agent: FleetAgent, unless_stopped: str | None
+        self,
+        agent: FleetAgent,
+        guard: str = "WHERE true ",  # INSERT … SELECT … ON CONFLICT needs a WHERE to parse
+        guarded_by: tuple[str | None, ...] = (),
     ) -> FleetAgent | None:
-        guard = (
-            "WHERE NOT EXISTS (SELECT 1 FROM fleet_agent "
-            "WHERE id = ? AND ended_by = 'stopped' AND paused_at IS NULL) "
-            if unless_stopped is not None
-            else "WHERE true "  # INSERT … SELECT … ON CONFLICT needs a WHERE to parse
-        )
         # A row with no session of its own takes the one its launch bound already
         # (`fleet-session:<id>`): its agent may start before the spawn records it, and the
         # column is then what `land_fleet_session` would have made it (SMOKE11, 5B).
@@ -6058,7 +6105,7 @@ class SqliteStore:
                 agent.first_prompt,
                 agent.first_prompt_at.isoformat() if agent.first_prompt_at else None,
                 agent.paused_at.isoformat() if agent.paused_at else None,
-                *((unless_stopped,) if unless_stopped is not None else ()),
+                *guarded_by,
             ),
         )
         self._commit()

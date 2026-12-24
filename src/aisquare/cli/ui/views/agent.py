@@ -934,7 +934,11 @@ def said_held_restart(
 ) -> bool:
     """Whether ``error``, a restart's, was auto admission's hold of the person's press (AD1):
     then said in a person's words with *Spawn anyway* (``busy_hold.offer_spawn_anyway``), which
-    calls ``press_again`` with that choice, never as the agents' text in a red toast."""
+    calls ``press_again`` with that choice, never as the agents' text in a red toast. Or that
+    another restart brought the agent back first (#1014): it is up, so that is said as news."""
+    if isinstance(error, fleet_service.AlreadyBack) and error.live.label == agent.label:
+        app.notify(str(error), timeout=8, markup=False)
+        return True
     if not isinstance(error, fleet_service.BusyHeld):
         return False
     left = f"Nothing was started: {agent.label} is as it was."  # a Restart, or a Resume of one done

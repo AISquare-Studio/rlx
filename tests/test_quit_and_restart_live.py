@@ -420,7 +420,8 @@ def test_a_resume_beside_the_next_start_loses_nobody(team: Team, which: int) -> 
 
     assert _runs(pane), "the person's start is still under way"
     _out, err = child.communicate("go on\n", timeout=120)
-    assert child.returncode == 1 and "its replacement's window was killed" in err, err
+    assert child.returncode == 1 and f"{team.agents[which].label} is already back (" in err, err
+    assert not _runs(pane), "the refused start's window is closed"
     _everyone_is_up_once_and_at_home(team)
 
 

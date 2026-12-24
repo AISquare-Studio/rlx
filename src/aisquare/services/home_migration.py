@@ -1366,14 +1366,19 @@ def _resume_agent(agent: PausedAgent, line: str) -> str:
     from aisquare.services import fleet as fleet_service
 
     project = _project(agent.project_id)
-    receipt = fleet_service.restart(
-        project,
-        agent.label,
-        agent_id=agent.agent_id,
-        spawned_by="user",
-        verb="resume",
-        first_line=line,
-    )
+    try:
+        receipt = fleet_service.restart(
+            project,
+            agent.label,
+            agent_id=agent.agent_id,
+            spawned_by="user",
+            verb="resume",
+            first_line=line,
+        )
+    except fleet_service.AlreadyBack as back:
+        if back.live.label != agent.label:
+            raise
+        return back.live.id  # another hand resumed it first: it is back
     return receipt.started.id
 
 
