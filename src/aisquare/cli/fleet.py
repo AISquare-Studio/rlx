@@ -1081,6 +1081,7 @@ def _bulk(
     managers_only: bool,
     acting_session: str | None,
     projects: list[ProjectInfo] | None = None,
+    manager: str | None = None,
 ) -> None:
     """``restart --all`` / ``stop --all``, and ``pause`` / ``resume``:
     :func:`fleet_service.bulk`, printed as it goes.
@@ -1089,8 +1090,10 @@ def _bulk(
     restart shows how far it got; the count follows. Exits 1 when anything failed
     (``BulkReport.ok``), as ``stop`` and ``reap`` do, and 130 when interrupted, with the
     report of how far it got (``--json`` included), as ``shutdown`` does. ``projects`` keeps
-    it to those projects (``pause -P``, ``--group``); ``None`` is every project.
+    it to those projects (``pause -P``, ``--group``); ``None`` is every project. ``manager``
+    is one of several managers of the one project given, with its agents.
     """
+    one: dict[str, str] = {} if manager is None else {"manager": manager}
     as_json = get_state().json_output
     console = stdout_console()
     heading: list[str] = []
@@ -1109,6 +1112,7 @@ def _bulk(
             acting_session=acting_session,
             on_receipt=None if as_json else said,
             projects=projects,
+            **one,
         )
     except fleet_service.BulkInterrupted as exc:
         # The operator's Ctrl-C: the agents before it were restarted or stopped, so they
@@ -1135,7 +1139,13 @@ def _emit_bulk(report: fleet_service.BulkReport, console: Console, *, as_json: b
     if report.receipts or report.unread or report.interrupted:
         console.print(report.summary())
     else:
-        who = "manager" if report.managers_only else "agent"
+        who = (
+            f"agent of {report.manager}'s"
+            if report.manager is not None
+            else "manager"
+            if report.managers_only
+            else "agent"
+        )
         how = "is paused" if report.action == "resume" else "is running"
         where = (
             "in any project"
@@ -1178,6 +1188,10 @@ def _emit_bulk(report: fleet_service.BulkReport, console: Console, *, as_json: b
             f"`{project_service.fleet_command('resume', project)}` brings them back",
             markup=False,
         )
+    if report.manager is not None and report.action == "pause" and report.of("done"):
+        project = report.of("done")[0].project
+        resume = project_service.fleet_command("resume", project, "--manager", report.manager)
+        console.print(f"`{resume}` brings them back; the other managers go on", markup=False)
     if report.interrupted:
         console.print(f"⚠ {report.interrupted}", markup=False)
     released = sum(
@@ -1279,6 +1293,8 @@ def _bulk_json(report: fleet_service.BulkReport) -> dict[str, object]:
         "ok": report.ok,
         "interrupted": report.interrupted,
     }
+    if report.manager is not None:
+        out["manager"] = report.manager
     if report.action in ("pause", "resume"):
         # The projects whose `fleet-paused` signal it set or cleared, and a resume's that stay
         # paused, with how many agents are still paused there.
@@ -2450,6 +2466,14 @@ EveryProject = Annotated[
 PauseManagers = Annotated[
     bool, typer.Option("--managers", help="The managers alone, not their teams.")
 ]
+PauseOneManager = Annotated[
+    str | None,
+    typer.Option(
+        "--manager",
+        help="In a project with several managers: this one and its agents alone.",
+        metavar="NAME",
+    ),
+]
 
 
 def _pause_or_resume(
@@ -2457,12 +2481,21 @@ def _pause_or_resume(
     group: str | None,
     every: bool,
     managers: bool,
+    manager: str | None,
     as_session: str | None,
     *,
     on: bool,
 ) -> None:
     """``fleet pause`` / ``fleet resume``: :func:`fleet_service.bulk`'s ``pause`` or ``resume``
-    over one project, a group's, or every project's (``--all``)."""
+    over one project, a group's, or every project's (``--all``); or over one of several
+    managers of a project, with its agents (``--manager``)."""
+    if manager is not None and (every or managers or group is not None):
+        fail(
+            "--manager is one manager of one project, with its agents: not with --all, --group "
+            "or --managers",
+            error="usage",
+            exit_code=2,
+        )
     if project is not None and group is not None:
         fail("give a project or --group, not both", error="usage", exit_code=2)
     if every and group is not None:
@@ -2471,12 +2504,19 @@ def _pause_or_resume(
     targets: list[ProjectInfo] | None = None
     if not every:
         targets = _group_targets(group) if group is not None else [_project(project)]
-    _refuse_for_all(targets, "pausing" if on else "resuming", as_session)
+    if manager is not None and targets is not None:
+        try:
+            fleet_service.refuse_manager(targets[0], manager, as_session)
+        except (fleet_service.FleetError, managers_service.NotYours) as exc:
+            _fail_fleet(exc)
+    else:
+        _refuse_for_all(targets, "pausing" if on else "resuming", as_session)
     _bulk(
         "pause" if on else "resume",
         managers_only=managers,
         acting_session=as_session,
         projects=targets,
+        manager=manager,
     )
 
 
@@ -2486,14 +2526,18 @@ def pause(
     group: GroupRef = None,
     every: EveryProject = False,
     managers: PauseManagers = False,
+    manager: PauseOneManager = None,
     as_session: SessionRef = None,
 ) -> None:
     """Pause the fleet: set its `fleet-paused` signal, so its manager spawns nothing, and
     exit every running agent of it as `fleet stop` does — keeping each one's label, task
     claim, worktree, account and session for `fleet resume`. An agent that already exited
     is left as it is. `--group` pauses a group's members and its parent, `--all` every
-    project; `--managers` the managers alone. Exits 1 when any agent failed."""
-    _pause_or_resume(project, group, every, managers, as_session, on=True)
+    project; `--managers` the managers alone. Exits 1 when any agent failed.
+
+    With several managers, `--manager NAME` pauses that one and its agents alone: the
+    signal is left as it is, and the others go on."""
+    _pause_or_resume(project, group, every, managers, manager, as_session, on=True)
 
 
 @app.command("resume")
@@ -2502,14 +2546,15 @@ def resume(
     group: GroupRef = None,
     every: EveryProject = False,
     managers: PauseManagers = False,
+    manager: PauseOneManager = None,
     as_session: SessionRef = None,
 ) -> None:
     """Resume a paused fleet: clear its `fleet-paused` signal and start again exactly the
     agents `fleet pause` stopped, each under its label with its session resumed, as `fleet
     restart` does; an agent that exited without a pause stays 💤. `--group` and `--all` as
-    for `pause`; `--managers` the managers alone. Running it twice does nothing the second
-    time."""
-    _pause_or_resume(project, group, every, managers, as_session, on=False)
+    for `pause`; `--managers` the managers alone, and `--manager NAME` one of several with
+    its agents. Running it twice does nothing the second time."""
+    _pause_or_resume(project, group, every, managers, manager, as_session, on=False)
 
 
 def not_interactive_reason() -> str | None:

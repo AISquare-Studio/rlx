@@ -13,6 +13,8 @@ from aisquare.models import PROJECT_BOARD, FleetAgent, ManagerBoard, TeamEvent
 from aisquare.services import autostop, hooks, managers, wrap_up
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
+from aisquare.services.captain import actions, words
+from aisquare.services.captain.errors import Refused
 from tests import test_fleet_autostop as autostop_suite
 from tests.test_first_prompt_delivery import _box
 from tests.test_managers_add import _run, _starts_at_once, _turn_of
@@ -472,3 +474,86 @@ def test_only_a_person_gives_it_more_to_do(pair: Pair) -> None:
     with pytest.raises(managers.NotYours, match="guide is wrapping up"):
         team_service.move_task(task.id, to="guide", session_ref=pair.docs.session_id)
     assert team_service.move_task(task.id, to="guide").manager == "guide"
+
+
+# --- the captain asks the same ---------------------------------------------------------------
+
+
+def _captain_stops(pair: Pair, said: str, label: str = "docs", *, confirm: bool = True) -> str:
+    """The owner says ``said`` to the captain, which calls its stop with their words."""
+    words.owner_said(said)
+    return actions.stop(pair.project.id, label, confirm=confirm, utterance=said)
+
+
+def _nothing_done(pair: Pair) -> bool:
+    now = pair.now()
+    return not _is_wrapping(pair) and all(now[one].ended_at is None for one in ("docs", "coder-2"))
+
+
+QUESTION = "docs has 1 agent running (coder-2). Let it wrap up first, or stop it and them now?"
+
+
+@pytest.mark.parametrize("said", ["stop docs", "stop docs now", "Stop it.", "yes", "not now"])
+def test_the_captain_asks_which_way_and_does_nothing(pair: Pair, said: str) -> None:
+    for confirm in (False, True):
+        with pytest.raises(Refused) as asked:
+            _captain_stops(pair, said, confirm=confirm)
+        assert str(asked.value) == QUESTION
+        words.owner_said("what else is up?")  # closes the question: each is a first one
+    assert _nothing_done(pair)
+
+
+def test_the_owners_answer_stops_it_and_its_agents(pair: Pair) -> None:
+    with pytest.raises(Refused, match="wrap up first, or stop"):
+        _captain_stops(pair, "stop docs")
+    with pytest.raises(Refused, match="wrap up first, or stop"):
+        _captain_stops(pair, "yes")
+    assert _nothing_done(pair), "a yes chooses neither"
+    assert '"stopped": ["docs", "coder-2"]' in _captain_stops(pair, "stop them now")
+    now = pair.now()
+    assert now["docs"].ended_at is not None and now["coder-2"].ended_at is not None
+    assert now["manager"].ended_at is None and now["coder-1"].ended_at is None
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_the_owner_has_it_wrap_up_by_the_captain(
+    pair: Pair, monkeypatch: pytest.MonkeyPatch, asked: bool
+) -> None:
+    # The captain runs in its own window, and is no manager: the owner's words are the word.
+    monkeypatch.setattr(managers, "asked_by_a_person", lambda *_: False)
+    if asked:
+        with pytest.raises(Refused, match="wrap up first, or stop"):
+            _captain_stops(pair, "stop docs")
+    _captain_stops(pair, "let it finish first" if asked else "wrap up docs")
+    assert _is_wrapping(pair) and pair.nudged() == ["docs"]
+    assert pair.now()["docs"].ended_at is None
+
+
+@pytest.mark.parametrize(
+    "said", ["no, leave docs running", "stop docs now but keep coder-2", "don't stop it now"]
+)
+def test_a_no_to_the_captain_does_nothing_and_closes_the_question(pair: Pair, said: str) -> None:
+    with pytest.raises(Refused, match="wrap up first, or stop"):
+        _captain_stops(pair, "stop docs")
+    with pytest.raises(Refused, match="the owner said no"):
+        _captain_stops(pair, said)
+    with pytest.raises(Refused, match="wrap up first, or stop"):
+        _captain_stops(pair, "now")
+    assert _nothing_done(pair)
+
+
+def test_an_answer_that_names_another_managers_agent_is_none(pair: Pair) -> None:
+    with pytest.raises(Refused, match="wrap up first, or stop"):
+        _captain_stops(pair, "stop docs")
+    with pytest.raises(Refused, match="wrap up first, or stop"):
+        _captain_stops(pair, "stop docs, coder-2 and coder-1 now")
+    assert _nothing_done(pair)
+    _captain_stops(pair, "stop docs and coder-2 now")
+    assert pair.now()["coder-2"].ended_at is not None
+
+
+def test_the_captain_stops_any_other_agent_as_it_did(pair: Pair) -> None:
+    _captain_stops(pair, "stop coder-2", "coder-2")
+    assert pair.now()["coder-2"].ended_at is not None
+    _captain_stops(pair, "stop docs")
+    assert pair.now()["docs"].ended_at is not None, "none of its agents runs: nothing to ask"

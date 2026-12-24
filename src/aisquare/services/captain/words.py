@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection
+from typing import Literal
 
 from aisquare.services.captain import state as captain_state
 
@@ -60,6 +61,32 @@ KEEPS = ("leave", "keep")
 KEEP_REACH = 2
 """How many spoken words after :data:`KEEPS` the target's name may begin. "Stop coder-1 and
 keep its worktree" is an order."""
+
+
+Ending = Literal["wrap-up", "now"]
+"""The two ways one of several managers ends while its agents run (MM0, C)."""
+
+ENDING_ASKED = "how a manager ends: "
+"""What the key of the captain's question of the two begins with: not a yes answers it, but
+words that choose (:func:`ending`)."""
+
+WRAP_UP = ("wrap", "wraps", "wrapping", "finish")
+AT_ONCE = ("now", "right now", "immediately", "at once")
+"""How the owner chooses: "wrap it up", "let it finish first"; "stop them now"."""
+
+
+def ending(utterance: str) -> Ending | None:
+    """Which way to end a manager the owner's words choose, ``None`` where they choose neither.
+    With both it is the first, which ends nothing at once and can be taken back: "wrap it up
+    now". A negation right before the word is no choice of it: "not now"."""
+
+    def says(phrases: tuple[str, ...]) -> bool:
+        said = WORDS.findall(utterance.lower())
+        words = [WORDS.findall(phrase) for phrase in phrases]
+        found = any(said[i : i + len(w)] == w for w in words for i in range(len(said)))
+        return found and not _negated(utterance, phrases)
+
+    return "wrap-up" if says(WRAP_UP) else "now" if says(AT_ONCE) else None
 
 
 def _starts(utterance: str, phrases: tuple[str, ...]) -> bool:
@@ -145,6 +172,7 @@ def refusal(utterance: str, *, tool: str, named_at: Collection[int] = ()) -> boo
 def owner_said(line: str) -> None:
     """Every owner line the captain is given (``captain say``, chat, the voice page) clears a
     pending confirmation question unless the line is itself a yes (T1d round 5, 14404 (c)):
-    a no the captain answers on its own, or any other line, never leaves a stop armed."""
+    a no the captain answers on its own, or any other line, never leaves a stop armed. Words
+    that choose how a manager ends (:func:`ending`) answer that question, and close the rest."""
     if not affirmative(line):
-        captain_state.clear_pending()
+        captain_state.clear_pending(but=ENDING_ASKED if ending(line) is not None else None)

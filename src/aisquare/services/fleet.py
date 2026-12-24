@@ -15487,10 +15487,10 @@ _A_PERSONS_END: Final = (
 
 
 def _open_board(
-    store: ContextStore, project: ProjectInfo, name: str, actor: str
+    store: ContextStore, project: ProjectInfo, name: str, actor: str, *, said: bool = False
 ) -> tuple[ManagerBoard, FleetAgent]:
     """The open board of the manager ``name`` and its newest row, for a person's word on it
-    (``actor``); the reason it is refused."""
+    (``actor``; ``said``: it is known to be theirs); the reason it is refused."""
     boards = store.manager_boards(project.id)
     if not boards:
         raise FleetError(f"{_name(project)} has one manager: tell it what to finish, then stop it")
@@ -15501,7 +15501,7 @@ def _open_board(
             f"{', '.join(one.name for one in boards)}"
         )
     managers.refuse_agent(store, project.id, name, _session_of(actor))
-    if not managers.asked_by_a_person(store, _session_of(actor)):
+    if not said and not managers.asked_by_a_person(store, _session_of(actor)):
         raise FleetError(_A_PERSONS_END)
     row = store.fleet_agent_by_label(project.id, name, live_only=False)
     if row is None or (row.ended_at is not None and not _paused_row(row)):
@@ -15523,15 +15523,19 @@ def _running_agents(store: ContextStore, project: ProjectInfo, name: str) -> lis
     ]
 
 
-def wrap_up(project: ProjectInfo, name: str, *, actor: str = "user") -> WrappingUp:
+def wrap_up(
+    project: ProjectInfo, name: str, *, actor: str = "user", said_by_a_person: bool = False
+) -> WrappingUp:
     """Tell the manager ``name``, one of several, to finish what it has, after which rlx stops
     its agents, closes its board and quits it (``services.wrap_up``; MM0, 10). It is woken with
     what that means. A person's decision: ``actor`` is ``user``, or the manager's own session,
-    in a turn its person's message started. ``managers.NotYours`` for another manager."""
+    in a turn its person's message started. ``managers.NotYours`` for another manager.
+    ``said_by_a_person``: the caller has read their word for it itself (the captain, which is no
+    manager, and whose tools take the owner's own words)."""
     from aisquare.services import wrap_up as wrapping  # lazy: it imports this module
 
     with store_session() as store:
-        board, row = _open_board(store, project, name, actor)
+        board, row = _open_board(store, project, name, actor, said=said_by_a_person)
         if board.wrapping_since is None and len(store.manager_boards(project.id)) < 2:
             raise FleetError(
                 f"{name} is the project's one manager: tell it what to finish, then stop it"
@@ -15601,17 +15605,44 @@ def stop_manager(
     return StoppedManager(tuple(receipts), tuple(failed))
 
 
-def leaves_agents(project: ProjectInfo, label: str) -> str | None:
-    """What a stop of ``label`` would leave without a manager, and the two ways to end it
-    instead (MM0, C); ``None`` where there is nothing to ask: it is no manager of several, none
-    of its agents runs, or it has ended itself (one paused has not)."""
+def refuse_manager(project: ProjectInfo, name: str, session_ref: str | None = None) -> None:
+    """Refuse a pause or a resume of the manager ``name`` with its agents (:func:`bulk`) where
+    the project has no such manager, or no other (:class:`FleetError`), and to one of several
+    managers, or its agent, that names another (``managers.NotYours``)."""
+    with store_session() as store:
+        boards = [one.name for one in store.manager_boards(project.id)]
+        if len(boards) < 2:
+            raise FleetError(
+                f"{_name(project)} has one manager: leave --manager out, and it and its agents "
+                "are all there is to it"
+            )
+        if name not in boards:
+            raise FleetError(
+                f"{_name(project)} has no manager called {name!r}: it has {', '.join(boards)}"
+            )
+        managers.refuse_agent(store, project.id, name, session_ref)
+
+
+def agents_left(project: ProjectInfo, label: str) -> tuple[str, ...] | None:
+    """The running agents, by label, that a stop of ``label`` alone would leave without their
+    manager (MM0, C); ``None`` where it is no manager of several, or has ended itself (one
+    paused has not)."""
     with store_session() as store:
         boards = store.manager_boards(project.id)
         if len(boards) < 2 or label not in {one.name for one in boards}:
             return None
         row = store.fleet_agent_by_label(project.id, label, live_only=False)
-        agents = [one.label for one in _running_agents(store, project, label)]
-    if row is None or not agents or (row.ended_at is not None and not _paused_row(row)):
+        if row is None or (row.ended_at is not None and not _paused_row(row)):
+            return None
+        return tuple(one.label for one in _running_agents(store, project, label))
+
+
+def leaves_agents(project: ProjectInfo, label: str) -> str | None:
+    """What a stop of ``label`` would leave without a manager, and the two ways to end it
+    instead, as commands (MM0, C); ``None`` where there is nothing to ask (:func:`agents_left`),
+    or none of its agents runs."""
+    agents = agents_left(project, label)
+    if not agents:
         return None
     count = f"{len(agents)} agent{'s' if len(agents) > 1 else ''}"
     return (
@@ -21866,6 +21897,9 @@ class BulkPlan:
     """Whether the plan is the owner's (:func:`_the_owners`). A resume an agent asks for
     starts no paused agent (``BulkRow.refused``) and clears no ``fleet-paused`` signal, one
     with no agent paused included (review of the #457 fold, round 2, m1)."""
+    manager: str | None = None
+    """The one of several managers whose agents and own row the plan holds alone (``fleet pause
+    --manager``). Its pause leaves the project's signal off, as a pick of some agents does."""
 
     @property
     def targets(self) -> list[BulkRow]:
@@ -21944,6 +21978,8 @@ class BulkReport:
     owners: bool = True
     """Whether the run was the owner's (:attr:`BulkPlan.owners`): an agent's resume is
     refused, and is not ``ok`` when it left any project paused (:attr:`kept`)."""
+    manager: str | None = None
+    """The one manager it was for, with its agents (:attr:`BulkPlan.manager`)."""
 
     def of(self, outcome: BulkOutcome) -> list[BulkReceipt]:
         return [receipt for receipt in self.receipts if receipt.outcome == outcome]
@@ -21982,6 +22018,7 @@ def bulk_plan(
     managers_only: bool = False,
     acting_session: str | None = None,
     projects: Sequence[ProjectInfo] | None = None,
+    manager: str | None = None,
 ) -> BulkPlan:
     """Every agent :func:`bulk` would act on in every project, and every one it would leave.
 
@@ -22016,6 +22053,9 @@ def bulk_plan(
     the same (:attr:`BulkPlan.projects`), as ``fleet pause`` always did. For every project, a
     pause and a resume cover each project with a fleet row, and a resume each project whose
     pause reads on as well.
+
+    ``manager`` keeps the plan to one of several managers and its agents (its name, of the one
+    project given): the others' and nobody's are not in it at all.
 
     Every directory is read, captured ones too, and a forgotten registration that holds a
     live row, as ``shutdown`` reads them (:func:`_shutdown_targets`): a ``project forget``
@@ -22080,6 +22120,8 @@ def bulk_plan(
                 )
             if managers_only:  # before the board is asked about any coder's task
                 statuses = [status for status in statuses if status.agent.is_manager]
+            if manager is not None:
+                statuses = [status for status in statuses if status.agent.manager == manager]
             if action == "resume":
                 closed = _closed_tasks(
                     [s for s in statuses if s.state == "paused" and s.agent.id not in by_the_quit]
@@ -22146,6 +22188,7 @@ def bulk_plan(
         paused_of,
         signalled or frozenset(),
         owners,
+        manager,
     )
 
 
@@ -22399,6 +22442,7 @@ def bulk(
     on_receipt: Callable[[BulkReceipt], None] | None = None,
     projects: Sequence[ProjectInfo] | None = None,
     press: PersonsPress | None = None,
+    manager: str | None = None,
 ) -> BulkReport:
     """Restart or stop every running agent in every project: ``fleet restart|stop --all``,
     and Settings ▸ Fleet in asq. A restart brings back every agent that died too (#38).
@@ -22456,12 +22500,17 @@ def bulk(
     (:func:`_fully_picked`): a partial pick pauses just those agents, its manager left free
     to spawn (R17, Q-E1). A resume's partial pick leaves its project fleet-paused, since an
     agent of it stays paused (:func:`_resumes_clear`).
+
+    ``manager`` is one of several managers of the one project given (``fleet pause --manager``):
+    it and its agents alone, as a person picks them in that list. Its pause never sets the
+    project's signal, which holds the other managers too, even where none of them runs.
     """
     only = frozenset(project.id for project in projects) if projects is not None else None
-    if shown is not None and (shown.action, shown.managers_only, shown.only) != (
+    if shown is not None and (shown.action, shown.managers_only, shown.only, shown.manager) != (
         action,
         managers_only,
         only,
+        manager,
     ):
         raise ValueError("the plan shown is for another action or scope than the one asked")
     receipts: list[BulkReceipt] = []
@@ -22475,11 +22524,15 @@ def bulk(
     where = "before anything was done"
     try:
         now = bulk_plan(
-            action, managers_only=managers_only, acting_session=acting_session, projects=projects
+            action,
+            managers_only=managers_only,
+            acting_session=acting_session,
+            projects=projects,
+            manager=manager,
         )
         unread, owners = now.unread, now.owners
         rows = now.rows if shown is None else _as_shown(shown, now)
-        if action == "pause":
+        if action == "pause" and manager is None:
             signals = _set_pauses(
                 _fully_picked(now.projects, shown), on=True, session_ref=acting_session
             )
@@ -22532,6 +22585,7 @@ def bulk(
             signals=signals,
             kept=tuple(kept),
             owners=owners,
+            manager=manager,
         )
         raise BulkInterrupted(report) from None
     return BulkReport(
@@ -22542,6 +22596,7 @@ def bulk(
         signals=signals,
         kept=tuple(kept),
         owners=owners,
+        manager=manager,
     )
 
 
@@ -22566,7 +22621,8 @@ def _resumes_clear(
     keeps the signal on (review of #457, m2), and so does one an agent's resume was refused
     (``BulkRow.refused``). An agent's resume clears none at all (:attr:`BulkPlan.owners`):
     every project whose pause reads on is kept. A project whose agents could not be read is
-    neither."""
+    neither, nor is one whose other managers' agents stay paused with no signal on, at the
+    resume of one manager (:attr:`BulkPlan.manager`)."""
     unread = {project.id for project, _ in plan.unread}
     if not plan.owners:
         # Only the owner ends a pause, its signal included: an agent's resume clears none,
@@ -22575,7 +22631,10 @@ def _resumes_clear(
             (project, len(plan.paused.get(project.id, frozenset())))
             for project in plan.projects
             if project.id not in unread
-            and (project.id in plan.fleet_paused or plan.paused.get(project.id))
+            and (
+                project.id in plan.fleet_paused
+                or (plan.manager is None and plan.paused.get(project.id))
+            )
         ]
     acting: dict[str, set[str]] = {}
     for row in rows:
@@ -22587,10 +22646,10 @@ def _resumes_clear(
         if project.id in unread:
             continue
         left = plan.paused.get(project.id, frozenset()) - acting.get(project.id, set())
-        if left:
-            kept.append((project, len(left)))
-        else:
+        if not left:
             clear.append(project)
+        elif plan.manager is None or project.id in plan.fleet_paused:
+            kept.append((project, len(left)))
     return clear, kept
 
 
