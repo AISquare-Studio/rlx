@@ -159,6 +159,8 @@ class Walk:
         self.chosen: str | None = None
         """The label the person types at: whose pane they clicked, or whose button they pressed."""
         self.steps: list[str] = [f"seed {seed}"]
+        self.looked = 0
+        """How often the rule was looked at."""
         self.tab: ManagerTab
 
     # --- the rule ---------------------------------------------------------------------------
@@ -175,6 +177,7 @@ class Walk:
 
     async def holds(self) -> None:
         """The rule, then ``q`` and a paste."""
+        self.looked += 1
         await settle(self.app)
         said, main = " / ".join(self.steps), self.app.screen_stack[0]
         assert self.app.is_running, said
@@ -367,7 +370,9 @@ class Walk:
 def test_the_keyboard_is_never_with_nobody_whatever_the_tab_shows_next(
     fleet: StandIn, seed: int
 ) -> None:
-    async def go(pilot: Pilot[None]) -> None:
-        await Walk(pilot, fleet, seed).go()
+    async def go(pilot: Pilot[None]) -> int:
+        walk = Walk(pilot, fleet, seed)
+        await walk.go()  # it looks at the rule after each step
+        return walk.looked
 
-    drive(go)
+    assert drive(go) >= STEPS
