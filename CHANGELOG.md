@@ -14,8 +14,8 @@ allow rlx's commands by name, such as `Bash(aisquare:*)`, add the same rule for 
 agents now type. A stop, pause or restart leaves a Claude Code agent running while your unsent
 text is in its input box. The app shows no AISquare sign-in for now; `rlx login` still works.
 If you go back to 0.10.5, restart your agents once there too (Settings ▸ Fleet ▸ *Restart
-all…*). Once it saves your settings, coders and testers read every board line again after you
-return: Changed, below, has the two commands.
+all…*). Once 0.10.5 saves your settings, coders and testers read every board line again after
+you return: Changed, below, has the two commands.
 
 ### Added
 
@@ -54,25 +54,24 @@ return: Changed, below, has the two commands.
   app where no service runs. `rlx config set fleet.continue_after_outage false` turns it off:
   such an agent then waits at its prompt until you tell it to go on, and only `rlx doctor
   --live` still looks for a remembered "not found".
-- **rlx can set the order of your accounts itself, to use each week's allowance before it
+- **rlx can order each coding agent's accounts itself, to use each week's allowance before it
   resets.** Tick *Automatic usage management* on the Accounts page; it is off until you do. A
   new agent you name no account for, or one that moves off a full account, then goes first to
   the account of its own coding agent whose week resets soonest, whatever its role, and each
   account is used up to the switch line (85% by default). When you do not say which coding
-  agent to run, your order still picks it: the first account with room decides. A Kimi
-  account with no weekly limit goes by its longest limit's reset, its month's. An account
-  whose five hours are 60% used or more, or are filling faster than they reset, is passed
-  over while another has room, and a plan much smaller than your biggest comes after the
-  others. Each account still takes only its fair share of agents, and the one you use
-  yourself still keeps part of its week for you. Once every account is past the line, new
-  agents and a switch by hand use them one by one towards 100%, the one with the most left
-  first; an automatic hand-over never goes past the line, and its agent waits for a reset.
-  While it is on, each account's place stands where its arrows were, each agent's accounts
-  numbered from 1; a dash is an account not used now, and says why when you hover it. The
-  line under the tick names the account a new agent goes to when you do not say which agent
-  to run, and why. Ticking it moves no running agent. Untick it, and your order, its arrows
-  and your choices in App settings are as you left them. App settings ▸ Accounts ▸ *Under the
-  line, prefer* can turn it on too.
+  agent to run, your order still picks it: the first account with room decides. A Kimi account
+  with no weekly limit goes by its longest limit's reset, its month's. An account whose five
+  hours are 60% used or more, or are filling faster than they reset, is passed over while
+  another has room, and a plan much smaller than your biggest comes after the others. Each
+  account still takes only its fair share of agents, and the one you use yourself still keeps
+  part of its week for you. Once every account is past the line, new agents and a switch by
+  hand use them one by one towards 100%, the one with the most left first; an automatic
+  hand-over never goes past the line, and its agent waits for a reset. While it is on, each
+  account's place stands where its arrows were, each agent's accounts numbered from 1; a dash
+  is an account not used now, and says why when you hover it. The line under the tick names the
+  account a new agent goes to when you do not say which agent to run, and why. Ticking it moves
+  no running agent. Untick it, and your order, its arrows and your choices in App settings are
+  as you left them. App settings ▸ Accounts ▸ *Under the line, prefer* can turn it on too.
 - **Settings ▸ Your week shows what got done with your agents in a week or a month,** as a page
   and a picture to keep. The page has the pull requests merged, the tasks done and the hours
   your agents worked, each beside the period before; how many of those hours you typed nothing
@@ -239,9 +238,9 @@ return: Changed, below, has the two commands.
   `merge`, both at work in the same conversation. rlx's own return of a killed agent, new in
   this release, could meet your restart the same way. Now the first one brings the agent back;
   the other starts nothing and says it is already back, which agent that is and since when, and
-  the agent keeps its task. *Restart all* and *Resume all* say so too, and do not count it as
+  the agent keeps its task. *Restart all…* and *Resume all…* say so too, and do not count it as
   failed. In the few seconds before the agent has drawn its screen, the other may say instead
-  that it cannot find the agent's input box, and *Restart all* counts that one as failed; it
+  that it cannot find the agent's input box, and *Restart all…* counts that one as failed; it
   still starts nothing. The same goes for a move to another account, and for an agent whose
   conversation is still open in another one: that one is named, with how to stop it. Where an
   earlier release left two copies, pausing and resuming all brings one back, leaves the other
@@ -349,7 +348,8 @@ return: Changed, below, has the two commands.
 - **App settings and `rlx accounts order --help` say how an account is picked since 0.10.2.**
   *Under the line, prefer* reads *the most left, plan and week* by default, where it read *the
   first in priority order*, and its help says whose account it decides. The order settles ties,
-  and says which agent runs when you name none (with `prefer`'s default).
+  and says which agent runs when you name none (with `prefer`'s default, or with *Automatic
+  usage management* on).
 - **An account with no weekly limit, such as a Kimi Code (beta) one, is picked by its longest
   limit's reset.** rlx went by its fullest limit's, so a Kimi account further into its five
   hours than into its month read as resetting within hours, and testers and reviewers, which go
