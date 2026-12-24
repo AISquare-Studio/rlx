@@ -1185,15 +1185,16 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                         id="spawn-role",
                     )
                 yield Static(id="spawn-role-note", classes="spawn-note")
-                with Horizontal(classes="spawn-row", id="spawn-manager-row") as row:
-                    row.display = bool(self._seats())
-                    yield Label("Manager")
-                    yield Select(
-                        self._manager_options(),
-                        value=self._manager_first(),
-                        allow_blank=False,
-                        id="spawn-manager",
-                    )
+                if any(grouped(seats) for seats in self._managers.values()):
+                    with Horizontal(classes="spawn-row", id="spawn-manager-row") as row:
+                        row.display = bool(self._seats())
+                        yield Label("Manager")
+                        yield Select(
+                            self._manager_options(),
+                            value=self._manager_first(),
+                            allow_blank=False,
+                            id="spawn-manager",
+                        )
                 if not self._captain:
                     # A hand-off from a teammate (card tsk_01m3ns5a736s). ``(none)`` is
                     # the plain spawn, field for field. Each teammate is its ROW's
@@ -2105,16 +2106,18 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
 
     def _offer_managers(self) -> None:
         """The Manager field for the project the form is on now."""
-        field = self.query_one("#spawn-manager", Select)
-        field.set_options(self._manager_options())
-        field.value = self._manager_first()
-        self.query_one("#spawn-manager-row").display = bool(self._seats())
+        for field in self.query("#spawn-manager").results(Select):
+            field.set_options(self._manager_options())
+            field.value = self._manager_first()
+            self.query_one("#spawn-manager-row").display = bool(self._seats())
 
     @property
     def chosen_manager(self) -> str | None:
         """Whose agent this will be; ``None`` for nobody's, and in a project of one manager."""
-        value = self.query_one("#spawn-manager", Select).value
-        return value if isinstance(value, str) and value != NO_MANAGER else None
+        for field in self.query("#spawn-manager").results(Select):
+            if isinstance(field.value, str) and field.value != NO_MANAGER:
+                return field.value
+        return None
 
     def _switch_project(self, project: ProjectInfo) -> None:
         """Re-read what hangs on the project, as ``__init__`` read it for the first.

@@ -53,8 +53,7 @@ class ViewTabs(Horizontal):
         color: $text-muted; background: transparent; text-style: none;
     }
     ViewTabs ViewTab.-style-default:hover { background: $boost; }
-    ViewTabs ViewTab.-shown { color: $rlx-selected-text; background: $rlx-band;
-                              text-style: bold; }
+    ViewTabs ViewTab.-shown { text-style: bold; }
     ViewTabs ViewTab.-shown:ansi { text-style: bold underline; }
     """
 
@@ -88,7 +87,7 @@ class BoardLine(Horizontal):
     DEFAULT_CSS = """
     BoardLine { height: 1; padding: 0 1; }
     BoardLine #board-whose { width: 1fr; text-wrap: nowrap; text-overflow: ellipsis; }
-    BoardLine #to-project-board { min-width: 0; color: $rlx-action; background: transparent; }
+    BoardLine #to-project-board { min-width: 0; background: transparent; }
     """
 
     def __init__(self, seat: ManagerSeat, project_id: str) -> None:

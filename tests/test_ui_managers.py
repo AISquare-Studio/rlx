@@ -503,7 +503,7 @@ def test_spawn_asks_whose_agent_it_is_and_opens_on_the_selected_group() -> None:
         await pilot.pause()
         dialog = app.screen
         assert isinstance(dialog, SpawnDialog)
-        assert not dialog.query_one("#spawn-manager-row").display
+        assert not dialog.query("#spawn-manager-row"), "nothing to ask: the form it always was"
         assert dialog.chosen_manager is None
 
     run(go)

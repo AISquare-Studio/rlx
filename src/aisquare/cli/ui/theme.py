@@ -194,8 +194,8 @@ Panes > .-keyboard Activatable.selected { color: $rlx-highlight-text; }
 AgentView Button.-primary { color: $rlx-label-on-primary; }
 /* One of several managers' tabs, and its board's way to the shared one: words, not fills. */
 AgentView ViewTab { color: $text-muted; }
-AgentView ViewTab.-shown { color: $rlx-selected-text; }
-AgentView #to-project-board { color: $rlx-action; }
+AgentView ViewTab.-shown { color: $rlx-selected-text; background: $rlx-band; }
+AgentView #to-project-board, ProjectView > #add-manager { color: $rlx-action; }
 AgentView Button.-warning { color: $rlx-label-on-warning; }
 AgentView Button.-error { color: $rlx-label-on-error; }
 AgentView Button.-success { color: $rlx-label-on-success; }

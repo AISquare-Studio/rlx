@@ -660,7 +660,7 @@ class ProjectView(TabbedContent):
     DEFAULT_CSS = """
     ProjectView { layers: default above; }
     ProjectView > #add-manager { layer: above; position: absolute; width: auto; min-width: 0;
-                                 height: 1; color: $rlx-action; background: transparent;
+                                 height: 1; background: transparent;
                                  display: none; }
     ProjectView.-managers > #add-manager { display: block; }
     """
