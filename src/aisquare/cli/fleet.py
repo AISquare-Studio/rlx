@@ -28,7 +28,12 @@ import typer
 from rich.console import Console
 from rich.text import Text
 
-from aisquare.cli.common import USAGE_ERROR, fail, refuse_conflicting_scope
+from aisquare.cli.common import (
+    USAGE_ERROR,
+    fail,
+    refuse_a_persons,
+    refuse_conflicting_scope,
+)
 from aisquare.cli.native_args import NativeForwardingCommand, PassthroughCommand
 from aisquare.core import harness
 from aisquare.core import program as prog
@@ -107,6 +112,18 @@ def _refuse_anothers(project: ProjectInfo, label: str, as_session: str | None) -
     try:
         with store_session() as store:
             managers_service.refuse_agent(store, project.id, label, as_session)
+    except managers_service.NotYours as exc:
+        _fail_fleet(exc)
+
+
+def _refuse_restart(project: ProjectInfo, label: str, as_session: str | None) -> None:
+    """:func:`_refuse_anothers`, for a restart, which may bring back a manager a person stopped
+    (``managers.refuse_restart``)."""
+    from aisquare.core.store import store_session
+
+    try:
+        with store_session() as store:
+            managers_service.refuse_restart(store, project.id, label, as_session)
     except managers_service.NotYours as exc:
         _fail_fleet(exc)
 
@@ -537,7 +554,8 @@ def manager_policy(
 ) -> None:
     """Read, set or clear how the fleet's manager is woken (#551): on every board write that
     concerns it (manager_wake every_write, the default), or urgent news at once and routine
-    news at most every manager_pass_minutes minutes (schedule; 15 unless set)."""
+    news at most every manager_pass_minutes minutes (schedule; 15 unless set). It holds for
+    every manager of the project: with more than one, only a person changes it."""
     from aisquare.core.store import store_session
     from aisquare.services import manager_seat
 
@@ -548,6 +566,8 @@ def manager_policy(
         raise typer.BadParameter("name the key to set or clear")
     if clear and value is not None:
         raise typer.BadParameter("--clear takes no value")
+    if key is not None and (clear or value is not None):
+        refuse_a_persons(target, "changing how the project's managers are woken")
     validated: str | None = None
     if key is not None and value is not None:
         try:
@@ -696,7 +716,7 @@ def restart(
         _bulk("restart", managers_only=managers, acting_session=as_session)
         return
     target = _project(project)
-    _refuse_anothers(target, label, as_session)
+    _refuse_restart(target, label, as_session)
     try:
         receipt = fleet_service.restart(
             target,
@@ -1798,13 +1818,35 @@ def fleet_peek(
         typer.echo(f"{seen.unread}.", err=True)
 
 
-def _reap_finished(target: ProjectInfo | None, *, dry_run: bool) -> None:
+def _kept_to(all_managers: bool) -> managers_service.Own | None:
+    """The agents a command on every agent acts on, where one of several managers or its agent
+    runs it (``managers.own_agents``); ``None``, all of them: a person's, or the words
+    ``--all-managers``."""
+    from aisquare.core.store import store_session
+
+    if all_managers:
+        return None
+    with store_session() as store:
+        return managers_service.own_agents(store)
+
+
+def _say_kept_to(only: managers_service.Own | None) -> None:
+    if only is not None:
+        stdout_console().print(
+            f"  only {only.manager}'s agents: `--all-managers` takes every manager's",
+            markup=False,
+        )
+
+
+def _reap_finished(
+    target: ProjectInfo | None, *, dry_run: bool, only: managers_service.Own | None
+) -> None:
     """``fleet reap --finished``: every auto-stoppable worker, stopped when it has finished
     (P2-W1b, #283). A person asked, so it stops them with ``[fleet] auto_stop_finished``
     off too, which only turns off the stops nobody asked for (AS1b)."""
     projects = [target] if target is not None else autostop.every_project()
     try:
-        looked = autostop.reap_finished(projects, dry_run=dry_run, asked=True)
+        looked = autostop.reap_finished(projects, dry_run=dry_run, asked=True, only=only)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     if get_state().json_output:
@@ -1835,6 +1877,7 @@ def _reap_finished(target: ProjectInfo | None, *, dry_run: bool) -> None:
             console.print(f"  would stop {v.agent.label}: {v.reason}", markup=False)
         else:
             console.print(f"  kept {v.agent.label}: {v.blocked}", markup=False)
+    _say_kept_to(only)
 
 
 @app.command("conversation")
@@ -1912,6 +1955,14 @@ def reap(
         bool,
         typer.Option("--dry-run", help="With --finished: list the candidates, stop none."),
     ] = False,
+    all_managers: Annotated[
+        bool,
+        typer.Option(
+            "--all-managers",
+            help="In a project with several managers, every manager's agents. Run by one of "
+            "them, or by an agent, it takes that manager's alone; a person's takes all.",
+        ),
+    ] = False,
 ) -> None:
     """Record exited agents, mark vanished panes lost, remove finished worktrees.
 
@@ -1927,12 +1978,13 @@ def reap(
     if dry_run and not finished:
         raise typer.BadParameter("--dry-run goes with --finished")
     target = None if every else _project(project)
+    only = _kept_to(all_managers)
     if finished:
-        _reap_finished(target, dry_run=dry_run)
+        _reap_finished(target, dry_run=dry_run, only=only)
         return
     try:
         # The person's own reap: it ends auto-stop's parks too (AS1), as nothing automatic does.
-        report = fleet_service.reap(target, server_down=server_down, end_parks=True)
+        report = fleet_service.reap(target, server_down=server_down, end_parks=True, only=only)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     if get_state().json_output:
@@ -1958,6 +2010,7 @@ def reap(
                     "release_failures": list(report.release_failures),
                     "held": [_row_json(row) for row in report.held],
                     "temp_dirs_removed": [str(p) for p in report.temp_dirs_removed],
+                    **({"only_manager": only.manager} if only is not None else {}),
                 }
             )
         )
@@ -2000,6 +2053,7 @@ def reap(
     for path, reason in report.worktrees_kept:
         console.print(f"  ⚠ kept {path} — {reason}")
     _say_released(console, len(report.claims_released))
+    _say_kept_to(only)
     for failure in report.release_failures:
         console.print(f"  ⚠ claims of {failure}")
     if report.release_failures:
@@ -2018,6 +2072,7 @@ def rename(
     still finds the project, and its board is told; branches and worktrees keep their names.
     """
     target = _project(project)
+    refuse_a_persons(target, "renaming the project")
     notes: list[str] = []
     try:
         updated = fleet_service.rename(target, codename, notes=notes)

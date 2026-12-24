@@ -2229,16 +2229,14 @@ def _which_manager(
                 f"{', '.join(one.name for one in opened)}"
                 + prog.shell_advice(" — `--work` adds one, for the work it says")
             )
-        reopens = known[name].closed_at is not None and manager is None
-        if reopens and not managers.asked_by_a_person(store, _session_of(spawned_by)):
-            raise FleetError(_A_PERSONS)
+        if manager is None:  # a restart's was asked by whoever ran it (`refuse_restart`)
+            head = store.fleet_agent_by_label(project.id, name, live_only=False)
+            down = head is not None and head.is_manager and stopped_for_good(head)
+            alone = [one.name for one in opened] == [name]
+            back = known[name].closed_at is not None or (down and not alone)
+            if back and not managers.asked_by_a_person(store, _session_of(spawned_by)):
+                raise FleetError(f"{name} {managers.BACK_IS_A_PERSONS}")
         return name, None
-
-
-_A_PERSONS: Final = (
-    "adding a manager is a person's decision: a manager does it only in a turn that a person's "
-    "own message started, and no other agent does"
-)
 
 
 def _session_of(spawned_by: str) -> str | None:
@@ -2273,7 +2271,7 @@ def _adding(
     if held is not None and (held.ended_at is None or _paused_row(held)):
         raise FleetError(f"an agent is called {name!r} already: give the manager another name")
     if not managers.asked_by_a_person(store, _session_of(spawned_by)):
-        raise FleetError(_A_PERSONS)
+        raise FleetError(managers.A_PERSONS)
     # Those of a project beside it on a shared board go by the same names: not told apart.
     first = max(seated, key=lambda row: (row.ended_at is None, row.created_at))
     session = store.get_session(first.session_id) if first.session_id else None
@@ -2839,6 +2837,7 @@ def next_label(
         ]
         rows = [*store.fleet_agents(project.id, live_only=True), *paused]
         live = {agent.label for agent in rows}
+        live |= {board.name for board in store.manager_boards(project.id)}  # its own, down or not
         live |= set(held)
         if trees is not None:
             here = trees.resolve()
@@ -2896,6 +2895,8 @@ def _why_held(
             if holder is not None:
                 how = "paused" if _paused_row(holder) else "still works"
                 return f"label {label!r} is the worktree {holder.label} {how} in ({holder.cwd})"
+        if label in {board.name for board in store.manager_boards(project.id)}:
+            return f"label {label!r} is a manager's of this project, which is not running"
     return f"label {label!r} is held by a live agent"
 
 
@@ -4198,9 +4199,13 @@ def _why_kept(root: Path, tree: Path, default: str) -> str | None:
 
 
 def _remove_finished_worktrees(
-    store: ContextStore, project: ProjectInfo, report: ReapReport
+    store: ContextStore,
+    project: ProjectInfo,
+    report: ReapReport,
+    only: managers.Own | None = None,
 ) -> None:
-    """Remove the worktree of each ENDED agent that holds nothing found only there.
+    """Remove the worktree of each ENDED agent that holds nothing found only there (``only``: of
+    those agents, :func:`reap`).
 
     Nothing only there: the tree is clean (no uncommitted change, no untracked file that
     is not ignored) and its HEAD is on the default branch or on ANY remote-tracking
@@ -4241,7 +4246,7 @@ def _remove_finished_worktrees(
     if isinstance(trees, RootUnseen):
         report.worktrees_kept.append((trees.root, trees.why))
         return
-    for agent in trees.candidates:
+    for agent in _acted_on(trees.candidates, only):
         try:
             if not _present(agent.cwd):
                 continue
@@ -4256,10 +4261,12 @@ def _remove_finished_worktrees(
         elif kept is not None:
             report.worktrees_kept.append((agent.cwd, kept))
     report.worktrees_kept.extend(_unplaced_trees_kept(trees.placed, trees.owners, trees.in_use))
-    # Read again: the branches recorded just now are the ones the sweep asks about.
-    _sweep_fleet_branches(
-        trees.root, trees.common, trees.default, store.fleet_agents(project.id), report
-    )
+    # Read again: the branches recorded just now are the ones the sweep asks about. A branch
+    # that is another manager's agent's too is not this one's to delete.
+    rows = store.fleet_agents(project.id)
+    others = {row.branch for row in rows if only is not None and not only.has(row)}
+    rows = [row for row in _acted_on(rows, only) if row.branch not in others]
+    _sweep_fleet_branches(trees.root, trees.common, trees.default, rows, report)
 
 
 @dataclass(frozen=True)
@@ -7322,7 +7329,8 @@ def spawn(
         resolved_task_id = task.id if task is not None else None
         several = len(store.manager_boards(project.id)) > 1
         if several and manager is None and task is not None:
-            manager = task.manager if task.manager != managers.PROJECT_BOARD else None
+            seated = {one.name for one in store.manager_boards(project.id)}
+            manager = task.manager if task.manager in seated else None
         statuses = store.task_statuses(board) if task is not None and kickoff else {}
         if fork:
             # Held by nothing, where a spawn's label is kept apart from the live agents
@@ -8208,11 +8216,17 @@ def spawn(
             if joining is not None:
                 _close_its_board(project, joining)
             raise
+    if several and task is not None:
+        with (
+            contextlib.suppress(Exception),
+            store_session() as store,
+        ):  # the agent runs all the same
+            managers.started_for(store, task, stored)
     if joining is not None and joining.board.split_from is not None:
         notes.append(_tell_the_split(project, joining, spawned_by))
     if several and stored.manager is None:
         notes.append(
-            "no manager's: its news wakes every manager of the project"
+            "no manager's: its news wakes every manager of the project that has work"
             + prog.shell_advice("; `--manager <name>` says whose it is")
         )
     if stored.label != picked:
@@ -10380,16 +10394,60 @@ def release_hold(project_id: str, held_at: datetime | None = None) -> None:
         store.delete_meta(key)
 
 
+def _let_in(project: ProjectInfo, hold: Hold) -> None:
+    """The machine lets a spawn into ``project``, so its ``hold`` is over. Of several managers
+    (MM1), each other one it holds is told by the watcher, as if the hold had just run out
+    (:func:`freed_holds`): forgotten here, it stayed held for a spawn it was never told of."""
+    with contextlib.suppress(Exception), store_session() as store:
+        spawner = _whose_spawn(store, project.id)
+        if spawner is not None and hold.managers is not None:
+            opened = [board.name for board in store.manager_boards(project.id)]
+            left = tuple(one for one in hold.managers or opened if one not in spawner)
+            text = store.get_meta(_BUSY_HOLD_META + project.id)
+            kept = Hold.from_meta(project.id, text) if text else None
+            if left and kept is not None and kept.held_at == hold.held_at:
+                over = replace(
+                    kept, managers=left, until=max(kept.held_at, min(kept.until, _now()))
+                )
+                store.set_meta(_BUSY_HOLD_META + project.id, over.as_meta())
+                return
+    release_hold(project.id, hold.held_at)
+
+
 def release_power_saver_holds() -> int:
     """Forget every hold power saver made (:attr:`Hold.saver`), as it turns off (PS1), so the
     "carry on" its managers are told is true at once rather than once ``busy_hold_minutes``
-    pass; every other hold stays. How many were; never fails."""
+    pass; every other hold stays. Of several managers (MM1), one it held that is not running,
+    which power saver's note does not go to, finds it on its board when it is back. How many
+    were; never fails."""
     released = 0
     for hold in holds():
         if hold.saver:
             release_hold(hold.project_id, hold.held_at)
             released += 1
+            if hold.managers is not None:
+                with contextlib.suppress(Exception):
+                    _say_to_the_held(hold)
     return released
+
+
+def _say_to_the_held(hold: Hold) -> None:
+    """Power saver's ``hold`` is over, on the board of each manager it held that is down."""
+    with store_session() as store:
+        opened = store.manager_boards(hold.project_id)
+        held = [
+            board
+            for board in opened
+            if board.name in (hold.managers or [one.name for one in opened])
+            and store.fleet_agent_by_label(hold.project_id, board.name, live_only=True) is None
+        ]
+    for board in held:
+        _team().watch_event(
+            board.board_id,
+            "power saver is off: carry on. The spawn it held for you may start — retry it",
+            project_id=hold.project_id,
+            to=managers.for_one(board.name),
+        )
 
 
 def _admit_by_power_saver(
@@ -10409,7 +10467,7 @@ def _admit_by_power_saver(
     if signal is None:
         kept = _hold_of(project.id)
         if kept is not None and kept.saver:
-            release_hold(project.id, kept.held_at)
+            _let_in(project, kept)
         return
     if _the_owners_spawn(spawned_by):
         notes.append(
@@ -10474,7 +10532,7 @@ def _admit_by_load(
     if busy is None:
         seats = _admit_by_burst(project, live, config, notes, now, press=press)
         if hold is not None:
-            release_hold(project.id, hold.held_at)
+            _let_in(project, hold)
         return seats
     floor = _busy_floor(config)
     if live >= floor and config.auto_stop_finished:
@@ -23186,9 +23244,16 @@ def restart_leaves(project: ProjectInfo, status: FleetAgentStatus) -> str | None
 
 
 def reap(
-    project: ProjectInfo | None = None, *, server_down: bool = False, end_parks: bool = False
+    project: ProjectInfo | None = None,
+    *,
+    server_down: bool = False,
+    end_parks: bool = False,
+    only: managers.Own | None = None,
 ) -> ReapReport:
     """Record dead panes as ended, mark vanished panes lost, remove finished worktrees.
+
+    ``only``: the agents it acts on where one of several managers, or an agent of its, runs it
+    (``managers.own_agents``); ``None``, all of them.
 
     ``end_parks`` ends each park auto-stop made (AS1, :func:`_end_parks`): the ``fleet reap``
     command's alone, the person's explicit word. Off for every reap that runs by itself (the
@@ -23242,11 +23307,13 @@ def reap(
             # one auto-stop stopped before parks: its pause ended as a stop ends it, its claims
             # released, and its tree and branch then the sweep's to judge as any ended row's.
             if end_parks:
-                _end_parks(store, current, report)
+                _end_parks(store, current, report, only)
             # Observed and ended where their launch records place them (`resolve_place`); a
             # row no record places is asked about nowhere, and marked nothing.
             live = _placed_only(
-                _resolve_all(store.fleet_agents(current.id, live_only=True), config)
+                _resolve_all(
+                    _acted_on(store.fleet_agents(current.id, live_only=True), only), config
+                )
             )
             if live:
                 views = _observe_sockets(live, reads=reads)
@@ -23319,7 +23386,7 @@ def reap(
                             report.ended.append(ended)
                             if _emit_exit(store, ended, released=len(released)):
                                 waking.append(ended)
-            _remove_finished_worktrees(store, current, report)
+            _remove_finished_worktrees(store, current, report, only)
     gone: dict[str, list[str]] = {}
     for row in (*report.ended, *report.lost):
         gone.setdefault(row.project_id, []).append(row.id)
@@ -23444,7 +23511,14 @@ def _actor_name(store: ContextStore, actor: str) -> str:
     return row.label if row is not None else actor
 
 
-def _end_parks(store: ContextStore, project: ProjectInfo, report: ReapReport) -> None:
+def _acted_on(rows: Iterable[FleetAgent], only: managers.Own | None) -> list[FleetAgent]:
+    """Those of ``rows`` a :func:`reap` kept to ``only`` acts on."""
+    return [row for row in rows if only is None or only.has(row)]
+
+
+def _end_parks(
+    store: ContextStore, project: ProjectInfo, report: ReapReport, only: managers.Own | None
+) -> None:
     """End the park of each agent auto-stop parked in ``project`` (AS1), for :func:`reap`: the
     row recorded stopped (its pause over), the claims the park kept released and named on the
     report, the mark gone. Never raises: a park that cannot be ended is named among
@@ -23452,7 +23526,7 @@ def _end_parks(store: ContextStore, project: ProjectInfo, report: ReapReport) ->
     marked = auto_parked_ids(store)
     if not marked:
         return
-    for row in _paused_heads(store.fleet_label_heads(project.id)).values():
+    for row in _acted_on(_paused_heads(store.fleet_label_heads(project.id)).values(), only):
         if row.id not in marked:
             continue
         try:
@@ -23975,7 +24049,11 @@ def relabel(
                 for row in store.fleet_agents(project.id, live_only=True)
                 if row.id != agent.id
             }
+            named = {board.name for board in store.manager_boards(project.id)} - others
             whose = "a paused agent's" if wanted in paused else "another live agent's"
+            if wanted in named:
+                whose = "a manager's of this project"
+            others |= named
             picked = free_label(wanted, others)
             if picked == agent.label:
                 notes.append(f"{wanted} is {whose} label — {label} keeps its own")

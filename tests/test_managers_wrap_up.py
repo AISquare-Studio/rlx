@@ -257,9 +257,15 @@ def _an_agent_works(pair: Pair) -> None:
 
 
 def _an_agent_has_a_task_of_the_project_board(pair: Pair) -> None:
+    """Claimed under 0.10.6, which knows no boards and leaves it where it was."""
     task, _ = team_service.add_task("shared", session_ref=pair.manager.session_id)
-    team_service.move_task(task.id, to="project", session_ref=pair.manager.session_id)
-    team_service.claim_task(task.id, session_ref=pair.writer.session_id)
+    team_service.claim_task(task.id, session_ref=pair.coder.session_id)
+    with store_session() as store:
+        store.set_task_manager(task.id, PROJECT_BOARD)
+        store._conn.execute(  # type: ignore[attr-defined]
+            "UPDATE team_task SET claimed_by = ? WHERE id = ?", (pair.writer.session_id, task.id)
+        )
+        store._conn.commit()  # type: ignore[attr-defined]
 
 
 def _an_agent_is_paused(pair: Pair) -> None:

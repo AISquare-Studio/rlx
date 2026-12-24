@@ -2181,6 +2181,7 @@ class ContextStore(Protocol):
         exclude_actor: str | None = None,
         relevant: Relevance | None = None,
         managers: Collection[str] | None = None,
+        closed_boards: bool = True,
         limit: int = 50,
     ) -> list[TeamEvent]: ...
     def recent_events(
@@ -2341,9 +2342,9 @@ class ContextStore(Protocol):
     ) -> list[ManagerBoard]: ...
     def close_manager_board(self, project_id: str, name: str, at: datetime) -> bool: ...
     def set_manager_wrapping(self, project_id: str, name: str, since: datetime | None) -> bool: ...
-    def manager_names(self, board_id: str) -> list[str]: ...
+    def manager_names(self, board_id: str, *, open_only: bool = False) -> list[str]: ...
     def session_managers(self, session_ids: Collection[str]) -> dict[str, str | None]: ...
-    def set_task_manager(self, task_id: str, manager: str) -> TeamTask: ...
+    def set_task_manager(self, task_id: str, manager: str | None) -> TeamTask: ...
     def end_fleet_agent(
         self, agent_id: str, *, exit_status: int | None = None, ended_by: EndedBy
     ) -> FleetAgent: ...
@@ -5845,9 +5846,14 @@ class SqliteStore:
         exclude_actor: str | None = None,
         relevant: Relevance | None = None,
         managers: Collection[str] | None = None,
+        closed_boards: bool = True,
         limit: int = 50,
     ) -> list[TeamEvent]:
         """A cursor page: the OLDEST ``limit`` events past ``seq``, oldest first.
+
+        ``closed_boards=False``, for what a manager or its agent has not read: without what was
+        written on a manager's board before it closed (MM1). That is history: the one left, who
+        reads everything from then on, is not woken for it, nor handed it ahead of its own.
 
         ``exclude_actor`` leaves out what that session caused, as ``exclude_session`` leaves
         out what it wrote: a manager's own ``fleet stop`` is written under the stopped
@@ -5868,7 +5874,7 @@ class SqliteStore:
             "AND (session_id IS NULL OR session_id != ?) "
             "AND (actor IS NULL OR actor != ?) "
             f"{_and_not_kinds(exclude_kinds)}{_and_kinds(include_kinds)}{_and_managers(managers)}"
-            f"{keep}ORDER BY seq LIMIT ?",
+            f"{'' if closed_boards else _AND_NOT_HISTORY}{keep}ORDER BY seq LIMIT ?",
             (
                 project_id,
                 seq,
@@ -7469,11 +7475,12 @@ class SqliteStore:
         ).fetchall()
         return [_row_to_manager_board(row) for row in rows]
 
-    def manager_names(self, board_id: str) -> list[str]:
-        """Every name a manager board kept on team board ``board_id`` has had, open or closed, in
-        the order they were added."""
+    def manager_names(self, board_id: str, *, open_only: bool = False) -> list[str]:
+        """Every name a manager board kept on team board ``board_id`` has had, open or closed
+        (``open_only``: those open now), in the order they were added."""
+        clause = " AND closed_at IS NULL" if open_only else ""
         rows = self._conn.execute(
-            "SELECT name FROM manager_board WHERE board_id = ? GROUP BY name "
+            f"SELECT name FROM manager_board WHERE board_id = ?{clause} GROUP BY name "
             "ORDER BY MIN(added_at), MIN(rowid)",
             (board_id,),
         ).fetchall()
@@ -7519,7 +7526,7 @@ class SqliteStore:
                 self._put_manager_board(first)
             alone = self.manager_boards(project_id)
             if len(alone) == 1 and alone[0].name != added.name:
-                self._own_everything(alone[0])
+                self._own_everything(alone[0], but=added.name)
             self._put_manager_board(added)
             return self.manager_boards(project_id)
 
@@ -7549,9 +7556,16 @@ class SqliteStore:
             ),
         )
 
-    def _own_everything(self, board: ManagerBoard) -> None:
+    def _own_everything(self, board: ManagerBoard, *, but: str) -> None:
         """Every row of ``board``'s project that says no manager becomes its manager's
-        (:meth:`open_manager_boards`)."""
+        (:meth:`open_manager_boards`), and every open task left on a board that is closed, other
+        than that of ``but``, which opens again."""
+        self._conn.execute(
+            "UPDATE team_task SET manager = ? WHERE project_id = ? AND manager != ? "
+            "AND status NOT IN ('done', 'dropped') AND manager IN (SELECT name FROM manager_board "
+            "WHERE project_id = ? AND board_id = ? AND closed_at IS NOT NULL)",
+            (board.name, board.board_id, but, board.project_id, board.board_id),
+        )
         self._conn.execute(
             "UPDATE fleet_agent SET manager = ? WHERE project_id = ? AND manager IS NULL",
             (board.name, board.project_id),
@@ -7599,8 +7613,9 @@ class SqliteStore:
         self._commit()
         return cursor.rowcount == 1
 
-    def set_task_manager(self, task_id: str, manager: str) -> TeamTask:
-        """Put a task on another board of its project: a manager's, or the project board."""
+    def set_task_manager(self, task_id: str, manager: str | None) -> TeamTask:
+        """Put a task on another board of its project: a manager's, or the project board; on
+        nobody's (``None``), in a project that is back to one manager."""
         self._conn.execute(
             "UPDATE team_task SET manager = ?, updated_at = ? WHERE id = ?",
             (manager, _now_iso(), task_id),
@@ -8551,6 +8566,15 @@ def _and_managers(managers: Collection[str] | None) -> str:
     if managers is None:
         return ""
     return f"AND (manager IS NULL OR manager IN ({', '.join('?' * len(managers))})) "
+
+
+_AND_NOT_HISTORY = (
+    "AND (manager IS NULL OR NOT EXISTS (SELECT 1 FROM manager_board AS shut "
+    "WHERE shut.board_id = team_event.project_id AND shut.name = team_event.manager "
+    "AND shut.closed_at >= team_event.created_at)) "
+)
+"""``ContextStore.events_since``'s ``closed_boards=False``: without what a manager's board said
+before it closed."""
 
 
 def _and_not_kinds(kinds: Collection[str]) -> str:
