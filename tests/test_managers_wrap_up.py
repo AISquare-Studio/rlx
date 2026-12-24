@@ -135,7 +135,7 @@ def test_a_manager_does_it_only_when_its_person_asks_and_for_itself(
     assert code != 0 and "a person's decision" in said and not _is_wrapping(pair)
     _turn_of(pair.docs, "human")
     code, said = _run(pair.project, monkeypatch, "fleet", "wrap-up", "manager", "--as", me)
-    assert code != 0 and "ask manager" in said and not _is_wrapping(pair, "manager")
+    assert code != 0 and "ask 'manager'" in said and not _is_wrapping(pair, "manager")
     code, said = _run(pair.project, monkeypatch, "fleet", "wrap-up", "--as", me)
     assert code == 0 and "take on nothing new" in said, said
     assert _is_wrapping(pair) and pair.nudged() == [], "the command told it"

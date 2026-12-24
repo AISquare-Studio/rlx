@@ -109,7 +109,7 @@ def test_a_manager_pauses_its_own_agents_and_no_other_managers(
     code, said = _run(
         pair.project, monkeypatch, "fleet", "pause", "--manager", "manager", "--as", me
     )
-    assert code != 0 and "ask manager" in said and _asleep(pair) == set(), said
+    assert code != 0 and "ask 'manager'" in said and _asleep(pair) == set(), said
     code, said = _run(pair.project, monkeypatch, "fleet", "pause", "--manager", "docs", "--as", me)
     assert code == 0 and _asleep(pair) == {"coder-2"}, said
 
