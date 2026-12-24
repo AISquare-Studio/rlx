@@ -1511,27 +1511,34 @@ def _acting_as(store: ContextStore, session: TeamSession, ref: str) -> TeamSessi
 def _launch_sessions(store: ContextStore) -> list[str]:
     """The sessions bound to this process's launch tokens (the launch's, then its fleet
     agent's), each once: a brokered command's own (:func:`_acting_as`). While none is, the one
-    its launch record names (:func:`_recorded_sessions`)."""
+    its live fleet row's launch record names (:func:`_recorded_sessions`)."""
     bound = dict.fromkeys(
         bound
         for prefix, token in agent_sessions.launch_tokens()
         if (bound := store.get_meta(f"{prefix}-session:{token}"))
     )
-    return list(bound) or _recorded_sessions()
+    return list(bound) or _recorded_sessions(store)
 
 
-def _recorded_sessions() -> list[str]:
+def _recorded_sessions(store: ContextStore) -> list[str]:
     """The session the launch record of this process's fleet row names (``core.launch_seal``),
     or none: the one its spawn gave it or its restart resumed, known before any hook of the new
     launch has run, and since then the one its own agent's hook reported. A restarted agent was
     refused its own ``--as`` until such a hook had bound it (reviewer-gs1, board 14452; SL1).
     Never the row's own ``session_id``: a fresh hand-over's row starts on the session whose
     claims it takes over, another agent process's. A record is written outside any sandbox, by
-    the spawn and the agent's own hooks."""
+    the spawn and the agent's own hooks.
+
+    Only while the row is live: a record outlives its row, and what is left running of an
+    agent that ended or was replaced acts as no session by it. Its session's claims are the
+    replacement's now, or back in the pool (review of SL1, 1)."""
     row = orchestrator.env_fleet_agent()
     record = launch_seal.read(row) if row is not None else None
-    facts = record.session if isinstance(record, launch_seal.LaunchRecord) else None
-    return [facts.id] if facts is not None else []
+    if not isinstance(record, launch_seal.LaunchRecord) or record.session is None:
+        return []
+    agent = store.get_fleet_agent(record.id)
+    live = agent is not None and agent.id == record.id and agent.ended_at is None
+    return [record.session.id] if live else []
 
 
 @dataclass(frozen=True)

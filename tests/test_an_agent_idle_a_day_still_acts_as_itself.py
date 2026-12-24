@@ -17,7 +17,8 @@ still cannot act as another's session. Each agent's hooks are its recorded paylo
 The second shape (reviewer-gs1, board 14452): after ``fleet restart`` an agent was refused its
 own ``--as`` until a hook of the new launch had bound it. While none has, a fleet agent's own
 session is the one its launch record names (``team._recorded_sessions``, ``core.launch_seal``):
-the one its restart resumed, never the one a fresh hand-over takes over from.
+the one its restart resumed, never the one a fresh hand-over takes over from. Only while its
+row is live: what is left running of an agent that ended or was replaced acts as none.
 """
 
 from __future__ import annotations
@@ -195,6 +196,27 @@ ROW = "agt_the_restarted_one"
 """The fleet row the launch runs as (``AISQUARE_FLEET_AGENT``)."""
 
 
+def _row(agent: str, work: Path, *, ended: bool = False) -> None:  # noqa: F811
+    """The fleet row ``ROW``, live or ``ended``."""
+    now = datetime.now(UTC)
+    with store_session() as store:
+        store.upsert_fleet_agent(
+            FleetAgent(
+                id=ROW,
+                project_id=team_project(work).id,
+                label="coder-1",
+                role="coder",
+                binary=agent,
+                agent=agent,
+                pane_id="%1",
+                cwd=work,
+                created_at=now,
+                ended_at=now if ended else None,
+                ended_by="stopped" if ended else None,
+            )
+        )
+
+
 def _recorded(agent: str, work: Path, session: str | None) -> None:  # noqa: F811
     """``ROW``'s launch record, as its spawn writes it before the window opens: ``session`` the
     one it resumed, ``None`` for one whose id the agent's first hook brings."""
@@ -234,6 +256,7 @@ def test_a_restarted_agent_acts_as_the_session_it_resumed_before_its_first_hook(
     monkeypatch.setenv("AISQUARE_FLEET_AGENT", ROW)
     if brokered:
         monkeypatch.setenv(store_broker.CALLER_ENV, "1")
+    _row(agent, work)
     _recorded(agent, work, MINE)
     _unbound()
 
@@ -254,9 +277,33 @@ def test_with_no_session_on_record_a_launch_before_its_first_hook_acts_as_none(
     _unbound()
     assert _error(_run("note", "hand launch", "--as", MINE)) == "not_your_session"
     monkeypatch.setenv("AISQUARE_FLEET_AGENT", ROW)
+    assert _error(_run("note", "no row", "--as", MINE)) == "not_your_session"
+    _row("codex", work)
     assert _error(_run("note", "no record", "--as", MINE)) == "not_your_session"
     _recorded("codex", work, None)
     assert _error(_run("note", "no session yet", "--as", MINE)) == "not_your_session"
+
+
+@pytest.mark.parametrize("brokered", [False, True], ids=["its-shell", "its-broker"])
+@pytest.mark.parametrize("agent", AGENTS)
+def test_a_record_speaks_only_while_its_row_is_live(
+    agent: str,
+    brokered: bool,
+    work: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record outlives the row. With no row, and once the row has ended, it names nobody's
+    session: what is left running of that launch acts as none. While the row is live it does."""
+    monkeypatch.setenv("AISQUARE_FLEET_AGENT", ROW)
+    if brokered:
+        monkeypatch.setenv(store_broker.CALLER_ENV, "1")
+    _recorded(agent, work, MINE)
+    _unbound()
+    assert _error(_run("note", "no row", "--as", MINE)) == "not_your_session"
+    _row(agent, work)
+    assert _error(_run("note", "live", "--as", MINE)) is None
+    _row(agent, work, ended=True)
+    assert _error(_run("note", "ended", "--as", MINE)) == "not_your_session"
 
 
 def test_a_session_a_hook_bound_wins_over_the_one_on_record(
@@ -266,6 +313,7 @@ def test_a_session_a_hook_bound_wins_over_the_one_on_record(
     """The record is asked only while nothing is bound: the launch acts as the session its own
     hook bound (a /clear's), and no longer as the one it was started on."""
     monkeypatch.setenv("AISQUARE_FLEET_AGENT", ROW)
+    _row("claude-code", work)
     _recorded("claude-code", work, THEIRS)
     assert _error(_run("note", "the bound one", "--as", MINE)) is None
     assert _error(_run("note", "the one on record", "--as", THEIRS)) == "not_your_session"
@@ -277,6 +325,27 @@ def _in_the_window_of(agent: FleetAgent, monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("AISQUARE_FLEET_AGENT", agent.id)
     monkeypatch.setenv("AISQUARE_LAUNCH_ID", f"launch-of-{agent.id}")
     monkeypatch.chdir(agent.cwd)
+
+
+def _recorded_session(agent: FleetAgent) -> str | None:
+    record = launch_seal.read(agent.id)
+    assert isinstance(record, launch_seal.LaunchRecord), record
+    return record.session.id if record.session is not None else None
+
+
+def _its_links_lapse(agent: FleetAgent) -> None:
+    """``agent``'s own links to its session gone, as a day idle drops them."""
+    with store_session() as store:
+        store.delete_meta(f"fleet-session:{agent.id}")
+        store.delete_meta(f"launch-session:launch-of-{agent.id}")
+
+
+def _still_acts_as(agent: FleetAgent, session: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """While its row is live, a command from ``agent``'s window acts as ``session`` by its
+    record alone: what a refusal after the hand-over is told apart from."""
+    with monkeypatch.context() as window:
+        _in_the_window_of(agent, window)
+        assert _error(_run("note", "still at work", "--as", session)) is None
 
 
 def _other_session(where: ProjectInfo) -> str:
@@ -352,13 +421,57 @@ def test_a_fresh_hand_over_never_acts_as_the_session_it_takes_over_from(
 ) -> None:
     """A replacement that starts new has its predecessor's session in its row's column until
     its own first hook (its claims move with it), but that session is another agent process's:
-    its record names none, so it acts as none."""
+    its record names none, so it acts as none. Nor does what is left of the one it replaced."""
     codex, _ = codex_agent
     codex.start(THREAD_ONE)
     before = codex.board_id(THREAD_ONE)
+    _its_links_lapse(codex.agent)
+    _still_acts_as(codex.agent, before, monkeypatch)
 
     receipt = fleet_service.restart(codex.project, codex.agent.label, fresh=True)
 
     assert not receipt.resumed and receipt.started.session_id == before, "the row's column"
     _in_the_window_of(receipt.started, monkeypatch)
     assert _error(_run("note", "as the one before", "--as", before)) == "not_your_session"
+    _in_the_window_of(codex.agent, monkeypatch)
+    assert _recorded_session(codex.agent) == before, "its record outlives its row"
+    assert _error(_run("note", "left over", "--as", before)) == "not_your_session"
+
+
+def test_a_fresh_claude_code_hand_over_acts_as_its_own_new_session_only(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """rlx gives a fresh Claude Code agent its session id, so its record names one from the
+    start: the new one, never its predecessor's. It takes over the claim, and what is left
+    running of the agent it replaced acts as neither."""
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
+    agent = _coder(project)
+    _board_session(agent, "waiting")
+    before = agent.session_id
+    assert before is not None
+    task, _ = team_service.add_task("across the hand-over", cwd=project.root)
+    team_service.claim_task(task.id, session_ref=before)
+    _its_links_lapse(agent)
+    _still_acts_as(agent, before, monkeypatch)
+
+    receipt = fleet_service.restart(project, agent.label, fresh=True)
+
+    new = receipt.started.session_id
+    assert not receipt.resumed and new is not None and new != before
+    assert _recorded_session(receipt.started) == new
+    assert _claim(task.id) == ("doing", new)
+    _in_the_window_of(receipt.started, monkeypatch)
+    assert _error(_run("note", "as the one before", "--as", before)) == "not_your_session"
+    assert f"its own: {new[:8]}" in _said("note", "as the one before", "--as", before)
+    _hook("claude-code", "SessionStart", agent.cwd, tmp_path, new)
+    assert _error(_run("note", "as itself", "--as", new)) is None
+
+    _in_the_window_of(agent, monkeypatch)
+    assert _recorded_session(agent) == before, "its record outlives its row"
+    assert _error(_run("note", "left over", "--as", before)) == "not_your_session"
+    assert _error(_run("task", "release", task.id, "--as", new)) == "not_your_session"
+    assert _claim(task.id) == ("doing", new)
