@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from aisquare.core.store import SqliteStore, _run_step, store_session
+from aisquare.core.store import SCHEMA_VERSION, SqliteStore, _migrate, _run_step, store_session
 from aisquare.models import (
     PROJECT_BOARD,
     FleetAgent,
@@ -151,6 +151,32 @@ def test_the_step_is_v52_only_adds_and_is_idempotent() -> None:
         assert {"fleet_agent_manager", "team_task_manager"} <= triggers
     finally:
         conn.close()
+
+
+def test_a_store_that_has_todays_v52_ends_up_as_a_new_one() -> None:
+    """A store in use got v52 on 2026-12-24, before its release, so the step is as good as
+    released. Its text that day is kept (``fixtures/store_schemas``): that store, opened by this
+    build, has the schema of a store this build makes, SQL and all. A change to v52 itself fails
+    here, as no store that has it would ever get the change: it goes in a later step."""
+    kept = Path(__file__).parent / "fixtures" / "store_schemas" / "v52_in_use_2026-12-24.sql"
+
+    def schema(conn: sqlite3.Connection) -> list[tuple[str, ...]]:
+        found = conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_master").fetchall()
+        return sorted((kind, name, table, sql or "") for kind, name, table, sql in found)
+
+    in_use, new = sqlite3.connect(":memory:"), sqlite3.connect(":memory:")
+    try:
+        for step in range(51):
+            _run_step(in_use, step)
+        in_use.executescript(kept.read_text(encoding="utf-8"))
+        in_use.execute("PRAGMA user_version = 52")
+        for conn in (in_use, new):
+            _migrate(conn)
+        assert schema(in_use) == schema(new)
+        assert in_use.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+    finally:
+        in_use.close()
+        new.close()
 
 
 def test_with_one_manager_nothing_says_whose_a_row_is(one: ProjectInfo) -> None:

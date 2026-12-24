@@ -44,7 +44,12 @@ from aisquare.core.spawn import (
     tmux_client_env,
     tool_shell_homes,
 )
-from aisquare.core.store import damaged_store_recovery, store_session
+from aisquare.core.store import (
+    SourceWouldUpgrade,
+    damaged_store_recovery,
+    store_recovery,
+    store_session,
+)
 from aisquare.core.stubs import stub
 from aisquare.core.terminal import outer_terminal
 from aisquare.core.version import DISTRIBUTION, PRODUCT_NAME, __version__, release_name
@@ -1009,6 +1014,8 @@ def _check_database() -> DoctorCheck:
         # deleting it, so the bytes survive for a later fix. Shared with the
         # error the CLI prints, so the two cannot drift apart again — a
         # remediation nobody re-runs is how this one rotted.
+        if isinstance(exc, SourceWouldUpgrade):  # nothing is damaged, so nothing to move aside
+            return _fail("database", str(exc), store_recovery(exc))
         return _fail("database", f"context.db is unreadable: {exc}", damaged_store_recovery())
     if missing:
         # Readable is not usable. A store another line stamped 15, opened by a

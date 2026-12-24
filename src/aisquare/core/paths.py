@@ -779,6 +779,22 @@ def account_home() -> Path | None:
         return None
 
 
+def is_the_accounts_own(home: Path) -> bool:
+    """Whether ``home`` is the rlx home this account's own processes use (:func:`account_home`),
+    by its own name or through a link to it, whatever ``HOME`` says."""
+    account = account_home() or Path.home()
+
+    def spelled(path: str | Path) -> str:
+        return os.path.normcase(os.path.normpath(path))
+
+    here = {spelled(home), spelled(os.path.realpath(home))}
+    return any(
+        spelled(Path(base) / name) in here
+        for base in (account, os.path.realpath(account))
+        for name in (HOME_NAME, OLD_HOME_NAME)
+    )
+
+
 def home_of(
     environment: Mapping[str, str] | None = None, *, user_home: Path | None = None
 ) -> tuple[Path, Layout]:

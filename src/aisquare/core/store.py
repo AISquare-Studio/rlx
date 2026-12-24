@@ -1603,6 +1603,8 @@ CREATE INDEX IF NOT EXISTS memory_use_fact ON memory_use (fact, at);
 # :data:`_PREPARE` where their tables are) say whose a new agent and a new task are. They do
 # nothing in a project with one open manager board, or none. An event from such a release keeps
 # NULL, which every manager reads.
+# A store in use has had this step since 2026-12-24, so it is as good as released: what comes
+# later goes in a step of its own (tests/test_managers.py holds it to the text it ran with).
 _SCHEMA_V52 = """
 CREATE TABLE IF NOT EXISTS manager_board (
     project_id     TEXT NOT NULL,
@@ -8567,6 +8569,47 @@ class StoreUnopenable(sqlite3.DatabaseError):
     """
 
 
+UPGRADE_FROM_SOURCE_ENV = "RLX_UPGRADE_FROM_SOURCE"
+"""Set to ``1``, a source checkout may upgrade the account's own store."""
+
+
+class SourceWouldUpgrade(StoreUnopenable):
+    """This rlx runs from a source checkout and would upgrade the account's own store.
+
+    Raised before anything is written. Every rlx on the machine shares that store, and one
+    command from a branch, a read too, gave it a schema no release has (MM1). Nothing in the
+    file is damaged: :func:`damaged_store_message` and :func:`store_recovery` say what to run
+    instead, never to move it aside.
+    """
+
+
+def _source_checkout(module: str = __file__) -> Path | None:
+    """The checkout this code runs from (``<root>/src/aisquare`` beside its
+    ``pyproject.toml``), or ``None`` for an installed rlx."""
+    source, root = Path(module).parents[2:4]
+    return root if source.name == "src" and (root / "pyproject.toml").is_file() else None
+
+
+def _refuse_from_source(connection: sqlite3.Connection, database: Path) -> None:
+    """Raise :class:`SourceWouldUpgrade` where opening ``database`` would change its schema,
+    this code is a source checkout's, and the store is the account's own. A store still to be
+    made has nothing to upgrade."""
+    root = _source_checkout()
+    if root is None or os.environ.get(UPGRADE_FROM_SOURCE_ENV) == "1":
+        return
+    if not paths.is_the_accounts_own(database.parent):
+        return
+    version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+    current = len(_MIGRATIONS)
+    if version == 0 or (version >= current and not _steps_missing(connection, current)):
+        return
+    raise SourceWouldUpgrade(
+        f"this rlx runs from a source checkout ({root}), and opening your own "
+        f"store, {database}, would upgrade it for every rlx on this machine. "
+        f"Nothing was changed."
+    )
+
+
 def is_unreachable_error(exc: BaseException) -> bool:
     """True when this process may not write the store: SQLite could not open the file
     (``SQLITE_CANTOPEN``, how an agent's sandbox that leaves the aisquare home out answers
@@ -8585,6 +8628,12 @@ def is_unreachable_error(exc: BaseException) -> bool:
 def store_recovery(exc: BaseException) -> str:
     """The recovery for a store that would not open: :func:`damaged_store_recovery`,
     unless the store was out of reach rather than damaged (:func:`is_unreachable_error`)."""
+    if isinstance(exc, SourceWouldUpgrade):
+        return (
+            f"Use the installed {prog.word()}, or give this one a home of its own with "
+            f"{paths.RLX_HOME_ENV}. To upgrade your store with it all the same, set "
+            f"{UPGRADE_FROM_SOURCE_ENV}=1"
+        )
     if not is_unreachable_error(exc):
         return damaged_store_recovery()
     return (
@@ -8627,6 +8676,8 @@ def damaged_store_message(exc: sqlite3.Error) -> str:
     via ``_fail_team`` — and three copies of a sentence is how doctor's
     remediation drifted from a working one in the first place.
     """
+    if isinstance(exc, SourceWouldUpgrade):
+        return f"{exc} {store_recovery(exc)}."
     return f"the context store cannot be opened: {paths.db_path()} ({exc})." + prog.shell_advice(
         f" {store_recovery(exc)}"
     )
@@ -8984,11 +9035,15 @@ def open_store() -> ContextStore:
     deadline = time.monotonic() + 3 * (busy_ms / 1000)
     while True:
         try:
+            _refuse_from_source(connection, database)
             connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("PRAGMA foreign_keys = ON")
             names = _migrate(connection)
             _remove_old_packs()
             return SqliteStore(connection, names=names)
+        except SourceWouldUpgrade:
+            connection.close()
+            raise
         except sqlite3.OperationalError as exc:
             if is_locked_error(exc):
                 if time.monotonic() >= deadline:
