@@ -4,12 +4,13 @@ between them reaches someone, or says that it did not."""
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from aisquare.core.store import store_session
+from aisquare.core.store import SqliteStore, store_session
 from aisquare.models import PROJECT_BOARD, FleetAgent, ProjectInfo
 from aisquare.services import autostop, managers, power_saver
 from aisquare.services import fleet as fleet_service
@@ -186,6 +187,56 @@ def test_one_managers_agents_do_all_of_it_as_ever(
     ):
         code, said = _run(project, monkeypatch, *command)
         assert code == 0 and "--all-managers" not in said, said
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("task", "next", "--role", "coder", "--claim"),
+        ("task", "claim", "1"),
+        ("note", "hello", "--to", "coder-1"),
+        ("fleet", "manager-policy", "manager_wake", "schedule"),
+        ("fleet", "rename", "other-name"),
+        ("fleet", "reap"),
+        ("fleet", "pause"),
+        ("team", "prune"),
+        ("team", "signal", "fleet-paused", "on"),
+        ("fleet", "spawn", "coder", "--no-worktree"),
+        ("board",),
+        ("team", "log"),
+        ("task", "list"),
+    ],
+    ids=" ".join,
+)
+def test_with_one_manager_nobody_asks_who_runs_a_command(
+    command: tuple[str, ...],
+    one: FleetAgent,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing is read that 0.10.6 did not read, and nothing new can stop the command."""
+    team_service.add_task("the parser", session_ref=one.session_id)
+    monkeypatch.setattr(managers, "acting", lambda *_: pytest.fail("asked who runs it"))
+    code, said = _run(project, monkeypatch, *command)
+    assert code == 0, said
+
+
+@pytest.mark.parametrize("how", ["claim", "next"])
+def test_a_claim_stands_when_the_claimants_record_cannot_be_read(how: str, pair: Pair) -> None:
+    def unread(*_: object) -> None:
+        raise sqlite3.OperationalError("no such column: worktree")
+
+    task, _ = team_service.add_task("chapter 3", cwd=pair.project.root)
+    me = pair.writer.session_id
+    with pair.monkeypatch.context() as inside:
+        inside.setattr(SqliteStore, "last_fleet_agent_for_session", unread)
+        if how == "claim":
+            taken = team_service.claim_task(task.id, session_ref=me)
+        else:
+            found = team_service.next_task(claim=True, session_ref=me, task_ref=task.id)
+            assert found is not None
+            taken = found
+    assert (taken.claimed_by, taken.manager) == (me, PROJECT_BOARD)
 
 
 # --- a stopped manager -------------------------------------------------------------------------

@@ -164,6 +164,15 @@ def acting(store: ContextStore, session_id: str | None = None) -> FleetAgent | N
     return row
 
 
+def one_of_several(store: ContextStore, session_id: str | None = None) -> FleetAgent | None:
+    """:func:`acting`, where that agent is one of several managers' or a manager itself. In a
+    project with one there is nothing to keep apart, and where every project has one, who runs
+    the command is not even read: no record that cannot be read stops it."""
+    several = store.projects_with_several_managers()
+    row = acting(store, session_id) if several else None
+    return row if row is not None and row.manager and row.project_id in several else None
+
+
 def asked_by_a_person(store: ContextStore, session_id: str | None = None) -> bool:
     """Whether a person asked for what this command does, which only a person decides (MM0, 8):
     they run it themselves, or a manager runs it in a turn a person's own message started, as
@@ -224,12 +233,10 @@ def refuse_agent(
 ) -> None:
     """Refuse (:class:`NotYours`) a command of one manager, or of its agent, on the agent
     ``label`` of another of the project's several managers."""
-    row = acting(store, session_id)
-    if row is None or row.manager is None or row.project_id != project_id:
+    row = one_of_several(store, session_id)
+    if row is None or row.project_id != project_id:
         return
     opened = {board.name for board in store.manager_boards(project_id)}
-    if len(opened) < 2:
-        return
     agent = store.fleet_agent_by_label(project_id, label, live_only=False)
     owner = _others(row, agent.manager if agent is not None else None)
     if owner in opened:  # one whose board is closed has nothing left to be asked
@@ -259,8 +266,8 @@ def refuse_a_persons(
 ) -> None:
     """Refuse (:class:`NotYours`) one of a project's several managers, or its agent, what changes
     the project for all of them: its name, its pause, how its managers are woken."""
-    row = acting(store, session_id)
-    if row is None or row.manager is None or row.project_id != project_id:
+    row = one_of_several(store, session_id)
+    if row is None or row.project_id != project_id:
         return
     others = [one.name for one in store.manager_boards(project_id) if one.name != row.manager]
     if others:
@@ -286,7 +293,7 @@ class Own(NamedTuple):
 
 def own_agents(store: ContextStore, session_id: str | None = None) -> Own | None:
     """Which agents alone a command run by :func:`acting` acts on; ``None``, on all."""
-    row = acting(store, session_id)
+    row = one_of_several(store, session_id)
     if row is None or row.manager is None:
         return None
     names = {board.name for board in store.manager_boards(row.project_id)}
@@ -301,8 +308,8 @@ def refuse_whole_project(
 ) -> None:
     """Refuse (:class:`NotYours`) what one of several managers, or its agent, would do to every
     agent of its project (``project_ids``; ``None`` for every project), the others' too."""
-    row = acting(store, session_id)
-    if row is None or row.manager is None:
+    row = one_of_several(store, session_id)
+    if row is None:
         return
     if project_ids is not None and row.project_id not in set(project_ids):
         return
@@ -515,8 +522,10 @@ def waiting_on(store: ContextStore, task: TeamTask) -> dict[str, list[TeamTask]]
 def takes(store: ContextStore, task: TeamTask, session_id: str | None) -> str | None:
     """The manager whose board ``task`` goes on as the agent a command is run by (:func:`acting`)
     claims it: its own, for a task on the project board, or on one that is closed. ``None``: it
-    stays where it is."""
-    row = acting(store, session_id)
+    stays where it is, as it does where the agent's record cannot be read: the claim stands."""
+    if task.manager is None:
+        return None
+    row = _if_read(lambda: acting(store, session_id), session_id)
     return _taken_by(store, task, row.manager if row is not None else None)
 
 
@@ -851,6 +860,8 @@ def view(
     ``managers`` filter: the one ``named`` (``--manager``: a manager, open or closed, or
     ``project``); with none named, those the agent running it reads, and all for a person
     (``None``), as for :data:`WHOLE_PROJECT`. ``ValueError`` for a name no manager has."""
+    if named is None and not store.manager_names(board_id):
+        return None  # it has never had several: who reads it is not asked
     if named is None:
         return reads(store, session_id) if (session_id := _reader(store, session_id)) else None
     if named == WHOLE_PROJECT:
