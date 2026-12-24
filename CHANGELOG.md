@@ -54,20 +54,22 @@ return: Changed, below, has the two commands.
 - **rlx can set the order of your accounts itself, to use each week's allowance before it
   resets.** Tick *Automatic usage management* on the Accounts page; it is off until you do. A
   new agent you name no account for, or one that moves off a full account, then goes first to
-  the account whose week resets soonest, whatever its role, and each account is used up to the
-  switch line (85% by default). A Kimi account with no weekly limit goes by its longest limit's
-  reset, its month's. An account whose five hours are 60% used or more, or are filling faster
-  than they reset, is passed over while another has room, and a plan much smaller than your
-  biggest comes after the others. Each account still takes only its fair share of agents, and
-  the one you use yourself still keeps part of its week for you. Once every account is past the
-  line, new agents and a switch by hand use them one by one towards 100%, the one with the most
-  left first; an automatic hand-over never goes past the line, and its agent waits for a reset.
+  the account of its own coding agent whose week resets soonest, whatever its role, and each
+  account is used up to the switch line (85% by default). When you do not say which coding
+  agent to run, your order still picks it: the first account with room decides. A Kimi
+  account with no weekly limit goes by its longest limit's reset, its month's. An account
+  whose five hours are 60% used or more, or are filling faster than they reset, is passed
+  over while another has room, and a plan much smaller than your biggest comes after the
+  others. Each account still takes only its fair share of agents, and the one you use
+  yourself still keeps part of its week for you. Once every account is past the line, new
+  agents and a switch by hand use them one by one towards 100%, the one with the most left
+  first; an automatic hand-over never goes past the line, and its agent waits for a reset.
   While it is on, each account's place stands where its arrows were, each agent's accounts
-  numbered from 1; a dash is an account not used now, and says why when you hover it. The line
-  under the tick names the account a new agent goes to when you do not say which agent to run,
-  and why. Ticking it moves no running agent. Untick it, and your order, its arrows and your
-  choices in App settings are as you left them. App settings ▸ Accounts ▸ *Under the line,
-  prefer* can turn it on too.
+  numbered from 1; a dash is an account not used now, and says why when you hover it. The
+  line under the tick names the account a new agent goes to when you do not say which agent
+  to run, and why. Ticking it moves no running agent. Untick it, and your order, its arrows
+  and your choices in App settings are as you left them. App settings ▸ Accounts ▸ *Under the
+  line, prefer* can turn it on too.
 - **Settings ▸ Your week shows what got done with your agents in a week or a month,** as a page
   and a picture to keep. The page has the pull requests merged, the tasks done and the hours
   your agents worked, each beside the period before; how many of those hours you typed nothing
