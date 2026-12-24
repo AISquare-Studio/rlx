@@ -259,7 +259,7 @@ PREFER_HELP = (
     "For most coders. Managers: the longest week; testers and reviewers: the soonest reset."
 )
 """Said of ``prefer``'s row: whose account it decides (``claude_accounts.agent_tier``)."""
-AUTO_PREFER_HELP = "Every role alike: the allowance that resets soonest is used first."
+AUTO_PREFER_HELP = "Every role alike: each coding agent uses first its account that resets soonest."
 """Said there instead while the row shows automatic usage management, which weighs no role."""
 PREFER_ROW = "accounts-prefer-row"
 

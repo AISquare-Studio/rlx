@@ -1405,10 +1405,11 @@ def order(
     """Set the priority order: it settles ties, and says which agent runs when you name none.
 
     A new agent starts on an account under `accounts.switch_at` (85% used unless you change
-    it), weighed by its plan, what is left of its week and the agent's role; this order settles
-    ties. With accounts of more than one agent, the first with room says which agent a launch
-    that names none runs (with `accounts.prefer`'s default). When no usage can be read, an agent
-    starts on the first of its own accounts.
+    it), weighed by its plan, what is left of its week and the agent's role, or, with Automatic
+    usage management ticked on the Accounts page, by the week that resets soonest; this order
+    settles ties. With accounts of more than one agent, the first with room says which agent a
+    launch that names none runs (with `accounts.prefer`'s default, or with that tick on). When
+    no usage can be read, an agent starts on the first of its own accounts.
     """
     try:
         arranged = accounts_service.reorder(refs)
