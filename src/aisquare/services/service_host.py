@@ -56,6 +56,11 @@ from typing import IO, TYPE_CHECKING, Any, Literal, Protocol
 from aisquare.core import atomic, experimental, instances, locking, paths, selfcli
 from aisquare.core.version import PRODUCT_NAME, release_name
 
+# At the top, though only a start needs it: ``rlx upgrade`` starts the service again once its
+# installer has replaced this package, with a release that may have no such module
+# (``services.lifecycle``'s docstring).
+from aisquare.services import agent_marks
+
 if TYPE_CHECKING:
     from aisquare.cli.ui.remote_control import RemoteController
     from aisquare.models import HeadroomSummary
@@ -1276,7 +1281,6 @@ def _spawn_service(command: Sequence[str], out: IO[bytes]) -> subprocess.Popen[b
     the person's (``agent_marks.persons_env``). The suite replaces this
     (``tests/conftest.py::no_real_service``): a real one outlives the test that started it."""
     from aisquare.core import spawn
-    from aisquare.services import agent_marks
 
     return subprocess.Popen(
         list(command),

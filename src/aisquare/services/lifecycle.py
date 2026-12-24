@@ -1884,7 +1884,7 @@ def upgrade(
     if plan.reason is not None:
         raise UpgradeRefused(plan.reason, plan.command)
     unkept = _keep_the_numbers(plan)
-    # Before the installer: nothing is imported after.
+    # Before the installer: nothing is imported after, by these or by what they call.
     from aisquare.services import app_entry, service_host, service_login, watch
 
     say = waiting or (lambda _line: None)
@@ -2181,24 +2181,47 @@ def _start_the_service_again(
     On that install's interpreter (``plan.route.facts.executable``, the one the version check
     asks), never this process's: the installer has replaced what this one runs. And only into
     a release that has the service, which that interpreter is asked first: a move back to
-    0.10.1 restarted into "No such command" (review of #32, #1717); it stays stopped, said."""
+    0.10.1 restarted into "No such command" (review of #32, #1717); it stays stopped, said.
+
+    A start that fails, whatever it raises, is said too, with what recovers from it
+    (:func:`_to_recover`), and ends nothing: the release is in place either way, and its hooks
+    and its report come after (RB1)."""
     command = [str(plan.route.facts.executable), "-P", "-m", "aisquare", "service"]
     asked = install_route.run_captured([*command, "--help"], timeout=VERSION_CHECK_TIMEOUT_SECONDS)
     release, stopped = version or "the release now installed", f"the {service_host.SERVICE}"
     if asked.error is not None:
-        return f"{stopped} stays stopped: {release} could not be asked ({asked.error})"
+        said = f"{stopped} stays stopped: {release} could not be asked ({asked.error})"
+        return said + _to_recover(plan, version)
     if asked.returncode != 0:
         return f"{stopped} stays stopped: {release} has no {service_host.SERVICE}"
     try:
         service = service_host.start_service(argv=[*command, "run"])
-    except service_host.ServiceError as exc:
-        said: str = service_host.not_started(str(exc), again=ran)
-        return said
+    except Exception as exc:
+        why = str(exc)
+        if not isinstance(exc, service_host.ServiceError):
+            why = f"{type(exc).__name__}: {why}"
+        failed: str = service_host.not_started(why, again=ran)
+        return failed + _to_recover(plan, version)
     if not ran:
         why = service_host.why_it_runs_now(by_default)
         on = f"on {service.version}"
         return f"the {service_host.SERVICE} runs now (pid {service.pid}), {on}, {why}"
     return f"the {service_host.SERVICE} runs again (pid {service.pid}), on {service.version}"
+
+
+def _to_recover(plan: UpgradePlan, version: str | None) -> str:
+    """How :func:`_start_the_service_again`'s line ends when the service does not run: the
+    commands that recover. The service's alone where the release that ran is still in place,
+    whose hooks nothing left behind; the hooks' too where it moved, or could not be told.
+    Nothing for a release with no service to start (:func:`lacks_the_service`)."""
+    if version is not None and lacks_the_service(version):
+        return ""
+    if version is not None and install_route.same_version(version, plan.current):
+        return prog.shell_advice(f"; to recover, run `{prog.words('service', 'start')}`")
+    return prog.shell_advice(
+        f"; to recover, run `{prog.words('service', 'start')}`, then "
+        f"`{prog.words('agents', 'refresh-hooks', '--recorded')}`"
+    )
 
 
 def _keep_the_numbers(plan: UpgradePlan) -> str | None:
