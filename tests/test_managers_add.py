@@ -346,6 +346,8 @@ def test_whoever_holds_a_task_finishes_it(pair: Pair) -> None:
     with store_session() as store:
         store.set_task_manager(task.id, "docs")
     team_service.finish_task(task.id, session_ref=pair.coder.session_id)
+    done = team_service.show_task(task.id)
+    assert (done.status, done.manager) == ("done", "docs")
 
 
 # --- whose a new task and a new agent are ---------------------------------------------------------
