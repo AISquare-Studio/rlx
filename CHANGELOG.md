@@ -40,13 +40,14 @@ again after you return: Changed, below, has the two commands.
   failed because the network was down used to wait at its prompt until you came. Now it reads
   *waits for the network*, and once rlx finds the agent's API again, looking at most every 30
   seconds, it types "The network is back. Continue where you left off." into it: once for each
-  failed turn, three times at most while no turn ends well, and never into a dialog or beside
-  your unsent text. After an outage a computer can go on remembering the API as not found, for
-  up to 75 minutes on a Mac, though your browser works. rlx says so and, on macOS and Windows,
-  offers *Flush DNS* in the command palette (`F1`) and in its menu bar or tray icon; macOS asks
-  for your password, and only a person can run it. `rlx doctor --live` looks for this too.
-  Behind a proxy, and for an agent that is not Claude Code, rlx cannot tell, so the agent is
-  left for you to retry. rlx's service does this, or the app where no service runs.
+  failed turn, three times at most while its turns keep failing less than an hour apart, and
+  never into a dialog or beside your unsent text. After an outage a computer can go on
+  remembering the API as not found, for up to 75 minutes on a Mac, though your browser works.
+  rlx says so and, on macOS and Windows, offers *Flush DNS* in the command palette (`F1`) and
+  in its menu bar or tray icon; macOS asks for your password, and only a person can run it.
+  `rlx doctor --live` looks for this too. Behind a proxy, and for an agent that is not Claude
+  Code, rlx cannot tell, so the agent is left for you to retry. rlx's service does this, or the
+  app where no service runs.
 - **rlx can set the order of your accounts itself, to use each week's allowance before it
   resets.** Tick *Automatic usage management* on the Accounts page; it is off until you do. A
   new agent you name no account for, or one that moves off a full account, then goes first to
