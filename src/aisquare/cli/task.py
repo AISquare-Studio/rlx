@@ -29,6 +29,7 @@ from aisquare.core.state import get_state
 from aisquare.core.store import BriefChangedError
 from aisquare.models import TaskStatus, TeamTask
 from aisquare.services import briefs as briefs_service
+from aisquare.services import managers as managers_service
 from aisquare.services import store_broker
 from aisquare.services import team as team_service
 from aisquare.services.managers import PROJECT_BOARD
@@ -311,6 +312,9 @@ def list_(
     table.add_column("#", no_wrap=True, justify="right")
     table.add_column("ID", no_wrap=True)
     table.add_column("STATUS", no_wrap=True)
+    several = managers_service.several_on(tasks[0].project_id)
+    if several:
+        table.add_column("MANAGER", no_wrap=True)
     table.add_column("CLAIMED BY", no_wrap=True)
     table.add_column("ROLE", no_wrap=True)
     table.add_column("TITLE")
@@ -319,6 +323,7 @@ def list_(
             f"#{task.number}" if task.number is not None else "",
             task.id,
             task.status,
+            *([managers_service.whose(task.manager)] if several else []),
             team_service.short_id(task.claimed_by) if task.claimed_by else "",
             task.role or "",
             task.title,
@@ -350,6 +355,8 @@ def show(ref: TaskRef, as_session: SessionRef = None) -> None:
     grid.add_row("id", task.id)
     grid.add_row("key", task.key)
     grid.add_row("status", task.status)
+    if task.manager is not None and managers_service.several_on(task.project_id):
+        grid.add_row("manager", managers_service.whose(task.manager))
     if task.needs:
         grid.add_row("needs", ", ".join(task.needs))
     if task.role:

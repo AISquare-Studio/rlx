@@ -265,6 +265,46 @@ def test_a_brief_that_sends_a_task_back_is_heard(board: str, who: str, pair: Pai
         assert _whose(task) == PROJECT_BOARD
 
 
+@pytest.mark.parametrize("named", [True, False])
+def test_a_tester_started_for_a_review_on_the_project_board_picks_it_up(
+    named: bool, pair: Pair
+) -> None:
+    task = _persons_task(pair)
+    team_service.claim_task(task.id)
+    team_service.review_task(task.id)
+    _in_window(pair, pair.docs, "fleet", "spawn", "tester", "--task", str(task.number))
+    [tester] = [one for one in pair.now().values() if one.task_id == task.id]
+    _hears_its_start(tester, pair.project, pair.monkeypatch)
+    assert (tester.manager, _whose(task)) == ("docs", "docs")
+    picked = team_service.next_task(
+        role="tester",
+        status="review",
+        session_ref=tester.session_id,
+        task_ref=task.id if named else None,
+    )
+    assert picked is not None and picked.id == task.id
+
+
+def test_news_that_is_no_managers_reaches_all_of_them_when_none_has_work(pair: Pair) -> None:
+    for label in ("coder-1", "coder-2"):
+        fleet_service.stop(pair.project, label)
+    task = _persons_task(pair)
+    pair.read_all()
+    with store_session() as store:
+        assert managers.at_work(store, pair.project.id) == ["manager", "docs"]
+    team_service.block_task(task.id, reason="no key")
+    assert sorted(pair.nudged()) == ["docs", "manager"]
+
+
+def test_the_last_board_stays_open_when_every_manager_is_stopped(pair: Pair) -> None:
+    for label in ("coder-1", "coder-2", "docs", "manager"):
+        fleet_service.stop(pair.project, label)
+    fleet_service.tend_managers()
+    assert len(managers.boards(pair.project)) == 1
+    fleet_service.tend_managers()
+    assert len(managers.boards(pair.project)) == 1
+
+
 # --- a closed board ----------------------------------------------------------------------------
 
 

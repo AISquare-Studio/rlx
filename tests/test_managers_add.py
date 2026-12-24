@@ -275,7 +275,7 @@ def test_one_manager_and_its_agents_leave_anothers_alone(
         inside.setenv("AISQUARE_FLEET_AGENT", before[who].id)
         code, said = _run(pair.project, inside, *command)
     assert code == 1, said
-    asks = "you are manager" if who == "manager" else "coder-1 is manager's"
+    asks = "you are 'manager'" if who == "manager" else "coder-1 belongs to 'manager'"
     assert "docs" in said and asks in said, "whose it is, and who asks"
     after = pair.now()
     assert {label: row.id for label, row in after.items()} == {
@@ -349,7 +349,7 @@ def test_no_command_is_limited_in_a_project_with_one_manager(
 def test_no_one_changes_anothers_task(act: Callable[[str, str], object], pair: Pair) -> None:
     task, _ = team_service.add_task("the guide", session_ref=pair.docs.session_id)
     for who in (pair.manager, pair.coder):
-        with pytest.raises(managers.NotYours, match="is docs's"):
+        with pytest.raises(managers.NotYours, match="belongs to 'docs'"):
             act(task.id, who.session_id or "")
     assert team_service.show_task(task.id, session_ref=pair.coder.session_id).status == "todo"
     team_service.claim_task(task.id, session_ref=pair.writer.session_id)
