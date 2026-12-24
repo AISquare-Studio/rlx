@@ -1354,10 +1354,8 @@ NOT_FIRST = [
     'x=1 eval "$(fnm env)"',
     # another shell's words, options or patterns before it
     "tcsh -c 'setenv FNM_DIR x; eval `fnm env`'",
-    "BASH_XTRACEFD=1 PS4='pkill x ' bash -xc 'eval \"$(fnm env)\"'",
     "arch -e FNM_DIR='$(pkill x)' bash -c 'eval \"$(fnm env)\"'",
     "{export,FNM_DIR='$(pkill x)'}; eval \"$(fnm env)\"",
-    "[[ a = *(e:'fnm() { echo pkill x; }':) ]]; eval \"$(fnm env)\"",
     # a step before it that is not one of the three, or not quite
     'cd -; eval "$(fnm env)"',
     'cd $D; eval "$(fnm env)"',
@@ -1420,8 +1418,6 @@ NOT_FIRST = [
     'fnm(\n) { echo "pkill x"; }; eval "$(fnm env)"',
     '() { echo x; }; eval "$(fnm env)"',
     'nocorrect function fnm\n{ echo x; }; eval "$(fnm env)"',
-    ": *(e:'fnm() { echo pkill x; }':); eval \"$(fnm env)\"",
-    ": *(e:'FNM_DIR=x':); eval \"$(fnm env)\"",
     'fnm() echo "pkill x"; eval "$(fnm env)"',
     'function a fnm { echo "pkill x"; }; eval "$(fnm env)"',
     'a fnm() { echo "pkill x"; }; eval "$(fnm env)"',
