@@ -99,10 +99,14 @@ WAKE_TEXTS = (WAKE_TEXT, LEGACY_WAKE_TEXT)
 """Every line that reads as the fleet's nudge (:func:`is_wake`): today's, and the one before."""
 
 
+_WAKES = re.compile(f"(?:{'|'.join(map(re.escape, WAKE_TEXTS))})+")
+
+
 def is_wake(prompt: str | None) -> bool:
     """Whether ``prompt`` is the fleet's nudge, today's or the one before (:data:`WAKE_TEXTS`),
-    its whitespace folded as the input box folds it."""
-    return prompt is not None and " ".join(prompt.split()) in WAKE_TEXTS
+    its whitespace folded as the input box folds it: once, or several times with nothing between
+    (two posts at the same moment each typed it, before 0.10.6; WK1)."""
+    return prompt is not None and _WAKES.fullmatch(" ".join(prompt.split())) is not None
 
 
 MAX_AGE = timedelta(minutes=30)

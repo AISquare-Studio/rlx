@@ -24667,12 +24667,20 @@ def _nudge_one(
             return False
         key = f"nudge:{session.id}"
         last = store.get_meta(key)
-        if last is not None and now - datetime.fromisoformat(last) < NUDGE_DEBOUNCE:
-            return False
-        if missed and last is not None and datetime.fromisoformat(last) > pending.now.created_at:
-            return False
-        if pending.scheduled and not _claim(store, key, last, now):
-            return False  # another process took this wake: the rlx service, asq or watch
+        woken = datetime.fromisoformat(last) if last is not None else None
+        if missed and woken is not None and woken > pending.now.created_at:
+            return False  # one was sent, or is held, since that news was written
+        if woken is not None and now - woken < NUDGE_DEBOUNCE:
+            # A wake was just taken. Until its prompt comes, that prompt will read this news:
+            # held, for the tickers to send if none does (they drop it once one has). After
+            # it, the turn's Stop reads it, and once that turn is over nothing will: this
+            # wake is due like any other (WK1).
+            prompted = session.prompted_at
+            if prompted is None or prompted < woken:
+                _hold(store, session, now)
+                return False
+            if session.state != "waiting" or session.last_seen_at <= prompted:
+                return False
         try:
             facts = pane.facts_or_raise()
         except TmuxError:
@@ -24685,14 +24693,34 @@ def _nudge_one(
         state, _ = _derive(manager, session, view, observed=True, now=now)
         if not _at_its_prompt(pane, manager, session, state, now):
             return False
-        deferred = f"{NUDGE_DEFERRED}{session.id}"
-        if _dialog_on_its_screen(pane, manager) is not None:
+        adapter = recorded_adapter(manager.agent)
+        reads_box = _input_box_of(adapter) is not None
+        quiet = settings().draft_quiet_seconds
+        server = pane.server()
+        # Ours in the box, sent with an Enter and never read as a person's draft: a line
+        # whose Enter was dropped, an older rlx's too, and the line typed there more than
+        # once by posts at the same moment (WK1).
+        ours = delivery.wakes_in_box(server, pane.pane_id, agent=manager.agent) if reads_box else ()
+        if (
+            _dialog_on_its_screen(pane, manager) is not None
+            or delivery.draft_guard(
+                server, pane.pane_id, ours=ours, quiet=quiet, claude_box=claude_box_of(adapter)
+            )
+            is not None
+        ):
             # A dialog on its screen, as `tell` asks: a picker the human left open (Claude
             # Code's /config, /resume, R25), its account prompt or a menu no reader names
             # (TL1), where the Enter after the line would answer it. Held back as a draft
-            # holds it back, and retried the same way.
-            if not store.get_meta(deferred):
-                store.set_meta(deferred, now.isoformat())
+            # or a person typing holds it back, and retried the same way. Asked before the
+            # wake is taken, so a retry that finds it still held writes nothing.
+            _hold(store, session, now)
+            return False
+        # Marked first, then taken, then typed, and unmarked once sent: a writer that loses
+        # the wake to another at the same moment, and one that dies before its Enter, leave
+        # the mark, and the tickers wake the manager unless a prompt has come by then (WK1:
+        # two posts each typed the line, and neither sent the two).
+        _hold(store, session, now)
+        if not _claim(store, key, last, now):
             return False
         # Typed as `tell` types a line (`PlacedPane.deliver_typed`): its Enter a key of its
         # own, so a Codex manager does not keep it unsent in its composer.
@@ -24701,37 +24729,35 @@ def _nudge_one(
             manager.label,
             press="press Enter in its pane",
             acked=delivery.prompted_since(store, session.id, now),
-            reads_box=_input_box_of(recorded_adapter(manager.agent)) is not None,
+            reads_box=reads_box,
             agent=manager.agent,
             what="the nudge",
-            guard=settings().draft_quiet_seconds,
+            guard=quiet,
             re_press=_NUDGE_RE_PRESS,
             last_wait=_NUDGE_LAST_WAIT,
             origin=prompt_origin.WAKE,
-            gap=_enter_gap(recorded_adapter(manager.agent)),
-            # An older rlx's nudge whose Enter was dropped before the upgrade is ours too:
-            # sent with an Enter, as today's is, never read as a person's draft (WK1).
-            ours=prompt_origin.WAKE_TEXTS,
+            gap=_enter_gap(adapter),
+            ours=ours,
             dialog=_dialog_reader(manager),
-            claude_box=claude_box_of(recorded_adapter(manager.agent)),
+            claude_box=claude_box_of(adapter),
         )
         if done.refused is not None:
-            if not store.get_meta(deferred):
-                store.set_meta(deferred, now.isoformat())
+            store.delete_meta(key, expected=now.isoformat())  # not sent: free to take again
             return False
-        store.set_meta(key, now.isoformat())
-        if store.get_meta(deferred):
-            store.set_meta(deferred, "")  # sent: nothing is held back any more
-        return done.told.typed == "yes"
+        sent = done.told.typed == "yes"
+        if sent:
+            store.set_meta(f"{NUDGE_DEFERRED}{session.id}", "")  # nothing is held any more
+        return sent
     except Exception:
         return False
 
 
 def _hold(store: ContextStore, session: TeamSession, now: datetime) -> None:
-    """Hold back a scheduled manager's nudge for routine news that is not due yet
-    (:data:`NUDGE_DEFERRED`), for :func:`retry_deferred_nudges` to send once it is. Written
-    when no mark is there, or the one there predates its last prompt, which read the news it
-    was for: a tick that finds it held still writes nothing."""
+    """Hold back a manager's nudge (:data:`NUDGE_DEFERRED`) for :func:`retry_deferred_nudges` to
+    send later: a scheduled one's routine news not due yet, a draft or a dialog in the way,
+    another writer's wake under way (WK1). Written when no mark is there, or the one there
+    predates its last prompt, which read the news it was for: a tick that finds it held still
+    writes nothing."""
     key = f"{NUDGE_DEFERRED}{session.id}"
     since = store.get_meta(key)
     prompted = session.prompted_at
@@ -24740,9 +24766,10 @@ def _hold(store: ContextStore, session: TeamSession, now: datetime) -> None:
 
 
 def _claim(store: ContextStore, key: str, last: str | None, now: datetime) -> bool:
-    """Take a scheduled manager's nudge (its debounce ``key``) before typing it, by compare and
-    set: of the tickers that send a held one (the rlx service, ``asq``, ``rlx watch``), the
-    one that takes it types it, and the others see it taken (#41)."""
+    """Take a manager's nudge (its debounce ``key``) before typing it, by compare and set: of
+    the writers that post at the same moment (WK1) and the tickers that send a held one (the
+    rlx service, ``asq``, ``rlx watch``, #41), the one that takes it types it. It is a time, so
+    one whose taker died is free again after :data:`NUDGE_DEBOUNCE`."""
     if last is None:
         return store.set_meta_once(key, now.isoformat())
     return store.compare_meta(key, last, now.isoformat())
