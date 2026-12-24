@@ -168,6 +168,12 @@ PROJECT_OF: dict[tuple[str, str], str] = {
         "the ones ``--project``, ``--group`` or ``--all`` named"
     ),
     ("cli/fleet.py", "attach"): _TARGET,
+    ("cli/fleet.py", "stop"): _TARGET,
+    ("cli/fleet.py", "show_conversation"): _TARGET,
+    ("services/fleet.py", "_open_board"): _FLEET_OP,
+    ("services/managers.py", "split_link"): (
+        "the project whose managers the split is between, whose board names the conversation"
+    ),
     ("services/fresh.py", "start_fresh"): (
         "the project being started fresh, as its plan read it from the store"
     ),

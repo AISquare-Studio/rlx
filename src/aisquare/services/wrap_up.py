@@ -257,14 +257,14 @@ def check(session_id: str) -> str:
             return "kept: its project is not registered"
         held = _on_screen(row, agents)
         if held is None:
-            return end(project, row, board, agents)
+            return _end_it(project, row, board, agents)
         said, passes = f"kept: {held[0]}", held[1]
         if not passes:
             return said
     return said
 
 
-def end(
+def _end_it(
     project: ProjectInfo, row: FleetAgent, board: ManagerBoard, agents: Sequence[FleetAgent]
 ) -> str:
     """Stop what is left of the manager's agents, then the manager, whose exit closes its board
@@ -332,7 +332,7 @@ class Ended(NamedTuple):
     tasks: tuple[tuple[int | None, str], ...]
     """The newest of them, by number and title."""
     session_id: str | None
-    """Its conversation (``services.conversation.read``)."""
+    """Its conversation (``services.conversation.read_conversation``)."""
     seq: int
     """The board line's number, by which a screen knows one a person has put away."""
 

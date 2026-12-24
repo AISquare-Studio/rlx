@@ -1870,11 +1870,12 @@ def _confirmation(
 
 
 def _how_it_ends(
-    utterance: str, *, label: str, agents: Collection[str], project: ProjectInfo, confirm: bool
+    utterance: str, *, label: str, left: fleet.Leaves | None, project: ProjectInfo, confirm: bool
 ) -> words.Ending:
     """Which way the owner has the manager ``label``, one of several, end: let it wrap up, or
-    stop it and its running ``agents`` now (MM0, C), as ``fleet stop`` asks it at a shell.
-    Raises until their own words choose, and nothing is done.
+    stop it and its running agents now (MM0, C), as ``fleet stop`` asks it at a shell where it
+    leaves agents or open tasks (``left``). Raises until their own words choose, and nothing is
+    done.
 
     Wrapping up ends nothing at once and can be taken back, so words that name the manager
     ask for it. Stopping now is only ever the answer to the question, which says who else
@@ -1882,6 +1883,7 @@ def _how_it_ends(
     chooses neither. The project's name and the role name no manager here: it has several.
     """
     key = f"{words.ENDING_ASKED}{label} [{project.id}]"
+    agents = left.agents if left is not None else ()
     heard = _heard(utterance)
     named = [start for start, _ in _stands(heard, label)]
     its = [start for name in agents for start, _ in _stands(heard, name)]
@@ -1898,11 +1900,10 @@ def _how_it_ends(
     if confirm and other is None and chosen is not None and (asked or named):
         return chosen
     captain_state.ask_pending(key, _wall(), ttl=CONFIRM_TTL_S)
-    count = f"{len(agents)} agent{'' if len(agents) == 1 else 's'}"
+    finish = "finish" if left is not None and left.wrapping else "wrap up"
     question = (
-        f"{label} has {count} running ({', '.join(agents)}). Let it wrap up first, or stop it "
-        "and them now?"
-        if agents
+        f"{left.said(label)}. Let it {finish} first, or stop it{' and them' if agents else ''} now?"
+        if left is not None
         else f"Let {label} wrap up?"
     )
     quoted = repr(utterance.strip()[:80]) if utterance.strip() else "(no words)"
@@ -2024,18 +2025,21 @@ def stop(
     confirm=true is taken only when ``utterance`` names the agent, its role or its project
     (T1d): "Stop it." names nothing, so it is refused and the captain asks first.
 
-    One of several managers whose agents run is not stopped before the owner chooses: ask them
-    the question the refusal gives, then call again with their answer as the utterance.
-    "Wrap up docs" lets it finish its work first.
+    One of several managers with agents running or tasks open is not stopped before the owner
+    chooses: ask them the question the refusal gives, then call again with their answer as the
+    utterance. "Wrap up docs" lets it finish its work first.
     """
 
     def run(target: ProjectInfo | None) -> Outcome:
-        agents = fleet.agents_left(target, label) if target is not None else None
-        asks = agents is not None and (agents or words.ending(utterance) == "wrap-up")
-        if target is not None and agents is not None and asks:
-            how = _how_it_ends(
-                utterance, label=label, agents=agents, project=target, confirm=confirm
+        left = fleet.leaves_agents(target, label) if target is not None else None
+        if target is not None and (
+            left is not None
+            or (
+                words.ending(utterance) == "wrap-up"
+                and fleet.agents_left(target, label) is not None
             )
+        ):
+            how = _how_it_ends(utterance, label=label, left=left, project=target, confirm=confirm)
             return _end_a_manager(target, label, how, force=force)
         if not confirm:
             raise Refused(

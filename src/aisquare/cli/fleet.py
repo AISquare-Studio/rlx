@@ -887,8 +887,8 @@ def stop(
         bool,
         typer.Option(
             "--now",
-            help="With one of several managers: stop its running agents with it. Without this, a "
-            "manager whose agents run is not stopped.",
+            help="With one of several managers: stop it and its running agents. Without this, a "
+            "manager with agents running or tasks open is not stopped.",
         ),
     ] = False,
     every: EveryAgent = False,
@@ -903,8 +903,9 @@ def stop(
     The board's `agent_exited` names who stopped it: --as SESSION, else the session of
     the fleet window you run it in, else `user`. A manager's own stop wakes no one.
 
-    One of several managers with agents running is not stopped alone: `fleet wrap-up`
-    lets it finish first, and --now stops it and them, their conversations kept.
+    One of several managers with agents running, or open tasks on its board, is not
+    stopped at once: `fleet wrap-up` lets it finish first, and --now stops it and its
+    agents, their conversations kept.
 
     With --all, every running agent in every project is stopped so, one line
     each by project, then a count; --managers stops the managers alone. It exits
@@ -924,7 +925,20 @@ def stop(
         if now:
             _stop_with_its_agents(target, label, actor=actor, force=force)
             return
-        fail(leaves, error="agents_running", ref=label)
+        wrap = project_service.fleet_command("wrap-up", target, label)
+        stop_now = project_service.fleet_command("stop", target, label, "--now")
+        them, theirs = ("it and them", "their") if leaves.agents else ("it", "its")
+        first = (
+            "It quits by itself once it is done."
+            if leaves.wrapping
+            else f"To let it finish first, `{wrap}`."
+        )
+        fail(
+            f"{leaves.said(label)}: nothing was stopped. {first} To stop {them} now, "
+            f"`{stop_now}`: {theirs} conversations are kept, and its open tasks stay on its board",
+            error="manager_has_work",
+            ref=label,
+        )
     try:
         receipt = fleet_service.stop(target, label, force=force, actor=actor)
     except fleet_service.FleetError as exc:
@@ -1818,7 +1832,7 @@ def _reap_finished(target: ProjectInfo | None, *, dry_run: bool) -> None:
 
 
 @app.command("conversation")
-def conversation(
+def show_conversation(
     ref: Annotated[str, typer.Argument(help="An agent's label, or the id of one of its sessions.")],
     before: Annotated[
         int | None,
@@ -1838,7 +1852,7 @@ def conversation(
 
     target = _project(project)
     try:
-        found = conversation_service.read(target, ref, before=before, limit=limit)
+        found = conversation_service.read_conversation(target, ref, before=before, limit=limit)
     except conversation_service.NoConversation as exc:
         fail(str(exc), error="not_found", ref=ref)
     page = found.page

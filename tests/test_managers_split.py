@@ -93,7 +93,9 @@ def test_a_split_gets_its_brief_and_a_link_to_the_conversation_as_it_was(
         more.write(_said("user", "now something else entirely") + "\n")
     link = managers.split_link(project, board)
     assert link is not None and f"--before {then}" in link
-    page = conversation.read(project, one.session_id or "", before=board.split_end).page
+    page = conversation.read_conversation(
+        project, one.session_id or "", before=board.split_end
+    ).page
     assert "the outline is agreed" in "\n".join(page.lines)
     assert "something else entirely" not in "\n".join(page.lines)
 
@@ -287,7 +289,7 @@ def test_only_a_conversation_of_this_project_is_read(
     assert code != 0 and "no conversation of manager is kept" in said
     other = project.model_copy(update={"id": "prj_other"})
     with pytest.raises(conversation.NoConversation, match="another project's"):
-        conversation.read(other, one.session_id or "")
+        conversation.read_conversation(other, one.session_id or "")
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")
@@ -298,4 +300,4 @@ def test_a_pipe_where_the_conversation_should_be_holds_nobody_up(
     kept.unlink()
     os.mkfifo(kept)
     with pytest.raises(conversation.NoConversation):
-        conversation.read(project, "manager")
+        conversation.read_conversation(project, "manager")

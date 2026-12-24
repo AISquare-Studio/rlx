@@ -2377,7 +2377,9 @@ def _tell_the_split(project: ProjectInfo, added: _Added, spawned_by: str) -> str
             board_id=board.board_id,
         )
     except Exception as exc:  # the manager is up all the same
-        return f"{whose} could not be told of the split ({exc}): tell it {hand}"
+        return f"{whose} could not be told of the split ({exc}): tell it that this part is " + (
+            f"{board.name}'s now"
+        )
     return f"{whose} is told that this part is {board.name}'s now" + (
         ", and asked to send it what it needs to know" if added.waits else ""
     )
@@ -15782,8 +15784,8 @@ def refuse_manager(project: ProjectInfo, name: str, session_ref: str | None = No
         boards = [one.name for one in store.manager_boards(project.id)]
         if len(boards) < 2:
             raise FleetError(
-                f"{_name(project)} has one manager: leave --manager out, and it and its agents "
-                "are all there is to it"
+                f"{_name(project)} has one manager: pause or resume the project, and it and its "
+                "agents go with it"
             )
         if name not in boards:
             raise FleetError(
@@ -15806,20 +15808,43 @@ def agents_left(project: ProjectInfo, label: str) -> tuple[str, ...] | None:
         return tuple(one.label for one in _running_agents(store, project, label))
 
 
-def leaves_agents(project: ProjectInfo, label: str) -> str | None:
-    """What a stop of ``label`` would leave without a manager, and the two ways to end it
-    instead, as commands (MM0, C); ``None`` where there is nothing to ask (:func:`agents_left`),
-    or none of its agents runs."""
+class Leaves(NamedTuple):
+    """What a stop of one of several managers now would leave behind it (:func:`leaves_agents`)."""
+
+    agents: tuple[str, ...]
+    """Its running agents, by label."""
+    tasks: int
+    """How many tasks on its board are open."""
+    wrapping: bool
+    """It is wrapping up already."""
+
+    def said(self, name: str) -> str:
+        """``docs has 1 agent running (coder-2) and 2 open tasks``."""
+        count, tasks = len(self.agents), self.tasks
+        has = [
+            f"{count} agent{'' if count == 1 else 's'} running ({', '.join(self.agents)})"
+            if count
+            else "",
+            f"{tasks} open task{'' if tasks == 1 else 's'}" if tasks else "",
+        ]
+        wraps = "is wrapping up, and " if self.wrapping else ""
+        return f"{name} {wraps}has {' and '.join(filter(None, has))}"
+
+
+def leaves_agents(project: ProjectInfo, label: str) -> Leaves | None:
+    """What a stop of ``label`` would leave without its manager: its running agents, and the open
+    tasks of its board, so that a person is asked first whether it wraps up or stops now (MM0,
+    C). ``None`` where there is nothing to ask: it has neither, or is no manager of several that
+    could be ended (:func:`agents_left`)."""
     agents = agents_left(project, label)
-    if not agents:
+    if agents is None:
         return None
-    count = f"{len(agents)} agent{'s' if len(agents) > 1 else ''}"
-    return (
-        f"{label} has {count} running ({', '.join(agents)}): nothing was stopped. To let it "
-        f"finish first, `{project_service.fleet_command('wrap-up', project, label)}`. To stop it "
-        f"and them now, `{project_service.fleet_command('stop', project, label, '--now')}`: their "
-        "conversations are kept, and its open tasks stay on its board"
-    )
+    with store_session() as store:
+        tasks = managers.open_tasks_in(store, project.id).get(label, 0)
+        boards = store.manager_boards(project.id)
+    if not agents and not tasks:
+        return None
+    return Leaves(agents, tasks, any(b.name == label and b.wrapping_since for b in boards))
 
 
 def _end_store_ended(

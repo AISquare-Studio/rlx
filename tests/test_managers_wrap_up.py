@@ -417,6 +417,39 @@ def test_a_stop_of_a_manager_with_agents_running_says_the_two_ways(
     assert pair.now()["docs"].paused_at is not None
 
 
+def test_a_stop_of_a_manager_with_open_tasks_alone_says_the_two_ways(
+    pair: Pair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fleet_service.stop(pair.project, "coder-2")
+    task, _ = team_service.add_task("chapter 3", session_ref=pair.docs.session_id)
+    team_service.add_task("the other's", session_ref=pair.now()["manager"].session_id)
+    code, said = _run(pair.project, monkeypatch, "fleet", "stop", "docs")
+    assert code != 0 and "docs has 1 open task: nothing was stopped" in said, said
+    assert "To stop it now" in said and "fleet wrap-up" in said
+    fleet_service.wrap_up(pair.project, "docs", said_by_a_person=True)
+    code, said = _run(pair.project, monkeypatch, "fleet", "stop", "docs")
+    assert code != 0 and "docs is wrapping up, and has 1 open task" in said, said
+    assert "fleet wrap-up" not in said and "quits by itself once it is done" in said
+    assert pair.now()["docs"].ended_at is None
+    code, said = _run(pair.project, monkeypatch, "fleet", "stop", "docs", "--now")
+    assert code == 0 and pair.now()["docs"].ended_at is not None, said
+    with store_session() as store:
+        left = store.get_task(task.id)
+    assert left is not None and (left.status, left.manager) == ("todo", "docs")
+
+
+def test_a_manager_with_neither_agents_nor_open_tasks_stops_as_ever(
+    pair: Pair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fleet_service.stop(pair.project, "coder-2")
+    task, _ = team_service.add_task("chapter 3", session_ref=pair.docs.session_id)
+    team_service.finish_task(task.id, session_ref=pair.docs.session_id)
+    team_service.add_task("the other's", session_ref=pair.now()["manager"].session_id)
+    assert fleet_service.leaves_agents(pair.project, "docs") is None
+    code, said = _run(pair.project, monkeypatch, "fleet", "stop", "docs")
+    assert code == 0 and pair.now()["docs"].ended_at is not None, said
+
+
 def test_stop_now_stops_it_and_its_agents_and_leaves_its_tasks_on_its_board(
     pair: Pair, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -521,6 +554,17 @@ def test_the_owners_answer_stops_it_and_its_agents(pair: Pair) -> None:
     now = pair.now()
     assert now["docs"].ended_at is not None and now["coder-2"].ended_at is not None
     assert now["manager"].ended_at is None and now["coder-1"].ended_at is None
+
+
+def test_the_captain_asks_too_where_only_tasks_are_open(pair: Pair) -> None:
+    fleet_service.stop(pair.project, "coder-2")
+    team_service.add_task("chapter 3", session_ref=pair.docs.session_id)
+    with pytest.raises(Refused) as asked:
+        _captain_stops(pair, "stop docs")
+    assert str(asked.value) == ("docs has 1 open task. Let it wrap up first, or stop it now?")
+    assert pair.now()["docs"].ended_at is None and not _is_wrapping(pair)
+    _captain_stops(pair, "stop it now")
+    assert pair.now()["docs"].ended_at is not None
 
 
 @pytest.mark.parametrize("asked", [True, False])

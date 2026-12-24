@@ -87,7 +87,7 @@ def length(session: TeamSession, row: FleetAgent | None) -> int | None:
         return None
 
 
-def read(
+def read_conversation(
     project: ProjectInfo, ref: str, *, before: int | None = None, limit: int = LIMIT
 ) -> Conversation:
     """The newest ``limit`` turns of the conversation ``ref`` names, or those before ``before``:

@@ -94,6 +94,8 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "adopt",
             "manager-policy",
             "peek",
+            "wrap-up",
+            "conversation",
         )
     ),
     ("code", "find"),
@@ -119,6 +121,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("hook", "stop-failure"),
     ("hook", "hand-over"),
     ("hook", "auto-stop"),
+    ("hook", "wrap-up"),
     ("project", "group", "parent"),
     ("project", "group", "route"),
     ("project", "group", "cap"),

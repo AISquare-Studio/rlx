@@ -126,6 +126,9 @@ ALLOWED: dict[str, str] = {
         " wraps it"
     ),
     "core/harness.py::_lane_rule": "agent: the role cycle an agent reads",
+    "services/fleet.py::_tell_the_split": "agent: what a manager that was split is told to do",
+    "services/managers.py::split_link": "agent: where a new manager reads the old conversation",
+    "services/wrap_up.py::what_it_means": "agent: what a manager that wraps up is to do",
     "core/harness.py::role_cycle": "agent: the role cycle an agent reads",
     "core/harness.py::_role_cycle_core": "agent: the role cycle an agent reads",
     "core/harness.py::_ui_start": "agent: the start pack an agent reads",
