@@ -2222,7 +2222,7 @@ def _which_manager(
             if MANAGER_LABEL not in names and len(names) > 1:
                 raise FleetError(
                     f"{_name(project)} has {len(names)} managers — name the one to start"
-                    + prog.shell_advice(f": `--label` {', '.join(names)}")
+                    + prog.shell_advice(f": `--label` {', '.join(known)}")
                 )
             name = MANAGER_LABEL if MANAGER_LABEL in names or not names else names[0]
         if name not in known:
