@@ -162,9 +162,9 @@ class ConversationScreen(ModalScreen[None]):
                 yield Button("Close", id="conversation-close", variant="primary")
 
     def on_mount(self) -> None:
-        self._read()
+        self._ask_for_a_page()
 
-    def _read(self) -> None:
+    def _ask_for_a_page(self) -> None:
         if self._reading:
             return
         self._reading = True
@@ -210,7 +210,7 @@ class ConversationScreen(ModalScreen[None]):
     @on(Button.Pressed, "#conversation-older")
     def action_older(self) -> None:
         if self._before is not None:
-            self._read()
+            self._ask_for_a_page()
 
     @on(Button.Pressed, "#conversation-close")
     def action_close(self) -> None:
