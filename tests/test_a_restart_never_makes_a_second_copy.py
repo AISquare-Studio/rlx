@@ -34,6 +34,7 @@ from aisquare.cli.ui.views import fleet_bulk
 from aisquare.core import launch_seal, orchestrator
 from aisquare.core import tmux as tmux_core
 from aisquare.core.store import store_session
+from aisquare.core.tmux import TmuxError
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import (
     come_back,
@@ -132,6 +133,14 @@ def _windows(tmux: FakeTmux, conversation: str) -> list[str]:
     ]
 
 
+def _session_of(tmux: FakeTmux, row: FleetAgent) -> str:
+    """The tmux session that holds ``row``'s window."""
+    [name] = [
+        name for name, held in tmux.sessions.items() if row.pane_id in {w.pane_id for w in held}
+    ]
+    return name
+
+
 def _one_copy(tmux: FakeTmux, project: ProjectInfo, was: FleetAgent) -> FleetAgent:
     """The one live agent on ``was``'s conversation: under its own label, in one window."""
     assert was.session_id is not None
@@ -185,6 +194,7 @@ def test_two_restarts_of_one_agent_bring_back_one(
 
     back = _one_copy(tmux, project, dead)
     assert back.id == came[0].started.id == refused.value.live.id
+    assert len(tmux.spawned) == (2 if when == EARLY else 3), "seen early, it opens no window"
     said = str(refused.value)
     assert said.startswith(f"{LABEL} is already back ({back.id}, started "), said
     assert " s ago)" in said and "no second copy" in said
@@ -377,6 +387,93 @@ def test_a_second_restart_in_the_gap_of_a_running_agents_restart(
         held = store.get_task(task.id)
     assert held is not None and (held.status, held.claimed_by) == ("doing", agent.session_id)
     assert _events(project, "agent_exited") == [] and nudges == []
+
+
+@pytest.mark.parametrize("how", ["restart", "move", "limit"])
+def test_two_starts_that_make_the_projects_session_at_once_leave_the_task_with_the_first(
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    nudges: list[str],
+    how: str,
+) -> None:
+    """The project's only agent, stopped, takes its tmux session with it: two starts then make
+    the next one at the same moment, and tmux refuses the second its name. It gave the task
+    back and called the agent that runs an exit, and a second agent could take the task."""
+    _two_slots_with_usage(monkeypatch, work=95, personal=10)
+    agent = _agent(project, tmp_path, account="2")
+    task = _add_task(project, "merge the queue")
+    team_service.claim_task(task.id, session_ref=agent.session_id or "")
+    came = _meanwhile(monkeypatch, "open_window", lambda: _restart(project))
+
+    if how == "limit":
+        hooks.hand_over(agent.session_id or "", reason="session limit")
+        assert _events(project, "handover_failed") == []
+    else:
+        with pytest.raises(fleet_service.AlreadyBack):
+            _restart(project) if how == "restart" else fleet_service.switch(project, LABEL, to="3")
+
+    back = _one_copy(tmux, project, agent)
+    assert back.id == came[0].started.id
+    with store_session() as store:
+        held = store.get_task(task.id)
+    assert held is not None and (held.status, held.claimed_by) == ("doing", agent.session_id)
+    assert _events(project, "agent_exited") == [] and nudges == []
+    lost = [start for start in _starts(tmux) if start not in (agent.id, back.id)]
+    assert len(lost) == 1 and not launch_seal.recorded(lost[0])
+    assert list(tmux.sessions) == [_session_of(tmux, back)], "the session it made is gone again"
+
+
+def test_a_start_that_fails_with_nobody_back_still_gives_the_task_back(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = _agent(project, tmp_path)
+    task = _add_task(project, "merge the queue")
+    team_service.claim_task(task.id, session_ref=agent.session_id or "")
+
+    def no_room(*args: Any, **kwargs: Any) -> Any:
+        raise TmuxError("no space for a new window (fake)")
+
+    monkeypatch.setattr(fleet_service, "open_window", no_room)
+
+    with pytest.raises(fleet_service.FleetError, match="no space for a new window"):
+        _restart(project)
+
+    with store_session() as store:
+        held = store.get_task(task.id)
+    assert held is not None and (held.status, held.claimed_by) == ("todo", None)
+    assert _live(project) == [] and len(_events(project, "agent_exited")) == 1
+
+
+def test_two_new_agents_that_make_the_projects_session_at_once_are_both_found(
+    tmux: FakeTmux, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two agents of one project, not two copies: both run, the second in a session of its own,
+    and what reads, types into, joins and ends the project's agents finds both."""
+    came = _meanwhile(
+        monkeypatch,
+        "open_window",
+        lambda: fleet_service.spawn(project, "coder", label="one", worktree=False),
+    )
+
+    two = fleet_service.spawn(project, "coder", label="two", worktree=False).agent
+    one = came[0].agent
+
+    made = {_session_of(tmux, one), _session_of(tmux, two)}
+    assert len(made) == 2 and set(tmux.sessions) == made
+    listed = {status.agent.id: status.state for status in fleet_service.list_agents(project)}
+    assert set(listed) == {one.id, two.id} and not {"exited", "lost"} & set(listed.values())
+    for row in (one, two):
+        place = fleet_service.resolve_place(row)
+        assert isinstance(place, fleet_service.Placed) and place.pane.pane_id == row.pane_id
+    three = fleet_service.spawn(project, "coder", label="three", worktree=False).agent
+    assert _session_of(tmux, three) in made, "the next one joins"
+
+    fleet_service.stop(project, "two", force=True)
+    assert {row.label for row in _live(project)} == {"one", "three"}
+    fleet_service.shutdown(project, force=True)
+    assert _live(project) == [] and tmux.sessions == {}
 
 
 def test_the_task_of_a_running_agent_goes_back_when_the_one_in_the_gap_started_fresh(
@@ -713,6 +810,23 @@ def test_a_copy_that_may_still_run_is_never_taken_for_gone(
     assert isinstance(refused.value, fleet_service.AlreadyBack)
     assert _row(twin.id).ended_at is None
     assert len(tmux.spawned) == opened and tmux.killed == []
+
+
+def test_an_agent_a_hand_over_is_stopping_is_never_taken_for_gone(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """Its window is gone between the stop and its replacement: its row is the hand-over's to
+    end, and its claims wait for the one that is coming."""
+    agent = _agent(project, tmp_path)
+    assert agent.session_id is not None
+    with store_session() as store:
+        store.touch_session(agent.session_id, state=team_service.HANDOVER_STATE)
+    tmux.vanish(agent.pane_id)
+
+    with pytest.raises(fleet_service.AlreadyBack):
+        fleet_service._refuse_a_second_copy(project, "merge-2", agent.session_id)
+
+    assert _row(agent.id).ended_at is None
 
 
 def test_ending_a_copy_that_is_gone_keeps_the_task_of_the_agent_that_moves(
@@ -1052,6 +1166,30 @@ def test_rlxs_return_after_a_quit_counts_an_agent_resumed_by_hand_as_running(
     assert not stays and result.failed == [] and result.left == []
     assert len(result.running) == 1 and LABEL in result.running[0]
     assert _one_copy(tmux, project, waits).id == came[0].started.id
+
+
+def test_rlxs_return_after_a_quit_leaves_a_copy_of_an_agent_that_runs(
+    tmux: FakeTmux, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """Its conversation is open under another label: left, saying where, and no failure that
+    the next start of rlx tries again."""
+    agent = _agent(project, tmp_path)
+    twin = _copy_of(project, agent, "merge-2")
+    fleet_service.pause_agent(project, "merge-2", agent_id=twin.id)
+    want = come_back.Kept(
+        agent_id=twin.id,
+        project_id=project.id,
+        label="merge-2",
+        role=twin.role,
+        at=_utcnow() - timedelta(minutes=1),
+    )
+    result = quit_choices.BroughtBack()
+
+    stays = quit_choices._bring_one_back(want, result)
+
+    assert not stays and result.failed == [] and result.running == []
+    [(who, why)] = result.left
+    assert "merge-2" in who and f"open in {LABEL} ({agent.id}" in why
 
 
 def test_the_other_callers_take_the_agent_that_is_back(

@@ -8544,7 +8544,14 @@ def _new_session_window(
         candidate = session if attempt == 1 else f"{session}-{attempt}"
         if srv.has_session(candidate):
             continue
-        return open_window(srv, candidate, config=config, notes=notes, create=True, **window)
+        try:
+            return open_window(srv, candidate, config=config, notes=notes, create=True, **window)
+        except TmuxError as exc:
+            # Taken since it was asked, by another start of this project: held as any other
+            # is. Two restarts of its only agent met so, and the second, failed rather than
+            # refused as already back, gave the task of the one that runs away (#1014).
+            if "duplicate session" not in str(exc):
+                raise
     raise TmuxError(
         f"tmux already holds sessions named {session} to {session}-{_SESSION_NAME_TRIES}, none "
         "of them one a launch record of this project names — end them, or rename this project"
