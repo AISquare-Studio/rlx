@@ -149,6 +149,11 @@ return: Changed, below, has the two commands.
   your PATH, rlx tells agents `aisquare …` instead. If your own Claude Code settings allow
   rlx's commands by name, such as `Bash(aisquare:*)`, add the same rule for `rlx`, or Claude
   Code may ask you about them.
+- **A project with no manager shows its first working agent on the Manager tab,** where the page
+  was empty but for a button. It is the agent's own view: you can type to it, scroll it, and
+  pause, stop or restart it there. *Start manager* stays in the row above it, and a manager you
+  start takes the tab at once. When the agent shown stops, the next one takes its place, and
+  what you were typing or pasting never goes to it.
 - **On a busy machine, a spawn you ask for says why it is held in plain words, and *Spawn
   anyway* starts it.** The Spawn dialog, an agent's *Restart* and *Resume*, Settings ▸ Fleet ▸
   *Restart all…* and both *Adopt* buttons read the machine again each time you press, where
@@ -223,6 +228,12 @@ return: Changed, below, has the two commands.
   a permission prompt or a question, a stop closes the window without typing, and says the
   agent's session-end note may be missing. rlx and its agents never type a message that starts
   with `!` into Claude Code or Kimi Code; what you type yourself in Remote is sent as written.
+- **Enter, typed at a manager that has just ended, no longer starts another one.** On the
+  Manager tab the keyboard moved to *Start manager* as the manager ended, so the Enter of your
+  sentence pressed it. And after you pressed *Start manager* yourself, no part of the app had
+  the keyboard, and the next `q` quit rlx. The keyboard now waits on the tabs, and is back in
+  the manager's pane once there is one. Tab still goes from the tabs to *Start manager*, so Tab
+  and then Enter starts one.
 - **Restarting an agent twice at about the same time no longer starts a second copy of it.**
   Two restarts that overlapped both went through, and the second came up as `merge-2` beside
   `merge`, both at work in the same conversation. rlx's own return of a killed agent, new in

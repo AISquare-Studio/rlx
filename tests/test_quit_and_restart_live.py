@@ -545,6 +545,12 @@ def test_resume_agents_pressed_during_a_restart_loses_nobody(
     slow the machine: on a slow runner it had brought everyone back before the dialog had read
     who was paused, and there was nothing left to refuse."""
     monkeypatch.setattr(login_session, "remote_session", lambda: False)
+    wanted = (
+        "the restart of every agent is still running — wait for that first"
+        if restarted_by == "the app"
+        else "could not resume the agents: rlx is already stopping or restarting the agents: "
+        "wait until it's done."
+    )
     menu_bar: list[subprocess.Popen[str]] = []
     pressed = threading.Event()
     pause = fleet_service.pause_agent
@@ -585,7 +591,8 @@ def test_resume_agents_pressed_during_a_restart_loses_nobody(
                 button = confirm()
                 assert button is not None, "the dialog offers the paused agent"
                 button.press()
-            await settle_until(app, lambda: told, group="nothing-runs-here", timeout=60)
+            # Not the first said: the agent on the Manager tab (NM1) says why it stopped.
+            await settle_until(app, lambda: wanted in told, group="nothing-runs-here", timeout=60)
             refused = list(told)
             pressed.set()
             for child in menu_bar:
@@ -611,12 +618,7 @@ def test_resume_agents_pressed_during_a_restart_loses_nobody(
         out, err = child.communicate(timeout=120)
         assert child.returncode == 0, (out, err)
 
-    assert refused[:1] == [
-        "the restart of every agent is still running — wait for that first"
-        if restarted_by == "the app"
-        else "could not resume the agents: rlx is already stopping or restarting the agents: "
-        "wait until it's done."
-    ]
+    assert wanted in refused, refused
     _everyone_is_up_once_and_at_home(team)
 
 

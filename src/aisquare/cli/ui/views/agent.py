@@ -48,6 +48,7 @@ from rich.text import Text
 from textual import on
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
+from textual.dom import DOMNode
 from textual.message import Message
 from textual.timer import Timer
 from textual.widget import Widget
@@ -547,6 +548,19 @@ def moving(app: App[Any], agent: FleetAgent) -> bool:
     return any(worker.group == group and not worker.is_finished for worker in app.workers)
 
 
+def open_view(root: DOMNode, agent_id: str) -> AgentView | None:
+    """The view of agent ``agent_id``'s row open at ``root`` or under it: the one on screen when
+    there are two, as while a project with no manager shows an agent whose own view is open
+    behind it (``views.project.ManagerTab.beside``). The press greys the buttons the person
+    sees."""
+    views = [
+        view
+        for view in (root, *root.query(AgentView))
+        if isinstance(view, AgentView) and view.status.agent.id == agent_id
+    ]
+    return next((view for view in views if view.is_on_screen), next(iter(views), None))
+
+
 def from_menu(
     app: App[Any], status: FleetAgentStatus, choice: str, offer: MoveOffer | None
 ) -> None:
@@ -558,7 +572,7 @@ def from_menu(
     calls nothing either way."""
     if choice not in (MOVE, WAIT):
         return
-    view = next((v for v in app.query(AgentView) if v.status.agent.id == status.agent.id), None)
+    view = open_view(app, status.agent.id)
     if view is not None:
         view.act(choice, offer)
         return
@@ -1197,6 +1211,12 @@ class AgentView(Vertical):
     @property
     def pane(self) -> TerminalPane:
         return self.query_one("#agent-pane", TerminalPane)
+
+    @property
+    def acting(self) -> bool:
+        """Whether its own restart, pause or move still runs: removed now, it would never hear
+        the answer, nor say it."""
+        return self._busy()
 
     def show_silence(self) -> None:
         """Silence mode (OA2) turned on or off: the info line's needs-you mark again."""
