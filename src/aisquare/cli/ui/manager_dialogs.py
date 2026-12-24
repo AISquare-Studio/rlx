@@ -255,8 +255,6 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
             why = f"There is a manager called {name}."
         elif not work:
             why = "Say what it works on: it starts from that."
-        else:
-            why = managers_service.name_refusal(name)
         if why is not None:
             self._say(why)
             return

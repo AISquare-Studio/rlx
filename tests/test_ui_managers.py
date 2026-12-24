@@ -7,6 +7,7 @@ says nothing changed there.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,6 +17,7 @@ import pytest
 from textual.pilot import Pilot
 from textual.widgets import Button, DataTable, Input, RadioButton, Select, Static, TextArea
 
+from aisquare.cli import watch as watch_mod
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.busy_hold import BusyHoldScreen
@@ -772,6 +774,31 @@ def test_a_name_typed_by_hand_is_kept_and_one_in_use_is_refused() -> None:
 
 
 @pytest.mark.usefixtures("shop")
+def test_a_closed_managers_name_is_asked_of_the_service_and_its_refusal_is_said() -> None:
+    """One called ``manager`` that was closed can come back; whether it can is the core's word."""
+
+    async def act(pilot: Pilot[None]) -> None:
+        screen = pilot.app.screen
+        screen.query_one("#add-manager-name", Input).value = "manager"
+        await pilot.pause()
+        screen.query_one("#add-manager-work", TextArea).insert("the parser")
+        await pilot.pause()
+        await pilot.click("#add-manager-submit")
+        status = screen.query_one("#add-manager-status", Static)
+        await until(pilot, lambda: "means something else" in str(status.render()))
+        await pilot.press("escape")
+
+    asked: list[str] = []
+
+    def add(new: NewManager, press: fleet_service.PersonsPress) -> fleet_service.SpawnReceipt:
+        asked.append(new.name)
+        raise fleet_service.FleetError("'manager' means something else to rlx")
+
+    assert answers(AddManagerScreen("shop", SEATS, add), act) == [None]
+    assert asked == ["manager"]
+
+
+@pytest.mark.usefixtures("shop")
 @pytest.mark.parametrize(
     ("press", "answer"),
     [("#stop-wrap-up", "wrap-up"), ("#stop-now", "stop-now"), ("#stop-manager-cancel", None)],
@@ -1048,6 +1075,31 @@ def test_a_conversation_that_is_not_kept_says_so() -> None:
         await until(pilot, lambda: "no agent and no session here" in str(text.render()))
 
     run(go)
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("seats", [SEATS, SEATS[:1]], ids=["several", "one"])
+def test_board_w_says_whose_each_task_is_with_several_managers(
+    seats: Sequence[ManagerSeat], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_boards(seats)
+    add_task("docs", title="write the guide")
+    add_task(PROJECT_BOARD, title="prices in cents")
+    with store_session() as store:
+        project = store.get_project(PID)
+    assert project is not None
+
+    async def go() -> list[str]:
+        app = watch_mod._build_app_class(interval=3600.0, project=project)()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            table = app.board.query_one("#tasks", DataTable)
+            return [str(table.get_row_at(row)[2]) for row in range(table.row_count)]
+
+    titles = asyncio.run(go())
+    whose = ("docs · ", "project board · ") if len(seats) > 1 else ("", "")
+    assert f"{whose[0]}write the guide" in titles, titles
+    assert f"{whose[1]}prices in cents" in titles, titles
 
 
 @pytest.mark.usefixtures("shop")

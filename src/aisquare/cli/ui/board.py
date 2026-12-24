@@ -125,6 +125,7 @@ from aisquare.models import (
     TeamTask,
 )
 from aisquare.services import claude_accounts as accounts_service
+from aisquare.services import managers as managers_service
 from aisquare.services import needs as needs_model
 from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
@@ -1140,6 +1141,7 @@ class BoardPanel(Vertical):
         self._wrapped_due = True
         """Whether the next refresh reads :attr:`_wrapped`, whatever its events say."""
         self.standalone = standalone
+        self._says_whose = False
         """Hosted by ``board -w``, not asq: no Manager tab to point at and no left pane to select
         an agent in, so a lane row or a count shows what it counts here (B1 #8, #10)."""
         self._events_by_id: dict[str, TeamEvent] = {}
@@ -1482,6 +1484,7 @@ class BoardPanel(Vertical):
         # Before the lines are drawn: a run's later lines say their task's number (BF4).
         self._heads.update(read.heads)
         self._heads.update((task.id, (task.number, task.title)) for task in tasks)
+        self._says_whose = self._several(project, tasks)
         self._archive_counts = dict(read.closed)
         self._closed_read = closed
         self._refresh_labels(sessions)
@@ -1497,6 +1500,17 @@ class BoardPanel(Vertical):
         self._read_project = project
         self._update_needs()
         self.post_message(self.Refreshed(project))
+
+    def _several(self, project: ProjectInfo, tasks: Sequence[TeamTask]) -> bool:
+        """Whether ``board -w`` says whose each task is: with several managers, all of whose
+        tasks it lists. In the app each manager has a board of its own. Nothing is asked where
+        no task names a manager."""
+        if not self.standalone or not any(task.manager for task in tasks):
+            return False
+        try:
+            return managers_service.several_on(project.id)
+        except Exception:  # briefly unavailable: as the last frame said it
+            return self._says_whose
 
     def _whose(self) -> dict[str, Any]:
         """Which board a read asks for: nothing said is the one board of a one-manager project."""
@@ -1812,10 +1826,12 @@ class BoardPanel(Vertical):
                 waiting = task.status == "todo" and bool(unmet_needs(task, self._statuses))
                 holder = task.claimed_by
                 owner = (self._names.get(holder) or team_service.short_id(holder)) if holder else ""
+                whose = managers_service.whose(task.manager) if self._says_whose else ""
+                title = Text(f"{whose} · " if whose else "", "dim", no_wrap=True)
                 cells = [
                     _number_cell(task),
                     status_icon(task.status, waiting=waiting, styles=icon_styles),
-                    Text(task.title, no_wrap=True, overflow="ellipsis"),
+                    title.append(task.title, "not dim"),
                     Text(owner, style="dim", no_wrap=True, overflow="ellipsis"),
                     Text(team_service.age_text(task.updated_at, now), style="dim"),
                 ]
