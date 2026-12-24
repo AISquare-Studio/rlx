@@ -628,11 +628,36 @@ def test_a_paste_for_the_one_that_left_never_reaches_the_next(
         pasted = [call for call in tmux.input if call[0] in ("load-buffer", "paste-buffer")]
         assert not pasted and not tmux.sent()
         await pilot.click(beside(tab).pane, offset=(5, 5))
+        await pilot.press("f12")
+        assert isinstance(focused(app), Sidebar)
         post_terminal_input(app, bracketed_paste("ls"))
+        await settle(app)
+        assert ("paste-buffer", "%2") in [call[:2] for call in tmux.input], "the person's now"
+
+    drive(go, notifications=True)
+
+
+def test_opened_again_the_page_takes_a_paste_for_the_agent_it_shows(
+    script: Script, tmux: FakeTmux
+) -> None:
+    """The person came to this agent: from the sidebar a file dropped is its own again (#288)."""
+    script["prj_a"] = [agent("reviewer-1"), agent("coder-1", minute=2)]
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        tab = await open_project(pilot)
+        script["prj_a"] = [agent("coder-1", minute=2)]
+        await refreshed(app)
+        await settle(app)
+        assert label_of(tab) == "coder-1" and isinstance(focused(app), Sidebar)
+        await open_project(pilot, "prj_b")
+        await open_project(pilot)
+        tmux.input.clear()
+        post_terminal_input(app, bracketed_paste("/Users/me/a file.png"))
         await settle(app)
         assert ("paste-buffer", "%2") in [call[:2] for call in tmux.input]
 
-    drive(go, notifications=True)
+    drive(go)
 
 
 @pytest.mark.parametrize("meanwhile", ["nothing", "restarted", "stopped"])
@@ -834,6 +859,35 @@ def test_a_button_pressed_on_the_tab_leaves_the_keyboard_with_its_agent_or_on_th
         else:
             assert beside(tab).status.agent.id == "agt_a_again"
             assert focused(app) is beside(tab).pane and tmux.sent() == [("-H", "71")]
+
+    drive(go)
+
+
+def test_back_in_the_window_while_a_restart_runs_the_keyboard_waits_for_its_end(
+    script: Script, restart: threading.Event
+) -> None:
+    """Not into the pane of the agent being stopped, under the exit command typed there."""
+    new = agent("reviewer-1", minute=6)
+    row = new.agent.model_copy(update={"id": "agt_a_again", "pane_id": "%3"})
+    script["prj_a"] = [agent("reviewer-1")]
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        tab = await open_project(pilot)
+        view = beside(tab)
+        await pilot.click(view.query_one("#agent-restart", Button))
+        await until(app, lambda: view.acting)
+        for event in (events.AppBlur(), events.AppFocus()):
+            app.post_message(event)
+            await until(app, lambda: True)
+        assert view.acting and isinstance(focused(app), Tabs)
+        script["prj_a"] = [new.model_copy(update={"agent": row})]
+        restart.set()
+        await settle(app)
+        await refreshed(app)
+        await settle(app)
+        assert beside(tab).status.agent.id == "agt_a_again"
+        assert focused(app) is beside(tab).pane
 
     drive(go)
 

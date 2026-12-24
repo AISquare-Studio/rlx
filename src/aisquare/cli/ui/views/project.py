@@ -394,8 +394,6 @@ class ManagerTab(Vertical):
                 pane.server = TmuxServer(status.agent.tmux_socket).at(status.socket_at)
             pane.attach(wanted)
         tell_pane(pane, status)
-        if self.screen.focused in (button, resume):
-            self.screen.set_focus(pane)
         self._keyboard_back()
 
     # --- where the keyboard is ------------------------------------------------------------------
@@ -403,8 +401,9 @@ class ManagerTab(Vertical):
     # Whatever the tab shows next, the keyboard is in the pane of the agent shown, on the tabs,
     # or where the person put it. Never nowhere: the app's own keys are live there, and the next
     # ``q`` typed at an agent quits (#147). Textual moves it off a widget that is greyed (a
-    # Restart, a Pause, *Start manager*), hidden or removed: to a button beside it, hidden or
-    # not, else to nothing, from where the sidebar takes it as a dialog closes.
+    # Restart, a Pause, *Start manager*), hidden or removed: to a button beside it, greyed next
+    # or hidden with it (*Move*), else to nothing, from where the sidebar takes it as a dialog
+    # closes. Left with nobody from elsewhere, it is not this tab's to place.
 
     @property
     def _in_view(self) -> bool:
@@ -423,31 +422,17 @@ class ManagerTab(Vertical):
             # Another window is in front: Textual holds it nowhere until this one is again.
             if before is not None and not isinstance(before, Tabs):
                 self._waits_for = self._whose(before)
-        elif now is not None and not self._taken(before, now):
+        elif now is not None and (self not in now.ancestors or _displayed(now)):
             if before is not None or not isinstance(now, Tabs):  # else it was put back there
                 self._waits_for = None
             if isinstance(now, TerminalPane) and self in now.ancestors:
                 self.changed_hands = False
-        elif self._in_view:
+        elif self._in_view and (before is None or self in before.ancestors):
             whose = self._waits_for if before is None else self._whose(before)
             if now is None:
                 self._rest_keyboard(whose)
             else:  # not from in here: Textual still has ``now``'s Focus to send
                 self.call_next(self._keyboard_off, now, whose)
-
-    def _taken(self, before: Widget | None, now: Widget) -> bool:
-        """Whether Textual moved it to ``now``, and not the person or this tab: off a button that
-        was greyed or hidden to the next one, or to one hidden by now."""
-        if self not in now.ancestors:
-            return False
-        if not _displayed(now):
-            return True
-        return (
-            not isinstance(now, TerminalPane)
-            and before is not None
-            and self in before.ancestors
-            and not (before.focusable and _displayed(before))
-        )
 
     def _whose(self, widget: Widget) -> str | None:
         """The label of the agent ``widget`` of this tab is about; ``None`` for one elsewhere."""
@@ -488,7 +473,7 @@ class ManagerTab(Vertical):
     def _window_in_front(self, front: bool) -> None:
         """This window is in front again: Textual gave the keyboard back to the widget that had
         it, unless that one went meanwhile. The agent it waits for may have come meanwhile."""
-        if front and self.is_attached and self._in_view:
+        if front and self.is_attached and self._in_view and self._waits_for is not None:
             if self.screen.focused is None:
                 self._rest_keyboard(self._waits_for)
             self._keyboard_back()
@@ -504,8 +489,6 @@ class ManagerTab(Vertical):
     def on_show(self) -> None:
         """Opened, or gone back to: what it shows is what the person came to."""
         self.changed_hands = False
-        if self.screen.focused is None and self._in_view:
-            self._rest_keyboard(None)
 
     def on_hide(self) -> None:
         self._waits_for = None
