@@ -138,6 +138,22 @@ def test_turning_one_off_says_in_one_plain_line_what_that_means(key: str) -> Non
     assert set(settings_service.TURNED_OFF) == {f"fleet.{each}" for each in SWITCHES}
 
 
+@pytest.mark.parametrize("back", [("set", "true"), ("unset",)])
+@pytest.mark.parametrize("key", SWITCHES)
+def test_the_guard_back_on_says_who_gets_it_when(key: str, back: tuple[str, ...]) -> None:
+    """An agent started while it was off runs without it until it restarts; the other two
+    switches reach every agent at once."""
+    line = "Agents already running without it get it when they restart."
+    off = _run("config", "set", f"fleet.{key}", "false")
+    on = _run("config", back[0], f"fleet.{key}", *back[1:])
+    assert on.exit_code == 0, on.output
+    assert (line in " ".join(on.output.split())) is (key == "kill_guard")
+    assert line not in " ".join(off.output.split())
+    _run("config", "set", f"fleet.{key}", "false")
+    machine = _run("--json", "config", back[0], f"fleet.{key}", *back[1:])
+    assert machine.exit_code == 0 and line not in machine.output
+
+
 # --- the kill guard -----------------------------------------------------------------------------
 
 

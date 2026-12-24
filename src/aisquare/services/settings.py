@@ -525,6 +525,9 @@ TURNED_OFF = {
 }
 """What turning each of these switches off means, in one line."""
 
+KILL_GUARD_ON = "Agents already running without it get it when they restart."
+"""What turning the kill guard back on does not do by itself, in one line."""
+
 
 def what_it_changes(key: str, stored: str) -> str | None:
     """One line on what a change does, for a key whose name says less than it means:
@@ -535,9 +538,11 @@ def what_it_changes(key: str, stored: str) -> str | None:
     reason to read); ``fleet.busy_hold_minutes``, whatever it is set to, no longer makes an
     agent wait longer than 15 s on a busy machine (AD1): it sets how long a burst of new
     agents counts, so nobody sets 5 minutes to hold agents for 5; and each switch of
-    :data:`TURNED_OFF`, off. ``None`` for every other key."""
+    :data:`TURNED_OFF`, off, and the kill guard's, on. ``None`` for every other key."""
     if stored == "false" and key in TURNED_OFF:
         return TURNED_OFF[key]
+    if stored == "true" and key == KILL_GUARD:
+        return KILL_GUARD_ON
     if key == "capture.enabled" and stored == "false":
         return (
             "Prompts are no longer stored or spooled; turn metrics (no text), teammate "

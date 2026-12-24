@@ -168,9 +168,9 @@ AUTO_USAGE_WORKER = "accounts-auto-usage"
 as the file holds it and the line under it (``read_auto_usage``), off the UI thread."""
 AUTO_USAGE_LABEL = "Automatic usage management"
 AUTO_USAGE_TIP = (
-    "Spends first the allowance that resets soonest, so it is used rather than lost: the "
-    "account whose week resets next, unless its five hours are nearly used. Best with several "
-    "accounts whose weeks reset on different days."
+    "Spends first the allowance that resets soonest, so it is used rather than lost: each "
+    "coding agent's account whose week resets next, unless its five hours are nearly used. "
+    "Best with several accounts whose weeks reset on different days."
 )
 """The tick's tip (OA10)."""
 AUTO_ORDER_NOTE = (
@@ -186,7 +186,7 @@ AUTO_ORDER_NOTE_AGENTS = (
 """:data:`AUTO_ORDER_NOTE` where the table lists accounts of more than one agent: which one a
 launch that names none runs is the person's order's (``claude_accounts.agent_pick``)."""
 AUTO_ORDER_MOVE = (
-    "Automatic usage management is on, so rlx sets the order. Untick it to move an account."
+    "Automatic usage management is on, so rlx orders each agent's accounts. Untick it to move one."
 )
 """What *↑*/*↓* say while the tick is on: they move nothing."""
 ADOPT_LIST_WORKER = adopt_picker.ADOPT_LIST_WORKER

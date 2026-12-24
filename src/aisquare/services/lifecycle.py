@@ -777,6 +777,9 @@ class UpgradeReport:
     behind: bool = False
     """Whether :attr:`problem` is only that PyPI's index had not caught up with a release
     minutes old when the wait for it ended (:func:`_wait_for_pypi`): nothing failed here."""
+    service_left: str | None = None
+    """What there is to say of the service when a failed install left no rlx to start it again
+    with: the person starts it, after the command that brings rlx back."""
 
     @property
     def installed(self) -> bool:
@@ -1737,6 +1740,46 @@ def _lag_sleep(seconds: float) -> None:
     time.sleep(seconds)
 
 
+INSTALL_AGAIN_TRIES = 2
+INSTALL_AGAIN_SECONDS = 1.5
+"""How often, and how long after, the installer is run again when it stopped partway."""
+
+
+def _held_in(prefix: Path) -> frozenset[str]:
+    """The files of the install in ``prefix``, but Python's cache, which whatever runs from it
+    writes and replaces at any time."""
+    return frozenset(
+        os.path.join(folder, name)
+        for folder, _below, names in os.walk(prefix)
+        if os.path.basename(folder) != "__pycache__"
+        for name in names
+    )
+
+
+def _install_until_whole(
+    plan: UpgradePlan, run: Callable[[], int], *, say: Callable[[str], None]
+) -> int:
+    """``run`` (the installer), and again, at most :data:`INSTALL_AGAIN_TRIES` times, while it
+    fails with files of the old install gone; its last exit code.
+
+    uv removes the old install before it makes the new one, and stops with "Directory not empty"
+    when a hook or a status line an agent runs from it writes a cache file into a folder being
+    removed (UP1): rlx was then gone. The same command mends that. A failure that removed
+    nothing (no network, a version no index has: uv resolves first) left the release that runs
+    in place, and another run would only fail again. Told by the files, not by the version the
+    install reports: one that lost only some may still answer."""
+    held = _held_in(plan.route.facts.prefix)
+    code = run()
+    for tried in range(INSTALL_AGAIN_TRIES):
+        if code == 0 or held <= _held_in(plan.route.facts.prefix):
+            break
+        if not tried:
+            say("the install stopped partway, as it can while agents use rlx. Trying again")
+        _lag_sleep(INSTALL_AGAIN_SECONDS)
+        code = run()
+    return code
+
+
 def _pypi_may_trail(
     plan: UpgradePlan, ran: install_route.InstallRoute, version: str | None
 ) -> bool:
@@ -1875,9 +1918,10 @@ def upgrade(
     handed each step the home's move says as the new install's mover makes it (0.10.2.1): what
     it pauses and resumes, as a move with nothing to install says them (:func:`move_home_here`).
     ``waiting`` is handed what the run waits for, as it starts to: PyPI's index, over a release
-    minutes old (:func:`_wait_for_pypi`). ``noting`` is handed the one note a run ended by
-    Ctrl-C has, with no report to carry it: whether the rlx service runs again. Nothing after
-    the installer imports anything (see the module docstring); the version check and the hook
+    minutes old (:func:`_wait_for_pypi`), or an install to run again
+    (:func:`_install_until_whole`). ``noting`` is handed the one note a run ended by Ctrl-C
+    has, with no report to carry it: whether the rlx service runs again. Nothing after the
+    installer imports anything (see the module docstring); the version check and the hook
     refresh are the new install's own processes. A hook site that fails is reported and the
     rest still run.
     """
@@ -1887,12 +1931,17 @@ def upgrade(
     # Before the installer: nothing is imported after, by these or by what they call.
     from aisquare.services import app_entry, service_host, service_login, watch
 
+    prog.word()  # kept for the process, and read from PATH, where a failed install leaves none
     say = waiting or (lambda _line: None)
     service_ran = _stop_the_service(plan.command)
 
     def install() -> int:
         try:
-            return install_route.run_installer(plan.argv, env=plan.env, to_stderr=to_stderr)
+            return _install_until_whole(
+                plan,
+                lambda: install_route.run_installer(plan.argv, env=plan.env, to_stderr=to_stderr),
+                say=say,
+            )
         except KeyboardInterrupt:
             # Ctrl-C in uv's run ends the upgrade, not the service it stopped.
             if service_ran:
@@ -1925,12 +1974,14 @@ def upgrade(
             service_said = (
                 _start_the_service_again(service_host, plan, kept) if service_ran else None
             )
+            left = service_ran and kept is None and service_host.running_service() is None
             return UpgradeReport(
                 plan,
                 exit_code=code,
                 version=kept,
                 problem=f"{plan.argv[0]} exited {code}",
-                notes=tuple(note for note in (item_said, service_said) if note),
+                notes=tuple(note for note in (item_said, None if left else service_said) if note),
+                service_left=service_said if left else None,
             )
         # Only the tray's add failed, the release that runs kept: its home still moves.
         tray_problem = f"{plan.argv[0]} exited {code}"
