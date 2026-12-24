@@ -8,14 +8,13 @@ says nothing changed there.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from textual.pilot import Pilot
-from textual.widgets import Button, Input, RadioButton, Select, Static, TextArea
+from textual.widgets import Button, DataTable, Input, RadioButton, Select, Static, TextArea
 
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.board import BoardPanel
@@ -783,7 +782,8 @@ def test_stopping_a_manager_with_agents_answers_what_was_chosen(
     async def act(pilot: Pilot[None]) -> None:
         await pilot.click(press)
 
-    assert answers(StopManagerScreen(DOCS, agents=2, tasks=1), act) == [answer]
+    leaves = fleet_service.Leaves(("coder-1", "coder-2"), tasks=1, wrapping=False)
+    assert answers(StopManagerScreen("docs", leaves), act) == [answer]
 
 
 def test_one_that_wraps_up_already_is_offered_stop_now_alone() -> None:
@@ -793,8 +793,8 @@ def test_one_that_wraps_up_already_is_offered_stop_now_alone() -> None:
         assert screen.focused is not None and screen.focused.id == "stop-manager-cancel"
         await pilot.click("#stop-now")
 
-    wraps = replace(DOCS, wrapping_up=True)
-    assert answers(StopManagerScreen(wraps, agents=2, tasks=1), act) == ["stop-now"]
+    leaves = fleet_service.Leaves(("coder-1", "coder-2"), tasks=1, wrapping=True)
+    assert answers(StopManagerScreen("docs", leaves), act) == ["stop-now"]
 
 
 async def press_stop(pilot: Pilot[None], label: str, screen: type[Any]) -> FleetApp:
@@ -970,12 +970,15 @@ def test_a_manager_that_has_wrapped_up_leaves_one_line_until_it_is_hidden(
         assert await pilot.click("#wrapped-hide")
         await pilot.pause()
         assert line_of(board) == said, "the one before it"
-        board.query_one("#wrapped-hide", Button).focus()
-        await pilot.pause(0.3)  # Textual's button takes no second press while it shows the first
-        await pilot.press("enter")
+        focused = board.query_one("#tasks", DataTable)
+        focused.focus()  # as every key of the board, from anywhere in it
+        await pilot.press("h")
         await pilot.pause()
         assert line_of(board) is None
-        assert pilot.app.focused is not None and pilot.app.focused.display
+        assert pilot.app.focused is focused, "the keyboard stays put"
+        await pilot.press("h", "e")
+        await pilot.pause()
+        assert board.is_on_screen and pilot.app.screen is board.screen, "no line: no key of it"
         board.start_over()
         await pilot.pause()
         assert line_of(board) is None, "read again, it is still hidden"
@@ -1003,20 +1006,22 @@ def test_its_conversation_is_read_a_page_at_a_time_and_the_text_stays_still(
         page = Page([f"{which} {n}" for n in range(60)], None if before else "900", not before)
         return Conversation(ref, "docs", page)
 
-    monkeypatch.setattr("aisquare.services.conversation.read", read)
+    monkeypatch.setattr("aisquare.services.conversation.read_conversation", read)
 
     async def go(pilot: Pilot[None]) -> None:
         board = await open_board(pilot)
         wrapped_up("docs")
         board.refresh_data()
         await pilot.pause()
-        await pilot.click("#wrapped-read")
+        board.query_one("#tasks", DataTable).focus()
+        await pilot.press("e")
         await until(pilot, lambda: isinstance(pilot.app.screen, ConversationScreen))
         screen = pilot.app.screen
         older = screen.query_one("#conversation-older", Button)
         pages = screen.query_one("#conversation-pages")
         await until(pilot, lambda: not older.disabled and pages.scroll_y > 0)
         assert pages.scroll_y == pages.max_scroll_y, "it opens on the end"
+        pages.scroll_to(y=10, animate=False, immediate=True)
         from_end = pages.max_scroll_y - pages.scroll_y
         await pilot.press("o")
         await until(pilot, lambda: len(asked) == 2 and pages.virtual_size.height == 120)

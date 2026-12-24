@@ -301,7 +301,6 @@ from aisquare.services import (
 from aisquare.services import fleet as fleet_service
 from aisquare.services import fresh as fresh_service
 from aisquare.services import lifecycle as lifecycle_service
-from aisquare.services import managers as managers_service
 from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
 from aisquare.services import updates as updates_service
@@ -475,12 +474,14 @@ ServiceStart = Callable[[], service_host.AtStart]
 """What asq's start asks to start rlx's service when it is meant to run: ``service_host.
 start_when_meant`` in production, never in an app a test builds unless the test passes one."""
 STOPPING_TOAST_CAP = 600.0
-MANAGER_WORKER = "a-manager"
-"""What a person asked of one of a project's several managers: its wrap-up, or its stop."""
-_Answer = TypeVar("_Answer")
 """Seconds a stop made with no dialog keeps its ``stopping …`` toast at most: it is taken
 down when the stop answers (``FleetApp._stopped_at_once``); this only bounds a toast whose
 answer never comes."""
+MANAGER_WORKER = "a-manager"
+"""What a person asked of one of a project's several managers: its wrap-up, or its stop."""
+MANAGER_LOOK_WORKER = "a-managers-rest"
+"""What a manager still has, before the question its Stop asks."""
+_Answer = TypeVar("_Answer")
 TOAST_PLACES = 3
 """The places a refusal's toast names before it counts the rest: at 80x24 a longer list
 pushed the toast's title and what to do off the screen."""
@@ -492,6 +493,15 @@ dialog opens again on what the run found (``FleetApp._project_freshened``)."""
 def _fresh_group(project_id: str) -> str:
     """The worker group of a project's Start fresh: one run of it at a time."""
     return f"{PROJECT_FRESH_WORKER}:{project_id}"
+
+
+@dataclass(frozen=True)
+class _ManagerAsk:
+    """What waits for the answer of a worker ``FleetApp._of_a_manager`` started."""
+
+    then: Callable[[Any], None]
+    refused: str
+    toast: Notification | None
 
 
 @dataclass(frozen=True)
@@ -2121,6 +2131,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         :attr:`always_show_project_path` is, and again when the Stop dialog saves *Don't ask
         again*, which posts the same ``UiSettingsChanged``."""
         self._quick_stops: dict[Worker[Any], tuple[FleetAgent, Notification]] = {}
+        self._manager_asks: dict[Worker[Any], _ManagerAsk] = {}
+        """What :meth:`_of_a_manager` started and waits for."""
         self._menu_actions: dict[Worker[Any], FleetAgent] = {}
         """Each pause or restart an agent's menu started here, with no view of it open, and
         the row it acts on (:meth:`_menu_start`)."""
@@ -3629,6 +3641,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if event.worker.name in (PAUSE_WORKER, RESTART_WORKER):
             self._menu_action_answered(event)
             return
+        if event.worker in self._manager_asks:
+            self._manager_answered(event)
+            return
         if event.worker.name == FLEET_WORKER:
             self._fleet_read(event)
             return
@@ -3988,33 +4003,35 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def _of_a_manager(
         self,
+        worker: str,
         ask: Callable[[], _Answer],
         then: Callable[[_Answer], None],
         refused: str,
         doing: str | None = None,
     ) -> None:
-        """``ask`` the service off the UI thread, ``then`` say what it answered. A refusal is a
-        warning titled ``refused``; ``doing`` is on screen for as long as it takes."""
+        """``ask`` the service in the thread worker ``worker``, which Update and Quit wait for
+        by that name, ``then`` say what it answered. A refusal is a warning titled ``refused``;
+        ``doing`` is on screen for as long as it takes."""
         toast = Notification(doing, timeout=STOPPING_TOAST_CAP) if doing is not None else None
         if toast is not None:
             self.post_message(Notify(toast))
+        running = self.run_worker(ask, name=worker, group=worker, thread=True, exit_on_error=False)
+        self._manager_asks[running] = _ManagerAsk(then, refused, toast)
 
-        async def asked() -> None:
-            try:
-                answer = await asyncio.to_thread(ask)
-            except Exception as exc:  # the service's own words, on screen, not a crash
-                from aisquare.cli.ui.stop import refusal
+    def _manager_answered(self, event: Worker.StateChanged) -> None:
+        """What :meth:`_of_a_manager` asked is answered, or refused in the service's words."""
+        if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
+            return
+        asked = self._manager_asks.pop(event.worker)
+        if asked.toast is not None:
+            self._unnotify(asked.toast)
+        if event.state is WorkerState.SUCCESS:
+            asked.then(event.worker.result)
+        elif event.worker.error is not None:
+            from aisquare.cli.ui.stop import refusal
 
-                self.notify(
-                    refusal(exc), title=refused, severity="warning", timeout=10, markup=False
-                )
-                return
-            finally:
-                if toast is not None:  # queued, as showing it is: a refusal can come first
-                    self.call_later(self._unnotify, toast)
-            then(answer)
-
-        self.run_worker(asked(), name=MANAGER_WORKER, group=MANAGER_WORKER, exit_on_error=False)
+            why = refusal(event.worker.error)
+            self.notify(why, title=asked.refused, severity="warning", timeout=10, markup=False)
 
     def on_carry_on(self, event: CarryOn) -> None:
         """*Carry on* in the bar of a manager that wraps up: its wrap-up is taken back."""
@@ -4030,7 +4047,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.refresh_data()
 
         self._of_a_manager(
-            lambda: fleet_service.carry_on(project, name), told, f"{name} still wraps up"
+            MANAGER_WORKER,
+            lambda: fleet_service.carry_on(project, name),
+            told,
+            f"{name} still wraps up",
         )
 
     def _wrap_up(self, project: ProjectInfo, name: str) -> None:
@@ -4044,7 +4064,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.refresh_data()
 
         self._of_a_manager(
-            lambda: fleet_service.wrap_up(project, name), told, f"{name} is not wrapping up"
+            MANAGER_WORKER,
+            lambda: fleet_service.wrap_up(project, name),
+            told,
+            f"{name} is not wrapping up",
         )
 
     def _stop_with_its_agents(self, project: ProjectInfo, name: str) -> None:
@@ -4064,6 +4087,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.stop_finished(answer.receipts[0].agent, said=said)
 
         self._of_a_manager(
+            MANAGER_WORKER,
             lambda: fleet_service.stop_manager(project, name),
             stopped,
             f"{name} not stopped",
@@ -4077,26 +4101,24 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         board, *Wrap up* or *Stop now*, whatever *Don't ask again* says of a plain stop: this is
         a choice, not a confirmation. With neither, the stop every other agent has."""
 
-        def looked() -> tuple[int, int]:
-            agents = fleet_service.agents_left(project, seat.name)
-            if agents is None:  # it has ended: there is nothing to wrap up
-                return 0, 0
-            return len(agents), managers_service.open_tasks(project).get(seat.name, 0)
-
         def answered(choice: StopChoice | None) -> None:
             if choice == "wrap-up":
                 self._wrap_up(project, seat.name)
             elif choice == "stop-now":
                 self._stop_with_its_agents(project, seat.name)
 
-        def found(answer: tuple[int, int]) -> None:
-            agents, tasks = answer
-            if agents or tasks:
-                self.push_screen(StopManagerScreen(seat, agents=agents, tasks=tasks), answered)
-            else:
+        def found(leaves: fleet_service.Leaves | None) -> None:
+            if leaves is None:
                 self._ask_to_stop(project, status, ask=ask)
+            else:
+                self.push_screen(StopManagerScreen(seat.name, leaves), answered)
 
-        self._of_a_manager(looked, found, f"{seat.name} not stopped")
+        self._of_a_manager(
+            MANAGER_LOOK_WORKER,
+            lambda: fleet_service.leaves_agents(project, seat.name),
+            found,
+            f"{seat.name} not stopped",
+        )
 
     def on_captain_requested(self, event: CaptainRequested) -> None:
         """*▶ Start captain*: the captain's view when live, else the Spawn dialog preset to it.
@@ -6610,6 +6632,7 @@ def _writing_workers() -> dict[str, str]:
     """
     from aisquare.cli.ui import (
         kimi_dialog,
+        manager_dialogs,
         persona_dialogs,
         provider_dialog,
         remote_workers,
@@ -6683,6 +6706,8 @@ def _writing_workers() -> dict[str, str]:
         usage_sharing.SHARE_WORKER: "the usage-sharing switch",
         usage_sharing.PING_WORKER: "the daily active ping's switch",
         CONSENT_WORKER: "the answer to the usage-sharing question",
+        MANAGER_WORKER: "a manager's stop, or its wrap-up",
+        manager_dialogs.ADD_WORKER: "a manager start",
         PROJECT_REMOVE_WORKER: "a project's removal",
         PROJECT_FRESH_WORKER: "a project's fresh start",
         PROJECT_CODENAME_WORKER: "a project's new codename",
@@ -6709,6 +6734,7 @@ def _waited_reads() -> dict[str, str]:
         remote_workers,
         spawn,
         terminal,
+        wrapped,
     )
     from aisquare.cli.ui.views import (
         accounts,
@@ -6757,6 +6783,8 @@ def _waited_reads() -> dict[str, str]:
         agent.OFFER_WORKER: "the account a limited agent can move to",
         board.LABELS_WORKER: "a board's account names",
         board.HISTORY_WORKER: "a board's task history",
+        MANAGER_LOOK_WORKER: "the look at what a manager still has",
+        wrapped.CONVERSATION_WORKER: "a conversation that is over",
         fleet_bulk.PLAN_WORKER: "Settings ▸ Fleet's read of the running agents",
         quit_menu.PLAN_WORKER: "the Quit menu's read of the running agents",
         resources.SAMPLE_WORKER: "Agent resources' read of the agents",

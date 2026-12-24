@@ -1086,6 +1086,8 @@ class BoardPanel(Vertical):
         Binding("equals_sign", "reset_sizes", "sizes back", show=False),
         Binding("r", "refresh_now", "refresh", show=False),
         Binding("c", "copy_selection", "copy", show=False),
+        Binding("e", "wrapped(True)", "read what wrapped up", show=False),
+        Binding("h", "wrapped(False)", "hide what wrapped up", show=False),
     ]
 
     FEED_LIMIT: ClassVar[int] = 2000
@@ -1529,6 +1531,10 @@ class BoardPanel(Vertical):
         if self.query_one(WrappedLine).show(self._wrapped, self._put_away) and self.size.height:
             self._fit(self.size.width, self.size.height)
 
+    def action_wrapped(self, reads: bool) -> None:
+        """``e`` and ``h``, as they stand on the line; nothing while there is none."""
+        self.query_one(WrappedLine).act(reads=reads)
+
     @on(WrappedLine.Hidden)
     def _wrapped_hidden(self, event: WrappedLine.Hidden) -> None:
         event.stop()
@@ -1537,8 +1543,6 @@ class BoardPanel(Vertical):
         self._put_away = (self._put_away & listed) | {event.ended.seq}
         self._remember_view()
         self._show_wrapped()
-        if not self.query_one(WrappedLine).display:
-            self._keys_target().focus()
 
     @on(WrappedLine.Read)
     def _wrapped_read(self, event: WrappedLine.Read) -> None:

@@ -365,22 +365,23 @@ class StopManagerScreen(ModalScreen[StopChoice | None]):
     BINDINGS: ClassVar = [Binding("escape", "cancel", "cancel")]
     AUTO_FOCUS = "#stop-wrap-up, #stop-manager-cancel"
 
-    def __init__(self, seat: ManagerSeat, *, agents: int, tasks: int) -> None:
+    def __init__(self, called: str, leaves: fleet_service.Leaves) -> None:
         super().__init__()
-        self.seat = seat
-        self.agents = agents
-        self.tasks = tasks
+        self.called = called
+        self.agents = len(leaves.agents)
+        self.tasks = leaves.tasks
+        self.wrapping = leaves.wrapping
 
     def compose(self) -> ComposeResult:
         head = Text("Stop ")
-        head.append(self.seat.name, style="bold")
+        head.append(self.called, style="bold")
         head.append("?\n")
         head.append(
             f"It has {counted(self.agents, 'agent')} running and "
             f"{counted(self.tasks, 'open task')}. "
             + (
                 "It is wrapping up, and quits by itself when it has finished."
-                if self.seat.wrapping_up
+                if self.wrapping
                 else "The other managers carry on either way."
             ),
             style="dim",
@@ -388,7 +389,7 @@ class StopManagerScreen(ModalScreen[StopChoice | None]):
         with Vertical():
             yield Static(head, id="stop-manager-head")
             with Horizontal(classes="stop-choice") as wrap_up:
-                wrap_up.display = not self.seat.wrapping_up
+                wrap_up.display = not self.wrapping
                 yield Label("Wrap up", classes="stop-name")
                 yield Static(
                     "It finishes what it has, then closes its agents, its tasks and its board, "
@@ -408,7 +409,7 @@ class StopManagerScreen(ModalScreen[StopChoice | None]):
                     classes="stop-means",
                 )
             with Horizontal(id="stop-manager-buttons"):
-                if not self.seat.wrapping_up:
+                if not self.wrapping:
                     yield Button("Wrap up", id="stop-wrap-up", variant="primary")
                 yield Button("Stop now", id="stop-now", variant="warning")
                 yield Button("Cancel", id="stop-manager-cancel")
