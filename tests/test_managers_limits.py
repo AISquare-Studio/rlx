@@ -347,6 +347,15 @@ def test_a_refused_second_manager_names_the_one_that_can_come_back(pair: Pair) -
     assert " manager` starts 'manager' again" in said, said
 
 
+def test_with_several_others_the_closed_one_is_among_those_to_start(pair: Pair) -> None:
+    _third(pair)
+    for label in ("manager", "coder-1"):
+        fleet_service.stop(pair.project, label)
+    fleet_service.tend_managers()
+    code, said = _as(pair, "a person", "fleet", "spawn", "manager")
+    assert code != 0 and "`--label` manager, docs, api" in said, said
+
+
 def test_no_other_manager_is_ever_called_manager(pair: Pair) -> None:
     """Of a project whose first was given another name: `manager` is every one's word."""
     assert managers.name_refusal("manager") is not None
