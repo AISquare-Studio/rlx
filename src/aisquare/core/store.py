@@ -2166,6 +2166,7 @@ class ContextStore(Protocol):
         updated_at: datetime,
         event: TeamEvent,
         transitions: Sequence[TaskTransition] = (),
+        address: Callable[[TeamEvent], TeamEvent] | None = None,
     ) -> list[TeamEvent]: ...
     def get_event(self, event_id: str) -> TeamEvent | None: ...
     def get_event_by_seq(self, seq: int) -> TeamEvent | None: ...
@@ -5517,20 +5518,10 @@ class SqliteStore:
         """One ``team_event`` row in the caller's transaction, returned with its ``seq``."""
         cursor = self._conn.execute(
             "INSERT INTO team_event (id, project_id, session_id, kind, text, "
-            "task_id, to_role, created_at, manager) VALUES (?, ?, ?, ?, ?, ?, ?, ?, "
+            "task_id, to_role, created_at, actor, meta, manager) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
             "COALESCE(?, (SELECT manager FROM team_task WHERE id = ?)))",
-            (
-                event.id,
-                event.project_id,
-                event.session_id,
-                event.kind,
-                event.text,
-                event.task_id,
-                event.to_role,
-                event.created_at.isoformat(),
-                event.manager,
-                event.task_id,
-            ),
+            (*_event_values(event), event.task_id),
         )
         return event.model_copy(update={"seq": cursor.lastrowid})
 
@@ -5655,6 +5646,7 @@ class SqliteStore:
         updated_at: datetime,
         event: TeamEvent,
         transitions: Sequence[TaskTransition] = (),
+        address: Callable[[TeamEvent], TeamEvent] | None = None,
     ) -> list[TeamEvent]:
         """Replace a brief's document, move the tasks it sends back, and write the events,
         in one transaction; the stored events, the brief's first.
@@ -5667,9 +5659,11 @@ class SqliteStore:
         blocked, and keeps its owner, the one who has to see why. A task whose status
         moved on since the caller read it is left as it is, and gets no event. Each
         moved task's event carries ``event``'s session, so the session whose write
-        moved it is not woken by it.
+        moved it is not woken by it. ``address`` says of each event whose it is among several
+        managers (``services.managers.addressed``); it only reads.
         """
         stored: list[TeamEvent] = []
+        address = address or (lambda each: each)
         with self._conn:
             changed = self._conn.execute(
                 "UPDATE brief SET revision = ?, data = ?, updated_at = ? "
@@ -5678,7 +5672,7 @@ class SqliteStore:
             ).rowcount
             if changed != 1:
                 raise BriefChangedError(brief_id)
-            stored.append(self._insert_event(event))
+            stored.append(self._insert_event(address(event)))
             for task_id, action, text in transitions:
                 if action == "reopen":
                     moved = self._conn.execute(
@@ -5698,14 +5692,16 @@ class SqliteStore:
                 if moved == 1:
                     stored.append(
                         self._insert_event(
-                            event.model_copy(
-                                update={
-                                    "id": f"{event.id}-{task_id}",
-                                    "kind": kind,
-                                    "text": text,
-                                    "task_id": task_id,
-                                    "to_role": None,
-                                }
+                            address(
+                                event.model_copy(
+                                    update={
+                                        "id": f"{event.id}-{task_id}",
+                                        "kind": kind,
+                                        "text": text,
+                                        "task_id": task_id,
+                                        "to_role": None,
+                                    }
+                                )
                             )
                         )
                     )

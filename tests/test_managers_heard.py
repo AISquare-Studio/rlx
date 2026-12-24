@@ -11,8 +11,8 @@ import pytest
 
 from aisquare.core.store import store_session
 from aisquare.models import PROJECT_BOARD, FleetAgent, ManagerBoard, TeamTask
+from aisquare.services import briefs, managers
 from aisquare.services import fleet as fleet_service
-from aisquare.services import managers
 from aisquare.services import team as team_service
 from tests.test_managers_add import _run, _starts_at_once
 from tests.test_managers_fleet import (
@@ -229,6 +229,40 @@ def test_a_persons_post_that_names_nobody_still_wakes_nobody(pair: Pair) -> None
     for kind in ("note", "decision", "result", "question"):
         team_service.add_note("lunch", kind=kind, cwd=pair.project.root)
     assert pair.nudged() == []
+
+
+@pytest.mark.parametrize("who", ["a person", "coder-2", "nobody's agent"])
+@pytest.mark.parametrize("board", ["the project's", "docs", "a closed one"])
+def test_a_brief_that_sends_a_task_back_is_heard(board: str, who: str, pair: Pair) -> None:
+    """Correcting a brief reopens its finished tasks, in a write of its own."""
+    writer = pair.writer.session_id if who == "coder-2" else None
+    if who == "nobody's agent":
+        writer = _nobodys(pair, label="helper").session_id
+    adder = pair.docs.session_id if board != "the project's" else None
+    task, _ = team_service.add_task("the page", session_ref=adder, cwd=pair.project.root)
+    brief = briefs.create("Launch", ["it says when"], cwd=pair.project.root)
+    briefs.link(brief.id, task.id, ["R1"], cwd=pair.project.root)
+    with store_session() as store:
+        store.set_task_status(task.id, "review")
+    if board == "a closed one":
+        with store_session() as store:
+            store.set_task_status(task.id, "done")
+        _third(pair)
+        if who != "coder-2":
+            fleet_service.stop(pair.project, "coder-2")
+        fleet_service.stop(pair.project, "docs")
+        with store_session() as store:
+            store.close_manager_board(pair.project.id, "docs", datetime.now(tz=UTC))
+    pair.read_all()
+    changes = {"R1": "it says when and where"}
+    briefs.update(brief.id, changes=changes, session_ref=writer, cwd=pair.project.root)
+    heard = set(pair.nudged())
+    if board == "docs" or (who == "coder-2" and board == "the project's"):
+        assert heard == {"docs"}
+    else:
+        assert (heard and "docs" not in heard) or heard == {"manager", "docs"}
+    if board == "a closed one":
+        assert _whose(task) == PROJECT_BOARD
 
 
 # --- a closed board ----------------------------------------------------------------------------
