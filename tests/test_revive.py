@@ -10,6 +10,7 @@ one notice for the batch.
 
 from __future__ import annotations
 
+import os
 import signal
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,13 +20,13 @@ import pytest
 
 from aisquare.cli import watch as watch_ui
 from aisquare.cli.ui import board as board_ui
-from aisquare.core import event_time, program
+from aisquare.core import event_time, paths, program
 from aisquare.core import store as store_module
 from aisquare.core import tmux as tmux_module
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
+from aisquare.services import agent_tmp, needs, remote_needs, revive, service_host, tray
 from aisquare.services import fleet as fleet_service
-from aisquare.services import needs, remote_needs, revive, service_host, tray
 from aisquare.services import team as team_service
 from tests import test_fleet_auto_admission as admission_suite
 from tests import test_fleet_service as fleet_suite
@@ -1182,6 +1183,42 @@ def test_the_service_part_runs_the_look_and_says_the_notice_for_the_tooltip() ->
     assert tray.tooltip_text(tray.summary_of({"parts": {}})) == "rlx"
 
 
+def test_the_service_part_reads_the_notice_when_a_look_wrote_one_and_once_a_minute() -> None:
+    """The part ticks every 5 s for as long as the service runs, and each read of the notice
+    opens the store: an idle service reads it once a minute, and says a new one at once."""
+
+    class Looker:
+        failed: str | None = None
+        last: revive.Look | None = None
+        wrote: revive.Look | None = None
+
+        def begin(self) -> bool:
+            self.last = self.wrote or revive.Look()  # done before the next tick
+            self.wrote = None
+            return True
+
+    looker, at, news, reads = Looker(), [0.0], ["none yet"], [0]
+
+    def notice() -> str:
+        reads[0] += 1
+        return news[0]
+
+    part = service_host.RevivePart(looker=looker, notice=notice, clock=lambda: at[0])
+
+    def tick(seconds: float) -> object:
+        at[0] = seconds
+        return part.tick_part().extra["notice"]
+
+    assert [tick(5.0 * n) for n in range(4)] == ["none yet"] * 4 and reads == [1]
+    news[0] = "2 agents were killed"
+    looker.wrote = revive.Look(notice=revive.Notice("rvv_1", NOW, NOW, killed=2, back=2))
+    assert tick(20) == "none yet", "the look this tick starts writes it"
+    assert tick(25) == "2 agents were killed" and reads == [2], "the next tick says it"
+    news[0] = "no news now"
+    assert tick(80) == "2 agents were killed" and reads == [2]
+    assert tick(85) == "no news now" and reads == [3], "a minute after the last read"
+
+
 def test_a_look_that_fails_is_the_next_ones_to_try() -> None:
     def broken() -> revive.Look:
         raise RuntimeError("store busy")
@@ -1225,3 +1262,67 @@ def test_a_look_reads_only_what_has_a_killed_agent_and_the_service_s_the_live_on
     assert not revive.worth_a_look(NOW + timedelta(seconds=5)), "not before 15 s"
     assert revive.worth_a_look(later)
     assert _at(now, later).back == 1 and read == [[project.id]]
+
+
+def _ended_temp_folder(key: str, *, repository: bool) -> Path:
+    """The temp folder of an agent that ended days ago, with no owner record; one that holds
+    a repository is kept, and so read again by every sweep."""
+    folder = paths.agent_tmp_dir(key)
+    (folder / "clone").mkdir(parents=True)
+    (folder / "notes.txt").write_text("left by a tool", encoding="utf-8")
+    if repository:
+        (folder / "clone" / ".git").mkdir()
+    ended = (datetime.now(UTC) - timedelta(days=2)).timestamp()
+    os.utime(folder, (ended, ended))
+    return folder
+
+
+def test_a_look_reads_no_kept_temp_folder_and_leaves_the_sweep_to_the_next_listing(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rlx service looks every 5 s for as long as it runs. A sweep reads each ended temp
+    folder it keeps in full, every file, so a look that swept was one such read a minute, all
+    day; and a restart that swept held the agent back for as long as the read took."""
+    agent, _living = (_transcribed(project, tmp_path) for _ in range(2))
+    killed_at = NOW + timedelta(minutes=1)
+    now[0] = killed_at
+    _kill(tmux, project, agent)
+    kept = _ended_temp_folder("keptaa", repository=True)
+    plain = _ended_temp_folder("plainb", repository=False)
+    monkeypatch.setattr(agent_tmp, "_last_sweep", 0.0)  # the service just started
+    read: list[str] = []
+    scandir, opened = os.scandir, os.open
+
+    def noted(path: Any) -> None:
+        if isinstance(path, str | os.PathLike) and os.fspath(path).startswith(str(kept)):
+            read.append(os.path.relpath(path, kept))
+
+    def scandir_noted(path: Any = ".") -> Any:
+        noted(path)
+        return scandir(path)
+
+    def open_noted(path: Any, *args: Any, **kwargs: Any) -> int:
+        noted(path)
+        return opened(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", scandir_noted)
+    monkeypatch.setattr(os, "open", open_noted)
+
+    def look(after: float) -> revive.Look:
+        now[0] = killed_at + timedelta(seconds=after)
+        return revive.look_for_killed(now=now[0], with_live=True)  # the service's
+
+    assert look(5).revived == [] and read == [], "nothing due yet: it lists the live agent"
+    assert look(20).back == 1 and read == [], "and it restarts the agent"
+    assert kept.exists() and plain.exists()
+
+    # No look used up a listing's turn: the next one sweeps, as it always did.
+    fleet_service.list_agents(project)
+    assert {".", "notes.txt", "clone"} <= set(read), read
+    assert kept.exists() and not plain.exists()

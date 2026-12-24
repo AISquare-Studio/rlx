@@ -54,6 +54,7 @@ from typing import TYPE_CHECKING, Literal
 from aisquare.core import event_time
 from aisquare.core import program as prog
 from aisquare.core.store import FLEET_RETIRED_META, store_session
+from aisquare.services import agent_tmp
 
 if TYPE_CHECKING:
     from aisquare.core.store import ContextStore
@@ -482,6 +483,7 @@ class Look:
 Restart = Callable[..., "RestartReceipt"]
 
 
+@agent_tmp.no_sweep()
 def look_for_killed(
     *,
     now: datetime | None = None,
@@ -497,7 +499,11 @@ def look_for_killed(
     per server). An asq's look reads nothing more than its frames do: they record its shown
     projects' deaths, and the folded ones' sweep the rest (``cli.ui.app``). Then restarts the
     due ones, each project's manager last, to a team already back. ``restart`` stands in for
-    ``fleet.restart`` in tests."""
+    ``fleet.restart`` in tests.
+
+    It never sweeps the ended agents' temp folders, neither as it lists nor as it restarts one
+    (``agent_tmp.no_sweep``): that is for the listings a person or an agent asks for, asq's
+    frames, a reap and the watcher."""
     from aisquare.services import fleet
 
     moment = now or _now()

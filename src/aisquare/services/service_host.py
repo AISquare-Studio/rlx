@@ -454,6 +454,9 @@ class NudgePart:
 
 REVIVE_SECONDS = 5.0
 """How often the agents a signal rlx did not send ended are looked for (``revive.EVERY``)."""
+REVIVE_NOTICE_SECONDS = 60.0
+"""How often the last batch's notice is read again though no look here wrote one: it stops being
+news after an hour (``revive.NOTICE_FOR``), and each read opens the store."""
 REVIVE_STOP_WAIT = 20.0
 """How long the service's stop waits for a look still restarting agents: past it the service
 ends, and the next looker takes the claims it left over (``revive.TAKE_STALE``)."""
@@ -463,7 +466,8 @@ class RevivePart:
     """The agents a signal rlx did not send ended (PK1, ``services.revive``), brought back every
     :data:`REVIVE_SECONDS`, on a thread of its own (``revive.Looker``): a restart takes seconds,
     and Remote's follow, the nudges and the tray's status may not wait on it. Its status carries
-    the last batch's notice while it is news (``notice``), which the menu bar's tooltip says."""
+    the last batch's notice while it is news (``notice``), which the menu bar's tooltip says: read
+    as the part starts, after a look that wrote one, and every :data:`REVIVE_NOTICE_SECONDS`."""
 
     name = "revive"
     every = REVIVE_SECONDS
@@ -473,9 +477,14 @@ class RevivePart:
         self,
         looker: Any = None,
         notice: Callable[[], str | None] | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._looker = looker
         self._notice = notice
+        self._clock = clock
+        self._line: str | None = None
+        self._line_due = float("-inf")
 
     def start_part(self) -> None:
         return None
@@ -486,9 +495,12 @@ class RevivePart:
         looker = self._looker
         if looker is None:
             looker = self._looker = revive.Looker(revive.service_look)
+        done, now = looker.last, self._clock()  # read before the next look replaces it
         looker.begin()
-        line = (self._notice or revive.notice_line)()
-        extra: dict[str, Any] = {"notice": line} if line else {}
+        if now >= self._line_due or (done is not None and done.notice is not None):
+            self._line = (self._notice or revive.notice_line)()
+            self._line_due = now + REVIVE_NOTICE_SECONDS
+        extra: dict[str, Any] = {"notice": self._line} if self._line else {}
         if looker.failed:
             return PartHealth("error", f"the last look failed: {looker.failed}", extra=extra)
         last = looker.last
