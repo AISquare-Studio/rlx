@@ -765,6 +765,24 @@ def test_a_word_to_someone_else_leaves_an_agent_idle_by_design(board: str) -> No
     assert watch_service._idle_by_design(agent.id) is True
 
 
+def test_an_idle_managers_own_quiet_is_no_news_but_its_loss_is(
+    board: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Owner, 2026-12-24: a manager with nothing to do is left alone. Its quiet was a line on its
+    own board, which woke it every half hour to find nothing."""
+    from aisquare.services.captain import queue
+
+    quiet = f"manager {queue.QUIET} for 41 min"
+    manager, coder = _agent(board, "manager", MANAGER), _agent(board, "coder-1", "qz-r12-c1")
+    for act in ("note", "task_added"):
+        _write(board, act, author=MANAGER)
+        assert _stale_look(board, [quiet], manager.id, monkeypatch) == []
+    _say(board, "note", by="tester", to="manager")
+    assert _stale_look(board, [quiet], manager.id, monkeypatch) == [], "told, it is woken for that"
+    assert _stale_look(board, ["manager is lost"], manager.id, monkeypatch) == ["manager is lost"]
+    assert _stale_look(board, [quiet], coder.id, monkeypatch) == [quiet], "a coder's still is"
+
+
 def _stale_look(board: str, texts: list[str], agent_id: str, monkeypatch: Any) -> list[str]:
     """Watch's stale look over ``texts`` as the captain queue's observations of one agent."""
     from aisquare.services.captain import queue

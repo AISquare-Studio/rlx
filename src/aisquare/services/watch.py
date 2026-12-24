@@ -596,7 +596,10 @@ def _idle_by_design(agent_id: str | None) -> bool:
     it, no reopen of that act's task (``team.answered_since``). Then it is no stale news for
     the manager: the act woke it already. Answered and still quiet, it is stale again: a note
     to a waiting agent waits for a turn end that never comes, and the manager must hear of it
-    (#145's reopen, F2). Never raises; an agent this cannot place is stale news, as before."""
+    (#145's reopen, F2). Never raises; an agent this cannot place is stale news, as before.
+
+    A manager is always so: with nothing to do it is left alone. Its own quiet was a line to
+    itself, which woke it every half hour to find nothing (owner, MM0, 11)."""
     if agent_id is None:
         return False
     from aisquare.services import fleet as fleet_service
@@ -605,6 +608,8 @@ def _idle_by_design(agent_id: str | None) -> bool:
     try:
         with store_session() as store:
             agent = store.get_fleet_agent(agent_id)
+            if agent is not None and agent.is_manager:
+                return True
             if agent is None or agent.session_id is None:
                 return False
             board = fleet_service.board_of_row(agent)
