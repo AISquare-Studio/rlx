@@ -27,7 +27,9 @@ row raises no need at all (``FleetAgentStatus.reviving``): rlx is about to act, 
 then would ring for nothing (the relax principle).
 
 **Never** while a hold is in force (:func:`hold_revives`): ``fleet shutdown`` takes one, as
-rlx's own quit should, so an agent its own shutdown ended is never mistaken for one killed.
+rlx's own quit should, so an agent its own shutdown ended is never mistaken for one killed. Nor
+with ``[fleet] revive_killed`` off (:data:`OFF`): a killed agent's row then reads crashed at
+once, the person's to restart.
 
 **Who looks**: the rlx service, every :data:`EVERY` seconds (``service_host.RevivePart``),
 else an open asq that finds no service hosting it (``cli.ui.app``), as the held-back nudges
@@ -53,7 +55,9 @@ from typing import TYPE_CHECKING, Literal
 
 from aisquare.core import event_time
 from aisquare.core import program as prog
+from aisquare.core.config import load_config
 from aisquare.core.store import FLEET_RETIRED_META, store_session
+from aisquare.services import agent_tmp
 
 if TYPE_CHECKING:
     from aisquare.core.store import ContextStore
@@ -266,10 +270,13 @@ def _mark_revive(
     why: str | None = None,
     *,
     until: datetime | None = None,
+    by_rlx: bool = True,
 ) -> None:
+    """``by_rlx=False`` is a done one's that another hand brought back: it does not count as
+    rlx's own once per :data:`WINDOW`."""
     with store_session() as store:
         store.set_meta(_CLAIM + row.id, Mark(state, now, why, until).as_json())
-        if state == "done":
+        if state == "done" and by_rlx:
             store.set_meta(_REVIVED + _label_key(row), now.isoformat())
 
 
@@ -313,8 +320,23 @@ def hold_revives(why: str, *, seconds: float) -> None:
         _log.warning("the revive hold could not be written", exc_info=True)
 
 
+OFF = "bringing killed agents back is off"
+"""Why no agent is brought back with ``[fleet] revive_killed`` off."""
+
+
+def _revives_are_off() -> bool:
+    """Whether the person turned this off (``[fleet] revive_killed``); a config that cannot be
+    read says the default, on."""
+    try:
+        return not load_config(copy=False).fleet.revive_killed
+    except Exception:
+        return False
+
+
 def revive_held(store: ContextStore, now: datetime) -> str | None:
-    """Why no agent is brought back now (a hold in force), else ``None``."""
+    """Why no agent is brought back now (turned off, or a hold in force), else ``None``."""
+    if _revives_are_off():
+        return OFF
     raw = store.get_meta(_HOLD)
     if raw is None:
         return None
@@ -448,7 +470,10 @@ def flagged_in(store: ContextStore, project_id: str, now: datetime) -> bool:
 
 # --- the look -----------------------------------------------------------------------------------
 
-Outcome = Literal["back", "held", "left", "refused"]
+Outcome = Literal["back", "held", "left", "refused", "already"]
+"""What a look did with a killed agent: brought it back; held it for room; left it for the
+person; its restart was refused; or another hand (the person's Restart, a Restart all) had
+brought it back already (``fleet.AlreadyBack``), which is no failure and no news of rlx's."""
 
 
 @dataclass(frozen=True)
@@ -482,6 +507,7 @@ class Look:
 Restart = Callable[..., "RestartReceipt"]
 
 
+@agent_tmp.no_sweep()
 def look_for_killed(
     *,
     now: datetime | None = None,
@@ -497,7 +523,11 @@ def look_for_killed(
     per server). An asq's look reads nothing more than its frames do: they record its shown
     projects' deaths, and the folded ones' sweep the rest (``cli.ui.app``). Then restarts the
     due ones, each project's manager last, to a team already back. ``restart`` stands in for
-    ``fleet.restart`` in tests."""
+    ``fleet.restart`` in tests.
+
+    It never sweeps the ended agents' temp folders, neither as it lists nor as it restarts one
+    (``agent_tmp.no_sweep``): that is for the listings a person or an agent asks for, asq's
+    frames, a reap and the watcher."""
     from aisquare.services import fleet
 
     moment = now or _now()
@@ -772,17 +802,38 @@ def _restart_one(
         )
     except fleet.RevivesHeld:
         raise  # a hold that began as its window was to open: the caller gives the row back
+    except fleet.AlreadyBack as exc:
+        return _already_back(project, row, now, str(exc))
+    except fleet.NoSuchAgent as exc:
+        # Pinned to the killed row: its label is another row's now. One that runs is it back.
+        why = str(exc)
+        with store_session() as store:
+            live = store.fleet_agent_by_label(project.id, row.label)
+        if live is not None and live.id != row.id:
+            return _already_back(project, row, now, why)
+        return _refused(project, row, now, why)
     except fleet.CapacityRefused as exc:  # tried again on a later look, once there is room
         until = exc.retry_at or now + HELD_RETRY
         _mark_revive(row, "held", now, str(exc), until=until)
         return Revived(project, row, "held", str(exc), until)
     except Exception as exc:  # its refusal is its own: kept, never tried again
-        why = str(exc) or type(exc).__name__
-        _mark_revive(row, "refused", now, why)
-        _log.info("%s was not brought back: %s", row.label, why)
-        return Revived(project, row, "refused", why)
+        return _refused(project, row, now, str(exc) or type(exc).__name__)
     _mark_revive(row, "done", now)
     return Revived(project, row, "back")
+
+
+def _refused(project: ProjectInfo, row: FleetAgent, now: datetime, why: str) -> Revived:
+    _mark_revive(row, "refused", now, why)
+    _log.info("%s was not brought back: %s", row.label, why)
+    return Revived(project, row, "refused", why)
+
+
+def _already_back(project: ProjectInfo, row: FleetAgent, now: datetime, why: str) -> Revived:
+    """``row``'s agent runs again by another hand (#1014): its revive is done, and not rlx's, so
+    a kill soon after is one rlx has not brought it back from yet (:func:`_mark_revive`)."""
+    _mark_revive(row, "done", now, why, by_rlx=False)
+    _log.info("%s was back before its revive: %s", row.label, why)
+    return Revived(project, row, "already", why)
 
 
 def first_line(row: FleetAgent) -> str:

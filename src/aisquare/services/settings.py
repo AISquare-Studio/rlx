@@ -270,7 +270,8 @@ def power_saver_setting() -> PowerSaverSettings | None:
 
 class NotTheOwners(Exception):
     """A change to power saver asked for from a fleet agent's environment (PS1): its switch and
-    its limits are the owner's, as ending a pause is (``fleet._paused_by_the_owner``). Nothing
+    its limits are the owner's, as ending a pause is (``fleet._paused_by_the_owner``); or to the
+    kill guard's switch (``fleet.kill_guard``), which no agent turns off. Nothing
     was written; the message says whom to ask and how they do it: at a shell, an agent's, the
     command the owner runs; in asq (an asq started from an agent's shell), rlx's own places,
     never a command (R13, ``program.shell_advice``)."""
@@ -280,8 +281,8 @@ OUTSIDE_AN_AGENT = "in rlx opened outside the agents' sessions"
 """Where asq says power saver is changed when its own process may not (R13): the owner's rlx."""
 
 
-def _owners_alone(change: str, how: str) -> None:
-    """Refuse, having written nothing, a change to power saver this process may not make: one
+def _owners_alone(change: str, how: str, *, switch: str = "power saver") -> None:
+    """Refuse, having written nothing, a change to ``switch`` this process may not make: one
     asked for from a fleet agent's environment, other than the captain's own call path
     (``fleet.from_the_owner``). ``change`` is what was asked, ``how`` the owner's way to it,
     a command at a shell and rlx's own places in asq (each caller's ``shell_advice``). asq
@@ -293,9 +294,9 @@ def _owners_alone(change: str, how: str) -> None:
         return
     raise NotTheOwners(
         prog.shell_advice(
-            f"power saver is the owner's switch, and only the owner {change} — ask the owner: "
+            f"{switch} is the owner's switch, and only the owner {change} — ask the owner: "
             f"their {how}; nothing was changed",
-            "power saver is the owner's switch, and this rlx runs in an agent's session, so "
+            f"{switch} is the owner's switch, and this rlx runs in an agent's session, so "
             f"nothing was changed: {how}",
         )
     )
@@ -413,7 +414,8 @@ def set_value(key: str, value: str) -> str:
     default does not move it (CF1).
 
     Raises ``KeyError`` for an unknown key and ``ValueError`` for an invalid value; a
-    ``power_saver`` key raises :class:`NotTheOwners` from a fleet agent's environment (PS1).
+    ``power_saver`` key and ``fleet.kill_guard`` raise :class:`NotTheOwners` from a fleet agent's
+    environment (PS1).
     """
     _owners_key(key)
     data = load_config().model_dump(mode="json")
@@ -427,9 +429,23 @@ def set_value(key: str, value: str) -> str:
     return get_value(key)
 
 
+KILL_GUARD = "fleet.kill_guard"
+"""The kill guard's switch (``core.kill_guard.SWITCH``): no agent turns it off. A reset from an
+agent's environment, which keeps power saver's, puts this one back on."""
+
+
 def _owners_key(key: str) -> None:
-    """``config set`` or ``config unset`` of a ``power_saver`` key: the owner's alone (PS1),
-    refused before anything is read or written."""
+    """``config set`` or ``config unset`` of a ``power_saver`` key (PS1) or of the kill guard's
+    switch: the owner's alone, refused before anything is read or written."""
+    if key == KILL_GUARD:
+        _owners_alone(
+            "sets it",
+            prog.shell_advice(
+                f"`{prog.word()} config set {key} true|false` does it",
+                "it is changed in a terminal outside the agents' sessions",
+            ),
+            switch="the kill guard",
+        )
     if key.partition(".")[0] == "power_saver":
         _owners_alone(
             "turns it on or off or moves its limits",
@@ -457,7 +473,8 @@ def unset_value(key: str) -> str:
     table (``fleet.roles.coder.worktree``): every save writes those tables whole for older
     builds, so the key would stay in the file at today's value, not follow the default
     (review of CF1). Raises, having written nothing, on an unreadable file, and
-    :class:`NotTheOwners` for a ``power_saver`` key from a fleet agent's environment (PS1)."""
+    :class:`NotTheOwners` for a ``power_saver`` key or ``fleet.kill_guard`` from a fleet agent's
+    environment (PS1)."""
     _owners_key(key)
     defaults = AppConfig().model_dump(mode="json")
     _navigate(defaults, key)
@@ -498,6 +515,20 @@ def reads_the_default(key: str) -> bool:
     return bool(_navigate(load_config().model_dump(mode="json"), key) == _navigate(defaults, key))
 
 
+TURNED_OFF = {
+    "fleet.revive_killed": "An agent that something outside rlx kills now stays down until you "
+    "restart it.",
+    "fleet.continue_after_outage": "An agent whose turn failed because the network was down now "
+    "waits at its prompt until you tell it to go on.",
+    KILL_GUARD: "Agents that start from now on may stop processes by name or pattern, so one "
+    "agent's mistake can end the others.",
+}
+"""What turning each of these switches off means, in one line."""
+
+KILL_GUARD_ON = "Agents already running without it get it when they restart."
+"""What turning the kill guard back on does not do by itself, in one line."""
+
+
 def what_it_changes(key: str, stored: str) -> str | None:
     """One line on what a change does, for a key whose name says less than it means:
     ``capture.enabled`` off stops storing prompts but not the board or the CI experiment
@@ -506,8 +537,12 @@ def what_it_changes(key: str, stored: str) -> str | None:
     another agent (SH2: it was set in silence, and said only by a doctor row nobody had a
     reason to read); ``fleet.busy_hold_minutes``, whatever it is set to, no longer makes an
     agent wait longer than 15 s on a busy machine (AD1): it sets how long a burst of new
-    agents counts, so nobody sets 5 minutes to hold agents for 5. ``None`` for every other
-    key."""
+    agents counts, so nobody sets 5 minutes to hold agents for 5; and each switch of
+    :data:`TURNED_OFF`, off, and the kill guard's, on. ``None`` for every other key."""
+    if stored == "false" and key in TURNED_OFF:
+        return TURNED_OFF[key]
+    if stored == "true" and key == KILL_GUARD:
+        return KILL_GUARD_ON
     if key == "capture.enabled" and stored == "false":
         return (
             "Prompts are no longer stored or spooled; turn metrics (no text), teammate "

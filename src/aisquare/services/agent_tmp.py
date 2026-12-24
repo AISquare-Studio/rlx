@@ -22,8 +22,9 @@ its own. A launch by hand gets a fresh one. Beside each directory (never in it) 
 record, ``<key>.owner``: the process it was made for, and whether a fleet spec carries it.
 
 **Removal.** :func:`ended_dirs` is the one selection, read-only; :func:`sweep_ended` removes it
-(the fleet's end and reap paths, the watcher's tick), and ``rlx tidy`` plans and removes the
-same list. A directory is ended when the process it was made for no longer runs, and:
+(the fleet's end and reap paths, a listing's at most once a minute, the watcher's tick; never
+the look for killed agents, :func:`no_sweep`), and ``rlx tidy`` plans and removes the same
+list. A directory is ended when the process it was made for no longer runs, and:
 
 - a fleet key's newest row is ended, not paused, and ended at least :data:`GRACE` ago (the
   gap a hand-over leaves between the old row's end and the new row's insert); or no row
@@ -47,7 +48,8 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Collection, Mapping, MutableMapping
+from collections.abc import Collection, Iterator, Mapping, MutableMapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -382,12 +384,29 @@ def own_dir(env: Mapping[str, str]) -> Path | None:
 
 
 _last_sweep = 0.0
+_NO_SWEEP: ContextVar[bool] = ContextVar("agent_tmp_no_sweep", default=False)
+
+
+@contextlib.contextmanager
+def no_sweep() -> Iterator[None]:
+    """Within it, in this thread alone, :func:`maybe_sweep_ended` does nothing and uses up no
+    one's turn. For a look that repeats every few seconds (``revive.look_for_killed``): a sweep
+    reads a folder it keeps in full, every file, so once a minute for as long as the rlx service
+    runs is a steady cost, and an agent on its way back would wait for it."""
+    token = _NO_SWEEP.set(True)
+    try:
+        yield
+    finally:
+        _NO_SWEEP.reset(token)
 
 
 def maybe_sweep_ended() -> list[Path]:
     """:func:`sweep_ended`, at most every :data:`SWEEP_EVERY` seconds in this process: for a path
-    every listing runs. Never raises: a sweep that fails costs nothing but the sweep."""
+    every listing runs, but those within :func:`no_sweep`. Never raises: a sweep that fails costs
+    nothing but the sweep."""
     global _last_sweep
+    if _NO_SWEEP.get():
+        return []
     moment = time.monotonic()
     if _last_sweep and moment - _last_sweep < SWEEP_EVERY:
         return []

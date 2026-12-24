@@ -764,6 +764,21 @@ def _fallback(plan: lifecycle_service.UpgradePlan) -> str:
     )
 
 
+def _bring_it_back(report: lifecycle_service.UpgradeReport) -> str:
+    """:func:`_fallback`, and what goes with it when the failed install took rlx along: that
+    nothing of the person's is lost, and what follows the command."""
+    then = (
+        prog.shell_advice(
+            f" — then run `{prog.words('service', 'start')}` and "
+            f"`{prog.words('agents', 'refresh-hooks', '--recorded')}`"
+        )
+        if report.service_left
+        else ""
+    )
+    kept = "Your agents and your board are kept. " if report.version is None else ""
+    return f"{kept}{_fallback(report.plan)}{then}"
+
+
 def upgrade(
     release: Annotated[
         str | None,
@@ -1053,6 +1068,8 @@ def _upgrade(
     if not report.upgraded:
         for note in report.notes:
             _note(note)
+        if json_output and report.service_left:  # else said last (`_bring_it_back`)
+            _note(report.service_left)
     if report.behind:
         # Nothing failed: rlx works, at the release before. Said as install.sh says it, as a
         # note and not as a failure, though a script is told by the exit code.
@@ -1079,7 +1096,7 @@ def _upgrade(
         then = (
             f"{release_name(plan.current)} is still installed. Run it again by hand: {plan.command}"
             if kept
-            else _fallback(plan)
+            else _bring_it_back(report)
         )
         failed = f"the {_tray_icon(plan)} was not added" if plan.tray_only else "the upgrade failed"
         fail(

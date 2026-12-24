@@ -5522,9 +5522,10 @@ def headroom_decision(
     ``prefer = "reset-soonest"`` takes, among the accounts under ``switch_at``, the one
     whose week resets first, priority breaking ties (#277). ``prefer = "auto"``
     (``AccountsSettings.order`` while ``auto_usage`` is on, OA10) is the balanced pick's
-    ``auto`` order where a ``balance`` is given; where none is (the agent rung, the cross-agent
-    hand-off), ``reset-soonest``'s rule by the reset that order compares (:func:`_auto_reset`):
-    a Kimi Code plan's month, where it has no week.
+    ``auto`` order where a ``balance`` is given; where none is (the cross-agent hand-off),
+    ``reset-soonest``'s rule by the reset that order compares (:func:`_auto_reset`): a Kimi
+    Code plan's month, where it has no week. The agent rung never asks for it: the person's
+    order picks the agent (:func:`agent_pick`).
 
     ``least_bad=False`` withholds the "every account is over the line, take
     the one with the most room" answer: right for a spawn, it is what made two
@@ -6786,32 +6787,24 @@ def _auto_agent(
 ) -> str | None:
     """The agent a launch that names none runs while the tick is on, from what the page holds:
     :func:`agent_pick`'s rule over ``accounts`` (the enabled ones a pick may take, in the
-    order), so the line under the tick is about the account that launch takes. An agent not
-    installed (``which``) runs none of them."""
+    person's order), so the line under the tick is about the account that launch takes. That is
+    the agent of the first with room (one unread keeps its place), else of the one with the
+    most left. An agent not installed (``which``) runs none of them."""
     agents = list(dict.fromkeys(account.agent for account in accounts))
     if len(agents) > 1:
         find = which if which is not None else shutil.which
         agents = [a for a in agents if find(get_adapter(a).binary) is not None] or agents
     if len(agents) < 2:
         return agents[0] if agents else None
-    under: list[tuple[ClaudeAccount, ClaudeUsage | None]] = []
     over: list[tuple[bool, float, ClaudeAccount]] = []
     for account in accounts:
         why, reading, old = standings[account_key(account)]
         if account.agent not in agents or why not in ("", _NOT_READ_YET, _NOT_READ_NOW):
             continue
         percent = headroom_percent(reading) if reading is not None else None
-        if percent is None:
-            under.append((account, None))
-        elif percent < switch_at:
-            under.append((account, reading))
-        else:
-            over.append((old, percent, account))
-    if under and under[0][1] is not None:
-        read = [(account, reading) for account, reading in under if reading is not None]
-        return min(read, key=lambda pair: _auto_reset(pair[1]))[0].agent
-    if under:
-        return under[0][0].agent
+        if percent is None or percent < switch_at:
+            return account.agent
+        over.append((old, percent, account))
     return min(over, key=lambda each: each[:2])[2].agent if over else agents[0]
 
 
@@ -7016,7 +7009,12 @@ def agent_pick(
     with ``[accounts] pick = "headroom"``, the rule is :func:`headroom_decision`'s with
     ``unread_keeps_place``: the first account in the order that is not measured over the
     ``switch_at`` line or marked at a limit gives the agent, and when a reading put it
-    there, the account too, which :func:`choose` then takes (one usage read for both).
+    there, the account too, which :func:`choose` weighs again with that agent's others (one
+    usage read for both).
+
+    The person's order picks the agent with automatic usage management on too (owner decision,
+    2026-12-24), whatever ``prefer`` says: what resets soonest orders the accounts within that
+    agent, which is :func:`choose`'s, so no other agent's account takes a launch for its reset.
 
     An account whose usage cannot be read (an expired token, an unreachable endpoint: the
     state an account idle for hours normally reads, a session on it refreshes it) is
@@ -7063,7 +7061,7 @@ def agent_pick(
         fetch=fetch,
         max_age=PICK_MAX_AGE_SECONDS,
         family=family,
-        prefer=settings.order,
+        prefer="priority" if settings.auto_usage else settings.prefer,
         unread_keeps_place=True,
     )
     picked, notes = decision.account, decision.notes

@@ -859,6 +859,17 @@ def _bring_one_back(want: Kept, result: BroughtBack) -> bool:
             verb="resume" if row.paused_at is not None else "restart",
             team=(),
         )
+    except fleet_service.AlreadyBack as exc:
+        # Another start of it won, or its conversation is open under another label: either way
+        # it is not started again, now or at rlx's next start.
+        if row is not None and (exc.live.project_id, exc.live.label) == (
+            row.project_id,
+            row.label,
+        ):
+            result.running.append(who)
+        else:
+            result.left.append((who, str(exc)))
+        return False
     except Exception as exc:  # one agent's refusal is its line, never the rest's
         if _runs_by_now(want):
             result.running.append(who)

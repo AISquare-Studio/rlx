@@ -394,10 +394,13 @@ def write(record: LaunchRecord) -> str | None:
 
 def withdraw(agent_id: str) -> None:
     """Take back the record of a start refused before its window opened (a revive a quit
-    began under: ``fleet.spawn``), so no reader takes it for a start under way
-    (:func:`written_since`). Its id was new to that start: no row names it. Never raises."""
-    with suppress(OSError):
-        _path(agent_id).unlink(missing_ok=True)
+    began under: ``fleet.spawn``) or whose window was closed again (a second copy of an agent
+    that is back: ``fleet.AlreadyBack``), so no reader takes it for a start under way
+    (:func:`written_since`), with where its window was. Its id was new to that start: no row
+    names it. Never raises."""
+    for path in (_path(agent_id), _window_path(agent_id)):
+        with suppress(OSError):
+            path.unlink(missing_ok=True)
 
 
 def placed(agent_id: str, window: WindowPlace) -> str | None:

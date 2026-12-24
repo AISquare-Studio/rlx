@@ -4,7 +4,8 @@ Two more sat under it: the team counted per role and state (``λ 2▶  ✓ 1◦ 
 a click opened the Board) and a hint (``type to the manager as you would to any Claude session ·
 F12 returns to the sidebar``), two rows in a narrow terminal. Both are gone, and their rows are
 the pane's. What they said is elsewhere: each agent on its sidebar row, the detail on the Board
-tab, F12 in the help. A manager that is not running keeps its prose and its button.
+tab, F12 in the help. A manager that is not running keeps its prose and its button, while no
+agent of the project is at work (one that is has the tab: tests/test_no_manager_shows_an_agent.py).
 
 Driven in the real app over scripted rows, as ``test_ui_shell`` does; every claim reads the
 cells the app composites, not the widgets it would look them up by.
@@ -135,7 +136,8 @@ def test_a_stopped_managers_tab_keeps_its_prose_and_button_and_drops_the_team_li
     tmp_path: Path, script: Script, size: tuple[int, int]
 ) -> None:
     seed(tmp_path, ("prj_a", "alpha", "amber-otter"))
-    script["prj_a"] = _frame("exited", exit_status=0)
+    manager, *team = _frame("exited", exit_status=0)
+    script["prj_a"] = [manager, *(one.model_copy(update={"state": "exited"}) for one in team)]
 
     async def go(pilot: Pilot[None]) -> tuple[str, bool, int]:
         app = fleet_app(pilot)

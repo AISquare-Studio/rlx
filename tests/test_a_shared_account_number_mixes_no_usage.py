@@ -286,13 +286,12 @@ def _machine(scenario: Scenario, of: ProjectInfo, monkeypatch: pytest.MonkeyPatc
                         label=f"{role}-{agents}",
                         role=role,
                         pane_id=f"%{agents}",
+                        tmux_socket=PRIVATE_SOCKET,  # its pane may be on a Manager tab (NM1)
                         cwd=of.root,
                         account_slot=account.slot,
                         # A row from before adapters names no agent: Claude Code's, as every other.
                         agent=None if agents % 2 else CLAUDE,
                         created_at=datetime.now(tz=UTC),
-                        # A project page opens its manager's pane, and asks this server for it.
-                        tmux_socket=PRIVATE_SOCKET,
                     )
                 )
     _settings(pick=scenario.pick, prefer=scenario.prefer, switch_at=SWITCH_AT)

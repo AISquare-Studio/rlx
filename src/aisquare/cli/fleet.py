@@ -1093,7 +1093,6 @@ def _bulk(
     it to those projects (``pause -P``, ``--group``); ``None`` is every project. ``manager``
     is one of several managers of the one project given, with its agents.
     """
-    one: dict[str, str] = {} if manager is None else {"manager": manager}
     as_json = get_state().json_output
     console = stdout_console()
     heading: list[str] = []
@@ -1112,7 +1111,7 @@ def _bulk(
             acting_session=acting_session,
             on_receipt=None if as_json else said,
             projects=projects,
-            **one,
+            manager=manager,
         )
     except fleet_service.BulkInterrupted as exc:
         # The operator's Ctrl-C: the agents before it were restarted or stopped, so they
@@ -1192,6 +1191,8 @@ def _emit_bulk(report: fleet_service.BulkReport, console: Console, *, as_json: b
         project = report.of("done")[0].project
         resume = project_service.fleet_command("resume", project, "--manager", report.manager)
         console.print(f"`{resume}` brings them back; the other managers go on", markup=False)
+    for receipt in report.copies:
+        console.print(f"⏸ {fleet_service.copy_said(receipt)}", markup=False)
     if report.interrupted:
         console.print(f"⚠ {report.interrupted}", markup=False)
     released = sum(

@@ -48,6 +48,7 @@ from rich.text import Text
 from textual import on
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
+from textual.dom import DOMNode
 from textual.message import Message
 from textual.timer import Timer
 from textual.widget import Widget
@@ -547,6 +548,19 @@ def moving(app: App[Any], agent: FleetAgent) -> bool:
     return any(worker.group == group and not worker.is_finished for worker in app.workers)
 
 
+def open_view(root: DOMNode, agent_id: str) -> AgentView | None:
+    """The view of agent ``agent_id``'s row open at ``root`` or under it: the one on screen when
+    there are two, as while a project with no manager shows an agent whose own view is open
+    behind it (``views.project.ManagerTab.beside``). The press greys the buttons the person
+    sees."""
+    views = [
+        view
+        for view in (root, *root.query(AgentView))
+        if isinstance(view, AgentView) and view.status.agent.id == agent_id
+    ]
+    return next((view for view in views if view.is_on_screen), next(iter(views), None))
+
+
 def from_menu(
     app: App[Any], status: FleetAgentStatus, choice: str, offer: MoveOffer | None
 ) -> None:
@@ -558,7 +572,7 @@ def from_menu(
     calls nothing either way."""
     if choice not in (MOVE, WAIT):
         return
-    view = next((v for v in app.query(AgentView) if v.status.agent.id == status.agent.id), None)
+    view = open_view(app, status.agent.id)
     if view is not None:
         view.act(choice, offer)
         return
@@ -920,7 +934,11 @@ def said_held_restart(
 ) -> bool:
     """Whether ``error``, a restart's, was auto admission's hold of the person's press (AD1):
     then said in a person's words with *Spawn anyway* (``busy_hold.offer_spawn_anyway``), which
-    calls ``press_again`` with that choice, never as the agents' text in a red toast."""
+    calls ``press_again`` with that choice, never as the agents' text in a red toast. Or that
+    another restart brought the agent back first (#1014): it is up, so that is said as news."""
+    if isinstance(error, fleet_service.AlreadyBack) and error.live.label == agent.label:
+        app.notify(str(error), timeout=8, markup=False)
+        return True
     if not isinstance(error, fleet_service.BusyHeld):
         return False
     left = f"Nothing was started: {agent.label} is as it was."  # a Restart, or a Resume of one done
@@ -1193,6 +1211,12 @@ class AgentView(Vertical):
     @property
     def pane(self) -> TerminalPane:
         return self.query_one("#agent-pane", TerminalPane)
+
+    @property
+    def acting(self) -> bool:
+        """Whether its own restart, pause or move still runs: removed now, it would never hear
+        the answer, nor say it."""
+        return self._busy()
 
     def show_silence(self) -> None:
         """Silence mode (OA2) turned on or off: the info line's needs-you mark again."""
