@@ -237,10 +237,10 @@ def _refusal(row: FleetAgent, owner: str, what: str) -> NotYours:
     """``row`` is not ``owner``'s, and ``what`` is. A manager asks the other one; an agent asks
     its own, which every agent can write to and which talks to the others."""
     ask = owner if row.is_manager else row.manager
-    whom = owner if row.is_manager else f"your manager, {ask}, to ask {owner}"
+    whom = f"{owner!r}" if row.is_manager else f"your manager, {ask!r}, to ask {owner!r}"
+    whose = f"{owner!r} is a manager itself" if what == owner else f"{what} belongs to {owner!r}"
     return NotYours(
-        f"{what} is {owner}'s, and {who(row)}: a manager and its agents "
-        f"change only their own — ask {whom}"
+        f"{whose}, and {who(row)}: a manager and its agents change only their own — ask {whom}"
         + prog.shell_advice(f': `{prog.word()} note "…" --to {ask}`')
     )
 
@@ -253,8 +253,9 @@ def _others(row: FleetAgent | None, owner: str | None) -> str | None:
 
 
 def who(row: FleetAgent) -> str:
-    """The agent that asks, as a refusal says it: ``you are docs``, or ``coder-2 is docs's``."""
-    return f"you are {row.label}" if row.is_manager else f"{row.label} is {row.manager}'s"
+    """The agent that asks, as a refusal says it: ``you are 'docs'``, or ``coder-2 belongs to
+    'docs'``. The names are quoted: one of them is ``manager``."""
+    return f"you are {row.label!r}" if row.is_manager else f"{row.label} belongs to {row.manager!r}"
 
 
 def refuse_agent(
@@ -271,7 +272,7 @@ def refuse_agent(
     agent = store.fleet_agent_by_label(project_id, label, live_only=False)
     owner = _others(row, agent.manager if agent is not None else None)
     if owner in opened:  # one whose board is closed has nothing left to be asked
-        raise _refusal(row, owner, f"the manager {label}" if label == owner else label)
+        raise _refusal(row, owner, label)
 
 
 def refuse_restart(
@@ -348,8 +349,7 @@ def refuse_whole_project(
     if others:
         raise NotYours(
             f"{doing} the whole project is a person's to do: it has other managers "
-            f"({', '.join(others)}), and {who(row)} — name each agent of "
-            f"{row.manager}'s instead"
+            f"({', '.join(others)}), and {who(row)} — name each agent of {row.manager!r} instead"
         )
 
 
@@ -679,6 +679,28 @@ def open_tasks(project: ProjectInfo) -> dict[str, int]:
     manager."""
     with store_session() as store:
         return open_tasks_in(store, project.id)
+
+
+def whose(manager: str | None) -> str:
+    """Whose a task is, in the words of a list a person or an agent reads: its manager's name,
+    the project board's, or nothing."""
+    return "project board" if manager == PROJECT_BOARD else manager or ""
+
+
+def several_on(board_id: str) -> bool:
+    """Whether the tasks on team board ``board_id`` say whose they are: a project of it has
+    several managers."""
+    with store_session() as store:
+        return bool(store.board_managers(board_id))
+
+
+def of_sessions(board_id: str, session_ids: Iterable[str]) -> dict[str, str | None] | None:
+    """Each agent's manager by its session, for a board that shows whose everything is: ``None``
+    where a project has one manager, and nothing says so. A session no fleet started has none."""
+    with store_session() as store:
+        if not store.board_managers(board_id):
+            return None
+        return store.session_managers(set(session_ids))
 
 
 def boards(project: ProjectInfo) -> list[ManagerBoard]:

@@ -3506,7 +3506,8 @@ def _whose_new_task(
         raise ValueError(f"--manager {manager}: there is {', '.join(sorted(opened))}")
     if own is not None and manager != own and row is not None:
         raise managers_service.NotYours(
-            f"{managers_service.who(row)}, and may add tasks to {own}'s board or the project's: "
+            f"{managers_service.who(row)}, and may add tasks to the board of {own!r} or the "
+            "project's: "
             f"propose it to {manager} on the project board"
         )
     return manager
@@ -3546,7 +3547,7 @@ def move_task(ref: str, *, to: str, session_ref: str | None = None) -> TeamTask:
             and board not in (own, managers_service.PROJECT_BOARD)
         ):
             raise managers_service.NotYours(
-                f"{row.label} is {own}'s: a manager gives no task to another. Move it to the "
+                f"{managers_service.who(row)}: a manager gives no task to another. Move it to the "
                 f"project board, and ask {to} to take it"
             )
         if task.status in CLOSED_STATUSES:
@@ -6333,6 +6334,7 @@ def render_board(
             labels=accounts_service.slot_labels,
             links=_link_marks(project.id),
             standing=_standing(sessions),
+            whose=_whose(project, sessions),
         )
     return _render_board(
         project,
@@ -6344,7 +6346,28 @@ def render_board(
         links=_link_marks(project.id),
         names=names,
         standing=_standing(sessions),
+        whose=_whose(project, sessions),
     )
+
+
+def _whose(
+    project: ProjectInfo, sessions: Sequence[TeamSession]
+) -> Mapping[str, str | None] | None:
+    """Each session's manager (``managers.of_sessions``), ``None`` where the board says nobody's:
+    in a project with one, or when the store cannot be read."""
+    try:
+        return managers_service.of_sessions(project.id, [session.id for session in sessions])
+    except Exception:
+        _log.debug("could not read whose the board's agents are", exc_info=True)
+        return None
+
+
+def _its_manager(session: TeamSession, whose: Mapping[str, str | None] | None) -> str:
+    """``manager docs``, for an agent of one of several managers; nothing for a manager."""
+    if not whose or base_role(session.role) == managers_service.MANAGER:
+        return ""
+    name = whose.get(session.id, "")
+    return "no manager" if name is None else f"manager {name}" if name else ""
 
 
 def _standing(sessions: Sequence[TeamSession]) -> frozenset[str]:
@@ -6429,6 +6452,7 @@ def _human_board(
     labels: Mapping[int, str] | Callable[[], Mapping[int, str]] | None,
     links: Mapping[str, str] | None,
     standing: Collection[str] = frozenset(),
+    whose: Mapping[str, str | None] | None = None,
 ) -> str:
     """``aisquare board`` for a person (B1 #14): a title, then the team, the open tasks and the
     recent updates, each a section under a plain heading, in columns — no ``<aisquare-team>``
@@ -6439,6 +6463,7 @@ def _human_board(
     :data:`_STALE_AFTER`, ``(on standby)`` for one in ``standing``, :func:`standing_by`) and its
     focus. A task by its
     number, its status in words, its title, who has it, what it waits on and its link mark.
+    With several managers (``whose``, :func:`_whose`), each task and agent also says whose it is.
     An update by its time, dated when it is not today's (``core.event_time``), then the line the
     agents' text writes for it, named (:func:`event_line`); a text of several lines keeps them,
     under the first.
@@ -6458,7 +6483,8 @@ def _human_board(
         name_cells = min(_HUMAN_NAME_CELLS, max(cell_len(name) for name in shown.values()))
         state_cells = max(cell_len(STATE_WORDS.get(s.state, s.state)) for s in live)
         for session in live:
-            facts: list[str] = []
+            its = _its_manager(session, whose)
+            facts: list[str] = [its] if its else []
             label = account_label(session.account, labels)
             if label and accounts > 1:
                 facts.append(label)
@@ -6496,8 +6522,12 @@ def _human_board(
         marks = [f"#{t.number}" if t.number is not None else t.id for t in listed]
         mark_cells = max((len(mark) for mark in marks), default=0)
         status_cells = max((len(_HUMAN_STATUS[t.status]) for t in listed), default=0)
-        for task, mark in zip(listed, marks, strict=True):
+        owners = [managers_service.whose(t.manager) if whose is not None else "" for t in listed]
+        owner_cells = max((len(owner) for owner in owners), default=0)
+        for task, mark, owner in zip(listed, marks, owners, strict=True):
             row = f"  {mark:<{mark_cells}}  {_HUMAN_STATUS[task.status]:<{status_cells}}  "
+            if owner_cells:
+                row += f"{owner:<{owner_cells}}  "
             row += task.title
             if task.claimed_by:
                 row += f" — {names.get(task.claimed_by) or short_id(task.claimed_by)}"
@@ -6544,6 +6574,7 @@ def _render_board(
     standing: Collection[str] = frozenset(),
     room: int = START_CAP,
     manager: str | None = None,
+    whose: Mapping[str, str | None] | None = None,
 ) -> str:
     """The board as an agent reads it, and for ``me`` the protocol and its role's cycle, whose
     fleet commands name ``fleet`` (:func:`_cycle_project`). ``briefing`` is a session's first
@@ -6557,7 +6588,8 @@ def _render_board(
     ``(on standby)`` where a quiet one is ``(stale)``. ``me``'s is at most ``room``
     (:func:`hook_size`): its assignment, the protocol and its cycle whole, then its persona,
     then the lists, each saying what it left out (:func:`_fit`). ``manager``: what ``me`` is
-    called, when it is a manager of another name than the first's (its state file is by it)."""
+    called, when it is a manager of another name than the first's (its state file is by it).
+    ``whose``: as for :func:`_human_board`."""
     now = _now()
     numbers = {t.id: t.number for t in tasks if t.number is not None}
     lines = ["<aisquare-team>"]
@@ -6586,6 +6618,9 @@ def _render_board(
             parts = [f"  - {named}" if named else f"  - {short_id(session.id)} {session.role}"]
             if me is not None and session.id == me.id:
                 parts.append("(you)")
+            its = _its_manager(session, whose)
+            if its:
+                parts.append(f"({its})")
             label = account_label(session.account, labels)
             # Only worth the noise once several accounts are actually in play.
             if label and accounts > 1:
@@ -6645,6 +6680,8 @@ def _render_board(
             )
             link = f" {links[task.id]}" if links and task.id in links else ""
             title = task.title if me is None else _line_text(task.title)
+            owner = managers_service.whose(task.manager) if whose is not None else ""
+            title = f"({owner}) {title}" if owner else title
             rows.append(f"  - {task_label(task)} [{task.status}{claim}] {title}{waits}{link}")
         more = max(len(open_tasks) - _BOARD_TASKS, 0)
         listed = f"`{prog.word()} task list`"

@@ -263,6 +263,88 @@ def test_a_word_that_means_someone_else_names_no_manager(name: str) -> None:
     assert managers.name_refusal(name) is not None
 
 
+def _close_manager(pair: Pair) -> None:
+    for label in ("manager", "coder-1"):
+        fleet_service.stop(pair.project, label)
+    fleet_service.tend_managers()
+    assert [board.name for board in managers.boards(pair.project)] == ["docs"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("spawn", "manager", "--label", "manager"),
+        ("spawn", "manager", "--label", "manager", "--work", "all but the docs"),
+        ("restart", "manager"),
+    ],
+    ids=" ".join,
+)
+def test_the_first_manager_comes_back_under_its_name(command: tuple[str, ...], pair: Pair) -> None:
+    _resumable(pair.now()["manager"], Path(pair.project.root))
+    _close_manager(pair)
+    code, said = _as(pair, "a person", "fleet", *command)
+    assert code == 0, said
+    back = pair.now()["manager"]
+    assert (back.ended_at, back.role, back.manager) == (None, "manager", "manager")
+    assert sorted(board.name for board in managers.boards(pair.project)) == ["docs", "manager"]
+
+
+def test_a_refused_second_manager_names_the_one_that_can_come_back(pair: Pair) -> None:
+    _close_manager(pair)
+    code, said = _as(pair, "a person", "fleet", "spawn", "manager")
+    assert code != 0 and "already has a manager called docs" in said, said
+    assert " manager` starts 'manager' again" in said, said
+
+
+def test_no_other_manager_is_ever_called_manager(pair: Pair) -> None:
+    """Of a project whose first was given another name: `manager` is every one's word."""
+    assert managers.name_refusal("manager") is not None
+
+
+def test_of_two_adds_of_one_name_the_board_says_the_work_of_the_one_that_runs(pair: Pair) -> None:
+    """Both were let; the second opens its board once the first runs."""
+    opens = fleet_service._open_its_board
+    runs: list[object] = []
+
+    def after_another(project: ProjectInfo, added: fleet_service._Added) -> None:
+        if not runs:
+            runs.append(None)
+            runs[0] = fleet_service.add_manager(pair.project, "api", "the API", brief="v2 only")
+        opens(project, added)
+
+    pair.monkeypatch.setattr(fleet_service, "_open_its_board", after_another)
+    before = len(pair.tmux.killed)
+    with pytest.raises(fleet_service.FleetError, match="api"):
+        fleet_service.add_manager(pair.project, "api", "the tests")
+    [board] = [one for one in managers.boards(pair.project) if one.name == "api"]
+    assert (board.work, board.brief) == ("the API", "v2 only")
+    assert len(pair.tmux.killed) == before + 1, "the refused one leaves no window behind"
+    assert pair.now()["api"].pane_id not in pair.tmux.killed
+
+
+def test_the_second_add_of_one_name_changes_nothing_before_the_first_is_recorded(
+    pair: Pair,
+) -> None:
+    def adding(work: str) -> fleet_service._Added:
+        part = managers.part_of(work)
+        _, added = fleet_service._which_manager(pair.project, "api", part, "user", None)
+        assert added is not None
+        return added
+
+    first, second = adding("the API"), adding("the tests")
+    fleet_service._open_its_board(pair.project, first)
+    with pytest.raises(fleet_service.FleetError, match="api"):
+        fleet_service._open_its_board(pair.project, second)
+    assert [one.work for one in managers.boards(pair.project) if one.name == "api"] == ["the API"]
+
+
+@pytest.mark.parametrize("name", ["manager", "docs"])
+def test_a_refusal_says_whose_it_is_plainly(name: str, pair: Pair) -> None:
+    who, touches = ("docs", "coder-1") if name == "manager" else ("manager", "coder-2")
+    code, said = _as(pair, who, "fleet", "stop", touches)
+    assert code != 0 and f"{touches} belongs to '{name}', and you are '{who}'" in said, said
+
+
 # --- a note between them ----------------------------------------------------------------------
 
 
@@ -409,7 +491,9 @@ def test_a_note_to_a_paused_agent_says_when_it_is_read(pair: Pair) -> None:
     code, said = _as(pair, "docs", "note", "hello", "--to", "coder-2")
     assert code == 0 and "coder-2 is paused: it reads this when it is resumed" in said, said
     code, said = _as(pair, "manager", "note", "hello", "--to", "coder-2")
-    assert code != 0 and "coder-2 is docs's" in said, "paused, it is still another manager's"
+    assert code != 0 and "coder-2 belongs to 'docs'" in said, (
+        "paused, it is still another manager's"
+    )
 
 
 def test_a_note_to_a_parked_agent_is_on_the_board_it_wakes_from(pair: Pair) -> None:

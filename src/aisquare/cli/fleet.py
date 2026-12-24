@@ -221,10 +221,12 @@ def _agent_line(
     words: str = "",
     *,
     quiet: bool = False,
+    whose: str = "",
 ) -> str:
     """One ``fleet ls`` row; ``words`` is its agent's (:func:`agent_words`), after its role,
     in a fleet of more than one agent's. ``quiet``: silence mode (OA2), where a row that needs
-    the person says so in words alone (:data:`QUIET_ATTENTION_CHIP`)."""
+    the person says so in words alone (:data:`QUIET_ATTENTION_CHIP`). ``whose``: its manager,
+    after its role, in a project with several (:func:`_whose_agents`)."""
     agent = status.agent
     chip = _STATE_CHIP.get(status.state, status.state)
     if quiet and status.state == "attention":
@@ -243,7 +245,7 @@ def _agent_line(
     # 10); absent when nothing chose and the window ran on its shell's claude.
     on = f"  {slot_label(agent.account_slot, labels)}" if agent.account_slot is not None else ""
     persona = f"  · {agent.persona}" if agent.persona else ""
-    kind = f"{words} " if words else ""
+    kind = f"{whose}{words} " if words else whose
     return (
         f"  {agent.label:<24} {agent.role:<10} {kind}{chip}{where}{on}{persona}{extra}"
         f"  {agent.pane_id}"
@@ -298,8 +300,29 @@ def _emit_agents(project: ProjectInfo, agents: list[FleetAgentStatus]) -> None:
         return
     labels = accounts_service.slot_labels() if any(s.agent.account_slot for s in agents) else {}
     words = agent_words(agents)
+    whose = _whose_agents(project, agents)
     for status in agents:
-        console.print(_agent_line(status, labels, words.get(status.agent.id, ""), quiet=quiet))
+        row = status.agent.id
+        console.print(
+            _agent_line(status, labels, words.get(row, ""), quiet=quiet, whose=whose.get(row, ""))
+        )
+
+
+def _whose_agents(project: ProjectInfo, agents: list[FleetAgentStatus]) -> dict[str, str]:
+    """Each agent's manager by the row's id, as a column of :func:`_agent_line`; empty for a
+    project with one manager."""
+    if all(status.agent.manager is None for status in agents):
+        return {}
+    if not managers_service.several(project):
+        return {}
+    said = {
+        status.agent.id: ""
+        if status.agent.is_manager
+        else f"for {status.agent.manager or 'no manager'}"
+        for status in agents
+    }
+    wide = max(len(word) for word in said.values())
+    return {row: f"{word:<{wide}} " if wide else "" for row, word in said.items()}
 
 
 @app.command(
@@ -1833,7 +1856,7 @@ def _kept_to(all_managers: bool) -> managers_service.Own | None:
 def _say_kept_to(only: managers_service.Own | None) -> None:
     if only is not None:
         stdout_console().print(
-            f"  only {only.manager}'s agents: `--all-managers` takes every manager's",
+            f"  only the agents of {only.manager!r}: `--all-managers` takes every manager's",
             markup=False,
         )
 

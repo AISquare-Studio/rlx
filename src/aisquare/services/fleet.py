@@ -2163,6 +2163,8 @@ class _Added(NamedTuple):
     board_and_hub: tuple[str, str]
     """The team board the project's manager reads, and the hub that gives it: the new one's."""
     first_message: str
+    seen: ManagerBoard | None
+    """The board of that name as this add was let, ``None`` for none."""
     split: FleetAgent | None = None
     """The manager it is split off (``board.split_from``), by its newest row."""
     waits: bool = False
@@ -2211,7 +2213,7 @@ def _which_manager(
         known = {one.name: one for one in store.manager_boards(project.id, open_only=False)}
         opened = [one for one in known.values() if one.closed_at is None]
         if part is not None:
-            return label, _adding(store, project, label, part, spawned_by, opened)
+            return label, _adding(store, project, label, part, spawned_by, known)
         name = manager or label
         if not known:
             return manager, None
@@ -2250,12 +2252,13 @@ def _adding(
     name: str | None,
     part: managers.Part,
     spawned_by: str,
-    opened: Sequence[ManagerBoard],
+    known: Mapping[str, ManagerBoard],
 ) -> _Added:
-    """What :func:`spawn` needs to add the manager ``name``, or the reason it is refused."""
+    """What :func:`spawn` needs to add the manager ``name``, or the reason it is refused. One it
+    has had (``known``: every board, open or closed) comes back under any name it went by."""
     if name is None:
         raise FleetError("name the new manager" + prog.shell_advice(": `--label <name>`"))
-    names = [one.name for one in opened]
+    names = [one.name for one in known.values() if one.closed_at is None]
     heads = store.fleet_label_heads(project.id)
     seated = [row for row in heads if row.is_manager]
     if not seated:
@@ -2263,7 +2266,7 @@ def _adding(
             f"{_name(project)} has no manager yet: start its first, which has the whole project "
             f"and is called {MANAGER_LABEL!r}, then add {name!r} beside it"
         )
-    if name not in names:
+    if name not in known:
         refused = managers.name_refusal(name)
         if refused is not None:
             raise FleetError(refused)
@@ -2318,9 +2321,10 @@ def _adding(
     )
     return _Added(
         its,
-        alone if not opened and was != name else None,
+        alone if not names and was != name else None,
         (board, hub),
         _first_words(project, its, others, waits=part.waits),
+        known.get(name),
         source,
         part.waits,
     )
@@ -2385,11 +2389,20 @@ def _tell_the_split(project: ProjectInfo, added: _Added, spawned_by: str) -> str
 
 def _open_its_board(project: ProjectInfo, added: _Added) -> None:
     """Open the new manager's board as its row is about to be written, and say so on the project
-    board, where it wakes nobody: the others learn of it with their next news."""
+    board, where it wakes nobody: the others learn of it with their next news. Refused, and
+    nothing changed, when another add of that name got there first: its manager runs, or is
+    about to, and the board says its work."""
     name = added.board.name
     with store_session() as store:
-        before = store.manager_boards(project.id)
-        opened = store.open_manager_boards(added.first, added.board)
+        with store.transaction():
+            before = store.manager_boards(project.id)
+            now = next((one for one in before if one.name == name), None)
+            if now is not None and not _as_seen(now, added.seen):
+                raise FleetError(
+                    f"{_name(project)} was just given a manager called {name!r}, for "
+                    f"{now.work!r}: give this one another name"
+                )
+            opened = store.open_manager_boards(added.first, added.board)
         if len(opened) < 2 or name in {one.name for one in before}:
             return
         team = _team()
@@ -2406,6 +2419,13 @@ def _open_its_board(project: ProjectInfo, added: _Added) -> None:
         )
 
 
+def _as_seen(now: ManagerBoard, seen: ManagerBoard | None) -> bool:
+    """Whether the open board ``now`` is as :func:`_adding` saw it, and no other add's since."""
+    if seen is None or seen.closed_at is not None:
+        return False
+    return (now.work, now.brief) == (seen.work, seen.brief)
+
+
 def _close_its_board(project: ProjectInfo, added: _Added) -> None:
     """The new manager did not come up: no board is left open for one that never was."""
     with contextlib.suppress(Exception), store_session() as store:
@@ -2416,14 +2436,23 @@ def _close_its_board(project: ProjectInfo, added: _Added) -> None:
 def _already_has_a_manager(project: ProjectInfo, existing: FleetAgent, manager: str | None) -> str:
     """Why a second manager of the same name is not started, and how another is added."""
     which = f"already has a manager ({existing.id}) — one per project"
+    back = ""
     if manager is not None:
         which = f"already has a manager called {existing.label} ({existing.id})"
+        with store_session() as store:
+            had = store.manager_boards(project.id, open_only=False)
+        for name in [one.name for one in had if one.closed_at is not None]:
+            back += prog.shell_advice(
+                f". `{project_service.fleet_command('restart', project, name)}` starts {name!r} "
+                "again, beside it"
+            )
     return (
         f"{_name(project)} {which}"
         + prog.shell_advice(
             f"; `{project_service.fleet_command('stop', project, existing.label)}` first",
             app="; stop it first",
         )
+        + back
         + prog.shell_advice(
             ". A person can add another beside it, for a part of the work: "
             f"`{project_service.fleet_command('spawn', project, MANAGER_ROLE)} --label <name> "
@@ -2456,8 +2485,8 @@ def whose_new_agent(
         if row is not None and row.project_id == project.id and row.manager is not None:
             if manager not in (None, row.manager):
                 raise managers.NotYours(
-                    f"{managers.who(row)}, and may start agents for {row.manager} alone: "
-                    f"ask {manager}"
+                    f"{managers.who(row)}, and may start agents for {row.manager!r} alone: "
+                    f"ask {manager!r}"
                 )
             found = _team().find_task(store, task, _board_of_row(row)) if task else None
             if found is not None:
@@ -2476,8 +2505,8 @@ def _refuse_anothers_task(
     if task.manager in named:
         ref = task.number or task.id
         raise FleetError(
-            f"task {f'#{task.number}' if task.number else task.id} is {task.manager}'s, and an "
-            f"agent of {manager}'s cannot claim it: move the task first"
+            f"task {f'#{task.number}' if task.number else task.id} belongs to {task.manager!r}, "
+            f"and an agent of {manager!r} cannot claim it: move the task first"
             + prog.shell_advice(f" (`{prog.word()} task move {ref} --to {manager}`)")
         )
 
@@ -8204,10 +8233,14 @@ def spawn(
             first_prompt_at=_now() if first is not None else None,
             manager=manager,
         )
-        if joining is not None:
-            _open_its_board(project, joining)
-        elif role == "manager" and manager is not None:
-            _keep_its_board_open(project, manager)
+        try:
+            if joining is not None:
+                _open_its_board(project, joining)
+            elif role == "manager" and manager is not None:
+                _keep_its_board_open(project, manager)
+        except BaseException:
+            _kill_unrecorded(srv, window.pane_id)  # it has no row to be stopped by
+            raise
         try:
             stored = _record(
                 fleet_agent,
