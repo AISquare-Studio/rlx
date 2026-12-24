@@ -42,6 +42,7 @@ from aisquare.services import adopt as adopt_service
 from aisquare.services import autostop, install_route
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
+from aisquare.services import managers as managers_service
 from aisquare.services import needs as needs_model
 from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
@@ -98,6 +99,33 @@ and the text board say it. A manager reads ``fleet ls`` for who is blocked, so a
 prompt never reads as waiting."""
 
 
+def _refuse_anothers(project: ProjectInfo, label: str, as_session: str | None) -> None:
+    """Refuse a command of one of several managers, or of its agent, on the agent ``label`` of
+    another (``managers.refuse_agent``); a person's is never refused."""
+    from aisquare.core.store import store_session
+
+    try:
+        with store_session() as store:
+            managers_service.refuse_agent(store, project.id, label, as_session)
+    except managers_service.NotYours as exc:
+        _fail_fleet(exc)
+
+
+def _refuse_for_all(
+    projects: Sequence[ProjectInfo] | None, doing: str, as_session: str | None
+) -> None:
+    """Refuse one of several managers, or its agent, a command on every agent of its project
+    (``projects``; ``None``, every project), the other managers' among them."""
+    from aisquare.core.store import store_session
+
+    ids = None if projects is None else [project.id for project in projects]
+    try:
+        with store_session() as store:
+            managers_service.refuse_whole_project(store, ids, doing, as_session)
+    except managers_service.NotYours as exc:
+        _fail_fleet(exc)
+
+
 def _fail_fleet(exc: Exception) -> NoReturn:
     """The service's reason, on stderr for a human and as ``detail`` under ``--json``.
 
@@ -108,6 +136,8 @@ def _fail_fleet(exc: Exception) -> NoReturn:
     ``capacity_group``, ``capacity_busy`` — whose ``hint`` is its earliest retry), and
     ``fleet_error`` for everything else the service refused with a reason.
     """
+    if isinstance(exc, managers_service.NotYours):
+        fail(str(exc), error="another_managers", detail=str(exc))
     if isinstance(exc, fleet_service.FleetUnavailable):
         fail(str(exc), error="fleet_unavailable", detail=str(exc))
     if isinstance(exc, fleet_service.NoSuchProject):
@@ -384,6 +414,24 @@ def spawn(
             metavar="all|relevant|none",
         ),
     ] = None,
+    manager: Annotated[
+        str | None,
+        typer.Option(
+            "--manager",
+            help="In a project with several managers, whose agent it is; default: the manager's "
+            "that starts it, else its task's.",
+            metavar="NAME",
+        ),
+    ] = None,
+    work: Annotated[
+        str | None,
+        typer.Option(
+            "--work",
+            help="With `manager --label NAME`: add another manager beside the project's own, for "
+            "this part of the work. Each has its own tasks and agents. A person's decision: a "
+            "manager runs it only when a person asks it to.",
+        ),
+    ] = None,
     project: ProjectRef = None,
     as_session: SessionRef = None,
 ) -> None:
@@ -401,7 +449,11 @@ def spawn(
     except ValueError as exc:
         # As `launch --env` refuses it, before any window opens (#105).
         fail(str(exc), error="bad_env_pair")
+    part = managers_service.part_of(work) if work is not None else None
+    if work is not None and part is None:
+        fail("--work says what the new manager does", error="usage", exit_code=2)
     try:
+        whose = fleet_service.whose_new_agent(target, role, manager, task=task, actor=as_session)
         receipt = fleet_service.spawn(
             target,
             role,
@@ -424,8 +476,10 @@ def spawn(
             remote_control=remote_control,
             ack_wait=fleet_service.settings().prompt_ack_seconds,
             board_context=board_context,
+            manager=whose,
+            part=part,
         )
-    except fleet_service.FleetError as exc:
+    except (fleet_service.FleetError, managers_service.NotYours) as exc:
         _fail_fleet(exc)
     if get_state().json_output:
         typer.echo(
@@ -623,9 +677,11 @@ def restart(
         },
     )
     if label is None:
+        _refuse_for_all(None, "restarting", as_session)
         _bulk("restart", managers_only=managers, acting_session=as_session)
         return
     target = _project(project)
+    _refuse_anothers(target, label, as_session)
     try:
         receipt = fleet_service.restart(
             target,
@@ -716,6 +772,7 @@ def switch(
     its task, claims, board entries, tree and the newest of its conversation.
     """
     target = _project(project)
+    _refuse_anothers(target, label, as_session)
     try:
         receipt = fleet_service.switch(
             target,
@@ -786,6 +843,7 @@ def tell(
 ) -> None:
     """Type a message into a waiting agent; a busy one gets it as a board note."""
     target = _project(project)
+    _refuse_anothers(target, label, as_session)
     try:
         result = fleet_service.tell(target, label, text, sender=as_session)
     except fleet_service.FleetError as exc:
@@ -829,9 +887,11 @@ def stop(
     """
     label = _one_or_every(ctx, label, every, managers, project, {"--force": force})
     if label is None:
+        _refuse_for_all(None, "stopping", as_session)
         _bulk("stop", managers_only=managers, acting_session=as_session)
         return
     target = _project(project)
+    _refuse_anothers(target, label, as_session)
     try:
         receipt = fleet_service.stop(
             target, label, force=force, actor=fleet_service.acting_as(as_session)
@@ -1429,6 +1489,7 @@ def shutdown(
     """
     refuse_conflicting_scope(every, project)
     target = None if every else _project(project)
+    _refuse_for_all(None if target is None else [target], "shutting down", None)
     if not yes:
         try:
             plan = fleet_service.shutdown_plan(target, forget=forget)
@@ -1800,6 +1861,7 @@ def relabel(
     """Rename a running agent: its label everywhere and its tmux window (not the project's
     codename — that is `fleet rename`). Its worktree and branch stay where they are."""
     target = _project(project)
+    _refuse_anothers(target, label, as_session)
     typed = " ".join(name)
     try:
         receipt = fleet_service.relabel(
@@ -2252,6 +2314,7 @@ def _pause_or_resume(
     targets: list[ProjectInfo] | None = None
     if not every:
         targets = _group_targets(group) if group is not None else [_project(project)]
+    _refuse_for_all(targets, "pausing" if on else "resuming", as_session)
     _bulk(
         "pause" if on else "resume",
         managers_only=managers,

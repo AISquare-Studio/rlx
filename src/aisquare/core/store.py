@@ -2036,7 +2036,11 @@ class ContextStore(Protocol):
         self, project_id: str, task_ids: Collection[str]
     ) -> dict[str, tuple[int | None, str]]: ...
     def team_task_counts(
-        self, project_id: str, statuses: Collection[TaskStatus]
+        self,
+        project_id: str,
+        statuses: Collection[TaskStatus],
+        *,
+        managers: Collection[str] | None = None,
     ) -> dict[str, int]: ...
     def claim_task(self, task_id: str, session_ref: str, lease_until: datetime) -> bool: ...
     def renew_leases(self, session_id: str, lease_until: datetime) -> None: ...
@@ -2319,6 +2323,8 @@ class ContextStore(Protocol):
         self, first: ManagerBoard | None, added: ManagerBoard
     ) -> list[ManagerBoard]: ...
     def close_manager_board(self, project_id: str, name: str, at: datetime) -> bool: ...
+    def manager_names(self, board_id: str) -> list[str]: ...
+    def session_managers(self, session_ids: Collection[str]) -> dict[str, str | None]: ...
     def set_task_manager(self, task_id: str, manager: str) -> TeamTask: ...
     def end_fleet_agent(
         self, agent_id: str, *, exit_status: int | None = None, ended_by: EndedBy
@@ -4496,16 +4502,24 @@ class SqliteStore:
             heads.update({row["id"]: (row["number"], row["title"]) for row in rows})
         return heads
 
-    def team_task_counts(self, project_id: str, statuses: Collection[TaskStatus]) -> dict[str, int]:
+    def team_task_counts(
+        self,
+        project_id: str,
+        statuses: Collection[TaskStatus],
+        *,
+        managers: Collection[str] | None = None,
+    ) -> dict[str, int]:
         """How many of the board's tasks are in each of ``statuses`` (none: left out), counted
-        on the ``(project_id, status)`` index: the done archive's size, unread (#44)."""
+        on the ``(project_id, status)`` index: the done archive's size, unread (#44).
+        ``managers`` as for :meth:`recent_events`."""
         wanted = sorted(statuses)
         if not wanted:
             return {}
         rows = self._conn.execute(
             "SELECT status, COUNT(*) AS tasks FROM team_task WHERE project_id = ? "
-            f"AND status IN ({', '.join('?' * len(wanted))}) GROUP BY status",
-            (project_id, *wanted),
+            f"AND status IN ({', '.join('?' * len(wanted))}) {_and_managers(managers)}"
+            "GROUP BY status",
+            (project_id, *wanted, *(managers or ())),
         ).fetchall()
         return {row["status"]: row["tasks"] for row in rows}
 
@@ -7390,6 +7404,31 @@ class SqliteStore:
             (board_id,),
         ).fetchall()
         return [_row_to_manager_board(row) for row in rows]
+
+    def manager_names(self, board_id: str) -> list[str]:
+        """Every name a manager board kept on team board ``board_id`` has had, open or closed, in
+        the order they were added."""
+        rows = self._conn.execute(
+            "SELECT name FROM manager_board WHERE board_id = ? GROUP BY name "
+            "ORDER BY MIN(added_at), MIN(rowid)",
+            (board_id,),
+        ).fetchall()
+        return [str(row["name"]) for row in rows]
+
+    def session_managers(self, session_ids: Collection[str]) -> dict[str, str | None]:
+        """Whose agent each of ``session_ids`` ran as, by the newest fleet row on it; a session
+        no row names is left out. One read per 500."""
+        named = sorted(set(session_ids))
+        owners: dict[str, str | None] = {}
+        for start in range(0, len(named), 500):
+            chunk = named[start : start + 500]
+            rows = self._conn.execute(
+                "SELECT session_id, manager FROM fleet_agent "
+                f"WHERE session_id IN ({', '.join('?' * len(chunk))}) ORDER BY created_at, id",
+                chunk,
+            ).fetchall()
+            owners.update({str(row["session_id"]): row["manager"] for row in rows})
+        return owners
 
     def projects_with_several_managers(self) -> list[str]:
         """The projects with more than one open manager board, by id."""

@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, NamedTuple
 
+from aisquare.core import harness, orchestrator, prompt_origin
+from aisquare.core import program as prog
 from aisquare.core.store import ContextStore, store_session
 from aisquare.models import (
     PROJECT_BOARD,
@@ -42,7 +44,11 @@ __all__ = [
     "EVERY_MANAGER",
     "PROJECT_BOARD",
     "Address",
+    "NotYours",
+    "Part",
     "Seat",
+    "acting",
+    "asked_by_a_person",
     "at_work",
     "boards",
     "concerns",
@@ -50,13 +56,20 @@ __all__ = [
     "for_some",
     "for_these",
     "name_of",
+    "name_refusal",
     "names_a_manager",
     "no_ones",
     "owner_of_event",
+    "part_of",
     "reads",
+    "refuse_agent",
+    "refuse_note",
+    "refuse_task",
+    "refuse_whole_project",
     "seat_of",
     "settle",
     "several",
+    "view",
 ]
 
 MANAGER: Final = "manager"
@@ -77,6 +90,168 @@ _IN_HAND: Final[frozenset[TaskStatus]] = frozenset({"doing", "review"})
 _OPEN: Final[frozenset[TaskStatus]] = frozenset({"todo", "doing", "review", "blocked"})
 
 _NOTES: Final = frozenset({"note", "decision", "question", "result"})
+
+
+_NOT_A_NAME: Final = frozenset(
+    {"all", "captain", "cli", "manager", "managers", "none", "owner", "parent", "person"}
+    | {"project", "rlx", "team", "user"}
+)
+"""What a new manager is not called: each means something else where a manager is named."""
+
+WORK_LENGTH: Final = 80
+"""The longest one-line account of a manager's part (``ManagerBoard.work``)."""
+
+
+class NotYours(RuntimeError):
+    """An agent of one of several managers asked to change what is another's: its agents and its
+    tasks are its own (MM0, D). The message says whose it is and how to ask. A person's command
+    is never refused so."""
+
+
+class Part(NamedTuple):
+    """What a person gives a manager they add to do."""
+
+    work: str
+    """In one line, as every list of managers shows it."""
+    brief: str
+    """The whole of it, as the manager is told it."""
+
+
+def part_of(brief: str) -> Part | None:
+    """The :class:`Part` a brief gives: its first line, shortened, is the one line shown.
+    ``None`` for one with no word in it."""
+    lines = [line.strip(" \t#*-") for line in brief.splitlines()]
+    first = next((line for line in lines if line), "")
+    if not first:
+        return None
+    work = first if len(first) <= WORK_LENGTH else first[: WORK_LENGTH - 1].rstrip() + "…"
+    return Part(work, brief.strip())
+
+
+def name_refusal(name: str) -> str | None:
+    """Why no manager may be added under ``name``, a label already, or ``None``."""
+    if name in _NOT_A_NAME or name in harness.ROLE_PROFILES:
+        return f"{name!r} means something else to rlx: name the manager for its work"
+    return None
+
+
+def acting(store: ContextStore, session_id: str | None = None) -> FleetAgent | None:
+    """The fleet agent a command is run by: the one whose window it runs in, else the one
+    ``session_id`` (``--as``) ran as. ``None``: a person's, or an agent's no fleet started."""
+    own = orchestrator.env_fleet_agent()
+    row = store.get_fleet_agent(own) if own is not None else None
+    if row is None and session_id is not None:
+        row = store.last_fleet_agent_for_session(session_id)
+    return row
+
+
+def asked_by_a_person(store: ContextStore, session_id: str | None = None) -> bool:
+    """Whether a person asked for what this command does, which only a person decides (MM0, 8):
+    they run it themselves, or a manager runs it in a turn a person's own message started, as
+    its turn was recorded (``core.prompt_origin``). Never so in a turn a wake, another agent's
+    message or rlx started, for any other agent, or where no turn is recorded."""
+    row = acting(store, session_id)
+    if row is None:
+        return session_id is None and prompt_origin.origin_sender() == prompt_origin.HUMAN
+    if not row.is_manager or row.session_id is None:
+        return False
+    turns = store.turn_metrics(session_id=row.session_id, limit=1)
+    if not turns or turns[0].ended_at is not None or not turns[0].origin:
+        return False
+    by, _ = prompt_origin.split_origin(prompt_origin.authored(turns[0].origin))
+    return by == prompt_origin.HUMAN
+
+
+def _refusal(row: FleetAgent, owner: str, what: str) -> NotYours:
+    """``row`` is not ``owner``'s, and ``what`` is."""
+    return NotYours(
+        f"{what} is {owner}'s, and {who(row)}: a manager and its agents "
+        f"change only their own — ask {owner}"
+        + prog.shell_advice(f': `{prog.word()} note "…" --to {owner}`')
+    )
+
+
+def _others(row: FleetAgent | None, owner: str | None) -> str | None:
+    """``owner`` where it is another manager than the acting ``row``'s own."""
+    if row is None or row.manager is None or owner in (None, PROJECT_BOARD, row.manager):
+        return None
+    return owner
+
+
+def who(row: FleetAgent) -> str:
+    """The agent that asks, as a refusal says it: ``you are docs``, or ``coder-2 is docs's``."""
+    return f"you are {row.label}" if row.is_manager else f"{row.label} is {row.manager}'s"
+
+
+def refuse_agent(
+    store: ContextStore, project_id: str, label: str, session_id: str | None = None
+) -> None:
+    """Refuse (:class:`NotYours`) a command of one manager, or of its agent, on the agent
+    ``label`` of another of the project's several managers."""
+    row = acting(store, session_id)
+    if row is None or row.manager is None or row.project_id != project_id:
+        return
+    if len(store.manager_boards(project_id)) < 2:
+        return
+    agent = store.fleet_agent_by_label(project_id, label, live_only=False)
+    owner = _others(row, agent.manager if agent is not None else None)
+    if owner is not None:
+        raise _refusal(row, owner, f"the manager {label}" if label == owner else label)
+
+
+def refuse_whole_project(
+    store: ContextStore,
+    project_ids: Iterable[str] | None,
+    doing: str,
+    session_id: str | None = None,
+) -> None:
+    """Refuse (:class:`NotYours`) what one of several managers, or its agent, would do to every
+    agent of its project (``project_ids``; ``None`` for every project), the others' too."""
+    row = acting(store, session_id)
+    if row is None or row.manager is None:
+        return
+    if project_ids is not None and row.project_id not in set(project_ids):
+        return
+    others = [one.name for one in store.manager_boards(row.project_id) if one.name != row.manager]
+    if others:
+        raise NotYours(
+            f"{doing} the whole project is a person's to do: it has other managers "
+            f"({', '.join(others)}), and {who(row)} — name each agent of "
+            f"{row.manager}'s instead"
+        )
+
+
+def refuse_task(store: ContextStore, task: TeamTask, session_id: str | None) -> None:
+    """Refuse (:class:`NotYours`) a change to ``task`` by another manager than its own, or by
+    another's agent. Whoever holds its claim may always go on with it."""
+    if task.manager in (None, PROJECT_BOARD):
+        return
+    row = acting(store, session_id)
+    owner = _others(row, task.manager)
+    if row is None or owner is None or not store.board_managers(task.project_id):
+        return
+    if task.claimed_by is not None and task.claimed_by in (session_id, row.session_id):
+        return
+    raise _refusal(row, owner, f"task #{task.number}" if task.number else f"task {task.id}")
+
+
+def refuse_note(
+    store: ContextStore, board_id: str, to_role: str | None, session_id: str | None
+) -> None:
+    """Refuse (:class:`NotYours`) a post by one manager, or its agent, to the agent of another:
+    it is asked of its manager. A post to a manager is how they talk."""
+    to = _word(to_role)
+    if not to or not store.board_managers(board_id):
+        return
+    row = acting(store, session_id)
+    if row is None:
+        return
+    agent = store.fleet_agent_by_label(row.project_id, to, live_only=True)
+    if agent is None or agent.is_manager:
+        return
+    owner = _others(row, agent.manager)
+    if owner is not None:
+        raise _refusal(row, owner, to)
 
 
 def _word(to_role: str | None) -> str:
@@ -344,6 +519,36 @@ def _addressee(
         if agent is not None and agent.manager is not None:
             return agent.manager
     return None
+
+
+WHOLE_PROJECT: Final = "all"
+"""What ``--manager`` takes for every manager's board at once."""
+
+
+def view(
+    store: ContextStore, board_id: str, named: str | None, session_id: str | None = None
+) -> tuple[str, ...] | None:
+    """The boards a command that prints team board ``board_id`` shows, for the store's
+    ``managers`` filter: the one ``named`` (``--manager``: a manager, open or closed, or
+    ``project``); with none named, those the agent running it reads, and all for a person
+    (``None``), as for :data:`WHOLE_PROJECT`. ``ValueError`` for a name no manager has."""
+    if named is None:
+        return reads(store, session_id) if (session_id := _reader(store, session_id)) else None
+    if named == WHOLE_PROJECT:
+        return None
+    if named in ("project", PROJECT_BOARD):
+        return (PROJECT_BOARD,)
+    known = store.manager_names(board_id)
+    if named not in (known or [MANAGER]):
+        has = ", ".join(known) or MANAGER
+        raise ValueError(f"no manager here is called {named!r}: there is {has}")
+    return (named,) if known else None
+
+
+def _reader(store: ContextStore, session_id: str | None) -> str | None:
+    """The session of the agent a command prints for, or ``None`` for a person."""
+    row = _if_read(lambda: acting(store, session_id), session_id)
+    return row.session_id if row is not None else session_id
 
 
 def reads(store: ContextStore, session_id: str | None) -> tuple[str, ...] | None:

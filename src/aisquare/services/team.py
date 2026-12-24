@@ -1499,6 +1499,19 @@ def _launch_board(store: ContextStore) -> str | None:
     return None
 
 
+def _task_to_change(
+    store: ContextStore,
+    ref: str,
+    board_id: str | Callable[[], str],
+    session: TeamSession | None,
+) -> TeamTask:
+    """:func:`_own_task` for a command of ``session``'s that changes it, refused to one of
+    several managers, or its agent, where the task is another's (``managers.NotYours``)."""
+    task = _own_task(store, ref, board_id)
+    managers_service.refuse_task(store, task, session.id if session is not None else None)
+    return task
+
+
 def _own_task(store: ContextStore, ref: str, board_id: str | Callable[[], str]) -> TeamTask:
     """The task ``ref`` names (:func:`find_task`: a number on ``board_id``, the caller's,
     else an id); for a command a sandboxed agent's broker runs, only one of its launch's
@@ -2040,6 +2053,53 @@ def activate(cwd: Path | None = None) -> ProjectInfo:
     return project
 
 
+Boards = str | Collection[str] | None
+"""Which of several managers' boards a read is of (MM1): one, by its manager's name
+(``managers.PROJECT_BOARD`` for the one they share), several, or ``None`` for all."""
+
+
+def manager_names(board_id: str) -> list[str]:
+    """The names of the several managers that read team board ``board_id`` now; none where each
+    project on it has one (MM1)."""
+    with store_session() as store:
+        return [one.name for one in store.board_managers(board_id)]
+
+
+def boards_shown(manager: str | None, *, project: ProjectInfo | None = None) -> Boards:
+    """Which boards a command prints for ``--manager`` (``managers.view``), of ``project`` or this
+    folder's. ``KeyError`` for a name no manager has."""
+    _require_enabled()
+    with store_session() as store:
+        board_id = project.id if project is not None else _project(store, None).id
+        try:
+            return managers_service.view(store, board_id, manager)
+        except ValueError:
+            raise KeyError(manager) from None
+
+
+def _boards_of(manager: Boards) -> tuple[str, ...] | None:
+    return (manager,) if isinstance(manager, str) else tuple(manager) if manager else None
+
+
+def _on_boards(
+    store: ContextStore,
+    boards: tuple[str, ...] | None,
+    sessions: list[TeamSession],
+    tasks: list[TeamTask],
+    named: Collection[str] = (),
+) -> tuple[list[TeamSession], list[TeamTask]]:
+    """``sessions`` and ``tasks`` as the boards of ``boards`` hold them: the tasks on them, and
+    the sessions of those managers and their agents, with any ``named`` by what is shown. A row
+    that says no manager is on every board, and so is a session no fleet row holds."""
+    if boards is None:
+        return sessions, tasks
+    owners = store.session_managers({session.id for session in sessions})
+    return (
+        [one for one in sessions if one.id in named or owners.get(one.id) in (None, *boards)],
+        [task for task in tasks if task.manager in (None, *boards)],
+    )
+
+
 def board_data(
     cwd: Path | None = None,
     *,
@@ -2048,6 +2108,7 @@ def board_data(
     project: ProjectInfo | None = None,
     glance: bool = False,
     exclude_kinds: Collection[str] = (),
+    manager: Boards = None,
 ) -> tuple[ProjectInfo, list[TeamSession], list[TeamTask], list[TeamEvent]]:
     """Everything the board shows: sessions, tasks and recent events.
 
@@ -2064,10 +2125,11 @@ def board_data(
     query, so ``events`` counts what is shown: the human board passes
     :data:`CAPTAIN_AUDIT_KINDS`, an agent's (the MCP ``team_board``)
     :data:`HUMAN_BOARD_KINDS`. By default nothing is left out.
+    ``manager`` as for :func:`board_read`.
     """
     _require_enabled()
     with store_session() as store:
-        return board_data_in(
+        return _read_board(
             store,
             cwd,
             events=events,
@@ -2075,6 +2137,7 @@ def board_data(
             project=project,
             glance=glance,
             exclude_kinds=exclude_kinds,
+            manager=manager,
         )
 
 
@@ -2165,9 +2228,14 @@ def board_read(
     sessions: Collection[str] | None = None,
     task_ids: Collection[str] = (),
     known_heads: Collection[str] | None = None,
+    manager: Boards = None,
 ) -> BoardRead:
     """:func:`board_data` for a board that paints its sessions, with their chips' switches,
     in its one store session.
+
+    ``manager``: one board alone, of several managers' (MM1) — what is on it, what says no
+    manager, and the sessions of its manager's agents, with those a line or a task of it names.
+    Left out, the whole project's.
 
     The board panel and ``aisquare board``'s frame asked :func:`fleet_switches` for them
     after :func:`board_data` had closed its session, and that opened another: a new
@@ -2203,6 +2271,7 @@ def board_read(
                 since_seq=since_seq,
                 project=project,
                 exclude_kinds=exclude_kinds,
+                manager=manager,
             )
             tasks = read[2]
             return BoardRead(
@@ -2225,6 +2294,7 @@ def board_read(
             sessions=sessions or (),
             task_ids=task_ids,
             known_heads=known_heads,
+            manager=manager,
         )
 
 
@@ -2248,21 +2318,25 @@ def _paged_board(
     sessions: Collection[str],
     task_ids: Collection[str],
     known_heads: Collection[str] | None = None,
+    manager: Boards = None,
 ) -> BoardRead:
     """:func:`board_read`'s paged read: what one tick of a board shows, and no more (#44)."""
     resolved = project if project is not None else _project(store, cwd)
+    boards = _boards_of(manager)
     if since_seq is None:
-        fetched = store.recent_events(resolved.id, exclude_kinds=exclude_kinds, limit=events)
+        fetched = store.recent_events(
+            resolved.id, exclude_kinds=exclude_kinds, managers=boards, limit=events
+        )
     else:
         fetched = store.events_since(
-            resolved.id, since_seq, exclude_kinds=exclude_kinds, limit=events
+            resolved.id, since_seq, exclude_kinds=exclude_kinds, managers=boards, limit=events
         )
     if closed:
-        tasks = store.team_tasks(resolved.id)
+        _, tasks = _on_boards(store, boards, [], store.team_tasks(resolved.id))
         counts = _closed_counts(tasks)
     else:
-        tasks = store.team_tasks_in(resolved.id, OPEN_STATUSES)
-        counts = store.team_task_counts(resolved.id, CLOSED_STATUSES)
+        _, tasks = _on_boards(store, boards, [], store.team_tasks_in(resolved.id, OPEN_STATUSES))
+        counts = store.team_task_counts(resolved.id, CLOSED_STATUSES, managers=boards)
     statuses: dict[str, str] = {task.id: task.status for task in tasks}
     named = {*task_ids, *(event.task_id for event in fetched if event.task_id)}
     named.update(need for task in tasks for need in task.needs)
@@ -2278,6 +2352,7 @@ def _paged_board(
     wanted = {*sessions, *(event.session_id for event in fetched if event.session_id)}
     wanted.update(task.claimed_by for task in tasks if task.claimed_by)
     read_sessions, labels = board_sessions(store, resolved.id, wanted)
+    read_sessions, _ = _on_boards(store, boards, read_sessions, [], wanted)
     return BoardRead(
         resolved,
         read_sessions,
@@ -2362,25 +2437,27 @@ def _read_board(
     project: ProjectInfo | None,
     glance: bool = False,
     exclude_kinds: Collection[str] = (),
+    manager: Boards = None,
 ) -> tuple[ProjectInfo, list[TeamSession], list[TeamTask], list[TeamEvent]]:
     """The body of :func:`board_data`, through the caller's store."""
     resolved = project if project is not None else _project(store, cwd)
+    boards = _boards_of(manager)
     if since_seq is None:
-        fetched = store.recent_events(resolved.id, exclude_kinds=exclude_kinds, limit=events)
+        fetched = store.recent_events(
+            resolved.id, exclude_kinds=exclude_kinds, managers=boards, limit=events
+        )
     else:
         fetched = store.events_since(
-            resolved.id, since_seq, exclude_kinds=exclude_kinds, limit=events
+            resolved.id, since_seq, exclude_kinds=exclude_kinds, managers=boards, limit=events
         )
     if glance:
         named = sorted({event.session_id for event in fetched if event.session_id})
         sessions = store.team_sessions_seen_since(resolved.id, None, ids=named)
         return resolved, sessions, [], fetched
-    return (
-        resolved,
-        store.team_sessions(resolved.id),
-        store.team_tasks(resolved.id),
-        fetched,
-    )
+    writers = {event.session_id for event in fetched if event.session_id}
+    every, tasks = store.team_sessions(resolved.id), store.team_tasks(resolved.id)
+    sessions, tasks = _on_boards(store, boards, every, tasks, writers)
+    return resolved, sessions, tasks, fetched
 
 
 def board_scope_note(cwd: Path | None = None) -> str | None:
@@ -2446,6 +2523,7 @@ def log_events(
     kind: str | None = None,
     task_ref: str | None = None,
     session_ref: str | None = None,
+    manager: str | None = None,
 ) -> list[TeamEvent]:
     """The recent team-pipe events for this board, oldest first.
 
@@ -2453,7 +2531,9 @@ def log_events(
     ``--as``; ``session_ref`` routes board resolution through the acting
     session's row, exactly like attributed writes (#20). ``since`` filters on
     event time, ``since_seq`` on stream position (cursor semantics, like the
-    MCP ``team_log`` tool).
+    MCP ``team_log`` tool). ``manager``: which of several managers' boards
+    (``managers.view``); an agent's own by default, or all when it asks by
+    session, task or kind.
     """
     _require_enabled()
     with store_session() as store:
@@ -2466,8 +2546,16 @@ def log_events(
             if task is None:
                 raise KeyError(task_ref)
             task_id = task.id
+        asked = author is not None or task_id is not None
+        boards = (
+            None
+            if asked and manager is None
+            else managers_service.view(
+                store, board.id, manager, session.id if session is not None else None
+            )
+        )
         if author is None and since is None and since_seq is None and kind is None and not task_id:
-            return store.recent_events(board.id, limit=limit)
+            return store.recent_events(board.id, managers=boards, limit=limit)
         return store.filtered_events(
             board.id,
             session_id=author.id if author is not None else None,
@@ -2475,6 +2563,7 @@ def log_events(
             since_seq=since_seq,
             kind=kind,
             task_id=task_id,
+            managers=boards,
             limit=limit,
         )
 
@@ -2955,6 +3044,7 @@ def add_note(
                 _out_of_board(f"--task {task_ref}: that task belongs to another project's board")
             task_id = task.id
         writer = session.id if session else None
+        managers_service.refuse_note(store, board.id, to_role, writer)
         names_one = _addressed_to_manager(to_role) or managers_service.names_a_manager(
             store, board.id, to_role
         )
@@ -3064,10 +3154,16 @@ def add_task(
     cwd: Path | None = None,
     project: str | None = None,
     origin: str | None = None,
+    manager: str | None = None,
 ) -> tuple[TeamTask, bool]:
     """Add a shared task; idempotent on its key while the task holding it is open
     (re-adding returns it). A done or dropped holder is superseded: the re-add is a
     new task, and :func:`last_supersedes` names the old one.
+
+    ``manager``: on whose board, of several managers (MM1): one's, by name, or the project
+    board (``project``). Left out, it is its adder's manager's, and a person's is on the project
+    board, for a manager to take or a person to hand on (:func:`move_task`). A title is one task
+    on each board: two managers may each have a "Write the tests".
 
     ``needs`` are task refs (prefixes fine) this task depends on; ``task
     next`` will not hand it out until they are resolved.
@@ -3109,6 +3205,7 @@ def add_task(
                 _out_of_board(f"--needs {ref}: that task belongs to another project's board")
             if needed.id not in resolved_needs:
                 resolved_needs.append(needed.id)
+        owner = _whose_new_task(store, board.id, session, manager)
         derived = key or task_key(title)
         legacy = _legacy_task_key(title)
         if key is None and legacy not in (derived, "task"):
@@ -3135,10 +3232,16 @@ def add_task(
                     created_by=session.id if session else None,
                     created_at=now,
                     updated_at=now,
+                    manager=owner,
                 )
             )
             if created:
                 break
+            if owner is not None and task.manager not in (None, owner):
+                # Another manager's of the same title: this one's is its own (MM1).
+                suffix += 1
+                candidate = f"{derived}--{suffix}"
+                continue
             # A holder is this task's when an explicit `--key` was given, which says "this
             # task, whatever the title" along its whole chain (`--key nightly` stays
             # idempotent after a re-add, review of #469, r3), or when its title is this one.
@@ -3353,11 +3456,101 @@ def _delegated_board(store: ContextStore, ref: str, parent: _Board) -> _Board:
     return _board_of(store, member.id)
 
 
-def list_tasks(status: TaskStatus | None = None, cwd: Path | None = None) -> list[TeamTask]:
-    """The project's shared tasks, optionally filtered by status."""
+def _whose_new_task(
+    store: ContextStore, board_id: str, session: TeamSession | None, manager: str | None
+) -> str | None:
+    """The board a new task goes on, of several managers', by name; ``None`` in a project with
+    one. An agent adds to its own manager's or to the project board, never to another's."""
+    opened = {one.name for one in store.board_managers(board_id)}
+    row = (
+        managers_service.acting(store, session.id if session is not None else None)
+        if opened
+        else None
+    )
+    own = row.manager if row is not None and row.manager in opened else None
+    if manager is None or not opened:
+        if manager not in (None, managers_service.MANAGER) and not opened:
+            raise ValueError(f"--manager {manager}: this project has one manager")
+        if not opened:
+            return None
+        return own or (managers_service.PROJECT_BOARD if row is None else None)
+    if manager in ("project", managers_service.PROJECT_BOARD):
+        return managers_service.PROJECT_BOARD
+    if manager not in opened:
+        raise ValueError(f"--manager {manager}: there is {', '.join(sorted(opened))}")
+    if own is not None and manager != own and row is not None:
+        raise managers_service.NotYours(
+            f"{managers_service.who(row)}, and may add tasks to {own}'s board or the project's: "
+            f"propose it to {manager} on the project board"
+        )
+    return manager
+
+
+def move_task(ref: str, *, to: str, session_ref: str | None = None) -> TeamTask:
+    """Put a task on another of several managers' boards (``task move``, MM1): ``to`` is a
+    manager's name, which it wakes, or ``project``, the board they share, which wakes nobody.
+
+    A person moves any. A manager, or its agent, moves its own to the project board and takes
+    one from there, and gives none to another (MM0, D). One being worked on is finished or
+    released first: its agent is its manager's, and the new one could not reach it."""
+    _require_enabled()
+    _DELIVERY.set(None)
+    with store_session() as store:
+        session = _resolve_session(store, session_ref)
+        task = _task_to_change(store, ref, lambda: _caller_board_id(store, session, None), session)
+        opened = [one.name for one in store.board_managers(task.project_id)]
+        if not opened:
+            raise ValueError("this project has one manager: every task is on its board")
+        board = managers_service.PROJECT_BOARD if to == "project" else to
+        if board != managers_service.PROJECT_BOARD and board not in opened:
+            raise ValueError(f"no manager is called {to!r}: there is {', '.join(opened)}")
+        row = managers_service.acting(store, session.id if session is not None else None)
+        own = row.manager if row is not None else None
+        if row is not None and own in opened and board not in (own, managers_service.PROJECT_BOARD):
+            raise managers_service.NotYours(
+                f"{row.label} is {own}'s: a manager gives no task to another. Move it to the "
+                f"project board, and ask {to} to take it"
+            )
+        if task.status in CLOSED_STATUSES:
+            raise ValueError(f"{task_label(task)} is {task.status}: only an open task is moved")
+        if task.status == "doing" and task.manager not in (None, board):
+            raise ValueError(
+                f"{task_label(task)} is being worked on: finish or release it, then move it"
+            )
+        if task.manager == board:
+            return task
+        moved = store.set_task_manager(task.id, board)
+        shared = board == managers_service.PROJECT_BOARD
+        writer = session.id if session is not None else None
+        fleet = _nudge_target(store, writer, moved.project_id, task=moved)
+        event = _emit(
+            store,
+            moved.project_id,
+            "note",
+            f"{task_label(moved)} {moved.title}: "
+            + ("on the project board now" if shared else f"{board}'s now"),
+            session_id=writer,
+            task_id=moved.id,
+            to_role=None if shared else board,
+            manager=board,
+        )
+        found = _board_of(store, moved.project_id)
+    _record_delivery(event, found)
+    if not shared:
+        _nudge_manager(fleet, reason="task_moved", board=found.id)
+    return moved
+
+
+def list_tasks(
+    status: TaskStatus | None = None, cwd: Path | None = None, *, manager: str | None = None
+) -> list[TeamTask]:
+    """The project's shared tasks, optionally filtered by status. ``manager``: those on one of
+    several managers' boards (``managers.view``); an agent's own by default."""
     _require_enabled()
     with store_session() as store:
-        return list_tasks_in(store, _project(store, cwd).id, status=status)
+        board_id = _project(store, cwd).id
+        boards = managers_service.view(store, board_id, manager)
+        return _on_boards(store, boards, [], list_tasks_in(store, board_id, status=status))[1]
 
 
 def list_tasks_in(
@@ -3479,7 +3672,7 @@ def claim_task(ref: str, *, session_ref: str | None = None) -> TeamTask:
     _DELIVERY.set(None)
     with store_session() as store:
         session = _resolve_session(store, session_ref)
-        task = _own_task(store, ref, lambda: _caller_board_id(store, session, None))
+        task = _task_to_change(store, ref, lambda: _caller_board_id(store, session, None), session)
         claimant = session.id if session else "cli"
         lease = _now() + timedelta(minutes=orchestrator.lease_minutes())
         if not store.claim_task(task.id, claimant, lease):
@@ -3520,7 +3713,7 @@ def _finish_task(
     _DELIVERY.set(None)
     with store_session() as store:
         session = _resolve_session(store, session_ref)
-        task = _own_task(store, ref, lambda: _caller_board_id(store, session, None))
+        task = _task_to_change(store, ref, lambda: _caller_board_id(store, session, None), session)
         manager = (
             _nudge_target(store, session.id if session else None, task.project_id, cwd, task=task)
             if wakes
@@ -3638,7 +3831,7 @@ def reopen_task(ref: str, *, reason: str, session_ref: str | None = None) -> Tea
     _DELIVERY.set(None)
     with store_session() as store:
         session = _resolve_session(store, session_ref)
-        task = _own_task(store, ref, lambda: _caller_board_id(store, session, None))
+        task = _task_to_change(store, ref, lambda: _caller_board_id(store, session, None), session)
         manager = _nudge_target(store, session.id if session else None, task.project_id, task=task)
         reopened = store.reopen_task(task.id)
         event = _emit(
@@ -3763,7 +3956,7 @@ def release_task(ref: str, *, session_ref: str | None = None) -> TeamTask:
     _DELIVERY.set(None)
     with store_session() as store:
         session = _resolve_session(store, session_ref)
-        task = _own_task(store, ref, lambda: _caller_board_id(store, session, None))
+        task = _task_to_change(store, ref, lambda: _caller_board_id(store, session, None), session)
         released = store.release_task(task.id)
         event = _emit(
             store,

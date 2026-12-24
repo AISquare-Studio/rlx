@@ -167,6 +167,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "block",
             "drop",
             "release",
+            "move",
         )
     ),
     *(
