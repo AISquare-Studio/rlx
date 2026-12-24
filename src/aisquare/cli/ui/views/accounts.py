@@ -76,7 +76,7 @@ import asyncio
 import contextlib
 import math
 import threading
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -91,7 +91,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.timer import Timer
 from textual.widget import Widget
-from textual.widgets import Button, Input, Static
+from textual.widgets import Button, Checkbox, Input, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.common import format_reset, local_time
@@ -103,7 +103,7 @@ from aisquare.core import browser, paths
 from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import claude_provider, get_adapter, mark_of, stage_mark_of
 from aisquare.core.agent_adapters.claude_provider import ERGO as ERGO_NAME
-from aisquare.core.config import FleetSettings
+from aisquare.core.config import FleetSettings, Key
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import (
@@ -127,7 +127,8 @@ from aisquare.services import credits as credits_service
 from aisquare.services import destinations, device_flow, iam
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
-from aisquare.services.claude_accounts import AccountKey, account_key
+from aisquare.services import settings as settings_service
+from aisquare.services.claude_accounts import AccountKey, AutoPlace, AutoUsage, account_key
 from aisquare.services.credits import WorkspaceCredits
 
 if TYPE_CHECKING:
@@ -161,6 +162,26 @@ REMOVE_WORKER = "claude-remove"
 ARRANGE_WORKER = "claude-arrange"
 RENAME_WORKER = "claude-rename"
 SESSIONS_WORKER = "machine-sessions"
+AUTO_USAGE_WORKER = "accounts-auto-usage"
+"""Reads ``[accounts]`` and, while automatic usage management is on, the live fleet: the tick
+as the file holds it and the line under it (``read_auto_usage``), off the UI thread."""
+AUTO_USAGE_LABEL = "Automatic usage management"
+AUTO_USAGE_TIP = (
+    "Spends first the allowance that resets soonest, so it is used rather than lost: the "
+    "account whose week resets next, unless its five hours are nearly used. Best with several "
+    "accounts whose weeks reset on different days."
+)
+"""The tick's tip (OA10)."""
+AUTO_ORDER_NOTE = (
+    "Automatic usage management sets each agent's order: 1 is used first, the next once it is "
+    "full or has its share of agents. — is not used now."
+)
+"""What the table's order means while the tick is on, in :data:`ORDER_NOTE`'s place, and in no
+more rows than it."""
+AUTO_ORDER_MOVE = (
+    "Automatic usage management is on, so rlx sets the order. Untick it to move an account."
+)
+"""What *↑*/*↓* say while the tick is on: they move nothing."""
 ADOPT_LIST_WORKER = adopt_picker.ADOPT_LIST_WORKER
 """Reads the conversations *Adopt a conversation…* offers: ``adopt_picker.AdoptFlow``'s."""
 ADOPT_WORKER = adopt_picker.ADOPT_WORKER
@@ -507,6 +528,11 @@ drops to :data:`NARROW_LAYOUT`.
 MOVE_COLUMNS: tuple[Column, ...] = (Column("up", "↑", 1), Column("down", "↓", 1))
 """The *↑*/*↓* buttons, the first columns of every line: the order IS the arrangement."""
 
+PLACE_COLUMN = Column("place", "use", 3)
+"""An account's place in automatic usage management's order, in *↑*/*↓*'s cells while the tick is
+on (``AccountsTable.-auto``): exactly as wide as the two, so nothing beside it moves. Not in
+:data:`LAYOUT`, as it is one or the other."""
+
 WINDOWS: tuple[str, ...] = (SESSION_WINDOW, WEEK_WINDOW, MONTH_WINDOW)
 """The windows the table has a column each for, in its order: the keys of their cells."""
 
@@ -752,6 +778,25 @@ ORDER_NOTE = (
     "first account with room. ↑/↓ move an account past any other."
 )
 """What the table's order means, said above it (owner, PR #113)."""
+
+
+def place_text(place: AutoPlace | None) -> Text:
+    """An account's place while automatic usage management is on: ``1``, or a dim ``—`` for one
+    it does not use now (or whose place is not read yet)."""
+    if place is None or place.place is None:
+        return Text("—", style="dim")
+    return Text(str(place.place), style="bold" if place.place == 1 else "")
+
+
+def place_tooltip(place: AutoPlace | None) -> str | None:
+    """What an account's place means, or why it has none."""
+    if place is None:
+        return None
+    if place.place is None:
+        return f"Not used now: {place.why}"
+    if place.place == 1:
+        return "Used first"
+    return "Used when the lower numbers have no room, or have their share of agents"
 
 
 def needs_login(status: ClaudeAccountStatus, usage: ClaudeUsage | None) -> bool:
@@ -1438,12 +1483,15 @@ def _column_css() -> str:
         f"AccountsTable .col-{column.key} {{ width: {column.width}; }}"
         for column in (*LAYOUT, PROBLEM_COLUMN, MORE_COLUMN)
     ]
+    full.append(f"AccountsTable .auto-place {{ width: {PLACE_COLUMN.width}; }}")
     rules = [
         f"AccountsTable .col-{MORE_COLUMN.key} {{ display: none; }}",
         *(f"AccountsTable.-narrow .col-{key} {{ display: none; }}" for key in NARROW_HIDDEN),
         "AccountsTable.-narrow .account-actions { display: none; }",
         f"AccountsTable.-narrow .col-{MORE_COLUMN.key} {{ display: block; }}",
         "AccountsTable.-narrow AccountRow.-fix .problem-fix { display: block; }",
+        *(f"AccountsTable.-auto .col-{column.key} {{ display: none; }}" for column in MOVE_COLUMNS),
+        "AccountsTable.-auto .auto-place { display: block; }",
         f"AccountsTable.-no-month .col-{_MONTH.key} {{ display: none; }}",
         f"AccountsTable.-no-month .col-{PROBLEM_COLUMN.key} {{ "
         f"width: {problem_width(months=False)}; }}",
@@ -1497,6 +1545,7 @@ class AccountsTable(Vertical):
     AccountsTable #account-rows { width: auto; height: auto; }
     AccountsTable .cell { height: 1; margin: 0 1 0 0; text-wrap: nowrap; text-overflow: ellipsis; }
     AccountsTable .account-actions { width: auto; height: 1; }
+    AccountsTable .auto-place { display: none; height: 1; margin: 0 1 0 0; }
     """ + _column_css()
 
     def __init__(self, *children: Widget, id: str | None = None) -> None:
@@ -1549,6 +1598,7 @@ class AccountsHeader(Horizontal):
         return Text(title, no_wrap=True)
 
     def compose(self) -> ComposeResult:
+        yield Static(self._title(PLACE_COLUMN), classes="auto-place")
         for column in (*LAYOUT, MORE_COLUMN):
             yield Static(self._title(column), classes=f"cell col-{column.key}")
 
@@ -1607,7 +1657,8 @@ class AccountRow(Vertical, can_focus=True):
     buttons, and under them each of its windows when they are called otherwise
     (:func:`windows_text`).
 
-    *↑*/*↓*, first, move it in the priority order (the end stops are disabled) —
+    *↑*/*↓*, first, move it in the priority order (the end stops are disabled; while automatic
+    usage management is on, its place in that order stands there instead, :attr:`place`) —
     the first enabled, signed-in row is the machine default; after its plan, the row's action
     (:func:`row_action`): *Log in* when the slot has no login or its token is missing, expired
     or rejected (:func:`needs_login`), *Log in again* — the same sign-in, as a secondary
@@ -1673,6 +1724,8 @@ class AccountRow(Vertical, can_focus=True):
         self.last = True
         self.marked = False
         """Whether the row shows its agent's mark before its name (:func:`marks_shown`)."""
+        self.place: AutoPlace | None = None
+        """Its place while automatic usage management is on; ``None`` while it is off."""
         self.openings = 0
         """How often the name's field has opened: a write closes only the opening it came from."""
         self.prefill = ""
@@ -1694,6 +1747,7 @@ class AccountRow(Vertical, can_focus=True):
 
     def compose(self) -> ComposeResult:
         with Horizontal(classes="account-line"):
+            yield Static(id=f"account-place-{self.key}", classes="auto-place")
             yield from self._cells()
             with Horizontal(classes="account-actions"):
                 for stem, label, width in _ACTIONS:
@@ -1851,8 +1905,10 @@ class AccountRow(Vertical, can_focus=True):
         last: bool | None = None,
         trend: UsageTrend | None = None,
         marked: bool | None = None,
+        place: AutoPlace | None = None,
     ) -> None:
         self.status = status
+        self.place = place
         self.usage = usage
         self.trend = trend
         if first is not None:
@@ -1960,6 +2016,9 @@ class AccountRow(Vertical, can_focus=True):
         inline.label = action or "Log in"
         inline.tooltip = tooltip
         self.set_class(why is not None and fix and action is not None, "-fix")
+        place = self.query_one(f"#account-place-{self.key}", Static)
+        place.update(place_text(self.place))
+        place.tooltip = hover_text(place_tooltip(self.place))
         self.query_one(f"#account-up-{self.key}", Button).disabled = self.first
         self.query_one(f"#account-down-{self.key}", Button).disabled = self.last
         toggle = self.query_one(f"#account-toggle-{self.key}", Button)
@@ -2084,6 +2143,8 @@ class AccountsView(SavesAsYouGo, Vertical):
     AccountsView #usage-bar #claude-add { margin: 0 1 0 0; }
     AccountsView #usage-bar #accounts-add-kinds { min-width: 3; }
     AccountsView #usage-age { width: auto; height: 1; color: $text-muted; }
+    AccountsView #auto-usage { margin-top: 1; }
+    AccountsView #auto-usage-line { height: auto; color: $text-muted; padding-left: 4; }
     AccountsView #accounts-notice { height: auto; margin-top: 1; }
     AccountsView #accounts-next-row { height: auto; }
     AccountsView #accounts-next { width: auto; height: auto; padding-top: 1; }
@@ -2159,6 +2220,11 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._completing = core.AGENT
         """The agent of the slot whose hooks the last sign-in is wiring (``_complete_finished``)."""
         self._on_screen = False
+        self._auto_usage: bool | None = None
+        """Automatic usage management as the file held it at the last read or save; ``None``
+        before the first read, the tick disabled meanwhile."""
+        self._places: Mapping[AccountKey, AutoPlace] = {}
+        """Each account's place while it is on, as last read; empty while it is off."""
 
     # --- layout ------------------------------------------------------------------------
 
@@ -2193,6 +2259,15 @@ class AccountsView(SavesAsYouGo, Vertical):
                 yield refresh
                 yield Static(Text("last refreshed never", style="dim"), id="usage-age")
             yield Static("", id="fleet-summary")
+            yield Checkbox(
+                AUTO_USAGE_LABEL,
+                False,
+                id="auto-usage",
+                tooltip=AUTO_USAGE_TIP,
+                compact=True,
+                disabled=True,
+            )
+            yield Static("", id="auto-usage-line")
             with AccountsTable(id="accounts-table"):
                 yield AccountsHeader(id="accounts-header")
                 yield Vertical(id="account-rows")
@@ -2228,6 +2303,7 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._on_screen = True
         core.forget_keychain_reads()
         self.refresh_readings()
+        self.read_auto_usage()  # the file may have changed meanwhile (App settings)
 
     def on_hide(self) -> None:
         self._on_screen = False
@@ -2290,6 +2366,7 @@ class AccountsView(SavesAsYouGo, Vertical):
         """
         if overview is not self.overview:  # the shell re-hands its last frame on a click
             self._settle_saved(overview)
+        listed = self._standing(self.overview)
         self.overview = overview
         previous = self.session
         if self._aisquare_login:
@@ -2304,6 +2381,13 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._asked &= signed_in  # one that left or signed out is asked again on its return
         if signed_in - self._asked:
             self.refresh_usage()
+        if self._auto_usage and self._standing(overview) != listed:
+            self.read_auto_usage()  # one added, disabled, removed or signed out: places anew
+
+    @staticmethod
+    def _standing(overview: AccountsOverview | None) -> list[tuple[ClaudeAccount, bool]]:
+        """What of a frame an account's place depends on, beside its usage."""
+        return [(s.account, s.signed_in) for s in overview.accounts] if overview else []
 
     def _env_token(self) -> bool:
         """Whether ``AISQUARE_TOKEN`` is what aisquare is using — not a session this page owns."""
@@ -2388,8 +2472,25 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._paint_add()
         table = self.query_one("#accounts-table", AccountsTable)
         table.show_months(accounts_service.month_column(overview.accounts))
-        self._paint_rows(self.query_one("#account-rows", Vertical), list(overview.accounts))
+        self._paint_rows(
+            self.query_one("#account-rows", Vertical), self._in_order(overview.accounts)
+        )
         self._paint_fleet_summary(overview)
+
+    def _in_order(self, statuses: Sequence[ClaudeAccountStatus]) -> list[ClaudeAccountStatus]:
+        """``statuses`` as the table lists them: in the priority order they come in, or while
+        automatic usage management is on in its own, each agent's together (they are numbered
+        apart), those it does not use now last."""
+        if not self._places:
+            return list(statuses)
+        agents = list(dict.fromkeys(status.account.agent for status in statuses))
+        last = AutoPlace(None)
+
+        def place(status: ClaudeAccountStatus) -> tuple[int, float]:
+            found = self._places.get(account_key(status.account), last)
+            return agents.index(status.account.agent), found.place or math.inf
+
+        return sorted(statuses, key=place)
 
     def _paint_rows(self, holder: Vertical, statuses: list[ClaudeAccountStatus]) -> None:
         """Every agent's rows into the one table, in the one priority order; ↑/↓ end stops
@@ -2411,6 +2512,7 @@ class AccountsView(SavesAsYouGo, Vertical):
                 row.usage = self.usage.get(whose)
                 row.trend = self.trends.get(whose)
                 row.first, row.last, row.marked = first, last, marked
+                row.place = self._places.get(whose)
                 if index < len(holder.children):
                     holder.mount(row, before=index)
                 else:
@@ -2423,6 +2525,7 @@ class AccountsView(SavesAsYouGo, Vertical):
                     last=last,
                     trend=self.trends.get(whose),
                     marked=marked,
+                    place=self._places.get(whose),
                 )
                 if index < len(holder.children) and holder.children[index] is not row:
                     holder.move_child(row, before=index)
@@ -2457,6 +2560,81 @@ class AccountsView(SavesAsYouGo, Vertical):
             readings=self.usage,
         )
         self.query_one("#fleet-summary", Static).update(Text(sentence or "", style="bold"))
+
+    # --- automatic usage management (OA10) -----------------------------------------------------
+
+    def read_auto_usage(self) -> None:
+        """Read the tick as the file holds it, and its line on the readings this page shows
+        (``read_auto_usage``), off the UI thread; a read under way gives way to this one."""
+        if not self.is_mounted:
+            return
+        statuses = list(self.overview.accounts) if self.overview is not None else []
+        readings = dict(self.usage)
+        self.run_worker(
+            lambda: accounts_service.read_auto_usage(statuses, readings),
+            name=AUTO_USAGE_WORKER,
+            group=AUTO_USAGE_WORKER,
+            exclusive=True,
+            thread=True,
+            exit_on_error=False,
+        )
+
+    def _show_auto_usage(self, found: AutoUsage) -> None:
+        """The tick as ``found`` holds it, its line under it, and the table in its order: on,
+        each account's place where *↑*/*↓* were; off, the arrows and the priority order. Set
+        here, the tick's change saves nothing."""
+        settings = found.settings
+        self._auto_usage = settings.auto_usage
+        box = self.query_one("#auto-usage", Checkbox)
+        if box.value != settings.auto_usage:
+            with box.prevent(Checkbox.Changed):
+                box.value = settings.auto_usage
+        box.disabled = False
+        self.query_one("#auto-usage-line", Static).update(Text(found.line))
+        table = self.query_one("#accounts-table", AccountsTable)
+        if not (settings.auto_usage or table.has_class("-auto")):
+            return
+        self._places = found.places
+        table.set_class(settings.auto_usage, "-auto")
+        note = AUTO_ORDER_NOTE if settings.auto_usage else ORDER_NOTE
+        self.query_one("#accounts-order", Static).update(Text(note))
+        if self.overview is not None:
+            self._paint_claude(self.overview)
+
+    @on(Checkbox.Changed, "#auto-usage")
+    def _auto_usage_ticked(self, event: Checkbox.Changed) -> None:
+        """The tick, saved alone at once, with Undo; its line read again. One set to what the
+        file already holds writes nothing."""
+        event.stop()
+        if self._auto_usage is None or event.value == self._auto_usage:
+            return
+        held = settings_service.held_keys()
+        if not self._save_auto_usage(event.value):
+            return
+        back, added = not event.value, settings_service.added_since(held)
+        self.kept(
+            f"{AUTO_USAGE_LABEL.lower()}: {'on' if event.value else 'off'}",
+            lambda: self._save_auto_usage(back, unset=added),
+        )
+
+    def _save_auto_usage(self, on: bool, *, unset: Collection[Key] = ()) -> bool:
+        """Save the tick as ``on``, shown, and read its line again; whether the file took it. One
+        the file would not take goes back, and a toast says why. ``unset``: an Undo's
+        (``settings.added_since``)."""
+        box = self.query_one("#auto-usage", Checkbox)
+        try:
+            settings = settings_service.set_auto_usage(on, unset=unset)
+        except Exception as exc:  # an unreadable file is not written over
+            with box.prevent(Checkbox.Changed):
+                box.value = bool(self._auto_usage)
+            self.notify(f"not saved: {exc}", severity="warning", timeout=8, markup=False)
+            return False
+        self._auto_usage = settings.auto_usage
+        if box.value != on:
+            with box.prevent(Checkbox.Changed):
+                box.value = on
+        self.read_auto_usage()
+        return True
 
     def _ref_of(self, account: ClaudeAccount) -> str:
         """How a command names ``account``: its row's ref, else as the last frame lists it."""
@@ -2710,8 +2888,9 @@ class AccountsView(SavesAsYouGo, Vertical):
         for row in self.rows():
             if (key := account_key(row.status.account)) in fetched:
                 usage, trend = fetched[key]
-                row.show(row.status, usage, trend=trend)
+                row.show(row.status, usage, trend=trend, place=row.place)
         self._paint_fleet_summary()
+        self.read_auto_usage()
 
     # --- AISquare: the device flow as a card ------------------------------------------------------
 
@@ -2971,6 +3150,8 @@ class AccountsView(SavesAsYouGo, Vertical):
                 self.begin_claude_sign_in(ref)
         elif what == "remove":
             self.remove_claude_account(ref)
+        elif what in ("up", "down") and self._auto_usage:
+            self._notice(AUTO_ORDER_MOVE)
         elif what in ("up", "down"):
             direction: accounts_service.Direction = "up" if what == "up" else "down"
             self.arrange_accounts(
@@ -3538,6 +3719,9 @@ class AccountsView(SavesAsYouGo, Vertical):
                 self._show_credits(*worker.result)
         elif self._adopt.adoption_answered(worker, state):
             pass  # the list read, or the adoption: said on the notice line
+        elif worker.name == AUTO_USAGE_WORKER:
+            if state is WorkerState.SUCCESS and isinstance(worker.result, AutoUsage):
+                self._show_auto_usage(worker.result)
         elif worker.name == SESSIONS_WORKER:
             if state is WorkerState.SUCCESS and isinstance(worker.result, list):
                 self.query_one("#machine-sessions", Static).update(

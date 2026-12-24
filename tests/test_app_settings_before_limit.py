@@ -21,9 +21,10 @@ from textual.pilot import Pilot
 from textual.widgets import Collapsible, Input, Label, Select, Static
 from textual.widgets._tooltip import Tooltip
 
-from aisquare.cli.ui.settings_kit import SettingRow
+from aisquare.cli.ui.settings_kit import HelpPanel, SettingRow
 from aisquare.cli.ui.views.app_settings import (
     AGENT_ADVANCED,
+    AUTO_PREFER_HELP,
     BEFORE_LIMIT_MODES,
     BEFORE_LIMIT_TIP,
     PICK_LINE_TIP,
@@ -165,9 +166,10 @@ def test_the_threshold_row_says_it_is_where_new_agents_pick_not_a_switch() -> No
 def test_prefer_says_what_a_pick_weighs_never_the_order() -> None:
     """``prefer``'s default took the first account in the order until 0.10.2, and its row went on
     saying so: since then a pick weighs each account's plan and week, and the order settles ties
-    (``claude_accounts.balanced_pick``). The row's help says whose account it decides."""
+    (``claude_accounts.balanced_pick``). The row's help says whose account it decides. The third
+    is not ``prefer``'s own: it is the Accounts page's tick (OA10, ``auto_usage``)."""
     annotation = AccountsSettings.model_fields["prefer"].annotation
-    assert [value for _label, value in PREFER_MODES] == list(get_args(annotation))
+    assert [value for _label, value in PREFER_MODES] == [*get_args(annotation), "auto"]
     assert not [label for label, _value in PREFER_MODES if "order" in label or "first" in label]
 
     async def scenario(pilot: Pilot[None], host: AppHost) -> tuple[tuple[str, str], str]:
@@ -178,6 +180,39 @@ def test_prefer_says_what_a_pick_weighs_never_the_order() -> None:
     shown, helped = drive(scenario)
     assert shown == ("priority", "the most left, plan and week")
     assert helped == PREFER_HELP
+
+
+def test_prefers_help_says_the_ticks_rule_while_the_row_shows_the_tick() -> None:
+    """Automatic usage management orders every role alike, so while the row shows it the help
+    does not say what a manager's or a reviewer's pick weighs; the panel follows at once, the
+    keyboard on the row, and Undo puts the words back. Opened ticked, it says so from the
+    start."""
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> list[tuple[str, str]]:
+        await _advanced(pilot, host)
+        select = host.query_one(PREFER, Select)
+        row = next(row for row in host.query(SettingRow) if row.query(PREFER))
+        select.focus()
+        await settle(pilot)
+        seen = [(row.help_text, host.query_one(HelpPanel).said)]
+        select.value = "auto"
+        await settle(pilot)
+        seen.append((row.help_text, host.query_one(HelpPanel).said))
+        await pilot.press("ctrl+z")
+        await settle(pilot)
+        seen.append((row.help_text, host.query_one(HelpPanel).said))
+        return seen
+
+    said = [(words, words) for words in (PREFER_HELP, AUTO_PREFER_HELP, PREFER_HELP)]
+    assert drive(scenario) == said
+    assert not [w for w in ("manager", "tester", "reviewer") if w in AUTO_PREFER_HELP.lower()]
+
+    async def opened(pilot: Pilot[None], host: AppHost) -> str:
+        await _advanced(pilot, host)
+        return next(row for row in host.query(SettingRow) if row.query(PREFER)).help_text
+
+    settings_service.set_auto_usage(True)
+    assert drive(opened) == AUTO_PREFER_HELP
 
 
 @pytest.mark.parametrize("tip", [PICK_LINE_TIP, BEFORE_LIMIT_TIP], ids=["line", "before"])
