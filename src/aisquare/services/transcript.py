@@ -38,6 +38,7 @@ far back as the newest model response.
 from __future__ import annotations
 
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -130,6 +131,7 @@ def read_page(
     before: str | int | None = None,
     width: int = 80,
     agent: str | None = None,
+    scrub: Callable[[Any], Any] | None = None,
 ) -> Page:
     """The newest ``limit`` renderable turns ending before ``before``, as the reader of the
     row's ``agent`` renders them (:func:`reader_of`; an agent with none has an empty page).
@@ -138,7 +140,8 @@ def read_page(
     the bytes it needs rather than the size of the file. A reader that folds a later line
     into an earlier record (a call's result, Gemini CLI's ``$patch``) is handed the lines
     after ``before`` as well, which it reads on through only until it has that line: a
-    call on this page whose result is on the newer one still shows how it ended.
+    call on this page whose result is on the newer one still shows how it ended. ``scrub`` is
+    given each record before it is laid out, for a reader of it who is not its person.
     """
     limit = max(1, min(limit, LIMIT_CAP))
     width = max(20, width)
@@ -165,7 +168,8 @@ def read_page(
             oldest = offset
             if offset == 0:
                 reached_start = True
-            rendered = [] if record is None else reader.page_lines(record, width)
+            shown = record if record is None or scrub is None else scrub(record)
+            rendered = [] if shown is None else reader.page_lines(shown, width)
             if record is not None and rendered:
                 collected.append((rendered, _page_stamp(record)))
                 if len(collected) >= limit:

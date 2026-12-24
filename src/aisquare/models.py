@@ -1805,7 +1805,12 @@ class ManagerBoard(BaseModel):
     split_from: str | None = None
     """The manager it was split off, by name."""
     split_session: str | None = None
-    """The conversation it was split off, which its brief links to."""
+    """The conversation it was split off, which its brief links to (a board session's id)."""
+    split_end: int | None = None
+    """Where that conversation ended at the split: a place in its transcript, in bytes."""
+    wrapping_since: datetime | None = None
+    """When a person told it to wrap up: to finish what it has, after which rlx stops its
+    agents, closes its board and quits it. ``None`` for any other, and once it has."""
     closed_at: datetime | None = None
     """When its board was closed: nothing was left on it and a person had stopped it."""
 

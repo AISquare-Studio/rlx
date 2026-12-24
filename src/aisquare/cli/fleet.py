@@ -432,6 +432,19 @@ def spawn(
             "manager runs it only when a person asks it to.",
         ),
     ] = None,
+    brief: Annotated[
+        str | None,
+        typer.Option("--brief", help="With `--work`: what else the new manager needs to know."),
+    ] = None,
+    split_from: Annotated[
+        str | None,
+        typer.Option(
+            "--split-from",
+            help="With `--work`: the manager it takes this part of the work from. It gets a link "
+            "to that one's conversation; with no `--brief`, that one is asked to write it.",
+            metavar="NAME",
+        ),
+    ] = None,
     project: ProjectRef = None,
     as_session: SessionRef = None,
 ) -> None:
@@ -449,9 +462,11 @@ def spawn(
     except ValueError as exc:
         # As `launch --env` refuses it, before any window opens (#105).
         fail(str(exc), error="bad_env_pair")
-    part = managers_service.part_of(work) if work is not None else None
+    part = managers_service.part_of(work, brief, split_from) if work is not None else None
     if work is not None and part is None:
         fail("--work says what the new manager does", error="usage", exit_code=2)
+    if work is None and (brief is not None or split_from is not None):
+        fail("--brief and --split-from go with --work", error="usage", exit_code=2)
     try:
         whose = fleet_service.whose_new_agent(target, role, manager, task=task, actor=as_session)
         receipt = fleet_service.spawn(
@@ -1681,6 +1696,46 @@ def _reap_finished(target: ProjectInfo | None, *, dry_run: bool) -> None:
             console.print(f"  would stop {v.agent.label}: {v.reason}", markup=False)
         else:
             console.print(f"  kept {v.agent.label}: {v.blocked}", markup=False)
+
+
+@app.command("conversation")
+def conversation(
+    ref: Annotated[str, typer.Argument(help="An agent's label, or the id of one of its sessions.")],
+    before: Annotated[
+        int | None,
+        typer.Option("--before", help="The page before this place, as the page after it says."),
+    ] = None,
+    limit: Annotated[
+        int, typer.Option("--limit", "-n", min=1, max=1000, help="How many turns to show.")
+    ] = 40,
+    project: ProjectRef = None,
+) -> None:
+    """An agent's conversation, the newest page first: what was said to it, what it said, and
+    each command it ran as one line. For an agent that takes over a part of another's work.
+
+    Keys and passwords in it are redacted, as `rlx` redacts what leaves the machine."""
+    from aisquare.services import conversation as conversation_service
+    from aisquare.services.team import short_id
+
+    target = _project(project)
+    try:
+        found = conversation_service.read(target, ref, before=before, limit=limit)
+    except conversation_service.NoConversation as exc:
+        fail(str(exc), error="not_found", ref=ref)
+    page = found.page
+    if get_state().json_output:
+        typer.echo(
+            json.dumps({"session": found.session_id, "label": found.label, **page.page_json()})
+        )
+        return
+    whose = f"{found.label} · " if found.label else ""
+    typer.echo(f"{whose}session {short_id(found.session_id)}, oldest first:\n")
+    typer.echo("\n".join(page.lines) or "(nothing here)")
+    if page.cursor is not None:
+        command = project_service.fleet_command("conversation", target, ref)
+        typer.echo(f"\nThe page before this: {command} --before {page.cursor}")
+    else:
+        typer.echo("\nThis is where it starts.")
 
 
 @app.command("reap")

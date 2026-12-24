@@ -69,6 +69,7 @@ __all__ = [
     "seat_of",
     "settle",
     "several",
+    "split_link",
     "view",
 ]
 
@@ -115,17 +116,50 @@ class Part(NamedTuple):
     """In one line, as every list of managers shows it."""
     brief: str
     """The whole of it, as the manager is told it."""
+    split_from: str | None = None
+    """The manager it is split off, by name: it is told what its brief leaves out by a link to
+    that one's conversation, and that one is told what is no longer its."""
+    waits: bool = False
+    """Nobody has written what it needs to know: the manager it is split off is asked to."""
 
 
-def part_of(brief: str) -> Part | None:
-    """The :class:`Part` a brief gives: its first line, shortened, is the one line shown.
-    ``None`` for one with no word in it."""
-    lines = [line.strip(" \t#*-") for line in brief.splitlines()]
-    first = next((line for line in lines if line), "")
-    if not first:
+def part_of(work: str, brief: str | None = None, split_from: str | None = None) -> Part | None:
+    """The :class:`Part` a person gives a manager they add: ``work``, whose first line,
+    shortened, is the one line shown, and ``brief``, what else it needs to know. ``None`` for
+    ``work`` with no word in it. Split off ``split_from`` with nothing said but that one line,
+    it waits for that manager to tell it the rest."""
+    lines = [line.strip(" \t#*-") for line in work.splitlines()]
+    said = [line for line in lines if line]
+    if not said:
         return None
-    work = first if len(first) <= WORK_LENGTH else first[: WORK_LENGTH - 1].rstrip() + "…"
-    return Part(work, brief.strip())
+    first = said[0]
+    shown = first if len(first) <= WORK_LENGTH else first[: WORK_LENGTH - 1].rstrip() + "…"
+    more = (brief or "").strip()
+    return Part(
+        shown,
+        f"{work.strip()}\n\n{more}" if more else work.strip(),
+        split_from,
+        waits=split_from is not None and not more and len(said) == 1,
+    )
+
+
+def split_link(project: ProjectInfo, board: ManagerBoard) -> str | None:
+    """How the manager of ``board`` reads the conversation it was split off, as it was then
+    (MM0, 9); ``None`` where it was split off none, or none was on record."""
+    if board.split_from is None or board.split_session is None:
+        return None
+    from aisquare.services import project as project_service  # lazy: both import this module
+    from aisquare.services import team
+
+    until = ("--before", str(board.split_end)) if board.split_end is not None else ()
+    command = project_service.fleet_command(
+        "conversation", project, team.short_id(board.split_session), *until
+    )
+    return (
+        f"{board.split_from}'s conversation up to the split, for what your part does not say: "
+        f"`{command}`. It is long, and each page says how to read the one before it: read only "
+        "what you need"
+    )
 
 
 def name_refusal(name: str) -> str | None:

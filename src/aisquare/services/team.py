@@ -3491,8 +3491,9 @@ def move_task(ref: str, *, to: str, session_ref: str | None = None) -> TeamTask:
     manager's name, which it wakes, or ``project``, the board they share, which wakes nobody.
 
     A person moves any. A manager, or its agent, moves its own to the project board and takes
-    one from there, and gives none to another (MM0, D). One being worked on is finished or
-    released first: its agent is its manager's, and the new one could not reach it."""
+    one from there, and gives none to another (MM0, D), but to one a person split off it, whose
+    part of the work they are; and that one takes none once it wraps up. One being worked on is
+    finished or released first: its agent is its manager's, and the new one could not reach it."""
     _require_enabled()
     _DELIVERY.set(None)
     with store_session() as store:
@@ -3506,7 +3507,18 @@ def move_task(ref: str, *, to: str, session_ref: str | None = None) -> TeamTask:
             raise ValueError(f"no manager is called {to!r}: there is {', '.join(opened)}")
         row = managers_service.acting(store, session.id if session is not None else None)
         own = row.manager if row is not None else None
-        if row is not None and own in opened and board not in (own, managers_service.PROJECT_BOARD):
+        split = {one.name: one for one in store.board_managers(task.project_id)}.get(board)
+        its_part = split is not None and split.split_from == own
+        if row is not None and its_part and split is not None and split.wrapping_since is not None:
+            raise managers_service.NotYours(
+                f"{board} is wrapping up: only a person gives it more to do"
+            )
+        if (
+            row is not None
+            and own in opened
+            and not its_part
+            and board not in (own, managers_service.PROJECT_BOARD)
+        ):
             raise managers_service.NotYours(
                 f"{row.label} is {own}'s: a manager gives no task to another. Move it to the "
                 f"project board, and ask {to} to take it"
@@ -6906,7 +6918,7 @@ def _start_pack(
     if assigned is not None:
         pack += _assignment_lines(assigned, me)
     if seat is not None and seat.others:
-        pack += _several_lines(store, home.id, me, seat)
+        pack += _several_lines(store, home, me, seat)
     pack += _protocol_lines(me, assigned=assigned, fleet=fleet, manager=name)
     pack += _parent_briefing(store, home.id)
     pack.append(_pending_line(store, project, me))
@@ -6932,7 +6944,7 @@ def _start_pack(
 
 
 def _several_lines(
-    store: ContextStore, project_id: str, me: TeamSession, seat: managers_service.Seat
+    store: ContextStore, project: ProjectInfo, me: TeamSession, seat: managers_service.Seat
 ) -> list[str]:
     """What one of several managers is told of the others, and of what is its own (MM1)."""
     rlx = prog.word()
@@ -6947,9 +6959,13 @@ def _several_lines(
         "with `--to` nobody stays on your own board. A task on the project board is no one's "
         "until a person or a manager takes it.",
     ]
-    brief = next((b.brief for b in store.manager_boards(project_id) if b.name == seat.name), None)
+    mine = next((b for b in store.manager_boards(project.id) if b.name == seat.name), None)
+    brief = mine.brief if mine is not None else None
     if brief:
         said.append(f"Your part, as the person who added you put it: {_line_text(brief)}")
+    link = managers_service.split_link(project, mine) if mine is not None else None
+    if link is not None:
+        said.append(f"{link}.")
     return said
 
 

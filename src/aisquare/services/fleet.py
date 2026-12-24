@@ -2150,22 +2150,36 @@ class _Added(NamedTuple):
     board_and_hub: tuple[str, str]
     """The team board the project's manager reads, and the hub that gives it: the new one's."""
     first_message: str
+    split: FleetAgent | None = None
+    """The manager it is split off (``board.split_from``), by its newest row."""
+    waits: bool = False
+    """That one is asked to write what the new one needs to know (``managers.Part.waits``)."""
 
 
 def add_manager(
-    project: ProjectInfo, name: str, work: str, *, brief: str | None = None, **how: Any
+    project: ProjectInfo,
+    name: str,
+    work: str,
+    *,
+    brief: str | None = None,
+    split_from: str | None = None,
+    **how: Any,
 ) -> SpawnReceipt:
     """Add a manager to ``project`` beside those it has, called ``name``, and start it (MM1).
 
-    ``work`` is its part in one line and ``brief`` the whole of it, which it is told at every
-    start. ``how`` is what else :func:`spawn` takes (its account, its model). From here on each
+    ``work`` is its part, its first line what every list of managers shows of it, and ``brief``
+    what else it needs to know; it is told both at every start. ``split_from``: a manager of the
+    project, part of whose work it takes (MM0, 9): the new one is given a link to that one's
+    conversation as it is now, and that one is told the part is no longer its; with no ``brief``
+    it is asked to write what the new one needs to know (``managers.part_of``).
+    ``how`` is what else :func:`spawn` takes (its account, its model). From here on each
     of the project's managers has a board and agents of its own; all there was is the first's.
     A person's decision (MM0, 8): refused to an agent, but for a manager in a turn a person's
     own message started (``managers.asked_by_a_person``)."""
-    part = managers.part_of(brief or work)
-    if part is None or not work.strip():
+    part = managers.part_of(work, brief, split_from)
+    if part is None:
         raise FleetError("a new manager needs its work said")
-    return spawn(project, MANAGER_ROLE, label=name, part=part._replace(work=work.strip()), **how)
+    return spawn(project, MANAGER_ROLE, label=name, part=part, **how)
 
 
 def _which_manager(
@@ -2256,27 +2270,103 @@ def _adding(
             f"{_name(project)} shares its board with a project that has several managers "
             "already: only one of them can"
         )
-    now = _now()
-
-    def its(name: str, work: str | None = None, brief: str | None = None) -> ManagerBoard:
-        return ManagerBoard(
-            project_id=project.id,
-            name=name,
-            board_id=board,
-            work=work,
-            brief=brief,
-            added_at=now,
-            added_by=spawned_by,
-        )
-
     was = managers.name_of(first) or MANAGER_LABEL
     others = [one for one in names if one != name] or [was]
+    source: FleetAgent | None = None
+    if part.split_from is not None:
+        if part.split_from not in others:
+            raise FleetError(
+                f"{_name(project)} has no other manager called {part.split_from!r} to split "
+                f"{name!r} off: it has {', '.join(others)}"
+            )
+        source = max(
+            (row for row in seated if managers.name_of(row) == part.split_from),
+            key=lambda row: (row.ended_at is None, row.created_at),
+            default=None,
+        )
+    now = _now()
+    its = ManagerBoard(
+        project_id=project.id,
+        name=name,
+        board_id=board,
+        work=part.work,
+        brief=part.brief,
+        added_at=now,
+        added_by=spawned_by,
+        split_from=part.split_from,
+    )
+    if source is not None and source.session_id is not None:
+        from aisquare.services import conversation
+
+        old = store.get_session(source.session_id)
+        end = conversation.length(old, source) if old is not None else None
+        if old is not None and end is not None:
+            its = its.model_copy(update={"split_session": old.id, "split_end": end})
+    alone = ManagerBoard(
+        project_id=project.id, name=was, board_id=board, added_at=now, added_by=spawned_by
+    )
     return _Added(
-        its(name, part.work, part.brief),
-        its(was) if not opened and was != name else None,
+        its,
+        alone if not opened and was != name else None,
         (board, hub),
-        f"You are {name}, a manager just added to this project beside {', '.join(others)}. "
-        f"Your part:\n\n{part.brief}",
+        _first_words(project, its, others, waits=part.waits),
+        source,
+        part.waits,
+    )
+
+
+def _first_words(
+    project: ProjectInfo, board: ManagerBoard, others: Sequence[str], *, waits: bool
+) -> str:
+    """The first message of a manager just added: what it is, its part, and, split off another,
+    how it learns what its part does not say."""
+    how = (
+        f"split off {board.split_from} to take a part of its work"
+        if board.split_from is not None
+        else f"just added to this project beside {', '.join(others)}"
+    )
+    said = [f"You are {board.name}, a manager {how}. Your part:\n\n{board.brief}"]
+    link = managers.split_link(project, board)
+    if waits:
+        said.append(
+            f"{board.split_from} is asked to send you what you need to know: it comes as a note "
+            "on the board, and wakes you."
+            + (" Until then, or if none comes, read what follows." if link else "")
+        )
+    if link is not None:
+        said.append(f"{link}.")
+    return "\n\n".join(said)
+
+
+def _tell_the_split(project: ProjectInfo, added: _Added, spawned_by: str) -> str:
+    """Tell the manager ``added`` was split off that its part is no longer that one's, which
+    wakes it: two managers would work on it, else. The line the start's receipt says of it.
+    Run by that manager itself, it is told there and sent nothing."""
+    board, source = added.board, added.split
+    rlx, whose = prog.word(), board.split_from
+    ask = (
+        f"it waits for what it needs to know: what is decided, done and open, and where things "
+        f'are. Send it now: `{rlx} note "…" --to {board.name}`'
+        if added.waits
+        else "it has its brief"
+    )
+    hand = (
+        f"give it the open tasks of that part, `{rlx} task move <number> --to {board.name}`, "
+        "and carry on with the rest"
+    )
+    if source is not None and source.session_id == _session_of(spawned_by):
+        return f"{board.name} has that part from here on; {ask}. Then {hand}"
+    try:
+        _team().add_note(
+            f"{board.name} was split off you, on a person's word, to take this part of your "
+            f"work: {board.work}. It is {board.name}'s from here on; {ask}. Then {hand}.",
+            to_role=whose,
+            board_id=board.board_id,
+        )
+    except Exception as exc:  # the manager is up all the same
+        return f"{whose} could not be told of the split ({exc}): tell it {hand}"
+    return f"{whose} is told that this part is {board.name}'s now" + (
+        ", and asked to send it what it needs to know" if added.waits else ""
     )
 
 
@@ -2296,7 +2386,9 @@ def _open_its_board(project: ProjectInfo, added: _Added) -> None:
             "note",
             f"{name} was added: this project has {len(opened)} managers now "
             f"({', '.join(one.name for one in opened)}), each with its own tasks and agents. "
-            f"{name}'s part: {added.board.work}",
+            f"{name}'s part"
+            + (f", split off {added.board.split_from}" if added.board.split_from else "")
+            + f": {added.board.work}",
             manager=managers.PROJECT_BOARD,
         )
 
@@ -8068,6 +8160,8 @@ def spawn(
             if joining is not None:
                 _close_its_board(project, joining)
             raise
+    if joining is not None and joining.board.split_from is not None:
+        notes.append(_tell_the_split(project, joining, spawned_by))
     if several and stored.manager is None:
         notes.append(
             "no manager's: its news wakes every manager of the project"

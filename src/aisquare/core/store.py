@@ -1620,6 +1620,11 @@ CREATE TABLE IF NOT EXISTS manager_board (
     PRIMARY KEY (project_id, name)
 );
 """
+# v53: since when a manager is wrapping up (``manager_board.wrapping_since``, MM1): a person told
+# it to finish what it has and quit. NULL on every other, and again once it has. And where the
+# conversation a manager was split off ended then (``split_end``, a place in its transcript).
+# The columns are the whole step, so the script is empty: they are in :data:`_PRODUCTS`.
+_SCHEMA_V53 = ""
 # Ordered migrations; index i upgrades the db from user_version i to i+1.
 _MIGRATIONS = (
     _SCHEMA_V1,
@@ -1674,6 +1679,7 @@ _MIGRATIONS = (
     _SCHEMA_V50,
     _SCHEMA_V51,
     _SCHEMA_V52,
+    _SCHEMA_V53,
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 
@@ -1787,6 +1793,12 @@ _PRODUCTS: dict[int, _Products] = {
             ("fleet_agent", "manager", "TEXT"),
         ),
     ),
+    52: _Products(
+        columns=(
+            ("manager_board", "wrapping_since", "TEXT"),
+            ("manager_board", "split_end", "INTEGER"),
+        )
+    ),
 }
 
 _PROJECT_COLUMNS = (
@@ -1871,7 +1883,7 @@ _EVENT_COLUMNS = (
 )
 _BOARD_COLUMNS = (
     "project_id, name, board_id, work, brief, added_by, added_at, split_from, split_session, "
-    "closed_at"
+    "closed_at, wrapping_since, split_end"
 )
 _FLEET_AGENT_FIELDS = (
     "id", "project_id", "label", "role", "binary", "tmux_socket", "pane_id", "session_id",
@@ -2325,6 +2337,7 @@ class ContextStore(Protocol):
         self, first: ManagerBoard | None, added: ManagerBoard
     ) -> list[ManagerBoard]: ...
     def close_manager_board(self, project_id: str, name: str, at: datetime) -> bool: ...
+    def set_manager_wrapping(self, project_id: str, name: str, since: datetime | None) -> bool: ...
     def manager_names(self, board_id: str) -> list[str]: ...
     def session_managers(self, session_ids: Collection[str]) -> dict[str, str | None]: ...
     def set_task_manager(self, task_id: str, manager: str) -> TeamTask: ...
@@ -2755,6 +2768,8 @@ def _row_to_manager_board(row: sqlite3.Row) -> ManagerBoard:
         added_at=datetime.fromisoformat(row["added_at"]),
         split_from=row["split_from"],
         split_session=row["split_session"],
+        split_end=row["split_end"],
+        wrapping_since=_maybe_dt(row["wrapping_since"]),
         closed_at=_maybe_dt(row["closed_at"]),
     )
 
@@ -7464,12 +7479,15 @@ class SqliteStore:
     def _put_manager_board(self, board: ManagerBoard) -> None:
         self._conn.execute(
             f"INSERT INTO manager_board ({_BOARD_COLUMNS}) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?) "
             "ON CONFLICT (project_id, name) DO UPDATE SET closed_at = NULL, "
+            "wrapping_since = NULL, "
             "board_id = excluded.board_id, work = COALESCE(excluded.work, work), "
             "brief = COALESCE(excluded.brief, brief), "
             "split_from = COALESCE(excluded.split_from, split_from), "
-            "split_session = COALESCE(excluded.split_session, split_session)",
+            "split_session = COALESCE(excluded.split_session, split_session), "
+            "split_end = CASE WHEN excluded.split_session IS NULL THEN split_end "
+            "ELSE excluded.split_end END",
             (
                 board.project_id,
                 board.name,
@@ -7480,6 +7498,7 @@ class SqliteStore:
                 board.added_at.isoformat(),
                 board.split_from,
                 board.split_session,
+                board.split_end,
             ),
         )
 
@@ -7513,9 +7532,22 @@ class SqliteStore:
     def close_manager_board(self, project_id: str, name: str, at: datetime) -> bool:
         """Close one manager's board: whether it was open. Its rows keep its name."""
         cursor = self._conn.execute(
-            "UPDATE manager_board SET closed_at = ? "
+            "UPDATE manager_board SET closed_at = ?, wrapping_since = NULL "
             "WHERE project_id = ? AND name = ? AND closed_at IS NULL",
             (at.isoformat(), project_id, name),
+        )
+        self._commit()
+        return cursor.rowcount == 1
+
+    def set_manager_wrapping(self, project_id: str, name: str, since: datetime | None) -> bool:
+        """Say that the manager ``name`` wraps up since ``since``, or no longer (``None``):
+        whether that changed anything. One already wrapping up keeps its first time, and a
+        closed board has nothing to wrap up."""
+        cursor = self._conn.execute(
+            "UPDATE manager_board SET wrapping_since = ? "
+            "WHERE project_id = ? AND name = ? AND closed_at IS NULL "
+            "AND (wrapping_since IS NULL) != (? IS NULL)",
+            (since.isoformat() if since else None, project_id, name, since and since.isoformat()),
         )
         self._commit()
         return cursor.rowcount == 1
