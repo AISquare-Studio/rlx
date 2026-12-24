@@ -502,9 +502,9 @@ def test_each_agents_accounts_are_numbered_apart() -> None:
 
 
 def test_the_line_is_about_the_agent_a_launch_that_names_none_runs() -> None:
-    """Claude Code's week resets in 5 days and Kimi Code's month in 2: such a launch runs Kimi
-    Code, so the line names its account, though Claude Code's is first in the order. With Kimi
-    Code not installed, or its account over the line, it runs Claude Code."""
+    """Claude Code's week resets in 5 days and Kimi Code's month in 2: such a launch runs the
+    first in the person's order, whatever resets soonest, so the line names its account. With
+    that agent not installed, or its account over the line, it runs the other."""
     statuses = [_status(2), _kimi_code(5)]
     keyed: dict[AccountKey, ClaudeUsage] = {
         ("claude-code", 2): _reading(10.0, 120),
@@ -517,6 +517,9 @@ def test_the_line_is_about_the_agent_a_launch_that_names_none_runs() -> None:
     month, week = (_in(hours).astimezone().strftime("%a") for hours in (48, 120))
     kimi_line = f"Using account 5 first: its month window resets {month}."
     claude_line = f"Using account 2 first: its week resets {week} with 90% left."
+    assert line("claude", "kimi") == claude_line
+    assert line("kimi") == kimi_line
+    statuses.reverse()
     assert line("claude", "kimi") == kimi_line
     assert line("claude") == claude_line
     keyed[("kimi", 5)] = _month(5.0, 95.0, 2)
@@ -524,9 +527,10 @@ def test_the_line_is_about_the_agent_a_launch_that_names_none_runs() -> None:
 
 
 def _rung(
-    accounts: Sequence[ClaudeAccount], readings: dict[int, ClaudeUsage], prefer: str = "auto"
+    accounts: Sequence[ClaudeAccount], readings: dict[int, ClaudeUsage], prefer: str = "priority"
 ) -> service.HeadroomDecision:
-    """What a launch's agent rung (``agent_pick``) decides among ``accounts`` of two agents."""
+    """What a launch's agent rung (``agent_pick``) decides among ``accounts`` of two agents: by
+    the person's order. ``prefer="auto"`` is the tick's pick across agents, a hand-over's."""
     return service.headroom_decision(
         accounts,
         switch_at=LINE,
@@ -582,14 +586,14 @@ def test_the_lines_agent_is_the_agent_rungs_whatever_the_accounts() -> None:
 
 @pytest.mark.parametrize("jitter", [-0.4, 0.4])
 def test_two_agents_that_reset_together_stay_in_the_order_at_each_read(jitter: float) -> None:
-    """The endpoint's sub-second jitter sends no launch to the other agent; and off,
+    """The endpoint's sub-second jitter sends no hand-over to the other agent; and off,
     ``reset-soonest`` compares what it always did."""
     accounts = [_status(2).account, _kimi_code(5).account]
     readings = {2: _reading(10.0, 48), 5: _month(5.0, 20.0, 2 + jitter / 86400)}
-    taken = _rung(accounts, readings).account
+    taken = _rung(accounts, readings, prefer="auto").account
     assert taken is not None and taken.slot == 2
     readings[5] = _month(5.0, 20.0, 1)
-    soonest = _rung(accounts, readings).account
+    soonest = _rung(accounts, readings, prefer="auto").account
     assert soonest is not None and soonest.slot == 5
     off = _rung(accounts, readings, prefer="reset-soonest").account
     assert off is not None and off.slot == 2, "off, a plan with no week has no reset there"
