@@ -23,6 +23,7 @@ from aisquare.cli.ui.manager_dialogs import (
     ADD_VIA,
     AddManager,
     AddManagerScreen,
+    CarryOn,
     NewManager,
     StopManagerScreen,
     suggested_name,
@@ -322,6 +323,61 @@ def test_a_managers_board_tab_reads_that_managers_board_alone(boards: list[objec
         assert isinstance(page, ProjectView) and page.active == "tab-board"
 
     run(go)
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("size", [(140, 40), (80, 24)])
+@pytest.mark.parametrize("by", ["mouse", "keyboard"])
+def test_carry_on_is_in_the_bar_while_a_manager_wraps_up_and_only_then(
+    monkeypatch: pytest.MonkeyPatch, size: tuple[int, int], by: str
+) -> None:
+    asked: list[tuple[str, str]] = []
+    wraps = {"docs": False}
+
+    def seats_of(boards: Sequence[ManagerBoard]) -> tuple[ManagerSeat, ...]:
+        return tuple(
+            ManagerSeat(b.name, b.name, b.work or "", wrapping_up=wraps.get(b.name, False))
+            for b in boards
+        )
+
+    def took_back(_app: FleetApp, event: CarryOn) -> None:
+        asked.append((event.project_id, event.manager))
+        wraps["docs"] = False
+
+    monkeypatch.setattr("aisquare.cli.ui.app.seats_of", seats_of)
+    monkeypatch.setattr(FleetApp, "on_carry_on", took_back, raising=False)
+
+    async def frame(app: FleetApp, pilot: Pilot[None]) -> list[Button]:
+        app.refresh_data()
+        await settle(app)
+        await pilot.pause()
+        view = app.current_view()
+        assert isinstance(view, ManagerView)
+        return [button for button in view.query("#agent-bar GuardedButton") if button.display]  # type: ignore[misc]
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        before = [str(button.label) for button in await frame(app, pilot)]
+        assert "Carry on" not in before
+        wraps["docs"] = True
+        buttons = await frame(app, pilot)
+        assert [str(button.label) for button in buttons] == ["Carry on", *before]
+        for button in buttons:  # each whole, inside the window
+            assert button.region.width >= len(str(button.label))
+            assert button.region.right <= size[0]
+        if by == "mouse":
+            await pilot.pause(0.5)  # the guard against a click aimed at what was there before
+            assert await pilot.click("#manager-carry-on")
+        else:
+            buttons[0].focus()
+            await pilot.pause()
+            await pilot.press("enter")
+        await until(pilot, lambda: bool(asked))
+        assert asked == [(PID, "docs")]
+        assert [str(button.label) for button in await frame(app, pilot)] == before
+        assert app.screen.focused is not None and app.screen.focused.display
+
+    run(go, size=size)
 
 
 @pytest.mark.usefixtures("shop")

@@ -23,7 +23,8 @@ from textual.message import Message
 from textual.widgets import Button, Static
 
 from aisquare.cli.ui.board import BoardPanel
-from aisquare.cli.ui.manager_dialogs import ProjectBoardWanted
+from aisquare.cli.ui.click_guard import GuardedButton
+from aisquare.cli.ui.manager_dialogs import CarryOn, ProjectBoardWanted
 from aisquare.cli.ui.managers import ManagerSeat, agents_of
 from aisquare.cli.ui.views.agent import AgentView, InfoLine
 from aisquare.models import FleetAgentStatus, ProjectInfo
@@ -150,8 +151,18 @@ class ManagerView(AgentView):
     def tabs_cells(self) -> int:
         return ViewTabs.CELLS
 
+    def compose_actions(self) -> ComposeResult:
+        yield GuardedButton("Carry on", id="manager-carry-on", compact=True, variant="primary")
+
     def compose_bars(self) -> ComposeResult:
         yield InfoLine(id="manager-info")
+
+    def _paint_actions(self) -> None:
+        """*Carry on* is there only while the manager wraps up."""
+        carry_on = self.query_one("#manager-carry-on", Button)
+        carry_on.display = self.seat.wrapping_up
+        carry_on.tooltip = "Take the wrap-up back: it keeps its agents, tasks and board"
+        super()._paint_actions()
 
     def _paint_info(self) -> None:
         if not self.is_mounted:
@@ -175,7 +186,9 @@ class ManagerView(AgentView):
         """What the shell's frame says of the manager itself: told to wrap up, say."""
         if seat != self.seat:
             self.seat = seat
-            self._paint_info()
+            if self.is_mounted:
+                self._paint_info()
+                self._paint_actions()
 
     def show_agents(self, agents: Sequence[FleetAgentStatus]) -> None:
         """The project's agents from the shell's frame: the board draws this manager's alone."""
@@ -204,3 +217,8 @@ class ManagerView(AgentView):
     def _tab_picked(self, event: ViewTabs.Picked) -> None:
         event.stop()
         self.show_tab(event.tab)
+
+    @on(Button.Pressed, "#manager-carry-on")
+    def _carry_on_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.post_message(CarryOn(self.project.id, self.seat.id))

@@ -1100,6 +1100,7 @@ class AgentView(Vertical):
             # Guarded (``click_guard``): a click that was aimed at what this view replaced,
             # made before the view was painted, must not stop or restart the agent it shows
             # instead.
+            yield from self.compose_actions()
             yield GuardedButton("Pause", id="agent-pause", compact=True, variant="warning")
             yield GuardedButton("Resume", id="agent-resume", compact=True, variant="primary")
             yield GuardedButton("Stop", id="agent-stop", compact=True)
@@ -1134,6 +1135,10 @@ class AgentView(Vertical):
     def tabs_cells(self) -> int:
         """The cells :meth:`compose_tabs`'s take of the bar."""
         return 0
+
+    def compose_actions(self) -> ComposeResult:
+        """Buttons before Pause: one of several managers' (``views/manager.py``); none here."""
+        yield from ()
 
     def compose_bars(self) -> ComposeResult:
         """More bars between the header and the pane — the captain's (``views/captain.py``,

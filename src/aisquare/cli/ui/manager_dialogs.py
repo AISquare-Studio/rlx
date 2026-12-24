@@ -57,6 +57,15 @@ class ProjectBoardWanted(Message):
         self.project_id = project_id
 
 
+class CarryOn(Message):
+    """A person took a manager's wrap-up back: it goes on as before."""
+
+    def __init__(self, project_id: str, manager: str) -> None:
+        super().__init__()
+        self.project_id = project_id
+        self.manager = manager
+
+
 def suggested_name(work: str, taken: Sequence[str] = ()) -> str:
     """A name for a manager from what it works on: its first telling word (``returns and
     refunds`` is ``returns``), told apart from the names in use. Never one that means something
