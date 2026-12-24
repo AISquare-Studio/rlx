@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.6] - 2026-12-24
+
 **After upgrading, restart your agents once** (`Q` in the sidebar, then *Restart agents*): one
 already running keeps the instructions and rules it started with. If your Claude Code settings
 allow rlx's commands by name, such as `Bash(aisquare:*)`, add the same rule for `rlx`, which
@@ -8583,7 +8585,8 @@ First release — a portable memory layer for coding agents.
 - **Diagnostics & config** — `status`, `doctor` (dependency + setup health with
   fixes), the `config` group, and `log` (captured prompt history).
 
-[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.5...HEAD
+[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.6...HEAD
+[0.10.6]: https://github.com/AISquare-Studio/rlx/compare/v0.10.5...v0.10.6
 [0.10.5]: https://github.com/AISquare-Studio/rlx/compare/v0.10.4...v0.10.5
 [0.10.4]: https://github.com/AISquare-Studio/rlx/compare/v0.10.3...v0.10.4
 [0.10.3]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2.1...v0.10.3
