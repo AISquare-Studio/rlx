@@ -1183,11 +1183,12 @@ SETUP_FIRST = [
     'set -euo pipefail\neval "$(fnm env)"\nnpm test',
     'set -e -o pipefail; eval "$(fnm env)"',
     'export PATH="$HOME/.local/bin:$PATH"; eval "$(brew shellenv)"; make',
-    'export PYENV_ROOT=~/.pyenv NODE_ENV=test; eval "$(pyenv init -)"; python -V',
-    "export A='x y' B=${HOME}/b\nexport C=\neval \"$(fnm env)\"",
+    'export PYENV_ROOT=~/.pyenv; eval "$(pyenv init -)"; python -V',
+    'export FNM_DIR="/a b/$HOME" PATH=${HOME}/b:$PATH OPAMROOT=\nexport HOMEBREW_NO_ENV_HINTS=1\n'
+    'eval "$(fnm env)"',
     '\n  eval "$(fnm env)"  \n\n  npm test',
     'eval "$(brew shellenv)" && eval "$(fnm env)" && eval "$(direnv hook bash)"; npm test',
-    'eval "$(brew shellenv)"; export NODE_ENV=test; eval "$(fnm env)"',
+    'eval "$(brew shellenv)"; export FNM_DIR=~/f; eval "$(fnm env)"; export NODE_ENV=test',
     'eval "`fnm env`"; npm test',
     "eval  $( fnm  env  --use-on-cd ); npm test",
     # whatever comes after it
@@ -1232,13 +1233,21 @@ def test_every_tool_named_for_its_setup_has_its_documented_form_here() -> None:
     assert set(kill_guard._SETUP) == named
 
 
-@pytest.mark.parametrize("before", ["", "cd web && ", "set -euo pipefail\n", "export A=1; "])
-def test_what_comes_after_a_setup_is_read_as_if_it_stood_alone(before: str) -> None:
+@pytest.mark.parametrize("before", ["", "cd web && ", "set -euo pipefail\n", "export PATH=/a; "])
+@pytest.mark.parametrize("end", ["\n", "; ", " && ", ";\n", " \t&&\n"])
+def test_what_comes_after_a_setup_is_read_as_if_it_stood_alone(before: str, end: str) -> None:
     """Refused in the same words, or let through as before: a trap, a function, any export."""
     for command in [*REFUSED, *ALLOWED]:
-        assert refusal(f'{before}eval "$(fnm env)"\n{command}') == refusal(command), command
+        assert refusal(f'{before}eval "$(fnm env)"{end}{command}') == refusal(command), command
+
+
+def test_what_comes_before_a_setup_is_read_with_what_comes_after_it() -> None:
+    named = 'export FNM_DIR=pkill; eval "$(fnm env)"; $FNM_DIR x'
+    assert refusal(named) == refusal("pkill x") is not None
     assert (
-        refusal('export P=-1; eval "$(fnm env)"; kill $P') == refusal("P=-1; kill $P") is not None
+        refusal('export FNM_P=-1; eval "$(fnm env)"; kill $FNM_P')
+        == refusal("P=-1; kill $P")
+        is not None
     )
 
 
@@ -1323,6 +1332,17 @@ NOT_FIRST = [
     '(cd web; eval "$(fnm env)"; npm test)',
     "bash <<'E'\neval \"$(fnm env)\"\nnpm test\nE",
     # after it, what is no end of it
+    'eval "$(fnm env)"x',
+    'eval "$(fnm env)""$(cat f)"',
+    'eval "$(fnm env)"$X',
+    'eval "$(fnm env)" # x',
+    'eval "$(fnm env)" |& cat',
+    'eval "$(fnm env)" < f',
+    "eval \"$(fnm env)\" <<'E'\nx\nE",
+    'eval "$(fnm env)" 2>&1',
+    'eval "$(fnm env)"\u00a0; x',
+    'eval "$(fnm env)"\r\nx',
+    'eval "$(fnm env)"\f; x',
     'eval "$(fnm env)" || true',
     'eval "$(fnm env)" & npm test',
     'eval "$(fnm env)" | cat',
@@ -1351,19 +1371,25 @@ NOT_FIRST = [
     'set -e x; eval "$(fnm env)"',
     'set -- a; eval "$(fnm env)"',
     'export BASH_ENV=f; eval "$(fnm env)"',
-    'export A=1 ENV=f; eval "$(fnm env)"',
-    'export -n A=1; eval "$(fnm env)"',
-    'export A; eval "$(fnm env)"',
+    'export NODE_ENV=test; eval "$(fnm env)"',
+    'export PATHS=/a; eval "$(fnm env)"',
+    'export MY_FNM_DIR=/a; eval "$(fnm env)"',
+    'export FNM_DIR=$PATHX; eval "$(fnm env)"',
+    'export FNM_DIR="$HOME_X"; eval "$(fnm env)"',
+    'export FNM_DIR=a\u00a0b; eval "$(fnm env)"',
+    'export FNM_DIR=1 ENV=f; eval "$(fnm env)"',
+    'export -n FNM_DIR=1; eval "$(fnm env)"',
+    'export FNM_DIR; eval "$(fnm env)"',
     'A=1; eval "$(fnm env)"',
-    'export A+=x; eval "$(fnm env)"',
-    'export A=$HOMES; eval "$(fnm env)"',
-    'export A=a;b; eval "$(fnm env)"',
-    'export A="a;b"; eval "$(fnm env)"',
-    'export A=`x`; eval "$(fnm env)"',
-    'export A="$(cat f)"; eval "$(fnm env)"',
-    'export A=x\\\ny; eval "$(fnm env)"',
-    'export A={a,b}; eval "$(fnm env)"',
-    'npm ci; export A=1; eval "$(fnm env)"',
+    'export FNM_DIR+=x; eval "$(fnm env)"',
+    'export FNM_DIR=$HOMES; eval "$(fnm env)"',
+    'export FNM_DIR=a;b; eval "$(fnm env)"',
+    'export FNM_DIR="a;b"; eval "$(fnm env)"',
+    'export FNM_DIR=`x`; eval "$(fnm env)"',
+    'export FNM_DIR="$(cat f)"; eval "$(fnm env)"',
+    'export FNM_DIR=x\\\ny; eval "$(fnm env)"',
+    'export FNM_DIR={a,b}; eval "$(fnm env)"',
+    'npm ci; export FNM_DIR=1; eval "$(fnm env)"',
     'cd web\n# node\neval "$(fnm env)"',
     # and round 1's and 2's: a line that makes something else of the tool, or of what it reads
     'eval "$(fnm env)" x',

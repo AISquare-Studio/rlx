@@ -250,8 +250,11 @@ _FOLDERS_OF = {
     "fnm": "~/.fnm ~/.local/share/fnm",
 }
 """The folders a tool is documented to be in, beside those above and its own (``~/.pyenv/bin``)."""
-_READ_AT_START = "BASH_ENV|ENV|ZDOTDIR|SHELLOPTS|BASHOPTS"
-"""The names a shell takes its options, or a file to run, from as it starts."""
+_SETUP_NAMES = (
+    r"PATH|OPAM[A-Z]+|(?:CONDA|DIRENV|FNM|GOENV|HOMEBREW|JENV|MAMBA|MISE|NODENV|PHPENV|PIXI|PYENV"
+    r"|RBENV)_[A-Z0-9_]+"
+)
+"""The names a command may export before a setup: ``PATH``, and those tools' own."""
 _DEPTH = 8
 """How deep strings inside strings are read (``sh -c "bash -c '…'"``): past it, refused."""
 _GRAMMAR_WORDS = 16
@@ -631,11 +634,11 @@ def _setups(home: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
     ran = rf"[ \t]*(?:{'|'.join(tools)})[ \t]*"
     setup = rf'eval[ \t]+(?:"\$\({ran}\)"|\$\({ran}\)|`{ran}`|"`{ran}`")'
     plain = r"[\w./:~+,@%=-]|\$(?:HOME|PATH)\b|\$\{(?:HOME|PATH)\}"
-    value = rf"""(?:{plain}|"(?:{plain}|[ ])*"|'[\w./:~+,@%= -]*')*"""
+    value = rf'(?:{plain}|"(?:{plain}|[ ])*")*'
     before = (
         rf"cd[ \t]+(?!-){value}"
         r"|set(?:[ \t]+-(?:[eu]+|[eu]*o[ \t]+pipefail))+"
-        rf"|export(?:[ \t]+(?!(?:{_READ_AT_START})=)[A-Za-z_][A-Za-z0-9_]*={value})+"
+        rf"|export(?:[ \t]+(?:{_SETUP_NAMES})={value})+"
     )
     step = rf"[ \t\n]*(?:(?P<setup>{setup})|{before})[ \t]*(?:\Z|\n|;|&&)"
     return re.compile(setup), re.compile(step)
@@ -644,8 +647,8 @@ def _setups(home: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
 def _past_the_setup(text: str) -> str:
     """``text`` with ``:`` for each documented setup it starts with, for the rest to be read as if
     it stood alone. Before a setup may stand another, a ``cd`` to a plain folder, ``set -e``,
-    ``-u`` or ``-o pipefail``, and an ``export`` of plain values to names no shell reads as it
-    starts (:data:`_READ_AT_START`); nothing else."""
+    ``-u`` or ``-o pipefail``, and an ``export`` of plain values to :data:`_SETUP_NAMES`; nothing
+    else."""
     if "eval" not in text:
         return text
     at, read = 0, ""
