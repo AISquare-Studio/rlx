@@ -4188,9 +4188,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         name = event.manager
 
-        def told(was: bool) -> None:
-            said = f"{name} carries on" if was else f"{name} was not wrapping up any more"
+        def told(answer: fleet_service.CarriedOn) -> None:
+            said = f"{name} carries on" if answer else f"{name} was not wrapping up any more"
             self.notify(said, timeout=6, markup=False)
+            if answer.said:  # which of its agents were stopped by then, and what brings them back
+                self.notify(answer.said, title=name, severity="warning", timeout=12, markup=False)
             self.refresh_data()
 
         self._of_a_manager(

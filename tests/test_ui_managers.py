@@ -1016,6 +1016,29 @@ def test_wrap_up_and_carry_on_from_the_bar(monkeypatch: pytest.MonkeyPatch, asks
 
 
 @pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("late", [(), ("coder-pages", "tester-links")], ids=["none", "two"])
+def test_carry_on_names_the_agents_that_were_stopped_by_then(
+    monkeypatch: pytest.MonkeyPatch, late: tuple[str, ...]
+) -> None:
+    """The core's own answer, over the agents its wrap-up says it has stopped."""
+    in_store([row for row in two() if row.agent.manager])
+    wraps = [ManagerSeat("docs", "docs", "the guides", wrapping_up=True), *SEATS[1:]]
+    monkeypatch.setattr(wrap_up_service, "stopped_so_far", lambda *_: late)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        await pilot.click("#manager-carry-on")
+        await until(pilot, lambda: "docs carries on" in said(app))
+        warned = [note for note in app._notifications if note.title == "docs"]
+        assert len(warned) == bool(late)
+        for note in warned:
+            assert note.message.startswith("coder-pages, tester-links were stopped by then")
+            assert "`" not in note.message, "no command, in the app"
+
+    run(go, seats=wraps)
+
+
+@pytest.mark.usefixtures("shop")
 def test_a_carry_on_that_came_too_late_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
     """The core's own answer once rlx has begun to quit it: no word that it carries on."""
     in_store([row for row in two() if row.agent.manager])
