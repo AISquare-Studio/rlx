@@ -15979,7 +15979,10 @@ def carry_on(project: ProjectInfo, name: str, *, actor: str = "user") -> bool:
         if ended:
             said += (
                 f" {', '.join(ended)} had been stopped by then"
-                + prog.shell_advice(f": `{prog.word()} fleet restart <name>` brings one back")
+                + prog.shell_advice(
+                    f": `{project_service.fleet_command('restart', project, ended[0])}` brings "
+                    + ("it back" if len(ended) == 1 else f"{ended[0]} back")
+                )
                 + "."
             )
         _team().add_note(said, to_role=name, board_id=board.board_id)

@@ -171,6 +171,7 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ("cli/fleet.py", "stop"): _TARGET,
     ("cli/fleet.py", "show_conversation"): _TARGET,
     ("services/fleet.py", "_open_board"): _FLEET_OP,
+    ("services/fleet.py", "carry_on"): _FLEET_OP,
     ("services/managers.py", "split_link"): (
         "the project whose managers the split is between, whose board names the conversation"
     ),
