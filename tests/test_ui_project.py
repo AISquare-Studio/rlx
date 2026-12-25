@@ -53,6 +53,7 @@ from textual.widgets import (
     Input,
     OptionList,
     Static,
+    TabPane,
 )
 from typer.testing import CliRunner
 
@@ -74,7 +75,7 @@ from aisquare.cli.ui.views.explainability import ExplainabilityView
 from aisquare.cli.ui.views.personas_tab import PersonasTab
 from aisquare.cli.ui.views.project import ManagerTab, ProjectView
 from aisquare.cli.ui.views.settings import SettingsView
-from aisquare.core import paths, state_file
+from aisquare.core import experimental, paths, state_file
 from aisquare.core import tmux as tmux_core
 from aisquare.core.atomic import write_replacing
 from aisquare.core.config import ExplainabilityTarget, load_config, save_config
@@ -448,6 +449,42 @@ def test_project_view_has_the_three_tabs_with_their_widgets(project: ProjectInfo
     assert labels == ["Manager", "Board", "Settings"]
     assert doctors == 0
     assert explainability == 0
+
+
+def test_the_page_tab_is_there_only_while_its_switch_is_on(
+    project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def tabs(pilot: Pilot[None], host: Host) -> list[str]:
+        await settle(pilot)
+        tabs = host.query_one(ProjectView).query_children(ContentSwitcher).first()
+        return [str(pane.id) for pane in tabs.query_children(TabPane)]
+
+    monkeypatch.setenv(experimental.PAGE_ENV, "0")
+    assert drive(project, tabs) == list(ProjectView.TAB_IDS)
+    monkeypatch.setenv(experimental.PAGE_ENV, "1")
+    assert drive(project, tabs) == ["tab-manager", "tab-board", "tab-page", "tab-settings"]
+
+
+def test_the_page_answers_its_keys_as_soon_as_its_tab_is_clicked(
+    project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(experimental.PAGE_ENV, "1")
+
+    async def scenario(pilot: Pilot[None], host: Host) -> None:
+        await settle(pilot)
+        await pilot.click("#--content-tab-tab-page")
+        made = paths.pages_dir() / "my-page.toml"
+        first = host.query_one("#page-first", Static)
+        await pause_until(
+            pilot,
+            lambda: "This page is empty" in str(first.content),
+            what="the first screen of the page",
+        )
+        assert host.focused is not None and host.focused.id == "page"
+        await pilot.press("w")
+        await pause_until(pilot, made.is_file, what="the page's file")
+
+    drive(project, scenario)
 
 
 def test_the_dormant_explainability_view_opens_on_an_explainability_heading(

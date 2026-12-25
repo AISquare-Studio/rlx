@@ -40,6 +40,12 @@ accounts, an explicit ``--agent kimi`` is refused with :func:`kimi_off`, and a h
 Code session still running does nothing and says nothing. Only a removal looks past the switch
 (``agent_adapters.every_agent``: ``rlx uninstall`` takes out the hooks rlx wrote while it was
 on). Claude Code on a Kimi key (released in 0.10.4) is Claude Code, and no part of this.
+
+``page`` — the Page tab, a page the person shapes out of feeds (``services.pages``) — ships
+OFF. ``[experimental] page = true`` turns it on (``rlx config set experimental.page true``), and
+``AISQUARE_EXPERIMENTAL_PAGE`` wins in both directions, as the captain's does. Off, a project has
+no Page tab, nothing of it loads, and ``rlx page`` exits 2 with :func:`page_off`. A page made
+while it was on keeps its file.
 """
 
 from __future__ import annotations
@@ -56,6 +62,7 @@ from aisquare.core.places import EXPERIMENTAL_IN_SETTINGS
 CAPTAIN_ENV = "AISQUARE_EXPERIMENTAL_CAPTAIN"
 REMOTE_ENV = "AISQUARE_EXPERIMENTAL_REMOTE"
 KIMI_ENV = "AISQUARE_EXPERIMENTAL_KIMI"
+PAGE_ENV = "AISQUARE_EXPERIMENTAL_PAGE"
 
 
 class ExperimentalAgentOff(ValueError):
@@ -239,6 +246,29 @@ def kimi_environment() -> dict[str, str]:
     hooks under it, decide exactly as its starter did."""
     value = os.environ.get(KIMI_ENV)
     return {} if value is None else {KIMI_ENV: value}
+
+
+# --- the Page tab ------------------------------------------------------------------------------
+
+
+def page_off() -> str:
+    """The line ``rlx page`` refuses with while the page is off."""
+    return (
+        f"the page is experimental; turn it on with {prog.word()} config set "
+        f"experimental.page true, or {PAGE_ENV}=1"
+    )
+
+
+def page_enabled() -> bool:
+    """Whether the Page tab and ``rlx page`` are on: the variable when set, else
+    ``[experimental] page``. Read at every call. A config that cannot be read opts into nothing."""
+    override = os.environ.get(PAGE_ENV, "").strip().lower()
+    if override:
+        return override in _ON_VALUES
+    try:
+        return load_config(copy=False).experimental.page  # a read, never a change
+    except Exception:  # an unreadable config is no opt-in
+        return False
 
 
 # --- Remote (#46) ------------------------------------------------------------------------------

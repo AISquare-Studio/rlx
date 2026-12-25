@@ -215,11 +215,15 @@ class ExperimentalSettings(BaseModel):
     ``kimi``: native Kimi Code CLI agents. Off, agent pickers and account lists omit them and
     an explicit request refuses with how to turn them on. Claude Code accounts on Kimi keys
     are independent of this switch. ``AISQUARE_EXPERIMENTAL_KIMI`` wins either way.
+
+    ``page``: the Page tab, a page the person shapes out of feeds, and ``rlx page``
+    (``services.pages``). ``AISQUARE_EXPERIMENTAL_PAGE`` wins either way.
     """
 
     captain: bool = False
     remote: bool | None = None
     kimi: bool = False
+    page: bool = False
 
 
 class RoleLaunchProfile(BaseModel):

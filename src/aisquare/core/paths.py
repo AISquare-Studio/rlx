@@ -1086,6 +1086,11 @@ def share_dir() -> Path:
     return aisquare_home() / "share"
 
 
+def pages_dir() -> Path:
+    """The pages the person shaped (``services.pages``): one ``<name>.toml`` each."""
+    return aisquare_home() / "pages"
+
+
 YOUR_WEEK = "your-week"
 
 

@@ -12,7 +12,8 @@ manager and an agent at work gives the tab to that agent (NM1): its own
 ``cli.ui.board.BoardPanel``, the widgets of ``aisquare board -w``; Settings is the form in
 this package. (An AISquare tab, ``ExplainabilityView``, sat between Board and Settings until
 tracing went dormant: ``views/explainability.py`` says how to mount it again.) Personas are no
-tab here: they are yours, not one project's, on Settings ▸ Personas (R27, 0.10.1).
+tab here: they are yours, not one project's, on Settings ▸ Personas (R27, 0.10.1). A Page tab
+(``views.page``) sits between Board and Settings while ``[experimental] page`` is on.
 
 There is no Doctor tab: the doctor is the app's, on its own page, run at start
 and when that page opens — not once per project view, nor per tab activation.
@@ -56,6 +57,7 @@ from aisquare.cli.ui.views.agent import (
 )
 from aisquare.cli.ui.views.fleet_bulk import BulkAsked
 from aisquare.cli.ui.views.settings import SettingsView
+from aisquare.core import experimental
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
@@ -688,6 +690,7 @@ class ProjectView(TabbedContent):
                 BoardPanel(project, interval=refresh_seconds, id="board-panel"),
                 id="tab-board",
             ),
+            *self._page_tab(),
             TabPane("Settings", SettingsView(project, id="project-settings"), id="tab-settings"),
         )
         for pane in panes:
@@ -696,6 +699,15 @@ class ProjectView(TabbedContent):
         """A snapshot pushed before the tabs mounted, applied at mount."""
         self._fleet_paused = False
         """Whether the project's ``fleet-paused`` signal read on in the last frame."""
+
+    @staticmethod
+    def _page_tab() -> tuple[TabPane, ...]:
+        """The Page tab, while the experimental page is on. Off, nothing of it is imported."""
+        if not experimental.page_enabled():
+            return ()
+        from aisquare.cli.ui.views.page import PageView
+
+        return (TabPane("Page", PageView(id="page"), id="tab-page"),)
 
     def refresh_project(self, project: ProjectInfo) -> None:
         """Take the project as the store has it now — renamed from a card or the CLI, say.
