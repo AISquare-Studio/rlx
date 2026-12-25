@@ -300,6 +300,19 @@ def test_a_word_among_its_arguments_does_not_make_rlxs_line_theirs(
     assert not _may(api)
     _submits(api, args[1])
     assert _may(api), "typed, it is a person's answer"
+    assert _recorded(api) == "human:typed", "and no prompt that it was started with"
+
+
+def test_only_the_whole_of_what_they_wrote_is_theirs() -> None:
+    wrote = "Fix it.\n\nMind the tests."
+    with prompt_origin.persons_words(wrote):
+        assert prompt_origin.are_persons(wrote)
+        assert not prompt_origin.are_persons("Mind the tests."), "a part of it is another's line"
+        first = f"Your work:\n\n{wrote}\n\nGo on until it is done."
+        assert not prompt_origin.are_persons(first)
+        assert prompt_origin.are_persons(first, or_holds=True), "an agent's first message"
+        first = "Your work:\n\nMind the tests."
+        assert not prompt_origin.are_persons(first, or_holds=True)
 
 
 @pytest.mark.parametrize("text", [ASKED, LONG])
