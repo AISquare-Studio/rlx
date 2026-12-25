@@ -1032,8 +1032,9 @@ def test_carry_on_names_the_agents_that_were_stopped_by_then(
         warned = [note for note in app._notifications if note.title == "docs"]
         assert len(warned) == bool(late)
         for note in warned:
-            assert note.message.startswith("coder-pages, tester-links were stopped by then")
-            assert "`" not in note.message, "no command, in the app"
+            assert note.message == (  # and no command, in the app
+                "coder-pages, tester-links were stopped by then; ask docs to bring them back"
+            )
 
     run(go, seats=wraps)
 
