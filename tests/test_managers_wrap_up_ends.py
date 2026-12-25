@@ -274,6 +274,25 @@ def test_carry_on_says_what_it_still_cost(pair: Pair) -> None:
         assert "has wrapped up" not in exit_line.text and "docs is wrapping up" in exit_line.text
 
 
+def test_carry_on_just_before_an_agent_is_stopped_keeps_it(
+    pair: Pair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Told after everything was asked again, and before the stop: a look at screens takes time."""
+    _told(pair)
+    _ends(pair, pair.docs, "Done.")
+    looks, said = wrap_up._seen_on_screens, []
+
+    def they_cancel_meanwhile(row: FleetAgent, agents: list[FleetAgent]) -> object:
+        seen = looks(row, agents)
+        said.append(fleet_service.carry_on(pair.project, "docs"))
+        return seen
+
+    monkeypatch.setattr(wrap_up, "_seen_on_screens", they_cancel_meanwhile)
+    assert _look(pair.docs) == "it is not wrapping up"
+    assert said == [(True, (), None)], "it cost nothing"
+    assert all(pair.now()[label].ended_at is None for label in ("docs", "coder-2"))
+
+
 def _order_of_stops(
     pair: Pair, rows: list[FleetAgent], happens: Callable[[], object]
 ) -> tuple[list[str], list[str]]:

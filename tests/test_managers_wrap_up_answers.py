@@ -264,6 +264,22 @@ def test_the_next_conversation_is_told_what_is_not_answered(pair: Pair, tmp_path
     assert "not answered yet" in pack and ASKS in pack, pack
 
 
+def test_a_conversation_that_ended_no_turn_yet_is_not_over(pair: Pair, tmp_path: Path) -> None:
+    """The one before it was done and waited for coder-2 alone. The new one has read nothing."""
+    _told(pair)
+    _submits(pair.writer, "Fix the index.")
+    _ends(pair, pair.docs, "Done.")
+    assert _stays(pair) and _line(pair) == "wrapping up, waits for coder-2's turn to end"
+    _restarted_fresh(pair, "docs", tmp_path)
+    docs = _at_rest(pair.now()["docs"], pair.tmux)
+    with _in_its_window(docs):
+        team_service.hook_session_start(docs.session_id or "", docs.cwd, "startup")
+    _turn(pair, "coder-2", "Is it fixed?", "Fixed.")
+    assert _stays(pair) and _line(pair) == "wrapping up, waits for its turn to end"
+    _turn(pair, "docs", _first_line(docs), "Done.")
+    assert _look(pair.now()["docs"]) == "wrapped up"
+
+
 def test_a_manager_told_anew_starts_with_no_question(pair: Pair) -> None:
     _asked(pair)
     fleet_service.carry_on(pair.project, "docs")
@@ -319,6 +335,20 @@ def test_a_persona_is_no_answer_to_an_agent(pair: Pair) -> None:
     _agent_asks(pair)
     fleet_service.attach_persona(pair.project, "coder-2", "skeptic")
     _turn(pair, "coder-2", _typed_into(pair, pair.writer), "Noted.")
+    _ends(pair, pair.docs, "Done.")
+    assert _stays(pair) and _line(pair) == ITS
+
+
+def test_a_teammates_note_is_no_answer_to_an_agent(pair: Pair) -> None:
+    """Another manager's agent cannot write to it at all."""
+    code, said = _as(pair, "docs", "fleet", "spawn", "coder", "--label", "coder-3", "--no-worktree")
+    assert code == 0, said
+    _at_rest(pair.now()["coder-3"], pair.tmux)
+    _told(pair)
+    _agent_asks(pair)
+    code, said = _as(pair, "coder-3", "note", "The index is mine.", "--to", "coder-2")
+    assert code == 0, said
+    _turn(pair, "coder-2", "<task-notification>\nthe build is done\n</task-notification>", "Noted.")
     _ends(pair, pair.docs, "Done.")
     assert _stays(pair) and _line(pair) == ITS
 
@@ -450,6 +480,17 @@ def test_what_another_manager_asks_it_is_open_until_it_answers(pair: Pair) -> No
     _writes_to(pair, pair.docs, "manager", "In docs/index.md.")
     _ends(pair, pair.docs, "Told it.")
     assert _look(pair.docs) == "wrapped up"
+
+
+def test_a_third_manager_answers_for_no_other(pair: Pair) -> None:
+    fleet_service.add_manager(pair.project, "api", "The API")
+    api = _at_rest(pair.now()["api"], pair.tmux)
+    _submits(api, _first_line(api))
+    _told(pair)
+    _writes_to(pair, pair.docs, "manager", "Who keeps the index?")
+    _writes_to(pair, api, "docs", "The API pages are up.")
+    _ends(pair, pair.docs, "Read.")
+    assert _stays(pair) and _line(pair) == "wrapping up, waits for manager's answer"
 
 
 def test_what_it_was_asked_before_it_wrapped_up_holds_nothing(pair: Pair) -> None:
