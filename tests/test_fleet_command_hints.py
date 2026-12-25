@@ -267,6 +267,9 @@ PROJECT_OF: dict[tuple[str, str], str] = {
         "row, the board's when no hub is set, else the cwd's own (``directory_project``), "
         "else a ``<project>`` to fill in"
     ),
+    ("services/team.py", "_several_lines"): (
+        "``_start_pack``'s ``home``, whose manager the reader is: the row's own project"
+    ),
 }
 """Where each caller of ``fleet_command`` takes the project it names, by module and enclosing
 function. Never the board's: under ``AISQUARE_TEAM_HUB`` the board is the hub's, while each
