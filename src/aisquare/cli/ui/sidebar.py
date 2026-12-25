@@ -699,6 +699,7 @@ def agent_row_text(
     badge = persona_badge(status)
     if on_bar:
         badge = Text(badge.plain)
+    whole = width
     if after is not None and width is not None:
         width -= after.cell_len  # what a folded manager's row says of its agents, held whole
     label = Text(agent.label, style=words if status.done and not on_bar else "")
@@ -741,9 +742,12 @@ def agent_row_text(
         badge = Text()
     if after is not None:
         name = Text(label.plain.rstrip(), style=label.style)
-        spare = label.cell_len - name.cell_len
         name.append_text(after)
-        name.pad_right(spare)
+        # Its state stands where the other rows' do: the count takes the label's own spare cells.
+        column = LABEL_WIDTH
+        if whole is not None:
+            column = min(column, room + after.cell_len - badge.cell_len)
+        name.pad_right(max(0, column - name.cell_len))
         label = name
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append_text(icon)

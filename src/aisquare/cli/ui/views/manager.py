@@ -31,7 +31,7 @@ from textual.widgets import Button, Static
 from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.manager_dialogs import CarryOn, ProjectBoardWanted
-from aisquare.cli.ui.managers import ManagerSeat, agents_of
+from aisquare.cli.ui.managers import ManagerSeat, agents_of, over_words, running_of
 from aisquare.cli.ui.views.agent import AgentView, InfoLine
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services.claude_accounts import AccountKey
@@ -179,6 +179,10 @@ class ManagerView(AgentView):
         self.refresh_seconds = refresh_seconds
         self._agents = list(agents)
         self.tab = SESSION
+        self.over = ""
+        """What it says once the manager has ended and has no row any more (:meth:`show_over`)."""
+        self.back = False
+        """Whether it runs again by then, in a row and a view of its own."""
 
     def on_mount(self) -> None:
         # No super(): Textual calls the Agent view's own after this one.
@@ -198,12 +202,61 @@ class ManagerView(AgentView):
     def compose_bars(self) -> ComposeResult:
         yield InfoLine(id="manager-info")
 
+    @property
+    def ended(self) -> bool:
+        """Whether the manager has ended, its row gone or still listed: its agents and its board
+        are there, and what can be done is to start it again."""
+        return bool(self.over) or (self.seat is not None and self.status.state == "exited")
+
     def _paint_actions(self) -> None:
-        """*Carry on* is there only while the manager wraps up."""
+        """*Carry on* is there only while the manager wraps up. One of several that has ended
+        has its start alone, beside its tabs."""
         carry_on = self.query_one("#manager-carry-on", Button)
-        carry_on.display = self.seat is not None and self.seat.wrapping_up
+        carry_on.display = self.seat is not None and self.seat.wrapping_up and not self.ended
         carry_on.tooltip = "Take the wrap-up back: it keeps its agents, tasks and board"
         super()._paint_actions()
+        if not self.ended:
+            return
+        for name in ("#agent-pause", "#agent-resume", "#agent-stop"):
+            self.query_one(name, Button).display = False
+        if self.over:
+            restart = self.query_one("#agent-restart", Button)
+            restart.display = not self.back
+            restart.label = self._restart_words = "Start again"
+        self._fit_actions()
+
+    def show_over(self, running: int, *, back: bool) -> None:
+        """The manager has ended and has no row any more, ``running`` agents of its left; or it
+        runs again, in a row of its own (``back``). The board it had stays beside it. A project's
+        only manager has its view as any agent has."""
+        if self.seat is None or not self.is_mounted:
+            return
+        if back and self._busy():
+            return  # its own restart: the new row's view takes this one's place
+        wrapped = self.seat.wrapping_up
+        name = self.status.agent.label
+        words = over_words(name, running, wrapped=wrapped, back=back)
+        if (words, back) == (self.over, self.back):
+            return
+        self.over, self.back = words, back
+        self.refresh_status(self.status.model_copy(update={"state": "exited", "detail": None}))
+
+    def pane_of(self, status: FleetAgentStatus) -> str | None:
+        # Once its row has gone, so has its window, whose id may be another agent's by now.
+        return None if self.over else super().pane_of(status)
+
+    def refresh_status(self, status: FleetAgentStatus) -> None:
+        if status.state != "exited":
+            self.over, self.back = "", False
+        super().refresh_status(status)
+        if self.over and self.is_mounted:
+            self.pane.placeholder = self.over
+            self.pane.refresh()
+
+    def own_running(self) -> int | None:
+        if self.seat is None or not self.several:
+            return None
+        return running_of(self._agents, self.seat.id)
 
     def _paint_info(self) -> None:
         if not self.is_mounted:

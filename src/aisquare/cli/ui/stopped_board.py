@@ -117,7 +117,7 @@ class StoppedBoardScreen(ModalScreen[Message | None]):
     def _paint(self) -> None:
         seat, following = self.seat, self.following
         stopped, gone = seat is not None and seat.stopped, seat is not None and seat.gone
-        self.query_one("#stopped-start").display = stopped
+        self.query_one("#stopped-start").display = stopped or gone
         self.query_one("#stopped-stop").display = gone
         self.query_one("#stopped-next").display = following is not None
         if gone:
@@ -129,7 +129,7 @@ class StoppedBoardScreen(ModalScreen[Message | None]):
         if seat is not None and seat.work:
             said.append(f" · {seat.work}", style="not bold dim")
         self.query_one("#stopped-whose", Static).update(said)
-        keys = [("s", "start again", stopped), ("x", "stop now", gone)]
+        keys = [("s", "start again", stopped or gone), ("x", "stop now", gone)]
         keys += [("m", f"{following.name}'s board" if following else "", following is not None)]
         keys += [("Esc", "close", True)]
         shown = [f"{key} {does}" for key, does, there in keys if there]
@@ -144,7 +144,7 @@ class StoppedBoardScreen(ModalScreen[Message | None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         seat = self.seat
         if action == "start":
-            return seat is not None and seat.stopped
+            return seat is not None and seat.ended
         if action == "stop":
             return seat is not None and seat.gone
         return action != "next" or self.following is not None

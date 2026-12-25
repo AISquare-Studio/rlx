@@ -81,7 +81,15 @@ from textual.worker import Worker, WorkerState
 from aisquare.cli import board_names, watch
 from aisquare.cli.ui import icons
 from aisquare.cli.ui.autosave import Autosave
-from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedRow, NeedsYouLane
+from aisquare.cli.ui.board_parts import (
+    LABEL_MIN,
+    STREAM,
+    WORK,
+    BoardSwitch,
+    NeedRow,
+    NeedsYouLane,
+    fit_label,
+)
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
 from aisquare.cli.ui.manager_dialogs import ManagerBoardWanted, StartAgain, StopGone
@@ -1787,14 +1795,24 @@ class BoardPanel(Vertical):
         rows = self._drawn_agents() or []
         marks = {"attention": needs_you_style(self.app)}
         width = self.query_one("#sessions", Static).content_size.width
-        wide = max((cell_len(seat.name) for seat in self.managers), default=0)
-        lines: list[tuple[str, str, str, str]] = []  # the chip, its style, the count, the work
+        # Each one's row, its state's chip and style, and how many agents it has.
+        plain: dict[str, tuple[FleetAgentStatus | None, str, str, str]] = {}
         for seat in self.managers:
             own = agents_of(rows, seat, own_row=True)
             row = next((each for each in own if each.agent.role == MANAGER_ROLE), None)
             count = len(own) - (row is not None)
             agents = f"  {count} agent{'' if count == 1 else 's'}"
             chip, style = watch.state_chip(row.state if row else "exited", marks)
+            plain[seat.id] = (row, chip, style, agents)
+        # A long name gives way before what every line says of its manager does.
+        wide = max((cell_len(seat.name) for seat in self.managers), default=0)
+        if width > 0:
+            running = [plain[seat.id] for seat in self.managers if not seat.ended]
+            says = max((cell_len(chip + agents) for _, chip, _, agents in running), default=0)
+            wide = min(wide, max(LABEL_MIN, width - len("*   ") - says))
+        lines: list[tuple[str, str, str, str]] = []  # the chip, its style, the count, the work
+        for seat in self.managers:
+            row, chip, style, agents = plain[seat.id]
             work = f"  {seat.work}" if seat.work else ""
             if seat.ended:
                 left = width - wide - len("*   ")
@@ -1830,7 +1848,8 @@ class BoardPanel(Vertical):
         for seat, (chip, style, agents, work) in zip(self.managers, lines, strict=True):
             text.append("\n" if text else "")
             text.append(f"{icons.role_icon(MANAGER_ROLE)} ", style=ink)
-            text.append(seat.name + " " * (wide - cell_len(seat.name)), style=ink)
+            name = fit_label(seat.name, wide)
+            text.append(name + " " * (wide - cell_len(name)), style=ink)
             pad = 0 if seat.ended else column - cell_len(chip)
             text.append(f"  {chip}{' ' * pad}", style=style)
             if seat.ended:
@@ -2113,7 +2132,7 @@ class BoardPanel(Vertical):
         needs-you dot is in its theme's ink (OA3); ✗, ❗, ⊘ and ◌ are in the row's own."""
         ink = needs_you_style(self.app) if glyph == needs_model.MARK else ""
         said = self._agent_said(kind, target)
-        name = needs_model.named(kind, target)
+        name = needs_model.named(kind, target, said)
         if said.startswith(name):
             short = needs_model.short_said(said).removeprefix(name)
             return NeedRow(glyph, name, said.removeprefix(name), short, ink=ink)

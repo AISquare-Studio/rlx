@@ -3,11 +3,12 @@ over the core's own stop and restart, with a stand-in tmux."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
-from aisquare.cli.ui.app import _seats
+from aisquare.cli.ui.app import _FleetRead, _over, _seats
 from aisquare.cli.ui.managers import ManagerSeat, running_of
 from aisquare.core.store import store_session
 from aisquare.services import fleet as fleet_service
@@ -22,7 +23,7 @@ from tests.test_managers_fleet import (
     repo,
     tmux,
 )
-from tests.test_managers_wrap_up import tree, workers
+from tests.test_managers_wrap_up import _look, _turn_ends, tree, workers
 
 __all__ = ["claude_box", "claude_on_path", "pair", "project", "repo", "tmux", "tree", "workers"]
 
@@ -161,3 +162,20 @@ def test_the_last_board_open_is_its_managers_who_is_started_by_its_own_name(pair
     with store_session() as store:
         assert [board.name for board in store.manager_boards(pair.project.id)] == ["docs"]
     assert fleet_service.spawn(pair.project, "manager").agent.label == "docs"
+
+
+def test_one_that_wrapped_up_and_quit_has_gone_and_comes_back_with_its_board(pair: Pair) -> None:
+    """What an open view of it says, and what its *Start again* does (the app's ``_over``)."""
+    fleet_service.wrap_up(pair.project, "docs")
+    _turn_ends(pair, pair.docs, "All of it is done.")
+    read = _FleetRead(True, agents={pair.project.id: fleet_service.list_agents(pair.project)})
+    assert _over(read, [pair.docs]) == frozenset(), "it is still listed"
+    assert _look(pair.docs) == "wrapped up"
+    read = _FleetRead(True, agents={pair.project.id: fleet_service.list_agents(pair.project)})
+    assert _over(read, [pair.docs, pair.manager]) == {pair.docs.id}
+    unread = replace(read, notices={pair.project.id: "agents unavailable"})
+    assert _over(unread, [pair.docs]) == frozenset()
+    fleet_service.restart(pair.project, "docs", agent_id=pair.docs.id)
+    assert _over(read, [pair.docs]) == frozenset(), "it runs again, in another row"
+    with store_session() as store:
+        assert "docs" in {board.name for board in store.manager_boards(pair.project.id)}

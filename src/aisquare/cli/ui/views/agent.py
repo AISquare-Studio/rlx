@@ -60,6 +60,7 @@ from aisquare.cli.ui import icons
 from aisquare.cli.ui.busy_hold import offer_spawn_anyway
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_action import PAUSE, RESTART, ConfirmActionScreen, ask_first
+from aisquare.cli.ui.managers import keeps_running
 from aisquare.cli.ui.sidebar import (
     BADGE_KEEP,
     STATE_CHIP,
@@ -872,8 +873,9 @@ SESSION_PICKED_UP = (
 )
 
 
-def pause_question(status: FleetAgentStatus) -> Text:
-    """The Pause box's question, the label as data, and what happens in plain words."""
+def pause_question(status: FleetAgentStatus, own: int | None = None) -> Text:
+    """The Pause box's question, the label as data, and what happens in plain words. ``own``:
+    how many agents of its run, for one of a project's several managers."""
     text = Text("Pause ")
     text.append(status.agent.label, style="bold")
     text.append("?\n")
@@ -883,10 +885,7 @@ def pause_question(status: FleetAgentStatus) -> Text:
         style="dim",
     )
     if status.agent.is_manager:
-        text.append(
-            "\nThis is the project's manager; the agents it started keep running.",
-            style="yellow",
-        )
+        text.append(f"\n{keeps_running(own)}", style="yellow")
     return text
 
 
@@ -1288,9 +1287,13 @@ class AgentView(Vertical):
         if (words := pane_words(status)) != self.pane.placeholder:
             self.pane.placeholder = words
             self.pane.refresh()
-        if (wanted := shown_pane(status)) != self.pane.pane_id:
+        if (wanted := self.pane_of(status)) != self.pane.pane_id:
             self.pane.attach(wanted)
         tell_pane(self.pane, status)
+
+    def pane_of(self, status: FleetAgentStatus) -> str | None:
+        """The pane it shows for ``status`` (:func:`shown_pane`)."""
+        return shown_pane(status)
 
     @on(TerminalPane.SuspendedChanged, "#agent-pane")
     def _suspended_changed(self, event: TerminalPane.SuspendedChanged) -> None:
@@ -1378,7 +1381,7 @@ class AgentView(Vertical):
         # ``Restart (resume)`` beside Stop is 21 cells alone: tight, it is ``Restart``, which
         # its tooltip says resumes the session.
         if restart.display and str(restart.label) != (
-            short := "Restart" if tight else words[restart]
+            short := words[restart].removesuffix(" (resume)") if tight else words[restart]
         ):
             restart.label = short
         for index, button in enumerate(shown):
@@ -1477,13 +1480,19 @@ class AgentView(Vertical):
     _moving: tuple[FleetAgent, MoveOffer] | None = None
     """The move this view started last: the row and where to, for its toast."""
 
+    def own_running(self) -> int | None:
+        """How many agents of its run, for one of several managers (``views/manager.py``)."""
+        return None
+
     def _ask_pause(self) -> None:
         """The Pause box, or the pause at once when it does not ask; the row is the one shown at
         the press, whatever the box's time open brings."""
         status = self.status
         if not self._pausable():
             return
-        box: ConfirmActionScreen[bool] = ConfirmActionScreen(PAUSE, pause_question(status))
+        box: ConfirmActionScreen[bool] = ConfirmActionScreen(
+            PAUSE, pause_question(status, self.own_running())
+        )
         ask_first(self.app, box, lambda: self._start_pause(status.agent))
 
     def _ask_restart(self) -> None:

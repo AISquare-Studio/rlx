@@ -8,7 +8,7 @@ chosen. Every name in them is data, appended as text.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal
 
@@ -93,6 +93,11 @@ class ManagerBoardWanted(Message):
         self.manager = manager
 
 
+def cannot_write(name: str) -> str:
+    """Why a manager split off from ``name`` needs a brief of the person's."""
+    return f"{name} is not running and cannot write a brief"
+
+
 def suggested_name(work: str, taken: Sequence[str] = ()) -> str:
     """A name for a manager from what it works on: its first telling word (``returns and
     refunds`` is ``returns``), told apart from the names in use. Never one that means something
@@ -168,13 +173,21 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
         *,
         splits: bool = False,
         split_from: str | None = None,
+        down: Collection[str] = (),
     ) -> None:
         super().__init__()
         self.project_called = project
         self.seats = tuple(seats)
+        self.down = frozenset(down)
+        """Those that are not running, by id: such a one can be split off from, its
+        conversation being kept, and cannot write the brief."""
         self._add = add
         self._splits = splits and bool(self.seats)
         self._split = split_from
+        running = [seat.id for seat in self.seats if seat.id not in self.down]
+        first = [*running, *(seat.id for seat in self.seats)]
+        self._first = first[0] if first else None
+        """The one that *Split off from* opens on: one that runs, where any does."""
         self._named_by_hand = False
         self._adding = False
         self._asked: NewManager
@@ -212,7 +225,7 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
                         )
                     yield Select(
                         [(seat.name, seat.id) for seat in self.seats],
-                        value=self._split or (self.seats[0].id if self.seats else Select.NULL),
+                        value=self._split or self._first or Select.NULL,
                         allow_blank=not self.seats,
                         compact=True,
                         id="add-manager-from",
@@ -247,6 +260,13 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
             note.update("It reads the project and starts from what you wrote above.")
             return
         brief = self.query_one("#add-manager-brief", TextArea)
+        if source.id in self.down:
+            brief.placeholder = "what it needs to know"
+            note.update(
+                f"{cannot_write(source.name)}. It gets yours, and a link to {source.name}'s "
+                "conversation to read if it needs more."
+            )
+            return
         brief.placeholder = f"what it needs to know · empty: {source.name} writes it"
         note.update(
             f"It gets the brief, and a link to {source.name}'s conversation to read if it "
@@ -288,11 +308,16 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
             self._say(why)
             return
         source = self._source() if self.splitting else None
+        brief = self.query_one("#add-manager-brief", TextArea)
+        if source is not None and source.id in self.down and not brief.text.strip():
+            self._say(f"{cannot_write(source.name)}: write what {name} needs to know.")
+            brief.focus()
+            return
         new = NewManager(
             name,
             work,
             split_from=source.id if source is not None else None,
-            brief=self.query_one("#add-manager-brief", TextArea).text.strip(),
+            brief=brief.text.strip(),
         )
         self._start(new, fleet_service.PersonsPress(via=ADD_VIA))
 

@@ -30,8 +30,10 @@ __all__ = [
     "agents_of",
     "arranged",
     "grouped",
+    "keeps_running",
     "manager_id_of",
     "not_up",
+    "over_words",
     "running_of",
     "seat_of",
     "seats_of",
@@ -105,6 +107,33 @@ def running_of(rows: Iterable[FleetAgentStatus], name: str) -> int:
         and row.agent.role != MANAGER_ROLE
         and row.state in PROCESS_STATES
     )
+
+
+def over_words(name: str, running: int, *, wrapped: bool, back: bool) -> str:
+    """What the open view of the manager ``name`` says in its session's place once it has ended:
+    ``wrapped`` up, or with ``running`` agents of its left; or that it is ``back``, in a row of
+    its own."""
+    if back:
+        return f"{name} runs again. Its row in the sidebar opens it."
+    if wrapped:
+        how = f"{name} has wrapped up and quit."
+    elif running:
+        runs = "1 of its agents runs" if running == 1 else f"{running} of its agents run"
+        how = f"{name} is not running; {runs} on."
+    else:
+        how = f"{name} is not running."
+    return f"{how} Start again brings it back, with its conversation."
+
+
+def keeps_running(own: int | None) -> str:
+    """What a question to pause or stop a manager alone says of the agents it has: ``own`` of
+    one of several, ``None`` for a project's only manager."""
+    if own is None:
+        return "This is the project's manager; the agents it started keep running."
+    one = "This is one of the project's managers"
+    if not own:
+        return f"{one}. It has no agent running."
+    return f"{one}; its {'agent keeps' if own == 1 else f'{own} agents keep'} running."
 
 
 def not_up(boards: Iterable[ManagerBoard], rows: Iterable[FleetAgentStatus]) -> list[str]:

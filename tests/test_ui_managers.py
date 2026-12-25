@@ -1173,7 +1173,8 @@ def test_a_gone_ones_stop_now_is_whole_at_80_columns(
 
     async def go(pilot: Pilot[None]) -> None:
         _board, line, _y = await gone_line(pilot)
-        assert f"{name}  " in line and says in line and "…" not in line
+        whole = name if len(name) < 23 else "docs-and-al…guides-too"
+        assert f"{whole}  " in line and says in line and line.count("…") == whole.count("…")
 
     run(go, seats=(ManagerSeat(name, name, "the guides"), API), size=(80, 24))
 

@@ -49,6 +49,7 @@ from textual.widgets import Button, Checkbox
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.confirm_action import STOP, ConfirmActionScreen, ask_again_where
+from aisquare.cli.ui.managers import keeps_running
 from aisquare.cli.ui.sidebar import ALIVE_STATES
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
@@ -146,10 +147,14 @@ class StopAgentScreen(ConfirmActionScreen[FleetAgent | None]):
     *Force*, and the stop run here: a refusal stays on its status line, the agent untouched.
     Stop has the focus on open, so ``x`` then Enter stops."""
 
-    def __init__(self, project: ProjectInfo, status: FleetAgentStatus) -> None:
+    def __init__(
+        self, project: ProjectInfo, status: FleetAgentStatus, own: int | None = None
+    ) -> None:
         super().__init__(STOP)
         self.project = project
         self.status = status
+        self.own = own
+        """How many agents of its run, for one of a project's several managers."""
         self._stopping = False
 
     @property
@@ -213,10 +218,7 @@ class StopAgentScreen(ConfirmActionScreen[FleetAgent | None]):
         )
         text.append("Force closes it at once.", style="dim")
         if self.is_manager():
-            text.append(
-                "\nThis is the project's manager; the agents it started keep running.",
-                style="yellow",
-            )
+            text.append(f"\n{keeps_running(self.own)}", style="yellow")
         return text
 
     def extra_buttons(self) -> list[Button]:

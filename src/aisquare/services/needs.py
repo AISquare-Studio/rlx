@@ -151,8 +151,9 @@ FLEET_SUBJECT = "tmux"
 start with it."""
 
 MANAGER_SUBJECT = "the manager"
-"""What a ``manager_down`` need's words start with, whichever agent held the seat: the lane cuts
-it in its middle when the row is too narrow, as it cuts an agent's name (:func:`named`)."""
+"""What a ``manager_down`` need's words start with, whichever agent held the seat; one of
+several goes by its own name (:func:`agent_said`). The lane cuts it in its middle when the row
+is too narrow, as it cuts an agent's name (:func:`named`)."""
 
 MARK = "●"
 """How a need is drawn wherever rlx shows one (OA3): the project card, the group header, an
@@ -192,12 +193,15 @@ MANAGER_AWAY_SAID = f"{MANAGER_SUBJECT} is out of reach: open it to see why"
 FLEET_DOWN_SAID = f"{FLEET_SUBJECT} isn't answering: open it to see what to do"
 
 
-def named(kind: str, subject: str) -> str:
+def named(kind: str, subject: str, said: str = "") -> str:
     """The name a need's words (:attr:`Need.said`) start with, for the lane to cut in its middle
     when its row is too narrow, never what to do: the agent's label for an agent's need,
     :data:`MANAGER_SUBJECT` for ``manager_down`` (whose subject is the manager's label, the row
-    it selects), :data:`FLEET_SUBJECT` for ``fleet_down``."""
-    return MANAGER_SUBJECT if kind == MANAGER_DOWN else subject
+    it selects), unless its words (``said``) name it as one of several, and
+    :data:`FLEET_SUBJECT` for ``fleet_down``."""
+    if kind == MANAGER_DOWN and not said.startswith(f"{subject} "):
+        return MANAGER_SUBJECT
+    return subject
 
 
 def agent_need(status: FleetAgentStatus, *, now: datetime | None = None) -> str | None:
@@ -389,7 +393,10 @@ def agent_said(status: FleetAgentStatus, kind: str, *, now: datetime | None = No
     measured from ``now``."""
     label = status.agent.label
     if kind == MANAGER_DOWN:
-        return MANAGER_AWAY_SAID if status.held else MANAGER_DOWN_SAID
+        said = MANAGER_AWAY_SAID if status.held else MANAGER_DOWN_SAID
+        if status.agent.manager is None:
+            return said
+        return f"{label}{said.removeprefix(MANAGER_SUBJECT)}"  # one of several: which one
     if kind == LOST:
         return lost_said(label, held=status.held)
     if kind == CRASHED:
