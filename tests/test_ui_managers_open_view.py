@@ -35,6 +35,7 @@ from aisquare.cli.ui.views.project import ProjectView
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgentStatus
 from aisquare.services import fleet as fleet_service
+from aisquare.services import managers
 from tests.fleet_fakes import list_agents_as
 from tests.test_ui_managers import (  # noqa: F401 (fixtures)
     API,
@@ -42,6 +43,7 @@ from tests.test_ui_managers import (  # noqa: F401 (fixtures)
     PID,
     SEATS,
     add_task,
+    fill,
     in_store,
     open_manager,
     owned,
@@ -715,6 +717,30 @@ def test_every_tab_and_button_of_a_managers_view_works_by_keyboard(
     run(go, seats=wraps, size=size)
 
 
+@pytest.mark.parametrize("theme", ["rlx", "textual-light", "ansi-dark"])
+def test_the_tab_shown_says_that_it_has_the_keyboard(theme: str) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        app.theme = theme
+        view = app.current_view()
+        assert isinstance(view, AgentView)
+        tabs, tab = view.query_one(ViewTabs), view.query_one("#manager-tab-session")
+
+        async def look(widget: Widget) -> tuple[object, ...]:
+            app.screen.set_focus(widget)
+            await settle(app)
+            await pilot.pause()
+            style = next(iter(tab.render_line(0))).style
+            assert style is not None
+            return (style.bgcolor, style.color, style.reverse)
+
+        # Not against the sidebar: the side without the keyboard fades, and would differ by that.
+        without, held = await look(view.pane), await look(tabs)
+        assert without != held
+
+    run(go)
+
+
 @pytest.mark.parametrize("size", [(160, 48), (101, 30), (80, 24), (60, 30)])
 def test_b_on_a_managers_row_opens_its_board_and_the_footer_says_so(
     typed: list[tuple[str | None, object]], size: tuple[int, int]
@@ -898,5 +924,76 @@ def test_the_first_and_the_second_press_of_one_with_nothing_left_ask_once() -> N
         await settle(app)
         await pilot.pause()
         assert len(app.screen_stack) == 2
+
+    run(go)
+
+
+# --- a manager that has stopped is started again from its line ------------------------------
+
+
+@pytest.mark.parametrize("size", [(160, 48), (80, 24)])
+@pytest.mark.parametrize("by", ["mouse", "keyboard"])
+def test_one_that_has_stopped_is_started_again_from_its_line(
+    script: Rows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    size: tuple[int, int],
+    by: str,
+) -> None:
+    script[PID] = [row for row in two() if row.agent.manager == "api"]
+    in_store(two())
+    docs = next(row.agent for row in two() if row.agent.label == "docs")
+    asked: list[tuple[str, str | None]] = []
+
+    def restart(project: Any, label: str, **kw: Any) -> Any:
+        asked.append((label, kw.get("agent_id")))
+        script[PID] = two()
+        raise fleet_service.AlreadyBack("docs is back", docs)
+
+    monkeypatch.setattr(managers, "has_gone", lambda _project, name: name == "docs")
+    monkeypatch.setattr(managers, "gone_row", lambda *_: None if asked else docs)
+    monkeypatch.setattr(fleet_service, "restart", restart)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        page = app.current_view()
+        assert isinstance(page, ProjectView)
+        block = page.query_one("#sessions", Static)
+        lines = ["".join(p.text for p in block.render_line(y)) for y in range(block.size.height)]
+        ((y, line),) = [(y, line) for y, line in enumerate(lines) if "docs" in line]
+        assert "not running  s Start again" in line and "Stop now" not in line
+        assert not any("Start again" in other for other in lines if other is not line)
+        if by == "mouse":
+            await pilot.click("#sessions", offset=(line.index("not running") + 1, y + 1))
+            await settle(app)
+            assert asked == [], "only its words are the button"
+            await pilot.click("#sessions", offset=(line.index("Start again") + 3, y + 1))
+        else:
+            page.query_one("#tasks").focus()
+            await pilot.press("s", "s")
+        await until(pilot, lambda: bool(asked))
+        await settle(app)
+        assert asked == [("docs", docs.id)] and "docs is back" in said(app)
+        await frame(pilot)
+        lines = ["".join(p.text for p in block.render_line(y)) for y in range(block.size.height)]
+        assert not any("Start again" in line for line in lines)
+        page.query_one("#tasks").focus()
+        await pilot.press("s")
+        await settle(app)
+        assert len(asked) == 1, "with nobody stopped it is no key"
+
+    run(go, size=size)
+
+
+def test_add_manager_with_the_name_of_a_stopped_one_says_where_it_is_started_again() -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        seats = (ManagerSeat("docs", "docs", stopped=True), API)
+        app.push_screen(AddManagerScreen("shop", seats, lambda *_: None))  # type: ignore[arg-type]
+        await pilot.pause()
+        await fill(pilot, "the guides", "docs")
+        app.screen.query_one("#add-manager-submit", Button).press()
+        await pilot.pause()
+        words = str(app.screen.query_one("#add-manager-status", Static).render())
+        assert words == "docs has stopped. Start again is on its line on the project board."
 
     run(go)

@@ -95,6 +95,7 @@ from aisquare.cli.ui.manager_dialogs import (
     CarryOn,
     NewManager,
     ProjectBoardWanted,
+    StartAgain,
     StopChoice,
     StopGone,
     StopManagerScreen,
@@ -104,7 +105,7 @@ from aisquare.cli.ui.managers import (
     MANAGER_ROLE,
     ManagerSeat,
     grouped,
-    left_running,
+    not_up,
     seat_of,
     seats_of,
 )
@@ -991,14 +992,14 @@ def _read_fleet(
 def _seats(
     project_id: str, boards: Sequence[ManagerBoard], rows: Sequence[FleetAgentStatus]
 ) -> tuple[ManagerSeat, ...]:
-    """A project's managers for this frame. The store is asked about one only while its agents
-    run and it has no row that runs; a store that cannot say calls no manager gone."""
-    gone: list[str] = []
+    """A project's managers for this frame. The store is asked about one only while it has no
+    row that runs; a store that cannot say calls no manager gone."""
+    ended: list[str] = []
     with contextlib.suppress(sqlite3.Error, OSError):
-        for name in left_running(boards, rows):
+        for name in not_up(boards, rows):
             if managers_service.has_gone(project_id, name):
-                gone.append(name)
-    return seats_of(boards, rows, gone)
+                ended.append(name)
+    return seats_of(boards, rows, ended)
 
 
 def net_toast(
@@ -4170,6 +4171,27 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.notify("that manager is no longer listed", severity="warning", timeout=4)
             return
         self._ask_how_to_stop(project, None, seat, ask=True)
+
+    def on_start_again(self, event: StartAgain) -> None:
+        """*Start again* on the project board, for a manager that has stopped: the restart its
+        menu has while it has a row, its conversation with it."""
+        project_id, name = event.project_id, event.manager
+
+        def found(agent: FleetAgent | None) -> None:
+            if agent is None:  # the line is a frame old: another start brought it back
+                self.notify(f"{name} is not stopped any more", timeout=6, markup=False)
+                self.refresh_data()
+                return
+            self.notify(f"starting {name} …", timeout=4, markup=False)
+            self._menu_start(agent, RESTART)
+
+        self._of_a_manager(
+            MANAGER_LOOK_WORKER,
+            (project_id, name, "start"),
+            lambda: managers_service.gone_row(project_id, name),
+            found,
+            f"{name} not started",
+        )
 
     def _ask_how_to_stop(
         self,

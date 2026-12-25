@@ -75,10 +75,6 @@ class ViewTabs(Horizontal, can_focus=True):
     ViewTabs ViewTab.-style-default:hover { background: $boost; }
     ViewTabs ViewTab.-shown { text-style: bold; }
     ViewTabs ViewTab.-shown:ansi { text-style: bold underline; }
-    ViewTabs:focus ViewTab.-shown {
-        color: $block-cursor-foreground; background: $block-cursor-background;
-        text-style: $block-cursor-text-style;
-    }
     """
 
     CELLS: ClassVar[int] = sum(cell_len(name) + 2 for _key, name in TABS) + 1

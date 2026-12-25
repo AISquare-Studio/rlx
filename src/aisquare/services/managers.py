@@ -750,13 +750,20 @@ def _is_gone(store: ContextStore, row: FleetAgent, now: datetime) -> bool:
 def has_gone(project_id: str, name: str) -> bool:
     """Whether the manager ``name`` has ended, for a screen that says so: not one that is paused,
     nor one that a restart or a move to another account stopped and starts again."""
+    return gone_row(project_id, name) is not None
+
+
+def gone_row(project_id: str, name: str) -> FleetAgent | None:
+    """The last row of the manager ``name`` where it :func:`has_gone`: what a restart starts
+    again, its conversation with it."""
     from aisquare.services import fleet  # lazy: fleet imports this module
 
     with store_session() as store:
         row = store.fleet_agent_by_label(project_id, name, live_only=False)
         if row is None or row.ended_at is None or row.paused_at is not None:
-            return False
-        return not fleet.stopped_for_good(row) or _is_gone(store, row, datetime.now(tz=UTC))
+            return None
+        ended = not fleet.stopped_for_good(row) or _is_gone(store, row, datetime.now(tz=UTC))
+        return row if ended else None
 
 
 def has_open_task(store: ContextStore, board: ManagerBoard) -> bool:

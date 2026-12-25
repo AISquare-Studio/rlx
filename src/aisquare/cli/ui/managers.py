@@ -30,8 +30,8 @@ __all__ = [
     "agents_of",
     "arranged",
     "grouped",
-    "left_running",
     "manager_id_of",
+    "not_up",
     "running_of",
     "seat_of",
     "seats_of",
@@ -60,6 +60,9 @@ class ManagerSeat:
     """What keeps one that wraps up from ending, after its state: ``waits for your answer``."""
     gone: bool = False
     """It has ended and its agents run on, as a stop of both that was cut off leaves them."""
+    stopped: bool = False
+    """It has ended with none of its agents running, its board still open: it can be started
+    again."""
 
     @property
     def wraps(self) -> str | None:
@@ -99,21 +102,21 @@ def running_of(rows: Iterable[FleetAgentStatus], name: str) -> int:
     )
 
 
-def left_running(boards: Iterable[ManagerBoard], rows: Sequence[FleetAgentStatus]) -> list[str]:
-    """The managers whose agents run while ``rows`` has none of their own, or an exited one:
-    gone, or just being restarted, which ``managers.has_gone`` tells apart."""
+def not_up(boards: Iterable[ManagerBoard], rows: Iterable[FleetAgentStatus]) -> list[str]:
+    """The managers with no row in ``rows``, or an exited one: they have ended, or are just being
+    restarted, which ``managers.has_gone`` tells apart."""
     up = {row.agent.label for row in rows if row.agent.is_manager and row.state != "exited"}
-    return [one.name for one in boards if one.name not in up and running_of(rows, one.name)]
+    return [one.name for one in boards if one.name not in up]
 
 
 def seats_of(
     boards: Iterable[ManagerBoard],
-    rows: Iterable[FleetAgentStatus] = (),
-    gone: Collection[str] = (),
+    rows: Sequence[FleetAgentStatus] = (),
+    ended: Collection[str] = (),
 ) -> tuple[ManagerSeat, ...]:
     """The seats of a project's open manager boards, in their order. What one that wraps up
     waits for is as its row of ``rows`` says it, asked for that listing; with no row, as its
-    board kept it at the last look. ``gone``: those that have ended, their agents running on."""
+    board kept it at the last look. ``ended``: those that have, their agents running on or not."""
     asked = {
         row.agent.label: row.wrapping
         for row in rows
@@ -128,7 +131,8 @@ def seats_of(
                 board.work or "",
                 wrapping_up=board.wrapping_since is not None,
                 waits=_waits_for(asked.get(board.name, board.wrapping_waits)),
-                gone=board.name in gone,
+                gone=board.name in ended and running_of(rows, board.name) > 0,
+                stopped=board.name in ended and not running_of(rows, board.name),
             )
         )
     return tuple(seats)

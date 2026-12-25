@@ -75,6 +75,15 @@ class StopGone(Message):
         self.manager = manager
 
 
+class StartAgain(Message):
+    """*Start again* on the line of a manager that has stopped."""
+
+    def __init__(self, project_id: str, manager: str) -> None:
+        super().__init__()
+        self.project_id = project_id
+        self.manager = manager
+
+
 def suggested_name(work: str, taken: Sequence[str] = ()) -> str:
     """A name for a manager from what it works on: its first telling word (``returns and
     refunds`` is ``returns``), told apart from the names in use. Never one that means something
@@ -260,6 +269,8 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
         why = None
         if not name:
             why = "Give it a name, or say what it works on."
+        elif any(seat.name == name and seat.stopped for seat in self.seats):
+            why = f"{name} has stopped. Start again is on its line on the project board."
         elif name in {seat.name for seat in self.seats}:
             why = f"There is a manager called {name}."
         elif not work:
