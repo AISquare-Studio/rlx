@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from textual.pilot import Pilot
+from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, RadioButton, Select, Static, TextArea
 
 from aisquare.cli import watch as watch_mod
@@ -40,7 +41,7 @@ from aisquare.cli.ui.sidebar import (
 )
 from aisquare.cli.ui.spawn import SpawnDialog
 from aisquare.cli.ui.stop import StopAgentScreen
-from aisquare.cli.ui.views.agent import AgentView
+from aisquare.cli.ui.views.agent import AgentView, info_line
 from aisquare.cli.ui.views.manager import ManagerView, ViewTabs
 from aisquare.cli.ui.views.project import ProjectView
 from aisquare.cli.ui.wrapped import ConversationScreen, WrappedLine
@@ -816,12 +817,73 @@ def test_stopping_a_manager_with_agents_answers_what_was_chosen(
 def test_one_that_wraps_up_already_is_offered_stop_now_alone() -> None:
     async def act(pilot: Pilot[None]) -> None:
         screen = pilot.app.screen
+        head = str(screen.query_one("#stop-manager-head", Static).render())
+        assert head.endswith("when it has finished. It waits for your answer.")
         assert not screen.query("#stop-wrap-up")
         assert screen.focused is not None and screen.focused.id == "stop-manager-cancel"
         await pilot.click("#stop-now")
 
     leaves = fleet_service.Leaves(("coder-1", "coder-2"), tasks=1, wrapping=True)
-    assert answers(StopManagerScreen("docs", leaves), act) == ["stop-now"]
+    screen = StopManagerScreen("docs", leaves, "waits for your answer")
+    assert answers(screen, act) == ["stop-now"]
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("size", [(160, 48), (80, 24)])
+def test_one_that_wraps_up_says_what_it_waits_for_in_its_bar_and_on_the_shared_board(
+    size: tuple[int, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whole at 80 columns too, where its account gives way, and for a longer wait or name the
+    words before it."""
+    wait = "waits for your answer"
+
+    def seats_of(boards: Sequence[ManagerBoard]) -> tuple[ManagerSeat, ...]:
+        waits = {"docs": wait}
+        return tuple(
+            ManagerSeat(b.name, b.name, b.work or "", b.name in waits, waits.get(b.name, ""))
+            for b in boards
+        )
+
+    monkeypatch.setattr("aisquare.cli.ui.app.seats_of", seats_of)
+
+    def drawn(widget: Widget) -> str:
+        rows = (widget.render_line(y) for y in range(widget.size.height))
+        return "\n".join("".join(part.text for part in row) for row in rows)
+
+    async def go(pilot: Pilot[None]) -> None:
+        await open_manager(pilot, "docs")
+        view = pilot.app.query_one(ManagerView)
+        lines = [line for line in view.query("#agent-header, #manager-info") if line.is_on_screen]
+        assert any("docs  ▶ wrapping up, waits for your answer" in drawn(line) for line in lines)
+        board = await open_board(pilot)
+        said = drawn(board.query_one("#sessions", Static)).splitlines()
+        docs = next(line for line in said if "docs" in line)
+        assert "docs  ▶ wrapping up, waits for your answer" in docs and "…" not in docs
+        assert not any("wrapping" in line for line in said if line != docs)
+        nonlocal wait
+        wait = "waits for reviewer-ranking-2"
+        fleet_app(pilot).refresh_data()
+        await settle(fleet_app(pilot))
+        await pilot.pause()
+        said = drawn(board.query_one("#sessions", Static)).splitlines()
+        docs = next(line for line in said if "docs" in line)
+        assert wait in docs and "…" not in docs and ("wrapping up" in docs) is (size[0] > 80)
+        await open_manager(pilot, "docs")
+        lines = [line for line in view.query("#agent-header, #manager-info") if line.is_on_screen]
+        words = f"wrapping up, {wait}" if size[0] > 80 else wait
+        assert any(f"docs  ▶ {words}" in drawn(line) for line in lines)
+
+    run(go, size=size)
+
+
+@pytest.mark.parametrize("width", [40, 47, 48, 120])
+def test_a_narrow_info_line_keeps_the_label_and_the_wait(width: int) -> None:
+    row = next(each for each in two() if each.agent.role == "manager")
+    row = row.model_copy(update={"agent": row.agent.model_copy(update={"label": "checkout"})})
+    wait = "waits for your answer"
+    line = info_line(row, width=width, word=f"wrapping up, {wait}", short=wait).plain
+    assert "checkout  " in line and wait in line
+    assert ("wrapping up" in line) is (width >= 48), "the whole line is 48"
 
 
 async def press_stop(pilot: Pilot[None], label: str, screen: type[Any]) -> FleetApp:

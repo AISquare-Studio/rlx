@@ -363,9 +363,10 @@ class StopManagerScreen(ModalScreen[StopChoice | None]):
     BINDINGS: ClassVar = [Binding("escape", "cancel", "cancel")]
     AUTO_FOCUS = "#stop-wrap-up, #stop-manager-cancel"
 
-    def __init__(self, called: str, leaves: fleet_service.Leaves) -> None:
+    def __init__(self, called: str, leaves: fleet_service.Leaves, waits: str = "") -> None:
         super().__init__()
         self.called = called
+        self.waits = waits
         self.agents = len(leaves.agents)
         self.tasks = leaves.tasks
         self.wrapping = leaves.wrapping
@@ -379,6 +380,7 @@ class StopManagerScreen(ModalScreen[StopChoice | None]):
             f"{counted(self.tasks, 'open task')}. "
             + (
                 "It is wrapping up, and quits by itself when it has finished."
+                + (f" It {self.waits}." if self.waits else "")
                 if self.wrapping
                 else "The other managers carry on either way."
             ),

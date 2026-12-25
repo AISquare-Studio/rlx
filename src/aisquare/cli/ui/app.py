@@ -4050,7 +4050,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             MANAGER_WORKER,
             lambda: fleet_service.carry_on(project, name),
             told,
-            f"{name} still wraps up",
+            f"{name} does not carry on",
         )
 
     def _wrap_up(self, project: ProjectInfo, name: str) -> None:
@@ -4111,7 +4111,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             if leaves is None:
                 self._ask_to_stop(project, status, ask=ask)
             else:
-                self.push_screen(StopManagerScreen(seat.name, leaves), answered)
+                self.push_screen(StopManagerScreen(seat.name, leaves, seat.waits), answered)
 
         self._of_a_manager(
             MANAGER_LOOK_WORKER,

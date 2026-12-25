@@ -159,6 +159,7 @@ def info_line(
     mark_style: str | None = None,
     role_style: str | None = None,
     word: str | None = None,
+    short: str | None = None,
 ) -> Text:
     """``□ coder-auth  ▶ working  dev · 87%  #14 Agent view…  claude-opus-5-5 high · skeptic``
     — one agent at a glance.
@@ -198,7 +199,9 @@ def info_line(
     bare ``·``; a line that does not fit even without it drops it whole.
 
     ``word`` stands for the state's own while it works or waits: a manager told to wrap up says
-    ``wrapping up``. One that needs the person, or has ended, says that.
+    ``wrapping up``, and what it waits for. One that needs the person, or has ended, says that.
+    A narrow row keeps it whole, before the account and its use; ``short`` stands for it where
+    it does not fit beside the whole label.
 
     ``width`` is the row's, once it has one (:class:`InfoLine`). A line wider than it gives
     way in its LABEL first, as the sidebar's rows do: the label is ellipsised so that
@@ -215,6 +218,9 @@ def info_line(
     label = Text(status.agent.label, style=LABEL_STYLE)
     fields = (labels, usage, named, task, mark_style, role_style, word)
     text, essential = _info_line(status, label, *fields)
+    if short and width is not None and essential + (text.cell_len > essential) > width:
+        fields = (*fields[:-1], short)
+        text, essential = _info_line(status, label, *fields)
     badge = persona_badge(status)
     if width is None or text.cell_len + badge.cell_len <= width:
         text.append_text(badge)
@@ -253,7 +259,8 @@ def _info_line(
     agent = status.agent
     session = status.session
     chip, chip_style = STATE_CHIP.get(status.state, ("·", "dim"))
-    word: str = said if said and status.state in ("working", "waiting") else status.state
+    says = bool(said) and status.state in ("working", "waiting")
+    word: str = said if said and says else status.state
     if status.state == "attention" and mark_style is not None:
         chip_style = mark_style
     if says_suspended(status):
@@ -272,6 +279,7 @@ def _info_line(
         text.append(f"{icons.DONE_ICON} done", style="dim")
     else:
         text.append(f"{chip} {word}{code}", style=chip_style)
+    essential = text.cell_len
     account = account_text(status, labels)
     if account:
         text.append(SEPARATOR)
@@ -283,7 +291,8 @@ def _info_line(
         if percent is not None:
             text.append(" · ", style="dim")
             text.append_text(used_percent_text(percent))
-    essential = text.cell_len
+    if not says:
+        essential = text.cell_len
     if task:
         title = Text(task, style=TASK_STYLE)
         title.truncate(TASK_KEEP, overflow="ellipsis")
@@ -626,6 +635,7 @@ class InfoLine(Static):
                 bool,
                 str | None,
                 str | None,
+                str | None,
             ]
             | None
         ) = None
@@ -644,10 +654,11 @@ class InfoLine(Static):
         named: bool = False,
         task: str | None = None,
         word: str | None = None,
+        short: str | None = None,
     ) -> None:
         """Paint ``status``'s info line, and keep it fitted to the width from here on;
-        ``named``, ``task`` and ``word`` as :func:`info_line` takes them."""
-        self._line = (status, labels, usage, named, task, word)
+        ``named``, ``task``, ``word`` and ``short`` as :func:`info_line` takes them."""
+        self._line = (status, labels, usage, named, task, word, short)
         self._paint()
 
     def show_text(self, text: Text) -> None:
@@ -672,7 +683,7 @@ class InfoLine(Static):
         wanted = (*self._line, width, mark_style, role_style, icons.drawn(), quiet)
         if wanted != self._painted:
             self._painted = wanted
-            status, labels, usage, named, task, word = self._line
+            status, labels, usage, named, task, word, short = self._line
             # Silence mode (OA2): the state it waits at, with no needs-you mark.
             (status,) = needs_model.drawn([status], silenced=quiet)
             self.update(
@@ -686,6 +697,7 @@ class InfoLine(Static):
                     mark_style=mark_style,
                     role_style=role_style,
                     word=word,
+                    short=short,
                 ),
                 layout=layout,
             )

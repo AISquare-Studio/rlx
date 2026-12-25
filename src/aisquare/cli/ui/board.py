@@ -1659,33 +1659,53 @@ class BoardPanel(Vertical):
 
     def _manager_lines(self) -> Text:
         """The shared board's managers: each one's state, how many agents it has, and what it
-        works on."""
-        theme = self.app.current_theme
-        ink = rich_ink(role_ink(theme, "manager"))
+        works on. One that wraps up says so, as its own view does, and what it waits for in as
+        many words as fit; how many agents it has comes after that."""
+        ink = rich_ink(role_ink(self.app.current_theme, "manager"))
         rows = self._drawn_agents() or []
-        text = Text(no_wrap=True, overflow="ellipsis")
         marks = {"attention": needs_you_style(self.app)}
-        chips = []
+        width = self.query_one("#sessions", Static).content_size.width
+        wide = max((cell_len(seat.name) for seat in self.managers), default=0)
+        lines: list[tuple[str, str, str, str]] = []  # the chip, its style, the count, the work
         for seat in self.managers:
             own = agents_of(rows, seat, own_row=True)
             row = next((each for each in own if each.agent.role == MANAGER_ROLE), None)
-            chips.append((own, row, *watch.state_chip(row.state if row else "exited", marks)))
-        wide = max((cell_len(seat.name) for seat in self.managers), default=0)
-        chip_wide = max((cell_len(chip) for *_rows, chip, _style in chips), default=0)
-        # What is left for the last field: the icon, the name, the chip and the count come first.
-        width = self.query_one("#sessions", Static).content_size.width
-        room = width - wide - chip_wide - len("*   99 agents  ")
-        for index, (seat, (own, row, chip, style)) in enumerate(
-            zip(self.managers, chips, strict=True)
-        ):
             count = len(own) - (row is not None)
-            text.append("\n" if index else "")
+            agents = f"  {count} agent{'' if count == 1 else 's'}"
+            chip, style = watch.state_chip(row.state if row else "exited", marks)
+            work = f"  {seat.work}" if seat.work else ""
+            if seat.wraps and row is not None and row.state in ("working", "waiting"):
+                glyph = chip.split()[0]
+                chip = f"{glyph} {seat.wraps}"
+                if seat.waits:
+                    forms = [
+                        (f"{glyph} {said}", n)
+                        for said in (seat.wraps, seat.waits)
+                        for n in (agents, "")
+                    ]
+                    left = width - wide - len("*   ")
+                    chip, agents = next(
+                        (form for form in forms if cell_len("".join(form)) <= left), forms[-1]
+                    )
+                    work = ""
+            lines.append((chip, style, agents, work))
+        # The counts and the work stand in line, but for one whose wait took their place.
+        lined = [
+            cell_len(line[0])
+            for seat, line in zip(self.managers, lines, strict=True)
+            if line[3] or not seat.waits
+        ]
+        column = max(lined, default=0)
+        # What is left for the work: the icon, the name, the chip and the count come first.
+        room = width - wide - column - len("*   99 agents  ")
+        text = Text(no_wrap=True, overflow="ellipsis")
+        for seat, (chip, style, agents, work) in zip(self.managers, lines, strict=True):
+            text.append("\n" if text else "")
             text.append(f"{icons.role_icon(MANAGER_ROLE)} ", style=ink)
             text.append(seat.name + " " * (wide - cell_len(seat.name)), style=ink)
-            text.append(f"  {chip}{' ' * (chip_wide - cell_len(chip))}", style=style)
-            text.append(f"  {count} agent{'' if count == 1 else 's'}", style="dim")
-            if seat.work and room >= WORK_SHOWN:
-                text.append(f"  {seat.work}")
+            text.append(f"  {chip}{' ' * (column - cell_len(chip))}", style=style)
+            text.append(agents, style="dim")
+            text.append(work if room >= WORK_SHOWN else "")
         return text
 
     # --- what needs you -----------------------------------------------------------

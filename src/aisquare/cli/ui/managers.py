@@ -52,6 +52,16 @@ class ManagerSeat:
     """What it works on, one line, as the person wrote it when they added it."""
     wrapping_up: bool = False
     """A person told it to finish what it has, close its agents, tasks and board, and quit."""
+    waits: str = ""
+    """What keeps one that wraps up from ending, after its state: ``waits for your answer``."""
+
+    @property
+    def wraps(self) -> str | None:
+        """The state of one that wraps up, in words, and what it waits for; ``None`` for one
+        that does not wrap up."""
+        if not self.wrapping_up:
+            return None
+        return f"wrapping up, {self.waits}" if self.waits else "wrapping up"
 
 
 class Place(NamedTuple):
