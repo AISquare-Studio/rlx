@@ -395,6 +395,7 @@ def test_an_end_that_was_cut_off_is_finished_by_the_net(pair: Pair) -> None:
 
 def test_one_that_a_person_stopped_has_not_wrapped_up(pair: Pair) -> None:
     """The worker was killed as it began to quit docs, and its person stopped it then."""
+    pair.start("manager", label="api", manager="api")
     _told(pair)
     with store_session() as store:
         store.set_meta(wrap_up._QUITS + (pair.docs.session_id or ""), _now().isoformat())
