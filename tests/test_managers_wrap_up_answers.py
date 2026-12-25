@@ -21,7 +21,7 @@ from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from aisquare.services.captain import actions
 from aisquare.services.remote_server import live_writes
-from tests.claude_talk import By
+from tests.claude_talk import By, started, writes
 from tests.test_first_prompt_delivery import _box
 from tests.test_managers_add import _starts_at_once
 from tests.test_managers_fleet import (
@@ -47,6 +47,7 @@ from tests.test_managers_whose_words import (
     NOTICE,
     _doctor,
     _first_line,
+    _hooked,
     _in_its_window,
     _news,
     _persona,
@@ -387,6 +388,38 @@ def test_what_it_had_read_as_it_asked_is_no_answer(label: str, pair: Pair) -> No
     _submits(row, NOTICE, "notice")
     _ends_on(pair, label, "Noted.")
     assert _stays(pair) and _line(pair) == line
+
+
+@pytest.mark.parametrize("label", ["docs", "coder-2"])
+def test_an_answer_that_still_waits_is_none_yet(label: str, pair: Pair) -> None:
+    """The phone types it into a turn that a notice began: that turn ends without it."""
+    pair.monkeypatch.setattr(TmuxServer, "paste", lambda *_: None)
+    line = YOURS if label == "docs" else ITS
+    _told(pair)
+    row = pair.now()[label]
+    _submits(row, "Go on.")
+    _ends_on(pair, label, ASKS)
+    _submits(row, NOTICE, "notice")
+    with prompt_origin.persons_words("Drop it."):
+        delivery.paste(TmuxServer("none"), row.pane_id, "Drop it.", agent="claude-code")
+    _sends(row, "Drop it.")
+    _ends_on(pair, label, "Noted.")
+    assert _stays(pair) and _line(pair) == line
+    _is_next(row, "Drop it.")
+    _ends_on(pair, label, "Dropped.")
+    assert _look(pair.docs) == "wrapped up", _line(pair)
+
+
+def test_an_answer_that_was_written_down_late_counts_all_the_same(pair: Pair) -> None:
+    """The turn that read it ended, and its transcript did not show it yet."""
+    _asked(pair)
+    ran = _hooked(pair.docs, "Drop it.")
+    _ends_on(pair, "docs", "Dropped.")
+    assert _stays(pair) and _line(pair) == YOURS
+    writes(_talk(pair.docs), started("Drop it.", "typed", ran))
+    _submits(pair.docs, NOTICE, "notice")
+    _ends_on(pair, "docs", "Noted.")
+    assert _look(pair.docs) == "wrapped up", _line(pair)
 
 
 @pytest.mark.parametrize("agent", ["codex", "kimi"])

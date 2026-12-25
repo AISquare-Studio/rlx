@@ -34,7 +34,7 @@ from tests.test_managers_fleet import (
 )
 from tests.test_managers_limits import _as
 from tests.test_managers_when_it_was_read import _sends
-from tests.test_managers_whose_words import NOTICE, _in_its_window, _submits, _talk
+from tests.test_managers_whose_words import NOTICE, _in_its_window, _news, _submits, _talk
 from tests.test_managers_wrap_up import (
     _board,
     _events,
@@ -156,8 +156,10 @@ def test_no_wait_takes_it_back_while_the_worker_waits_for_the_turn(
 
 def test_a_wake_does_not_take_it_back(pair: Pair) -> None:
     _stops_itself(pair)
-    team_service.add_note("Up.", to_role="docs", session_ref=pair.manager.session_id)
     _submits(pair.docs, NOTICE, "notice")
+    _read_up(pair.docs)
+    pair.tmux.typed.clear()
+    _submits(pair.docs, _news(pair))
     _submits(pair.docs, "Is the build green?", "schedule")
     assert _look(pair.docs) == "stopped"
 
