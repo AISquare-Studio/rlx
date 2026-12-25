@@ -2340,6 +2340,8 @@ class ContextStore(Protocol):
     def manager_boards(self, project_id: str, *, open_only: bool = True) -> list[ManagerBoard]: ...
     def board_managers(self, board_id: str) -> list[ManagerBoard]: ...
     def projects_with_several_managers(self) -> list[str]: ...
+    def projects_to_tend(self) -> list[str]: ...
+    def manager_sessions(self, project_id: str) -> dict[str, str]: ...
     def open_manager_boards(
         self, first: ManagerBoard | None, added: ManagerBoard
     ) -> list[ManagerBoard]: ...
@@ -7512,6 +7514,47 @@ class SqliteStore:
         ).fetchall()
         return [str(row["project_id"]) for row in rows]
 
+    def projects_to_tend(self) -> list[str]:
+        """The projects the net under several managers visits (``fleet.tend_managers``), by id:
+        those with more than one open manager board, one whose last manager wraps up, and one
+        where a manager's end was cut off (:data:`WRAP_UP_QUITS`, :data:`STOP_NOW`), which may
+        have left it the only one."""
+        ends = (
+            "SELECT fleet_agent.project_id FROM team_meta JOIN fleet_agent "
+            "ON fleet_agent.session_id = substr(team_meta.key, ?) "
+            "WHERE team_meta.key >= ? AND team_meta.key < ?"
+        )
+        rows = self._conn.execute(
+            "SELECT project_id FROM manager_board WHERE closed_at IS NULL "
+            "GROUP BY project_id HAVING COUNT(*) > 1 OR COUNT(wrapping_since) > 0 "
+            f"UNION {ends} UNION {ends} AND fleet_agent.ended_at IS NULL ORDER BY project_id",
+            [
+                param
+                for prefix in (WRAP_UP_QUITS, STOP_NOW)
+                for param in (len(prefix) + 1, prefix, _just_past(prefix))
+            ],
+        ).fetchall()
+        return [str(row["project_id"]) for row in rows]
+
+    def manager_sessions(self, project_id: str) -> dict[str, str]:
+        """Every session a manager of the project has run as, with that manager's name: its
+        rows', and those a row has left (a ``/clear``, a hand-over: :data:`FLEET_HELD`)."""
+        rows = self._conn.execute(
+            "SELECT session_id, COALESCE(manager, label) AS name FROM fleet_agent "
+            "WHERE project_id = ? AND role = 'manager' AND session_id IS NOT NULL "
+            "UNION ALL SELECT substr(held.key, ?), COALESCE(manager, label) "
+            "FROM team_meta AS held JOIN fleet_agent ON fleet_agent.id = held.value "
+            "WHERE held.key >= ? AND held.key < ? AND project_id = ? AND role = 'manager'",
+            (
+                project_id,
+                len(FLEET_HELD) + 1,
+                FLEET_HELD,
+                _just_past(FLEET_HELD),
+                project_id,
+            ),
+        ).fetchall()
+        return {str(row["session_id"]): str(row["name"]) for row in rows}
+
     def open_manager_boards(
         self, first: ManagerBoard | None, added: ManagerBoard
     ) -> list[ManagerBoard]:
@@ -8322,19 +8365,34 @@ def _event_values(event: TeamEvent) -> tuple[object, ...]:
 
 _SESSION_META_KINDS: tuple[str, ...] = (
     "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held",
-    "net-wait", "checking", "person-wrote",
+    "net-wait", "checking", "person-wrote", "wrap-up", "wrap-up-tried", "wrap-up-held",
+    "wrap-up-worker", "wrap-up-ends", "wrap-up-quits", "stop-now",
 )  # fmt: skip
 """The ``team_meta`` keys kept per session as ``<kind>:<session id>``: the manager's nudge
 debounce, the solo session's not-yet-briefed mark (#346), the quiet compaction's mark,
 its newest refusal and its latest arm (P1 WS-4), the fleet row a session was before
 the row moved on (:data:`FLEET_HELD`), its turn that failed on the network (NR1,
-``team.NET_WAIT``), the tasks it was handed to check (:data:`CHECKING`), and when a person last
-wrote to it (:data:`PERSON_WROTE`)."""
+``team.NET_WAIT``), the tasks it was handed to check (:data:`CHECKING`), when a person last
+wrote to it (:data:`PERSON_WROTE`), and what a manager's end keeps of it and of its agents
+(``services.wrap_up``)."""
 
 PERSON_WROTE = "person-wrote:"
 """The ``team_meta`` key ``person-wrote:<session id>``: when the newest of that session's turns
 began that a person's own words started (``core.prompt_origin.Began.theirs``), and ``now`` or
 ``past``: whether it is the newest of all (``services.managers.prompt_came``)."""
+
+ANSWERED = "answered/{}/{}"
+"""The ``team_meta`` key ``answered/<board id>/<name>``: when a manager, or an agent of one, of a
+project with several was last written a note by someone who can answer it: a person, or an
+agent's own manager (``services.managers.note_came``)."""
+
+WRAP_UP_QUITS = "wrap-up-quits:"
+"""``team_meta`` prefix, by session: when rlx found everything done of a manager that wraps up
+and began to quit it (``services.wrap_up``). From here on nothing keeps it."""
+
+STOP_NOW = "stop-now:"
+"""``team_meta`` prefix, by session: a manager's person had it stop now, and it ran the command
+itself, in the window that closes (``services.wrap_up``). A worker ends it."""
 
 CHECKING = "checking:"
 """The ``team_meta`` key ``checking:<session id>``: the tasks ``task next --status review``
@@ -8409,11 +8467,15 @@ board was last told (``services.fleet._say_refused``). They go with the row
 (:func:`_fleet_meta_terms`): nothing else expires an ``autostop-woken:``, ``fleet-left:``,
 ``first-prompt:``, ``fleet-stopped:`` or ``launch-refused:`` key."""
 
-_PROJECT_META: tuple[str, ...] = ("signal/{}/*", "nudge-owed:{}", "broker-refused:{}:*")
+_PROJECT_META: tuple[str, ...] = (
+    "signal/{}/*", "nudge-owed:{}", "broker-refused:{}:*", "wrap-up/{}/*", "answered/{}/*",
+)  # fmt: skip
 """The ``team_meta`` keys kept per project, as GLOBs of its id: its signals, the nudge a board
-write owed its manager (``services.fleet.NUDGE_OWED``) and the once-per-launch-and-kind marks
-of the broker refusals its board was told (``services.store_broker.record_refusal``). A reset
-and a purge clear them (:func:`_project_meta_term`)."""
+write owed its manager (``services.fleet.NUDGE_OWED``), the once-per-launch-and-kind marks
+of the broker refusals its board was told (``services.store_broker.record_refusal``), how each
+of its managers' last turn ended while it wraps up (``services.wrap_up``) and when each was last
+written an answer (:data:`ANSWERED`). A reset and a purge clear them
+(:func:`_project_meta_term`)."""
 
 
 def _session_meta_terms(sessions: Sequence[str]) -> Iterator[tuple[str, tuple[str, ...]]]:

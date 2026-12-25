@@ -34,7 +34,13 @@ from typing import Final, NamedTuple
 
 from aisquare.core import harness, orchestrator, prompt_origin
 from aisquare.core import program as prog
-from aisquare.core.store import PERSON_WROTE, AmbiguousIdError, ContextStore, store_session
+from aisquare.core.store import (
+    ANSWERED,
+    PERSON_WROTE,
+    AmbiguousIdError,
+    ContextStore,
+    store_session,
+)
 from aisquare.models import (
     PROJECT_BOARD,
     FleetAgent,
@@ -241,6 +247,41 @@ def _last_wrote(store: ContextStore, session_id: str) -> tuple[datetime, bool] |
         return datetime.fromisoformat(at), when == "now"
     except ValueError:
         return None
+
+
+def note_came(store: ContextStore, event: TeamEvent) -> None:
+    """The post ``event`` was just written: keep when, where it names a manager or an agent of a
+    project that has, or had, several, and who wrote it can answer that one: a person
+    (``core.prompt_origin.are_persons``), or an agent's own manager. rlx's own notes name no
+    session either, whatever person's press they follow, and answer nothing."""
+    to = event.to_role
+    if not to or not store.manager_names(event.project_id):
+        return
+    if not prompt_origin.are_persons(event.text):
+        writer = acting(store, event.session_id)
+        mine = name_of(writer)
+        if writer is None or not any(
+            row.label == to and row.manager == mine and not row.is_manager
+            for row in store.fleet_label_heads(writer.project_id)
+        ):
+            return
+    store.set_meta(ANSWERED.format(event.project_id, to), event.created_at.isoformat())
+
+
+def noted_since(store: ContextStore, board_id: str, name: str | None, since: datetime) -> bool:
+    """Whether someone who can answer ``name`` has written it a note on that board since
+    ``since`` (:func:`note_came`)."""
+    at = store.get_meta(ANSWERED.format(board_id, name))
+    try:
+        return at is not None and datetime.fromisoformat(at) > since
+    except ValueError:
+        return False
+
+
+def person_wrote_since(store: ContextStore, session_id: str | None, since: datetime) -> bool:
+    """Whether a turn of ``session_id`` that a person's own words started began since ``since``."""
+    wrote = _last_wrote(store, session_id) if session_id is not None else None
+    return wrote is not None and wrote[0] > since
 
 
 def in_a_persons_turn(store: ContextStore, session_id: str) -> bool:

@@ -133,7 +133,7 @@ def test_a_manager_does_it_only_when_its_person_asks_and_for_itself(
     _turn_of(pair.docs, "agent:nudge", over=True)
     code, said = _run(pair.project, monkeypatch, "fleet", "wrap-up", "--as", me)
     assert code != 0 and "a person's decision" in said and not _is_wrapping(pair)
-    _turn_of(pair.docs, "human")
+    _turn_of(pair.docs, "human:typed")
     code, said = _run(pair.project, monkeypatch, "fleet", "wrap-up", "manager", "--as", me)
     assert code != 0 and "ask 'manager'" in said and not _is_wrapping(pair, "manager")
     code, said = _run(pair.project, monkeypatch, "fleet", "wrap-up", "--as", me)
@@ -234,7 +234,7 @@ def test_one_line_stays_for_the_person_saying_what_it_finished(pair: Pair) -> No
     # The app and the phone say these lines with no command in them, and a task's title whole.
     assert said_in_rlx(line.kind, line.text) == line.text
     stops = {said_in_rlx(e.kind, e.text).split(" — ")[1] for e in _events(pair, "agent_exited")}
-    assert stops == {"stopped: docs has wrapped up"}
+    assert stops == {"stopped: docs has wrapped up", "stopped: docs is wrapping up"}
 
     fleet_service.restart(pair.project, "docs")
     assert wrap_up.ended(pair.project) == [], "it is back"
@@ -281,7 +281,7 @@ def _an_agent_is_paused(pair: Pair) -> None:
         (lambda pair: _task_in(pair, "blocked"), "#1"),
         (_an_agent_has_a_task_of_the_project_board, "coder-2 to finish #1"),
         (_an_agent_is_paused, "coder-2, paused"),
-        (_an_agent_works, "coder-2"),
+        (_an_agent_works, "coder-2's turn to end"),
     ],
 )
 def test_it_does_not_end_with_something_still_to_do(

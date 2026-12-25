@@ -527,15 +527,18 @@ def _arm_auto_stop(session_id: str) -> None:
 
 
 def _arm_wrap_up(session_id: str, last_message: str | None, *, ended: bool) -> None:
-    """A manager's Stop while it wraps up (MM1): ``wrap_up.arm`` notes how its turn ended, and
-    starts the worker that ends it when nothing is left; not where news keeps the turn going
-    (``ended``), whose question it notes all the same. Never costs a Stop: any other agent's
-    asks its row, and loads nothing."""
+    """A Stop of a manager that wraps up, or of an agent of its (MM1): ``wrap_up.arm`` notes how
+    the turn ended, and starts the worker that ends the manager when nothing is left; not where
+    news keeps the turn going (``ended``), whose question it notes all the same. Never costs a
+    Stop: any other agent's asks its row and its manager's board, and loads nothing."""
     with contextlib.suppress(Exception):
         with store_session() as store:
             row = store.fleet_agent_for_session(session_id)
-            if row is None or not row.is_manager or row.manager is None:
-                return  # no manager, or one of a project that never had another
+            if row is None or row.manager is None:
+                return  # of a project that never had several managers
+            boards = store.manager_boards(row.project_id)
+            if not any(one.name == row.manager and one.wrapping_since for one in boards):
+                return
         from aisquare.services import wrap_up
 
         wrap_up.arm(session_id, last_message=last_message, detach=_detach, ended=ended)

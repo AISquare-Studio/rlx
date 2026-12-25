@@ -9,6 +9,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import ANY
 
 import pytest
 
@@ -147,14 +148,6 @@ def test_a_wake_between_answers_no_question(pair: Pair) -> None:
     _ends(pair, pair.docs, "Nothing for me in that.", origin="agent:continuation")
     assert _stays(pair) and "waits for your answer" in _line(pair)
     _ends(pair, pair.docs, "Dropped.", origin="human:typed")
-    assert _look(pair.docs) == "wrapped up"
-
-
-def test_a_persons_note_answers_it_too(pair: Pair) -> None:
-    _told(pair)
-    _ends(pair, pair.docs, "Shall I drop chapter 4?")
-    team_service.add_note("Keep it.", to_role="docs", board_id=pair.project.id)
-    _ends(pair, pair.docs, "Kept.")
     assert _look(pair.docs) == "wrapped up"
 
 
@@ -412,7 +405,7 @@ def test_one_a_stop_or_a_restart_has_in_hand_is_left_to_it(pair: Pair) -> None:
     _ends(pair, pair.docs, "Done.")
     pair.tmux.die(pair.writer.pane_id, 0)
     _is_being_stopped(pair.writer, ago=timedelta(seconds=2))
-    assert _stays(pair) and _line(pair) == "wrapping up, waits for coder-2"
+    assert _stays(pair) and _line(pair) == "wrapping up, waits for coder-2's stop or restart"
 
 
 def test_an_end_that_was_cut_off_is_finished_by_the_net(pair: Pair) -> None:
@@ -543,7 +536,7 @@ def test_it_is_told_which_agents_had_ended_by_then(pair: Pair) -> None:
     _during(pair, "coder-2", lambda: fleet_service.carry_on(pair.project, "docs"), after=True)
     _look(pair.docs)
     [note] = [e for e in _events(pair, "note") if "carry on" in e.text]
-    assert "coder-2 had been stopped" in note.text
+    assert "coder-2 was stopped by then" in note.text
 
 
 def _a_task(pair: Pair) -> None:
@@ -651,7 +644,7 @@ def test_one_that_would_not_stop_can_still_be_told_to_carry_on(pair: Pair) -> No
 
     pair.monkeypatch.setattr(fleet_service, "stop", stop)
     assert _look(pair.docs).startswith("kept: docs was not stopped")
-    assert fleet_service.carry_on(pair.project, "docs") is True
+    assert fleet_service.carry_on(pair.project, "docs") == (True, ("coder-2",), ANY)
 
 
 @pytest.mark.parametrize("who", ["docs", "coder-2"])

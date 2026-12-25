@@ -16,12 +16,12 @@ acting session wherever the service records who asked.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
 import sys
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, NoReturn
 
@@ -36,7 +36,7 @@ from aisquare.cli.common import (
     refuse_conflicting_scope,
 )
 from aisquare.cli.native_args import NativeForwardingCommand, PassthroughCommand
-from aisquare.core import harness, prompt_origin
+from aisquare.core import harness
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import agents_named, recorded_adapter
 from aisquare.core.agent_adapters.types import staged_label
@@ -129,15 +129,11 @@ def _refuse_restart(project: ProjectInfo, label: str, as_session: str | None) ->
         _fail_fleet(exc)
 
 
-def _at_a_shell(
-    as_session: str | None, *texts: str | None
-) -> contextlib.AbstractContextManager[None]:
-    """``texts`` as the words of whoever runs the command: a person's own, unless an agent runs
-    it or it is run as a session (``--as``)."""
+def _words_of(as_session: str | None, *texts: str | None) -> AbstractContextManager[None]:
+    """``texts`` as whose they are (``team.words_at_a_shell``)."""
     from aisquare.services import team as team_service
 
-    by_an_agent = as_session is not None or team_service.read_by_an_agent()
-    return prompt_origin.persons_words(*(() if by_an_agent else texts))
+    return team_service.words_at_a_shell(as_session, *texts)
 
 
 def _refuse_for_all(
@@ -524,7 +520,7 @@ def spawn(
         fail("--brief and --split-from go with --work", error="usage", exit_code=2)
     try:
         whose = fleet_service.whose_new_agent(target, role, manager, task=task, actor=as_session)
-        with _at_a_shell(as_session, prompt, *ctx.args):
+        with _words_of(as_session, prompt, *ctx.args):
             receipt = fleet_service.spawn(
                 target,
                 role,
@@ -951,7 +947,7 @@ def tell(
     target = _project(project)
     _refuse_anothers(target, label, as_session)
     try:
-        with _at_a_shell(as_session, text):
+        with _words_of(as_session, text):
             result = fleet_service.tell(target, label, text, sender=as_session)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
@@ -1124,13 +1120,15 @@ def wrap_up(
         if name is None:
             fail("name the manager that wraps up", error="no_manager_named")
         if cancel:
-            was = fleet_service.carry_on(target, name, actor=actor)
+            back = fleet_service.carry_on(target, name, actor=actor)
             if get_state().json_output:
-                typer.echo(json.dumps({"manager": name, "wrapping_up": False, "changed": was}))
-            else:
-                stdout_console().print(
-                    f"✓ {name} carries on" if was else f"{name} was not wrapping up"
-                )
+                changed = {"manager": name, "wrapping_up": False, "changed": back.was}
+                typer.echo(json.dumps(changed | {"stopped": list(back.stopped)}))
+                return
+            console = stdout_console()
+            console.print(f"✓ {name} carries on" if back else f"{name} was not wrapping up")
+            if back.said is not None:
+                console.print(f"  {back.said}", markup=False)
             return
         done = fleet_service.wrap_up(target, name, actor=actor)
     except (fleet_service.FleetError, managers_service.NotYours) as exc:

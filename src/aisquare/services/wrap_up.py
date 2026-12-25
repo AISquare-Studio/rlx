@@ -13,12 +13,15 @@ line in every list says for what (:func:`waits_for`). It has finished when all o
 
 - no task on its board is open, and no agent of its holds one anywhere;
 - each of its running agents waits at its prompt with its last turn over: not one that failed,
-  that a person interrupted or that has not begun; nothing of its own runs; and none is one a
-  person paused;
+  that a person interrupted, that has not begun or that ended on a question nobody has answered
+  (:func:`_was_told`); nothing of its own runs; and none is one a person paused;
 - a turn of its own has ended since it was told and since its last prompt, and did not fail;
-- no question of its is open: one to its person until they write to it
-  (:func:`_person_wrote_since`), one to another manager until that one answers
-  (:func:`_asked_another`). A last message nobody could read counts as a question;
+- no question of its is open: one to its person until they write to it (:func:`_was_answered`),
+  one to another manager until that one answers, or one that manager asked it meanwhile
+  (:func:`_asked_another`). A last message nobody could read counts as a question. **Only what a
+  person wrote is their answer**: never rlx's own lines and notes, whoever ran the command they
+  come of (``core.prompt_origin.persons_words``). It is the manager's question, not its
+  conversation's: one started fresh is told of it (:func:`start_pack_lines`);
 - it waits at its prompt, and nothing on its boards that wakes it is unread;
 - its input box is empty, nobody types in it, and nothing of its own runs.
 
@@ -54,7 +57,7 @@ from aisquare.core import program as prog
 from aisquare.core import prompt_origin, selfcli
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.agent_adapters.transcripts import TAIL_BUDGET, TranscriptTail
-from aisquare.core.store import ContextStore, store_session
+from aisquare.core.store import STOP_NOW, WRAP_UP_QUITS, ContextStore, store_session
 from aisquare.models import (
     PROJECT_BOARD,
     FleetAgent,
@@ -84,6 +87,9 @@ _AGAIN = 15.0
 typing): what else holds it ends in a turn of its own, whose Stop starts another worker."""
 _LOOKS = 8
 """How many times a worker looks before it leaves the rest to the net."""
+_TURN_ENDS = 12
+"""How many times, :data:`_SETTLE` apart, a manager that stops itself is looked at for the end of
+its turn, before it is stopped in it."""
 _TRY_EVERY = timedelta(minutes=1)
 """How long after the last look at a manager the net starts another worker for it. A worker
 marks each look, and :data:`_AGAIN` is shorter, so none is started while one looks."""
@@ -94,11 +100,18 @@ _LAST_LINES = 15
 _MOVING = timedelta(seconds=30)
 """How long an agent whose process has ended is left to the stop or the restart that ended it:
 longer than either takes. After that, what ended it was cut off."""
+_GIVEN_UP = timedelta(minutes=5)
+"""How long after rlx began to quit a manager what is left of that is looked for."""
 _THREAD = 200
 """How many of a manager's newest posts are read for a question, or an answer."""
+_TURNS = 50
+"""How many of an agent's newest turns are."""
 _STOPS_FOR = timedelta(minutes=5)
 """How long a manager's word that it stops itself is good for: one whose worker was cut off is
 ended by the next that is started for it, and never hours later."""
+
+_ASKED_KEPT = 400
+"""How many characters of an open question are kept, for the conversation that did not ask it."""
 
 _ASKS: Final = re.compile(r"[?\uff1f\u061f](?![\w/&=%#-])")
 """A question mark that ends a question, not one inside a link."""
@@ -112,10 +125,12 @@ def _now() -> datetime:
     return datetime.now(tz=UTC)
 
 
-def _turn_key(session_id: str) -> str:
-    """The ``team_meta`` key of how ``session_id``'s last turn since it was told to wrap up
-    ended, and when (:class:`_Turn`). None written: none has."""
-    return f"wrap-up:{session_id}"
+def _turn_key(row: FleetAgent) -> str:
+    """The ``team_meta`` key of how ``row``'s last turn ended since its manager was told to wrap
+    up (:class:`_Turn`); none written: none has. A manager's by its name, for its question is
+    open whatever conversation it goes on in; an agent's by its session."""
+    name = managers.name_of(row)
+    return f"wrap-up/{row.project_id}/{name}" if name is not None else f"wrap-up:{row.session_id}"
 
 
 def _tried_key(session_id: str) -> str:
@@ -133,32 +148,37 @@ def _lease_key(session_id: str) -> str:
     return f"wrap-up-worker:{session_id}"
 
 
-_QUITS: Final = "wrap-up-quits:"
-"""``team_meta`` prefix, by session: when rlx found everything done and began to quit it. From
-here on nothing keeps it."""
+def _ends_key(session_id: str) -> str:
+    """The agent of its that is being stopped now, by row, and since when."""
+    return f"wrap-up-ends:{session_id}"
 
-_STOPS: Final = "stop-now:"
-"""``team_meta`` prefix, by session: its person had it stop now, and it ran the command itself,
-in the window that closes. The worker ends it."""
+
+_QUITS: Final = WRAP_UP_QUITS
+_STOPS: Final = STOP_NOW
 
 
 class _Turn(NamedTuple):
-    """How a turn of a manager that wraps up ended."""
+    """How a turn ended of a manager that wraps up, or of an agent of its."""
 
     how: str
-    """``over``; ``question``, one to its person that is open; or ``unread``, where its last
-    message is not known (yet)."""
+    """``over``; ``question``, one that is open; or ``unread``, where its last message is not
+    known (yet)."""
     at: datetime
+    session: str
+    """The conversation it ended in."""
+    asked: str = ""
+    """The question, in the words it was asked in."""
 
     def dumps(self) -> str:
-        return f"{self.how} {self.at.isoformat()}"
+        return f"{self.how} {self.at.isoformat()} {self.session}\n{self.asked}"
 
 
-def _last_turn(store: ContextStore, session_id: str) -> _Turn | None:
-    raw = store.get_meta(_turn_key(session_id))
-    how, _, at = (raw or "").partition(" ")
+def _last_turn(store: ContextStore, row: FleetAgent) -> _Turn | None:
+    first, _, asked = (store.get_meta(_turn_key(row)) or "").partition("\n")
+    how, _, rest = first.partition(" ")
+    at, _, session = rest.partition(" ")
     try:
-        return _Turn(how, datetime.fromisoformat(at))
+        return _Turn(how, datetime.fromisoformat(at), session, asked)
     except ValueError:
         return None
 
@@ -187,16 +207,27 @@ def what_it_means(name: str, session_id: str | None = None) -> str:
         "and your turn is over, rlx stops your agents, closes your board and quits you: while "
         "something is left to do, keep a task open for it. What only a person can settle, ask "
         "at the end of your turn: you are not quit before they answer. Nor before another "
-        "manager answers what you ask it; tell it when you need no answer any more"
+        "manager answers what you ask it; tell it when you need no answer any more. Answer what "
+        "your agents and the other managers ask you: that keeps you too"
     )
 
 
-def start_pack_lines(board: ManagerBoard | None, session_id: str) -> list[str]:
-    """What a manager that is wrapping up is told at each start of its session."""
-    if board is None or board.wrapping_since is None:
+def start_pack_lines(store: ContextStore, board: ManagerBoard, session_id: str) -> list[str]:
+    """What a manager that is wrapping up is told at each start of its session, and what it has
+    asked its person that is open: a new conversation did not ask it, and would never again."""
+    if board.wrapping_since is None:
         return []
     since = board.wrapping_since.astimezone().strftime("%Y-%m-%d %H:%M")
-    return [f"A person told you to wrap up ({since}): {what_it_means(board.name, session_id)}."]
+    told = [f"A person told you to wrap up ({since}): {what_it_means(board.name, session_id)}."]
+    row = store.last_fleet_agent_for_session(session_id)
+    turn = _last_turn(store, row) if row is not None else None
+    if row is not None and turn is not None and _is_open(store, row, board, turn):
+        asked = f": {turn.asked}" if turn.asked else ""
+        told.append(
+            f"What you asked your person is not answered yet{asked}\nAsk them again at the end of "
+            "your turn: you are not quit before they write to you."
+        )
+    return told
 
 
 # --- whether it has -------------------------------------------------------------------------
@@ -241,6 +272,9 @@ class Hold(NamedTuple):
     agent: FleetAgent | None = None
     """The agent it waits for, which holds nothing once its process is gone
     (:func:`_no_process_left`)."""
+    passes: bool = False
+    """It may pass with no turn of the manager's, or of that agent's, to end it: it is looked at
+    again soon."""
 
 
 def left(
@@ -266,9 +300,9 @@ def left(
             for task in store.team_tasks_in(board.board_id, managers.OPEN):
                 if task.claimed_by == agent.session_id:
                     return Hold(f"{agent.label} to finish {_task_said(task)}", agent)
-        busy = _not_over(store, agent)
+        busy = _not_over(store, agent) or _agent_asks(store, agent)
         if busy is not None:
-            return Hold(busy, agent)
+            return busy
     own = _its_own(store, row, board)
     return Hold(own) if own is not None else None
 
@@ -330,19 +364,36 @@ def _its_turn_failed(store: ContextStore, row: FleetAgent) -> bool:
     return session is not None and bool(fleet._failed_turns(store, [row], {session.id: session}))
 
 
-def _not_over(store: ContextStore, agent: FleetAgent) -> str | None:
+def _not_over(store: ContextStore, agent: FleetAgent) -> Hold | None:
     """Why the last turn of ``agent``, which runs, is not over; ``None`` when it is, and for
     one that has no session to ask."""
-    state = _state_now(store, agent)
+    state, label = _state_now(store, agent), agent.label
     if state is None:
         return None
+    if state == team_service.HANDOVER_STATE:
+        return Hold(f"{label}'s stop or restart", agent, passes=True)
     if agent.first_prompt == "pending":
-        return f"{agent.label} to begin"
+        return Hold(f"{label} to begin", agent)
     if state == "limited":
-        return f"{agent.label}'s usage limit"
+        return Hold(f"{label}'s usage limit", agent)
     if state != "waiting":  # an Esc leaves it so: it was cut off, and did not finish
-        return agent.label
-    return f"{agent.label}'s failed turn" if _its_turn_failed(store, agent) else None
+        return Hold(f"{label}, interrupted" if _interrupted(agent) else _its_turn(agent), agent)
+    return Hold(f"{label}'s failed turn", agent) if _its_turn_failed(store, agent) else None
+
+
+def _its_turn(agent: FleetAgent) -> str:
+    return f"{agent.label}'s turn to end"
+
+
+def _agent_asks(store: ContextStore, agent: FleetAgent) -> Hold | None:
+    """The question that the last turn of ``agent`` ended with, which nobody has answered: also
+    of one that auto-stop has parked since."""
+    turn = _last_turn(store, agent)
+    if turn is None or turn.how == "over":
+        return None
+    if turn.how == "unread":
+        return Hold(f"{agent.label}'s last message, not read yet", agent, passes=True)
+    return Hold(f"an answer to {agent.label}'s question", agent)
 
 
 def _asks_its_person(store: ContextStore, row: FleetAgent, board: ManagerBoard) -> bool:
@@ -350,12 +401,39 @@ def _asks_its_person(store: ContextStore, row: FleetAgent, board: ManagerBoard) 
     ended with (:func:`arm`)."""
     if _state_now(store, row) == "attention":
         return True
-    turn = _last_turn(store, row.session_id or "")
-    return (
-        turn is not None
-        and turn.how == "question"
-        and not _person_wrote_since(store, row, board.name, turn.at)
+    turn = _last_turn(store, row)
+    return turn is not None and _is_open(store, row, board, turn)
+
+
+def _is_open(store: ContextStore, row: FleetAgent, board: ManagerBoard, turn: _Turn) -> bool:
+    """Whether ``turn`` ended on a question its person has not answered."""
+    return turn.how == "question" and not _was_answered(store, row, board, turn.at)
+
+
+def _was_answered(
+    store: ContextStore, row: FleetAgent, board: ManagerBoard, since: datetime
+) -> bool:
+    """Whether a person has written to the manager ``row`` since ``since``: their own words
+    started a turn of its, or are in a note addressed to it."""
+    return managers.person_wrote_since(store, row.session_id, since) or managers.noted_since(
+        store, board.board_id, board.name, since
     )
+
+
+def _was_told(store: ContextStore, agent: FleetAgent, board: ManagerBoard, since: datetime) -> bool:
+    """Whether ``agent`` has its answer: since ``since`` a person wrote to it, another agent told
+    it something (a ``fleet tell``), or its manager wrote it a note. A tell that a person's press
+    had rlx write is recorded as theirs, and is no answer."""
+    if managers.person_wrote_since(store, agent.session_id, since) or managers.noted_since(
+        store, board.board_id, agent.label, since
+    ):
+        return True
+    for turn in store.turn_metrics(session_id=agent.session_id, limit=_TURNS):
+        if turn.started_at <= since:
+            break
+        if turn.origin == prompt_origin.compose_origin(prompt_origin.AGENT, prompt_origin.TELL):
+            return True
+    return False
 
 
 def _its_own(store: ContextStore, row: FleetAgent, board: ManagerBoard) -> str | None:
@@ -367,15 +445,18 @@ def _its_own(store: ContextStore, row: FleetAgent, board: ManagerBoard) -> str |
         return "its usage limit"
     if _its_turn_failed(store, row):
         return "its failed turn"
-    turn = _last_turn(store, me.id)
+    if me.state != "waiting" and _interrupted(row):  # nothing ends it but its person
+        return f"{row.label}, interrupted"
+    turn = _last_turn(store, row)
     if (
         turn is None
         or turn.how == "question"  # answered: the turn that reads the answer has not ended
+        or turn.session != me.id  # started again: this conversation has not ended one yet
         or me.state != "waiting"
         or (me.prompted_at is not None and me.prompted_at > turn.at)
     ):
         return "its turn to end"
-    asked = _asked_another(store, me.id, board)
+    asked = _asked_another(store, board)
     if asked is not None:
         return asked
     pending = team_service.pending_wake(store, me)
@@ -394,64 +475,79 @@ def asks_something(message: str | None) -> bool:
     last lines, for a list of answers or a "Tell me which." often follows it. One that is not
     there counts as a question."""
     lines = [line for line in (message or "").splitlines() if line.strip()]
-    return not lines or any(_ASKS.search(line) for line in lines[-_LAST_LINES:])
+    return not lines or bool(_question_in(message))
 
 
-def _person_wrote_since(store: ContextStore, row: FleetAgent, name: str, since: datetime) -> bool:
-    """Whether a person has written to the manager since ``since``: a turn their message
-    started, or a note of theirs addressed to it."""
-    for turn in store.turn_metrics(session_id=row.session_id, limit=50):
-        if turn.started_at <= since:
-            break
-        by, _ = prompt_origin.split_origin(prompt_origin.authored(turn.origin or ""))
-        if by == prompt_origin.HUMAN:
-            return True
-    session = store.get_session(row.session_id) if row.session_id else None
-    return session is not None and any(
-        event.session_id is None and event.actor is None and event.kind in team_service.NOTE_KINDS
-        for event in store.filtered_events(
-            session.project_id, to_role=name, since_iso=since.isoformat(), limit=_THREAD
-        )
-    )
+def _question_in(message: str | None) -> str:
+    """The last lines of ``message`` that ask something, in one."""
+    lines = [line.strip() for line in (message or "").splitlines() if line.strip()]
+    asking = [line for line in lines[-_LAST_LINES:] if _ASKS.search(line)]
+    return " ".join(asking)[-_ASKED_KEPT:]
 
 
-def _asked_another(store: ContextStore, session_id: str, board: ManagerBoard) -> str | None:
-    """Whose answer the manager waits for: the newest it wrote to another of the project's
-    managers asks something, and that one has written nothing to it since. One whose board is
-    closed answers no more; a line of its own that asks nothing takes the question back."""
-    others = {one.name for one in store.manager_boards(board.project_id)} - {board.name}
-    newest: dict[str, TeamEvent] = {}
-    for event in store.filtered_events(board.board_id, session_id=session_id, limit=_THREAD):
-        to = event.to_role or ""
-        if managers.to_every_manager(to):
-            to = managers.EVERY_MANAGER
-        if event.kind in team_service.NOTE_KINDS and to in others | {managers.EVERY_MANAGER}:
-            newest[to] = event  # oldest first
-    for to, event in newest.items():
-        if event.kind != "question" and not asks_something(event.text):
-            continue
-        every = to == managers.EVERY_MANAGER
-        if others and not _has_answered(store, others if every else {to}, board, event):
-            return f"{'a manager' if every else to}'s answer"
+class _Post(NamedTuple):
+    """A post from one of a project's managers to another, as one of them, "me", reads it."""
+
+    mine: bool
+    other: str
+    """The other one's name, or ``managers.EVERY_MANAGER``."""
+    asks: bool
+    at: datetime
+    to_all: bool = False
+
+
+def _asked_another(store: ContextStore, board: ManagerBoard) -> str | None:
+    """Whose answer the manager waits for, or who waits for its own. One whose board is closed
+    answers no more. The answer to a question that was asked back is no answer to the first,
+    nor does it take that back: both are open until each is answered."""
+    others = [one.name for one in store.manager_boards(board.project_id) if one.name != board.name]
+    if not others:
+        return None
+    posts = _posts(store, board, others)
+    told = board.wrapping_since or board.added_at
+    for name in (*others, managers.EVERY_MANAGER):
+        mine, theirs = False, False
+        for post in posts:
+            if post.other != name and (post.mine or name != managers.EVERY_MANAGER):
+                continue  # any of them answers what was asked of all
+            if post.mine and post.asks:
+                mine = True
+            elif post.mine:  # it answers, or takes its own question back
+                mine, theirs = mine and theirs, False
+            elif not post.asks:
+                mine = False
+            elif not post.to_all and (mine or post.at >= told):
+                theirs = True
+        if mine:
+            return f"{'a manager' if name == managers.EVERY_MANAGER else name}'s answer"
+        if theirs and name != managers.EVERY_MANAGER:
+            return f"its answer to {name}"
     return None
 
 
-def _has_answered(
-    store: ContextStore, names: Collection[str], board: ManagerBoard, question: TeamEvent
-) -> bool:
-    """Whether one of the managers ``names`` has written to ``board``'s, or to all of them,
-    since ``question``."""
-    since = question.created_at.isoformat()
-    return any(
-        event.seq > question.seq
-        and (event.to_role == board.name or managers.to_every_manager(event.to_role))
-        for row in store.fleet_agents(board.project_id, live_only=False)
-        if row.session_id is not None and managers.name_of(row) in names
-        for kind in team_service.NOTE_KINDS
-        for event in store.filtered_events(
-            board.board_id, session_id=row.session_id, kind=kind, since_iso=since, limit=_THREAD
-        )
-    )
+def _posts(store: ContextStore, board: ManagerBoard, others: Collection[str]) -> list[_Post]:
+    """What ``board``'s manager and the ``others`` have written one another since it was added,
+    the oldest first: whatever conversation each was in."""
+    found: list[tuple[int, _Post]] = []
+    for session_id, name in store.manager_sessions(board.project_id).items():
+        if name != board.name and name not in others:
+            continue
+        for kind in team_service.NOTE_KINDS:
+            for event in store.filtered_events(
+                board.board_id,
+                session_id=session_id,
+                kind=kind,
+                since_iso=board.added_at.isoformat(),
+                limit=_THREAD,
+            ):
+                to_all = managers.to_every_manager(event.to_role)
+                asks = kind == "question" or asks_something(event.text)
+                if name == board.name and (to_all or event.to_role in others):
+                    to = managers.EVERY_MANAGER if to_all else event.to_role or ""
+                    found.append((event.seq, _Post(True, to, asks, event.created_at, to_all)))
+                elif name != board.name and (to_all or event.to_role == board.name):
+                    found.append((event.seq, _Post(False, name, asks, event.created_at, to_all)))
+    return [post for _, post in sorted(found, key=lambda one: one[0])]
 
 
 class _Seen(NamedTuple):
@@ -459,7 +555,8 @@ class _Seen(NamedTuple):
 
     hold: Hold
     passes: bool
-    """It may pass with no turn of the manager's own (a draft)."""
+    """It may pass with no turn of the manager's own (a draft): :attr:`Hold.passes`, of a
+    screen."""
 
 
 def _seen_on_screens(row: FleetAgent, agents: Sequence[FleetAgent]) -> _Seen | None:
@@ -484,7 +581,7 @@ def _seen_on_screens(row: FleetAgent, agents: Sequence[FleetAgent]) -> _Seen | N
             return _Seen(Hold(f"tmux to show {agent.label}", agent), True)
         why = autostop.pane_refusal(agent, lines) or autostop.running_refusal(agent, lines, listing)
         if why is not None and fleet.send_left_wake(agent):  # rlx's own line: it reads it now
-            return _Seen(Hold("its turn to end" if own else agent.label, agent), False)
+            return _Seen(Hold("its turn to end" if own else _its_turn(agent), agent), False)
         if why is not None:
             return _Seen(Hold(f"{agent.label}: {why}", agent), True)
     return None
@@ -500,7 +597,7 @@ def _by_state(agent: FleetAgent, state: str, own: bool) -> Hold:
         return Hold(f"tmux to show {agent.label}", agent)
     if own and state in ("exited", "lost"):
         return Hold("you to start it again")
-    return Hold("its turn to end" if own else agent.label, agent)
+    return Hold("its turn to end" if own else _its_turn(agent), agent)
 
 
 def _end_of_talk(row: FleetAgent) -> TranscriptTail | None:
@@ -579,47 +676,54 @@ def arm(
     detach: Callable[[list[str]], None],
     ended: bool = True,
 ) -> str | None:
-    """From the Stop hook: for a manager that is wrapping up, note how its turn ended, and start
-    the worker when nothing on the board is left. Why not, or ``None`` when it was started.
-    ``ended=False``: news keeps the turn going, and only a question in it is noted."""
+    """From the Stop hook: for a manager that is wrapping up, or an agent of its, note how its
+    turn ended; for the manager, start the worker when nothing on the board is left. Why not, or
+    ``None`` when it was started. ``ended=False``: news keeps the turn going, and only a question
+    in it is noted."""
     with store_session() as store:
         row = store.fleet_agent_for_session(session_id)
-        board = _wrapping(store, row)
+        board = _wrapping(store, row) if row is None or row.is_manager else _ends_with(store, row)
         if row is None or board is None:
             return _NOT
-        now, before = _now(), _last_turn(store, session_id)
+        now, before = _now(), _last_turn(store, row)
         me = store.get_session(session_id)
     if last_message is None:  # Codex's Stop and Kimi Code's hand on none
         last_message = _read_it(row, me.prompted_at if me is not None else None)
-        how = (
-            "unread"
-            if last_message is None
-            else "question"
-            if asks_something(last_message)
-            else "over"
-        )
+        how = "unread" if last_message is None else None
     else:
-        how = "question" if asks_something(last_message) else "over"
+        how = None
+    how = how or ("question" if asks_something(last_message) else "over")
+    asked = _question_in(last_message)
     with store_session() as store:
+        answered = _was_answered if row.is_manager else _was_told
         if (
             before is not None
             and before.how != "over"
-            and not _person_wrote_since(store, row, board.name, before.at)
+            and not answered(store, row, board, before.at)
         ):
             how = "question"  # a wake since answers no question
+            asked = " ".join(dict.fromkeys(filter(None, (before.asked, asked))))[-_ASKED_KEPT:]
         if not ended and how == "over":
             return "its turn goes on"
-        store.set_meta(_turn_key(session_id), _Turn(how, now).dumps())
+        store.set_meta(_turn_key(row), _Turn(how, now, row.session_id or session_id, asked).dumps())
+        if not row.is_manager:
+            return "it is an agent of one that wraps up"
         store.delete_meta(_held_key(session_id))
         if not ended:
             return "its turn goes on"
         hold = _left_now(store, row, board)
         _keep_the_line(store, row, board, hold)
-        if hold is not None:
+        if hold is not None and not hold.passes:
             return hold.said
         store.set_meta(_tried_key(session_id), now.isoformat())
     detach(worker(session_id))
     return None
+
+
+def _ends_with(store: ContextStore, agent: FleetAgent) -> ManagerBoard | None:
+    """The board of the manager that ``agent`` is one of, where it is wrapping up."""
+    boards = store.manager_boards(agent.project_id)
+    return next((b for b in boards if b.name == agent.manager and b.wrapping_since), None)
 
 
 def worker(session_id: str) -> list[str]:
@@ -631,12 +735,12 @@ def due(store: ContextStore, project_id: str) -> list[str]:
     """The sessions of the project's managers that have finished and that no worker looked at
     within :data:`_TRY_EVERY`, each marked as looked at now: the net's (``tend_managers``).
     What each of the others waits for is kept on its board; and what is left of an end that was
-    cut off is done (:func:`_finish_the_end`)."""
+    cut off is done (:func:`_finish_cut_off`)."""
     found: list[str] = []
-    for row in store.fleet_label_heads(project_id):
-        if not row.is_manager or row.session_id is None:
-            continue
-        if row.ended_at is not None and _finish_the_end(store, row):
+    heads = [row for row in store.fleet_label_heads(project_id) if row.is_manager]
+    _finish_cut_off(store, project_id, heads)
+    for row in heads:
+        if row.session_id is None:
             continue
         if row.ended_at is None and _stops_overdue(store, row.session_id):
             found.append(row.session_id)
@@ -647,7 +751,8 @@ def due(store: ContextStore, project_id: str) -> list[str]:
         if row.ended_at is not None:
             _keep_the_line(store, row, board, Hold("you to resume it"))
             continue
-        _read_late(store, row)
+        for one in (row, *_its_agents(store, board)[0]):
+            _read_late(store, one)
         hold = _left_now(store, row, board)
         _keep_the_line(store, row, board, hold)
         if hold is not None or _is_fresh(store.get_meta(_tried_key(row.session_id)), _TRY_EVERY):
@@ -661,9 +766,8 @@ def check(session_id: str) -> str:
     """The worker (``rlx hook wrap-up``): look whether the manager has finished, and end it.
     What happened, for the caller's log."""
     with store_session() as store:
-        if _is_fresh(store.get_meta(_STOPS + session_id), _STOPS_FOR):
+        if _told_to_stop(store, session_id) is not None:
             return _stop_itself(store, session_id)
-        store.delete_meta(_STOPS + session_id)
         token = _lease(store, session_id)
     if token is None:
         return "another worker looks at it"
@@ -726,6 +830,8 @@ def _all_asked_again(session_id: str, token: str) -> tuple[ProjectInfo, FleetAge
                 raise _Kept("another worker looks at it")
             project = store.get_project(row.project_id)
             unread = _read_late(store, row)
+            for agent in _its_agents(store, board)[0]:
+                _read_late(store, agent)
             hold = left(store, row, board)
             _keep_the_line(store, row, board, hold)
             gone = (
@@ -736,7 +842,7 @@ def _all_asked_again(session_id: str, token: str) -> tuple[ProjectInfo, FleetAge
         if hold is None:
             break
         if not gone or hold.agent is None:
-            raise _Kept(f"kept: it waits for {hold.said}")
+            raise _Kept(f"kept: it waits for {hold.said}", hold.passes)
         _has_ended(project, hold.agent)
     if unread:
         raise _kept_by_a_look(session_id, _Seen(Hold("your answer"), True))  # as if it asked
@@ -746,16 +852,21 @@ def _all_asked_again(session_id: str, token: str) -> tuple[ProjectInfo, FleetAge
 def _read_late(store: ContextStore, row: FleetAgent) -> bool:
     """Read the last message of a turn whose Stop could not (:class:`_Turn`'s ``unread``), now
     that its agent may have written it down, and note how that turn ended. Whether it is still
-    unread."""
-    turn = _last_turn(store, row.session_id or "")
+    unread. One of a conversation that is over is read no more: it may have asked something."""
+    turn = _last_turn(store, row)
     if turn is None or turn.how != "unread":
         return False
-    me = store.get_session(row.session_id or "")
+    if turn.session != row.session_id:
+        store.compare_meta(_turn_key(row), turn.dumps(), turn._replace(how="question").dumps())
+        return False
+    me = store.get_session(turn.session)
     said = _read_it(row, me.prompted_at if me is not None else None)
     if said is None:
         return True
-    judged = _Turn("question" if asks_something(said) else "over", turn.at)
-    store.compare_meta(_turn_key(row.session_id or ""), turn.dumps(), judged.dumps())
+    judged = turn._replace(
+        how="question" if asks_something(said) else "over", asked=_question_in(said)
+    )
+    store.compare_meta(_turn_key(row), turn.dumps(), judged.dumps())
     return False
 
 
@@ -808,8 +919,7 @@ def _end_it(session_id: str, token: str) -> str:
         if agents[0].id in stopped:
             raise _Kept(f"kept: {agents[0].label} was not stopped")
         stopped.add(agents[0].id)
-        with suppress(fleet.NoSuchAgent):  # it ended by itself meanwhile
-            _stop_for_it(project, agents[0], board)
+        _stop_one_of_its(project, row, agents[0], session_id)
     with store_session() as store, store.transaction():
         now = _wrapping(store, store.get_fleet_agent(row.id))
         if now is None:
@@ -819,7 +929,7 @@ def _end_it(session_id: str, token: str) -> str:
             raise _Kept(f"kept: it waits for {hold.said if hold is not None else 'its agents'}")
         store.set_meta(_QUITS + session_id, _now().isoformat())
     try:
-        _stop_for_it(project, row, board)
+        _stop_for_it(project, row, f"{board.name} has wrapped up")
     except BaseException as exc:
         with suppress(Exception), store_session() as store:
             store.delete_meta(_QUITS + session_id)
@@ -831,7 +941,29 @@ def _end_it(session_id: str, token: str) -> str:
     return "wrapped up"
 
 
-def _stop_for_it(project: ProjectInfo, agent: FleetAgent, board: ManagerBoard) -> None:
+def _stop_one_of_its(
+    project: ProjectInfo, row: FleetAgent, agent: FleetAgent, session_id: str
+) -> None:
+    """Stop ``agent`` of the manager ``row``, unless a person has it carry on: that it is being
+    stopped is written down with the last question, so they are told of this one too
+    (:func:`stopped_so_far`)."""
+    from aisquare.services import fleet
+
+    key = _ends_key(session_id)
+    with store_session() as store, store.transaction():
+        board = _wrapping(store, store.get_fleet_agent(row.id))
+        if board is None:
+            raise _Kept(_NOT)
+        store.set_meta(key, f"{agent.id} {_now().isoformat()}")
+    try:
+        with suppress(fleet.NoSuchAgent):  # it ended by itself meanwhile
+            _stop_for_it(project, agent, f"{board.name} is wrapping up")
+    finally:
+        with suppress(Exception), store_session() as store:
+            store.delete_meta(key)
+
+
+def _stop_for_it(project: ProjectInfo, agent: FleetAgent, reason: str) -> None:
     """Stop ``agent``, the manager or one of its; :class:`_Kept` when it would not."""
     from aisquare.services import fleet
 
@@ -841,7 +973,7 @@ def _stop_for_it(project: ProjectInfo, agent: FleetAgent, board: ManagerBoard) -
             agent.label,
             agent_id=agent.id,
             actor=ACTOR,
-            reason=f"{board.name} has wrapped up",
+            reason=reason,
             nudge=False,
         )
     except fleet.NoSuchAgent:
@@ -866,6 +998,42 @@ def stopped_by_it(store: ContextStore, row: FleetAgent) -> bool:
         fleet._board_of_row(row), row.session_id, "agent_exited", since=row.ended_at
     )
     return said is not None and _ended_by_us(said)
+
+
+def stopped_so_far(store: ContextStore, row: FleetAgent, board: ManagerBoard) -> list[str]:
+    """The agents of the manager ``row`` that its wrap-up has stopped since it was told, and
+    the one it is stopping now, by label."""
+    being, _, since = (store.get_meta(_ends_key(row.session_id or "")) or "").partition(" ")
+    return [
+        one.label
+        for one in store.fleet_label_heads(board.project_id)
+        if one.manager == board.name
+        and not one.is_manager
+        and (
+            (one.id == being and _is_fresh(since, _LEASE))
+            or (
+                board.wrapping_since is not None
+                and one.ended_at is not None
+                and one.ended_at >= board.wrapping_since
+                and stopped_by_it(store, one)
+            )
+        )
+    ]
+
+
+def _finish_cut_off(store: ContextStore, project_id: str, heads: Sequence[FleetAgent]) -> None:
+    """Finish the end of each manager of the project that rlx had begun to quit when it was cut
+    off, also where one manager is left. The word that it quits goes once nothing can come of
+    it: another hand ended the manager, or it runs."""
+    for key, began in store.list_meta(_QUITS).items():
+        row = store.last_fleet_agent_for_session(key.removeprefix(_QUITS))
+        if row is None or row.project_id != project_id:
+            continue
+        head = next((one for one in heads if one.id == row.id), None)
+        if head is not None and head.ended_at is not None and _finish_the_end(store, head):
+            continue
+        if not _is_fresh(began, _GIVEN_UP):
+            store.delete_meta(key, expected=began)
 
 
 def _finish_the_end(store: ContextStore, row: FleetAgent) -> bool:
@@ -947,26 +1115,53 @@ def stops_itself(store: ContextStore, session_id: str, actor: str) -> None:
     store.set_meta(_STOPS + session_id, f"{actor} {_now().isoformat()}")
 
 
+def _told_to_stop(store: ContextStore, session_id: str) -> str | None:
+    """Who had the manager stop itself, while that word holds: for :data:`_STOPS_FOR`, until it
+    is started again, and until its person writes to it ("no, wait"). It goes with that."""
+    from aisquare.services import fleet
+
+    raw = store.get_meta(_STOPS + session_id)
+    if raw is None:
+        return None
+    actor, _, at = raw.partition(" ")
+    row = store.fleet_agent_for_session(session_id)
+    if row is not None and row.ended_at is None and _is_fresh(at, _STOPS_FOR):
+        said = datetime.fromisoformat(at)
+        name = managers.name_of(row)
+        if (
+            row.created_at <= said
+            and not managers.person_wrote_since(store, session_id, said)
+            and not managers.noted_since(store, fleet._board_of_row(row), name, said)
+        ):
+            return actor
+    store.delete_meta(_STOPS + session_id, expected=raw)
+    return None
+
+
 def _stops_overdue(store: ContextStore, session_id: str) -> bool:
     """Whether it was to stop itself, and the worker that was to end it has had its time."""
     raw = store.get_meta(_STOPS + session_id)
-    return _is_fresh(raw, _STOPS_FOR) and not _is_fresh(raw, 2 * _TRY_EVERY)
+    return _told_to_stop(store, session_id) is not None and not _is_fresh(raw, 2 * _TRY_EVERY)
 
 
 def _stop_itself(store: ContextStore, session_id: str) -> str:
     """The end of :func:`stops_itself`: once its turn is over, or after a minute of it."""
     from aisquare.services import fleet
 
-    actor = (store.get_meta(_STOPS + session_id) or "").split(" ")[0]
-    for _ in range(12):
+    waited = 0
+    while True:
         _sleep(_SETTLE)
+        waited += 1
+        row = store.fleet_agent_for_session(session_id)
+        project = store.get_project(row.project_id) if row is not None else None
+        if row is None or project is None or row.ended_at is not None:
+            return "it was stopped meanwhile"
+        actor = _told_to_stop(store, session_id)
+        if actor is None:
+            return "its stop was taken back"
         me = store.get_session(session_id)
-        if me is None or me.state != "working":
+        if me is None or me.state != "working" or waited == _TURN_ENDS:
             break
-    row = store.fleet_agent_for_session(session_id)
-    project = store.get_project(row.project_id) if row is not None else None
-    if row is None or project is None or row.ended_at is not None:
-        return "it was stopped meanwhile"
     fleet.stop_manager(project, row.label, actor=actor, said_by_a_person=True)
     store.delete_meta(_STOPS + session_id)
     return "stopped"
@@ -1058,12 +1253,29 @@ def _as_ended(event: TeamEvent, name: str) -> Ended:
 
 def begin(store: ContextStore, board: ManagerBoard, row: FleetAgent) -> bool:
     """Record that ``board``'s manager, which ``row`` runs, wraps up from now on: ``False`` when
-    it did already."""
+    it did already. What its agents asked before is read now, while they wait."""
     begun = store.set_manager_wrapping(board.project_id, board.name, _now())
     if begun:
-        for key in (_turn_key, _tried_key, _held_key):
-            store.delete_meta(key(row.session_id or ""))
-        store.delete_meta(_QUITS + (row.session_id or ""))
+        session_id = row.session_id or ""
+        for key in (_turn_key(row), _tried_key(session_id), _held_key(session_id)):
+            store.delete_meta(key)
+        store.delete_meta(_QUITS + session_id)
+        for agent in _its_agents(store, board)[0]:
+            _note_what_it_asked(store, agent)
         waits = waits_for(store, row)
         store.set_manager_waits(board.project_id, board.name, waits or None)
     return begun
+
+
+def _note_what_it_asked(store: ContextStore, agent: FleetAgent) -> None:
+    """Note the question the last turn of ``agent`` ended with before its manager was told, off
+    its transcript. One that is in a turn, or whose transcript does not say, asks nothing."""
+    store.delete_meta(_turn_key(agent))
+    tail = _end_of_talk(agent) if _state_now(store, agent) in ("waiting", None) else None
+    if tail is None or tail.last_text is None or tail.last_text_at is None:
+        return
+    ends = tail.under_own if tail.newest == "own" else tail.newest
+    if ends == "assistant_text" and asks_something(tail.last_text):
+        asked = _question_in(tail.last_text)
+        turn = _Turn("question", tail.last_text_at, agent.session_id or "", asked)
+        store.set_meta(_turn_key(agent), turn.dumps())
