@@ -40,6 +40,11 @@ accounts, an explicit ``--agent kimi`` is refused with :func:`kimi_off`, and a h
 Code session still running does nothing and says nothing. Only a removal looks past the switch
 (``agent_adapters.every_agent``: ``rlx uninstall`` takes out the hooks rlx wrote while it was
 on). Claude Code on a Kimi key (released in 0.10.4) is Claude Code, and no part of this.
+
+``feeds`` — what waits for a person, from every source, as one list (``services.feeds``) —
+ships OFF. ``[experimental] feeds = true`` turns it on, and ``AISQUARE_EXPERIMENTAL_FEEDS``
+wins in both directions, as the captain's does. Off, ``rlx feed`` exits 2 with
+:func:`feeds_off`, and every feed a page asks for reads ``off``.
 """
 
 from __future__ import annotations
@@ -56,6 +61,7 @@ from aisquare.core.places import EXPERIMENTAL_IN_SETTINGS
 CAPTAIN_ENV = "AISQUARE_EXPERIMENTAL_CAPTAIN"
 REMOTE_ENV = "AISQUARE_EXPERIMENTAL_REMOTE"
 KIMI_ENV = "AISQUARE_EXPERIMENTAL_KIMI"
+FEEDS_ENV = "AISQUARE_EXPERIMENTAL_FEEDS"
 
 
 class ExperimentalAgentOff(ValueError):
@@ -239,6 +245,29 @@ def kimi_environment() -> dict[str, str]:
     hooks under it, decide exactly as its starter did."""
     value = os.environ.get(KIMI_ENV)
     return {} if value is None else {KIMI_ENV: value}
+
+
+# --- Feeds -------------------------------------------------------------------------------------
+
+
+def feeds_off() -> str:
+    """The line ``rlx feed`` refuses with while feeds are off, and what each feed then says."""
+    return "feeds are experimental and off; turn them on with " + prog.shell_advice(
+        f"{prog.word()} config set experimental.feeds true, or {FEEDS_ENV}=1",
+        app="[experimental] feeds = true in config.toml",
+    )
+
+
+def feeds_enabled() -> bool:
+    """Whether feeds are on: the variable when set, else ``[experimental] feeds``. Read at
+    every call; a config that cannot be read opts into nothing."""
+    override = os.environ.get(FEEDS_ENV, "").strip().lower()
+    if override:
+        return override in _ON_VALUES
+    try:
+        return load_config(copy=False).experimental.feeds  # a read, never a change
+    except Exception:  # an unreadable config is no opt-in
+        return False
 
 
 # --- Remote (#46) ------------------------------------------------------------------------------

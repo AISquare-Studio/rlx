@@ -215,11 +215,26 @@ class ExperimentalSettings(BaseModel):
     ``kimi``: native Kimi Code CLI agents. Off, agent pickers and account lists omit them and
     an explicit request refuses with how to turn them on. Claude Code accounts on Kimi keys
     are independent of this switch. ``AISQUARE_EXPERIMENTAL_KIMI`` wins either way.
+
+    ``feeds``: one list of what waits for a person, from every source (``services.feeds``).
+    Off, ``rlx feed`` says so and nothing reads one. ``AISQUARE_EXPERIMENTAL_FEEDS`` wins
+    either way (``core.experimental.feeds_enabled``).
     """
 
     captain: bool = False
     remote: bool | None = None
     kimi: bool = False
+    feeds: bool = False
+
+
+class FeedsSettings(BaseModel):
+    """``[feeds]``: what the feeds (``services.feeds``) know of the person.
+
+    ``handles`` are the person's own names in the places feeds read (``"@name"``): a filter's
+    ``me`` stands for this machine's owner and each of them.
+    """
+
+    handles: list[str] = Field(default_factory=list)
 
 
 class RoleLaunchProfile(BaseModel):
@@ -1773,6 +1788,7 @@ class AppConfig(BaseModel):
     updates: UpdatesSettings = Field(default_factory=UpdatesSettings)
     experiment: ExperimentSettings = Field(default_factory=ExperimentSettings)
     experimental: ExperimentalSettings = Field(default_factory=ExperimentalSettings)
+    feeds: FeedsSettings = Field(default_factory=FeedsSettings)
     persona: PersonaSettings = Field(default_factory=PersonaSettings)
     watch: WatchSettings = Field(default_factory=WatchSettings)
     tidy: TidySettings = Field(default_factory=TidySettings)
