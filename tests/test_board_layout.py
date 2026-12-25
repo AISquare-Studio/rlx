@@ -30,6 +30,7 @@ from aisquare.cli.ui.board import (
     GROUP_ROW,
     TASK_COLUMNS,
     BoardPanel,
+    TeamBlock,
     click_key,
 )
 from aisquare.cli.ui.board_parts import LaneRow
@@ -786,7 +787,9 @@ def test_below_120_columns_work_and_the_stream_take_turns_and_b_switches_them(
 
 def _clickable(widget: Widget) -> bool:
     """A part a click acts on: a button, a row table, a list, a field, a line, a lane row."""
-    return isinstance(widget, Button | DataTable | OptionList | Input | Divider | LaneRow)
+    return isinstance(
+        widget, Button | DataTable | OptionList | Input | Divider | LaneRow | TeamBlock
+    )
 
 
 def _bound(panel: BoardPanel, widget: Widget, key: str) -> bool:

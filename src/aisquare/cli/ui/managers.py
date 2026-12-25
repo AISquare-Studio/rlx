@@ -12,11 +12,12 @@ the frame's agents, each of which names its manager (``manager``).
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
 from aisquare.models import PROJECT_BOARD, FleetAgent, FleetAgentStatus, ManagerBoard
+from aisquare.services.fleet import PROCESS_STATES
 
 __all__ = [
     "MANAGER_ROLE",
@@ -29,7 +30,9 @@ __all__ = [
     "agents_of",
     "arranged",
     "grouped",
+    "left_running",
     "manager_id_of",
+    "running_of",
     "seats_of",
 ]
 
@@ -54,6 +57,8 @@ class ManagerSeat:
     """A person told it to finish what it has, close its agents, tasks and board, and quit."""
     waits: str = ""
     """What keeps one that wraps up from ending, after its state: ``waits for your answer``."""
+    gone: bool = False
+    """It has ended and its agents run on, as a stop of both that was cut off leaves them."""
 
     @property
     def wraps(self) -> str | None:
@@ -82,12 +87,32 @@ def manager_id_of(agent: FleetAgent) -> str | None:
     return agent.manager
 
 
+def running_of(rows: Iterable[FleetAgentStatus], name: str) -> int:
+    """How many of the manager ``name``'s agents run, itself not counted."""
+    return sum(
+        1
+        for row in rows
+        if manager_id_of(row.agent) == name
+        and row.agent.role != MANAGER_ROLE
+        and row.state in PROCESS_STATES
+    )
+
+
+def left_running(boards: Iterable[ManagerBoard], rows: Sequence[FleetAgentStatus]) -> list[str]:
+    """The managers whose agents run while ``rows`` has none of their own, or an exited one:
+    gone, or just being restarted, which ``managers.has_gone`` tells apart."""
+    up = {row.agent.label for row in rows if row.agent.is_manager and row.state != "exited"}
+    return [one.name for one in boards if one.name not in up and running_of(rows, one.name)]
+
+
 def seats_of(
-    boards: Iterable[ManagerBoard], rows: Iterable[FleetAgentStatus] = ()
+    boards: Iterable[ManagerBoard],
+    rows: Iterable[FleetAgentStatus] = (),
+    gone: Collection[str] = (),
 ) -> tuple[ManagerSeat, ...]:
     """The seats of a project's open manager boards, in their order. What one that wraps up
     waits for is as its row of ``rows`` says it, asked for that listing; with no row, as its
-    board kept it at the last look."""
+    board kept it at the last look. ``gone``: those that have ended, their agents running on."""
     asked = {
         row.agent.label: row.wrapping
         for row in rows
@@ -103,6 +128,7 @@ def seats_of(
                 board.work or "",
                 wrapping_up=board.wrapping_since is not None,
                 waits=f"waits for {waits}" if waits else "",
+                gone=board.name in gone,
             )
         )
     return tuple(seats)

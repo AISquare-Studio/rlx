@@ -1,0 +1,107 @@
+"""A manager that is gone while its agents run on (board task 205), as the app's frame finds it:
+over the core's own stop and restart, with a stand-in tmux."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from aisquare.cli.ui.app import _seats
+from aisquare.cli.ui.managers import running_of
+from aisquare.core.store import store_session
+from aisquare.services import fleet as fleet_service
+from aisquare.services import managers
+from tests.test_managers_fleet import (
+    Pair,
+    claude_box,
+    claude_on_path,
+    pair,
+    project,
+    repo,
+    tmux,
+)
+from tests.test_managers_wrap_up import tree, workers
+
+__all__ = ["claude_box", "claude_on_path", "pair", "project", "repo", "tmux", "tree", "workers"]
+
+pytestmark = pytest.mark.usefixtures("claude_box", "tree")
+
+
+def _gone(of: Pair) -> list[str]:
+    """The managers the app's frame calls gone."""
+    with store_session() as store:
+        boards = store.manager_boards(of.project.id)
+    rows = fleet_service.list_agents(of.project)
+    return [seat.name for seat in _seats(of.project.id, boards, rows) if seat.gone]
+
+
+def _cut_off(of: Pair) -> None:
+    """A Stop now of docs that ends with rlx, once docs itself has stopped."""
+    stop = fleet_service.stop
+
+    def once(on: Any, label: str, **kw: Any) -> Any:
+        if label != "docs":
+            raise KeyboardInterrupt
+        return stop(on, label, **kw)
+
+    with of.monkeypatch.context() as patched:
+        patched.setattr(fleet_service, "stop", once)
+        with pytest.raises(KeyboardInterrupt):
+            fleet_service.stop_manager(of.project, "docs")
+
+
+def test_a_stop_now_that_was_cut_off_leaves_it_gone_until_it_is_finished(pair: Pair) -> None:
+    assert _gone(pair) == []
+    _cut_off(pair)
+    rows = fleet_service.list_agents(pair.project)
+    assert "docs" not in {row.agent.label for row in rows}, "it has no row to stop it by"
+    assert running_of(rows, "docs") == 1 and _gone(pair) == ["docs"]
+    done = fleet_service.stop_manager(pair.project, "docs")
+    assert [receipt.agent.label for receipt in done.receipts] == ["coder-2"]
+    assert _gone(pair) == []
+
+
+@pytest.mark.parametrize("fresh", [False, True], ids=["resumed", "fresh"])
+def test_one_that_is_being_restarted_is_not_gone(fresh: bool, pair: Pair) -> None:
+    spawn = fleet_service.spawn
+    gaps: list[tuple[bool, list[str]]] = []
+
+    def in_the_gap(*a: Any, **kw: Any) -> Any:
+        gaps.append((pair.now()["docs"].ended_at is not None, _gone(pair)))
+        return spawn(*a, **kw)
+
+    pair.monkeypatch.setattr(fleet_service, "spawn", in_the_gap)
+    fleet_service.restart(pair.project, "docs", fresh=fresh)
+    assert gaps == [(True, [])], "stopped, and about to run again"
+    assert _gone(pair) == []
+
+
+def test_a_paused_one_is_not_gone_and_one_that_died_is(pair: Pair) -> None:
+    fleet_service.pause_agent(pair.project, "docs")
+    assert _gone(pair) == []
+    fleet_service.restart(pair.project, "docs")
+    pair.tmux.die(pair.now()["docs"].pane_id, 1)
+    assert _gone(pair) == ["docs"]
+
+
+def test_one_with_no_agent_left_running_is_not_said_to_be_gone(pair: Pair) -> None:
+    fleet_service.stop(pair.project, "coder-2")
+    fleet_service.stop(pair.project, "docs")
+    assert _gone(pair) == []
+
+
+def test_the_store_is_asked_only_while_agents_run_without_their_manager(
+    pair: Pair,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[str] = []
+
+    def has_gone(project_id: str, name: str) -> bool:
+        asked.append(name)
+        raise OSError("the store is away")
+
+    monkeypatch.setattr(managers, "has_gone", has_gone)
+    assert _gone(pair) == [] and asked == []
+    _cut_off(pair)
+    assert _gone(pair) == [] and asked == ["docs"], "a store that cannot say calls nobody gone"

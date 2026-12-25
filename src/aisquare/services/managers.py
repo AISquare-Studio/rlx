@@ -29,7 +29,7 @@ import logging
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Final, NamedTuple
 
 from aisquare.core import harness, orchestrator, prompt_origin
@@ -67,6 +67,7 @@ __all__ = [
     "for_some",
     "for_these",
     "given",
+    "has_gone",
     "has_open_task",
     "in_the_open",
     "name_of",
@@ -744,6 +745,18 @@ def _is_gone(store: ContextStore, row: FleetAgent, now: datetime) -> bool:
     if said is None:
         return now - row.ended_at > fleet.HANDOVER_GRACE
     return not (said.meta or {}).get("why")
+
+
+def has_gone(project_id: str, name: str) -> bool:
+    """Whether the manager ``name`` has ended, for a screen that says so: not one that is paused,
+    nor one that a restart or a move to another account stopped and starts again."""
+    from aisquare.services import fleet  # lazy: fleet imports this module
+
+    with store_session() as store:
+        row = store.fleet_agent_by_label(project_id, name, live_only=False)
+        if row is None or row.ended_at is None or row.paused_at is not None:
+            return False
+        return not fleet.stopped_for_good(row) or _is_gone(store, row, datetime.now(tz=UTC))
 
 
 def has_open_task(store: ContextStore, board: ManagerBoard) -> bool:

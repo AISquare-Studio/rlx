@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any, ClassVar, overload
 
 from rich.cells import cell_len
+from rich.style import Style as RichStyle
 from rich.terminal_theme import TerminalTheme
 from rich.text import Text
 from textual import events, on
@@ -82,12 +83,14 @@ from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedRow, NeedsYouLane
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
+from aisquare.cli.ui.manager_dialogs import StopGone
 from aisquare.cli.ui.managers import (
     MANAGER_ROLE,
     PROJECT_BOARD,
     ManagerSeat,
     agents_of,
     grouped,
+    running_of,
 )
 from aisquare.cli.ui.theme import (
     CHIP_INK_PREFIX,
@@ -931,9 +934,32 @@ class TeamBlock(Static):
 
     AUTO_ROWS: ClassVar[int] = 8
     """Content rows an undragged block shows: ten rows less its border."""
+    STOPS: ClassVar[str] = "stops"
+    """What *Stop now* in a line carries in its style: whose it is."""
+    board_key: ClassVar[str] = "x"
+
+    class StopNow(Message):
+        """*Stop now* was clicked on ``manager``'s line."""
+
+        def __init__(self, manager: str) -> None:
+            super().__init__()
+            self.manager = manager
+
+    def on_click(self, event: events.Click) -> None:
+        manager = event.style.meta.get(self.STOPS)
+        if isinstance(manager, str):
+            self.post_message(self.StopNow(manager))
 
     def get_content_height(self, container: Size, viewport: Size, width: int) -> int:
         return min(super().get_content_height(container, viewport, width), self.AUTO_ROWS)
+
+
+def gone_words(running: int, room: int) -> str:
+    """``◌ gone, 2 agents run on``, of a manager that has ended, in as many words as fit."""
+    agent, run = ("agent", "runs") if running == 1 else ("agents", "run")
+    said = (f"gone, {running} {agent} {run} on", f"gone, {running} {run} on")
+    whole = (f"{icons.EXITED_ICON} {words}" for words in said)
+    return next((words for words in whole if cell_len(words) <= room), f"{icons.EXITED_ICON} gone")
 
 
 def _number_cell(task: TeamTask) -> Text:
@@ -1089,6 +1115,7 @@ class BoardPanel(Vertical):
         Binding("c", "copy_selection", "copy", show=False),
         Binding("e", "wrapped(True)", "read what wrapped up", show=False),
         Binding("h", "wrapped(False)", "hide what wrapped up", show=False),
+        Binding("x", "stop_gone", "stop a gone manager's agents", show=False),
     ]
 
     FEED_LIMIT: ClassVar[int] = 2000
@@ -1549,6 +1576,21 @@ class BoardPanel(Vertical):
         """``e`` and ``h``, as they stand on the line; nothing while there is none."""
         self.query_one(WrappedLine).act(reads=reads)
 
+    def action_stop_gone(self) -> None:
+        """``x``, as it stands on the first line that has *Stop now*; nothing where none has."""
+        name = next((seat.name for seat in self.managers if seat.gone), None)
+        if name is not None:
+            self._stop_gone(name)
+
+    @on(TeamBlock.StopNow)
+    def _stop_now_clicked(self, event: TeamBlock.StopNow) -> None:
+        event.stop()
+        self._stop_gone(event.manager)
+
+    def _stop_gone(self, name: str) -> None:
+        if self.project is not None:
+            self.post_message(StopGone(self.project.id, name))
+
     @on(WrappedLine.Hidden)
     def _wrapped_hidden(self, event: WrappedLine.Hidden) -> None:
         event.stop()
@@ -1660,7 +1702,8 @@ class BoardPanel(Vertical):
     def _manager_lines(self) -> Text:
         """The shared board's managers: each one's state, how many agents it has, and what it
         works on. One that wraps up says so, as its own view does, and what it waits for in as
-        many words as fit; how many agents it has comes after that."""
+        many words as fit; how many agents it has comes after that. One that is gone while its
+        agents run on says that, with *Stop now* for them."""
         ink = rich_ink(role_ink(self.app.current_theme, "manager"))
         rows = self._drawn_agents() or []
         marks = {"attention": needs_you_style(self.app)}
@@ -1674,7 +1717,11 @@ class BoardPanel(Vertical):
             agents = f"  {count} agent{'' if count == 1 else 's'}"
             chip, style = watch.state_chip(row.state if row else "exited", marks)
             work = f"  {seat.work}" if seat.work else ""
-            if seat.wraps and row is not None and row.state in ("working", "waiting"):
+            if seat.gone:
+                left = width - wide - len("*   ") - len("  x Stop now")
+                chip, style = gone_words(running_of(rows, seat.id), left), "dim"
+                agents = work = ""
+            elif seat.wraps and row is not None and row.state in ("working", "waiting"):
                 glyph = chip.split()[0]
                 chip = f"{glyph} {seat.wraps}"
                 if seat.waits:
@@ -1693,17 +1740,26 @@ class BoardPanel(Vertical):
         lined = [
             cell_len(line[0])
             for seat, line in zip(self.managers, lines, strict=True)
-            if line[3] or not seat.waits
+            if line[3] or not (seat.waits or seat.gone)
         ]
         column = max(lined, default=0)
         # What is left for the work: the icon, the name, the chip and the count come first.
         room = width - wide - column - len("*   99 agents  ")
         text = Text(no_wrap=True, overflow="ellipsis")
+        keyed = True  # the key is on the first line that has something to stop
         for seat, (chip, style, agents, work) in zip(self.managers, lines, strict=True):
             text.append("\n" if text else "")
             text.append(f"{icons.role_icon(MANAGER_ROLE)} ", style=ink)
             text.append(seat.name + " " * (wide - cell_len(seat.name)), style=ink)
-            text.append(f"  {chip}{' ' * (column - cell_len(chip))}", style=style)
+            pad = 0 if seat.gone else column - cell_len(chip)
+            text.append(f"  {chip}{' ' * pad}", style=style)
+            if seat.gone:
+                stops = RichStyle(meta={TeamBlock.STOPS: seat.name})
+                text.append("  ")
+                if keyed:
+                    text.append("x ", style=RichStyle.parse("bold cyan") + stops)
+                text.append("Stop now", style=RichStyle(bold=True) + stops)
+                keyed = False
             text.append(agents, style="dim")
             text.append(work if room >= WORK_SHOWN else "")
         return text

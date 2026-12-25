@@ -36,6 +36,7 @@ import asyncio
 import contextlib
 import functools
 import inspect
+import sqlite3
 import sys
 import threading
 import time
@@ -95,6 +96,7 @@ from aisquare.cli.ui.manager_dialogs import (
     NewManager,
     ProjectBoardWanted,
     StopChoice,
+    StopGone,
     StopManagerScreen,
     counted,
 )
@@ -102,6 +104,7 @@ from aisquare.cli.ui.managers import (
     MANAGER_ROLE,
     ManagerSeat,
     grouped,
+    left_running,
     manager_id_of,
     seats_of,
 )
@@ -283,6 +286,7 @@ from aisquare.models import (
     FreshPlan,
     FreshReport,
     HeadroomSummary,
+    ManagerBoard,
     ProjectForgetReport,
     ProjectGroup,
     ProjectInfo,
@@ -301,6 +305,7 @@ from aisquare.services import (
 from aisquare.services import fleet as fleet_service
 from aisquare.services import fresh as fresh_service
 from aisquare.services import lifecycle as lifecycle_service
+from aisquare.services import managers as managers_service
 from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
 from aisquare.services import updates as updates_service
@@ -945,7 +950,7 @@ def _read_fleet(
     # A folded project is no key: not read is not "no agents" (`group_header_text`, and
     # `_feed_open_views`, which leaves a view of one as it is).
     agents = {p.id: many.agents.get(p.id, []) for p in projects if p.id not in folded}
-    managers = {each: seats_of(opened, agents.get(each, ())) for each, opened in boards.items()}
+    managers = {each: _seats(each, opened, agents.get(each, [])) for each, opened in boards.items()}
     notices: dict[str, str] = {}
     for project_id, failure in many.errors.items():
         if project_id in folded:
@@ -979,6 +984,19 @@ def _read_fleet(
         net=net,
         net_due=net_due,
     )
+
+
+def _seats(
+    project_id: str, boards: Sequence[ManagerBoard], rows: Sequence[FleetAgentStatus]
+) -> tuple[ManagerSeat, ...]:
+    """A project's managers for this frame. The store is asked about one only while its agents
+    run and it has no row that runs; a store that cannot say calls no manager gone."""
+    gone: list[str] = []
+    with contextlib.suppress(sqlite3.Error, OSError):
+        for name in left_running(boards, rows):
+            if managers_service.has_gone(project_id, name):
+                gone.append(name)
+    return seats_of(boards, rows, gone)
 
 
 def net_toast(
@@ -4103,12 +4121,28 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             doing=f"stopping {name}, and its agents if any run …",
         )
 
+    def on_stop_gone(self, event: StopGone) -> None:
+        """*Stop now* on the project board, for a manager that has no row to stop it by."""
+        project = self.snapshot.project(event.project_id) if self.snapshot else None
+        seats = self.sidebar.managers.get(event.project_id, ())
+        seat = next((each for each in seats if each.id == event.manager), None)
+        if project is None or seat is None:
+            self.notify("that manager is no longer listed", severity="warning", timeout=4)
+            return
+        self._ask_how_to_stop(project, None, seat, ask=True)
+
     def _ask_how_to_stop(
-        self, project: ProjectInfo, status: FleetAgentStatus, seat: ManagerSeat, *, ask: bool
+        self,
+        project: ProjectInfo,
+        status: FleetAgentStatus | None,
+        seat: ManagerSeat,
+        *,
+        ask: bool,
     ) -> None:
         """Stop on one of several managers: with agents of its running, or open tasks on its
         board, *Wrap up* or *Stop now*, whatever *Don't ask again* says of a plain stop: this is
-        a choice, not a confirmation. With neither, the stop every other agent has."""
+        a choice, not a confirmation. With neither, the stop every other agent has. ``status``
+        is ``None`` for one that is gone: its agents are what is left to stop."""
 
         def answered(choice: StopChoice | None) -> None:
             if choice == "wrap-up":
@@ -4117,10 +4151,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 self._stop_with_its_agents(project, seat.name)
 
         def found(leaves: fleet_service.Leaves | None) -> None:
-            if leaves is None:
+            if leaves is not None:
+                self.push_screen(StopManagerScreen(seat.name, leaves, seat.waits), answered)
+            elif status is not None:
                 self._ask_to_stop(project, status, ask=ask)
             else:
-                self.push_screen(StopManagerScreen(seat.name, leaves, seat.waits), answered)
+                self.notify(f"{seat.name} has no agent left running", timeout=6, markup=False)
+                self.refresh_data()
 
         self._of_a_manager(
             MANAGER_LOOK_WORKER,

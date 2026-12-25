@@ -66,6 +66,15 @@ class CarryOn(Message):
         self.manager = manager
 
 
+class StopGone(Message):
+    """*Stop now* on the line of a manager that is gone while its agents run on."""
+
+    def __init__(self, project_id: str, manager: str) -> None:
+        super().__init__()
+        self.project_id = project_id
+        self.manager = manager
+
+
 def suggested_name(work: str, taken: Sequence[str] = ()) -> str:
     """A name for a manager from what it works on: its first telling word (``returns and
     refunds`` is ``returns``), told apart from the names in use. Never one that means something
@@ -375,7 +384,7 @@ class StopManagerScreen(ModalScreen[StopChoice | None]):
     def _stands(self) -> str:
         """How it is with the manager, after what it has."""
         if self.stopped:
-            return "It has stopped itself."
+            return "The manager itself is gone."
         if not self.wrapping:
             return "The other managers carry on either way."
         waits = f" It {self.waits}." if self.waits else ""

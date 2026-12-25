@@ -388,7 +388,7 @@ def test_carry_on_is_in_the_bar_while_a_manager_wraps_up_and_only_then(
     asked: list[tuple[str, str]] = []
     wraps = {"docs": False}
 
-    def seats_of(boards: Sequence[ManagerBoard], _rows: object) -> tuple[ManagerSeat, ...]:
+    def seats_of(boards: Sequence[ManagerBoard], *_: object) -> tuple[ManagerSeat, ...]:
         return tuple(
             ManagerSeat(b.name, b.name, b.work or "", wrapping_up=wraps.get(b.name, False))
             for b in boards
@@ -839,7 +839,7 @@ def test_one_that_has_stopped_and_left_its_agents_is_offered_stop_now_alone() ->
     async def act(pilot: Pilot[None]) -> None:
         screen = pilot.app.screen
         words = " ".join(str(each.render()) for each in screen.query(Static) if each.display)
-        assert "It has 2 agents running and 1 open task. It has stopped itself." in words
+        assert "2 agents running and 1 open task. The manager itself is gone." in words
         assert "Its agents stop now. Their conversations are kept" in words
         assert not screen.query("#stop-wrap-up")
         await pilot.click("#stop-now")
@@ -885,7 +885,7 @@ def test_one_that_wraps_up_says_what_it_waits_for_in_its_bar_and_on_the_shared_b
     words before it."""
     wait = "waits for your answer"
 
-    def seats_of(boards: Sequence[ManagerBoard], _rows: object) -> tuple[ManagerSeat, ...]:
+    def seats_of(boards: Sequence[ManagerBoard], *_: object) -> tuple[ManagerSeat, ...]:
         waits = {"docs": wait}
         return tuple(
             ManagerSeat(b.name, b.name, b.work or "", b.name in waits, waits.get(b.name, ""))
@@ -1078,6 +1078,128 @@ def test_stop_now_stops_it_with_its_agents_and_says_which_would_not(
         await until(pilot, lambda: isinstance(app.current_view(), ProjectView))
 
     run(go)
+
+
+def without_docs() -> list[FleetAgentStatus]:
+    return [row for row in two() if row.agent.label != "docs"]
+
+
+async def gone_line(pilot: Pilot[None]) -> tuple[BoardPanel, str, int]:
+    """The project board, docs' line in its list of managers, and the row it stands on."""
+    board = await open_board(pilot)
+    block = board.query_one("#sessions", Static)
+    lines = ["".join(part.text for part in block.render_line(y)) for y in range(block.size.height)]
+    found = [(y, line) for y, line in enumerate(lines) if "docs" in line]
+    assert len(found) == 1
+    return board, found[0][1], found[0][0]
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("size", [(160, 48), (80, 24)])
+@pytest.mark.parametrize("by", ["mouse", "keyboard"])
+def test_one_that_is_gone_keeps_its_line_and_is_stopped_from_there(
+    script: dict[str, list[FleetAgentStatus]],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    size: tuple[int, int],
+    by: str,
+) -> None:
+    """A stop of docs and its agents that was cut off: docs has no row, its two agents run."""
+    script[PID] = without_docs()
+    in_store(without_docs())
+    rows = {row.agent.label: row.agent for row in two()}
+    asked: list[str] = []
+
+    def stop(project: ProjectInfo, name: str) -> fleet_service.StoppedManager:
+        asked.append(name)
+        receipts = [fleet_service.StopReceipt(rows[e], []) for e in ("coder-pages", "tester-links")]
+        return fleet_service.StoppedManager(tuple(receipts), ())
+
+    monkeypatch.setattr("aisquare.services.managers.has_gone", lambda *_: True)
+    monkeypatch.setattr(fleet_service, "stop_manager", stop)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        board, line, y = await gone_line(pilot)
+        assert "gone, 2 agents run on  x Stop now" in line and "…" not in line
+        assert "docs" not in shown(app), "nothing new in the sidebar"
+        if by == "mouse":
+            await pilot.click("#sessions", offset=(line.index("gone") + 1, y + 1))
+            await pilot.pause()
+            assert not isinstance(app.screen, StopManagerScreen), "only its Stop now is a button"
+            await pilot.click("#sessions", offset=(line.index("Stop now") + 3, y + 1))
+        else:
+            board.query_one("#tasks").focus()
+            await pilot.press("x")
+        await until(pilot, lambda: isinstance(app.screen, StopManagerScreen))
+        await pilot.pause()
+        head = str(app.screen.query_one("#stop-manager-head", Static).render())
+        assert "Stop docs?" in head and "The manager itself is gone." in head
+        assert asked == [], "it asks first"
+        await pilot.click("#stop-now")
+        await until(pilot, lambda: "✓ stopped 2 agents of docs" in said(app))
+        assert asked == ["docs"]
+
+    run(go, size=size)
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize(
+    ("name", "says"),
+    [
+        ("docs", "gone, 1 agent runs on  x Stop now"),
+        ("docs-pages", "gone, 1 runs on  x Stop now"),
+        ("docs-and-all-guides-too", "gone  x Stop now"),
+    ],
+)
+def test_a_gone_ones_stop_now_is_whole_at_80_columns(
+    script: dict[str, list[FleetAgentStatus]],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    says: str,
+) -> None:
+    script[PID] = [owned("api", "manager", "api"), owned("coder-pages", "coder", name, minute=1)]
+    monkeypatch.setattr("aisquare.services.managers.has_gone", lambda *_: True)
+
+    async def go(pilot: Pilot[None]) -> None:
+        _board, line, _y = await gone_line(pilot)
+        assert f"{name}  " in line and says in line and "…" not in line
+
+    run(go, seats=(ManagerSeat(name, name, "the guides"), API), size=(80, 24))
+
+
+@pytest.mark.usefixtures("shop")
+def test_stop_now_on_a_gone_ones_line_says_when_nothing_is_left(
+    script: dict[str, list[FleetAgentStatus]],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The line is a frame old: its agents have ended since."""
+    script[PID] = without_docs()
+    in_store([row for row in two() if row.agent.label == "api"])
+    monkeypatch.setattr("aisquare.services.managers.has_gone", lambda *_: True)
+
+    async def go(pilot: Pilot[None]) -> None:
+        board, _line, _y = await gone_line(pilot)
+        board.query_one("#tasks").focus()
+        await pilot.press("x")
+        await until(pilot, lambda: "docs has no agent left running" in said(fleet_app(pilot)))
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("seats", [SEATS, SEATS[:1]], ids=["several", "one"])
+def test_x_on_a_board_where_nobody_is_gone_does_nothing(seats: tuple[ManagerSeat, ...]) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        board = await open_board(pilot)
+        board.query_one("#tasks").focus()
+        before = (app.screen, said(app))
+        await pilot.press("x")
+        await settle(app)
+        assert (app.screen, said(app)) == before
+        assert "Stop now" not in str(board.query_one("#sessions", Static).render())
+
+    run(go, seats=seats)
 
 
 @pytest.mark.usefixtures("shop")
