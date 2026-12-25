@@ -1620,6 +1620,12 @@ CREATE TABLE IF NOT EXISTS manager_board (
     PRIMARY KEY (project_id, name)
 );
 """
+# v53: since when a manager is wrapping up (``manager_board.wrapping_since``, MM1): a person told
+# it to finish what it has and quit. NULL on every other, and again once it has. And where the
+# conversation a manager was split off ended then (``split_end``, a place in its transcript).
+# ``wrapping_waits`` is what one that wraps up waits for, as the last look at it found.
+# The columns are the whole step, so the script is empty: they are in :data:`_PRODUCTS`.
+_SCHEMA_V53 = ""
 # Ordered migrations; index i upgrades the db from user_version i to i+1.
 _MIGRATIONS = (
     _SCHEMA_V1,
@@ -1674,6 +1680,7 @@ _MIGRATIONS = (
     _SCHEMA_V50,
     _SCHEMA_V51,
     _SCHEMA_V52,
+    _SCHEMA_V53,
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 
@@ -1787,6 +1794,13 @@ _PRODUCTS: dict[int, _Products] = {
             ("fleet_agent", "manager", "TEXT"),
         ),
     ),
+    52: _Products(
+        columns=(
+            ("manager_board", "wrapping_since", "TEXT"),
+            ("manager_board", "split_end", "INTEGER"),
+            ("manager_board", "wrapping_waits", "TEXT"),
+        )
+    ),
 }
 
 _PROJECT_COLUMNS = (
@@ -1871,7 +1885,7 @@ _EVENT_COLUMNS = (
 )
 _BOARD_COLUMNS = (
     "project_id, name, board_id, work, brief, added_by, added_at, split_from, split_session, "
-    "closed_at"
+    "closed_at, wrapping_since, split_end, wrapping_waits"
 )
 _FLEET_AGENT_FIELDS = (
     "id", "project_id", "label", "role", "binary", "tmux_socket", "pane_id", "session_id",
@@ -2326,11 +2340,17 @@ class ContextStore(Protocol):
     def manager_boards(self, project_id: str, *, open_only: bool = True) -> list[ManagerBoard]: ...
     def board_managers(self, board_id: str) -> list[ManagerBoard]: ...
     def projects_with_several_managers(self) -> list[str]: ...
+    def projects_to_tend(self) -> list[str]: ...
+    def manager_sessions(self, project_id: str) -> dict[str, str]: ...
     def open_manager_boards(
         self, first: ManagerBoard | None, added: ManagerBoard
     ) -> list[ManagerBoard]: ...
     def close_manager_board(self, project_id: str, name: str, at: datetime) -> bool: ...
+    def set_manager_wrapping(self, project_id: str, name: str, since: datetime | None) -> bool: ...
+    def set_manager_waits(self, project_id: str, name: str, waits: str | None) -> None: ...
+    def set_fleet_agent_manager(self, agent_id: str, manager: str | None) -> None: ...
     def manager_names(self, board_id: str, *, open_only: bool = False) -> list[str]: ...
+    def manager_projects(self, board_id: str) -> list[str]: ...
     def session_managers(self, session_ids: Collection[str]) -> dict[str, str | None]: ...
     def set_task_manager(
         self, task_id: str, manager: str | None, *, only_from: str | None = None
@@ -2762,6 +2782,9 @@ def _row_to_manager_board(row: sqlite3.Row) -> ManagerBoard:
         added_at=datetime.fromisoformat(row["added_at"]),
         split_from=row["split_from"],
         split_session=row["split_session"],
+        split_end=row["split_end"],
+        wrapping_waits=row["wrapping_waits"],
+        wrapping_since=_maybe_dt(row["wrapping_since"]),
         closed_at=_maybe_dt(row["closed_at"]),
     )
 
@@ -7469,6 +7492,15 @@ class SqliteStore:
         ).fetchall()
         return [str(row["name"]) for row in rows]
 
+    def manager_projects(self, board_id: str) -> list[str]:
+        """The projects that have, or had, several managers whose boards are kept on team board
+        ``board_id``, by id."""
+        rows = self._conn.execute(
+            "SELECT DISTINCT project_id FROM manager_board WHERE board_id = ? ORDER BY project_id",
+            (board_id,),
+        ).fetchall()
+        return [str(row["project_id"]) for row in rows]
+
     def session_managers(self, session_ids: Collection[str]) -> dict[str, str | None]:
         """Whose agent each of ``session_ids`` ran as, by the newest fleet row on it; a session
         no row names is left out. One read per 500."""
@@ -7491,6 +7523,47 @@ class SqliteStore:
             "GROUP BY project_id HAVING COUNT(*) > 1 ORDER BY project_id"
         ).fetchall()
         return [str(row["project_id"]) for row in rows]
+
+    def projects_to_tend(self) -> list[str]:
+        """The projects the net under several managers visits (``fleet.tend_managers``), by id:
+        those with more than one open manager board, one whose last manager wraps up, and one
+        where a manager's end was cut off (:data:`WRAP_UP_QUITS`, :data:`STOP_NOW`), which may
+        have left it the only one."""
+        ends = (
+            "SELECT fleet_agent.project_id FROM team_meta JOIN fleet_agent "
+            "ON fleet_agent.session_id = substr(team_meta.key, ?) "
+            "WHERE team_meta.key >= ? AND team_meta.key < ?"
+        )
+        rows = self._conn.execute(
+            "SELECT project_id FROM manager_board WHERE closed_at IS NULL "
+            "GROUP BY project_id HAVING COUNT(*) > 1 OR COUNT(wrapping_since) > 0 "
+            f"UNION {ends} UNION {ends} AND fleet_agent.ended_at IS NULL ORDER BY project_id",
+            [
+                param
+                for prefix in (WRAP_UP_QUITS, STOP_NOW)
+                for param in (len(prefix) + 1, prefix, _just_past(prefix))
+            ],
+        ).fetchall()
+        return [str(row["project_id"]) for row in rows]
+
+    def manager_sessions(self, project_id: str) -> dict[str, str]:
+        """Every session a manager of the project has run as, with that manager's name: its
+        rows', and those a row has left (a ``/clear``, a hand-over: :data:`FLEET_HELD`)."""
+        rows = self._conn.execute(
+            "SELECT session_id, COALESCE(manager, label) AS name FROM fleet_agent "
+            "WHERE project_id = ? AND role = 'manager' AND session_id IS NOT NULL "
+            "UNION ALL SELECT substr(held.key, ?), COALESCE(manager, label) "
+            "FROM team_meta AS held JOIN fleet_agent ON fleet_agent.id = held.value "
+            "WHERE held.key >= ? AND held.key < ? AND project_id = ? AND role = 'manager'",
+            (
+                project_id,
+                len(FLEET_HELD) + 1,
+                FLEET_HELD,
+                _just_past(FLEET_HELD),
+                project_id,
+            ),
+        ).fetchall()
+        return {str(row["session_id"]): str(row["name"]) for row in rows}
 
     def open_manager_boards(
         self, first: ManagerBoard | None, added: ManagerBoard
@@ -7516,12 +7589,15 @@ class SqliteStore:
     def _put_manager_board(self, board: ManagerBoard) -> None:
         self._conn.execute(
             f"INSERT INTO manager_board ({_BOARD_COLUMNS}) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL) "
             "ON CONFLICT (project_id, name) DO UPDATE SET closed_at = NULL, "
+            "wrapping_since = NULL, wrapping_waits = NULL, "
             "board_id = excluded.board_id, work = COALESCE(excluded.work, work), "
             "brief = COALESCE(excluded.brief, brief), "
             "split_from = COALESCE(excluded.split_from, split_from), "
-            "split_session = COALESCE(excluded.split_session, split_session)",
+            "split_session = COALESCE(excluded.split_session, split_session), "
+            "split_end = CASE WHEN excluded.split_session IS NULL THEN split_end "
+            "ELSE excluded.split_end END",
             (
                 board.project_id,
                 board.name,
@@ -7532,6 +7608,7 @@ class SqliteStore:
                 board.added_at.isoformat(),
                 board.split_from,
                 board.split_session,
+                board.split_end,
             ),
         )
 
@@ -7572,12 +7649,40 @@ class SqliteStore:
     def close_manager_board(self, project_id: str, name: str, at: datetime) -> bool:
         """Close one manager's board: whether it was open. Its rows keep its name."""
         cursor = self._conn.execute(
-            "UPDATE manager_board SET closed_at = ? "
+            "UPDATE manager_board SET closed_at = ?, wrapping_since = NULL "
             "WHERE project_id = ? AND name = ? AND closed_at IS NULL",
             (at.isoformat(), project_id, name),
         )
         self._commit()
         return cursor.rowcount == 1
+
+    def set_manager_wrapping(self, project_id: str, name: str, since: datetime | None) -> bool:
+        """Say that the manager ``name`` wraps up since ``since``, or no longer (``None``):
+        whether that changed anything. One already wrapping up keeps its first time, and a
+        closed board has nothing to wrap up."""
+        cursor = self._conn.execute(
+            "UPDATE manager_board SET wrapping_since = ?, wrapping_waits = NULL "
+            "WHERE project_id = ? AND name = ? AND closed_at IS NULL "
+            "AND (wrapping_since IS NULL) != (? IS NULL)",
+            (since.isoformat() if since else None, project_id, name, since and since.isoformat()),
+        )
+        self._commit()
+        return cursor.rowcount == 1
+
+    def set_manager_waits(self, project_id: str, name: str, waits: str | None) -> None:
+        """Keep what the manager ``name``, which wraps up, waits for, for whoever reads its
+        board (``ManagerBoard.wrapping_waits``). Nothing for one that does not wrap up."""
+        self._conn.execute(
+            "UPDATE manager_board SET wrapping_waits = ? "
+            "WHERE project_id = ? AND name = ? AND wrapping_since IS NOT NULL",
+            (waits, project_id, name),
+        )
+        self._commit()
+
+    def set_fleet_agent_manager(self, agent_id: str, manager: str | None) -> None:
+        """Make an agent another manager's, or nobody's (``None``)."""
+        self._conn.execute("UPDATE fleet_agent SET manager = ? WHERE id = ?", (manager, agent_id))
+        self._commit()
 
     def set_task_manager(
         self, task_id: str, manager: str | None, *, only_from: str | None = None
@@ -8270,20 +8375,35 @@ def _event_values(event: TeamEvent) -> tuple[object, ...]:
 
 _SESSION_META_KINDS: tuple[str, ...] = (
     "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held",
-    "net-wait", "checking", "prompts",
+    "net-wait", "checking", "prompts", "wrap-up", "wrap-up-tried", "wrap-up-held",
+    "wrap-up-worker", "wrap-up-ends", "wrap-up-quits", "stop-now",
 )  # fmt: skip
 """The ``team_meta`` keys kept per session as ``<kind>:<session id>``: the manager's nudge
 debounce, the solo session's not-yet-briefed mark (#346), the quiet compaction's mark,
 its newest refusal and its latest arm (P1 WS-4), the fleet row a session was before
 the row moved on (:data:`FLEET_HELD`), its turn that failed on the network (NR1,
-``team.NET_WAIT``), the tasks it was handed to check (:data:`CHECKING`), and its newest
-prompts, back to a person's (:data:`PROMPTS`)."""
+``team.NET_WAIT``), the tasks it was handed to check (:data:`CHECKING`), its newest prompts, back
+to a person's (:data:`PROMPTS`), and what a manager's end keeps of it and of its agents
+(``services.wrap_up``)."""
 
 PROMPTS = "prompts:"
 """The ``team_meta`` key ``prompts:<session id>``: the session's newest prompts since one that a
 person may have written, in a project with several managers (of an only one, theirs), a JSON
 list, each when it came, whose it is as far as its hook can tell, and how long the transcript
 was (``services.managers.prompt_came``). Nothing of its words."""
+
+ANSWERED = "answered/{}/{}"
+"""The ``team_meta`` key ``answered/<board id>/<name>``: when a manager, or an agent of one, of a
+project with several was last written a note by someone who can answer it: a person, or an
+agent's own manager; and that note's number (``services.managers.note_came``)."""
+
+WRAP_UP_QUITS = "wrap-up-quits:"
+"""``team_meta`` prefix, by session: when rlx found everything done of a manager that wraps up
+and began to quit it (``services.wrap_up``). From here on nothing keeps it."""
+
+STOP_NOW = "stop-now:"
+"""``team_meta`` prefix, by session: a manager's person had it stop now, and it ran the command
+itself, in the window that closes (``services.wrap_up``). A worker ends it."""
 
 CHECKING = "checking:"
 """The ``team_meta`` key ``checking:<session id>``: the tasks ``task next --status review``
@@ -8358,11 +8478,15 @@ board was last told (``services.fleet._say_refused``). They go with the row
 (:func:`_fleet_meta_terms`): nothing else expires an ``autostop-woken:``, ``fleet-left:``,
 ``first-prompt:``, ``fleet-stopped:`` or ``launch-refused:`` key."""
 
-_PROJECT_META: tuple[str, ...] = ("signal/{}/*", "nudge-owed:{}", "broker-refused:{}:*")
+_PROJECT_META: tuple[str, ...] = (
+    "signal/{}/*", "nudge-owed:{}", "broker-refused:{}:*", "wrap-up/{}/*", "answered/{}/*",
+)  # fmt: skip
 """The ``team_meta`` keys kept per project, as GLOBs of its id: its signals, the nudge a board
-write owed its manager (``services.fleet.NUDGE_OWED``) and the once-per-launch-and-kind marks
-of the broker refusals its board was told (``services.store_broker.record_refusal``). A reset
-and a purge clear them (:func:`_project_meta_term`)."""
+write owed its manager (``services.fleet.NUDGE_OWED``), the once-per-launch-and-kind marks
+of the broker refusals its board was told (``services.store_broker.record_refusal``), how each
+of its managers' last turn ended while it wraps up (``services.wrap_up``) and when each was last
+written an answer (:data:`ANSWERED`). A reset and a purge clear them
+(:func:`_project_meta_term`)."""
 
 
 def _session_meta_terms(sessions: Sequence[str]) -> Iterator[tuple[str, tuple[str, ...]]]:

@@ -1757,7 +1757,12 @@ def _named_at(
 
 
 def _names_another(
-    utterance: str, *, label: str | None, role: str | None, project: ProjectInfo
+    utterance: str,
+    *,
+    label: str | None,
+    role: str | None,
+    project: ProjectInfo,
+    its: Collection[str] = (),
 ) -> tuple[str, str] | None:
     """A different project, or (for an agent's call) a different agent of this project, that
     the words name — ``(what they named, what the call acts on)`` — or ``None`` (13570, M1).
@@ -1777,10 +1782,12 @@ def _names_another(
     - A hyphenated name that merely holds one of the call's own ("coder-1-2" for coder-1,
       "alpha-omega" for alpha) is another name too, whether the board carries it or the
       captain guessed.
+
+    ``its`` are the labels of agents the call acts on besides: a manager's, stopped with it.
     """
     heard = _heard(utterance)
     said, tied = heard
-    own_names = _own_names(label, project)
+    own_names = [*_own_names(label, project), *its]
     own = [span for name in own_names for span in _stands(heard, name)]
 
     def inside_own(span: tuple[int, int]) -> bool:
@@ -1798,7 +1805,7 @@ def _names_another(
             if name and stands_apart(name):
                 return name, _name(project)
     for other_label in labels:
-        if other_label != label and stands_apart(other_label):
+        if other_label != label and other_label not in its and stands_apart(other_label):
             return other_label, label or ""
     # One of the call's own names with more tied on: the whole hyphenated word is the name.
     for name in own_names:
@@ -1877,6 +1884,88 @@ def _confirmation(
     return Refused(
         f"the owner's words {quoted} name {other[0]}, not {other[1]}, so confirm=true is not "
         f'taken — ask first: "{action}?" and call again with their answer as the utterance'
+    )
+
+
+def _how_it_ends(
+    utterance: str, *, label: str, left: fleet.Leaves | None, project: ProjectInfo, confirm: bool
+) -> words.Ending:
+    """Which way the owner has the manager ``label``, one of several, end: let it wrap up, or
+    stop it and its running agents now (MM0, C), as ``fleet stop`` asks it at a shell where it
+    leaves agents or open tasks (``left``). Raises until their own words choose, and nothing is
+    done.
+
+    Wrapping up ends nothing at once and can be taken back, so words that name the manager
+    ask for it. Stopping now is only ever the answer to the question, which says who else
+    stops: "stop docs now" may come from an owner who does not know that its agents run. A yes
+    chooses neither. The project's name and the role name no manager here: it has several.
+    """
+    key = f"{words.ENDING_ASKED}{label} [{project.id}]"
+    agents = left.agents if left is not None else ()
+    heard = _heard(utterance)
+    named = [start for start, _ in _stands(heard, label)]
+    its = [start for name in agents for start, _ in _stands(heard, name)]
+    asked = captain_state.answer_pending(key, _wall(), ttl=CONFIRM_TTL_S)
+    if words.refusal(utterance, tool="stop", named_at=[*named, *its]):
+        raise Refused(
+            f"the owner said no ({utterance.strip()[:80]!r}) — nothing done, and the question "
+            f"of how {label} ends is closed; ask again only if they raise it again"
+        )
+    other = _names_another(utterance, label=label, role=None, project=project, its=agents)
+    chosen = words.ending(utterance)
+    if chosen == "now" and not asked:
+        chosen = None
+    if confirm and other is None and chosen is not None and (asked or named):
+        return chosen
+    captain_state.ask_pending(key, _wall(), ttl=CONFIRM_TTL_S)
+    finish = "finish" if left is not None and left.wrapping else "wrap up"
+    question = (
+        f"Let {label} wrap up?"
+        if left is None
+        else f"{left.said(label)}. Stop {'them' if len(agents) > 1 else 'it'} now?"
+        if left.stopped
+        else f"{left.said(label)}. Let it {finish} first, or stop it"
+        f"{' and them' if agents else ''} now?"
+    )
+    quoted = repr(utterance.strip()[:80]) if utterance.strip() else "(no words)"
+    why = f"name {other[0]}, not {other[1]}" if other is not None else "do not answer this question"
+    raise Ask(
+        question,
+        reason=f"nothing was done: the owner's words {quoted} {why}; call stop again with "
+        "confirm=true and their answer as the utterance",
+    )
+
+
+def _end_a_manager(on: ProjectInfo, label: str, how: words.Ending, *, force: bool) -> Outcome:
+    """End the manager ``label``, one of several, as the owner chose."""
+    if how == "wrap-up":
+        told = fleet.wrap_up(on, label, said_by_a_person=True)
+        return Outcome(
+            {
+                "label": label,
+                "wrapping_up": True,
+                "agents": list(told.agents),
+                "open_tasks": told.tasks,
+                "waits": told.waits,
+            },
+            said=f"told {label} to wrap up: it quits by itself once its work is done"
+            if told.begun
+            else f"{label} is wrapping up already",
+        )
+    before = _seq_now(on.id)
+    done = fleet.stop_manager(on, label, actor="user", force=force, said_by_a_person=True)
+    exited = _effect_seq(on.id, before, ("agent_exited",), _by_agent(done.receipts[0].agent))
+    stopped = [receipt.agent.label for receipt in done.receipts]
+    left = f"; not stopped: {', '.join(name for name, _ in done.failed)}" if done.failed else ""
+    return Outcome(
+        {
+            "label": label,
+            "stopped": stopped,
+            "not_stopped": {name: why for name, why in done.failed},
+            "released": [task.id for receipt in done.receipts for task in receipt.released],
+        },
+        said=f"stopped {', '.join(stopped)}{left}{exited.note}",
+        receipt=exited.seq,
     )
 
 
@@ -1963,9 +2052,23 @@ def stop(
 
     confirm=true is taken only when ``utterance`` names the agent, its role or its project
     (T1d): "Stop it." names nothing, so it is refused and the captain asks first.
+
+    One of several managers with agents running or tasks open is not stopped before the owner
+    chooses: ask them the question the refusal gives, then call again with their answer as the
+    utterance. "Wrap up docs" lets it finish its work first.
     """
 
     def run(target: ProjectInfo | None) -> Outcome:
+        left = fleet.leaves_agents(target, label) if target is not None else None
+        if target is not None and (
+            left is not None
+            or (
+                words.ending(utterance) == "wrap-up"
+                and fleet.agents_left(target, label) is not None
+            )
+        ):
+            how = _how_it_ends(utterance, label=label, left=left, project=target, confirm=confirm)
+            return _end_a_manager(target, label, how, force=force)
         if not confirm:
             raise Refused(
                 f"stopping {label} ends its session and gives its claims back to the pool — "

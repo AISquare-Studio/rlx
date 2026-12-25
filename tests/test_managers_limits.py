@@ -48,6 +48,7 @@ pytestmark = pytest.mark.usefixtures("claude_box")
 def _as(pair: Pair, who: str, *command: str) -> tuple[int, str]:
     """``command`` in ``who``'s own window; ``a person``, at a shell of theirs."""
     with pair.monkeypatch.context() as inside:
+        inside.delenv("AISQUARE_FLEET_AGENT", raising=False)  # one may write as another's runs
         if who != "a person":
             inside.setenv("AISQUARE_FLEET_AGENT", pair.now()[who].id)
         return _run(pair.project, inside, *command)
@@ -334,6 +335,37 @@ def test_what_acts_on_every_agent_is_run_on_a_persons_word(
     assert (code == 0) is may, said
     assert done == ([command[0]] if may else [])
     assert may or "a person's to do" in said, said
+
+
+@pytest.mark.parametrize("command", [("stop", "--all"), ("restart", "--all"), ("pause",)])
+@pytest.mark.parametrize(("origin", "may"), [("human:typed", True), ("agent:wake", False)])
+def test_a_hubs_manager_runs_it_on_a_persons_word_too(
+    origin: str, may: bool, command: tuple[str, ...], pair: Pair
+) -> None:
+    """The manager of a hub, whose own project has no other, lost these commands as soon as one
+    of its projects had two managers."""
+    row = pair.start("coder")
+    with store_session() as store:
+        store._conn.execute(  # type: ignore[attr-defined]
+            "UPDATE fleet_agent SET project_id = 'prj_hub', role = 'manager', manager = NULL,"
+            " label = 'manager' WHERE id = ?",
+            (row.id,),
+        )
+        store._conn.commit()  # type: ignore[attr-defined]
+    done: list[str] = []
+
+    def acts(action: fleet_service.BulkAction, **_: object) -> fleet_service.BulkReport:
+        done.append(action)
+        return fleet_service.BulkReport(action, False, ())
+
+    pair.monkeypatch.setattr(fleet_service, "bulk", acts)
+    _turn_of(row, origin)
+    with pair.monkeypatch.context() as inside:
+        inside.setenv("AISQUARE_FLEET_AGENT", row.id)
+        code, said = _run(pair.project, inside, "fleet", *command)
+    assert (code == 0) is may, said
+    assert done == ([command[0]] if may else [])
+    assert may or "none of its managers' agents" in said, said
 
 
 def test_calling_oneself_the_captain_brings_none_back(pair: Pair) -> None:

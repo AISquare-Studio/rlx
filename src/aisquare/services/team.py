@@ -1181,6 +1181,8 @@ class StopDecision:
     reason: str
     cursor: int
     """The event seq the manager's cursor advanced to — what the reason covers."""
+    since: int = 0
+    """The one it was at before: what it had been handed by the time it wrote its last message."""
 
 
 @dataclass(frozen=True)
@@ -2002,6 +2004,24 @@ def _reading_manager(
     ]
     deepest = max(holding, key=lambda project: len(project.root.parts), default=None)
     return deepest.id if deepest is not None else None
+
+
+def _wake_the_answered(board_id: str) -> None:
+    """Wake the agents that a note just written answers, where their manager wraps up and waits
+    for them (``wrap_up.unread_answers``). An observer of the write, as :func:`_nudge_manager`."""
+    try:
+        from aisquare.services import fleet, wrap_up  # lazy: both import this module
+
+        with store_session() as store:
+            found = [
+                one
+                for project_id in store.manager_projects(board_id)
+                for one in wrap_up.unread_answers(store, project_id)
+            ]
+        for agent, at in found:
+            fleet.wake_for_answer(agent, at)
+    except Exception:
+        _log.debug("an agent was not woken for its answer", exc_info=True)
 
 
 def _nudge_manager(project_id: str, *, reason: str, board: str) -> None:
@@ -3059,6 +3079,7 @@ def add_note(
         by_name = managers_service.by_name(store, board.id, to_role, writer)
         if by_name is not None:
             to_role, manager = by_name[0], manager or by_name[1]
+        to_role = managers_service.as_named(store, board.id, to_role)
         names_one = _addressed_to_manager(to_role) or managers_service.names_a_manager(
             store, board.id, to_role
         )
@@ -3075,6 +3096,7 @@ def add_note(
             meta=_manager_stamp(store, kind, writer, to_role, fleet),
             manager=manager,
         )
+        answers = managers_service.note_came(store, event)
         _route_up(store, event)
         to = (to_role or "").strip().lower()
         named = (
@@ -3098,6 +3120,8 @@ def add_note(
         # 'note' is not a MANAGER_WAKE_KIND either, so its Stop hook did not
         # deliver it and it sat past the cursor until some unrelated event.
         _nudge_manager(fleet, reason=f"{kind}_to_manager", board=board.id)
+    if answers:
+        _wake_the_answered(board.id)
     _flush_routed()
     return stored
 
@@ -3518,8 +3542,9 @@ def move_task(ref: str, *, to: str, session_ref: str | None = None) -> TeamTask:
     manager's name, which it wakes, or ``project``, the board they share, which wakes nobody.
 
     A person moves any. A manager, or its agent, moves its own to the project board and takes
-    one from there, and gives none to another (MM0, D). One being worked on is finished or
-    released first: its agent is its manager's, and the new one could not reach it."""
+    one from there, and gives none to another (MM0, D), but to one a person split off it, whose
+    part of the work they are; and that one takes none once it wraps up. One being worked on is
+    finished or released first: its agent is its manager's, and the new one could not reach it."""
     _require_enabled()
     _DELIVERY.set(None)
     with store_session() as store:
@@ -3533,7 +3558,18 @@ def move_task(ref: str, *, to: str, session_ref: str | None = None) -> TeamTask:
             raise ValueError(f"no manager is called {to!r}: there is {', '.join(opened)}")
         row = managers_service.acting(store, session.id if session is not None else None)
         own = row.manager if row is not None else None
-        if row is not None and own in opened and board not in (own, managers_service.PROJECT_BOARD):
+        split = {one.name: one for one in store.board_managers(task.project_id)}.get(board)
+        its_part = split is not None and split.split_from == own
+        if row is not None and its_part and split is not None and split.wrapping_since is not None:
+            raise managers_service.NotYours(
+                f"{board} is wrapping up: only a person gives it more to do"
+            )
+        if (
+            row is not None
+            and own in opened
+            and not its_part
+            and board not in (own, managers_service.PROJECT_BOARD)
+        ):
             raise managers_service.NotYours(
                 f"{managers_service.who(row)}: a manager gives no task to another. Move it to the "
                 f"project board, and ask {to} to take it"
@@ -5199,6 +5235,7 @@ def _wakeup(
             shown, authors, truncated=truncated, board=board, numbers=numbers, act=act
         ),
         cursor=shown[-1].seq,
+        since=me.cursor,
     )
 
 
@@ -7003,6 +7040,7 @@ def _start_pack(
         pack += _assignment_lines(assigned, me)
     if seat is not None and seat.others:
         pack += _several_lines(store, home, me, seat)
+    pack += _wrapping_lines(store, home.id, me, name)
     pack += _protocol_lines(me, assigned=assigned, fleet=fleet, manager=name)
     pack += _parent_briefing(store, home.id)
     pack.append(_pending_line(store, project, me))
@@ -7025,6 +7063,18 @@ def _start_pack(
     shown = _fit(lists, room - _STATE_LEAST)
     state = _state_lines(home.id, now, room - _lines_size(shown), name)
     return "\n".join([*pack, *persona, *shown, *state, "</aisquare-team>"])
+
+
+def _wrapping_lines(
+    store: ContextStore, project_id: str, me: TeamSession, name: str | None
+) -> list[str]:
+    """What a manager that a person told to wrap up is told of it at each start (MM1)."""
+    mine = next((b for b in store.manager_boards(project_id) if b.name == name), None)
+    if mine is None or mine.wrapping_since is None:
+        return []
+    from aisquare.services import wrap_up  # lazy: it imports this module
+
+    return wrap_up.start_pack_lines(store, mine, me.id)
 
 
 def _several_lines(
@@ -7051,6 +7101,9 @@ def _several_lines(
         if shown != brief:
             rest = project_service.fleet_command("brief", project, seat.name)
             said.append(f"That is only the first part of it: `{rest}` prints it all.")
+    link = managers_service.split_link(project, mine) if mine is not None else None
+    if link is not None:
+        said.append(f"{link}.")
     return said
 
 

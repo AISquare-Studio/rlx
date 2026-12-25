@@ -149,6 +149,9 @@ KNOWN_LIMITS = (
 (round 2), rather than left for a reader to find."""
 
 ALLOWED: dict[tuple[str, str], str] = {
+    ("services/fleet.py::_tell_the_split", "--to"): (
+        "agent: what a manager that was split is told to do, on the board or in its own shell"
+    ),
     ("services/claude_accounts.py::<module>", "--refresh"): (
         "data: USAGE_FIXES, the shell's; usage_fix says _APP_FIXES' in the app (tested below)"
     ),

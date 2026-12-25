@@ -241,7 +241,8 @@ def _agent_line(
         chip = QUIET_ATTENTION_CHIP
     if status.state == "exited" and agent.exit_status is not None:
         chip = f"{chip}({agent.exit_status})"
-    extra = f"  {status.detail}" if status.detail else ""
+    said = " · ".join(word for word in (status.wrapping_line, status.detail) if word)
+    extra = f"  {said}" if said else ""
     if status.done:
         chip = DONE_CHIP
         rest = (status.detail or "").removeprefix(fleet_service.DONE_CLOSED_DETAIL)
@@ -284,6 +285,8 @@ def agents_json(project: ProjectInfo, agents: list[FleetAgentStatus]) -> dict[st
         row = status.model_dump(mode="json")
         row["remote_control"] = spec is not None and spec.remote_control
         row["exit_command"] = fleet_service.exit_command_for(status.agent)
+        if status.wrapping is not None:
+            row["wrapping_up"] = {"waits_for": status.wrapping or None}
         rows.append(row)
     payload["agents"] = rows
     return payload
@@ -480,6 +483,19 @@ def spawn(
             "manager runs it only when a person asks it to.",
         ),
     ] = None,
+    brief: Annotated[
+        str | None,
+        typer.Option("--brief", help="With `--work`: what else the new manager needs to know."),
+    ] = None,
+    split_from: Annotated[
+        str | None,
+        typer.Option(
+            "--split-from",
+            help="With `--work`: the manager it takes this part of the work from. It gets a link "
+            "to that one's conversation; with no `--brief`, that one is asked to write it.",
+            metavar="NAME",
+        ),
+    ] = None,
     project: ProjectRef = None,
     as_session: SessionRef = None,
 ) -> None:
@@ -497,9 +513,11 @@ def spawn(
     except ValueError as exc:
         # As `launch --env` refuses it, before any window opens (#105).
         fail(str(exc), error="bad_env_pair")
-    part = managers_service.part_of(work) if work is not None else None
+    part = managers_service.part_of(work, brief, split_from) if work is not None else None
     if work is not None and part is None:
         fail("--work says what the new manager does", error="usage", exit_code=2)
+    if work is None and (brief is not None or split_from is not None):
+        fail("--brief and --split-from go with --work", error="usage", exit_code=2)
     try:
         whose = fleet_service.whose_new_agent(target, role, manager, task=task, actor=as_session)
         with _words_of(as_session, prompt, *ctx.args):
@@ -953,6 +971,14 @@ def stop(
     force: Annotated[
         bool, typer.Option("--force", help="Kill without the agent's graceful exit command.")
     ] = False,
+    now: Annotated[
+        bool,
+        typer.Option(
+            "--now",
+            help="With one of several managers: stop it and its running agents. Without this, a "
+            "manager with agents running or tasks open is not stopped.",
+        ),
+    ] = False,
     every: EveryAgent = False,
     managers: ManagersOnly = False,
     as_session: SessionRef = None,
@@ -965,22 +991,59 @@ def stop(
     The board's `agent_exited` names who stopped it: --as SESSION, else the session of
     the fleet window you run it in, else `user`. A manager's own stop wakes no one.
 
+    One of several managers with agents running, or open tasks on its board, is not
+    stopped at once: `fleet wrap-up` lets it finish first, and --now stops it and its
+    agents, their conversations kept. Stopping one is a person's decision: a manager does
+    it only when a person asks it to, for itself.
+
     With --all, every running agent in every project is stopped so, one line
     each by project, then a count; --managers stops the managers alone. It exits
     1 when any of them failed, and 130 when interrupted, after saying how far it
     got.
     """
-    label = _one_or_every(ctx, label, every, managers, project, {"--force": force})
+    label = _one_or_every(ctx, label, every, managers, project, {"--force": force, "--now": now})
     if label is None:
         _refuse_for_all(None, "stopping", as_session)
         _bulk("stop", managers_only=managers, acting_session=as_session)
         return
     target = _project(project)
-    _refuse_anothers(target, label, as_session)
+    actor = fleet_service.acting_as(as_session)
     try:
-        receipt = fleet_service.stop(
-            target, label, force=force, actor=fleet_service.acting_as(as_session)
+        fleet_service.refuse_stop(target, label, actor)
+    except (fleet_service.FleetError, managers_service.NotYours) as exc:
+        _fail_fleet(exc)
+    leaves = fleet_service.leaves_agents(target, label)
+    itself = fleet_service.stops_itself(target, label, actor)
+    if leaves is not None or itself:
+        if now or leaves is None:
+            _stop_with_its_agents(target, label, actor=actor, force=force)
+            return
+        wrap = project_service.fleet_command("wrap-up", target, label)
+        stop_now = project_service.fleet_command("stop", target, label, "--now")
+        them, kept = (
+            ("what runs", "conversations are kept")
+            if leaves.stopped
+            else ("it and them", "their conversations are kept")
+            if leaves.agents
+            else ("it", "its conversation is kept")
         )
+        if leaves.tasks:
+            kept += ", and its open tasks stay on its board"
+        first = (
+            ""
+            if leaves.stopped
+            else " It quits by itself once it is done."
+            if leaves.wrapping
+            else f" To let it finish first, `{wrap}`."
+        )
+        fail(
+            f"{leaves.said(label)}: nothing was stopped.{first} To stop {them} now, "
+            f"`{stop_now}`: {kept}",
+            error="manager_has_work",
+            ref=label,
+        )
+    try:
+        receipt = fleet_service.stop(target, label, force=force, actor=actor)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     agent = receipt.agent
@@ -1002,6 +1065,108 @@ def stop(
         # longer exists is not a clean stop, whichever command produced it, and
         # a script gating on the code must not read it as one (round 5).
         raise typer.Exit(code=1)
+
+
+def _stop_with_its_agents(target: ProjectInfo, label: str, *, actor: str, force: bool) -> None:
+    """``fleet stop --now`` of one of several managers: it and its running agents."""
+    try:
+        done = fleet_service.stop_manager(target, label, actor=actor, force=force)
+    except fleet_service.FleetError as exc:
+        _fail_fleet(exc)
+    if get_state().json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "stopped": [_stop_json(receipt) for receipt in done.receipts],
+                    "failed": [{"label": one, "detail": why} for one, why in done.failed],
+                    "stops_next": label if done.itself_next else None,
+                    "kept": done.kept,
+                }
+            )
+        )
+    else:
+        console = stdout_console()
+        for receipt in done.receipts:
+            console.print(f"✓ stopped {receipt.agent.label} ({receipt.agent.id})")
+            for line in _stop_notes(receipt, target):
+                console.print(f"  {line}", markup=False)
+        for one, why in done.failed:
+            console.print(f"✗ {one} was not stopped: {why}", markup=False)
+        if done.itself_next:
+            console.print(f"  {label} stops next, once this turn of its is over", markup=False)
+        if done.kept is not None:
+            console.print(f"✗ {done.kept}", markup=False)
+    if (
+        done.failed
+        or done.kept is not None
+        or any(receipt.release_failed for receipt in done.receipts)
+    ):
+        raise typer.Exit(code=1)
+
+
+@app.command("wrap-up")
+def wrap_up(
+    name: Annotated[
+        str | None, typer.Argument(help="The manager; its own name, when it runs this itself.")
+    ] = None,
+    cancel: Annotated[
+        bool, typer.Option("--cancel", help="Take it back: the manager carries on as before.")
+    ] = False,
+    project: ProjectRef = None,
+    as_session: SessionRef = None,
+) -> None:
+    """Tell one of several managers to finish what it has, and quit.
+
+    It takes on nothing new, finishes its tasks and lets its agents finish. Then rlx stops
+    its agents, closes its board and quits it. A person's decision: a manager runs it only
+    when a person asks it to, for itself."""
+    target = _project(project)
+    actor = fleet_service.acting_as(as_session)
+    try:
+        name = name or fleet_service.manager_that_asks(actor)
+        if name is None:
+            fail("name the manager that wraps up", error="no_manager_named")
+        if cancel:
+            back = fleet_service.carry_on(target, name, actor=actor)
+            if get_state().json_output:
+                changed = {"manager": name, "wrapping_up": False, "changed": back.was}
+                typer.echo(json.dumps(changed | {"stopped": list(back.stopped)}))
+                return
+            console = stdout_console()
+            console.print(f"✓ {name} carries on" if back else f"{name} was not wrapping up")
+            if back.said is not None:
+                console.print(f"  {back.said}", markup=False)
+            return
+        done = fleet_service.wrap_up(target, name, actor=actor)
+    except (fleet_service.FleetError, managers_service.NotYours) as exc:
+        _fail_fleet(exc)
+    if get_state().json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "manager": name,
+                    "wrapping_up": True,
+                    "changed": done.begun,
+                    "agents": list(done.agents),
+                    "open_tasks": done.tasks,
+                    "waits": done.waits,
+                    "waits_for": done.waits_for,
+                }
+            )
+        )
+        return
+    console = stdout_console()
+    console.print(f"✓ {name} is wrapping up" + ("" if done.begun else " already"))
+    has = f"{done.tasks} open task{'' if done.tasks == 1 else 's'}"
+    has += f", and running: {', '.join(done.agents)}" if done.agents else ", and no agent running"
+    if done.begun or done.waits_for is None:
+        console.print(f"  it has {has}; it quits by itself once that is done", markup=False)
+    else:
+        console.print(f"  it has {has}; it waits for {done.waits_for}", markup=False)
+    if done.waits is not None:
+        console.print(f"  ⚠ {done.waits}", markup=False)
+    if done.own:
+        console.print(f"  {done.own}", markup=False)
 
 
 def _one_or_every(
@@ -1049,6 +1214,7 @@ def _bulk(
     managers_only: bool,
     acting_session: str | None,
     projects: list[ProjectInfo] | None = None,
+    manager: str | None = None,
 ) -> None:
     """``restart --all`` / ``stop --all``, and ``pause`` / ``resume``:
     :func:`fleet_service.bulk`, printed as it goes.
@@ -1057,7 +1223,8 @@ def _bulk(
     restart shows how far it got; the count follows. Exits 1 when anything failed
     (``BulkReport.ok``), as ``stop`` and ``reap`` do, and 130 when interrupted, with the
     report of how far it got (``--json`` included), as ``shutdown`` does. ``projects`` keeps
-    it to those projects (``pause -P``, ``--group``); ``None`` is every project.
+    it to those projects (``pause -P``, ``--group``); ``None`` is every project. ``manager``
+    is one of several managers of the one project given, with its agents.
     """
     as_json = get_state().json_output
     console = stdout_console()
@@ -1077,6 +1244,7 @@ def _bulk(
             acting_session=acting_session,
             on_receipt=None if as_json else said,
             projects=projects,
+            manager=manager,
         )
     except fleet_service.BulkInterrupted as exc:
         # The operator's Ctrl-C: the agents before it were restarted or stopped, so they
@@ -1103,7 +1271,13 @@ def _emit_bulk(report: fleet_service.BulkReport, console: Console, *, as_json: b
     if report.receipts or report.unread or report.interrupted:
         console.print(report.summary())
     else:
-        who = "manager" if report.managers_only else "agent"
+        who = (
+            f"agent of {report.manager}'s"
+            if report.manager is not None
+            else "manager"
+            if report.managers_only
+            else "agent"
+        )
         how = "is paused" if report.action == "resume" else "is running"
         where = (
             "in any project"
@@ -1146,6 +1320,10 @@ def _emit_bulk(report: fleet_service.BulkReport, console: Console, *, as_json: b
             f"`{project_service.fleet_command('resume', project)}` brings them back",
             markup=False,
         )
+    if report.manager is not None and report.action == "pause" and report.of("done"):
+        project = report.of("done")[0].project
+        resume = project_service.fleet_command("resume", project, "--manager", report.manager)
+        console.print(f"`{resume}` brings them back; the other managers go on", markup=False)
     for receipt in report.copies:
         console.print(f"⏸ {fleet_service.copy_said(receipt)}", markup=False)
     if report.interrupted:
@@ -1249,6 +1427,8 @@ def _bulk_json(report: fleet_service.BulkReport) -> dict[str, object]:
         "ok": report.ok,
         "interrupted": report.interrupted,
     }
+    if report.manager is not None:
+        out["manager"] = report.manager
     if report.action in ("pause", "resume"):
         # The projects whose `fleet-paused` signal it set or cleared, and a resume's that stay
         # paused, with how many agents are still paused there.
@@ -1791,6 +1971,46 @@ def _reap_finished(
         else:
             console.print(f"  kept {v.agent.label}: {v.blocked}", markup=False)
     _say_kept_to(only)
+
+
+@app.command("conversation")
+def show_conversation(
+    ref: Annotated[str, typer.Argument(help="An agent's label, or the id of one of its sessions.")],
+    before: Annotated[
+        int | None,
+        typer.Option("--before", help="The page before this place, as the page after it says."),
+    ] = None,
+    limit: Annotated[
+        int, typer.Option("--limit", "-n", min=1, max=1000, help="How many turns to show.")
+    ] = 40,
+    project: ProjectRef = None,
+) -> None:
+    """An agent's conversation, the newest page first: what was said to it, what it said, and
+    each command it ran as one line. For an agent that takes over a part of another's work.
+
+    Keys and passwords in it are redacted, as `rlx` redacts what leaves the machine."""
+    from aisquare.services import conversation as conversation_service
+    from aisquare.services.team import short_id
+
+    target = _project(project)
+    try:
+        found = conversation_service.read_conversation(target, ref, before=before, limit=limit)
+    except conversation_service.NoConversation as exc:
+        fail(str(exc), error="not_found", ref=ref)
+    page = found.page
+    if get_state().json_output:
+        typer.echo(
+            json.dumps({"session": found.session_id, "label": found.label, **page.page_json()})
+        )
+        return
+    whose = f"{found.label} · " if found.label else ""
+    typer.echo(f"{whose}session {short_id(found.session_id)}, oldest first:\n")
+    typer.echo("\n".join(page.lines) or "(nothing here)")
+    if page.cursor is not None:
+        command = project_service.fleet_command("conversation", target, ref)
+        typer.echo(f"\nThe page before this: {command} --before {page.cursor}")
+    else:
+        typer.echo("\nThis is where it starts.")
 
 
 @app.command("reap")
@@ -2416,6 +2636,14 @@ EveryProject = Annotated[
 PauseManagers = Annotated[
     bool, typer.Option("--managers", help="The managers alone, not their teams.")
 ]
+PauseOneManager = Annotated[
+    str | None,
+    typer.Option(
+        "--manager",
+        help="In a project with several managers: this one and its agents alone.",
+        metavar="NAME",
+    ),
+]
 
 
 def _pause_or_resume(
@@ -2423,12 +2651,21 @@ def _pause_or_resume(
     group: str | None,
     every: bool,
     managers: bool,
+    manager: str | None,
     as_session: str | None,
     *,
     on: bool,
 ) -> None:
     """``fleet pause`` / ``fleet resume``: :func:`fleet_service.bulk`'s ``pause`` or ``resume``
-    over one project, a group's, or every project's (``--all``)."""
+    over one project, a group's, or every project's (``--all``); or over one of several
+    managers of a project, with its agents (``--manager``)."""
+    if manager is not None and (every or managers or group is not None):
+        fail(
+            "--manager is one manager of one project, with its agents: not with --all, --group "
+            "or --managers",
+            error="usage",
+            exit_code=2,
+        )
     if project is not None and group is not None:
         fail("give a project or --group, not both", error="usage", exit_code=2)
     if every and group is not None:
@@ -2437,12 +2674,19 @@ def _pause_or_resume(
     targets: list[ProjectInfo] | None = None
     if not every:
         targets = _group_targets(group) if group is not None else [_project(project)]
-    _refuse_for_all(targets, "pausing" if on else "resuming", as_session)
+    if manager is not None and targets is not None:
+        try:
+            fleet_service.refuse_manager(targets[0], manager, as_session, pausing=on)
+        except (fleet_service.FleetError, managers_service.NotYours) as exc:
+            _fail_fleet(exc)
+    else:
+        _refuse_for_all(targets, "pausing" if on else "resuming", as_session)
     _bulk(
         "pause" if on else "resume",
         managers_only=managers,
         acting_session=as_session,
         projects=targets,
+        manager=manager,
     )
 
 
@@ -2452,14 +2696,18 @@ def pause(
     group: GroupRef = None,
     every: EveryProject = False,
     managers: PauseManagers = False,
+    manager: PauseOneManager = None,
     as_session: SessionRef = None,
 ) -> None:
     """Pause the fleet: set its `fleet-paused` signal, so its manager spawns nothing, and
     exit every running agent of it as `fleet stop` does — keeping each one's label, task
     claim, worktree, account and session for `fleet resume`. An agent that already exited
     is left as it is. `--group` pauses a group's members and its parent, `--all` every
-    project; `--managers` the managers alone. Exits 1 when any agent failed."""
-    _pause_or_resume(project, group, every, managers, as_session, on=True)
+    project; `--managers` the managers alone. Exits 1 when any agent failed.
+
+    With several managers, `--manager NAME` pauses that one and its agents alone: the
+    signal is left as it is, and the others go on."""
+    _pause_or_resume(project, group, every, managers, manager, as_session, on=True)
 
 
 @app.command("resume")
@@ -2468,14 +2716,15 @@ def resume(
     group: GroupRef = None,
     every: EveryProject = False,
     managers: PauseManagers = False,
+    manager: PauseOneManager = None,
     as_session: SessionRef = None,
 ) -> None:
     """Resume a paused fleet: clear its `fleet-paused` signal and start again exactly the
     agents `fleet pause` stopped, each under its label with its session resumed, as `fleet
     restart` does; an agent that exited without a pause stays 💤. `--group` and `--all` as
-    for `pause`; `--managers` the managers alone. Running it twice does nothing the second
-    time."""
-    _pause_or_resume(project, group, every, managers, as_session, on=False)
+    for `pause`; `--managers` the managers alone, and `--manager NAME` one of several with
+    its agents. Running it twice does nothing the second time."""
+    _pause_or_resume(project, group, every, managers, manager, as_session, on=False)
 
 
 def not_interactive_reason() -> str | None:
