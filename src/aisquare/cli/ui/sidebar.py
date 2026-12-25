@@ -1931,6 +1931,8 @@ class AgentRow(Activatable):
         self.seat: str | None = None
         """The manager whose agent it is, in a project of several (``ui.managers``)."""
         self.part: RailPart | None = None
+        self._stands = (False, True)
+        """Whether it has a line, and is shown: as :meth:`place` last set them."""
         """Its place on that manager's rail; ``None`` draws no rail and no room for one."""
         self.seat_index = 0
         self.lit = False
@@ -1965,8 +1967,11 @@ class AgentRow(Activatable):
         self.seat_index = next((i for i, seat in enumerate(seats) if seat.id == place.seat), 0)
         seat = seat_of(seats, place.status)  # the last one that wraps up has no group
         self.word = WRAPPING_UP if seat is not None and seat.wrapping_up else None
-        self.set_class(self.part is not None, "-railed")
-        self.display = place.shown
+        stands = (self.part is not None, place.shown)
+        if stands != self._stands:  # asked of every row in every frame that changed a word
+            self._stands = stands
+            self.set_class(self.part is not None, "-railed")
+            self.display = place.shown
 
     @property
     def folds(self) -> bool:
