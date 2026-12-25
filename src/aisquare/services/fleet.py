@@ -13685,12 +13685,20 @@ _MANAGER_STARTING = timedelta(seconds=60)
 takes what it is told (the phone's ``remote_needs._NEEDS_STARTING``)."""
 
 
-def _taking_manager(statuses: Sequence[FleetAgentStatus], now: datetime) -> FleetAgent | None:
+def _taking_manager(
+    statuses: Sequence[FleetAgentStatus], now: datetime, of: str | None = None
+) -> FleetAgent | None:
     """The ``manager`` that takes what the fleet wakes it for (an agent's exit above all):
     the label's newest live row, in none of :data:`_NOT_TAKING`, on a board session not
-    ended or younger than :data:`_MANAGER_STARTING` (``remote_needs._needs_nudged``)."""
+    ended or younger than :data:`_MANAGER_STARTING` (``remote_needs._needs_nudged``). Of
+    several (MM1), the one called ``of``, whose agent it is: what that one is not there to
+    read wakes no other."""
     seats = [
-        status for status in statuses if status.agent.is_manager and status.agent.ended_at is None
+        status
+        for status in statuses
+        if status.agent.is_manager
+        and status.agent.ended_at is None
+        and (of is None or status.agent.manager == of)
     ]
     if not seats:
         return None
@@ -13714,19 +13722,18 @@ def _with_session_failures(
     - ``turn_failed`` (RA3): a row that derives ``waiting`` on a session that reads it, whose
       turn ended on an API error with no hook since (``_Listing.failed_turns``).
     - ``not_restarted`` (RA6): an ended row a hand-over could not replace
-      (``_Listing.not_restarted``), unless a live manager on its board takes it: the fleet
-      woke that manager for it (:func:`_abandon_handover`), but no manager takes another on:
-      that one's own row is flagged either way. Then a row the live listing kept
+      (``_Listing.not_restarted``), unless a live manager on its board takes it, its own of
+      several: the fleet woke that manager for it (:func:`_abandon_handover`). No manager
+      takes another on: that one's own row is flagged either way. Then a row the live listing kept
       for this alone (``only_needed``) leaves it, as before RA6; any other stays, unflagged.
       The phone flags the same rows (``crashed``), on the same rule.
     """
-    taking = _taking_manager(statuses, now)
-    hears = _board_of_row(taking) if taking is not None else None
     flagged: list[FleetAgentStatus] = []
     for status in statuses:
         agent, session = status.agent, status.session
         if agent.id in listing.not_restarted and agent.ended_at is not None:
-            if agent.is_manager or _board_of_row(agent) != hears:
+            taking = None if agent.is_manager else _taking_manager(statuses, now, agent.manager)
+            if taking is None or _board_of_row(agent) != _board_of_row(taking):
                 status = status.model_copy(update={"not_restarted": True})
             elif agent.id in only_needed:
                 continue

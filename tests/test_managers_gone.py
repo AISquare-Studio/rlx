@@ -247,6 +247,51 @@ def test_one_whose_replacement_did_not_start_has_its_line_for_good(
     assert _over(_read(pair), [pair.docs]) == ({} if listed else {pair.docs.id: False})
 
 
+@pytest.mark.parametrize("how", ["restart", "switch"])
+@pytest.mark.parametrize(
+    ("down", "needs_you", "woken"),
+    [
+        ((), False, ["docs"]),
+        (("manager",), False, ["docs"]),
+        (("docs",), True, []),
+        (("docs", "manager"), True, []),
+    ],
+    ids=["both up", "the other down", "its own down", "both down"],
+)
+def test_an_agent_that_did_not_restart_is_its_own_managers_to_hear_of(
+    down: tuple[str, ...], needs_you: bool, woken: list[str], how: str, pair: Pair
+) -> None:
+    """Where that one is down it is said to the person: another that runs takes nothing of it."""
+    for name in down:
+        fleet_service.stop(pair.project, name)
+    pair.tmux.typed.clear()
+    _not_replaced(pair, "coder-2", how)
+    said = [need.said for need in agent_needs(fleet_service.list_agents(pair.project))]
+    assert said == (["coder-2 didn't restart: open it to restart it"] if needs_you else [])
+    assert pair.nudged() == woken
+    with store_session() as store:
+        [line] = [
+            event
+            for event in store.recent_events(pair.project.id, limit=10)
+            if event.kind == "agent_exited" and event.text.startswith("coder-2 ")
+        ]
+    assert line.manager == "docs" and line.text.endswith(fleet_service.HANDOVER_FAILED)
+
+
+def test_an_agent_of_no_managers_that_did_not_restart_is_any_ones_to_hear_of(pair: Pair) -> None:
+    row = pair.now()["coder-2"]
+    with store_session() as store:
+        store._conn.execute(  # type: ignore[attr-defined]
+            "UPDATE fleet_agent SET manager = NULL WHERE id = ?", (row.id,)
+        )
+        store._conn.commit()  # type: ignore[attr-defined]
+    fleet_service.stop(pair.project, "docs")
+    pair.tmux.typed.clear()
+    _not_replaced(pair, "coder-2", "restart")
+    assert agent_needs(fleet_service.list_agents(pair.project)) == []
+    assert pair.nudged() == ["manager"]
+
+
 def test_a_projects_only_manager_that_did_not_restart_has_no_row_as_ever(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:

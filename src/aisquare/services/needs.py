@@ -30,7 +30,8 @@ only when rlx itself failed and a person has to act; waiting is never a need. Th
 - ``not_restarted``: an agent a hand-over stopped and whose replacement did not start, with
   no live manager to take it (RA6, ``FleetAgentStatus.not_restarted``): its ended row stays in
   the listing while it needs the person, so Restart has a row. It clears when a row of its
-  label starts again, its task closes, or an hour after its end.
+  label starts again, its task closes, or an hour after its end. Of several managers it is the
+  agent's own that takes it, and one of them that did not start again is one too, for a day.
 - ``killed_again`` (PK1): an agent a signal from outside rlx ended again within 10 minutes of
   rlx bringing it back (``FleetAgentStatus.killed_again``, ``services.revive``): left for the
   person, its row where *Restart (resume)* is. The first such death raises nothing while rlx
