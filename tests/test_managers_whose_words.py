@@ -8,20 +8,25 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from aisquare.cli.ui.views.captain import WHAT_IS_UP, _send_whats_up
+from aisquare.cli.ui.views.captain import WHAT_IS_UP, _send_line, _send_whats_up
 from aisquare.cli.ui.views.doctor import ask_text
-from aisquare.core import prompt_origin
-from aisquare.core.store import store_session
-from aisquare.models import CheckStatus, DoctorCheck, FleetAgent
+from aisquare.core import paths, prompt_origin
+from aisquare.core.agent_adapters.claude_transcript import ClaudeTranscript
+from aisquare.core.agent_adapters.transcripts import Prompted
+from aisquare.core.store import PROMPTS, store_session
+from aisquare.models import CheckStatus, DoctorCheck, FleetAgent, TurnMetric
 from aisquare.services import come_back, delivery, hooks, managers, quit_choices, remote_actions
 from aisquare.services import fleet as fleet_service
+from aisquare.services import metrics as metrics_service
 from aisquare.services import team as team_service
-from aisquare.services.captain import actions, brain
+from aisquare.services.captain import actions, brain, voice
 from aisquare.services.captain import state as captain_state
+from tests.claude_talk import By, fires, started, taken_in, writes
 from tests.test_managers_add import _run, _starts_at_once
 from tests.test_managers_fleet import (
     Pair,
@@ -67,10 +72,27 @@ def _in_its_window(row: FleetAgent) -> Iterator[None]:
         yield
 
 
-def _submits(row: FleetAgent, text: str) -> None:
-    """``row``'s agent takes ``text`` as its prompt, and its hook says so to rlx."""
+def _talk(row: FleetAgent) -> Path:
+    """The transcript of ``row``'s session."""
+    return paths.run_dir() / "talks" / f"{row.session_id}.jsonl"
+
+
+def _submits(row: FleetAgent, text: str, by: By = "typed", *, joins: bool = False) -> None:
+    """``row``'s agent takes ``text`` as its prompt, and its hook says so to rlx, before Claude
+    Code writes it down: as one that begins a turn, or that a running one takes in (``joins``).
+    ``by`` is what it says of a prompt nothing marked: rlx types as a person does."""
+    talk, now = _talk(row), datetime.now(tz=UTC)
+    if by == "schedule":
+        writes(talk, fires(text, now))
     with _in_its_window(row):
-        hooks.prompt_submitted(text, row.cwd, session_id=row.session_id)
+        hooks.prompt_submitted(text, row.cwd, session_id=row.session_id, transcript_path=str(talk))
+    writes(talk, (taken_in if joins else started)(text, by, now))
+
+
+def _stops(row: FleetAgent) -> None:
+    """``row``'s turn ends."""
+    with _in_its_window(row):
+        hooks.turn_stopped(row.cwd, session_id=row.session_id, last_message="Done.")
 
 
 def _first_line(row: FleetAgent) -> str:
@@ -236,6 +258,40 @@ def test_a_prompt_among_the_agents_own_arguments_is_theirs_once(
     assert not _may(docs)
 
 
+def test_a_prompt_of_one_word_is_no_new_one_on_a_restart(pair: Pair, tmp_path: Path) -> None:
+    fleet_service.stop(pair.project, "docs")
+    code, said = _as(
+        pair, "a person", "fleet", "spawn", "manager", "--label", "docs", "--", "continue"
+    )
+    assert code == 0, said
+    docs = _at_rest(pair.now()["docs"], pair.tmux)
+    _submits(docs, "continue")
+    assert _may(docs)
+    _resumed(pair, "docs", tmp_path)
+    docs = _at_rest(pair.now()["docs"], pair.tmux)
+    _submits(docs, "continue")
+    assert not _may(docs)
+
+
+@pytest.mark.parametrize("args", [("--add-dir", "docs"), ("--add-dir", "."), ("--model", "opus")])
+def test_a_word_among_its_arguments_does_not_make_rlxs_line_theirs(
+    args: tuple[str, ...], pair: Pair
+) -> None:
+    fleet_service.stop(pair.project, "docs")
+    work = "docs. It runs on opus, too"
+    code, said = _as(
+        pair, "a person", "fleet", "spawn", "manager", "--label", "api", "--work", work, "--", *args
+    )
+    assert code == 0, said
+    api = _at_rest(pair.now()["api"], pair.tmux)
+    line = _first_line(api)
+    assert args[1] in line
+    _submits(api, line)
+    assert not _may(api)
+    _submits(api, args[1])
+    assert _may(api), "typed, it is a person's answer"
+
+
 @pytest.mark.parametrize("text", [ASKED, LONG])
 @pytest.mark.parametrize("folds", [False, True])
 @pytest.mark.parametrize(("who", "may"), [("a person", True), ("coder-2", False)])
@@ -295,18 +351,169 @@ def _news(pair: Pair) -> str:
     return _typed_into(pair, pair.docs)
 
 
-def _from_another_session(pair: Pair) -> str:
-    return f'<cross-session-message from="api">\n{ASKED}\n</cross-session-message>'
+ANOTHERS = f'<cross-session-message from="api">\n{ASKED}\n</cross-session-message>'
+NOTICE = "<task-notification>\nthe build is done\n</task-notification>"
 
 
-def _task_notice(pair: Pair) -> str:
-    return "<task-notification>\nthe build is done\n</task-notification>"
-
-
-@pytest.mark.parametrize("written", [_doctor, _persona, _news, _from_another_session, _task_notice])
+@pytest.mark.parametrize("written", [_doctor, _persona, _news])
 def test_what_no_person_wrote_is_no_persons(written: Callable[[Pair], str], pair: Pair) -> None:
     _submits(pair.docs, written(pair))
     assert not _may(pair.docs)
+
+
+@pytest.mark.parametrize(
+    ("text", "by"), [(ANOTHERS, "peer"), (NOTICE, "notice"), (ASKED, "schedule"), (ASKED, "peer")]
+)
+def test_what_claude_code_hands_on_is_no_persons(text: str, by: By, pair: Pair) -> None:
+    """Another session's message, its own notice, and its own schedule, whose prompt is the very
+    words that were once typed."""
+    _submits(pair.docs, text, by)
+    assert not _may(pair.docs)
+    _stops(pair.docs)
+    _submits(pair.docs, ASKED)
+    assert _may(pair.docs), "the same words, typed"
+
+
+def test_a_schedule_adds_no_manager(pair: Pair) -> None:
+    _submits(pair.docs, ASKED, "schedule")
+    code, said = _as(
+        pair, "docs", "fleet", "spawn", "manager", "--label", "api", "--work", "the API"
+    )
+    assert code != 0 and "a person's decision" in said, said
+
+
+def test_one_whose_transcript_cannot_be_read_is_no_persons(pair: Pair) -> None:
+    _submits(pair.docs, ASKED)
+    _talk(pair.docs).unlink()
+    assert not _may(pair.docs)
+
+
+def test_an_older_claude_code_does_not_say_who_typed_and_a_person_did(pair: Pair) -> None:
+    _submits(pair.docs, ASKED, "older")
+    assert _may(pair.docs)
+
+
+@pytest.mark.parametrize(
+    ("agent", "kind", "may"),
+    [
+        ("kimi", "user", True),
+        ("kimi", "cron_job", False),
+        ("kimi", "cron_missed", False),
+        ("codex", "", True),
+        ("no-agent-of-ours", "", False),
+    ],
+)
+def test_each_agent_is_asked_as_it_can_answer(agent: str, kind: str, may: bool, pair: Pair) -> None:
+    talk = _talk(pair.docs)
+    _submits(pair.docs, ASKED)
+    talk.unlink()
+    now = int(datetime.now(tz=UTC).timestamp() * 1000)
+    said = {"input": [{"type": "text", "text": ASKED}], "origin": {"kind": kind}}
+    writes(talk, {"type": "turn.prompt", "agentId": "main", "time": now, **said})
+    with store_session() as store:
+        store._conn.execute(  # type: ignore[attr-defined]
+            "UPDATE team_session SET agent = ? WHERE id = ?", (agent, pair.docs.session_id)
+        )
+        store._conn.commit()  # type: ignore[attr-defined]
+    assert _may(pair.docs) is may
+
+
+def test_the_hook_does_not_open_the_transcript(pair: Pair, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It grows to hundreds of megabytes, the agent waits for the hook, and the prompt is not in
+    it yet."""
+    asked: list[object] = []
+
+    def who_typed(*args: object) -> Prompted:
+        asked.append(args)
+        return Prompted(True)
+
+    monkeypatch.setattr(ClaudeTranscript, "who_typed", who_typed)
+    _submits(pair.docs, ASKED)
+    assert asked == []
+    assert _may(pair.docs) and len(asked) == 1
+
+
+# --- in the middle of a turn --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tell", [False, True])
+def test_what_a_persons_turn_takes_in_leaves_it_theirs(tell: bool, pair: Pair) -> None:
+    """A background task that ends, another session's message and another agent's line, in the
+    turn that they asked for."""
+    if tell:
+        code, said = _as(pair, "a person", "fleet", "tell", "docs", ASKED)
+        assert code == 0, said
+    _submits(pair.docs, ASKED)
+    for text, by in ((NOTICE, "notice"), (ANOTHERS, "peer"), ("the build is green", "peer")):
+        _submits(pair.docs, text, by, joins=True)  # type: ignore[arg-type]
+        assert _may(pair.docs), text
+    _stops(pair.docs)
+    assert not _may(pair.docs), "over"
+    _submits(pair.docs, NOTICE, "notice", joins=True)
+    assert not _may(pair.docs), "what comes later does not bring it back"
+
+
+@pytest.mark.parametrize("by", ["notice", "peer", "schedule"])
+def test_the_turn_it_begins_is_not_theirs(by: By, pair: Pair) -> None:
+    """After an Esc, too, which tells rlx of no end."""
+    _submits(pair.docs, ASKED)
+    _submits(pair.docs, NOTICE if by == "notice" else "the build is green", by)
+    assert not _may(pair.docs)
+    _submits(pair.docs, NOTICE, "notice", joins=True)
+    assert not _may(pair.docs)
+
+
+def test_a_stop_that_keeps_it_going_ends_what_they_asked(pair: Pair) -> None:
+    """The board's news goes on with the turn in rlx's words, and what it takes in after that
+    was not in the turn they asked for."""
+    _submits(pair.docs, ASKED)
+    _submits(pair.docs, NOTICE, "notice", joins=True)
+    metrics_service.open_turn(
+        TurnMetric(
+            trace_id="trc_goes_on",
+            session_id=pair.docs.session_id,
+            project_id=pair.project.id,
+            started_at=datetime.now(tz=UTC),
+            arm="baseline",
+            client_reason="disabled",
+            origin=prompt_origin.AGENT_CONTINUATION,
+        )
+    )
+    assert not _may(pair.docs)
+    _submits(pair.docs, NOTICE, "notice", joins=True)
+    assert not _may(pair.docs)
+
+
+def test_what_a_person_writes_into_a_running_turn_makes_it_theirs(pair: Pair) -> None:
+    _submits(pair.docs, _news(pair))
+    assert not _may(pair.docs)
+    _submits(pair.docs, ASKED, joins=True)
+    assert _may(pair.docs)
+
+
+def test_no_more_is_kept_than_it_takes(pair: Pair) -> None:
+    """An agent no person writes to costs a read, and a talk that goes on no more than so much."""
+
+    def kept() -> str | None:
+        with store_session() as store:
+            return store.get_meta(PROMPTS + (pair.docs.session_id or ""))
+
+    _submits(pair.docs, NOTICE, "notice")
+    assert kept() is None
+    _submits(pair.docs, ASKED)
+    for _ in range(managers.PROMPTS_KEPT - 1):
+        _submits(pair.docs, NOTICE, "notice", joins=True)
+    assert _may(pair.docs)
+    assert len(kept() or "") < 4000
+    for _ in range(2):
+        _submits(pair.docs, NOTICE, "notice", joins=True)
+    was = kept()
+    assert was is not None and len(was) < 300, "what they wrote last, for what it answers"
+    assert not _may(pair.docs), "one that is not kept may have begun a turn"
+    _submits(pair.docs, NOTICE, "notice", joins=True)
+    assert kept() == was
+    _submits(pair.docs, ASKED)
+    assert _may(pair.docs)
 
 
 def test_the_next_turn_is_no_persons_any_more(pair: Pair) -> None:
@@ -363,18 +570,21 @@ def _no_turn(captain: FleetAgent) -> None:
 
 def _over(captain: FleetAgent) -> None:
     _submits(captain, "good morning")
-    with _in_its_window(captain):
-        hooks.turn_stopped(captain.cwd, session_id=captain.session_id, last_message="Yes?")
+    _stops(captain)
 
 
 def _by_a_notice(captain: FleetAgent) -> None:
     _over(captain)
-    _submits(captain, "<task-notification>\nthe build is done\n</task-notification>")
+    _submits(captain, NOTICE, "notice")
+
+
+def _by_its_schedule(captain: FleetAgent) -> None:
+    _submits(captain, "good morning", "schedule")
 
 
 @pytest.mark.needs_captain
 @pytest.mark.parametrize("how", ["tell", "paste"])
-@pytest.mark.parametrize("turn", [_no_turn, _over, _by_a_notice])
+@pytest.mark.parametrize("turn", [_no_turn, _over, _by_a_notice, _by_its_schedule])
 def test_what_the_captain_says_of_itself_is_its_own(
     turn: Callable[[FleetAgent], None], how: str, captain: FleetAgent, pair: Pair
 ) -> None:
@@ -383,15 +593,57 @@ def test_what_the_captain_says_of_itself_is_its_own(
     assert not _may(pair.docs)
 
 
+def _said_to(captain: FleetAgent, pair: Pair) -> None:
+    """The line that was typed at the captain's prompt, submitted."""
+    _submits(captain, _typed_into(pair, captain))
+    pair.tmux.typed.clear()
+
+
 @pytest.mark.needs_captain
-def test_whats_up_is_a_press_and_not_the_owners_words(
-    captain: FleetAgent, pair: Pair, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(brain, "send", lambda text: None)
+def test_whats_up_is_a_press_and_not_the_owners_words(captain: FleetAgent, pair: Pair) -> None:
     _send_whats_up()
-    began = prompt_origin.began_by(WHAT_IS_UP)
-    assert began == (prompt_origin.HUMAN_TYPED, False)
+    assert prompt_origin.began_by(WHAT_IS_UP) == ("human:tell", False)
+    pair.tmux.typed.clear()
     _send_whats_up()
-    _submits(captain, WHAT_IS_UP)
+    _said_to(captain, pair)
     _submits(pair.docs, _captain_does(pair, captain, "tell", ASKED))
     assert not _may(pair.docs)
+
+
+def _in_the_app(pair: Pair, who: str) -> None:
+    _send_line(ASKED)
+
+
+def _at_a_shell(pair: Pair, who: str) -> None:
+    _, said = _as(pair, who, "captain", "say", ASKED)
+    assert "Hello." in said, said
+
+
+def _by_voice(pair: Pair, who: str) -> None:
+    voice.deliver_to_captain(ASKED)
+
+
+@pytest.mark.needs_captain
+@pytest.mark.parametrize(
+    ("door", "who", "theirs"),
+    [
+        (_in_the_app, "a person", True),
+        (_at_a_shell, "a person", True),
+        (_at_a_shell, "coder-2", False),
+        (_by_voice, "a person", True),
+    ],
+)
+def test_the_captain_is_told_whose_line_it_gets(
+    door: Callable[[Pair, str], None],
+    who: str,
+    theirs: bool,
+    captain: FleetAgent,
+    pair: Pair,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An agent can say something to it as well as the owner."""
+    monkeypatch.setattr(brain, "_await_reply", lambda *_: brain.Reply("Hello."))
+    door(pair, who)
+    _said_to(captain, pair)
+    _submits(pair.docs, _captain_does(pair, captain, "tell", "add it"))
+    assert _may(pair.docs) is theirs

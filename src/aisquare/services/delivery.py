@@ -153,16 +153,23 @@ def _dropped(char: str) -> bool:
     return char.isspace() or unicodedata.category(char) in _UNSEEN
 
 
-def paste(server: TmuxServer, pane_id: str, text: str, *, agent: str | None) -> None:
+def paste(
+    server: TmuxServer, pane_id: str, text: str, *, agent: str | None, marked: bool = False
+) -> None:
     """Paste ``text`` into ``pane_id``, where ``agent`` runs as its launch record says (``None``:
     no agent's, as a pane the fleet did not start): the one step every message the fleet,
     the remote and the captain type into an agent goes through, and the one place
     :func:`typed_command` is enforced. A line the agent takes as its own command raises
     :class:`TypedCommand` before tmux is asked anything (a guard holds every other paste out
-    of ``services``: ``tests/test_one_paste_types_every_message.py``)."""
+    of ``services``: ``tests/test_one_paste_types_every_message.py``).
+
+    It leaves the text's marker, a ``tell`` of this process's sender, unless its caller has
+    (``marked``): a text rlx typed that said nothing of it would read as the person's typing."""
     refused = typed_command(agent, text)
     if refused is not None:
         raise TypedCommand(refused)
+    if not marked:
+        prompt_origin.mark_origin(text, prompt_origin.TELL)
     server.paste(pane_id, text)
 
 
@@ -669,7 +676,10 @@ def deliver_typed(
     pasted = (
         PaneWrite("yes", what)
         if waiting
-        else pane_write(what, lambda: paste(server, pane_id, text, agent=agent))
+        else pane_write(
+            what,
+            lambda: paste(server, pane_id, text, agent=agent, marked=origin is not None),
+        )
     )
     if pasted.typed != "yes":
         if pasted.typed == "no":
@@ -1185,7 +1195,9 @@ def type_then_enter(
     """
     _refuse_a_command(agent, text)
     marker = prompt_origin.mark_origin(text, origin) if origin is not None else None
-    pasted = pane_write(what, lambda: paste(server, pane_id, text, agent=agent))
+    pasted = pane_write(
+        what, lambda: paste(server, pane_id, text, agent=agent, marked=origin is not None)
+    )
     if pasted.typed != "yes":
         if pasted.typed == "no":
             prompt_origin.unmark_origin(marker)

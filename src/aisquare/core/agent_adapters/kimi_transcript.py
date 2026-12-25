@@ -68,7 +68,10 @@ from aisquare.core.agent_adapters.transcripts import (
     TAIL_RECORDS,
     YOU,
     PendingTool,
+    Prompted,
+    PromptLine,
     TranscriptTail,
+    asked_at,
     dim_note,
     first_question,
     head_records,
@@ -243,6 +246,19 @@ _NOTICES = frozenset({"task", "cron_job", "cron_missed"})
 """The origins of a turn Kimi opens on its own news (``startsNewTurn`` in 2.9.0): a background
 task's end, a scheduled job's run or one it missed; an outcome's ``notice``, as Claude Code's
 ``<task-notification>`` is."""
+
+
+_SCHEDULES = frozenset({"cron_job", "cron_missed"})
+"""Those of them that say the prompt's words are a schedule's."""
+
+
+def _prompt_line(raw: bytes) -> PromptLine | None:
+    """A line as ``transcripts.asked_at`` asks for it: a prompt of the session's own agent."""
+    record = parse(raw) if PROMPT.encode() in raw else None
+    if record is None or record.get("type") != PROMPT or not _main(record):
+        return None
+    theirs = _origin(record).get("kind") not in _SCHEDULES
+    return PromptLine(record_time(record), _texts(record.get("input")), Prompted(theirs, True))
 
 
 def _main(record: Mapping[str, Any]) -> bool:
@@ -490,6 +506,15 @@ class KimiTranscript:
 
     def activity_since(self, file: Path, offset: int) -> bool:
         return _turn_begun(file, offset)
+
+    def who_typed(
+        self, file: Path | None, said: Callable[[str], bool], at: datetime, size: int | None
+    ) -> Prompted:
+        """A person, unless the journal says that its schedule wrote the prompt (``cron_job``,
+        ``cron_missed``: read from 2.9.0's code, not measured, so nothing else is held against
+        a prompt, nor a journal that cannot be read)."""
+        asked = asked_at(file, size, at, said, _prompt_line) if file is not None else None
+        return (asked.prompted if asked is not None else None) or Prompted(True)
 
     def turns(self, file: Path, state: str | None, day_of: Callable[[str], str]) -> TurnsScan:
         from aisquare.core.agent_adapters import kimi_usage

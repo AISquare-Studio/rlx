@@ -47,7 +47,11 @@ manager, answer one's question) asks for the words, never for the origin. They a
 they come in: each door a person writes at says so for that text (:func:`persons_words`), its
 marker keeps it (``theirs``), and :func:`began_by` says it of the turn. A text that no door
 spoke for is not theirs, whoever ran the command: rlx's own first line, a persona's briefing,
-a press that has rlx write to an agent, an agent's tell.
+a press that has rlx write to an agent, an agent's tell. Every text rlx types leaves a marker
+(``services.delivery.paste``), so one with none was typed at the agent's own prompt, or written
+by the agent itself: its schedule's, another session's. Which of the two, its transcript says
+(``AgentTranscript.who_typed``), and it is asked where it matters, never in a hook. The table of
+all the ways in, with whose word each is: ``tests/test_doors_to_an_agent.py``.
 
 Nothing here raises: a marker that cannot be written or read costs the record (the turn reads
 ``human:typed``), never the write or the turn.
@@ -145,7 +149,7 @@ a recorded prompt.)"""
 
 _FLEET_AGENT_ENV = "AISQUARE_FLEET_AGENT"
 _SENDER: ContextVar[str | None] = ContextVar("prompt_origin_sender", default=None)
-_WORDS: ContextVar[tuple[str, ...]] = ContextVar("prompt_origin_words", default=())
+_WORDS: ContextVar[tuple[tuple[str, ...], ...]] = ContextVar("prompt_origin_words", default=())
 _WRITES = itertools.count()
 
 
@@ -266,20 +270,43 @@ def sent_by(by: str) -> Iterator[None]:
 @contextlib.contextmanager
 def persons_words(*texts: str | None) -> Iterator[None]:
     """A person wrote ``texts``, and they come in here: a prompt or a note written inside that is
-    one of them is theirs (:func:`are_persons`), and so is an agent's first message that holds
-    one. Nothing else written inside is."""
-    token = _WORDS.set(tuple(said for text in texts if text and (said := _said(text))))
+    one of them is theirs (:func:`are_persons`), and so is an agent's first message with one of
+    them as a paragraph of its own. Nothing else written inside is."""
+    token = _WORDS.set(tuple(said for text in texts if text and (said := _paragraphs(text))))
     try:
         yield
     finally:
         _WORDS.reset(token)
 
 
+_BLANK_LINE = re.compile(r"\n[^\S\n]*\n")
+
+
+def _paragraphs(text: str) -> tuple[str, ...]:
+    """The paragraphs of ``text`` with a word in them, each as :func:`_said` compares it."""
+    return tuple(said for part in _BLANK_LINE.split(text) if (said := _said(part)))
+
+
 def are_persons(text: str, *, or_holds: bool = False) -> bool:
-    """Whether ``text`` is what a person wrote (:func:`persons_words`); with ``or_holds``, or
-    has it in it."""
-    said = _said(text)
-    return any(words == said or (or_holds and words in said) for words in _WORDS.get())
+    """Whether ``text`` is what a person wrote (:func:`persons_words`); with ``or_holds``, or has
+    all of it as paragraphs of its own, as an agent's first message has the prompt it was given
+    (a word of it somewhere in another sentence is not it: ``docs``, of ``--add-dir docs``)."""
+    said = _paragraphs(text)
+    return any(
+        " ".join(words) == " ".join(said)
+        or (
+            or_holds
+            and any(said[at : at + len(words)] == words for at in range(len(said) - len(words) + 1))
+        )
+        for words in _WORDS.get()
+    )
+
+
+def now_part_of(words: str, text: str) -> None:
+    """rlx wrote ``words`` into ``text``, a line of its own: where they are a person's, so is that
+    line, for as long as the door they came in by is open (:func:`persons_words`)."""
+    if are_persons(words):
+        _WORDS.set((*_WORDS.get(), _paragraphs(text)))
 
 
 def mark_origin(

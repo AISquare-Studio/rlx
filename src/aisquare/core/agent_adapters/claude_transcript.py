@@ -38,7 +38,10 @@ from aisquare.core.agent_adapters.transcripts import (
     TAIL_RECORDS,
     YOU,
     PendingTool,
+    Prompted,
+    PromptLine,
     TranscriptTail,
+    asked_at,
     dim_note,
     first_question,
     head_records,
@@ -240,6 +243,22 @@ class ClaudeTranscript:
 
         return transcripts.activity_since(file, offset)
 
+    def who_typed(
+        self, file: Path | None, said: Callable[[str], bool], at: datetime, size: int | None
+    ) -> Prompted:
+        """As the prompt's own record says (:func:`_who_began`). One that does not say, of a
+        Claude Code older than those fields, is a person's, unless its schedule had just fired
+        with those words. Where the file cannot be read, or says it of every prompt but this
+        one, it cannot be told."""
+        asked = asked_at(file, size, at, said, _prompt_line) if file is not None else None
+        if asked is None:
+            return Prompted(None)
+        its = asked.prompted or Prompted(None)
+        if its.by_a_person is not None:
+            return its
+        by = False if asked.fired else None if asked.says else True
+        return Prompted(by, its.opened_a_turn)
+
     def turns(self, file: Path, state: str | None, day_of: Callable[[str], str]) -> TurnsScan:
         """Main's ``scan_turns``, moved to :mod:`claude_usage`."""
         from aisquare.core.agent_adapters import claude_usage
@@ -260,6 +279,73 @@ class ClaudeTranscript:
         """Main's ``services.transcript_facts`` reader, moved (:func:`read_fact_lines`); a
         file under ``<session>/subagents/`` is a subagent's."""
         return read_fact_lines(file, start)
+
+
+_MAY_BE_A_PROMPT = (b'"user"', b'"queued_command"', b'"scheduled_task_fire"')
+_A_RESULT = re.compile(rb'"type"\s*:\s*"tool_result"')
+_BEGAN_BY = re.compile(rb'"turnOrigin"\s*:\s*"([^"\\]*)"')
+_WRITTEN_AT = re.compile(rb'"timestamp"\s*:\s*"([^"\\]*)"')
+"""Keys of a line too long to parse, a prompt with a picture in it: the quotes in a prompt's own
+words are escaped, so no words of its match them."""
+
+
+def _prompt_line(raw: bytes) -> PromptLine | None:
+    """A line as ``transcripts.asked_at`` asks for it (Claude Code 2.1.358, measured): a prompt
+    that began a turn is a ``user`` record, one that a running turn took in is a
+    ``queued_command`` attachment, and a schedule that fires is a record of its own, written
+    before the prompt it starts."""
+    if not any(mark in raw for mark in _MAY_BE_A_PROMPT) or _A_RESULT.search(raw):
+        return None
+    says = _BEGAN_BY.search(raw)
+    if len(raw) > MAX_LINE:
+        when = _WRITTEN_AT.search(raw)
+        stamp = {"timestamp": when.group(1).decode("ascii", "replace")} if when else {}
+        by = says.group(1) == b"human" if says else None
+        return PromptLine(record_time(stamp), None, Prompted(by, True), says=says is not None)
+    record = parse_line(raw)
+    if record is None:
+        return None
+    at = record_time(record)
+    taken = record.get("attachment")
+    if isinstance(taken, dict) and taken.get("type") == "queued_command":
+        words = _blocks_text(taken.get("prompt"))
+        by = _who_began({**record, **taken}) is not False  # one that says nothing was typed
+        return PromptLine(at, words, Prompted(by, False), says=says is not None)
+    if record.get("subtype") == "scheduled_task_fire":
+        return PromptLine(at, _string(record.get("prompt")), fires=True, says=says is not None)
+    began = _who_began(record)
+    if (
+        record.get("type") != "user"
+        or record.get("isSidechain") is True
+        or record.get("isCompactSummary") is True
+        or (record.get("isMeta") is True and began is None)
+    ):
+        return PromptLine(at, says=says is not None)
+    words = _user_words(record)
+    if words is not None and words.startswith(INTERRUPTED_MARKER):
+        return PromptLine(at, says=says is not None)
+    return PromptLine(at, words, Prompted(began, True), says=says is not None)
+
+
+def _who_began(record: Mapping[str, Any]) -> bool | None:
+    """Whether a person did, by the first of its fields that says: ``turnOrigin`` (``human``,
+    ``scheduled``, ``peer``, ``task_notification``), its ``origin``'s kind, a schedule's id, its
+    ``promptSource`` (``typed``, or ``system``). Any other word is no person's: a way to start a
+    turn that nobody has looked at. ``None`` where none of them is there."""
+    origin = record.get("origin")
+    if isinstance(began := record.get("turnOrigin"), str):
+        return began == "human"
+    if isinstance(origin, dict) and origin.get("kind") is not None:
+        return bool(origin["kind"] == "human")
+    if record.get("scheduledTaskId") or record.get("scheduledFireId"):
+        return False
+    source = record.get("promptSource")
+    return source == "typed" if isinstance(source, str) else None
+
+
+def _blocks_text(content: object) -> str | None:
+    """The words of a prompt, a string or blocks of it (:func:`_user_words`)."""
+    return _user_words({"message": {"content": content}})
 
 
 def _typed(entry: dict[str, Any]) -> str | None:

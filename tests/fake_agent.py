@@ -26,6 +26,7 @@ from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
 from aisquare.core.agent_adapters.transcripts import (
     YOU,
     PendingTool,
+    Prompted,
     TranscriptTail,
     dim_note,
     head_records,
@@ -387,6 +388,11 @@ class FakeTranscript:
                 if start >= offset and kind in ("heard", "said", "run", "pick"):
                     return True
         return False
+
+    def who_typed(
+        self, file: Path | None, said: Callable[[str], bool], at: datetime, size: int | None
+    ) -> Prompted:
+        return Prompted(True)  # it writes nothing of who did
 
     def reply_since(self, file: Path, since: datetime | None) -> str | None:
         # What it said since the newest thing it heard; a run or a pick answers with no words.
