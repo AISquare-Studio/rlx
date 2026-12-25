@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -292,12 +293,13 @@ def test_only_a_conversation_of_this_project_is_read(
         conversation.read_conversation(other, one.session_id or "")
 
 
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no named pipe in a folder")
 def test_a_pipe_where_the_conversation_should_be_holds_nobody_up(
     one: FleetAgent, project: ProjectInfo, tmp_path: Path
 ) -> None:
     kept = _talked(one, tmp_path, ("user", "hello"))
     kept.unlink()
-    os.mkfifo(kept)
+    if sys.platform != "win32":
+        os.mkfifo(kept)
     with pytest.raises(conversation.NoConversation):
         conversation.read_conversation(project, "manager")

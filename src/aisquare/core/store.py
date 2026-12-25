@@ -1623,6 +1623,7 @@ CREATE TABLE IF NOT EXISTS manager_board (
 # v53: since when a manager is wrapping up (``manager_board.wrapping_since``, MM1): a person told
 # it to finish what it has and quit. NULL on every other, and again once it has. And where the
 # conversation a manager was split off ended then (``split_end``, a place in its transcript).
+# ``wrapping_waits`` is what one that wraps up waits for, as the last look at it found.
 # The columns are the whole step, so the script is empty: they are in :data:`_PRODUCTS`.
 _SCHEMA_V53 = ""
 # Ordered migrations; index i upgrades the db from user_version i to i+1.
@@ -1797,6 +1798,7 @@ _PRODUCTS: dict[int, _Products] = {
         columns=(
             ("manager_board", "wrapping_since", "TEXT"),
             ("manager_board", "split_end", "INTEGER"),
+            ("manager_board", "wrapping_waits", "TEXT"),
         )
     ),
 }
@@ -1883,7 +1885,7 @@ _EVENT_COLUMNS = (
 )
 _BOARD_COLUMNS = (
     "project_id, name, board_id, work, brief, added_by, added_at, split_from, split_session, "
-    "closed_at, wrapping_since, split_end"
+    "closed_at, wrapping_since, split_end, wrapping_waits"
 )
 _FLEET_AGENT_FIELDS = (
     "id", "project_id", "label", "role", "binary", "tmux_socket", "pane_id", "session_id",
@@ -2343,6 +2345,8 @@ class ContextStore(Protocol):
     ) -> list[ManagerBoard]: ...
     def close_manager_board(self, project_id: str, name: str, at: datetime) -> bool: ...
     def set_manager_wrapping(self, project_id: str, name: str, since: datetime | None) -> bool: ...
+    def set_manager_waits(self, project_id: str, name: str, waits: str | None) -> None: ...
+    def set_fleet_agent_manager(self, agent_id: str, manager: str | None) -> None: ...
     def manager_names(self, board_id: str, *, open_only: bool = False) -> list[str]: ...
     def session_managers(self, session_ids: Collection[str]) -> dict[str, str | None]: ...
     def set_task_manager(
@@ -2776,6 +2780,7 @@ def _row_to_manager_board(row: sqlite3.Row) -> ManagerBoard:
         split_from=row["split_from"],
         split_session=row["split_session"],
         split_end=row["split_end"],
+        wrapping_waits=row["wrapping_waits"],
         wrapping_since=_maybe_dt(row["wrapping_since"]),
         closed_at=_maybe_dt(row["closed_at"]),
     )
@@ -7531,9 +7536,9 @@ class SqliteStore:
     def _put_manager_board(self, board: ManagerBoard) -> None:
         self._conn.execute(
             f"INSERT INTO manager_board ({_BOARD_COLUMNS}) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL) "
             "ON CONFLICT (project_id, name) DO UPDATE SET closed_at = NULL, "
-            "wrapping_since = NULL, "
+            "wrapping_since = NULL, wrapping_waits = NULL, "
             "board_id = excluded.board_id, work = COALESCE(excluded.work, work), "
             "brief = COALESCE(excluded.brief, brief), "
             "split_from = COALESCE(excluded.split_from, split_from), "
@@ -7603,13 +7608,28 @@ class SqliteStore:
         whether that changed anything. One already wrapping up keeps its first time, and a
         closed board has nothing to wrap up."""
         cursor = self._conn.execute(
-            "UPDATE manager_board SET wrapping_since = ? "
+            "UPDATE manager_board SET wrapping_since = ?, wrapping_waits = NULL "
             "WHERE project_id = ? AND name = ? AND closed_at IS NULL "
             "AND (wrapping_since IS NULL) != (? IS NULL)",
             (since.isoformat() if since else None, project_id, name, since and since.isoformat()),
         )
         self._commit()
         return cursor.rowcount == 1
+
+    def set_manager_waits(self, project_id: str, name: str, waits: str | None) -> None:
+        """Keep what the manager ``name``, which wraps up, waits for, for whoever reads its
+        board (``ManagerBoard.wrapping_waits``). Nothing for one that does not wrap up."""
+        self._conn.execute(
+            "UPDATE manager_board SET wrapping_waits = ? "
+            "WHERE project_id = ? AND name = ? AND wrapping_since IS NOT NULL",
+            (waits, project_id, name),
+        )
+        self._commit()
+
+    def set_fleet_agent_manager(self, agent_id: str, manager: str | None) -> None:
+        """Make an agent another manager's, or nobody's (``None``)."""
+        self._conn.execute("UPDATE fleet_agent SET manager = ? WHERE id = ?", (manager, agent_id))
+        self._commit()
 
     def set_task_manager(
         self, task_id: str, manager: str | None, *, only_from: str | None = None

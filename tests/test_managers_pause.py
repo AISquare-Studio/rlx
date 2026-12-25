@@ -8,6 +8,7 @@ import json
 import pytest
 
 from aisquare.cli.ui.views.fleet_bulk import picked_plan
+from aisquare.core.store import store_session
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from tests.test_managers_add import _run, _starts_at_once
@@ -132,6 +133,20 @@ def test_its_json_names_the_manager(pair: Pair, monkeypatch: pytest.MonkeyPatch)
     code, said = _run(pair.project, monkeypatch, "--json", "fleet", "pause", "--manager", "docs")
     told = json.loads(said)
     assert code == 0 and told["manager"] == "docs" and told["signals"] == []
+
+
+@pytest.mark.parametrize("word", ["--manager docs", ""], ids=["one manager", "the project"])
+def test_the_line_on_the_board_names_what_brings_them_back(
+    word: str, pair: Pair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The manager's own resume; the project's, where the whole of it is paused."""
+    code, said = _run(pair.project, monkeypatch, "fleet", "pause", *word.split())
+    assert code == 0, said
+    with store_session() as store:
+        events = store.recent_events(pair.project.id, limit=20)
+    lines = [event.text for event in events if event.kind == "agent_paused"]
+    assert len(lines) == (2 if word else 4) and all("fleet resume" in line for line in lines)
+    assert {"--manager docs" in line for line in lines} == {bool(word)}, lines
 
 
 def test_a_project_with_one_manager_has_no_use_for_it(

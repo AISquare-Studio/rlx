@@ -233,7 +233,8 @@ def _agent_line(
         chip = QUIET_ATTENTION_CHIP
     if status.state == "exited" and agent.exit_status is not None:
         chip = f"{chip}({agent.exit_status})"
-    extra = f"  {status.detail}" if status.detail else ""
+    said = " · ".join(word for word in (status.wrapping_line, status.detail) if word)
+    extra = f"  {said}" if said else ""
     if status.done:
         chip = DONE_CHIP
         rest = (status.detail or "").removeprefix(fleet_service.DONE_CLOSED_DETAIL)
@@ -276,6 +277,8 @@ def agents_json(project: ProjectInfo, agents: list[FleetAgentStatus]) -> dict[st
         row = status.model_dump(mode="json")
         row["remote_control"] = spec is not None and spec.remote_control
         row["exit_command"] = fleet_service.exit_command_for(status.agent)
+        if status.wrapping is not None:
+            row["wrapping_up"] = {"waits_for": status.wrapping or None}
         rows.append(row)
     payload["agents"] = rows
     return payload
@@ -980,7 +983,8 @@ def stop(
 
     One of several managers with agents running, or open tasks on its board, is not
     stopped at once: `fleet wrap-up` lets it finish first, and --now stops it and its
-    agents, their conversations kept.
+    agents, their conversations kept. Stopping one is a person's decision: a manager does
+    it only when a person asks it to, for itself.
 
     With --all, every running agent in every project is stopped so, one line
     each by project, then a count; --managers stops the managers alone. It exits
@@ -993,29 +997,37 @@ def stop(
         _bulk("stop", managers_only=managers, acting_session=as_session)
         return
     target = _project(project)
-    _refuse_anothers(target, label, as_session)
     actor = fleet_service.acting_as(as_session)
+    try:
+        fleet_service.refuse_stop(target, label, actor)
+    except (fleet_service.FleetError, managers_service.NotYours) as exc:
+        _fail_fleet(exc)
     leaves = fleet_service.leaves_agents(target, label)
-    if leaves is not None:
-        if now:
+    itself = fleet_service.stops_itself(target, label, actor)
+    if leaves is not None or itself:
+        if now or leaves is None:
             _stop_with_its_agents(target, label, actor=actor, force=force)
             return
         wrap = project_service.fleet_command("wrap-up", target, label)
         stop_now = project_service.fleet_command("stop", target, label, "--now")
         them, kept = (
-            ("it and them", "their conversations are kept")
+            ("what runs", "conversations are kept")
+            if leaves.stopped
+            else ("it and them", "their conversations are kept")
             if leaves.agents
             else ("it", "its conversation is kept")
         )
         if leaves.tasks:
             kept += ", and its open tasks stay on its board"
         first = (
-            "It quits by itself once it is done."
+            ""
+            if leaves.stopped
+            else " It quits by itself once it is done."
             if leaves.wrapping
-            else f"To let it finish first, `{wrap}`."
+            else f" To let it finish first, `{wrap}`."
         )
         fail(
-            f"{leaves.said(label)}: nothing was stopped. {first} To stop {them} now, "
+            f"{leaves.said(label)}: nothing was stopped.{first} To stop {them} now, "
             f"`{stop_now}`: {kept}",
             error="manager_has_work",
             ref=label,
@@ -1057,6 +1069,7 @@ def _stop_with_its_agents(target: ProjectInfo, label: str, *, actor: str, force:
                 {
                     "stopped": [_stop_json(receipt) for receipt in done.receipts],
                     "failed": [{"label": one, "detail": why} for one, why in done.failed],
+                    "stops_next": label if done.itself_next else None,
                 }
             )
         )
@@ -1068,6 +1081,8 @@ def _stop_with_its_agents(target: ProjectInfo, label: str, *, actor: str, force:
                 console.print(f"  {line}", markup=False)
         for one, why in done.failed:
             console.print(f"✗ {one} was not stopped: {why}", markup=False)
+        if done.itself_next:
+            console.print(f"  {label} stops next, once this turn of its is over", markup=False)
     if done.failed or any(receipt.release_failed for receipt in done.receipts):
         raise typer.Exit(code=1)
 
@@ -1093,7 +1108,7 @@ def wrap_up(
     try:
         name = name or fleet_service.manager_that_asks(actor)
         if name is None:
-            fail("name the manager that wraps up", error="usage", exit_code=2)
+            fail("name the manager that wraps up", error="no_manager_named")
         if cancel:
             was = fleet_service.carry_on(target, name, actor=actor)
             if get_state().json_output:

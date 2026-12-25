@@ -362,10 +362,17 @@ def refuse_whole_project(
 ) -> None:
     """Refuse (:class:`NotYours`) what one of several managers, or its agent, would do to every
     agent of its project (``project_ids``; ``None`` for every project), the others' too."""
-    row = one_of_several(store, session_id)
+    several = store.projects_with_several_managers()
+    row = acting(store, session_id) if several else None
     if row is None:
         return
-    if project_ids is not None and row.project_id not in set(project_ids):
+    touched = [one for one in several if project_ids is None or one in set(project_ids)]
+    if touched and (row.project_id not in touched or not row.manager):
+        raise NotYours(
+            f"{doing} every agent of a project with several managers is a person's to do, and "
+            f"{row.label} is none of its managers' agents"
+        )
+    if row.project_id not in touched:
         return
     others = [one.name for one in store.manager_boards(row.project_id) if one.name != row.manager]
     if others:
@@ -677,7 +684,7 @@ def settle(store: ContextStore, project_id: str, now: datetime) -> list[str]:
         return []
     _put_in_the_open(store, opened)
     heads = store.fleet_label_heads(project_id)
-    down = {row.label for row in heads if row.is_manager and fleet.stopped_for_good(row)}
+    down = {row.label for row in heads if row.is_manager and _is_gone(store, row, now)}
     kept = {
         row.manager
         for row in heads
@@ -692,6 +699,29 @@ def settle(store: ContextStore, project_id: str, now: datetime) -> list[str]:
         if store.close_manager_board(project_id, board.name, now):
             closed.append(board.name)
     return closed
+
+
+def _is_gone(store: ContextStore, row: FleetAgent, now: datetime) -> bool:
+    """Whether a stop ended the manager ``row``, as the board says it (``agent_exited``), and not
+    a restart or a move to another account: those end it too, say nothing until it runs again,
+    and what is said when that failed is no stop of a person's. One no line tells of, some
+    minutes on, is one a person stopped after it had ended."""
+    from aisquare.services import fleet  # lazy: fleet imports this module
+
+    if not fleet.stopped_for_good(row) or row.ended_at is None:
+        return False
+    if row.session_id is None:
+        return True
+    session = store.get_session(row.session_id)
+    said = store.newest_session_event(
+        session.project_id if session is not None else row.project_id,
+        row.session_id,
+        "agent_exited",
+        since=row.ended_at,
+    )
+    if said is None:
+        return now - row.ended_at > fleet.HANDOVER_GRACE
+    return not (said.meta or {}).get("why")
 
 
 def has_open_task(store: ContextStore, board: ManagerBoard) -> bool:

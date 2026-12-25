@@ -8,14 +8,17 @@ agents finish. Then rlx stops what is left of its agents, quits it and closes it
 (``managers.settle``).
 
 **The end is rlx's to see, not the manager's to say**: a last command it must remember is one it
-forgets, and it would stand there for good. It has finished (:func:`left` is ``None``) when all
-of these hold:
+forgets, and it would stand there for good. **In any doubt it is not ended**: it waits, and its
+line in every list says for what (:func:`waits_for`). It has finished when all of these hold:
 
 - no task on its board is open, and no agent of its holds one anywhere;
-- each of its running agents waits at its prompt, with nothing of its own running, and none is
-  one a person paused;
-- a turn of its own has ended since it was told, and not on a question: that one is a person's
-  to answer;
+- each of its running agents waits at its prompt with its last turn over: not one that failed,
+  that a person interrupted or that has not begun; nothing of its own runs; and none is one a
+  person paused;
+- a turn of its own has ended since it was told and since its last prompt, and did not fail;
+- no question of its is open: one to its person until they write to it (:func:`_answered`), one
+  to another manager until that one answers (:func:`_asked_another`). A last message nobody
+  could read counts as a question;
 - it waits at its prompt, and nothing on its boards that wakes it is unread;
 - its input box is empty, nobody types in it, and nothing of its own runs.
 
@@ -23,7 +26,13 @@ So a manager that still has something to do keeps a task open for it.
 
 Asked by its Stop (:func:`arm`), in a worker of its own (:func:`check`), as a quiet compaction
 is; and by the net under the wakes (``fleet.tend_managers``: :func:`due`), for what no Stop of
-its follows: an agent paused then stopped by its person, a worker that was cut off.
+its follows: an agent paused then stopped by its person, a worker that was cut off. One worker
+at a time (:func:`_lease`).
+
+**Asked again at every step of the end** (:func:`_end_it`): before each agent is stopped, and
+all of it before the manager is. Its person can have it carry on until then: the last question
+and the word that it quits are one transaction (:data:`_QUITS`), so they either keep it or are
+told that it came too late (``fleet.carry_on``).
 
 One line stays for the person (:data:`KIND`, on the project board; :func:`ended`): what it
 finished, and that its conversation can be read. It wakes nobody and asks for nothing.
@@ -31,18 +40,28 @@ finished, and that its conversation can be read. It wakes nobody and asks for no
 
 from __future__ import annotations
 
+import re
 import time
-from collections.abc import Callable, Sequence
+import uuid
+from collections.abc import Callable, Collection, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Final, NamedTuple
 
 from aisquare.core import program as prog
-from aisquare.core import selfcli
+from aisquare.core import prompt_origin, selfcli
 from aisquare.core.store import ContextStore, store_session
-from aisquare.models import PROJECT_BOARD, FleetAgent, ManagerBoard, ProjectInfo, TeamEvent
-from aisquare.services import autostop, managers
+from aisquare.models import (
+    PROJECT_BOARD,
+    FleetAgent,
+    ManagerBoard,
+    ProjectInfo,
+    TeamEvent,
+    TeamTask,
+)
+from aisquare.services import autostop, managers, transcript
 from aisquare.services import team as team_service
+from aisquare.services.transcript import TranscriptTail
 
 KIND: Final = "wrapped_up"
 """The board line of a manager that has wrapped up. Its ``meta``: ``manager``, its name;
@@ -63,7 +82,22 @@ typing): what else holds it ends in a turn of its own, whose Stop starts another
 _LOOKS = 8
 """How many times a worker looks before it leaves the rest to the net."""
 _TRY_EVERY = timedelta(minutes=1)
-"""How often the net starts a worker for one manager."""
+"""How long after the last look at a manager the net starts another worker for it. A worker
+marks each look, and :data:`_AGAIN` is shorter, so none is started while one looks."""
+_LEASE = timedelta(minutes=1)
+"""How long a worker that was cut off keeps others away: longer than one look, or one stop."""
+_LAST_LINES = 15
+"""In how many of the last lines of its message a question to its person is looked for."""
+_MOVING = timedelta(seconds=30)
+"""How long an agent whose process has ended is left to the stop or the restart that ended it:
+longer than either takes. After that, what ended it was cut off."""
+_THREAD = 200
+"""How many of a manager's own newest posts are read for a question to another manager."""
+
+_ASKS: Final = re.compile(r"[?\uff1f\u061f](?![\w/&=%#-])")
+"""A question mark that ends a question, not one inside a link."""
+
+_NOT: Final = "it is not wrapping up"
 
 _sleep: Callable[[float], None] = time.sleep
 
@@ -74,12 +108,61 @@ def _now() -> datetime:
 
 def _turn_key(session_id: str) -> str:
     """The ``team_meta`` key of how ``session_id``'s last turn since it was told to wrap up
-    ended: ``over``, or ``question``. None written: none has."""
+    ended, and when (:class:`_Turn`). None written: none has."""
     return f"wrap-up:{session_id}"
 
 
 def _tried_key(session_id: str) -> str:
+    """When a worker last looked at it."""
     return f"wrap-up-tried:{session_id}"
+
+
+def _held_key(session_id: str) -> str:
+    """What its screen or an agent's held it for at the last look, for :func:`waits_for`."""
+    return f"wrap-up-held:{session_id}"
+
+
+def _lease_key(session_id: str) -> str:
+    """The worker that looks at it now, and since when."""
+    return f"wrap-up-worker:{session_id}"
+
+
+_QUITS: Final = "wrap-up-quits:"
+"""``team_meta`` prefix, by session: when rlx found everything done and began to quit it. From
+here on nothing keeps it."""
+
+_STOPS: Final = "stop-now:"
+"""``team_meta`` prefix, by session: its person had it stop now, and it ran the command itself,
+in the window that closes. The worker ends it."""
+
+
+class _Turn(NamedTuple):
+    """How a turn of a manager that wraps up ended."""
+
+    how: str
+    """``over``; ``question``, one to its person that is open; or ``unread``, where its last
+    message is not known (yet)."""
+    at: datetime
+
+    def dumps(self) -> str:
+        return f"{self.how} {self.at.isoformat()}"
+
+
+def _last_turn(store: ContextStore, session_id: str) -> _Turn | None:
+    raw = store.get_meta(_turn_key(session_id))
+    how, _, at = (raw or "").partition(" ")
+    try:
+        return _Turn(how, datetime.fromisoformat(at))
+    except ValueError:
+        return None
+
+
+def _fresh(raw: str | None, within: timedelta) -> bool:
+    """Whether the time ``raw`` ends with is less than ``within`` ago."""
+    try:
+        return raw is not None and _now() - datetime.fromisoformat(raw.split(" ")[-1]) < within
+    except ValueError:
+        return False
 
 
 # --- what it is told -----------------------------------------------------------------------
@@ -96,8 +179,9 @@ def what_it_means(name: str, session_id: str | None = None) -> str:
         "project`), and you tell that manager. Let your agents finish. Write down what the "
         "others need to know. When no task on your board is open, no agent of yours is working "
         "and your turn is over, rlx stops your agents, closes your board and quits you: while "
-        "something is left to do, keep a task open for it. What only a person can settle, ask, "
-        "and end your turn with the question"
+        "something is left to do, keep a task open for it. What only a person can settle, ask "
+        "at the end of your turn: you are not quit before they answer. Nor before another "
+        "manager answers what you ask it; tell it when you need no answer any more"
     )
 
 
@@ -112,10 +196,15 @@ def start_pack_lines(board: ManagerBoard | None, session_id: str) -> list[str]:
 # --- whether it has -------------------------------------------------------------------------
 
 
-def _wrapping(store: ContextStore, row: FleetAgent | None) -> ManagerBoard | None:
-    """The board of the manager ``row`` runs, where it is wrapping up."""
+def _wrapping(
+    store: ContextStore, row: FleetAgent | None, *, paused: bool = False
+) -> ManagerBoard | None:
+    """The board of the manager ``row`` runs, where it is wrapping up; with ``paused``, of one
+    a person paused too, which takes no turn before it is resumed."""
     name = managers.name_of(row)
-    if row is None or name is None or row.ended_at is not None:
+    if row is None or name is None:
+        return None
+    if row.ended_at is not None and not (paused and row.paused_at is not None):
         return None
     boards = store.manager_boards(row.project_id)
     return next((b for b in boards if b.name == name and b.wrapping_since is not None), None)
@@ -138,40 +227,226 @@ def _its_agents(store: ContextStore, board: ManagerBoard) -> tuple[list[FleetAge
     return ends, paused
 
 
-def left(store: ContextStore, row: FleetAgent, board: ManagerBoard) -> str | None:
-    """What ``board``'s manager, which ``row`` runs, still has to do or wait for, by the board
-    alone; ``None`` when it has finished. Its screen and its agents' are asked after
-    (:func:`_on_screen`)."""
-    if managers.has_open_task(store, board):
-        return "a task on its board is open"
+class Hold(NamedTuple):
+    """Why a manager that wraps up is not ended now."""
+
+    said: str
+    """What it waits for, in a few words that follow "waits for"."""
+    agent: FleetAgent | None = None
+    """The agent it waits for, which holds nothing once its process is gone (:func:`_gone`)."""
+
+
+def left(
+    store: ContextStore, row: FleetAgent, board: ManagerBoard, *, but: Collection[str] = ()
+) -> Hold | None:
+    """What ``board``'s manager, which ``row`` runs, still waits for, by what the store says;
+    ``None`` when it has finished. A person's part comes first: nobody else can end that wait.
+    ``but``: its agents, by row, that are not asked about. Its screen and its agents' are
+    looked at after (:func:`_on_screen`)."""
     ends, paused = _its_agents(store, board)
+    agents = [agent for agent in ends if agent.id not in but]
+    if _asks_its_person(store, row, board):
+        return Hold("your answer")
+    for agent in agents:
+        if _state(store, agent) == "attention":
+            return Hold(f"your answer to {agent.label}", agent)
     if paused:
-        return f"{paused[0]} is paused"
-    for agent in ends:
-        if agent.session_id is not None and any(
-            task.claimed_by == agent.session_id
-            for task in store.team_tasks_in(board.board_id, managers.OPEN)
-        ):
-            return f"{agent.label} holds a task"
+        return Hold(f"{paused[0]}, paused")
+    if managers.has_open_task(store, board):
+        return Hold(_open_tasks(store, board))
+    for agent in agents:
+        if agent.session_id is not None:
+            for task in store.team_tasks_in(board.board_id, managers.OPEN):
+                if task.claimed_by == agent.session_id:
+                    return Hold(f"{agent.label} to finish {_task(task)}", agent)
+        busy = _not_over(store, agent)
+        if busy is not None:
+            return Hold(busy, agent)
+    own = _its_own(store, row, board)
+    return Hold(own) if own is not None else None
+
+
+def _left_now(store: ContextStore, row: FleetAgent, board: ManagerBoard) -> Hold | None:
+    """:func:`left`, and tmux asked of an agent that holds it: one that is gone does not."""
+    gone: set[str] = set()
+    while True:
+        hold = left(store, row, board, but=gone)
+        if hold is None or hold.agent is None or not _gone(store, hold.agent):
+            return hold
+        gone.add(hold.agent.id)
+
+
+def _gone(store: ContextStore, agent: FleetAgent) -> bool:
+    """Whether the process of ``agent``, whose row still runs, is gone, as tmux says: it left by
+    itself or was killed, and nothing has looked since (no app, no service), or its stop was cut
+    off (:data:`_MOVING`)."""
+    from aisquare.services import fleet
+
+    if agent.ended_at is not None:
+        return False
+    session = store.get_session(agent.session_id) if agent.session_id else None
+    if (
+        session is not None
+        and session.state == team_service.HANDOVER_STATE
+        and _now() - session.last_seen_at < _MOVING
+    ):
+        return False
+    return fleet.status_of(agent).state in ("exited", "lost")
+
+
+def _state(store: ContextStore, agent: FleetAgent) -> str | None:
+    """The state its board gives ``agent``, which runs; ``None`` with no session to ask."""
+    session = store.get_session(agent.session_id) if agent.session_id else None
+    if agent.ended_at is not None or session is None or session.ended_at is not None:
+        return None
+    return session.state
+
+
+def _open_tasks(store: ContextStore, board: ManagerBoard) -> str:
+    found = [
+        task
+        for task in store.team_tasks_in(board.board_id, managers.OPEN)
+        if task.manager == board.name
+    ]
+    return _task(found[0]) if len(found) == 1 else f"{len(found)} open tasks"
+
+
+def _task(task: TeamTask) -> str:
+    return f"#{task.number}" if task.number else "an open task"
+
+
+def _failed(store: ContextStore, row: FleetAgent) -> bool:
+    """Whether its last turn failed (``fleet._failed_turns``: an API error, a lost network)."""
+    from aisquare.services import fleet
+
+    session = store.get_session(row.session_id) if row.session_id else None
+    return session is not None and bool(fleet._failed_turns(store, [row], {session.id: session}))
+
+
+def _not_over(store: ContextStore, agent: FleetAgent) -> str | None:
+    """Why the last turn of ``agent``, which runs, is not over; ``None`` when it is, and for
+    one that has no session to ask."""
+    state = _state(store, agent)
+    if state is None:
+        return None
+    if agent.first_prompt == "pending":
+        return f"{agent.label} to begin"
+    if state == "limited":
+        return f"{agent.label}'s usage limit"
+    if state != "waiting":  # an Esc leaves it so: it was cut off, and did not finish
+        return agent.label
+    return f"{agent.label}'s failed turn" if _failed(store, agent) else None
+
+
+def _asks_its_person(store: ContextStore, row: FleetAgent, board: ManagerBoard) -> bool:
+    """Whether the manager waits for its person: at a dialog, or on the question its last turn
+    ended with (:func:`arm`)."""
+    if _state(store, row) == "attention":
+        return True
+    turn = _last_turn(store, row.session_id or "")
+    return (
+        turn is not None
+        and turn.how == "question"
+        and not _answered(store, row, board.name, turn.at)
+    )
+
+
+def _its_own(store: ContextStore, row: FleetAgent, board: ManagerBoard) -> str | None:
+    """:func:`left`, of the manager itself: its turn, its questions to others and its news."""
     me = store.get_session(row.session_id) if row.session_id else None
     if me is None or me.ended_at is not None:
-        return "it has no session"
-    turn = store.get_meta(_turn_key(me.id))
-    if turn is None:
-        return "no turn of its has ended since it was told"
-    if turn != "over":
-        return "its turn ended on a question"
-    if me.state != "waiting":
-        return f"it reads {me.state}"
+        return "its session to start"
+    if me.state == "limited":
+        return "its usage limit"
+    if _failed(store, row):
+        return "its failed turn"
+    turn = _last_turn(store, me.id)
+    if (
+        turn is None
+        or turn.how == "question"  # answered: the turn that reads the answer has not ended
+        or me.state != "waiting"
+        or (me.prompted_at is not None and me.prompted_at > turn.at)
+    ):
+        return "its turn to end"
+    asked = _asked_another(store, me.id, board)
+    if asked is not None:
+        return asked
     pending = team_service.pending_wake(store, me)
-    if pending.now is not None or pending.held:
-        return "there is news for it"
+    if pending.held or (pending.now is not None and not _ended_by_us(pending.now)):
+        return "its next turn"  # there is news it has not read
     return None
 
 
-def _on_screen(row: FleetAgent, agents: Sequence[FleetAgent]) -> tuple[str, bool] | None:
-    """What the screens of the manager ``row`` and of its running ``agents`` hold it for, and
-    whether that may pass with no turn of its own (a draft); ``None`` for nothing."""
+def _ended_by_us(event: TeamEvent) -> bool:
+    """The exit of an agent of its that this end stopped is no news to it."""
+    return event.kind == "agent_exited" and event.actor == ACTOR
+
+
+def asks(message: str | None) -> bool:
+    """Whether a turn's last ``message`` asks its person something: a question in any of its
+    last lines, for a list of answers or a "Tell me which." often follows it. One that is not
+    there counts as a question."""
+    lines = [line for line in (message or "").splitlines() if line.strip()]
+    return not lines or any(_ASKS.search(line) for line in lines[-_LAST_LINES:])
+
+
+def _answered(store: ContextStore, row: FleetAgent, name: str, since: datetime) -> bool:
+    """Whether a person has written to the manager since ``since``: a turn their message
+    started, or a note of theirs addressed to it."""
+    for turn in store.turn_metrics(session_id=row.session_id, limit=50):
+        if turn.started_at <= since:
+            break
+        by, _ = prompt_origin.split_origin(prompt_origin.authored(turn.origin or ""))
+        if by == prompt_origin.HUMAN:
+            return True
+    session = store.get_session(row.session_id) if row.session_id else None
+    return session is not None and any(
+        event.session_id is None and event.actor is None and event.kind in team_service.NOTE_KINDS
+        for event in store.filtered_events(
+            session.project_id, to_role=name, since_iso=since.isoformat(), limit=_THREAD
+        )
+    )
+
+
+def _asked_another(store: ContextStore, session_id: str, board: ManagerBoard) -> str | None:
+    """Whose answer the manager waits for: the newest it wrote to another of the project's
+    managers asks something, and that one has written nothing to it since. One whose board is
+    closed answers no more; a line of its own that asks nothing takes the question back."""
+    others = {one.name for one in store.manager_boards(board.project_id)} - {board.name}
+    newest: dict[str, TeamEvent] = {}
+    for event in store.filtered_events(board.board_id, session_id=session_id, limit=_THREAD):
+        to = (event.to_role or "").strip().lower()
+        if event.kind in team_service.NOTE_KINDS and to in others | {managers.EVERY_MANAGER}:
+            newest[to] = event  # oldest first
+    for to, event in newest.items():
+        if event.kind != "question" and not asks(event.text):
+            continue
+        answers = store.filtered_events(
+            board.board_id, to_role=board.name, since_seq=event.seq, limit=_THREAD
+        )
+        if not _written_by(store, answers, others if to == managers.EVERY_MANAGER else {to}):
+            return f"{'a manager' if to == managers.EVERY_MANAGER else to}'s answer"
+    return None
+
+
+def _written_by(store: ContextStore, events: Sequence[TeamEvent], names: Collection[str]) -> bool:
+    """Whether one of the managers ``names`` wrote one of ``events``."""
+    authors = {event.session_id for event in events if event.kind in team_service.NOTE_KINDS}
+    rows = (store.last_fleet_agent_for_session(one) for one in authors if one is not None)
+    return any(managers.name_of(row) in names for row in rows if row is not None)
+
+
+class _Seen(NamedTuple):
+    """What a look at the screens holds the manager for."""
+
+    hold: Hold
+    passes: bool
+    """It may pass with no turn of the manager's own (a draft)."""
+
+
+def _on_screen(row: FleetAgent, agents: Sequence[FleetAgent]) -> _Seen | None:
+    """What the screens of the manager ``row`` and of its running ``agents`` hold it for;
+    ``None`` for nothing."""
     from aisquare.core.tmux import TmuxError
     from aisquare.services import fleet
 
@@ -179,38 +454,131 @@ def _on_screen(row: FleetAgent, agents: Sequence[FleetAgent]) -> tuple[str, bool
     for agent in (*agents, row):
         if agent.ended_at is not None:
             continue  # parked: no screen
-        state = fleet.status_of(agent).state
-        if state != "waiting":
-            return f"{agent.label} reads {state}", agent.id == row.id
+        own = agent.id == row.id
+        status = fleet.status_of(agent)
+        if status.state != "waiting":
+            return _Seen(_by_state(agent, status.state, own), own)
+        if _interrupted(agent):
+            return _Seen(Hold(f"{agent.label}, interrupted", agent), False)
         try:
             lines: list[str] = fleet.server_of(agent).capture(agent.pane_id).lines
-        except (TmuxError, OSError) as exc:
-            return f"tmux would not show {agent.label} ({exc})", True
+        except (TmuxError, OSError):
+            return _Seen(Hold(f"tmux to show {agent.label}", agent), True)
         why = autostop.pane_refusal(agent, lines) or autostop.running_refusal(agent, lines, listing)
+        if why is not None and fleet.send_left_wake(agent):  # rlx's own line: it reads it now
+            return _Seen(Hold("its turn to end" if own else agent.label, agent), False)
         if why is not None:
-            return f"{agent.label}: {why}", True
+            return _Seen(Hold(f"{agent.label}: {why}", agent), True)
     return None
+
+
+def _by_state(agent: FleetAgent, state: str, own: bool) -> Hold:
+    """What an agent's derived ``state``, not ``waiting``, holds the manager for."""
+    if state == "attention":
+        return Hold("your answer" if own else f"your answer to {agent.label}", agent)
+    if state == "limited":
+        return Hold("its usage limit" if own else f"{agent.label}'s usage limit", agent)
+    if state == "unknown":
+        return Hold(f"tmux to show {agent.label}", agent)
+    return Hold("its turn to end" if own else agent.label, agent)
+
+
+def _tail(row: FleetAgent) -> TranscriptTail | None:
+    """The end of its conversation, as its agent writes it down."""
+    with store_session() as store:
+        session = store.get_session(row.session_id) if row.session_id else None
+    if session is None:
+        return None
+    return transcript.read_transcript_tail(session.transcript_path, agent=row.agent)
+
+
+def _interrupted(row: FleetAgent) -> bool:
+    """Whether a person cut its last turn off (an Esc), as its transcript says."""
+    tail = _tail(row)
+    if tail is None:
+        return False
+    return "interrupted" in (tail.newest, tail.under_own if tail.newest == "own" else None)
+
+
+def _read_it(row: FleetAgent, since: datetime | None) -> str | None:
+    """The last message of the turn that a prompt at ``since`` started, off its transcript;
+    ``None`` where that does not show it (yet)."""
+    tail = _tail(row)
+    if tail is None or tail.last_text is None or tail.last_text_at is None:
+        return None
+    ends = tail.under_own if tail.newest == "own" else tail.newest
+    if ends != "assistant_text" or (since is not None and tail.last_text_at < since):
+        return None
+    return tail.last_text
+
+
+def waits_for(store: ContextStore, row: FleetAgent) -> str | None:
+    """What the manager ``row`` runs waits for before it is ended, as its line says it after
+    "waits for": ``""`` where nothing holds it, and ``None`` where it is not wrapping up."""
+    board = _wrapping(store, row, paused=True)
+    if board is None:
+        return None
+    if row.ended_at is not None:
+        return "you to resume it"
+    hold = left(store, row, board)
+    return hold.said if hold is not None else _seen_last(store, row) or ""
+
+
+def _seen_last(store: ContextStore, row: FleetAgent) -> str | None:
+    """What the last look at the screens held it for, since its last turn."""
+    return store.get_meta(_held_key(row.session_id or ""))
+
+
+def _note(store: ContextStore, row: FleetAgent, board: ManagerBoard, hold: Hold | None) -> None:
+    """Keep what the manager waits for on its board (``ManagerBoard.wrapping_waits``)."""
+    said = hold.said if hold is not None else _seen_last(store, row)
+    if said != board.wrapping_waits:
+        store.set_manager_waits(board.project_id, board.name, said)
 
 
 # --- when it is asked ------------------------------------------------------------------------
 
 
 def arm(
-    session_id: str, *, last_message: str | None, detach: Callable[[list[str]], None]
+    session_id: str,
+    *,
+    last_message: str | None,
+    detach: Callable[[list[str]], None],
+    ended: bool = True,
 ) -> str | None:
     """From the Stop hook: for a manager that is wrapping up, note how its turn ended, and start
-    the worker when nothing on the board is left. Why not, or ``None`` when it was started."""
+    the worker when nothing on the board is left. Why not, or ``None`` when it was started.
+    ``ended=False``: news keeps the turn going, and only a question in it is noted."""
     with store_session() as store:
         row = store.fleet_agent_for_session(session_id)
         board = _wrapping(store, row)
         if row is None or board is None:
-            return "it is not wrapping up"
-        asked = (last_message or "").rstrip().endswith("?")
-        store.set_meta(_turn_key(session_id), "question" if asked else "over")
-        why = left(store, row, board)
-        if why is not None:
-            return why
-        store.set_meta(_tried_key(session_id), _now().isoformat())
+            return _NOT
+        now, before = _now(), _last_turn(store, session_id)
+        me = store.get_session(session_id)
+    if last_message is None:  # Codex's Stop and Kimi Code's hand on none
+        last_message = _read_it(row, me.prompted_at if me is not None else None)
+        how = "unread" if last_message is None else "question" if asks(last_message) else "over"
+    else:
+        how = "question" if asks(last_message) else "over"
+    with store_session() as store:
+        if (
+            before is not None
+            and before.how != "over"
+            and not _answered(store, row, board.name, before.at)
+        ):
+            how = "question"  # a wake since answers no question
+        if not ended and how == "over":
+            return "its turn goes on"
+        store.set_meta(_turn_key(session_id), _Turn(how, now).dumps())
+        store.delete_meta(_held_key(session_id))
+        if not ended:
+            return "its turn goes on"
+        hold = _left_now(store, row, board)
+        _note(store, row, board, hold)
+        if hold is not None:
+            return hold.said
+        store.set_meta(_tried_key(session_id), now.isoformat())
     detach(worker(session_id))
     return None
 
@@ -222,16 +590,25 @@ def worker(session_id: str) -> list[str]:
 
 def due(store: ContextStore, project_id: str) -> list[str]:
     """The sessions of the project's managers that have finished and that no worker looked at
-    within :data:`_TRY_EVERY`, each marked as looked at now: the net's (``tend_managers``)."""
+    within :data:`_TRY_EVERY`, each marked as looked at now: the net's (``tend_managers``).
+    What each of the others waits for is kept on its board; and what is left of an end that was
+    cut off is done (:func:`_finish`)."""
     found: list[str] = []
-    for row in store.fleet_agents(project_id, live_only=True):
-        board = _wrapping(store, row) if row.is_manager else None
-        if board is None or row.session_id is None or left(store, row, board) is not None:
+    for row in store.fleet_label_heads(project_id):
+        if not row.is_manager or row.session_id is None:
             continue
-        tried = store.get_meta(_tried_key(row.session_id))
-        with suppress(ValueError):
-            if tried is not None and _now() - datetime.fromisoformat(tried) < _TRY_EVERY:
-                continue
+        if row.ended_at is not None and _finish(store, row):
+            continue
+        board = _wrapping(store, row, paused=True)
+        if board is None:
+            continue
+        if row.ended_at is not None:
+            _note(store, row, board, Hold("you to resume it"))
+            continue
+        hold = _left_now(store, row, board)
+        _note(store, row, board, hold)
+        if hold is not None or _fresh(store.get_meta(_tried_key(row.session_id)), _TRY_EVERY):
+            continue
         store.set_meta(_tried_key(row.session_id), _now().isoformat())
         found.append(row.session_id)
     return found
@@ -240,57 +617,301 @@ def due(store: ContextStore, project_id: str) -> list[str]:
 def check(session_id: str) -> str:
     """The worker (``rlx hook wrap-up``): look whether the manager has finished, and end it.
     What happened, for the caller's log."""
+    with store_session() as store:
+        if store.get_meta(_STOPS + session_id) is not None:
+            return _stop_itself(store, session_id)
+        token = _lease(store, session_id)
+    if token is None:
+        return "another worker looks at it"
+    try:
+        return _looks_at(session_id, token)
+    finally:
+        with suppress(Exception), store_session() as store:
+            held = store.get_meta(_lease_key(session_id))
+            if held is not None and held.startswith(token):
+                store.delete_meta(_lease_key(session_id), expected=held)
+
+
+def _lease(store: ContextStore, session_id: str, token: str | None = None) -> str | None:
+    """Take the manager for one worker, or with its ``token`` keep it: ``None`` where another
+    has it. One that was cut off holds it for :data:`_LEASE`."""
+    key = _lease_key(session_id)
+    with store.transaction():
+        held = store.get_meta(key)
+        if token is not None and not (held or "").startswith(token):
+            return None
+        if token is None and _fresh(held, _LEASE):
+            return None
+        token = token or uuid.uuid4().hex
+        store.set_meta(key, f"{token} {_now().isoformat()}")
+        store.set_meta(_tried_key(session_id), _now().isoformat())
+        return token
+
+
+class _Kept(Exception):
+    """The manager is not ended now. ``passes``: what holds it may pass by itself."""
+
+    def __init__(self, why: str, passes: bool = False) -> None:
+        super().__init__(why)
+        self.passes = passes
+
+
+def _looks_at(session_id: str, token: str) -> str:
     said = "it was not looked at"
     for look in range(_LOOKS):
         _sleep(_SETTLE if look == 0 else _AGAIN)
+        try:
+            return _end_it(session_id, token)
+        except _Kept as kept:
+            said = str(kept)
+            if not kept.passes:
+                return said
+    return said
+
+
+def _ask_again(session_id: str, token: str) -> tuple[ProjectInfo, FleetAgent, ManagerBoard]:
+    """Everything the store says of whether the manager has finished, now; raises
+    :class:`_Kept` when it has not. An agent it waits for that is gone is ended first."""
+    while True:
         with store_session() as store:
             row = store.fleet_agent_for_session(session_id)
             board = _wrapping(store, row)
             if row is None or board is None:
-                return "it is not wrapping up"
-            why = left(store, row, board)
-            if why is not None:
-                return f"kept: {why}"
-            agents, _ = _its_agents(store, board)
+                raise _Kept(_NOT)
+            if _lease(store, session_id, token) is None:
+                raise _Kept("another worker looks at it")
+            turn = _last_turn(store, session_id)
+            me = store.get_session(session_id)
             project = store.get_project(row.project_id)
+            hold = left(store, row, board)
+            _note(store, row, board, hold)
+            gone = hold is not None and hold.agent is not None and _gone(store, hold.agent)
         if project is None:
-            return "kept: its project is not registered"
-        held = _on_screen(row, agents)
-        if held is None:
-            return _end_it(project, row, board, agents)
-        said, passes = f"kept: {held[0]}", held[1]
-        if not passes:
-            return said
-    return said
+            raise _Kept("kept: its project is not registered")
+        if hold is None:
+            break
+        if not gone or hold.agent is None:
+            raise _Kept(f"kept: it waits for {hold.said}")
+        _has_ended(project, hold.agent)
+    if turn is not None and turn.how == "unread":
+        said = _read_it(row, me.prompted_at if me is not None else None)
+        if said is None:
+            raise _held(session_id, _Seen(Hold("your answer"), True))  # as if it asked
+        judged = _Turn("question" if asks(said) else "over", turn.at)
+        with store_session() as store:
+            store.compare_meta(_turn_key(session_id), turn.dumps(), judged.dumps())
+            _note(store, row, board, left(store, row, board))
+        if judged.how == "question":
+            raise _Kept("kept: it waits for your answer")
+    return project, row, board
 
 
-def _end_it(
-    project: ProjectInfo, row: FleetAgent, board: ManagerBoard, agents: Sequence[FleetAgent]
-) -> str:
-    """Stop what is left of the manager's agents, then the manager, whose exit closes its board
-    (``fleet._emit_exit``), and say so on the project board. One that would not stop keeps it: it
-    is looked at again."""
+def _held(session_id: str, seen: _Seen) -> _Kept:
+    """What only a look at the screens found, kept for the manager's line."""
+    said = seen.hold.said
+    with suppress(Exception), store_session() as store:
+        store.set_meta(_held_key(session_id), said)
+        row = store.fleet_agent_for_session(session_id)
+        board = _wrapping(store, row)
+        if row is not None and board is not None:
+            _note(store, row, board, seen.hold)
+    return _Kept(f"kept: it waits for {said}", seen.passes)
+
+
+def _has_ended(project: ProjectInfo, agent: FleetAgent) -> None:
+    """Record that ``agent``, whose process is gone, has ended, as any look at it would: its
+    claims go back, and its manager is told of an end that was no clean exit."""
     from aisquare.services import fleet
 
-    for agent in (*agents, row):
-        try:
-            fleet.stop(
-                project,
-                agent.label,
-                agent_id=agent.id,
-                actor=ACTOR,
-                reason=f"{board.name} has wrapped up",
-                nudge=False,
-            )
-        except fleet.NoSuchAgent:
-            if agent.id == row.id:
-                return "kept: it was stopped meanwhile"
-        except fleet.FleetError as exc:
-            return f"kept: {agent.label} was not stopped ({exc})"
+    try:
+        fleet.stop(project, agent.label, agent_id=agent.id, live_only=True, ended_by="died")
+    except fleet.NoSuchAgent:
+        return  # another look was first
+    except fleet.FleetError as exc:
+        raise _Kept(f"kept: {agent.label} is gone, and its end was not recorded ({exc})") from exc
+
+
+def _end_it(session_id: str, token: str) -> str:
+    """End the manager, if it has finished: stop what is left of its agents, then itself, whose
+    exit closes its board (``fleet._emit_exit``), and say so on the project board. All of it is
+    asked first, again before each agent's stop, and again before its own. One that would not
+    stop keeps it: it is looked at again."""
+    from aisquare.services import fleet
+
+    stopped: set[str] = set()
+    while True:
+        project, row, board = _ask_again(session_id, token)
+        with store_session() as store:
+            agents, _ = _its_agents(store, board)
+            gone = [agent for agent in agents if _gone(store, agent)]
+        if gone:
+            _has_ended(project, gone[0])
+            continue
+        seen = _on_screen(row, agents)
+        if seen is not None:
+            raise _held(session_id, seen)
+        if not agents:
+            break
+        if agents[0].id in stopped:
+            raise _Kept(f"kept: {agents[0].label} was not stopped")
+        stopped.add(agents[0].id)
+        with suppress(fleet.NoSuchAgent):  # it ended by itself meanwhile
+            _stop(project, agents[0], board)
+    with store_session() as store, store.transaction():
+        now = _wrapping(store, store.get_fleet_agent(row.id))
+        if now is None:
+            raise _Kept(_NOT)
+        hold = left(store, row, now)
+        if hold is not None or _its_agents(store, now)[0]:
+            raise _Kept(f"kept: it waits for {hold.said if hold is not None else 'its agents'}")
+        store.set_meta(_QUITS + session_id, _now().isoformat())
+    try:
+        _stop(project, row, board)
+    except BaseException as exc:
+        with suppress(Exception), store_session() as store:
+            store.delete_meta(_QUITS + session_id)
+        if isinstance(exc, fleet.NoSuchAgent):
+            return "kept: it was stopped meanwhile"
+        raise
     with suppress(Exception), store_session() as store:  # the courtesy: it has ended
-        store.set_manager_wrapping(project.id, board.name, None)
-        _say_it_ended(store, project.id, row, board)
+        _finish(store, store.get_fleet_agent(row.id) or row)
     return "wrapped up"
+
+
+def _stop(project: ProjectInfo, agent: FleetAgent, board: ManagerBoard) -> None:
+    """Stop ``agent``, the manager or one of its; :class:`_Kept` when it would not."""
+    from aisquare.services import fleet
+
+    try:
+        fleet.stop(
+            project,
+            agent.label,
+            agent_id=agent.id,
+            actor=ACTOR,
+            reason=f"{board.name} has wrapped up",
+            nudge=False,
+        )
+    except fleet.NoSuchAgent:
+        raise
+    except fleet.FleetError as exc:
+        raise _Kept(f"kept: {agent.label} was not stopped ({exc})") from exc
+
+
+def quits(store: ContextStore, session_id: str | None) -> bool:
+    """Whether rlx has begun to quit the manager of ``session_id``: it is too late to keep it.
+    One whose worker was cut off on the way can be kept again after :data:`_LEASE`."""
+    return session_id is not None and _fresh(store.get_meta(_QUITS + session_id), _LEASE)
+
+
+def stopped_by_it(store: ContextStore, row: FleetAgent) -> bool:
+    """Whether the end of a wrap-up stopped ``row``, a manager or an agent of one."""
+    from aisquare.services import fleet
+
+    if row.session_id is None or row.ended_at is None:
+        return False
+    said = store.newest_session_event(
+        fleet._board_of_row(row), row.session_id, "agent_exited", since=row.ended_at
+    )
+    return said is not None and _ended_by_us(said)
+
+
+def _finish(store: ContextStore, row: FleetAgent) -> bool:
+    """What follows the exit of the manager ``row`` that has wrapped up, once: the line that
+    stays for its person, and what came as it quit. Whether there was anything to do: the
+    worker does it, or the net where that was cut off."""
+    key = _QUITS + (row.session_id or "")
+    began = store.get_meta(key)
+    if began is None or not stopped_by_it(store, row):
+        return False
+    board = next(
+        (
+            one
+            for one in store.manager_boards(row.project_id, open_only=False)
+            if one.name == managers.name_of(row)
+        ),
+        None,
+    )
+    if board is None or not store.delete_meta(key, expected=began):
+        return False
+    store.set_manager_wrapping(row.project_id, board.name, None)
+    _say_it_ended(store, row.project_id, row, board)
+    _pass_on(store, row, board, datetime.fromisoformat(began))
+    return True
+
+
+def _pass_on(store: ContextStore, row: FleetAgent, board: ManagerBoard, began: datetime) -> None:
+    """What reached the manager after rlx had begun to quit it (``began``), for the managers
+    that are left: a note it did not read, a task put on its board, an agent started for it.
+    Nothing vanishes, and nothing keeps the board open with nobody to read it."""
+    from aisquare.services import fleet
+
+    project_id, name = row.project_id, board.name
+    me = store.get_session(row.session_id) if row.session_id else None
+    if me is None or all(one.name == name for one in store.manager_boards(project_id)):
+        return
+    notes = [
+        event.text
+        for event in store.filtered_events(
+            board.board_id, to_role=name, since_iso=began.isoformat(), limit=_THREAD
+        )
+        if event.seq > me.cursor and event.kind in team_service.NOTE_KINDS
+    ]
+    tasks = [
+        task for task in store.team_tasks_in(board.board_id, managers.OPEN) if task.manager == name
+    ]
+    agents = [
+        agent
+        for agent in store.fleet_agents(project_id, live_only=True)
+        if agent.manager == name and not agent.is_manager
+    ]
+    if not (notes or tasks or agents):
+        return
+    said = []
+    if notes:
+        said.append(f"it did not read: {'; '.join(notes)}")
+    for task in tasks:
+        store.set_task_manager(task.id, PROJECT_BOARD)
+        said.append(f"{_task(task)} {task.title} is on the project board now, for one of you")
+    for agent in agents:
+        store.set_fleet_agent_manager(agent.id, None)
+        said.append(f"{agent.label} runs on, with no manager: its news comes to you")
+    managers.settle(store, project_id, _now())  # first: what a board said is history once closed
+    team_service.watch_event(
+        board.board_id,
+        f"{name} has wrapped up. This came as it quit: {'. '.join(said)}",
+        project_id=project_id,
+        to=managers.no_ones(store, project_id),
+    )
+    fleet.nudge_manager(project_id, reason="left_by_one_that_quit", board=board.board_id)
+
+
+# --- stopped now, by its own command ---------------------------------------------------------
+
+
+def stops_itself(store: ContextStore, session_id: str, actor: str) -> None:
+    """Its person had the manager stop now, and it runs the command itself, whose window goes
+    with it: the next worker started for it ends it (``fleet.stop_manager``)."""
+    store.set_meta(_STOPS + session_id, actor)
+
+
+def _stop_itself(store: ContextStore, session_id: str) -> str:
+    """The end of :func:`stops_itself`: once its turn is over, or after a minute of it."""
+    from aisquare.services import fleet
+
+    actor = store.get_meta(_STOPS + session_id) or "user"
+    if not store.delete_meta(_STOPS + session_id):
+        return "another worker stops it"
+    for _ in range(12):
+        _sleep(_SETTLE)
+        me = store.get_session(session_id)
+        if me is None or me.state != "working":
+            break
+    row = store.fleet_agent_for_session(session_id)
+    project = store.get_project(row.project_id) if row is not None else None
+    if row is None or project is None or row.ended_at is not None:
+        return "it was stopped meanwhile"
+    fleet.stop_manager(project, row.label, actor=actor, said_by_a_person=True)
+    return "stopped"
 
 
 def _say_it_ended(
@@ -377,10 +998,14 @@ def _as_ended(event: TeamEvent, name: str) -> Ended:
     )
 
 
-def begin(store: ContextStore, board: ManagerBoard, session_id: str | None) -> bool:
-    """Record that ``board``'s manager wraps up from now on: ``False`` when it did already."""
+def begin(store: ContextStore, board: ManagerBoard, row: FleetAgent) -> bool:
+    """Record that ``board``'s manager, which ``row`` runs, wraps up from now on: ``False`` when
+    it did already."""
     begun = store.set_manager_wrapping(board.project_id, board.name, _now())
-    if begun and session_id is not None:
-        store.delete_meta(_turn_key(session_id))
-        store.delete_meta(_tried_key(session_id))
+    if begun:
+        for key in (_turn_key, _tried_key, _held_key):
+            store.delete_meta(key(row.session_id or ""))
+        store.delete_meta(_QUITS + (row.session_id or ""))
+        waits = waits_for(store, row)
+        store.set_manager_waits(board.project_id, board.name, waits or None)
     return begun

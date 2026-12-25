@@ -445,9 +445,9 @@ def turn_stopped(
     # Last, and it swallows its own errors too: auto-mode refusals in the
     # transcript's tail put the row in attention with one board line (#150).
     auto_mode.record_refusals(session_id)
+    _arm_wrap_up(session_id, last_message, ended=decision is None)
     if decision is None:
         _arm_auto_stop(session_id)
-        _arm_wrap_up(session_id, last_message)
         from aisquare.core.agent_adapters import recorded_adapter
 
         # Only an agent with a command that compacts it (`capabilities.compact`): what the
@@ -519,18 +519,25 @@ def _arm_auto_stop(session_id: str) -> None:
         autostop.arm(session_id, detach=_detach)
 
 
-def _arm_wrap_up(session_id: str, last_message: str | None) -> None:
+def _arm_wrap_up(session_id: str, last_message: str | None, *, ended: bool) -> None:
     """A manager's Stop while it wraps up (MM1): ``wrap_up.arm`` notes how its turn ended, and
-    starts the worker that ends it when nothing is left. Never costs a Stop."""
+    starts the worker that ends it when nothing is left; not where news keeps the turn going
+    (``ended``), whose question it notes all the same. Never costs a Stop: any other agent's
+    asks its row, and loads nothing."""
     with contextlib.suppress(Exception):
+        with store_session() as store:
+            row = store.fleet_agent_for_session(session_id)
+            if row is None or not row.is_manager or row.manager is None:
+                return  # no manager, or one of a project that never had another
         from aisquare.services import wrap_up
 
-        wrap_up.arm(session_id, last_message=last_message, detach=_detach)
+        wrap_up.arm(session_id, last_message=last_message, detach=_detach, ended=ended)
 
 
 def start_wrap_up_check(session_id: str) -> None:
     """Start the worker that looks whether ``session_id``'s manager has wrapped up, for one
-    whose own Stop started none (``fleet.tend_managers``)."""
+    whose own Stop started none (``fleet.tend_managers``), or that ends one which runs its own
+    Stop now (``fleet.stop_manager``)."""
     from aisquare.services import wrap_up
 
     _detach(wrap_up.worker(session_id))

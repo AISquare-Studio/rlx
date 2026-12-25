@@ -1811,6 +1811,12 @@ class ManagerBoard(BaseModel):
     wrapping_since: datetime | None = None
     """When a person told it to wrap up: to finish what it has, after which rlx stops its
     agents, closes its board and quits it. ``None`` for any other, and once it has."""
+    wrapping_waits: str | None = None
+    """What it waits for before rlx ends it, as the last look found (``services.wrap_up``): a
+    few words that follow "waits for" (``your answer``, ``coder-2``, ``#14``), the person's own
+    answer before all else. ``None`` when nothing holds it, or it does not wrap up. Kept for a
+    screen that reads the board alone; a list of agents asks anew
+    (``FleetAgentStatus.wrapping``)."""
     closed_at: datetime | None = None
     """When its board was closed: nothing was left on it and a person had stopped it."""
 
@@ -2538,6 +2544,19 @@ class FleetAgentStatus(BaseModel):
     when it is asked by its socket's name (``tmux -L``), and for a row no record places,
     whose pane is not shown. Carried so the UI's panes and attach line read it off the
     frame."""
+    wrapping: str | None = Field(default=None, exclude=True)
+    """What a manager that wraps up waits for before it quits (MM1, ``services.wrap_up``), in
+    words that follow "waits for"; ``""`` where nothing holds it, ``None`` for any other row.
+    Left out of every dump: ``fleet ls --json`` says it for these rows alone."""
+
+    @property
+    def wrapping_line(self) -> str | None:
+        """What every list says of a manager that wraps up: ``wrapping up, waits for your
+        answer``."""
+        if self.wrapping is None:
+            return None
+        return "wrapping up" + (f", waits for {self.wrapping}" if self.wrapping else "")
+
     held: bool = False
     """The listing held the row as another server's (``services.fleet.ANOTHER_SERVER``): a
     server answers at its socket, and it is not the one the row was started on, which may

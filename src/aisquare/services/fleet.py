@@ -345,6 +345,11 @@ class NoSuchProject(FleetError):
     """The project reference matched nothing (or several things — said in the message)."""
 
 
+class TooLate(FleetError):
+    """A manager that has wrapped up is not told to carry on: rlx has begun to quit it, or has
+    (:func:`carry_on`)."""
+
+
 class NoSuchAgent(FleetError):
     """No live agent with that label in this project."""
 
@@ -13207,6 +13212,9 @@ class _Listing:
     revive_held: bool = False
     """Whether nothing of this project comes back now: a revive hold is in force
     (``revive.hold_revives``: a shutdown going on), or the project is paused."""
+    wrapping: Mapping[str, str] = field(default_factory=dict)
+    """The managers that wrap up (MM1), by row id, each with what it waits for
+    (``wrap_up.waits_for``)."""
     net: NetRead | None = None
     """The network outage's record and the sessions' network-failure marks (NR1,
     ``net_back.NetRead``), read only when a turn failed: a row whose failure was the network's
@@ -13334,8 +13342,24 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         _not_restarted(store, agents, _now()),
         _parked_rows(store, agents),
         *_revive_reads(store, current, agents),
+        wrapping=_wrapping_up(store, agents),
         net=_net_now(store) if failed_turns else None,
     )
+
+
+def _wrapping_up(store: ContextStore, agents: Iterable[FleetAgent]) -> dict[str, str]:
+    """What each manager that wraps up waits for (:attr:`_Listing.wrapping`). Nothing is
+    read in a project that has only had one manager: its row says no manager."""
+    from aisquare.services import wrap_up as wrapping  # lazy: it imports this module
+
+    found: dict[str, str] = {}
+    for row in agents:
+        up = row.ended_at is None or row.paused_at is not None
+        if up and row.is_manager and row.manager is not None:
+            waits = wrapping.waits_for(store, row)
+            if waits is not None:
+                found[row.id] = waits
+    return found
 
 
 def _net_now(store: ContextStore) -> NetRead:
@@ -13508,6 +13532,12 @@ def _statuses(
         if status.session is not None
         and status.session.id in listing.failed
         and status.state in PROCESS_STATES
+        else status
+        for status in statuses
+    ]
+    statuses = [
+        status.model_copy(update={"wrapping": listing.wrapping[status.agent.id]})
+        if status.agent.id in listing.wrapping
         else status
         for status in statuses
     ]
@@ -15782,12 +15812,46 @@ class StoppedManager(NamedTuple):
     receipts: tuple[StopReceipt, ...]
     failed: tuple[tuple[str, str], ...]
     """The agents that would not stop, each with why."""
+    itself_next: bool = False
+    """The manager ran it itself: its agents are stopped, and it is once its turn is over."""
 
 
 _A_PERSONS_END: Final = (
     "whether a manager wraps up is a person's decision: a manager does it only in a turn that a "
     "person's own message started, for itself alone"
 )
+
+
+_A_PERSONS_STOP: Final = (
+    "stopping a manager is a person's decision: a manager does it only in a turn that a person's "
+    "own message started, for itself alone"
+)
+
+
+def refuse_stop(project: ProjectInfo, label: str, actor: str = "user") -> None:
+    """Refuse the stop of ``label`` to one of several managers, or its agent, where it is
+    another's (``managers.NotYours``), and where it is a manager itself, to any agent whose
+    person did not ask (:class:`FleetError`): managers never stop by themselves (MM0, 10)."""
+    with store_session() as store:
+        managers.refuse_agent(store, project.id, label, _session_of(actor))
+        names = [one.name for one in store.manager_boards(project.id)]
+        if len(names) < 2 or label not in names:
+            return
+        if not managers.asked_by_a_person(store, _session_of(actor)):
+            raise FleetError(_A_PERSONS_STOP)
+
+
+def stops_itself(project: ProjectInfo, label: str, actor: str) -> bool:
+    """Whether the manager ``label``, one of several, runs its own stop."""
+    with store_session() as store:
+        row = managers.acting(store, _session_of(actor))
+        names = [one.name for one in store.manager_boards(project.id)]
+    return (
+        row is not None
+        and row.project_id == project.id
+        and len(names) > 1
+        and managers.name_of(row) == label
+    )
 
 
 def _open_board(
@@ -15844,7 +15908,7 @@ def wrap_up(
             raise FleetError(
                 f"{name} is the project's one manager: tell it what to finish, then stop it"
             )
-        begun = wrapping.begin(store, board, row.session_id)
+        begun = wrapping.begin(store, board, row)
         asked_by = managers.acting(store, _session_of(actor))
         agents = tuple(one.label for one in _running_agents(store, project, name))
         tasks = managers.open_tasks_in(store, project.id).get(name, 0)
@@ -15871,42 +15935,117 @@ def manager_that_asks(actor: str) -> str | None:
 
 
 def carry_on(project: ProjectInfo, name: str, *, actor: str = "user") -> bool:
-    """Take back :func:`wrap_up`: the manager ``name`` is told to go on as before. Whether it was
-    wrapping up."""
-    with store_session() as store:
-        board, row = _open_board(store, project, name, actor)
-        was = store.set_manager_wrapping(project.id, name, None)
-        asked_by = managers.acting(store, _session_of(actor))
-    if was and (asked_by is None or asked_by.id != row.id):
-        _team().add_note(
-            "A person tells you to carry on: you are not wrapping up any more.",
-            to_role=name,
-            board_id=board.board_id,
+    """Take back :func:`wrap_up`: the manager ``name`` is told to go on as before, and which of
+    its agents had been stopped by then. Whether it was wrapping up. :class:`TooLate` where
+    rlx has begun to quit it, or has."""
+    from aisquare.services import wrap_up as wrapping  # lazy: it imports this module
+
+    late = TooLate(
+        f"too late: {name} had finished, and has quit. Its conversation is kept"
+        + prog.shell_advice(
+            f": `{project_service.fleet_command('restart', project, name)}` brings it back"
         )
+    )
+    with store_session() as store:
+        last = store.fleet_agent_by_label(project.id, name, live_only=False)
+        if last is not None and last.ended_at is not None and wrapping.stopped_by_it(store, last):
+            raise late
+        board, row = _open_board(store, project, name, actor)
+        with store.transaction():
+            if wrapping.quits(store, row.session_id):
+                raise late
+            was = store.set_manager_wrapping(project.id, name, None)
+        asked_by = managers.acting(store, _session_of(actor))
+        ended = [
+            one.label
+            for one in store.fleet_label_heads(project.id)
+            if one.manager == name
+            and not one.is_manager
+            and board.wrapping_since is not None
+            and one.ended_at is not None
+            and one.ended_at >= board.wrapping_since
+            and wrapping.stopped_by_it(store, one)
+        ]
+    if was and (asked_by is None or asked_by.id != row.id):
+        said = "A person tells you to carry on: you are not wrapping up any more."
+        if ended:
+            said += (
+                f" {', '.join(ended)} had been stopped by then"
+                + prog.shell_advice(f": `{prog.word()} fleet restart <name>` brings one back")
+                + "."
+            )
+        _team().add_note(said, to_role=name, board_id=board.board_id)
     return was
 
 
 def stop_manager(
-    project: ProjectInfo, name: str, *, actor: str = "user", force: bool = False
+    project: ProjectInfo,
+    name: str,
+    *,
+    actor: str = "user",
+    force: bool = False,
+    said_by_a_person: bool = False,
 ) -> StoppedManager:
     """Stop the manager ``name``, one of several, and its running agents now (MM0, C): itself
-    first, so that no exit of theirs wakes it. Each as :func:`stop` stops it: its conversation
-    is kept, ``fleet restart`` brings it back with it, and an open task stays on the manager's
-    board. One paused stays paused. An agent that would not stop is named, the rest stop."""
-    with store_session() as store:
-        agents = _running_agents(store, project, name)
-    receipts = [stop(project, name, force=force, actor=actor, nudge=False)]
+    first, so that no exit of theirs wakes it, then every agent it has once it is gone. Each as
+    :func:`stop` stops it: its conversation is kept, ``fleet restart`` brings it back with it,
+    and an open task stays on the manager's board. One paused stays paused. An agent that would
+    not stop is named, the rest stop.
+
+    A person's decision, as :func:`wrap_up` is (:func:`refuse_stop`), whose word the caller may
+    have read (``said_by_a_person``). Run by the manager itself, in the window that closes: its
+    agents first, and itself by a worker of its own once its turn is over."""
+    if not said_by_a_person:
+        refuse_stop(project, name, actor)
+    itself = not said_by_a_person and stops_itself(project, name, actor)
+    receipts: list[StopReceipt] = []
     failed: list[tuple[str, str]] = []
-    for agent in agents:
+    if not itself:
         try:
-            receipts.append(
-                stop(project, agent.label, agent_id=agent.id, force=force, actor=actor, nudge=False)
-            )
+            receipts.append(stop(project, name, force=force, actor=actor, nudge=False))
         except NoSuchAgent:
-            continue  # it ended by itself meanwhile
-        except FleetError as exc:
-            failed.append((agent.label, str(exc)))
-    return StoppedManager(tuple(receipts), tuple(failed))
+            if not agents_left(project, name):
+                raise
+            # A stop of both was cut off once it had stopped: its agents are left.
+    asked: set[str] = set()
+    while True:
+        with store_session() as store:
+            agents = [row for row in _running_agents(store, project, name) if row.id not in asked]
+        if not agents:
+            break
+        for agent in agents:
+            asked.add(agent.id)
+            try:
+                receipts.append(
+                    stop(
+                        project,
+                        agent.label,
+                        agent_id=agent.id,
+                        force=force,
+                        actor=actor,
+                        nudge=False,
+                    )
+                )
+            except NoSuchAgent:
+                continue  # it ended by itself meanwhile
+            except FleetError as exc:
+                failed.append((agent.label, str(exc)))
+    if itself:
+        _stop_it_next(actor)
+    return StoppedManager(tuple(receipts), tuple(failed), itself)
+
+
+def _stop_it_next(actor: str) -> None:
+    """Have the manager that runs its own stop ended once its turn is over."""
+    from aisquare.services import hooks
+    from aisquare.services import wrap_up as wrapping  # lazy: both import this module
+
+    with store_session() as store:
+        row = managers.acting(store, _session_of(actor))
+        if row is None or row.session_id is None:
+            raise FleetError("the manager has no session to stop it by")
+        wrapping.stops_itself(store, row.session_id, actor)
+    hooks.start_wrap_up_check(row.session_id)
 
 
 def refuse_manager(project: ProjectInfo, name: str, session_ref: str | None = None) -> None:
@@ -15930,15 +16069,19 @@ def refuse_manager(project: ProjectInfo, name: str, session_ref: str | None = No
 def agents_left(project: ProjectInfo, label: str) -> tuple[str, ...] | None:
     """The running agents, by label, that a stop of ``label`` alone would leave without their
     manager (MM0, C); ``None`` where it is no manager of several, or has ended itself (one
-    paused has not)."""
+    paused has not) and none of them runs: a stop of both that was cut off left them."""
     with store_session() as store:
         boards = store.manager_boards(project.id)
         if len(boards) < 2 or label not in {one.name for one in boards}:
             return None
         row = store.fleet_agent_by_label(project.id, label, live_only=False)
-        if row is None or (row.ended_at is not None and not _paused_row(row)):
-            return None
-        return tuple(one.label for one in _running_agents(store, project, label))
+        agents = tuple(one.label for one in _running_agents(store, project, label))
+        return agents if agents or (row is not None and not _is_down(row)) else None
+
+
+def _is_down(row: FleetAgent) -> bool:
+    """Whether the agent of ``row`` has ended, and is not paused."""
+    return row.ended_at is not None and not _paused_row(row)
 
 
 class Leaves(NamedTuple):
@@ -15950,6 +16093,8 @@ class Leaves(NamedTuple):
     """How many tasks on its board are open."""
     wrapping: bool
     """It is wrapping up already."""
+    stopped: bool = False
+    """It has ended itself, and they run on."""
 
     def said(self, name: str) -> str:
         """``docs has 1 agent running (coder-2) and 2 open tasks``."""
@@ -15961,6 +16106,7 @@ class Leaves(NamedTuple):
             f"{tasks} open task{'' if tasks == 1 else 's'}" if tasks else "",
         ]
         wraps = "is wrapping up, and " if self.wrapping else ""
+        wraps = "has stopped, and " if self.stopped else wraps
         return f"{name} {wraps}has {' and '.join(filter(None, has))}"
 
 
@@ -15975,9 +16121,11 @@ def leaves_agents(project: ProjectInfo, label: str) -> Leaves | None:
     with store_session() as store:
         tasks = managers.open_tasks_in(store, project.id).get(label, 0)
         boards = store.manager_boards(project.id)
+        row = store.fleet_agent_by_label(project.id, label, live_only=False)
     if not agents and not tasks:
         return None
-    return Leaves(agents, tasks, any(b.name == label and b.wrapping_since for b in boards))
+    wraps = any(one.name == label and one.wrapping_since for one in boards)
+    return Leaves(agents, tasks, wraps, row is None or _is_down(row))
 
 
 def _end_store_ended(
@@ -22077,7 +22225,9 @@ def pause_agent(
 def _say_paused(
     store: ContextStore, project: ProjectInfo, ended: FleetAgent, actor: str | None
 ) -> None:
-    resume = project_service.fleet_command("resume", project)
+    whole = _pause_holds_revives(store, project) or len(store.manager_boards(project.id)) < 2
+    its = () if whole or ended.manager is None else ("--manager", ended.manager)
+    resume = project_service.fleet_command("resume", project, *its)
     with suppress(Exception):  # the courtesy, not the record
         _team()._emit(
             store,
@@ -24775,6 +24925,44 @@ def _nudge_one(
         return sent
     except Exception:
         return False
+
+
+def send_left_wake(agent: FleetAgent) -> bool:
+    """Press Enter on the fleet's own wake line where ``agent``'s input box, at its prompt, holds
+    that and nothing else (``delivery.wakes_in_box``): one whose Enter was dropped, which is no
+    draft of a person's. Whether it was sent; nothing else is ever typed."""
+    if agent.session_id is None:
+        return False
+    placement = resolve_place(agent)
+    if not isinstance(placement, Placed) or placement.rewritten is not None:
+        return False
+    row, pane = placement.agent, placement.pane
+    adapter = recorded_adapter(row.agent)
+    if _input_box_of(adapter) is None:
+        return False
+    ours = delivery.wakes_in_box(pane.server(), pane.pane_id, agent=row.agent)
+    if not ours:
+        return False
+    with store_session() as store:
+        done = pane.deliver_typed(
+            NUDGE_TEXT,
+            row.label,
+            press="press Enter in its pane",
+            acked=delivery.prompted_since(store, agent.session_id, _now()),
+            reads_box=True,
+            agent=row.agent,
+            what="the nudge",
+            guard=settings().draft_quiet_seconds,
+            re_press=_NUDGE_RE_PRESS,
+            last_wait=_NUDGE_LAST_WAIT,
+            origin=prompt_origin.WAKE,
+            gap=_enter_gap(adapter),
+            ours=ours,
+            dialog=_dialog_reader(row),
+            paste=False,
+            claude_box=claude_box_of(adapter),
+        )
+    return done.refused is None and done.told.typed == "yes"
 
 
 def _hold(store: ContextStore, session: TeamSession, now: datetime) -> None:

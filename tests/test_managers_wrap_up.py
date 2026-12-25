@@ -275,13 +275,13 @@ def _an_agent_is_paused(pair: Pair) -> None:
 @pytest.mark.parametrize(
     ("before", "why"),
     [
-        (lambda pair: _task_in(pair, "todo"), "a task on its board is open"),
-        (lambda pair: _task_in(pair, "doing"), "a task on its board is open"),
-        (lambda pair: _task_in(pair, "review"), "a task on its board is open"),
-        (lambda pair: _task_in(pair, "blocked"), "a task on its board is open"),
-        (_an_agent_has_a_task_of_the_project_board, "coder-2 holds a task"),
-        (_an_agent_is_paused, "coder-2 is paused"),
-        (_an_agent_works, "coder-2 reads working"),
+        (lambda pair: _task_in(pair, "todo"), "#1"),
+        (lambda pair: _task_in(pair, "doing"), "#1"),
+        (lambda pair: _task_in(pair, "review"), "#1"),
+        (lambda pair: _task_in(pair, "blocked"), "#1"),
+        (_an_agent_has_a_task_of_the_project_board, "coder-2 to finish #1"),
+        (_an_agent_is_paused, "coder-2, paused"),
+        (_an_agent_works, "coder-2"),
     ],
 )
 def test_it_does_not_end_with_something_still_to_do(
@@ -291,15 +291,16 @@ def test_it_does_not_end_with_something_still_to_do(
     before(pair)
     pair_docs = pair.docs
     _turn_ends(pair, pair_docs)
-    assert _look(pair_docs) == f"kept: {why}"
+    assert _look(pair_docs) == f"kept: it waits for {why}"
     assert pair.now()["docs"].ended_at is None and _is_wrapping(pair)
 
 
 def test_nor_before_a_turn_of_its_own_nor_on_a_question(pair: Pair) -> None:
     _told(pair)
-    assert _look(pair.docs) == "kept: no turn of its has ended since it was told"
+    assert _look(pair.docs) == "kept: it waits for its turn to end"
     _turn_ends(pair, pair.docs, "Shall I drop chapter 4?")
-    assert _look(pair.docs) == "kept: its turn ended on a question"
+    assert _look(pair.docs) == "kept: it waits for your answer"
+    _turn_of(pair.docs, "human:typed")
     _turn_ends(pair, pair.docs, "Dropped.")
     assert _look(pair.docs) == "wrapped up"
 
@@ -308,7 +309,7 @@ def test_nor_with_news_it_has_not_read(pair: Pair) -> None:
     _told(pair)
     _turn_ends(pair, pair.docs)
     team_service.add_note("One more thing.", to_role="docs", session_ref=pair.manager.session_id)
-    assert _look(pair.docs) == "kept: there is news for it"
+    assert _look(pair.docs) == "kept: it waits for its next turn"
     assert pair.now()["docs"].ended_at is None
 
 

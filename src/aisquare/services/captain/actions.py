@@ -1902,9 +1902,12 @@ def _how_it_ends(
     captain_state.ask_pending(key, _wall(), ttl=CONFIRM_TTL_S)
     finish = "finish" if left is not None and left.wrapping else "wrap up"
     question = (
-        f"{left.said(label)}. Let it {finish} first, or stop it{' and them' if agents else ''} now?"
-        if left is not None
-        else f"Let {label} wrap up?"
+        f"Let {label} wrap up?"
+        if left is None
+        else f"{left.said(label)}. Stop {'them' if len(agents) > 1 else 'it'} now?"
+        if left.stopped
+        else f"{left.said(label)}. Let it {finish} first, or stop it"
+        f"{' and them' if agents else ''} now?"
     )
     quoted = repr(utterance.strip()[:80]) if utterance.strip() else "(no words)"
     why = f"name {other[0]}, not {other[1]}" if other is not None else "do not answer this question"
@@ -1932,7 +1935,7 @@ def _end_a_manager(on: ProjectInfo, label: str, how: words.Ending, *, force: boo
             else f"{label} is wrapping up already",
         )
     before = _seq_now(on.id)
-    done = fleet.stop_manager(on, label, actor="user", force=force)  # the owner's word
+    done = fleet.stop_manager(on, label, actor="user", force=force, said_by_a_person=True)
     exited = _effect_seq(on.id, before, ("agent_exited",), _by_agent(done.receipts[0].agent))
     stopped = [receipt.agent.label for receipt in done.receipts]
     left = f"; not stopped: {', '.join(name for name, _ in done.failed)}" if done.failed else ""
