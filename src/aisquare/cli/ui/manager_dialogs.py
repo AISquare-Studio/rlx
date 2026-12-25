@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
+from itertools import dropwhile
 from typing import Any, ClassVar, Literal
 
 from rich.text import Text
@@ -39,6 +40,16 @@ NAME_MAX = 24
 _SMALL_WORDS = frozenset(
     {"the", "and", "for", "with", "from", "our", "all", "new", "get", "make", "fix", "add", "into"}
 )
+
+
+_FIRST_VERBS = frozenset(
+    {"write", "rewrite", "build", "rebuild", "create", "update", "improve", "implement", "finish"}
+    | {"clean", "tidy", "speed", "keep", "take", "run", "ship", "handle", "prepare", "maintain"}
+    | {"move", "remove", "replace", "refactor", "migrate", "investigate", "look", "check"}
+    | {"please", "can", "you", "let"}
+)
+"""What a sentence that asks for something starts with, before what it is about. No word that
+names work as often as it asks for it: ``release``, ``design``, ``test``."""
 
 
 class AddManager(Message):
@@ -100,11 +111,13 @@ def cannot_write(name: str) -> str:
 
 def suggested_name(work: str, taken: Sequence[str] = ()) -> str:
     """A name for a manager from what it works on: its first telling word (``returns and
-    refunds`` is ``returns``), told apart from the names in use. Never one that means something
+    refunds`` is ``returns``), told apart from the names in use. What it is asked to do comes
+    after what that is about (``Write the docs`` is ``docs``). Never one that means something
     else to rlx (``managers.name_refusal``)."""
     words = [w[:NAME_MAX] for w in re.findall(r"[a-z0-9]+", work.lower()) if len(w) > 2]
-    telling = (w for w in words if w not in _SMALL_WORDS)
-    word = next((w for w in telling if managers_service.name_refusal(w) is None), "")
+    telling = [w for w in words if w not in _SMALL_WORDS]
+    about = [*dropwhile(_FIRST_VERBS.__contains__, telling), *telling]
+    word = next((w for w in about if managers_service.name_refusal(w) is None), "")
     if not word:
         return ""
     name, n = word, 2

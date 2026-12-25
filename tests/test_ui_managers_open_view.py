@@ -53,6 +53,7 @@ from aisquare.core.store import store_session
 from aisquare.models import FleetAgentStatus
 from aisquare.services import fleet as fleet_service
 from aisquare.services import managers, wrap_up
+from aisquare.services import settings as settings_service
 from tests.fleet_fakes import list_agents_as
 from tests.test_ui_managers import (  # noqa: F401 (fixtures)
     API,
@@ -2372,3 +2373,160 @@ def test_a_long_name_leaves_every_line_its_count_of_agents_at_80_columns(
         assert name.startswith("the-sh") and name.endswith(long[-3:])
 
     run(go, seats=(*SEATS, ManagerSeat(long, long)), size=(80, 24))
+
+
+# --- one that has ended with none of its agents running is taken off the list -----------------
+
+
+@pytest.fixture
+def stops(monkeypatch: pytest.MonkeyPatch, script: Rows) -> list[tuple[str, Any]]:  # noqa: F811
+    """The stops asked for; each takes the row off the list, as the service does."""
+    asked: list[tuple[str, Any]] = []
+
+    def stop(project: Any, label: str, **kw: Any) -> fleet_service.StopReceipt:
+        asked.append((label, kw.get("agent_id")))
+        row = next(row for row in script[PID] if row.agent.label == label)
+        script[PID] = [each for each in script[PID] if each is not row]
+        return fleet_service.StopReceipt(row.agent, [], marked_only=True)
+
+    monkeypatch.setattr(fleet_service, "stop", stop)
+    monkeypatch.setattr(managers, "has_gone", lambda _p, name: name == "docs")
+    return asked
+
+
+def buttons_of(view: AgentView) -> list[str]:
+    return [str(b.label) for b in view.query("#agent-bar Button").results(Button) if b.display]
+
+
+@pytest.mark.parametrize("size", [(160, 48), (80, 24)])
+@pytest.mark.parametrize("by", ["mouse", "keyboard"])
+@pytest.mark.parametrize("how", ["not restarted", "crashed"])
+def test_one_that_ended_with_no_agent_left_is_removed_from_its_line(
+    script: Rows,  # noqa: F811
+    stops: list[tuple[str, Any]],
+    how: str,
+    by: str,
+    size: tuple[int, int],
+) -> None:
+    row = ended_row(how)
+    script[PID] = [row, *(each for each in two() if each.agent.manager == "api")]
+    in_store(script[PID])
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        y, line = manager_lines(app)["docs"]
+        assert "s Start again  x Remove  m Board" in line and "Stop now" not in line
+        page = app.current_view()
+        assert page is not None
+        if by == "mouse":
+            await pilot.click("#sessions", offset=(line.index("Remove") + 2, y + 1))
+        else:
+            page.query_one("#tasks").focus()
+            await pilot.press("x")
+        await until(pilot, lambda: isinstance(app.screen, StopAgentScreen))
+        await pilot.pause()
+        asks = str(app.screen.query_one("#stop-question", Static).render())
+        assert "Remove docs from the list?" in asks
+        kept = "its last screen was kept" in asks
+        assert kept is (how == "crashed"), "one that did not start again left none"
+        assert ("could not be started again" in asks) is (how == "not restarted")
+        assert stops == [], "it asks first"
+        await pilot.click("#stop-confirm")
+        await until(pilot, lambda: bool(stops) and not isinstance(app.screen, StopAgentScreen))
+        assert stops == [("docs", row.agent.id)]
+        await frame(pilot)
+        assert "x Remove" not in manager_lines(app)["docs"][1], "it is off the list"
+        assert "s Start again  m Board" in manager_lines(app)["docs"][1]
+
+    run(go, size=size)
+
+
+@pytest.mark.parametrize("how", ["not restarted", "crashed"])
+@pytest.mark.parametrize("left", [True, False], ids=["an agent runs on", "none does"])
+def test_the_view_of_one_that_ended_has_remove_once_none_of_its_agents_runs(
+    script: Rows,  # noqa: F811
+    stops: list[tuple[str, Any]],
+    how: str,
+    left: bool,
+) -> None:
+    script[PID] = two()
+    in_store(two())
+    row = ended_row(how)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        view = app.current_view()
+        assert isinstance(view, ManagerView)
+        assert "Stop" in buttons_of(view) and "Remove" not in buttons_of(view)
+        others = [each for each in two()[1:] if left or each.agent.manager != "docs"]
+        script[PID] = [row, *others]
+        await frame(pilot)
+        assert ("Remove" in buttons_of(view)) is not left and "Stop" not in buttons_of(view)
+        if left:  # its agents end one by one, and nothing else of the view changes
+            script[PID] = [row, *(each for each in others if each.agent.manager != "docs")]
+            await frame(pilot)
+            assert "Remove" in buttons_of(view)
+        with store_session() as store:
+            for each in two():
+                if each.agent.manager != "api":  # nobody's are the first manager's there
+                    store.end_fleet_agent(each.agent.id, exit_status=0, ended_by="stopped")
+        await pilot.click("#agent-stop")
+        await until(pilot, lambda: isinstance(app.screen, StopAgentScreen))
+        await pilot.pause()
+        await pilot.click("#stop-confirm")
+        await until(pilot, lambda: bool(stops))
+        assert stops == [("docs", row.agent.id)]
+        script[PID] = two()
+        await frame(pilot)
+        again = await open_manager(pilot, "docs")
+        assert isinstance(again.current_view(), ManagerView)
+        assert "Stop" in buttons_of(again.current_view())  # type: ignore[arg-type]
+
+    run(go)
+
+
+# --- what it waits for before it quits, under needs you ----------------------------------------
+
+
+def lane_of(app: FleetApp) -> str:
+    return board_words(app.current_view().query_one(BoardPanel))[0]  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("size", [(160, 48), (80, 24)])
+@pytest.mark.parametrize("by", ["mouse", "keyboard"])
+def test_a_wrap_up_that_waits_for_its_person_is_under_needs_you_and_opens_from_there(
+    script: Rows,  # noqa: F811
+    by: str,
+    size: tuple[int, int],
+) -> None:
+    quiet = [each.model_copy(update={"state": "working"}) for each in two()]
+    asks = [
+        row.model_copy(update={"wrapping": "your answer"}) if row.agent.label == "docs" else row
+        for row in quiet
+    ]
+    script[PID] = quiet
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        assert "nothing needs you" in lane_of(app)
+        script[PID] = asks
+        await frame(pilot)
+        assert "● docs waits for your answer before it quits" in lane_of(app)
+        settings_service.set_display_choice("bell", False)
+        await frame(pilot)
+        assert "waits for your answer" not in lane_of(app), "silence hides one that waits"
+        settings_service.set_display_choice("bell", True)
+        await frame(pilot)
+        page = app.current_view()
+        assert page is not None
+        if by == "mouse":
+            await pilot.click("#lane-0")
+        else:
+            page.query_one("#tasks").focus()
+            await pilot.press("1")
+        await until(pilot, lambda: isinstance(app.current_view(), ManagerView))
+        view = app.current_view()
+        assert isinstance(view, ManagerView) and view.status.agent.label == "docs"
+        assert view.tab == "session", "where it is answered"
+
+    run(go, size=size)

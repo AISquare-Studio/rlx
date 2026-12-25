@@ -291,7 +291,7 @@ def left(
     ends, paused = _its_agents(store, board)
     agents = [agent for agent in ends if agent.id not in but]
     if _asks_its_person(store, row, board):
-        return Hold("your answer")
+        return Hold(managers.YOUR_ANSWER)
     for agent in agents:
         if _state_now(store, agent) == "attention":
             return Hold(f"your answer to {agent.label}", agent)
@@ -633,7 +633,7 @@ def _seen_on_screens(row: FleetAgent, agents: Sequence[FleetAgent]) -> _Seen | N
 def _by_state(agent: FleetAgent, state: str, own: bool) -> Hold:
     """What an agent's derived ``state``, not ``waiting``, holds the manager for."""
     if state == "attention":
-        return Hold("your answer" if own else f"your answer to {agent.label}", agent)
+        return Hold(managers.YOUR_ANSWER if own else f"your answer to {agent.label}", agent)
     if state == "limited":
         return Hold("its usage limit" if own else f"{agent.label}'s usage limit", agent)
     if state == "unknown":
@@ -890,7 +890,7 @@ def _all_asked_again(session_id: str, token: str) -> tuple[ProjectInfo, FleetAge
             raise _Kept(f"kept: it waits for {hold.said}", hold.passes)
         _has_ended(project, hold.agent)
     if unread:
-        raise _kept_by_a_look(session_id, _Seen(Hold("your answer"), True))  # as if it asked
+        raise _kept_by_a_look(session_id, _Seen(Hold(managers.YOUR_ANSWER), True))  # as if it asked
     return project, row, board
 
 

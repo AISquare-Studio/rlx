@@ -202,9 +202,13 @@ class StopAgentScreen(ConfirmActionScreen[FleetAgent | None]):
             text.append("Remove ")
             text.append(self.label, style="bold")
             text.append(" from the list?\n")
+            how = (
+                "It was stopped and could not be started again; its conversation is kept."
+                if self.is_manager() and self.status.not_restarted
+                else "The agent has exited; its last screen was kept so you could read it."
+            )
             text.append(
-                "The agent has exited; its last screen was kept so you could read it. "
-                "Stop removes it from the list.",
+                f"{how} Stop removes it from the list.",
                 style="dim",
             )
             return text

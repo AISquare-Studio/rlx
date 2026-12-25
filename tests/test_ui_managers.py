@@ -543,6 +543,15 @@ def test_on_80x24_the_shared_board_shows_every_one_of_three_managers() -> None:
         ("", (), ""),
         ("a b", (), ""),
         ("the project user guide", (), "guide"),  # two words that mean something else to rlx
+        ("Write the docs", (), "docs"),
+        ("Write the tests, unit and end to end", (), "tests"),
+        ("Write the tests, unit and end to end", ("tests",), "tests-2"),
+        ("Clean up and speed up the search page", (), "search"),
+        ("Please write and ship the guides", (), "guides"),
+        ("write", (), "write"),  # with nothing after it, it is what there is
+        ("Write it", (), "write"),
+        ("write a manager", (), "write"),
+        ("release notes and what to write in them", (), "release"),
     ],
 )
 def test_a_name_is_suggested_from_what_it_works_on(

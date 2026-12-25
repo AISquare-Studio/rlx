@@ -1239,6 +1239,11 @@ class Seat:
         return self.reads is None or manager is None or manager in self.reads
 
 
+YOUR_ANSWER: Final = "your answer"
+"""What a manager that wraps up waits for once it has asked its person something, in the words of
+``FleetAgentStatus.wrapping``: a need of that person's (``needs.ANSWER``)."""
+
+
 def name_of(row: FleetAgent | None) -> str | None:
     """What a manager is called: the name its row carries, else its label. ``None`` for any
     other agent. The two differ only where an older release labelled one of several `manager`."""

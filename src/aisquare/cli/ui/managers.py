@@ -69,11 +69,22 @@ class ManagerSeat:
     lost: bool = False
     """Its tmux window is gone, and nothing says that it ended: it can be started again,
     whatever runs of its agents."""
+    listed: bool = False
+    """It has ended, and its row is in the sidebar yet, as that of one that crashed or did not
+    start again is."""
 
     @property
     def ended(self) -> bool:
         """It is not running, and has a line of its own for what can be done about that."""
         return self.gone or self.stopped or self.lost
+
+    @property
+    def stops(self) -> str | None:
+        """What a stop of one that has ended still does, in a button's words: its agents, or,
+        with none left, its row, which is taken off the list. ``None``: nothing."""
+        if self.gone:
+            return "Stop now"
+        return REMOVE if self.stopped and self.listed else None
 
     @property
     def wraps(self) -> str | None:
@@ -82,6 +93,10 @@ class ManagerSeat:
         if not self.wrapping_up:
             return None
         return f"wrapping up, {self.waits}" if self.waits else "wrapping up"
+
+
+REMOVE = "Remove"
+"""*Stop*, on a manager that has ended with no agent of its running: it leaves the list."""
 
 
 class Place(NamedTuple):
@@ -169,6 +184,7 @@ def seats_of(
         for row in rows
         if row.agent.is_manager and row.wrapping is not None
     }
+    listed = {row.agent.label for row in rows if row.agent.is_manager and row.state == "exited"}
     seats = []
     for board in boards:
         seats.append(
@@ -181,6 +197,7 @@ def seats_of(
                 gone=board.name in ended and running_of(rows, board.name) > 0,
                 stopped=board.name in ended and not running_of(rows, board.name),
                 lost=board.name in lost,
+                listed=board.name in listed,
             )
         )
     return tuple(seats)

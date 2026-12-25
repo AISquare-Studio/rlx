@@ -4334,14 +4334,17 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         )
 
     def on_stop_gone(self, event: StopGone) -> None:
-        """*Stop now* on the project board, for a manager that has no row to stop it by."""
+        """*Stop now* on the project board, for a manager that has no row to stop it by, or
+        *Remove*, for one with a row and nothing else left."""
         project = self.snapshot.project(event.project_id) if self.snapshot else None
         seats = self.sidebar.managers.get(event.project_id, ())
         seat = next((each for each in seats if each.id == event.manager), None)
         if project is None or seat is None:
             self.notify("that manager is no longer listed", severity="warning", timeout=4)
             return
-        self._ask_how_to_stop(project, None, seat, ask=True)
+        rows = self.snapshot.agents.get(project.id, []) if self.snapshot else []
+        listed = (row for row in rows if row.agent.is_manager and row.agent.label == seat.name)
+        self._ask_how_to_stop(project, next(listed, None) if seat.stopped else None, seat, ask=True)
 
     def on_manager_board_wanted(self, event: ManagerBoardWanted) -> None:
         """*Board* on the line of a manager that is not running: its view's, while it has a row

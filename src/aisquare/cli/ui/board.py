@@ -336,6 +336,7 @@ class NeedKinds(Sequence[tuple[str, str, str, str]]):
         (needs_model.FLEET_DOWN, "✗", "tmux silent", "tmux silent"),
         (needs_model.MANAGER_DOWN, "✗", "manager down", "manager down"),
         (needs_model.WAITING, needs_model.MARK, "waiting", "waiting"),
+        (needs_model.ANSWER, needs_model.MARK, "waiting for your answer", "waiting for answers"),
         (needs_model.FAILED, "❗", "turn failed", "turns failed"),
         (needs_model.LOST, "✗", "lost", "lost"),
         (needs_model.CRASHED, "EXITED_ICON", "crashed", "crashed"),
@@ -367,7 +368,8 @@ class NeedKinds(Sequence[tuple[str, str, str, str]]):
 
 NEEDS_YOU: Sequence[tuple[str, str, str, str]] = NeedKinds()
 """How each kind of need (``services.needs.KINDS``, in its order) is drawn: (kind, glyph, one,
-many). ``waiting``: the needs-you mark, one calm dot in its theme's ink (OA3).
+many). ``waiting``, and ``answer``, a manager that wraps up and waits for its person's (MM2):
+the needs-you mark, one calm dot in its theme's ink (OA3).
 ``handover``: a limited agent whose hand-over failed with no reset (#104), marked as its own
 row in the sidebar is (``icons.NOT_MOVED_ICON``, RA11). ``failed``: a turn that ended on an
 API error (RA3). ``not_restarted``: an agent a hand-over stopped and could not start again
@@ -383,6 +385,7 @@ it."""
 SELECTS: frozenset[str] = frozenset(
     {
         needs_model.WAITING,
+        needs_model.ANSWER,
         needs_model.FAILED,
         needs_model.LOST,
         needs_model.CRASHED,
@@ -483,14 +486,16 @@ class NeedsYou:
 
 
 def needs_you(
-    agents: Sequence[FleetAgentStatus] | None, *, now: datetime | None = None
+    agents: Sequence[FleetAgentStatus] | None, *, now: datetime | None = None, quiet: bool = False
 ) -> NeedsYou:
     """What needs the owner on one board (#286): ``services.needs.project_needs`` over the
     project's fleet rows (``agents``, as the fleet derived them: ``None`` before a frame came),
     by kind. The board's own lines raise none: a question to the owner is its ❓ line on the
-    Stream (RA7)."""
+    Stream (RA7). ``quiet``: silence mode (OA2), which hides one that only waits."""
     found = NeedsYou()
     for need in needs_model.project_needs(agents, now=now or _now()):
+        if quiet and need.kind in needs_model.ONLY_WAITING:
+            continue
         named = found.agents.setdefault(need.kind, [])
         if need.subject not in named:
             named.append(need.subject)
@@ -1017,11 +1022,12 @@ def ended_words(
 ) -> tuple[str, tuple[tuple[str, str], ...]]:
     """What the line of a manager that is not running says and offers, in as many words as fit:
     its state, and what can be done, each by what its words carry (:class:`TeamBlock`). *Start
-    again* and its board, and between them *Stop now* where its agents run on. None of these
+    again* and its board, and between them *Stop now* where its agents run on, or *Remove* where
+    none does and its row is still in the sidebar (``ManagerSeat.stops``). None of these
     gives way: how it is says less instead, down to its mark."""
     acts = [(TeamBlock.STARTS, "Start again"), (TeamBlock.BOARDS, "Board")]
-    if seat.gone:
-        acts.insert(1, (TeamBlock.STOPS, "Stop now"))
+    if seat.stops is not None:
+        acts.insert(1, (TeamBlock.STOPS, seat.stops))
     short = [(asks, words.split()[0]) for asks, words in acts]
     mark = LOST_MARK if seat.lost else icons.EXITED_ICON
 
@@ -1194,7 +1200,7 @@ class BoardPanel(Vertical):
         Binding("c", "copy_selection", "copy", show=False),
         Binding("e", "wrapped(True)", "read what wrapped up", show=False),
         Binding("h", "wrapped(False)", "hide what wrapped up", show=False),
-        Binding("x", "stop_gone", "stop a gone manager's agents", show=False),
+        Binding("x", "stop_gone", "stop what a gone manager left", show=False),
         Binding("s", "start_stopped", "start a stopped manager again", show=False),
         Binding("m", "open_stopped", "a stopped manager's board", show=False),
     ]
@@ -1671,8 +1677,9 @@ class BoardPanel(Vertical):
         self.query_one(WrappedLine).act(reads=reads)
 
     def action_stop_gone(self) -> None:
-        """``x``, as it stands on the first line that has *Stop now*; nothing where none has."""
-        name = next((seat.name for seat in self.managers if seat.gone), None)
+        """``x``, as it stands on the first line that has *Stop now* or *Remove*; nothing where
+        none has."""
+        name = next((seat.name for seat in self.managers if seat.stops is not None), None)
         if name is not None:
             self._stop_gone(name)
 
@@ -1981,7 +1988,7 @@ class BoardPanel(Vertical):
         fleet rows, once the board has been read. No read of its own."""
         if self._read_project is None:
             return
-        self.needs = needs_you(self._drawn_agents())
+        self.needs = needs_you(self._drawn_agents(), quiet=silenced(self))
         self._show_lane()
 
     def _done_event_for(self, task_id: str) -> TeamEvent | None:

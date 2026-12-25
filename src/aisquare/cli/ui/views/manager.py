@@ -31,7 +31,14 @@ from textual.widgets import Button, Static
 from aisquare.cli.ui.board import BoardPanel, gone_words, lost_words
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.manager_dialogs import CarryOn, ProjectBoardWanted
-from aisquare.cli.ui.managers import ManagerSeat, agents_of, now_words, over_words, running_of
+from aisquare.cli.ui.managers import (
+    REMOVE,
+    ManagerSeat,
+    agents_of,
+    now_words,
+    over_words,
+    running_of,
+)
 from aisquare.cli.ui.views.agent import AgentView, InfoLine
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services.claude_accounts import AccountKey
@@ -233,6 +240,18 @@ class ManagerView(AgentView):
         )
 
     @property
+    def _leaves_the_list(self) -> bool:
+        """Whether it has ended, its row is there yet, and no agent of its runs: a stop then does
+        no more than take the row off the list."""
+        return (
+            self.ended
+            and not self.over
+            and self.status.state == "exited"
+            and self.seat is not None
+            and not running_of(self._agents, self.seat.id)
+        )
+
+    @property
     def _is_beside(self) -> bool:
         """Whether its session is on the Manager tab, to be talked to: not while it is paused, or
         out of reach."""
@@ -240,15 +259,20 @@ class ManagerView(AgentView):
 
     def _paint_actions(self) -> None:
         """*Carry on* is there only while the manager wraps up. One of several that has ended
-        has its start alone, beside its tabs."""
+        has its start alone, beside its tabs, and with none of its agents running *Remove*, which
+        takes its row off the list."""
         carry_on = self.query_one("#manager-carry-on", Button)
         carry_on.display = self.seat is not None and self.seat.wrapping_up and not self.ended
         carry_on.tooltip = "Take the wrap-up back: it keeps its agents, tasks and board"
+        stop = self.query_one("#agent-stop", Button)
+        stop.label = "Stop"
         super()._paint_actions()
         if not self.ended:
             return
-        for name in ("#agent-pause", "#agent-resume", "#agent-stop"):
+        for name in ("#agent-pause", "#agent-resume"):
             self.query_one(name, Button).display = False
+        stop.label = REMOVE
+        stop.display = self._leaves_the_list
         if self.over:
             restart = self.query_one("#agent-restart", Button)
             restart.display = self.now is None
@@ -381,6 +405,8 @@ class ManagerView(AgentView):
         if self.seat is None:
             return  # its board, if it was ever opened, is out of sight: it is the only manager
         self._say_whose()
+        if self.is_mounted and self.ended:
+            self._paint_actions()  # the last of its agents may have ended
         for board in self.query(BoardPanel):
             board.show_manager(self.seat, session_beside=self._is_beside)
             board.show_agents(agents_of(agents, self.seat, own_row=True))
