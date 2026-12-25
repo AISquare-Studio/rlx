@@ -293,6 +293,26 @@ def test_only_a_conversation_of_this_project_is_read(
         conversation.read_conversation(other, one.session_id or "")
 
 
+def test_a_path_that_an_agent_with_a_sandbox_wrote_is_not_followed(
+    one: FleetAgent, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """Codex keeps its own tools from other files: a path only its session says, which they
+    could have written, would have rlx read one of those for it."""
+    talk = tmp_path / "talk.jsonl"
+    talk.write_text(_said("user", "hello") + "\n", encoding="utf-8")
+    with store_session() as store:
+        store.set_transcript_path(one.session_id or "", str(talk))
+    assert conversation.read_conversation(project, "manager").page.lines, "Claude Code's is read"
+    with store_session() as store:
+        for table, column in (("team_session", "id"), ("fleet_agent", "session_id")):
+            store._conn.execute(  # type: ignore[attr-defined]
+                f"UPDATE {table} SET agent = 'codex' WHERE {column} = ?", (one.session_id,)
+            )
+        store._conn.commit()  # type: ignore[attr-defined]
+    with pytest.raises(conversation.NoConversation):
+        conversation.read_conversation(project, "manager")
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no named pipe in a folder")
 def test_a_pipe_where_the_conversation_should_be_holds_nobody_up(
     one: FleetAgent, project: ProjectInfo, tmp_path: Path

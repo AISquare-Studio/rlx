@@ -262,6 +262,43 @@ def test_a_message_not_read_at_its_stop_is_read_by_the_net(pair: Pair, tmp_path:
     assert _line(pair) == "wrapping up", "nothing holds it, and no question is open"
 
 
+def test_news_that_a_schedule_holds_back_is_waited_for(pair: Pair) -> None:
+    """docs is woken for it later, by its schedule: it has not read it yet."""
+    _run(pair.project, pair.monkeypatch, "fleet", "manager-policy", "manager_wake", "schedule")
+    task, _ = team_service.add_task("chapter 1", session_ref=pair.docs.session_id)
+    _told(pair)
+    _ends(pair, pair.docs, "One is left.")
+    team_service.finish_task(task.id, session_ref=pair.writer.session_id)
+    _ends(pair, pair.writer, "Done.")
+    with store_session() as store:
+        session = store.get_session(pair.docs.session_id or "")
+        assert session is not None
+        waiting = team_service.pending_wake(store, session)
+    assert waiting.now is None and waiting.held, "what the test is about"
+    assert _look(pair.docs) == "kept: it waits for its next turn"
+    _ends(pair, pair.docs, "Read.")
+    assert _look(pair.docs) == "wrapped up"
+
+
+@pytest.mark.parametrize("closed_by", ["the store", "an older rlx"])
+def test_one_whose_board_opens_again_is_not_wrapping_up(closed_by: str, pair: Pair) -> None:
+    """A person brings back one that ended on its way: it is not told to quit once more."""
+    _told(pair)
+    with store_session() as store:
+        if closed_by == "the store":
+            assert store.close_manager_board(pair.project.id, "docs", _now())
+            shut = store.manager_boards(pair.project.id, open_only=False)
+            assert [one.wrapping_since for one in shut if one.name == "docs"] == [None]
+        else:
+            store._conn.execute(  # type: ignore[attr-defined]
+                "UPDATE manager_board SET closed_at = ? WHERE name = 'docs'", (_now().isoformat(),)
+            )
+            store._conn.commit()  # type: ignore[attr-defined]
+    fleet_service._keep_its_board_open(pair.project, "docs")
+    board = _board(pair)
+    assert board is not None and board.closed_at is None and board.wrapping_since is None
+
+
 # --- a turn that is not over -----------------------------------------------------------------
 
 
@@ -789,8 +826,11 @@ def test_it_stops_itself_last_when_its_person_asked_it(
     if not agents:
         fleet_service.stop(pair.project, "coder-2")
     _turn_of(pair.docs, "human:typed")
+    wakes: list[object] = []
+    pair.monkeypatch.setattr(fleet_service, "nudge_manager", lambda *a, **kw: wakes.append(kw))
     code, said = _as(pair, "docs", "fleet", "stop", "docs", "--now")
     assert code == 0 and "docs stops next" in said, said
+    assert wakes == [], "no exit of its agents wakes it just before its own"
     now = pair.now()
     assert now["coder-2"].ended_at is not None and now["docs"].ended_at is None
     assert [argv[-2:] for argv in workers] == [["wrap-up", pair.docs.session_id]]
