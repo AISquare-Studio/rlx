@@ -154,7 +154,9 @@ def test_what_claude_code_writes_for_itself_is_no_prompt(tmp_path: Path) -> None
         _user(TEXT, isMeta=True, rowSource="hook"),
     ]
     assert _asked(tmp_path, CLAUDE, [], [*beside, _scheduled()]).by_a_person is False
-    assert _asked(tmp_path, CLAUDE, [], beside).by_a_person is None, "it says, and not of this"
+    assert _asked(tmp_path, CLAUDE, [], beside).by_a_person is None
+    says = _typed("Hello.", -60)
+    assert _asked(tmp_path, CLAUDE, [says], [_user(TEXT)]).by_a_person is None, "not of this one"
 
 
 def test_one_that_cannot_be_read_does_not_say(tmp_path: Path) -> None:
