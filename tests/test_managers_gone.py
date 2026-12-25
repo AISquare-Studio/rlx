@@ -135,3 +135,29 @@ def test_the_store_is_asked_only_of_a_manager_with_no_row_that_runs(
     assert _gone(pair) == [] and asked == []
     _cut_off(pair)
     assert _gone(pair) == [] and asked == ["docs"], "a store that cannot say calls nobody gone"
+
+
+def test_with_every_manager_stopped_each_is_started_again_by_its_own_name(pair: Pair) -> None:
+    """Both have a task open, so both keep their board, and neither one's start is the other's."""
+    team_service.add_task("chapter 3", session_ref=pair.docs.session_id)
+    team_service.add_task("the parser", session_ref=pair.manager.session_id)
+    fleet_service.stop_manager(pair.project, "docs")
+    fleet_service.stop_manager(pair.project, "manager")
+    assert sorted(_stopped(pair)) == ["docs", "manager"]
+    for name, left in (("docs", ["manager"]), ("manager", [])):
+        row = managers.gone_row(pair.project.id, name)
+        assert row is not None
+        again = fleet_service.restart(pair.project, name, agent_id=row.id).started
+        assert (again.label, again.manager) == (name, name)
+        assert _stopped(pair) == left
+
+
+def test_the_last_board_open_is_its_managers_who_is_started_by_its_own_name(pair: Pair) -> None:
+    """The other's board had nothing open and is closed: the page is one manager's again, whose
+    *Start manager* names nobody."""
+    team_service.add_task("chapter 3", session_ref=pair.docs.session_id)
+    fleet_service.stop_manager(pair.project, "docs")
+    fleet_service.stop_manager(pair.project, "manager")
+    with store_session() as store:
+        assert [board.name for board in store.manager_boards(pair.project.id)] == ["docs"]
+    assert fleet_service.spawn(pair.project, "manager").agent.label == "docs"

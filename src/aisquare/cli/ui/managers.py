@@ -65,6 +65,11 @@ class ManagerSeat:
     again."""
 
     @property
+    def ended(self) -> bool:
+        """It is not running, and has a line of its own for what can be done about that."""
+        return self.gone or self.stopped
+
+    @property
     def wraps(self) -> str | None:
         """The state of one that wraps up, in words, and what it waits for; ``None`` for one
         that does not wrap up."""

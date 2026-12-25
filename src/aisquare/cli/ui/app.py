@@ -93,6 +93,7 @@ from aisquare.cli.ui.manager_dialogs import (
     AddManager,
     AddManagerScreen,
     CarryOn,
+    ManagerBoardWanted,
     NewManager,
     ProjectBoardWanted,
     StartAgain,
@@ -328,6 +329,7 @@ ONBOARD_MODULE = "aisquare.cli.ui.views.onboard"
 SETTINGS_HUB_MODULE = "aisquare.cli.ui.views.settings_hub"
 WELCOME_MODULE = "aisquare.cli.ui.views.welcome"
 QUIT_MENU_MODULE = "aisquare.cli.ui.quit_menu"
+STOPPED_BOARD_MODULE = "aisquare.cli.ui.stopped_board"
 
 
 def _opened(module: str) -> bool:
@@ -3461,6 +3463,17 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 fleet_paused=fresh_project.id in snapshot.fleet_paused,
             )
             project_view.show_managers(self.sidebar.managers.get(fresh_project.id, ()))
+        if _opened(STOPPED_BOARD_MODULE):
+            from aisquare.cli.ui.stopped_board import StoppedBoardScreen
+
+            for screen in self.screen_stack:
+                if isinstance(screen, StoppedBoardScreen):
+                    of = screen.project.id
+                    unread = snapshot.notices.get(of) is not None
+                    screen.show_managers(
+                        self.sidebar.managers.get(of, ()),
+                        None if unread else snapshot.agents.get(of),
+                    )
 
     def _views_stopped_off_screen(self) -> list[AgentView]:
         """The agent views off screen whose agent has stopped (#43): its row is no longer
@@ -4171,6 +4184,33 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.notify("that manager is no longer listed", severity="warning", timeout=4)
             return
         self._ask_how_to_stop(project, None, seat, ask=True)
+
+    def on_manager_board_wanted(self, event: ManagerBoardWanted) -> None:
+        """*Board* on the line of a manager that is not running: its view's, while it has a row
+        in the sidebar, else the board alone, which offers what the line does."""
+        rows = self.snapshot.agents.get(event.project_id, []) if self.snapshot else []
+        for row in rows:
+            if row.agent.is_manager and row.agent.label == event.manager:
+                self.post_message(AgentSelected(event.project_id, row.agent.id, board=True))
+                return
+        project = self.snapshot.project(event.project_id) if self.snapshot else None
+        if project is None:
+            self.notify("that project is no longer listed", severity="warning", timeout=4)
+            return
+        from aisquare.cli.ui.stopped_board import StoppedBoardScreen
+
+        seats = self.sidebar.managers.get(event.project_id, ())
+
+        def asked(answer: Message | None) -> None:
+            if answer is not None:
+                self.post_message(answer)
+
+        self.push_screen(
+            StoppedBoardScreen(
+                project, event.manager, seats, rows, refresh_seconds=self.refresh_seconds
+            ),
+            asked,
+        )
 
     def on_start_again(self, event: StartAgain) -> None:
         """*Start again* on the project board, for a manager that has stopped: the restart its

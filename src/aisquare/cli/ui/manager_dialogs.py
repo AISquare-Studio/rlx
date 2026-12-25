@@ -84,6 +84,15 @@ class StartAgain(Message):
         self.manager = manager
 
 
+class ManagerBoardWanted(Message):
+    """*Board* on the line of a manager that is not running."""
+
+    def __init__(self, project_id: str, manager: str) -> None:
+        super().__init__()
+        self.project_id = project_id
+        self.manager = manager
+
+
 def suggested_name(work: str, taken: Sequence[str] = ()) -> str:
     """A name for a manager from what it works on: its first telling word (``returns and
     refunds`` is ``returns``), told apart from the names in use. Never one that means something

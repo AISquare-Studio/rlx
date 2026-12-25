@@ -1098,7 +1098,7 @@ async def gone_line(pilot: Pilot[None]) -> tuple[BoardPanel, str, int]:
     board = await open_board(pilot)
     block = board.query_one("#sessions", Static)
     lines = ["".join(part.text for part in block.render_line(y)) for y in range(block.size.height)]
-    found = [(y, line) for y, line in enumerate(lines) if "docs" in line]
+    found = [(y, line) for y, line in enumerate(lines) if "doc" in line]
     assert len(found) == 1
     return board, found[0][1], found[0][0]
 
@@ -1129,7 +1129,8 @@ def test_one_that_is_gone_keeps_its_line_and_is_stopped_from_there(
     async def go(pilot: Pilot[None]) -> None:
         app = fleet_app(pilot)
         board, line, y = await gone_line(pilot)
-        assert "gone, 2 agents run on  x Stop now" in line and "…" not in line
+        says = "gone, 2 agents run on" if size[0] > 80 else "gone, 2 run on"
+        assert f"{says}  x Stop now  m Board" in line and "…" not in line
         assert "docs" not in shown(app), "nothing new in the sidebar"
         if by == "mouse":
             await pilot.click("#sessions", offset=(line.index("gone") + 1, y + 1))
@@ -1155,9 +1156,10 @@ def test_one_that_is_gone_keeps_its_line_and_is_stopped_from_there(
 @pytest.mark.parametrize(
     ("name", "says"),
     [
-        ("docs", "gone, 1 agent runs on  x Stop now"),
-        ("docs-pages", "gone, 1 runs on  x Stop now"),
-        ("docs-and-all-guides-too", "gone  x Stop now"),
+        ("doc", "gone, 1 runs on  x Stop now  m Board"),
+        ("doc-pages", "◌ 1 runs on  x Stop now  m Board"),
+        ("docs-pages", "◌ gone  x Stop now  m Board"),
+        ("docs-and-all-guides-too", "◌  x Stop  m Board"),
     ],
 )
 def test_a_gone_ones_stop_now_is_whole_at_80_columns(

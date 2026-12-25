@@ -19,18 +19,24 @@ from textual.app import App, ComposeResult
 from textual.containers import Vertical
 from textual.pilot import Pilot
 from textual.widget import Widget
-from textual.widgets import Button, Footer, Input, Static
+from textual.widgets import Button, DataTable, Footer, Input, Static
 from textual.widgets._footer import FooterKey
 
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.board import BoardPanel
-from aisquare.cli.ui.manager_dialogs import AddManager, AddManagerScreen, StopManagerScreen
+from aisquare.cli.ui.manager_dialogs import (
+    AddManager,
+    AddManagerScreen,
+    ManagerBoardWanted,
+    StopManagerScreen,
+)
 from aisquare.cli.ui.managers import ManagerSeat
 from aisquare.cli.ui.sidebar import AgentSelected
 from aisquare.cli.ui.stop import StopAgentScreen
+from aisquare.cli.ui.stopped_board import StoppedBoardScreen
 from aisquare.cli.ui.terminal import TerminalPane
 from aisquare.cli.ui.views.agent import AgentView, InfoLine
-from aisquare.cli.ui.views.manager import ViewTabs
+from aisquare.cli.ui.views.manager import ManagerView, ViewTabs
 from aisquare.cli.ui.views.project import ProjectView
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgentStatus
@@ -995,5 +1001,277 @@ def test_add_manager_with_the_name_of_a_stopped_one_says_where_it_is_started_aga
         await pilot.pause()
         words = str(app.screen.query_one("#add-manager-status", Static).render())
         assert words == "docs has stopped. Start again is on its line on the project board."
+
+    run(go)
+
+
+# --- every manager stopped: each has its line, its board and its start ------------------------
+
+
+@pytest.fixture
+def all_down(
+    script: Rows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[str]:
+    """Both managers of the project stopped, a task open on each one's board, no agent running;
+    what is started again, by name, which is up in the next frame."""
+    script[PID] = []
+    in_store(two())
+    add_task("docs", title="the first guide")
+    add_task("api", title="the routes")
+    rows = {row.agent.label: row for row in two()}
+    started: list[str] = []
+
+    def restart(project: Any, label: str, **kw: Any) -> Any:
+        assert kw["agent_id"] == rows[label].agent.id
+        started.append(label)
+        script[PID] = [rows[name] for name in started]
+        raise fleet_service.AlreadyBack(f"{label} is back", rows[label].agent)
+
+    monkeypatch.setattr(managers, "has_gone", lambda _project, name: name not in started)
+    monkeypatch.setattr(
+        managers, "gone_row", lambda _project, name: None if name in started else rows[name].agent
+    )
+    monkeypatch.setattr(fleet_service, "restart", restart)
+    return started
+
+
+def manager_lines(app: FleetApp) -> dict[str, tuple[int, str]]:
+    """The project board's managers, by name: the row each line is on, and what it says."""
+    page = app.current_view()
+    assert isinstance(page, ProjectView)
+    block = page.query_one("#sessions", Static)
+    lines = ["".join(p.text for p in block.render_line(y)) for y in range(block.size.height)]
+    return {
+        name: (y, line) for y, line in enumerate(lines) for name in ("docs", "api") if name in line
+    }
+
+
+async def stopped_board(pilot: Pilot[None], name: str) -> StoppedBoardScreen:
+    app = fleet_app(pilot)
+    await until(
+        pilot, lambda: isinstance(app.screen, StoppedBoardScreen) and app.screen.called == name
+    )
+    await settle(app)
+    screen = app.screen
+    assert isinstance(screen, StoppedBoardScreen)
+    return screen
+
+
+def titles(screen: StoppedBoardScreen) -> list[str]:
+    (board,) = screen.query(BoardPanel)
+    return sorted(task.title for task in board._all_tasks)
+
+
+@pytest.mark.parametrize("size", [(160, 48), (80, 24)])
+def test_with_every_manager_stopped_each_board_opens_and_each_starts_by_keyboard(
+    all_down: list[str], size: tuple[int, int]
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        lines = manager_lines(app)
+        assert set(lines) == {"docs", "api"}
+        for _y, line in lines.values():
+            assert "Start again" in line and "Board" in line and "…" not in line
+        page = app.current_view()
+        assert page is not None
+        page.query_one("#tasks").focus()
+        await pilot.press("m")
+        first = await stopped_board(pilot, "docs")
+        assert titles(first) == ["the first guide"]
+        await pilot.press("m")
+        await stopped_board(pilot, "api")
+        assert titles(first) == ["the routes"]
+        assert isinstance(app.focused, Widget) and first in app.focused.ancestors
+        await pilot.press("m")
+        await stopped_board(pilot, "docs")
+        await pilot.press("m")
+        await stopped_board(pilot, "api")
+        await pilot.press("s")  # the second of the two lines, whose key on the page is docs'
+        await until(pilot, lambda: all_down == ["api"])
+        await settle(app)
+        assert len(app.screen_stack) == 1 and "api is back" in said(app)
+        await frame(pilot)
+        assert "Start again" not in manager_lines(app)["api"][1]
+        page.query_one("#tasks").focus()
+        await pilot.press("s")
+        await until(pilot, lambda: all_down == ["api", "docs"])
+        await frame(pilot)
+        assert not any("Start again" in line for _y, line in manager_lines(app).values())
+
+    run(go, size=size)
+
+
+@pytest.mark.parametrize("size", [(160, 48), (80, 24)])
+def test_with_every_manager_stopped_each_board_opens_and_each_starts_by_mouse(
+    all_down: list[str], size: tuple[int, int]
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        y, line = manager_lines(app)["api"]
+        await pilot.click("#sessions", offset=(line.index("Board") + 3, y + 1))
+        screen = await stopped_board(pilot, "api")
+        assert titles(screen) == ["the routes"]
+        head = str(screen.query_one("#stopped-whose", Static).render())
+        assert head.startswith("api's board · not running")
+        await pilot.click("#stopped-next")
+        await stopped_board(pilot, "docs")
+        await pilot.click("#stopped-close")
+        await until(pilot, lambda: len(app.screen_stack) == 1)
+        assert all_down == [], "looking at a board starts nobody"
+        y, line = manager_lines(app)["docs"]
+        await pilot.click("#sessions", offset=(line.index("Board") + 3, y + 1))
+        await stopped_board(pilot, "docs")
+        await pilot.click("#stopped-start")
+        await until(pilot, lambda: all_down == ["docs"])
+
+    run(go, size=size)
+
+
+def test_a_stopped_ones_board_goes_back_a_step_at_a_time_and_then_closes(
+    all_down: list[str],
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        app.post_message(ManagerBoardWanted(PID, "docs"))
+        screen = await stopped_board(pilot, "docs")
+        await pilot.press("slash", "g", "u")
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.screen is screen, "that was out of the filter"
+        await pilot.press("escape")
+        await until(pilot, lambda: len(app.screen_stack) == 1)
+        assert all_down == []
+
+    run(go)
+
+
+def test_a_manager_started_elsewhere_meanwhile_is_not_offered_on_its_board(
+    script: Rows,  # noqa: F811
+    all_down: list[str],
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        app.post_message(ManagerBoardWanted(PID, "docs"))
+        screen = await stopped_board(pilot, "docs")
+        assert screen.query_one("#stopped-start").display
+        assert str(screen.query_one(Vertical).border_subtitle).startswith("s start again")
+        all_down.append("docs")
+        script[PID] = [row for row in two() if row.agent.label == "docs"]
+        await frame(pilot)
+        assert not screen.query_one("#stopped-start").display
+        assert "docs's board · running" in str(screen.query_one("#stopped-whose", Static).render())
+        assert "start again" not in str(screen.query_one(Vertical).border_subtitle)
+        await pilot.press("s")
+        await settle(app)
+        assert app.screen is screen and all_down == ["docs"]
+
+    run(go)
+
+
+def test_a_gone_ones_board_offers_to_stop_what_runs_on(
+    script: Rows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [row for row in two() if row.agent.label != "docs"]
+    script[PID] = rows
+    in_store(rows)
+    monkeypatch.setattr(managers, "has_gone", lambda _project, name: name == "docs")
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        page = app.current_view()
+        assert page is not None
+        page.query_one("#tasks").focus()
+        await pilot.press("m")
+        screen = await stopped_board(pilot, "docs")
+        head = str(screen.query_one("#stopped-whose", Static).render())
+        assert "gone, 2 agents run on" in head
+        assert not screen.query_one("#stopped-start").display
+        assert not screen.query_one("#stopped-next").display, "api runs, and has a view"
+        await pilot.press("s", "m")
+        await settle(app)
+        assert app.screen is screen
+        await pilot.press("x")
+        await until(pilot, lambda: isinstance(app.screen, StopManagerScreen))
+
+    run(go)
+
+
+def test_the_board_of_one_that_still_has_a_row_is_its_views(
+    script: Rows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its window stands, crashed: the sidebar lists it, so its view has the board."""
+    script[PID] = [owned("docs", "manager", "docs", "exited", minute=0), *two()[1:3]]
+    in_store(two())
+    monkeypatch.setattr(managers, "has_gone", lambda _project, name: name == "docs")
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        y, line = manager_lines(app)["docs"]
+        assert "Start again" in line
+        await pilot.click("#sessions", offset=(line.index("Board") + 3, y + 1))
+        await settle(app)
+        await pilot.pause()
+        view = app.current_view()
+        assert isinstance(view, ManagerView) and view.status.agent.label == "docs"
+        assert view.tab == "board" and len(app.screen_stack) == 1
+
+    run(go)
+
+
+def test_add_manager_with_every_manager_stopped_is_its_own_dialog(all_down: list[str]) -> None:
+    """Not the Spawn dialog, which starts the one called manager."""
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        app.post_message(AddManager(PID))
+        await until(pilot, lambda: len(app.screen_stack) == 2)
+        assert isinstance(app.screen, AddManagerScreen) and all_down == []
+
+    run(go)
+
+
+@pytest.mark.parametrize("tasks", [True, False], ids=["with tasks", "with none"])
+def test_no_board_sends_a_person_to_a_manager_tab_that_is_not_there(
+    script: Rows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tasks: bool,
+) -> None:
+    script[PID] = [owned("api", "manager", "api"), owned("coder-routes", "coder", "api", minute=2)]
+    in_store(two())
+    if tasks:
+        add_task("docs")
+    monkeypatch.setattr(managers, "has_gone", lambda _project, name: name == "docs")
+
+    def words(board: BoardPanel) -> tuple[str, str]:
+        table = board.query_one("#tasks", DataTable)
+        rows = [str(cell) for key in table.rows for cell in table.get_row(key)]
+        lane = str(board.query_one("#needs-you-lane").query(Static).first().render())
+        return lane, " ".join(" ".join(rows).split())
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        page = app.current_view()
+        assert page is not None
+        lane, body = words(page.query_one(BoardPanel))
+        assert lane == "nothing needs you"
+        assert "No open tasks here. Each manager's own are on its board." in body
+        app.post_message(ManagerBoardWanted(PID, "docs"))
+        screen = await stopped_board(pilot, "docs")
+        lane, body = words(screen.query_one(BoardPanel))
+        assert lane == "nothing needs you" and "Manager tab" not in body
+        assert ("No open tasks." in body) is not tasks
+        await pilot.press("escape")
+        api = next(row.agent.id for row in two() if row.agent.label == "api")
+        app.post_message(AgentSelected(PID, api, board=True))
+        await until(pilot, lambda: isinstance(app.current_view(), ManagerView))
+        view = app.current_view()
+        assert view is not None
+        await until(pilot, lambda: bool(view.query("#needs-you-lane Static")))
+        await settle(app)
+        lane, body = words(view.query_one(BoardPanel))
+        assert "Manager tab" in lane and "Manager tab" in body, "it is the tab beside this one"
 
     run(go)

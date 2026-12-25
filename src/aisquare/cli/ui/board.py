@@ -57,6 +57,7 @@ from rich.style import Style as RichStyle
 from rich.terminal_theme import TerminalTheme
 from rich.text import Text
 from textual import events, on
+from textual.actions import SkipAction
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.color import Color
@@ -83,7 +84,7 @@ from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedRow, NeedsYouLane
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
-from aisquare.cli.ui.manager_dialogs import StartAgain, StopGone
+from aisquare.cli.ui.manager_dialogs import ManagerBoardWanted, StartAgain, StopGone
 from aisquare.cli.ui.managers import (
     MANAGER_ROLE,
     PROJECT_BOARD,
@@ -177,6 +178,8 @@ DIVIDER_KEYS: dict[str, tuple[str, str]] = {
 """Each line's keys, (shrink, grow) its target by :data:`DIVIDER_STEP`: the keys a drag has
 (B2: every click has a key). ``=`` puts every line back, as a double-click puts one back."""
 DIVIDER_STEP = 4
+OF_THE_ENDED = frozenset({"stop_gone", "start_stopped", "open_stopped"})
+"""The actions on the lines of managers that are not running, on the board they share."""
 VIEW_KEY = "board_view:"
 """The ``state.json`` key of a project's board view, before the project's id (B2): its folds,
 its Stream filter and, below :data:`WIDE_FROM`, the half it shows. One key per project, so two
@@ -309,6 +312,10 @@ EMPTY_TASKS_ALONE = (
     "project's Manager tab."
 )
 """:data:`EMPTY_TASKS` in ``board -w``, which has no Manager tab of its own (B1 #8)."""
+EMPTY_TASKS_SHARED = "No open tasks here. Each manager's own are on its board."
+""":data:`EMPTY_TASKS` on the board several managers share."""
+EMPTY_TASKS_STOPPED = "No open tasks."
+""":data:`EMPTY_TASKS` on the board of a manager that is not running."""
 EMPTY_ROW = "__no-open-tasks__"
 """The row key of :data:`EMPTY_TASKS`: no task's id, so a pick on it shows nothing."""
 
@@ -938,6 +945,8 @@ class TeamBlock(Static):
     """What *Stop now* in a line carries in its style: whose it is."""
     STARTS: ClassVar[str] = "starts"
     """The same, of *Start again* (its key is ``s``)."""
+    BOARDS: ClassVar[str] = "boards"
+    """The same, of *Board* (its key is ``m``)."""
     board_key: ClassVar[str] = "x"
 
     class StopNow(Message):
@@ -954,11 +963,19 @@ class TeamBlock(Static):
             super().__init__()
             self.manager = manager
 
+    class OpenBoard(Message):
+        """*Board* was clicked on ``manager``'s line."""
+
+        def __init__(self, manager: str) -> None:
+            super().__init__()
+            self.manager = manager
+
     def on_click(self, event: events.Click) -> None:
         meta = event.style.meta
-        for key, asks in ((self.STOPS, self.StopNow), (self.STARTS, self.StartIt)):
+        asks = {self.STOPS: self.StopNow, self.STARTS: self.StartIt, self.BOARDS: self.OpenBoard}
+        for key, asked in asks.items():
             if isinstance(manager := meta.get(key), str):
-                self.post_message(asks(manager))
+                self.post_message(asked(manager))
 
     def get_content_height(self, container: Size, viewport: Size, width: int) -> int:
         return min(super().get_content_height(container, viewport, width), self.AUTO_ROWS)
@@ -967,9 +984,28 @@ class TeamBlock(Static):
 def gone_words(running: int, room: int) -> str:
     """``◌ gone, 2 agents run on``, of a manager that has ended, in as many words as fit."""
     agent, run = ("agent", "runs") if running == 1 else ("agents", "run")
-    said = (f"gone, {running} {agent} {run} on", f"gone, {running} {run} on")
+    left = f"{running} {run} on"  # that they do outlasts the word: it is what there is to stop
+    said = (f"gone, {running} {agent} {run} on", f"gone, {left}", left)
     whole = (f"{icons.EXITED_ICON} {words}" for words in said)
     return next((words for words in whole if cell_len(words) <= room), f"{icons.EXITED_ICON} gone")
+
+
+def ended_words(seat: ManagerSeat, running: int, room: int) -> tuple[str, str, str]:
+    """What the line of a manager that is not running says and offers, in as many words as
+    fit: its state, what is done about it, and its board."""
+    keys = len("  x ") + len("  m ")
+    if seat.gone:
+        does = "Stop now"
+        said = [gone_words(running, room - keys - len(does) - len("Board")), icons.EXITED_ICON]
+    else:
+        does = "Start again"
+        said = [f"{icons.EXITED_ICON} not running", icons.EXITED_ICON]
+    forms = [(state, does, "Board") for state in said]
+    forms.append((icons.EXITED_ICON, does.split()[0], "Board"))
+    return next(
+        (form for form in forms if cell_len("".join(form)) + keys <= room),
+        forms[-1],
+    )
 
 
 def _number_cell(task: TeamTask) -> Text:
@@ -1127,6 +1163,7 @@ class BoardPanel(Vertical):
         Binding("h", "wrapped(False)", "hide what wrapped up", show=False),
         Binding("x", "stop_gone", "stop a gone manager's agents", show=False),
         Binding("s", "start_stopped", "start a stopped manager again", show=False),
+        Binding("m", "open_stopped", "a stopped manager's board", show=False),
     ]
 
     FEED_LIMIT: ClassVar[int] = 2000
@@ -1604,6 +1641,21 @@ class BoardPanel(Vertical):
         if name is not None:
             self._start_again(name)
 
+    def action_open_stopped(self) -> None:
+        """``m``, as it stands on the first line that has *Board*; nothing where none has."""
+        name = next((seat.name for seat in self.managers if seat.ended), None)
+        if name is not None:
+            self._open_stopped(name)
+
+    @on(TeamBlock.OpenBoard)
+    def _board_clicked(self, event: TeamBlock.OpenBoard) -> None:
+        event.stop()
+        self._open_stopped(event.manager)
+
+    def _open_stopped(self, name: str) -> None:
+        if self.project is not None:
+            self.post_message(ManagerBoardWanted(self.project.id, name))
+
     @on(TeamBlock.StartIt)
     def _start_clicked(self, event: TeamBlock.StartIt) -> None:
         event.stop()
@@ -1730,7 +1782,7 @@ class BoardPanel(Vertical):
         works on. One that wraps up says so, as its own view does, and what it waits for in as
         many words as fit; how many agents it has comes after that. One that is gone while its
         agents run on says that, with *Stop now* for them; one that has stopped, with none left
-        running, has *Start again*."""
+        running, has *Start again*; both have their *Board*, as neither has a view."""
         ink = rich_ink(role_ink(self.app.current_theme, "manager"))
         rows = self._drawn_agents() or []
         marks = {"attention": needs_you_style(self.app)}
@@ -1744,13 +1796,10 @@ class BoardPanel(Vertical):
             agents = f"  {count} agent{'' if count == 1 else 's'}"
             chip, style = watch.state_chip(row.state if row else "exited", marks)
             work = f"  {seat.work}" if seat.work else ""
-            if seat.gone:
-                left = width - wide - len("*   ") - len("  x Stop now")
-                chip, style = gone_words(running_of(rows, seat.id), left), "dim"
-                agents = work = ""
-            elif seat.stopped:
-                chip, style = f"{icons.EXITED_ICON} not running", "dim"
-                agents = work = ""
+            if seat.ended:
+                left = width - wide - len("*   ")
+                chip, does, board = ended_words(seat, running_of(rows, seat.id), left)
+                style, agents, work = "dim", does, board
             elif seat.wraps and row is not None and row.state in ("working", "waiting"):
                 glyph = chip.split()[0]
                 chip = f"{glyph} {seat.wraps}"
@@ -1770,27 +1819,28 @@ class BoardPanel(Vertical):
         lined = [
             cell_len(line[0])
             for seat, line in zip(self.managers, lines, strict=True)
-            if line[3] or not (seat.waits or seat.gone or seat.stopped)
+            if not seat.ended and (line[3] or not seat.waits)
         ]
         column = max(lined, default=0)
         # What is left for the work: the icon, the name, the chip and the count come first.
         room = width - wide - column - len("*   99 agents  ")
         text = Text(no_wrap=True, overflow="ellipsis")
-        keys = {TeamBlock.STOPS: "x ", TeamBlock.STARTS: "s "}  # each on the first line that has it
+        # Each key is on the first line that has what it does.
+        keys = {TeamBlock.STOPS: "x ", TeamBlock.STARTS: "s ", TeamBlock.BOARDS: "m "}
         for seat, (chip, style, agents, work) in zip(self.managers, lines, strict=True):
             text.append("\n" if text else "")
             text.append(f"{icons.role_icon(MANAGER_ROLE)} ", style=ink)
             text.append(seat.name + " " * (wide - cell_len(seat.name)), style=ink)
-            ended = seat.gone or seat.stopped
-            pad = 0 if ended else column - cell_len(chip)
+            pad = 0 if seat.ended else column - cell_len(chip)
             text.append(f"  {chip}{' ' * pad}", style=style)
-            if ended:
+            if seat.ended:
                 does = TeamBlock.STOPS if seat.gone else TeamBlock.STARTS
-                acts = RichStyle(meta={does: seat.name})
-                text.append("  ")
-                text.append(keys.pop(does, ""), style=RichStyle.parse("bold cyan") + acts)
-                said = "Stop now" if seat.gone else "Start again"
-                text.append(said, style=RichStyle(bold=True) + acts)
+                for asks, said in ((does, agents), (TeamBlock.BOARDS, work)):
+                    acts = RichStyle(meta={asks: seat.name})
+                    text.append("  ")
+                    text.append(keys.pop(asks, ""), style=RichStyle.parse("bold cyan") + acts)
+                    text.append(said, style=RichStyle(bold=True) + acts)
+                continue
             text.append(agents, style="dim")
             text.append(work if room >= WORK_SHOWN else "")
         return text
@@ -1947,6 +1997,10 @@ class BoardPanel(Vertical):
         if not open_count:
             # The empty state: where tasks come from, wrapped to the room the table has.
             empty = EMPTY_TASKS_ALONE if self.standalone else EMPTY_TASKS
+            if self.managers:
+                empty = EMPTY_TASKS_SHARED
+            elif self._no_one_to_talk_to():
+                empty = EMPTY_TASKS_STOPPED
             width = self._title_room(table, rows) or len(empty)
             lines = textwrap.wrap(empty, max(width, 16))
             body = Text("\n".join(lines), style="dim")
@@ -2017,6 +2071,11 @@ class BoardPanel(Vertical):
     def on_pickable_table_resized(self, event: PickableTable.Resized) -> None:
         self._refresh_tasks(self._all_tasks)
 
+    def _no_one_to_talk_to(self) -> bool:
+        """Whether no manager is on a Manager tab beside this board: several share it, or its
+        own is not running."""
+        return bool(self.managers) or (self.manager is not None and self.manager.ended)
+
     def _show_lane(self) -> None:
         """The needs-you lane (B2): one row per thing that needs the person, from what this
         tick read (:func:`needs_you` and the panel's caches; no read of its own), each with its
@@ -2038,6 +2097,8 @@ class BoardPanel(Vertical):
             lead = Text(silenced_lane_alone(), style="dim") if self.standalone else silenced_lane()
         else:
             nothing = NOTHING_NEEDS_YOU_ALONE if self.standalone else NOTHING_NEEDS_YOU
+            if self._no_one_to_talk_to():
+                nothing = NOTHING_SHORT
             lead = Text(nothing, style="dim")
         lane.show(lead, rows)
 
@@ -2597,6 +2658,8 @@ class BoardPanel(Vertical):
     open. ``o`` (the transcript at that moment) and Esc stay."""
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action in OF_THE_ENDED and not any(seat.ended for seat in self.managers):
+            return False  # the keys are the screen's then: a stopped manager's board has them
         return self._reading is None or action not in self.READER_HIDES
 
     def open_reader(self, task_id: str) -> None:
@@ -2677,6 +2740,8 @@ class BoardPanel(Vertical):
             self.action_close_reader()
         elif self.stream_filter or self.query_one("#feedpane").has_class("searching"):
             self._end_search(keep=False)
+        elif isinstance(self.screen, ModalScreen):
+            raise SkipAction  # nothing to go back from: the dialog it is in closes
 
     def action_search(self) -> None:
         """``/``: filter the Stream — the Stream shown first if Work had the column."""
