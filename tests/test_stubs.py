@@ -96,6 +96,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "peek",
             "wrap-up",
             "conversation",
+            "brief",  # tests/test_managers_brief.py
         )
     ),
     ("code", "find"),
