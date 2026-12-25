@@ -1044,12 +1044,10 @@ def _paste(target: ProjectInfo, label: str, text: str, submit: bool = False) -> 
     )
     if unsafe is not None:
         raise Refused(f"{label}: {unsafe} — nothing pasted")
-    with _passed_on(text):  # its prompt once it is sent, now or by a later `press`
-        marker = prompt_origin.mark_origin(text, prompt_origin.TELL)
     try:  # one bracketed paste: its newlines submit nothing
-        delivery.paste(srv, agent.pane_id, text, agent=agent.agent)
+        with _passed_on(text):  # its prompt once it is sent, now or by a later `press`
+            delivery.paste(srv, agent.pane_id, text, agent=agent.agent)
     except delivery.TypedCommand as exc:  # Kimi Code's `/auto`, its `!` shell (#110)
-        prompt_origin.unmark_origin(marker)
         raise Refused(f"{label}: {exc} — nothing pasted") from exc
     if submit:
         try:

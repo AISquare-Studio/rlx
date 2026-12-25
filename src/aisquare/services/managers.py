@@ -25,16 +25,21 @@ board is a manager's once it, or an agent of its, takes it (:func:`takes`).
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final, NamedTuple
+from pathlib import Path
+from typing import Final, Literal, NamedTuple
 
 from aisquare.core import harness, orchestrator, prompt_origin
 from aisquare.core import program as prog
-from aisquare.core.store import PERSON_WROTE, AmbiguousIdError, ContextStore, store_session
+from aisquare.core.agent_adapters import recorded_adapter
+from aisquare.core.agent_adapters.transcripts import Prompted
+from aisquare.core.store import PROMPTS, AmbiguousIdError, ContextStore, store_session
 from aisquare.models import (
     PROJECT_BOARD,
     FleetAgent,
@@ -42,6 +47,7 @@ from aisquare.models import (
     ProjectInfo,
     TaskStatus,
     TeamEvent,
+    TeamSession,
     TeamTask,
 )
 
@@ -178,6 +184,26 @@ def one_of_several(store: ContextStore, session_id: str | None = None) -> FleetA
     return row if row is not None and row.manager and row.project_id in several else None
 
 
+Whose = Literal["person", "typed", "other"]
+"""Whose a prompt is, as its hook can tell: a ``person``'s, who wrote it at one of rlx's own doors
+(``core.prompt_origin.persons_words``); ``typed``, with nothing to say who sent it, by a person or
+by the agent itself; or any ``other``'s."""
+
+PROMPTS_KEPT: Final = 24
+"""How many of a session's newest prompts are kept (:data:`~aisquare.core.store.PROMPTS`)."""
+
+
+class Came(NamedTuple):
+    """One prompt of a session, as its hook kept it (:func:`prompt_came`)."""
+
+    at: datetime
+    whose: Whose
+    digest: str
+    """``core.prompt_origin.origin_digest`` of its words, by which its transcript is asked."""
+    size: int | None
+    """How long the session's transcript was then, in bytes."""
+
+
 def prompt_came(
     store: ContextStore,
     session_id: str,
@@ -185,56 +211,115 @@ def prompt_came(
     *,
     theirs: bool,
     typed_at: str | None = None,
+    prompt: str = "",
+    transcript: str | None = None,
 ) -> None:
-    """A prompt started a turn of ``session_id`` at ``at``: keep it where a person wrote it
-    (``core.prompt_origin.began_by``), and where not, that what they wrote before is past. From
-    the prompt hook of every fleet agent: one no person has written to costs one read. Never
-    raises: what is not kept is not a person's.
+    """``prompt`` reached ``session_id`` at ``at``: keep whose it is, as far as is known
+    (``core.prompt_origin.began_by``), and where to ask for the rest. From the prompt hook of
+    every fleet agent, which its agent waits for: ``transcript``'s length is taken and the file is
+    not opened, nor does it hold the prompt yet. One no person has written to costs one read.
+    Never raises: what is not kept is not a person's.
 
     ``typed_at``: the fleet row it reads as typed at, for want of anything that says who sent
     it. The first prompt of an agent that was given one is that one, whatever is known of it: it
     may have stood behind a start dialog for longer than its marker is kept."""
-    key = PERSON_WROTE + session_id
     try:
-        row = store.get_fleet_agent(typed_at) if theirs and typed_at is not None else None
-        if theirs and (row is None or row.first_prompt not in ("pending", "unsent")):
-            store.set_meta(key, f"{at.isoformat()} now")
+        whose: Whose = "person" if theirs else "other"
+        if theirs and typed_at is not None:
+            row = store.get_fleet_agent(typed_at)
+            given = row is not None and row.first_prompt in ("pending", "unsent")
+            whose = "other" if given else "typed"
+        before = _prompts(store, session_id)
+        if whose == "other" and all(one.whose == "other" for one in before):
+            if before:  # what a person wrote is long past
+                store.delete_meta(PROMPTS + session_id)
             return
-        before = store.get_meta(key)
-        if before is not None and before.endswith(" now"):
-            store.set_meta(key, f"{before.removesuffix(' now')} past")
+        came = Came(at, whose, prompt_origin.origin_digest(prompt), _length(transcript))
+        kept = [*before, came][-PROMPTS_KEPT:]
+        store.set_meta(PROMPTS + session_id, _written(kept))
     except Exception:
         _log.debug("whose words started a turn was not kept", exc_info=True)
 
 
-def _last_wrote(store: ContextStore, session_id: str) -> tuple[datetime, bool] | None:
-    """When a person last wrote to ``session_id``, and whether nothing has come since."""
-    at, _, when = (store.get_meta(PERSON_WROTE + session_id) or "").partition(" ")
+def _length(transcript: str | None) -> int | None:
     try:
-        return datetime.fromisoformat(at), when == "now"
-    except ValueError:
+        return os.stat(transcript).st_size if transcript else None
+    except (OSError, ValueError):
         return None
 
 
+def _written(prompts: Sequence[Came]) -> str:
+    return json.dumps([[one.at.isoformat(), *one[1:]] for one in prompts])
+
+
+def _prompts(store: ContextStore, session_id: str) -> list[Came]:
+    """The newest prompts of ``session_id``, oldest first, back to the first a person may have
+    written that is kept; none where nothing is, or it cannot be read."""
+    kept = store.get_meta(PROMPTS + session_id)
+    if kept is None:
+        return []
+    try:
+        return [
+            Came(datetime.fromisoformat(at), whose, digest, size)
+            for at, whose, digest, size in json.loads(kept)
+        ]
+    except (TypeError, ValueError):
+        return []
+
+
+def _who_typed(session: TeamSession | None, came: Came) -> Prompted:
+    """What the transcript of ``session`` says of its prompt ``came``. An agent whose reader is
+    not known here cannot be asked."""
+    adapter = recorded_adapter(session.agent) if session is not None else None
+    reader = adapter.transcript_reader if adapter is not None else None
+    if session is None or reader is None:
+        return Prompted(None)
+    file = Path(session.transcript_path) if session.transcript_path else None
+    return reader.who_typed(
+        file, lambda text: prompt_origin.origin_digest(text) == came.digest, came.at, came.size
+    )
+
+
 def in_a_persons_turn(store: ContextStore, session_id: str) -> bool:
-    """Whether the turn ``session_id`` runs now is one that a person's own words started. rlx's
-    own first line starts none, nor do its notes, whoever ran the command and whatever the turn
-    is recorded as (:func:`prompt_came`)."""
-    wrote = _last_wrote(store, session_id)
-    if wrote is None or not wrote[1]:
+    """Whether the turn ``session_id`` runs now is one that a person's own words started, or that
+    they have written to since. rlx's own first line starts none, nor do its notes, whoever ran
+    the command and whatever the turn is recorded as (:func:`prompt_came`); nor does the agent's
+    own schedule, which its transcript is asked for here (``AgentTranscript.who_typed``). What
+    the turn takes in while it runs, a notice or another agent's message, leaves it theirs."""
+    prompts = _prompts(store, session_id)
+    session = store.get_session(session_id)
+    for back, came in enumerate(reversed(prompts), 1):
+        if came.whose == "person":
+            return _runs_since(store, session, prompts[-back:])
+        found = _who_typed(session, came)
+        if came.whose == "typed" and found.by_a_person:
+            return _runs_since(store, session, prompts[-back:])
+        if found.opened_a_turn is not False:
+            return False
+    return False
+
+
+def _runs_since(store: ContextStore, session: TeamSession | None, prompts: Sequence[Came]) -> bool:
+    """Whether the turn that took the first of ``prompts`` runs still, the others taken in by it."""
+    if session is None:
         return False
-    turns = store.turn_metrics(session_id=session_id, limit=1)
-    if turns:  # one that began since: a Stop that kept it going, or an older rlx's
-        return turns[0].ended_at is None and turns[0].started_at <= wrote[0]
-    session = store.get_session(session_id)  # the captain's turns are not recorded
-    return session is not None and session.ended_at is None and session.state != "waiting"
+    turns = store.turn_metrics(session_id=session.id, limit=len(prompts) + 1)
+    if not turns:  # the captain's turns are not recorded
+        return session.ended_at is None and session.state != "waiting"
+    # Each prompt has a row of its own, the newest closed as the turn ends. One that none of
+    # them began is a Stop that kept the agent going, or an older rlx's.
+    began = {came.at for came in prompts}
+    since = [turn for turn in turns if turn.started_at >= prompts[0].at]
+    return turns[0].ended_at is None and all(
+        turn.ended_at is None and turn.started_at in began for turn in since
+    )
 
 
 def asked_by_a_person(store: ContextStore, session_id: str | None = None) -> bool:
     """Whether a person asked for what this command does, which only a person decides (MM0, 8):
     they run it themselves, or a manager runs it in a turn a person's own words started
-    (:func:`in_a_persons_turn`). Never so in a turn a wake, another agent's message or rlx
-    started, for any other agent, or where no turn is recorded."""
+    (:func:`in_a_persons_turn`). Never so in a turn a wake, another agent's message, a
+    schedule or rlx started, for any other agent, or where no turn is recorded."""
     row = acting(store, session_id)
     if row is None:
         return session_id is None and prompt_origin.origin_sender() == prompt_origin.HUMAN

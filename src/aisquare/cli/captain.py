@@ -240,6 +240,7 @@ def say(
     text is an answer (exit 0) whose ``reply`` is null, and ``"said"`` says so.
     """
     from aisquare.services import fleet as fleet_service
+    from aisquare.services import team as team_service
     from aisquare.services.captain import brain
 
     text = " ".join(words).strip()
@@ -247,7 +248,8 @@ def say(
         raise typer.BadParameter("nothing to say", param_hint="WORDS")
     as_json = get_state().json_output
     try:
-        reply = brain.say(text, timeout=timeout)
+        with team_service.words_at_a_shell(None, text):
+            reply = brain.say(text, timeout=timeout)
     except brain.NoReply as exc:
         if as_json:
             typer.echo(json.dumps({"reply": None, "ended_at": None, "timed_out": exc.timed_out,
@@ -277,6 +279,7 @@ def chat(
 ) -> None:
     """Talk to the captain line by line; an empty line is skipped, end of input ends it."""
     from aisquare.services import fleet as fleet_service
+    from aisquare.services import team as team_service
     from aisquare.services.captain import brain
 
     console = stdout_console()
@@ -285,7 +288,8 @@ def chat(
         if not text:
             continue
         try:
-            reply = brain.say(text, timeout=timeout)
+            with team_service.words_at_a_shell(None, text):
+                reply = brain.say(text, timeout=timeout)
         except (brain.NoReply, fleet_service.FleetError) as exc:
             console.print(f"✗ {exc}", markup=False, highlight=False)
             continue

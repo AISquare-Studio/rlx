@@ -23,7 +23,7 @@ import sqlite3
 import sys
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import suppress
+from contextlib import AbstractContextManager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -6375,6 +6375,16 @@ def _standing(sessions: Sequence[TeamSession]) -> frozenset[str]:
     except Exception:
         _log.debug("could not read the board's standby marks", exc_info=True)
         return frozenset()
+
+
+def words_at_a_shell(as_session: str | None, *texts: str | None) -> AbstractContextManager[None]:
+    """``texts`` as the words of whoever runs this command: a person's own
+    (``core.prompt_origin.persons_words``), unless an agent runs it or it is run as a session
+    (``--as``)."""
+    from aisquare.core import prompt_origin  # lazy, as read_by_an_agent's
+
+    by_an_agent = as_session is not None or read_by_an_agent()
+    return prompt_origin.persons_words(*(() if by_an_agent else texts))
 
 
 def read_by_an_agent() -> bool:

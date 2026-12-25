@@ -7681,9 +7681,9 @@ def spawn(
             prompt_file = delivery.write_prompt_file(agent_id, first)
         flags += [delivery.FIRST_PROMPT_FLAG, str(prompt_file)]
     with prompt_origin.sent_by(_spawn_author(spawned_by)):
-        for word in agent_args:  # one may be its prompt, and a restart gives it that again
-            if " " in word.strip():
-                prompt_origin.mark_origin(word, prompt_origin.SPAWN)
+        # One may be its prompt, and a restart gives it that again.
+        for word in _own_prompts(selected.adapter, agent_args):
+            prompt_origin.mark_origin(word, prompt_origin.SPAWN)
     env = {
         orchestrator.FLEET_AGENT_ENV_VAR: agent_id,
         "AISQUARE_LAUNCH_ID": "",
@@ -12367,6 +12367,21 @@ def _typed_prompt(
         who = adapter.label if adapter is not None else "the agent"
         done.append(f"the prompt sat in {who}'s input box after its Enter — pressed Enter again")
     return told.typed, delivered.acked
+
+
+def _own_prompts(adapter: AgentAdapter, args: Sequence[str]) -> list[str]:
+    """What ``args``, an agent's own arguments, give it to say: neither an option nor the value
+    of one (``capabilities.value_options``; an option that is not listed takes none)."""
+    said: list[str] = []
+    words = iter(args)
+    for word in words:
+        if word == "--":
+            return [*said, *words]
+        if word in adapter.capabilities.value_options:
+            next(words, None)
+        elif not word.startswith("-"):
+            said.append(word)
+    return said
 
 
 def _first_message(
@@ -20928,6 +20943,7 @@ def hand_off(
         # A resumed fork's first message stays one line (see :func:`_fork_prompt`).
         extra = " ".join(prompt.split()) if resume is not None else prompt.strip()
         first = f"{first} {extra}" if resume is not None else f"{first}\n\n{extra}"
+        prompt_origin.now_part_of(prompt, first)
     receipt = spawn(
         project,
         runs_as,

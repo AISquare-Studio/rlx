@@ -8270,19 +8270,19 @@ def _event_values(event: TeamEvent) -> tuple[object, ...]:
 
 _SESSION_META_KINDS: tuple[str, ...] = (
     "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held",
-    "net-wait", "checking", "person-wrote",
+    "net-wait", "checking", "prompts",
 )  # fmt: skip
 """The ``team_meta`` keys kept per session as ``<kind>:<session id>``: the manager's nudge
 debounce, the solo session's not-yet-briefed mark (#346), the quiet compaction's mark,
 its newest refusal and its latest arm (P1 WS-4), the fleet row a session was before
 the row moved on (:data:`FLEET_HELD`), its turn that failed on the network (NR1,
-``team.NET_WAIT``), the tasks it was handed to check (:data:`CHECKING`), and when a person last
-wrote to it (:data:`PERSON_WROTE`)."""
+``team.NET_WAIT``), the tasks it was handed to check (:data:`CHECKING`), and its newest
+prompts, back to a person's (:data:`PROMPTS`)."""
 
-PERSON_WROTE = "person-wrote:"
-"""The ``team_meta`` key ``person-wrote:<session id>``: when the newest of that session's turns
-began that a person's own words started (``core.prompt_origin.Began.theirs``), and ``now`` or
-``past``: whether it is the newest of all (``services.managers.prompt_came``)."""
+PROMPTS = "prompts:"
+"""The ``team_meta`` key ``prompts:<session id>``: the session's newest prompts since one that a
+person may have written, a JSON list, each when it came, whose it is as far as its hook can tell,
+a digest of its words and how long the transcript was (``services.managers.prompt_came``)."""
 
 CHECKING = "checking:"
 """The ``team_meta`` key ``checking:<session id>``: the tasks ``task next --status review``

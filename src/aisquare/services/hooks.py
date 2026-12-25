@@ -348,7 +348,9 @@ def prompt_submitted(
     source: str = "claude-code",
 ) -> str:
     """Record a submitted prompt; return the team delta to add to context."""
-    retrieved = capture_prompt(prompt, cwd, session_id=session_id, source=source)
+    retrieved = capture_prompt(
+        prompt, cwd, session_id=session_id, source=source, transcript_path=transcript_path
+    )
     if session_id is None:
         return retrieved
     _observe(session_id, agent, native_session_id, transcript_path, account)
@@ -1653,6 +1655,7 @@ def capture_prompt(
     *,
     session_id: str | None = None,
     source: str = "claude-code",
+    transcript_path: str | None = None,
 ) -> str:
     """Record the prompt, consult CI, open this turn's row.
 
@@ -1721,6 +1724,8 @@ def capture_prompt(
                         began,
                         theirs=start.theirs,
                         typed_at=own if typed else None,
+                        prompt=prompt or "",
+                        transcript=transcript_path,
                     )
             project = active_project(store, cwd)
             # Before anything is written, even for an empty prompt: a metric row is
