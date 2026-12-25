@@ -1711,9 +1711,17 @@ def capture_prompt(
                 team_service.standby_turn_began(
                     store, session_id, by_person=origin.startswith(f"{prompt_origin.HUMAN}:")
                 )
-                if orchestrator.env_fleet_agent() is not None:
+                own = orchestrator.env_fleet_agent()
+                if own is not None:
                     # Whether a person wrote it, which its origin does not say (MM1).
-                    managers.prompt_came(store, session_id, began, theirs=start.theirs)
+                    typed = start.origin == prompt_origin.HUMAN_TYPED
+                    managers.prompt_came(
+                        store,
+                        session_id,
+                        began,
+                        theirs=start.theirs,
+                        typed_at=own if typed else None,
+                    )
             project = active_project(store, cwd)
             # Before anything is written, even for an empty prompt: a metric row is
             # written for every turn below, and a row whose project_id has no
