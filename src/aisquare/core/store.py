@@ -2096,6 +2096,9 @@ class ContextStore(Protocol):
         session_kinds: Sequence[str] = (),
         sessions: Sequence[str] = (),
     ) -> list[TeamEvent]: ...
+    def addressed_since(
+        self, project_id: str, since: datetime, *, kinds: Sequence[str]
+    ) -> list[tuple[str, datetime]]: ...
     def newest_session_event(
         self, project_id: str, session_id: str, kind: str, *, since: datetime
     ) -> TeamEvent | None: ...
@@ -5809,6 +5812,22 @@ class SqliteStore:
             params,
         ).fetchall()
         return [_row_to_event(row) for row in rows]
+
+    def addressed_since(
+        self, project_id: str, since: datetime, *, kinds: Sequence[str]
+    ) -> list[tuple[str, datetime]]:
+        """Whom the project's events of ``kinds`` written at or after ``since`` were addressed
+        to, trimmed and in lower case, each with its time, oldest first.
+
+        For a reader that asks who was told something, on a board of many thousand lines: the
+        addresses alone, no line's text. ``since`` compares as :meth:`team_events_since`'s."""
+        rows = self._conn.execute(
+            "SELECT lower(trim(to_role)) AS told, created_at FROM team_event "
+            "WHERE project_id = ? AND created_at >= ? AND to_role IS NOT NULL "
+            f"AND kind IN ({', '.join('?' * len(kinds))}) ORDER BY seq",
+            (project_id, since.astimezone(UTC).isoformat(), *kinds),
+        ).fetchall()
+        return [(row["told"], datetime.fromisoformat(row["created_at"])) for row in rows]
 
     def newest_session_event(
         self, project_id: str, session_id: str, kind: str, *, since: datetime

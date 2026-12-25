@@ -100,6 +100,8 @@ this list to it, and every board call a role's cycle teaches to it:
 - `aisquare team signals`
 - `aisquare watch show` (a detail file of its own project's, which a watch line names; never
   another file, and never the watcher itself)
+- `aisquare feed ls` (what it covers of its own board alone)
+- `aisquare feed items` (its own board's; every other project is refused in the answer)
 - `aisquare remember`
 - `aisquare inject`
 - `aisquare log`
@@ -255,6 +257,8 @@ READS: frozenset[tuple[str, ...]] = frozenset(
         ("team", "show"),
         ("team", "signals"),
         ("watch", "show"),
+        ("feed", "ls"),
+        ("feed", "items"),
         ("context", "list"),
         ("context", "show"),
         ("context", "search"),
@@ -318,6 +322,8 @@ WHITELIST: dict[tuple[str, ...], str] = {
     ("team", "signal"): "set or read a board signal (not the fleet's own)",
     ("team", "signals"): "list board signals",
     ("watch", "show"): "read what a watch line counted (its own project's)",
+    ("feed", "ls"): "list the feeds (its own board's)",
+    ("feed", "items"): "read the feeds' items (its own board's)",
     ("remember",): "remember a fact",
     ("inject",): "inject context",
     ("log",): "show captured prompts",
@@ -363,6 +369,7 @@ _GROUPS = {
             "config",
             "context",
             "explainability",
+            "feed",
             "fleet",
             "hook",
             "project",

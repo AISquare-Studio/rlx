@@ -15,12 +15,14 @@ from pydantic import ValidationError
 
 from aisquare.cli.common import fail
 from aisquare.core import experimental
+from aisquare.core import program as prog
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
 from aisquare.services import feeds as feeds_service
 
 app = typer.Typer(
-    help="What waits for you, from every source, as one list (experimental).",
+    help="Every source of news as one list (experimental). What waits for you: "
+    "`items --owner me --state open --project all`.",
     no_args_is_help=True,
 )
 
@@ -45,6 +47,16 @@ def _feed_line(feed: feeds_service.Feed, now: datetime) -> str:
     return f"{feed.id}: {state}{read}. {feed.said}"
 
 
+def _opens(item: feeds_service.Item) -> str:
+    """What a person types to open ``item``: a link into rlx as its command, a URL as it is."""
+    own = item.link.rpartition("/")[2]
+    if item.link.startswith("rlx:event/"):
+        return f"{prog.word()} team show {own}"
+    if item.link.startswith("rlx:agent/"):
+        return f"{prog.word()} fleet peek {item.from_} --project {item.project}"
+    return item.link
+
+
 @app.command("ls")
 def ls() -> None:
     """List the feeds, each with its state, when it was read and what it covers."""
@@ -55,7 +67,7 @@ def ls() -> None:
         return
     now = datetime.now(UTC)
     for feed in found:
-        stdout_console().print(_feed_line(feed, now), markup=False, highlight=False)
+        stdout_console().print(_feed_line(feed, now), markup=False, highlight=False, soft_wrap=True)
 
 
 @app.command("items")
@@ -68,7 +80,8 @@ def items(
         typer.Option(
             "--project",
             "-P",
-            help="Only this project (id, name or codename), 'this', or 'all'. Repeatable.",
+            help="Only this project (id, name or codename), 'this', or 'all'. Repeatable. "
+            "Left out: this board's asks, and every project's dialogs.",
         ),
     ] = None,
     kind: Annotated[
@@ -81,11 +94,19 @@ def items(
     ] = None,
     owner: Annotated[
         str,
-        typer.Option("--owner", help="Whom it waits for: me, nobody, @handle, a label or a role."),
+        typer.Option(
+            "--owner",
+            help="Whom it waits for: me, nobody (no owner yet), @handle, a label or a role. "
+            "Left out: everybody's.",
+        ),
     ] = "",
     state: Annotated[
         str,
-        typer.Option("--state", help="open (with replied), replied, deferred or closed."),
+        typer.Option(
+            "--state",
+            help="open (with replied), unreplied (open with no reply), replied, deferred or "
+            "closed. Left out: every state.",
+        ),
     ] = "",
     older_than: Annotated[
         str | None, typer.Option("--older-than", help="Only what is older: 30m, 2h, 3d.")
@@ -129,13 +150,14 @@ def items(
         guess = " (maybe)" if item.maybe else ""
         said = f"{_age(item.at, now)} {item.kind}{guess} {item.state}: {item.title}"
         console.print(
-            f"{said}  [{item.from_ or '?'} → {item.owner or 'nobody yet'}] {item.link}",
+            f"{said}  [{item.from_ or '?'} → {item.owner or 'nobody yet'}] {_opens(item)}",
             markup=False,
             highlight=False,
+            soft_wrap=True,
         )
     unread = [one for one in reading.feeds if one.state != "ok"]
     good = len(reading.feeds) - len(unread)
     if reading.items == ():
         console.print(f"0 items from {good} of {len(reading.feeds)} feeds.", markup=False)
     for one in unread:
-        console.print(_feed_line(one, now), markup=False, highlight=False)
+        console.print(_feed_line(one, now), markup=False, highlight=False, soft_wrap=True)

@@ -285,7 +285,9 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "import": {"engine": "auto", "api_model": "claude-opus-5"},
         },
         # Native Kimi Code CLI's switch, added with its beta: off.
-        "experimental": {"captain": False, "kimi": False},
+        # The feeds' switch beside it, off, and the person's own handles, none.
+        "experimental": {"captain": False, "kimi": False, "feeds": False},
+        "feeds": {"handles": []},
         # The rlx service's start at login (S2, #33): absent until a choice is made.
         "service": {},
         # The rlx service's tray icon (#34): on, rlx's backslash in its blue (#93), the
