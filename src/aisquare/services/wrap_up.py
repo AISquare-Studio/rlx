@@ -1196,8 +1196,7 @@ def _say_it_was_not_stopped(store: ContextStore, row: FleetAgent, board_id: str)
     again = project_service.fleet_command("stop", project, row.label, "--now")
     team_service.add_note(
         f"{row.label} was not stopped: its person wrote to it after they had it stop, which takes "
-        "that back. It goes on as before"
-        + prog.shell_advice(f". To stop it all the same: `{again}`"),
+        f"that back. It goes on as before. To stop it all the same: `{again}`",
         to_role=row.label,
         board_id=board_id,
     )

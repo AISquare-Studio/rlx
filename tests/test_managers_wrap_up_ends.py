@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from aisquare.core import program
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent
 from aisquare.services import fleet as fleet_service
@@ -182,6 +183,7 @@ def test_both_are_told_that_it_was_not_stopped(writes: Callable[[Pair], None], p
     """Whatever they write takes it back, and they may not have meant to."""
     _stops_itself(pair)
     writes(pair)
+    pair.monkeypatch.setattr(program, "_in_app", True)  # its tick may be the one that says it
     for _ in range(2):
         _look(pair.docs)
         fleet_service.tend_managers()
@@ -327,6 +329,19 @@ def test_carry_on_says_what_it_still_cost(pair: Pair) -> None:
     assert note.to_role == "docs" and pair.nudged() == ["docs"]
     for exit_line in _events(pair, "agent_exited"):
         assert "has wrapped up" not in exit_line.text and "docs is wrapping up" in exit_line.text
+
+
+@pytest.mark.parametrize("labels", [("w1",), ("w1", "w2")])
+def test_the_app_and_the_manager_each_hear_a_way_back(labels: tuple[str, ...], pair: Pair) -> None:
+    """The app names no command to type; docs types one, wherever its person pressed."""
+    _told(pair)
+    pair.monkeypatch.setattr(wrap_up, "stopped_so_far", lambda *_: list(labels))
+    pair.monkeypatch.setattr(program, "_in_app", True)
+    said = fleet_service.carry_on(pair.project, "docs").said or ""
+    [note] = [e for e in _events(pair, "note") if "carry on" in e.text]
+    them = "it" if len(labels) == 1 else "them"
+    assert said.endswith(f"stopped by then; ask docs to bring {them} back") and "`" not in said
+    assert "w1`" in note.text and "fleet restart" in note.text
 
 
 def test_carry_on_just_before_an_agent_is_stopped_keeps_it(

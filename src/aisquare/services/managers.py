@@ -30,6 +30,7 @@ import logging
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -274,7 +275,8 @@ def prompt_came(
         before = _prompts(store, session_id)
         if whose == "other" and (not before or not before[-1].digest):
             return
-        came = Came(at, whose, prompt_origin.origin_digest(prompt), _length(transcript))
+        length = _length(store, session_id, transcript)
+        came = Came(at, whose, prompt_origin.origin_digest(prompt), length)
         kept = [*before, came][-PROMPTS_KEPT:]
         if all(one.whose == "other" for one in kept):
             last = next(one for one in reversed(before) if one.whose != "other")
@@ -284,11 +286,17 @@ def prompt_came(
         _log.debug("whose words started a turn was not kept", exc_info=True)
 
 
-def _length(transcript: str | None) -> int | None:
-    try:
-        return os.stat(transcript).st_size if transcript else None
-    except (OSError, ValueError):
-        return None
+def _length(store: ContextStore, session_id: str, transcript: str | None) -> int | None:
+    """How long the transcript of ``session_id`` is, in bytes: the one on its row, which is asked
+    later, or ``transcript``, which its hook names and the row does not have yet. A resume under
+    another account names one that Claude Code never writes. A new talk's may not be there yet;
+    ``None`` where none is named."""
+    session = store.get_session(session_id)
+    named = [path for path in (session and session.transcript_path, transcript) if path]
+    for path in named:
+        with suppress(OSError, ValueError):
+            return os.stat(path).st_size
+    return 0 if named else None
 
 
 def _written(prompts: Sequence[Came]) -> str:
@@ -315,7 +323,7 @@ def _who_typed(session: TeamSession | None, came: Came) -> Prompted:
     not known here cannot be asked."""
     adapter = recorded_adapter(session.agent) if session is not None else None
     reader = adapter.transcript_reader if adapter is not None else None
-    if session is None or reader is None or not came.digest:
+    if session is None or reader is None:
         return Prompted(None)
     file = Path(session.transcript_path) if session.transcript_path else None
     return reader.who_typed(
@@ -421,9 +429,7 @@ def _runs_since(store: ContextStore, session: TeamSession | None, prompts: Seque
     # them began is a Stop that kept the agent going, or an older rlx's.
     began = {came.at for came in prompts}
     since = [turn for turn in turns if turn.started_at >= prompts[0].at]
-    return turns[0].ended_at is None and all(
-        turn.ended_at is None and turn.started_at in began for turn in since
-    )
+    return bool(since) and all(turn.ended_at is None and turn.started_at in began for turn in since)
 
 
 def asked_by_a_person(store: ContextStore, session_id: str | None = None) -> bool:

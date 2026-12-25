@@ -313,6 +313,18 @@ def test_the_owners_answer_through_the_captain_is_theirs(
     assert (_look(pair.docs) == "wrapped up") is theirs, _line(pair)
 
 
+@pytest.mark.parametrize("kind", ["note", "question"])
+@pytest.mark.parametrize("wraps_up", [False, True])
+def test_a_persons_note_wakes_the_manager_it_names_once(
+    wraps_up: bool, kind: str, pair: Pair
+) -> None:
+    if wraps_up:
+        _asked(pair)
+    code, said = _as(pair, "a person", "note", "Drop it.", "--kind", kind, "--to", "docs")
+    assert code == 0, said
+    assert pair.nudged() == ["docs"]
+
+
 def test_an_answer_is_not_lost_in_a_long_turn(pair: Pair) -> None:
     """More came after it in that turn than rlx keeps."""
     _asked(pair)
@@ -477,6 +489,13 @@ def test_a_note_wakes_no_other_agent(pair: Pair) -> None:
     _answers_it(pair)
     fleet_service.tend_managers()
     assert pair.nudged() == [], "docs is not wrapping up"
+    _told(pair)
+    _agent_asks(pair)
+    fleet_service.carry_on(pair.project, "docs")
+    pair.tmux.typed.clear()
+    _answers_it(pair)
+    fleet_service.tend_managers()
+    assert pair.nudged() == [], "nor any more"
     _told(pair)
     _turn(pair, "coder-2", "Go on.", "Fixed.")
     _answers_it(pair)

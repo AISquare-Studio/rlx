@@ -26,7 +26,7 @@ from aisquare.services import metrics as metrics_service
 from aisquare.services import team as team_service
 from aisquare.services.captain import actions, brain, voice
 from aisquare.services.captain import state as captain_state
-from tests.claude_talk import By, fires, started, taken_in, writes
+from tests.claude_talk import By, fires, stamp, started, taken_in, writes
 from tests.test_managers_add import _run, _starts_at_once
 from tests.test_managers_fleet import (
     Pair,
@@ -73,7 +73,11 @@ def _in_its_window(row: FleetAgent) -> Iterator[None]:
 
 
 def _talk(row: FleetAgent) -> Path:
-    """The transcript of ``row``'s session."""
+    """The transcript of ``row``'s session: a conversation resumed goes on in its own."""
+    with store_session() as store:
+        session = store.get_session(row.session_id or "")
+    if session is not None and session.transcript_path is not None:
+        return Path(session.transcript_path)
     return paths.run_dir() / "talks" / f"{row.session_id}.jsonl"
 
 
@@ -87,6 +91,12 @@ def _submits(row: FleetAgent, text: str, by: By = "typed", *, joins: bool = Fals
     with _in_its_window(row):
         hooks.prompt_submitted(text, row.cwd, session_id=row.session_id, transcript_path=str(talk))
     writes(talk, (taken_in if joins else started)(text, by, now))
+
+
+def _says(text: str) -> dict[str, object]:
+    """What an agent says in its turn, as its transcript has it."""
+    message = {"role": "assistant", "content": [{"type": "text", "text": text}]}
+    return {"type": "assistant", "timestamp": stamp(datetime.now(tz=UTC)), "message": message}
 
 
 def _stops(row: FleetAgent) -> None:
@@ -288,8 +298,22 @@ def test_a_word_among_its_arguments_does_not_make_rlxs_line_theirs(
     assert args[1] in line
     _submits(api, line)
     assert not _may(api)
-    _submits(api, args[1])
-    assert _may(api), "typed, it is a person's answer"
+    for word in args:
+        _submits(api, word)
+        assert _may(api), "typed, it is a person's answer"
+        assert _recorded(api) == "human:typed", "and no prompt that it was started with"
+
+
+def test_only_the_whole_of_what_they_wrote_is_theirs() -> None:
+    wrote = "Fix it.\n\nMind the tests."
+    with prompt_origin.persons_words(wrote):
+        assert prompt_origin.are_persons(wrote)
+        assert not prompt_origin.are_persons("Mind the tests."), "a part of it is another's line"
+        first = f"Your work:\n\n{wrote}\n\nGo on until it is done."
+        assert not prompt_origin.are_persons(first)
+        assert prompt_origin.are_persons(first, or_holds=True), "an agent's first message"
+        first = "Your work:\n\nMind the tests."
+        assert not prompt_origin.are_persons(first, or_holds=True)
 
 
 @pytest.mark.parametrize("text", [ASKED, LONG])
@@ -433,6 +457,33 @@ def test_the_hook_does_not_open_the_transcript(pair: Pair, monkeypatch: pytest.M
     assert _may(pair.docs) and len(asked) == 1
 
 
+def test_a_new_talk_may_have_no_file_yet(pair: Pair) -> None:
+    """Its first prompt is at the beginning, however much was written since."""
+    assert not _talk(pair.docs).exists()
+    _submits(pair.docs, ASKED)
+    writes(_talk(pair.docs), *[_says("x" * 1000)] * 1_000)
+    assert _may(pair.docs)
+
+
+def test_the_file_that_is_asked_is_the_one_measured(pair: Pair, tmp_path: Path) -> None:
+    """A resume under another account names a file that Claude Code never writes, and goes on in
+    the long one it had."""
+    talk, now = tmp_path / "long.jsonl", datetime.now(tz=UTC)
+    with talk.open("wb") as handle:
+        handle.truncate(20_000_000)
+        handle.seek(20_000_000)
+        handle.write(b"\n")
+    with store_session() as store:
+        store.set_transcript_path(pair.docs.session_id or "", str(talk))
+    never = str(tmp_path / "never.jsonl")
+    with _in_its_window(pair.docs):
+        hooks.prompt_submitted(
+            ASKED, pair.docs.cwd, session_id=pair.docs.session_id, transcript_path=never
+        )
+    writes(talk, started(ASKED, "typed", now), *[_says("x" * 1000)] * 1_000)
+    assert _may(pair.docs)
+
+
 # --- in the middle of a turn --------------------------------------------------------------------
 
 
@@ -514,6 +565,17 @@ def test_no_more_is_kept_than_it_takes(pair: Pair) -> None:
     assert kept() == was
     _submits(pair.docs, ASKED)
     assert _may(pair.docs)
+
+
+def test_a_turn_that_was_not_recorded_is_no_persons(
+    pair: Pair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing says then whether it runs still."""
+    _submits(pair.docs, _news(pair))
+    _stops(pair.docs)
+    monkeypatch.setattr(metrics_service, "open_turn", lambda metric: None)
+    _submits(pair.docs, ASKED)
+    assert not _may(pair.docs)
 
 
 def test_the_next_turn_is_no_persons_any_more(pair: Pair) -> None:

@@ -15987,11 +15987,17 @@ class CarriedOn(NamedTuple):
     stopped: tuple[str, ...] = ()
     """Its agents that the wrap-up had stopped by then, or was stopping, by label."""
     said: str | None = None
-    """What that means, for its person and for itself: which they are, and what brings them
-    back. ``None`` where none was."""
+    """Which they are, and what brings them back, for its person: a command, or in the app the
+    manager, who is told the command. ``None`` where none was."""
 
     def __bool__(self) -> bool:
         return self.was
+
+
+def _way_back(project: ProjectInfo, stopped: Sequence[str]) -> str:
+    """What brings the agents ``stopped`` back, as the end of a sentence that names them."""
+    back = project_service.fleet_command("restart", project, stopped[0])
+    return f": `{back}` brings {'it' if len(stopped) == 1 else stopped[0]} back"
 
 
 def carry_on(project: ProjectInfo, name: str, *, actor: str = "user") -> CarriedOn:
@@ -16017,18 +16023,15 @@ def carry_on(project: ProjectInfo, name: str, *, actor: str = "user") -> Carried
             was = store.set_manager_wrapping(project.id, name, None)
             stopped = tuple(wrapping.stopped_so_far(store, row, board)) if was else ()
         asked_by = managers.acting(store, _session_of(actor))
-    said = None
+    said, told = None, "A person tells you to carry on: you are not wrapping up any more."
     if stopped:
-        said = (
-            f"{', '.join(stopped)} {'was' if len(stopped) == 1 else 'were'} stopped by then"
-            + prog.shell_advice(
-                f": `{project_service.fleet_command('restart', project, stopped[0])}` brings "
-                + ("it back" if len(stopped) == 1 else f"{stopped[0]} back")
-            )
-        )
+        one = len(stopped) == 1
+        cost = f"{', '.join(stopped)} {'was' if one else 'were'} stopped by then"
+        back = _way_back(project, stopped)
+        ask = f"; ask {name} to bring {'it' if one else 'them'} back"
+        said, told = cost + prog.shell_advice(back, app=ask), f"{told} {cost}{back}."
     if was and (asked_by is None or asked_by.id != row.id):
-        told = "A person tells you to carry on: you are not wrapping up any more."
-        _team().add_note(f"{told} {said}." if said else told, to_role=name, board_id=board.board_id)
+        _team().add_note(told, to_role=name, board_id=board.board_id)
     return CarriedOn(was, stopped, said)
 
 

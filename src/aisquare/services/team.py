@@ -3111,8 +3111,6 @@ def add_note(
         _nudge_manager(named, reason=f"{kind}_to_manager", board=board.id)
     if kind in ("result", "question"):
         _nudge_manager(fleet, reason=kind, board=board.id)
-    if answers:
-        _wake_the_answered(board.id)
     elif names_one:
         # §7.3 path 2 lists `note --to manager` among the writes that wake a
         # waiting manager, and only the KIND was consulted here: a note
@@ -3120,6 +3118,8 @@ def add_note(
         # 'note' is not a MANAGER_WAKE_KIND either, so its Stop hook did not
         # deliver it and it sat past the cursor until some unrelated event.
         _nudge_manager(fleet, reason=f"{kind}_to_manager", board=board.id)
+    if answers:
+        _wake_the_answered(board.id)
     _flush_routed()
     return stored
 
