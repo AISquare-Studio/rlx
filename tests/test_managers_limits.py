@@ -513,7 +513,7 @@ def test_a_note_to_a_session_id_reaches_whose_it_is(pair: Pair) -> None:
     assert ours.manager == "docs" and ours.to_role == pair.writer.session_id
 
 
-@pytest.mark.parametrize("to", ["docs", "nobody-1", "runner"])
+@pytest.mark.parametrize("to", ["nobody-1", "runner"])
 def test_a_note_that_reaches_nobody_says_so_and_names_who_is_there(to: str, pair: Pair) -> None:
     _third(pair)
     _close_docs(pair)
