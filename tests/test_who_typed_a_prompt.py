@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -269,9 +270,10 @@ def test_one_that_cannot_be_read_does_not_say(tmp_path: Path) -> None:
         assert _ask(file, CLAUDE, 0).by_a_person is None, file
 
 
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
 def test_a_pipe_is_not_opened(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """It would wait for a writer for good, and the command with it."""
+    if sys.platform == "win32":  # mypy narrows on this, not on a skipif
+        pytest.skip("no named pipes on Windows")
     opened: list[Path] = []
 
     def opens(self: Path, *args: object, **kwargs: object) -> None:
