@@ -42,6 +42,9 @@ from aisquare.cli import (
     team,
     watcher,
 )
+from aisquare.cli import (
+    asks as asks_cli,
+)
 from aisquare.cli import config as config_cli
 from aisquare.cli import instances as instances_cli
 from aisquare.cli import metrics as metrics_cli
@@ -378,6 +381,8 @@ app.add_typer(team.app, name="team")
 app.add_typer(task.app, name="task")
 app.add_typer(brief.app, name="brief")
 app.command("note")(team.note)
+app.command("asks", hidden=True)(asks_cli.asks)
+app.command("answer", hidden=True)(asks_cli.answer)
 # What "go on rlx standby" reads as, typed as it is said: `team standby`, by its short name.
 app.command("standby", hidden=True)(team.standby)
 app.command("board")(team.board)

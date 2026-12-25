@@ -56,6 +56,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from aisquare.core import experimental
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters.types import screen_of
 from aisquare.models import (
@@ -115,7 +116,7 @@ DIALOG_SETTLE_SECONDS = 3.0
 """How long an action waits, after one Escape, for a dialog to close or a prompt to show."""
 
 QUESTION_HORIZON = timedelta(hours=24)
-"""A board question or result older than this needs nobody any more."""
+"""An unmarked board question or a result older than this needs nobody any more."""
 
 EXCERPT_CHARS = 280
 """The longest ``excerpt``: one plain line a card shows under its reason."""
@@ -2147,7 +2148,8 @@ def needs_from_board(
 ) -> list[NeedsItem]:
     """The board's open questions and results for the human (:func:`is_needs_board_event`).
 
-    One is cleared, besides a dismissal, when it is older than
+    A marked ask closes only on its linked closing move and has no age horizon. An unmarked
+    question or a result is cleared, besides a dismissal, when it is older than
     :data:`QUESTION_HORIZON`, when a LATER note, decision or result of the human's
     is addressed to its author (by label or role), or when its author posts a
     later question, result or decision: they have moved on. An unaddressed
@@ -2172,8 +2174,10 @@ def needs_from_board(
     not record (review of #259, round 25, 7/10). ``board`` is the board ``events`` were read
     on, which each item keeps (``NeedsItem.board``).
     """
+    from aisquare.services import asks as ask_service
     from aisquare.services.fleet import RECENTLY_ENDED
 
+    explicit_open = ask_service.open_ids(events, now=now) if experimental.asks_enabled() else set()
     by_session = {session.id: session for session in sessions}
     rows: dict[str, FleetAgent] = {}
     for agent in sorted(agents, key=lambda agent: agent.created_at):
@@ -2187,14 +2191,21 @@ def needs_from_board(
             if event.kind in _NEEDS_REPLIED:
                 addressed.add((event.to_role or "").strip().lower())
             continue
-        if event.kind in ("question", "result") and now - event.created_at <= QUESTION_HORIZON:
+        typed = event.kind == "question" and isinstance((event.meta or {}).get("ask"), dict)
+        if typed or (
+            event.kind in ("question", "result") and now - event.created_at <= QUESTION_HORIZON
+        ):
             session = by_session.get(event.session_id)
             role = None if session is None else session.role
             row = rows.get(event.session_id)
             own = None if session is None else session.label
             label = row.label if row is not None else own
             names = {n.strip().lower() for n in (label, own, role) if n and n.strip()}
-            open_still = event.session_id not in moved_on and not names & addressed
+            open_still = (
+                event.id in explicit_open
+                if typed
+                else event.session_id not in moved_on and not names & addressed
+            )
             taken = (row is not None or own_board) and (
                 manager_live
                 or (
@@ -2744,7 +2755,10 @@ def _needs_board_authors(events: Sequence[TeamEvent], now: datetime) -> set[str]
         for event in events
         if event.session_id
         and event.kind in ("question", "result")
-        and now - event.created_at <= QUESTION_HORIZON
+        and (
+            now - event.created_at <= QUESTION_HORIZON
+            or isinstance((event.meta or {}).get("ask"), dict)
+        )
     }
 
 
@@ -3801,9 +3815,12 @@ def live_needs_sources() -> NeedsSources:
 
     def needs_board_since(project_id: str, since: datetime) -> list[TeamEvent]:
         with store_session() as store:
-            return store.team_events_since(
+            events = store.team_events_since(
                 project_id, since, kinds=_NEEDS_DAY_KINDS, human_kinds=_NEEDS_REPLIED
             )
+            if experimental.asks_enabled():
+                events = [*store.ask_events(project_id), *events]
+        return list({event.id: event for event in events}.values())
 
     def needs_board_posts(
         board_id: str, since: datetime, sessions: Collection[str]

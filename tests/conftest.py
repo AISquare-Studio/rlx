@@ -282,6 +282,7 @@ AMBIENT_ENV_VARS = (
     # tests that hand `register` a pid of their own would not be the only ones to.
     "CLAUDE_PID",
     "AISQUARE_TEAM",
+    "AISQUARE_EXPERIMENTAL_ASKS",
     "AISQUARE_ROLE",
     # Exported by `launch --persona`; a fleet agent running the suite has one.
     "AISQUARE_PERSONA",

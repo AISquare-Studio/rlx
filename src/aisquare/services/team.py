@@ -155,7 +155,8 @@ def base_role(role: str) -> str:
 #: The board kinds worth waking a manager for: a sub-agent's verdict or hand-off
 #: (``task_review``, ``task_done``), a task that needs the manager back
 #: (``task_blocked``, ``task_reopened``), a result or a question on the board, and an
-#: agent parked on a usage limit (#146: switch it, or wait). An exit is not a kind that
+#: agent parked on a usage limit (#146: switch it, or wait). With the asks experiment on,
+#: a marked question for a person without a delegate is quiet. An exit is not a kind that
 #: wakes: :func:`wake_class` wakes for one that failed or left a claim open (P1 WS-2,
 #: #279). A plain note, a decision, a claim, a clean exit, a switch or a restart is news,
 #: not a decision the manager has to make — it arrives with the next wake or prompt delta.
@@ -254,7 +255,8 @@ def wake_class(event: TeamEvent, me: TeamSession) -> WakeClass:
     - ``own``: ``me`` caused it (its ``actor``): its own ``fleet stop``, written under the
       stopped agent's session. Never shown to it, and left out in the query
       (``exclude_actor``), as what it wrote is (``exclude_session``).
-    - ``wake``: a kind of :data:`MANAGER_WAKE_KINDS`; or addressed to the manager (§7.3
+    - ``wake``: a kind of :data:`MANAGER_WAKE_KINDS`, except a quiet marked ask for a person;
+      or addressed to the manager (§7.3
       path 2: a mailbox that delivers only while the recipient is idle is not one); or an
       exit that failed (a non-zero status, or none: a kill or a loss) or that left a claim
       open (``meta.released``, owner Q4: an orphaned task).
@@ -267,6 +269,10 @@ def wake_class(event: TeamEvent, me: TeamSession) -> WakeClass:
     """
     if event.actor is not None and event.actor == me.id:
         return "own"
+    from aisquare.services import asks as ask_service
+
+    if ask_service.quiet_question(event):
+        return "info"
     if event.kind in MANAGER_WAKE_KINDS or _addressed_to_manager(event.to_role):
         return "wake"
     if event.kind == "agent_exited" and exit_wakes(
@@ -896,6 +902,10 @@ def _urgent(
     lines are routine: they wait for their due time (:func:`pending_wake`)."""
     kind = event.kind
     if kind in ("question", "note"):
+        from aisquare.services import asks as ask_service
+
+        if ask_service.quiet_question(event):
+            return False
         if kind == "note" and event.session_id is not None:
             return False
         to = (event.to_role or "").strip().lower()
@@ -1248,6 +1258,7 @@ def _emit(
     to_role: str | None = None,
     actor: str | None = None,
     meta: dict[str, object] | None = None,
+    move_for: str | None = None,
 ) -> TeamEvent:
     """Write one board event — and, when configured, spool it for the gateway.
 
@@ -1258,19 +1269,20 @@ def _emit(
     a note. ``actor`` is who caused it when not its author (:attr:`TeamEvent.actor`),
     ``meta`` its details (:attr:`TeamEvent.meta`).
     """
-    stored = store.add_team_event(
-        TeamEvent(
-            id=new_event_id(),
-            project_id=project_id,
-            session_id=session_id,
-            kind=kind,
-            text=text,
-            task_id=task_id,
-            to_role=to_role,
-            created_at=_now(),
-            actor=actor,
-            meta=meta,
-        )
+    event = TeamEvent(
+        id=new_event_id(),
+        project_id=project_id,
+        session_id=session_id,
+        kind=kind,
+        text=text,
+        task_id=task_id,
+        to_role=to_role,
+        created_at=_now(),
+        actor=actor,
+        meta=meta,
+    )
+    stored = (
+        store.add_team_event(event) if move_for is None else store.add_ask_move(move_for, event)
     )
     insights.record_team_event(
         event_kind=stored.kind,
@@ -2856,6 +2868,10 @@ def add_note(
     cwd: Path | None = None,
     board_id: str | None = None,
     project_id: str | None = None,
+    ask: Mapping[str, object] | None = None,
+    reply_to: str | None = None,
+    move: str | None = None,
+    move_details: Mapping[str, object] | None = None,
 ) -> TeamEvent:
     """Put a note/decision/question/result on the team pipe.
 
@@ -2865,10 +2881,23 @@ def add_note(
     finding 8: a busy agent's note lands on its own board); ``board_id`` wins when both are
     given. Everything else that can pick a board can pick another one, so with either the
     session still says who filed the note, and no longer where; ``_board_of`` as in
-    :func:`set_signal`.
+    :func:`set_signal`. ``ask`` adds the typed-question fields; ``reply_to`` and ``move``
+    append a linked move through the store's first-close-wins transaction.
     """
     _require_enabled()
     _DELIVERY.set(None)
+    from aisquare.services import asks as ask_service
+
+    enabled = experimental.asks_enabled()
+    if (ask is not None or reply_to is not None or move is not None) and not enabled:
+        raise ValueError(experimental.asks_off())
+    if ask is not None and kind != "question":
+        raise ValueError("ask fields belong to a question")
+    if (reply_to is None) != (move is None):
+        raise ValueError("an ask move needs both its ask and its move")
+    if move is not None and move not in ask_service.MOVES:
+        raise ValueError(f"unknown ask move: {move}")
+    ask_fields = ask_service.details_from(ask) if enabled and kind == "question" else {}
     with store_session() as store:
         session = _resolve_session(store, session_ref)
         named = board_id if board_id is not None else project_id
@@ -2877,6 +2906,11 @@ def add_note(
             if named is not None
             else _board(store, session, cwd, write=True)
         )
+        source = ask_fields.get("source")
+        if isinstance(source, str):
+            existing = ask_service.find_by_source(store, board.id, source)
+            if existing is not None:
+                return _record_delivery(existing, board)
         task_id: str | None = None
         if task_ref is not None:
             task = find_task(store, task_ref, board.id)
@@ -2889,8 +2923,15 @@ def add_note(
                 _out_of_board(f"--task {task_ref}: that task belongs to another project's board")
             task_id = task.id
         writer = session.id if session else None
-        wakes = kind in ("result", "question") or _addressed_to_manager(to_role)
+        quiet = kind == "question" and ask_service.quiet_address(to_role, ask_fields)
+        wakes = (kind in ("result", "question") or _addressed_to_manager(to_role)) and not quiet
         manager = _nudge_target(store, writer, board.id, cwd) if wakes else board.id
+        meta = _manager_stamp(store, kind, writer, to_role, manager) or {}
+        if enabled and kind == "question":
+            meta["ask"] = ask_fields
+        if reply_to is not None and move is not None:
+            meta.update(move_details or {})
+            meta.update({"reply_to": reply_to, "move": move})
         event = _emit(
             store,
             board.id,
@@ -2899,7 +2940,8 @@ def add_note(
             session_id=writer,
             task_id=task_id,
             to_role=to_role,
-            meta=_manager_stamp(store, kind, writer, to_role, manager),
+            meta=meta or None,
+            move_for=reply_to if move is not None else None,
         )
         _route_up(store, event)
         to = (to_role or "").strip().lower()
@@ -2915,7 +2957,7 @@ def add_note(
         # Named by its session id or its own name, a scheduled manager in another fleet on a
         # hub, or the one a person's note names: urgent for it (`_urgent`), and woken now.
         _nudge_manager(named, reason=f"{kind}_to_manager", board=board.id)
-    if kind in ("result", "question"):
+    if wakes and kind in ("result", "question"):
         _nudge_manager(manager, reason=kind, board=board.id)
     elif _addressed_to_manager(to_role):
         # §7.3 path 2 lists `note --to manager` among the writes that wake a
@@ -6490,8 +6532,11 @@ def _parent_briefing(store: ContextStore, project_id: str) -> list[str]:
 
 
 def _unanswered(events: Sequence[TeamEvent], authors: Mapping[str, str]) -> list[TeamEvent]:
-    """The newest :data:`_PACK_QUESTIONS` questions nobody has answered: no later event is
-    addressed to the asker (its label or role), and the asker has not written again since."""
+    """Open questions for the start pack, using linked moves for marked asks."""
+    if experimental.asks_enabled():
+        from aisquare.services import asks as ask_service
+
+        return ask_service.open_questions(events, authors, limit=_PACK_QUESTIONS)
     answered: set[str] = set()  # authors since addressed, or who wrote again
     open_: list[TeamEvent] = []
     for event in sorted(events, key=lambda e: e.seq, reverse=True):

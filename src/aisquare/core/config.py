@@ -215,11 +215,15 @@ class ExperimentalSettings(BaseModel):
     ``kimi``: native Kimi Code CLI agents. Off, agent pickers and account lists omit them and
     an explicit request refuses with how to turn them on. Claude Code accounts on Kimi keys
     are independent of this switch. ``AISQUARE_EXPERIMENTAL_KIMI`` wins either way.
+
+    ``asks``: linked answers and explicit open state for board questions. Off, question writes
+    and every existing reader keep their legacy behaviour.
     """
 
     captain: bool = False
     remote: bool | None = None
     kimi: bool = False
+    asks: bool = False
 
 
 class RoleLaunchProfile(BaseModel):

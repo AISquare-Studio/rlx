@@ -1825,6 +1825,17 @@ class AmbiguousIdError(LookupError):
         self.ref = ref
 
 
+class AskClosedError(ValueError):
+    """A move arrived after the ask's first closing move."""
+
+    def __init__(self, ask: TeamEvent, first: TeamEvent) -> None:
+        super().__init__(
+            f"{ask.id} is already {first.meta.get('move') if first.meta else 'closed'}: {first.text}"
+        )
+        self.ask = ask
+        self.first = first
+
+
 def is_the_home(root: Path) -> bool:
     """Whether ``root`` is the aisquare home itself (resolved, so a symlink is the same home).
 
@@ -2028,6 +2039,8 @@ class ContextStore(Protocol):
         self, writes: Sequence[tuple[TeamEvent, str, dict[str, Any]]]
     ) -> list[TeamEvent]: ...
     def add_team_event(self, event: TeamEvent) -> TeamEvent: ...
+    def add_ask_move(self, ask_id: str, event: TeamEvent) -> TeamEvent: ...
+    def ask_events(self, project_id: str) -> list[TeamEvent]: ...
     def fold_team_event(
         self, seq: int, *, text: str, created_at: datetime, meta: dict[str, object]
     ) -> bool: ...
@@ -5539,6 +5552,53 @@ class SqliteStore:
             _event_values(event),
         )
         self._commit()
+        return event.model_copy(update={"seq": cursor.lastrowid})
+
+    def ask_events(self, project_id: str) -> list[TeamEvent]:
+        """Explicitly marked questions and their linked moves, oldest first."""
+        rows = self._conn.execute(
+            f"SELECT {_EVENT_COLUMNS} FROM team_event WHERE project_id = ? AND "
+            "(json_type(meta, '$.ask') IS NOT NULL OR "
+            "json_extract(meta, '$.reply_to') IS NOT NULL) ORDER BY seq",
+            (project_id,),
+        ).fetchall()
+        return [_row_to_event(row) for row in rows]
+
+    @_session_write
+    def add_ask_move(self, ask_id: str, event: TeamEvent) -> TeamEvent:
+        """Append a move if its explicitly marked ask has no closing move yet."""
+        ask = self.get_event(ask_id)
+        if (
+            ask is None
+            or ask.project_id != event.project_id
+            or ask.kind != "question"
+            or not isinstance((ask.meta or {}).get("ask"), dict)
+        ):
+            raise KeyError(ask_id)
+        if event.meta is None or event.meta.get("reply_to") != ask_id:
+            raise ValueError("an ask move must name its ask in meta.reply_to")
+        first = next(
+            (
+                candidate
+                for candidate in self.ask_events(ask.project_id)
+                if candidate.seq > ask.seq
+                and candidate.meta is not None
+                and candidate.meta.get("reply_to") == ask_id
+                and candidate.meta.get("move") in ("answered", "dropped")
+            ),
+            None,
+        )
+        if first is not None:
+            raise AskClosedError(ask, first)
+        if event.session_id:
+            event = event.model_copy(
+                update={"session_id": self._canonical_session_id(event.session_id)}
+            )
+        cursor = self._conn.execute(
+            "INSERT INTO team_event (id, project_id, session_id, kind, text, "
+            "task_id, to_role, created_at, actor, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            _event_values(event),
+        )
         return event.model_copy(update={"seq": cursor.lastrowid})
 
     def fold_team_event(

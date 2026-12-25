@@ -28,8 +28,8 @@ least :data:`NEAR_THRESHOLD` — folds into the first row; for an item derived
 from STATE (a blocked task, a parked pane) the key is the thing itself (the
 task id, the agent id), so its text may change without minting a new row. A
 state item clears itself when the condition is gone on a refresh (``cleared``
-in its history, with what the state is now); a question is only ever resolved
-by the owner. A resolved row that comes back re-opens with its history: a
+in its history, with what the state is now); a marked question also follows its
+linked closing move. A resolved row that comes back re-opens with its history: a
 question on a NEW event, a state item after its condition went away and
 returned — so "I told the coder to go ahead" does not bounce back on the next
 tick while the pane is still drawing the prompt. A parked pane re-opens also
@@ -56,7 +56,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, ValidationError
 
-from aisquare.core import paths
+from aisquare.core import experimental, paths
 from aisquare.core.atomic import write_replacing
 from aisquare.core.locking import lock_exclusive, unlock
 from aisquare.core.store import store_session
@@ -253,6 +253,8 @@ class QueueItem(BaseModel):
     persists. A resolved state item re-opens from an absence — and a prompt also when
     it is not the prompt that was resolved (:func:`_a_new_prompt`)."""
     history: list[HistoryEntry] = Field(default_factory=list)
+    linked: bool = Field(default=False, exclude=True)
+    """Whether the explicit move rule, rather than card activity, decides the state."""
 
 
 class QueueSnapshot(BaseModel):
@@ -291,6 +293,7 @@ class Observation:
     source_seq: int | None = None
     source_ref: str | None = None
     card: str | None = None
+    linked: bool = False
 
 
 @dataclass
@@ -305,6 +308,8 @@ class Observed:
     """When each done or dropped card last changed: a question about it clears only if
     the card closed AFTER the question was last asked (gate 1, item 1)."""
     agent_state: dict[str, str] = field(default_factory=dict)
+    closed_questions: dict[str, str] = field(default_factory=dict)
+    deferred_questions: dict[str, datetime] = field(default_factory=dict)
     unobserved: set[str] = field(default_factory=set)
     """Agents whose pane could not be read this pass: "could not observe" is not
     "observed absent", so their rows pass through the fold unchanged (gate 1, item 5)."""
@@ -627,11 +632,38 @@ def observe(sources: Sources, *, cursors: Mapping[str, int], now: datetime) -> O
             cursor = 0
         else:
             events = sources.events(project.id, since_seq=cursor)
+        typed_rows = {}
+        if experimental.asks_enabled():
+            from aisquare.services import asks as ask_service
+
+            typed_rows = {row.event.id: row for row in ask_service.read_asks(events, now=now)}
+            for row in typed_rows.values():
+                if row.state in ask_service.CLOSING_MOVES:
+                    seen.closed_questions[row.event.id] = row.state
+                elif row.state == "deferred" and row.moves:
+                    until = (row.moves[-1].meta or {}).get("until")
+                    if isinstance(until, str):
+                        seen.deferred_questions[row.event.id] = datetime.fromisoformat(until)
+            for event in events:
+                meta = event.meta or {}
+                reply_to = meta.get("reply_to")
+                move = meta.get("move")
+                if not isinstance(reply_to, str) or reply_to in typed_rows:
+                    continue
+                if move in ask_service.CLOSING_MOVES:
+                    seen.closed_questions[reply_to] = str(move)
+                elif move == "deferred" and isinstance(meta.get("until"), str):
+                    until = datetime.fromisoformat(str(meta["until"]))
+                    if until > now:
+                        seen.deferred_questions[reply_to] = until
         for event in events:
             seen.cursors[project.id] = max(seen.cursors.get(project.id, cursor), event.seq)
             if event.kind != "question":
                 continue
-            if horizon is not None and event.created_at < horizon:
+            typed = experimental.asks_enabled() and isinstance((event.meta or {}).get("ask"), dict)
+            if typed and (event.id not in typed_rows or not typed_rows[event.id].open):
+                continue
+            if not typed and horizon is not None and event.created_at < horizon:
                 continue
             if not is_owner_question(event, roles=roles, manager_live=manager_live):
                 continue
@@ -1198,6 +1230,23 @@ def _fold(state: _State, seen: Observed, now: datetime) -> QueueSnapshot:
             item.last_seen = max(item.last_seen, obs.seen_at)
     for item in state.items.values():
         if item.kind == "question":
+            move = seen.closed_questions.get(item.source_ref or "")
+            if move is not None:
+                if item.status in ("open", "snoozed"):
+                    item.status = "resolved"
+                    item.snoozed_until = None
+                    item.history.append(HistoryEntry(at=now, action="cleared", how=move))
+                    snapshot.cleared += 1
+                continue
+            deferred = seen.deferred_questions.get(item.source_ref or "")
+            if deferred is not None and item.status != "resolved":
+                if item.status != "snoozed" or item.snoozed_until != deferred:
+                    item.status = "snoozed"
+                    item.snoozed_until = deferred
+                    item.history.append(
+                        HistoryEntry(at=now, action="snoozed", how=deferred.isoformat())
+                    )
+                continue
             # The rider on the card (seq 13019): a question about a card that closed
             # AFTER it was last asked is answered by the closing, whoever did it. A
             # card that was already closed when the question came is not an answer

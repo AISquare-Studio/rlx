@@ -1736,11 +1736,48 @@ def note(
     kind: Annotated[
         str, typer.Option("--kind", help="note, decision, question or result.")
     ] = "note",
+    options: Annotated[
+        list[str] | None, typer.Option("--option", help="A choice for a question (repeat).")
+    ] = None,
+    stops: Annotated[str | None, typer.Option("--stops", help="What this question blocks.")] = None,
+    source: Annotated[
+        str | None, typer.Option("--source", help="The question's source link.")
+    ] = None,
+    from_: Annotated[
+        str | None, typer.Option("--from", help="The handle or fleet the question came from.")
+    ] = None,
+    delegate: Annotated[
+        str | None, typer.Option("--delegate", help="An agent preparing the answer.")
+    ] = None,
+    maybe: Annotated[
+        bool, typer.Option("--maybe", help="Mark a question found in free text.")
+    ] = False,
 ) -> None:
     """Share a note with the team (it reaches every session automatically)."""
+    ask = (
+        {
+            "options": options or (),
+            "stops": stops,
+            "source": source,
+            "from": from_,
+            "delegate": delegate,
+            "maybe": maybe,
+        }
+        if any(
+            (
+                options,
+                stops is not None,
+                source is not None,
+                from_ is not None,
+                delegate is not None,
+                maybe,
+            )
+        )
+        else None
+    )
     try:
         event = team_service.add_note(
-            text, session_ref=as_session, task_ref=task, to_role=to, kind=kind
+            text, session_ref=as_session, task_ref=task, to_role=to, kind=kind, ask=ask
         )
     except ValueError as exc:
         fail(str(exc), error="invalid_task", ref=task)

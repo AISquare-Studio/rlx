@@ -40,6 +40,10 @@ accounts, an explicit ``--agent kimi`` is refused with :func:`kimi_off`, and a h
 Code session still running does nothing and says nothing. Only a removal looks past the switch
 (``agent_adapters.every_agent``: ``rlx uninstall`` takes out the hooks rlx wrote while it was
 on). Claude Code on a Kimi key (released in 0.10.4) is Claude Code, and no part of this.
+
+``asks`` — board questions with linked answers and explicit state — ships OFF.
+``[experimental] asks = true`` enables them, and ``AISQUARE_EXPERIMENTAL_ASKS`` wins in both
+directions. Off, questions have no ask marker and every existing reader and wake is unchanged.
 """
 
 from __future__ import annotations
@@ -56,6 +60,7 @@ from aisquare.core.places import EXPERIMENTAL_IN_SETTINGS
 CAPTAIN_ENV = "AISQUARE_EXPERIMENTAL_CAPTAIN"
 REMOTE_ENV = "AISQUARE_EXPERIMENTAL_REMOTE"
 KIMI_ENV = "AISQUARE_EXPERIMENTAL_KIMI"
+ASKS_ENV = "AISQUARE_EXPERIMENTAL_ASKS"
 
 
 class ExperimentalAgentOff(ValueError):
@@ -78,6 +83,25 @@ def captain_off() -> str:
 
 
 _ON_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def asks_off() -> str:
+    """How to enable linked board asks from a command that names them."""
+    return "board asks are experimental and off; turn them on with " + prog.shell_advice(
+        f"{prog.word()} config set experimental.asks true, or {ASKS_ENV}=1",
+        app="[experimental] asks = true in config.toml",
+    )
+
+
+def asks_enabled() -> bool:
+    """Whether linked board asks are on; an unreadable config opts into nothing."""
+    override = os.environ.get(ASKS_ENV, "").strip().lower()
+    if override:
+        return override in _ON_VALUES
+    try:
+        return load_config(copy=False).experimental.asks
+    except Exception:
+        return False
 
 
 def captain_enabled() -> bool:
