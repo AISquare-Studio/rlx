@@ -314,6 +314,28 @@ def test_the_captain_brings_one_back_on_the_owners_word(board: str, pair: Pair) 
     assert pair.now()["docs"].ended_at is None
 
 
+@pytest.mark.parametrize("command", [("stop", "--all"), ("restart", "--all"), ("pause",)])
+@pytest.mark.parametrize(
+    ("origin", "may"), [("human:typed", True), ("agent:wake", False), (None, False)]
+)
+def test_what_acts_on_every_agent_is_run_on_a_persons_word(
+    origin: str | None, may: bool, command: tuple[str, ...], pair: Pair
+) -> None:
+    """As every other command that is a person's (MM0, 8)."""
+    done: list[str] = []
+
+    def acts(action: fleet_service.BulkAction, **_: object) -> fleet_service.BulkReport:
+        done.append(action)
+        return fleet_service.BulkReport(action, False, ())
+
+    pair.monkeypatch.setattr(fleet_service, "bulk", acts)
+    _turn_of(pair.docs, origin)
+    code, said = _as(pair, "docs", "fleet", *command)
+    assert (code == 0) is may, said
+    assert done == ([command[0]] if may else [])
+    assert may or "a person's to do" in said, said
+
+
 def test_calling_oneself_the_captain_brings_none_back(pair: Pair) -> None:
     fleet_service.stop(pair.project, "docs")
     with pytest.raises(fleet_service.FleetError, match="a person's decision"):

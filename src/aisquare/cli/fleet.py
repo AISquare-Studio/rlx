@@ -16,6 +16,7 @@ acting session wherever the service records who asked.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -35,7 +36,7 @@ from aisquare.cli.common import (
     refuse_conflicting_scope,
 )
 from aisquare.cli.native_args import NativeForwardingCommand, PassthroughCommand
-from aisquare.core import harness
+from aisquare.core import harness, prompt_origin
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import agents_named, recorded_adapter
 from aisquare.core.agent_adapters.types import staged_label
@@ -126,6 +127,17 @@ def _refuse_restart(project: ProjectInfo, label: str, as_session: str | None) ->
             managers_service.refuse_restart(store, project.id, label, as_session)
     except managers_service.NotYours as exc:
         _fail_fleet(exc)
+
+
+def _at_a_shell(
+    as_session: str | None, *texts: str | None
+) -> contextlib.AbstractContextManager[None]:
+    """``texts`` as the words of whoever runs the command: a person's own, unless an agent runs
+    it or it is run as a session (``--as``)."""
+    from aisquare.services import team as team_service
+
+    by_an_agent = as_session is not None or team_service.read_by_an_agent()
+    return prompt_origin.persons_words(*(() if by_an_agent else texts))
 
 
 def _refuse_for_all(
@@ -494,31 +506,32 @@ def spawn(
         fail("--work says what the new manager does", error="usage", exit_code=2)
     try:
         whose = fleet_service.whose_new_agent(target, role, manager, task=task, actor=as_session)
-        receipt = fleet_service.spawn(
-            target,
-            role,
-            label=label,
-            task_id=task,
-            worktree=worktree,
-            permission_mode=permission_mode,
-            sandbox=sandbox,
-            approval_policy=approval,
-            binary=binary,
-            wrapper=command,
-            agent=agent,
-            prompt=prompt,
-            # The window's `launch` reads these among the spawn's arguments, as 0.9.2's did,
-            # and a restart reads them where they are recorded (#105).
-            agent_args=[*(f"--env={pair}" for pair in env_pairs or ()), *ctx.args],
-            spawned_by=as_session or "user",
-            account=account,
-            persona=persona,
-            remote_control=remote_control,
-            ack_wait=fleet_service.settings().prompt_ack_seconds,
-            board_context=board_context,
-            manager=whose,
-            part=part,
-        )
+        with _at_a_shell(as_session, prompt, *ctx.args):
+            receipt = fleet_service.spawn(
+                target,
+                role,
+                label=label,
+                task_id=task,
+                worktree=worktree,
+                permission_mode=permission_mode,
+                sandbox=sandbox,
+                approval_policy=approval,
+                binary=binary,
+                wrapper=command,
+                agent=agent,
+                prompt=prompt,
+                # The window's `launch` reads these among the spawn's arguments, as 0.9.2's did,
+                # and a restart reads them where they are recorded (#105).
+                agent_args=[*(f"--env={pair}" for pair in env_pairs or ()), *ctx.args],
+                spawned_by=as_session or "user",
+                account=account,
+                persona=persona,
+                remote_control=remote_control,
+                ack_wait=fleet_service.settings().prompt_ack_seconds,
+                board_context=board_context,
+                manager=whose,
+                part=part,
+            )
     except (fleet_service.FleetError, managers_service.NotYours) as exc:
         _fail_fleet(exc)
     if get_state().json_output:
@@ -920,7 +933,8 @@ def tell(
     target = _project(project)
     _refuse_anothers(target, label, as_session)
     try:
-        result = fleet_service.tell(target, label, text, sender=as_session)
+        with _at_a_shell(as_session, text):
+            result = fleet_service.tell(target, label, text, sender=as_session)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     if get_state().json_output:

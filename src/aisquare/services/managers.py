@@ -34,7 +34,7 @@ from typing import Final, NamedTuple
 
 from aisquare.core import harness, orchestrator, prompt_origin
 from aisquare.core import program as prog
-from aisquare.core.store import AmbiguousIdError, ContextStore, store_session
+from aisquare.core.store import PERSON_WROTE, AmbiguousIdError, ContextStore, store_session
 from aisquare.models import (
     PROJECT_BOARD,
     FleetAgent,
@@ -178,21 +178,57 @@ def one_of_several(store: ContextStore, session_id: str | None = None) -> FleetA
     return row if row is not None and row.manager and row.project_id in several else None
 
 
+def prompt_came(store: ContextStore, session_id: str, at: datetime, *, theirs: bool) -> None:
+    """A prompt started a turn of ``session_id`` at ``at``: keep it where a person wrote it
+    (``core.prompt_origin.began_by``), and where not, that what they wrote before is past. From
+    the prompt hook of every fleet agent: one no person has written to costs one read. Never
+    raises: what is not kept is not a person's."""
+    key = PERSON_WROTE + session_id
+    try:
+        if theirs:
+            store.set_meta(key, f"{at.isoformat()} now")
+            return
+        before = store.get_meta(key)
+        if before is not None and before.endswith(" now"):
+            store.set_meta(key, f"{before.removesuffix(' now')} past")
+    except Exception:
+        _log.debug("whose words started a turn was not kept", exc_info=True)
+
+
+def _last_wrote(store: ContextStore, session_id: str) -> tuple[datetime, bool] | None:
+    """When a person last wrote to ``session_id``, and whether nothing has come since."""
+    at, _, when = (store.get_meta(PERSON_WROTE + session_id) or "").partition(" ")
+    try:
+        return datetime.fromisoformat(at), when == "now"
+    except ValueError:
+        return None
+
+
+def in_a_persons_turn(store: ContextStore, session_id: str) -> bool:
+    """Whether the turn ``session_id`` runs now is one that a person's own words started. rlx's
+    own first line starts none, nor do its notes, whoever ran the command and whatever the turn
+    is recorded as (:func:`prompt_came`)."""
+    wrote = _last_wrote(store, session_id)
+    if wrote is None or not wrote[1]:
+        return False
+    turns = store.turn_metrics(session_id=session_id, limit=1)
+    if turns:  # one that began since: a Stop that kept it going, or an older rlx's
+        return turns[0].ended_at is None and turns[0].started_at <= wrote[0]
+    session = store.get_session(session_id)  # the captain's turns are not recorded
+    return session is not None and session.ended_at is None and session.state != "waiting"
+
+
 def asked_by_a_person(store: ContextStore, session_id: str | None = None) -> bool:
     """Whether a person asked for what this command does, which only a person decides (MM0, 8):
-    they run it themselves, or a manager runs it in a turn a person's own message started, as
-    its turn was recorded (``core.prompt_origin``). Never so in a turn a wake, another agent's
-    message or rlx started, for any other agent, or where no turn is recorded."""
+    they run it themselves, or a manager runs it in a turn a person's own words started
+    (:func:`in_a_persons_turn`). Never so in a turn a wake, another agent's message or rlx
+    started, for any other agent, or where no turn is recorded."""
     row = acting(store, session_id)
     if row is None:
         return session_id is None and prompt_origin.origin_sender() == prompt_origin.HUMAN
     if not row.is_manager or row.session_id is None:
         return False
-    turns = store.turn_metrics(session_id=row.session_id, limit=1)
-    if not turns or turns[0].ended_at is not None or not turns[0].origin:
-        return False
-    by, _ = prompt_origin.split_origin(prompt_origin.authored(turns[0].origin))
-    return by == prompt_origin.HUMAN
+    return in_a_persons_turn(store, row.session_id)
 
 
 A_PERSONS: Final = (
@@ -324,9 +360,10 @@ def refuse_whole_project(
     session_id: str | None = None,
 ) -> None:
     """Refuse (:class:`NotYours`) what one of several managers, or its agent, would do to every
-    agent of its project (``project_ids``; ``None`` for every project), the others' too."""
+    agent of its project (``project_ids``; ``None`` for every project), the others' too. Not
+    where a manager's person asked it to (:func:`asked_by_a_person`)."""
     row = one_of_several(store, session_id)
-    if row is None:
+    if row is None or asked_by_a_person(store, session_id):
         return
     if project_ids is not None and row.project_id not in set(project_ids):
         return
@@ -579,12 +616,14 @@ def _taken_by(store: ContextStore, task: TeamTask, manager: str | None) -> str |
     return manager if manager in opened and task.manager not in opened else None
 
 
-def started_for(store: ContextStore, task: TeamTask, agent: FleetAgent) -> None:
+def started_for(store: ContextStore, task: TeamTask, agent: FleetAgent) -> TeamTask:
     """``agent`` was started for ``task``: one on the project board is its manager's now. Not
-    one that another manager, or its agent, has taken since ``task`` was read."""
+    one that another manager, or its agent, has taken since ``task`` was read. The task as it
+    is then."""
     name = _taken_by(store, task, agent.manager)
-    if name is not None:
-        store.set_task_manager(task.id, name, only_from=task.manager)
+    if name is None:
+        return task
+    return store.set_task_manager(task.id, name, only_from=task.manager)
 
 
 def in_the_open(store: ContextStore, task: TeamTask) -> TeamTask:
