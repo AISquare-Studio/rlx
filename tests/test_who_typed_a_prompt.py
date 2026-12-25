@@ -104,9 +104,19 @@ def test_what_a_running_turn_takes_in_opens_none(by: By, theirs: bool, tmp_path:
 def test_an_older_claude_code_that_does_not_say_counts_as_typed(tmp_path: Path) -> None:
     plain = _user(TEXT)
     assert _asked(tmp_path, CLAUDE, [], [plain]).by_a_person is True
-    assert _asked(tmp_path, CLAUDE, [], [_says("Hello.", 1)]).by_a_person is True
     assert _asked(tmp_path, CLAUDE, [_fires()], [plain]).by_a_person is False
     assert _asked(tmp_path, CLAUDE, [_fires()], []).by_a_person is False
+
+
+def test_one_that_is_not_in_it_cannot_be_told(tmp_path: Path) -> None:
+    """More was written since than is read, or the file is another by now."""
+    assert _asked(tmp_path, CLAUDE, [], [_says("Hello.", 1)]).by_a_person is None
+    file = tmp_path / "long.jsonl"
+    with file.open("w", encoding="utf-8") as handle:
+        handle.write(json.dumps(_scheduled()) + "\n")
+        handle.writelines([json.dumps(_says("x" * 1000, 9)) + "\n"] * 1_000)
+    assert _ask(file, CLAUDE, None).by_a_person is None
+    assert _ask(file, CLAUDE, 0).by_a_person is False
 
 
 def test_only_a_schedule_that_fired_just_now_with_those_words(tmp_path: Path) -> None:

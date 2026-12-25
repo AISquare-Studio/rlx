@@ -248,15 +248,15 @@ class ClaudeTranscript:
     ) -> Prompted:
         """As the prompt's own record says (:func:`_who_began`). One that does not say, of a
         Claude Code older than those fields, is a person's, unless its schedule had just fired
-        with those words. Where the file cannot be read, or says it of every prompt but this
-        one, it cannot be told."""
+        with those words. Where the file cannot be read, holds no such prompt, or says it of
+        every prompt but this one, it cannot be told."""
         asked = asked_at(file, size, at, said, _prompt_line) if file is not None else None
         if asked is None:
             return Prompted(None)
         its = asked.prompted or Prompted(None)
         if its.by_a_person is not None:
             return its
-        by = False if asked.fired else None if asked.says else True
+        by = False if asked.fired else None if asked.says or asked.prompted is None else True
         return Prompted(by, its.opened_a_turn)
 
     def turns(self, file: Path, state: str | None, day_of: Callable[[str], str]) -> TurnsScan:
