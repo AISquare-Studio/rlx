@@ -13326,10 +13326,7 @@ def _not_restarted(
             or newest[row.label] is not row
         ):
             continue
-        exit_line = store.newest_session_event(
-            _board_of_row(row), row.session_id, "agent_exited", since=row.ended_at
-        )
-        if exit_line is None or not exit_line.text.endswith(HANDOVER_FAILED):
+        if not _replacement_failed(store, row):
             continue
         if row.task_id is not None:
             try:
@@ -13340,6 +13337,17 @@ def _not_restarted(
                 continue
         found.add(row.id)
     return frozenset(found)
+
+
+def _replacement_failed(store: ContextStore, row: FleetAgent) -> bool:
+    """Whether the newest that the board says of the end of ``row`` is that a hand-over stopped
+    it and could not start its replacement (:func:`_abandon_handover`)."""
+    if row.session_id is None or row.ended_at is None:
+        return False
+    exit_line = store.newest_session_event(
+        _board_of_row(row), row.session_id, "agent_exited", since=row.ended_at
+    )
+    return exit_line is not None and exit_line.text.endswith(HANDOVER_FAILED)
 
 
 def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
@@ -13698,7 +13706,7 @@ def _taking_manager(
         for status in statuses
         if status.agent.is_manager
         and status.agent.ended_at is None
-        and (of is None or status.agent.manager == of)
+        and (of is None or managers.name_of(status.agent) == of)
     ]
     if not seats:
         return None
@@ -15732,7 +15740,9 @@ def stop(
     ``ended_by`` is how the row is recorded as ended (#38): ``stopped``, on aisquare's word,
     so Restart all leaves it. A 💤 row whose window this removes is marked so too: stopped
     after it died is stopped. So is a row recorded as died with no window left, its label's
-    newest, which is all the stop does to it (``StopReceipt.marked_only``). :func:`restart`
+    newest, which is all the stop does to it (``StopReceipt.marked_only``). One of several
+    managers (MM1) that a hand-over stopped and could not start again is stopped by saying so on
+    the board: nothing asks for it any more, and its board may close. :func:`restart`
     ends a vanished pane's row here as ``died``, and a row already ended is handed back to
     it as it is, window and all. ``paused`` is :func:`pause_agent`'s, under ``handover``: the
     row ends ``stopped`` with ``paused_at`` (v42) in the one statement that ends it.
@@ -15797,6 +15807,15 @@ def stop(
                     return StopReceipt(store.mark_fleet_agent_stopped(ended.id), [])
                 newest = _by_label(store, project.id, ended.label, live_only=False)
                 head = newest[0] if newest is not None else None
+                if (
+                    head is not None
+                    and head.id == ended.id
+                    and ended.is_manager
+                    and ended.manager is not None
+                    and _replacement_failed(store, ended)
+                ):
+                    _emit_exit(store, ended, actor=actor, reason=reason)
+                    return StopReceipt(ended, [], marked_only=True)
                 if ended.ended_by != "died" or head is None or head.id != ended.id:
                     # Stopped already (a hand-over's stop writes that too, so its gap before
                     # the replacement is recorded is refused as it was), ended before

@@ -2993,7 +2993,8 @@ def _needs_manager_down(
     exit status, a stop with none (a kill, a pane gone), and a switch or a restart that
     could not start the replacement (``fleet.HANDOVER_FAILED``, in the day's ``exits``).
     A clean exit (``fleet stop``, the phone's Stop, its own ``/exit``) is taken to be
-    done. Raised only while an agent of its crew worked, a stop was cleared by the coder
+    done, and so is one of several that a person stops after that (``fleet.stop``), whatever its
+    exit status. Raised only while an agent of its crew worked, a stop was cleared by the coder
     that reported to it and went idle, before its push (review of #243, round 25, 2/4),
     and on a shared board its crew may be another project's (round 22, 2/7). It goes when
     a manager is back, or its day is over.
@@ -3007,9 +3008,16 @@ def _needs_manager_down(
         return []
     if manager.paused_at is not None:
         return []  # `fleet pause` stopped it on purpose, for `fleet resume`
+    end = _needs_exit_of(manager, exits)
+    if end is not None and not _needs_handover_failed(end):
+        before = [event for event in exits if event.created_at >= manager.created_at]
+        if any(
+            _needs_handover_failed(event) and event.session_id == end.session_id for event in before
+        ):
+            return []  # its replacement did not start, and a person stopped it since
     if manager.exit_status not in (0, None):
         reason = f"the manager exited unexpectedly (exit {manager.exit_status})"
-    elif _needs_handover_failed(_needs_exit_of(manager, exits)):
+    elif _needs_handover_failed(end):
         reason = "the manager stopped, and its replacement did not start"
     elif manager.exit_status is None:
         reason = "the manager stopped"

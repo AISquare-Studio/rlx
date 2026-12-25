@@ -6,7 +6,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Collection
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +17,7 @@ from aisquare.cli.ui.managers import ManagerSeat, running_of
 from aisquare.core.store import store_session
 from aisquare.models import ProjectInfo
 from aisquare.services import fleet as fleet_service
-from aisquare.services import managers
+from aisquare.services import managers, remote_needs
 from aisquare.services import team as team_service
 from aisquare.services.needs import agent_needs
 from tests.test_fleet_service import FakeTmux, _two_slots_with_usage
@@ -204,6 +204,18 @@ def _not_replaced(of: Pair, name: str, how: str) -> list[Any]:
     return during
 
 
+def _write(of: Pair, label: str, **columns: Any) -> None:
+    """What the newest row of ``label`` says, as another release or another end left it."""
+    with store_session() as store:
+        row = store.fleet_agent_by_label(of.project.id, label, live_only=False)
+        assert row is not None
+        for column, value in columns.items():
+            store._conn.execute(  # type: ignore[attr-defined]
+                f"UPDATE fleet_agent SET {column} = ? WHERE id = ?", (value, row.id)
+            )
+        store._conn.commit()  # type: ignore[attr-defined]
+
+
 @pytest.mark.parametrize("left", [True, False], ids=["an agent runs on", "none does"])
 @pytest.mark.parametrize("how", ["restart", "restart fresh", "switch"])
 @pytest.mark.parametrize("name", ["docs", "manager"])
@@ -279,17 +291,118 @@ def test_an_agent_that_did_not_restart_is_its_own_managers_to_hear_of(
 
 
 def test_an_agent_of_no_managers_that_did_not_restart_is_any_ones_to_hear_of(pair: Pair) -> None:
-    row = pair.now()["coder-2"]
-    with store_session() as store:
-        store._conn.execute(  # type: ignore[attr-defined]
-            "UPDATE fleet_agent SET manager = NULL WHERE id = ?", (row.id,)
-        )
-        store._conn.commit()  # type: ignore[attr-defined]
+    _write(pair, "coder-2", manager=None)
     fleet_service.stop(pair.project, "docs")
     pair.tmux.typed.clear()
     _not_replaced(pair, "coder-2", "restart")
     assert agent_needs(fleet_service.list_agents(pair.project)) == []
     assert pair.nudged() == ["manager"]
+
+
+def test_the_first_manager_hears_of_its_agent_though_its_row_has_no_name(pair: Pair) -> None:
+    """An older release that started it, after a move back, wrote none."""
+    _write(pair, "manager", manager=None)
+    pair.tmux.typed.clear()
+    _not_replaced(pair, "coder-1", "restart")
+    assert pair.nudged() == ["manager"]
+    assert agent_needs(fleet_service.list_agents(pair.project)) == [], "it was told"
+
+
+def _cards(of: Pair) -> list[tuple[str, str | None]]:
+    """The phone's cards."""
+    now = datetime.now(tz=UTC)
+    found = remote_needs.scan_needs_you(remote_needs.live_needs_sources(), now=now, dismissed=())
+    return [(card.kind, card.agent) for card in found]
+
+
+def _exits(of: Pair, name: str) -> list[str]:
+    """What the board says of each end of ``name``, the newest first."""
+    with store_session() as store:
+        events = store.recent_events(of.project.id, limit=50)
+    lines = [one for one in events if one.kind == "agent_exited"]
+    return [one.text for one in sorted(lines, key=lambda one: -(one.seq or 0)) if name in one.text]
+
+
+@pytest.mark.parametrize("status", [0, None, 7], ids=["quit", "killed", "failed"])
+@pytest.mark.parametrize("how", ["restart", "switch"])
+@pytest.mark.parametrize("name", ["docs", "manager"])
+def test_a_stop_now_of_one_that_did_not_restart_is_a_persons_stop(
+    name: str, how: str, status: int | None, pair: Pair
+) -> None:
+    """They have decided: nothing asks them again, and with nothing open its board closes."""
+    of_its = "coder-2" if name == "docs" else "coder-1"
+    _not_replaced(pair, name, how)
+    _write(pair, name, exit_status=status)
+    assert _cards(pair) == [("manager_down", name)]
+    done = fleet_service.stop_manager(pair.project, name)
+    assert [(one.agent.label, one.marked_only) for one in done.receipts] == [
+        (name, True),
+        (of_its, False),
+    ]
+    rows = fleet_service.list_agents(pair.project)
+    assert agent_needs(rows) == [] and name not in {row.agent.label for row in rows}
+    assert _cards(pair) == []
+    said = "?" if status is None else status
+    assert _exits(pair, name)[0] == f"{name} exited ({said}) — stopped by user"
+    assert not managers.several(pair.project), "its board is closed"
+    with pytest.raises(fleet_service.NoSuchAgent):
+        fleet_service.stop_manager(pair.project, name)
+    assert len(_exits(pair, name)) == 2, "a second press adds nothing"
+
+
+@pytest.mark.parametrize("door", ["stop", "stop now", "its row's stop"])
+def test_with_no_agent_left_its_stop_is_a_persons_too(door: str, pair: Pair) -> None:
+    """An open task keeps its board, and it is started again from there."""
+    fleet_service.stop(pair.project, "coder-2")
+    team_service.add_task("chapter 3", session_ref=pair.docs.session_id)
+    _not_replaced(pair, "docs", "restart")
+    assert len(agent_needs(fleet_service.list_agents(pair.project))) == 1
+    if door == "stop now":
+        fleet_service.stop_manager(pair.project, "docs")
+    else:
+        row = pair.docs.id if door == "its row's stop" else None
+        assert fleet_service.stop(pair.project, "docs", agent_id=row).marked_only
+    assert agent_needs(fleet_service.list_agents(pair.project)) == [] and _cards(pair) == []
+    assert _stopped(pair) == ["docs"]
+    gone = managers.gone_row(pair.project.id, "docs")
+    assert gone is not None and gone.id == pair.docs.id
+    again = fleet_service.restart(pair.project, "docs", agent_id=gone.id).started
+    assert again.label == "docs" and _stopped(pair) == []
+
+
+def test_a_stop_of_the_row_that_did_not_restart_is_not_that_of_the_one_after_it(pair: Pair) -> None:
+    """A view left open, or a phone's card: docs has been started again since."""
+    _not_replaced(pair, "docs", "restart")
+    fleet_service.restart(pair.project, "docs", agent_id=pair.docs.id)
+    with pytest.raises(fleet_service.NoSuchAgent):
+        fleet_service.stop(pair.project, "docs", agent_id=pair.docs.id)
+    assert _exits(pair, "docs") == [f"docs exited (0): {fleet_service.HANDOVER_FAILED}"]
+    assert pair.now()["docs"].ended_at is None
+
+
+def test_an_agent_that_did_not_restart_is_stopped_as_ever(pair: Pair) -> None:
+    fleet_service.stop(pair.project, "docs")
+    _not_replaced(pair, "coder-2", "restart")
+    with pytest.raises(fleet_service.NoSuchAgent):
+        fleet_service.stop(pair.project, "coder-2")
+    assert _exits(pair, "coder-2") == [f"coder-2 exited (0): {fleet_service.HANDOVER_FAILED}"]
+
+
+def test_the_one_left_of_several_is_still_said_not_to_have_restarted(pair: Pair) -> None:
+    """Back to one manager, it keeps the name it had, and is told of as one of several is: more
+    than is said of a manager that never had another beside it."""
+    fleet_service.stop_manager(pair.project, "docs")
+    assert not managers.several(pair.project)
+    was = pair.now()["manager"]
+    assert was.manager == "manager" and [seat.name for seat in _frame(pair)] == ["manager"]
+    _not_replaced(pair, "manager", "restart")
+    rows = fleet_service.list_agents(pair.project)
+    assert [row.state for row in rows if row.agent.id == was.id] == ["exited"]
+    assert [need.said for need in agent_needs(rows)] == [
+        "manager didn't restart: open it to restart it"
+    ]
+    assert fleet_service.stop(pair.project, "manager").marked_only
+    assert agent_needs(fleet_service.list_agents(pair.project)) == [] and _cards(pair) == []
 
 
 def test_a_projects_only_manager_that_did_not_restart_has_no_row_as_ever(
@@ -306,6 +419,8 @@ def test_a_projects_only_manager_that_did_not_restart_has_no_row_as_ever(
         with pytest.raises(fleet_service.FleetError):
             fleet_service.restart(project, "manager")
     assert fleet_service.list_agents(project) == []
+    with pytest.raises(fleet_service.NoSuchAgent):
+        fleet_service.stop(project, "manager")
 
 
 def test_with_every_manager_stopped_each_is_started_again_by_its_own_name(pair: Pair) -> None:
