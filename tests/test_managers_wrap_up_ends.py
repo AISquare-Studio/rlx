@@ -281,6 +281,7 @@ def test_no_wait_after_the_command_says_what_it_cost(pair: Pair) -> None:
     _types_it(pair)
     _look(pair.docs)
     [note] = [e for e in _events(pair, "note") if "was not stopped" in e.text]
+    assert "coder-2 was stopped by then" in note.text
     _told_what_it_cost(pair, note.text, ["coder-2"])
 
 
