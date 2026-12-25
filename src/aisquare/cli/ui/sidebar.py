@@ -84,6 +84,7 @@ from aisquare.cli.ui.managers import (
     Place,
     RailPart,
     arranged,
+    seat_of,
 )
 from aisquare.cli.ui.power_saver_mark import PowerSaverMark
 from aisquare.cli.ui.terminal import InPlaceField
@@ -343,9 +344,11 @@ class ProjectSelected(ViewSelected):
 
 
 class AgentSelected(ViewSelected):
-    def __init__(self, project_id: str, agent_id: str) -> None:
+    def __init__(self, project_id: str, agent_id: str, *, board: bool = False) -> None:
         self.project_id = project_id
         self.agent_id = agent_id
+        self.board = board
+        """On its Board tab: one of several managers' (``b``)."""
         super().__init__()
 
 
@@ -1956,8 +1959,8 @@ class AgentRow(Activatable):
         """Where the row stands among its project's managers; the frame paints it after."""
         self.seat, self.part, self.hidden = place.seat, place.part, place.hidden
         self.seat_index = next((i for i, seat in enumerate(seats) if seat.id == place.seat), 0)
-        wraps = bool(seats) and self.is_a_manager and seats[self.seat_index].wrapping_up
-        self.word = WRAPPING_UP if wraps and place.seat is not None else None
+        seat = seat_of(seats, place.status)  # the last one that wraps up has no group
+        self.word = WRAPPING_UP if seat is not None and seat.wrapping_up else None
         self.set_class(self.part is not None, "-railed")
         self.display = place.shown
 
@@ -3536,6 +3539,9 @@ class Sidebar(Vertical):
         Binding("down", "cursor_down", "next", group=MOVE_KEYS),
         Binding("up", "cursor_up", "previous", group=MOVE_KEYS),
         ("enter", "activate", "open"),
+        # Only on the row of one of several managers, and in *w welcome*'s place in the footer
+        # there (``app.ShellFooter``), which is full at 80 columns.
+        Binding("b", "manager_board", "board"),
         # Out of the footer, which is full at 80 columns; the help screen (?) lists it.
         Binding("x", "stop_agent", "stop", show=False),
         # The partition, for terminals without mouse reporting (#137): live only
@@ -3597,6 +3603,8 @@ class Sidebar(Vertical):
         self.session_usage: Mapping[accounts_service.AccountKey, float] = {}
         """Agent and number → its window that limits, percent USED, from the last headroom
         read: the ``#N·NN%`` on the agent rows (``claude_accounts.limit_by_account``)."""
+        self._offers_board = False
+        """The highlighted row is one of several managers', whose board ``b`` opens."""
         self.agents_marked = False
         """Whether the agent rows carry their agent's mark (:func:`agent_row_text`'s ``mark``):
         exactly while the frame's projects list agents of more than one agent
@@ -4598,6 +4606,7 @@ class Sidebar(Vertical):
         # the class while hidden was a second highlight the moment it came back.
         lane: str | None = None
         seated: list[AgentRow] = []
+        self._offer_board()
         for row in self.query(Activatable):
             row.show_selected(row.selection_key == self.selected_key)
             if isinstance(row, AgentRow):
@@ -4752,6 +4761,36 @@ class Sidebar(Vertical):
             if row.selection_key == self.selected_key:
                 row.activate()
                 return
+
+    def _seated_manager(self) -> AgentRow | None:
+        """The highlighted row, if it is one of several managers'."""
+        if not self.managers:
+            return None
+        return next(
+            (
+                row
+                for row in self.query(AgentRow)
+                if row.selection_key == self.selected_key and row.seat and row.is_a_manager
+            ),
+            None,
+        )
+
+    def _offer_board(self) -> None:
+        """``b`` in the footer or out of it, as the highlight or the managers change."""
+        offered = self._seated_manager() is not None
+        if offered != self._offers_board:
+            self._offers_board = offered
+            self.refresh_bindings()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        return action != "manager_board" or self._offers_board
+
+    def action_manager_board(self) -> None:
+        """``b``: the highlighted manager's own board, the keyboard in it."""
+        row = self._seated_manager()
+        if row is not None:
+            agent = row.status.agent
+            self.post_message(AgentSelected(agent.project_id, agent.id, board=True))
 
     def action_stop_agent(self) -> None:
         """``x``: the Stop dialog for the SELECTED agent; any other selection does nothing.

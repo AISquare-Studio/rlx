@@ -33,6 +33,7 @@ __all__ = [
     "left_running",
     "manager_id_of",
     "running_of",
+    "seat_of",
     "seats_of",
 ]
 
@@ -120,18 +121,39 @@ def seats_of(
     }
     seats = []
     for board in boards:
-        waits = asked.get(board.name, board.wrapping_waits)
         seats.append(
             ManagerSeat(
                 board.name,
                 board.name,
                 board.work or "",
                 wrapping_up=board.wrapping_since is not None,
-                waits=f"waits for {waits}" if waits else "",
+                waits=_waits_for(asked.get(board.name, board.wrapping_waits)),
                 gone=board.name in gone,
             )
         )
     return tuple(seats)
+
+
+def seat_of(seats: Iterable[ManagerSeat], status: FleetAgentStatus) -> ManagerSeat | None:
+    """The seat of the manager whose row ``status`` is. Once the others' boards are closed the
+    project has no seats, and the last manager may still be wrapping up: its row says so, and
+    what it waits for, to its end. ``None`` for a project's only manager otherwise, and for any
+    other agent."""
+    agent = status.agent
+    if agent.role != MANAGER_ROLE:
+        return None
+    for seat in seats:
+        if seat.id == manager_id_of(agent):
+            return seat
+    if status.wrapping is None:
+        return None
+    return ManagerSeat(
+        agent.label, agent.label, wrapping_up=True, waits=_waits_for(status.wrapping)
+    )
+
+
+def _waits_for(what: str | None) -> str:
+    return f"waits for {what}" if what else ""
 
 
 def grouped(seats: Sequence[ManagerSeat]) -> bool:

@@ -105,7 +105,7 @@ from aisquare.cli.ui.managers import (
     ManagerSeat,
     grouped,
     left_running,
-    manager_id_of,
+    seat_of,
     seats_of,
 )
 from aisquare.cli.ui.power_saver_mark import PowerSaverShown
@@ -504,6 +504,8 @@ def _fresh_group(project_id: str) -> str:
 class _ManagerAsk:
     """What waits for the answer of a worker ``FleetApp._of_a_manager`` started."""
 
+    about: tuple[str, str, str]
+    """The project, its manager and what is asked: not twice at once."""
     then: Callable[[Any], None]
     refused: str
     toast: Notification | None
@@ -1128,6 +1130,11 @@ class ShellFooter(Footer):
             for key in list(self.query_children(FooterKey)):
                 if key.action == "quit_menu":
                     await key.remove()
+        # ``b board``, on the row of one of several managers, stands in ``w welcome``'s place:
+        # the row is full, and ``w`` is in the help. With one manager neither changes.
+        actions = {key.action: key for key in self.query_children(FooterKey)}
+        if "manager_board" in actions and "welcome" in actions:
+            await actions["welcome"].remove()
         helps = [key for key in self.query_children(FooterKey) if key.action == "help"]
         if helps and self.children and self.children[0] is not helps[0]:
             self.move_child(helps[0], before=0)
@@ -1220,6 +1227,8 @@ class HelpScreen(ModalScreen[None]):
             # Arranging the sidebar (#140): every one of these has a CLI twin.
             ("shift+↑ ↓", "move the highlighted row one place"),
             ("g p space", "group · pin · fold the highlighted row"),
+            ("b", "on a manager's row: its board, in a project with several managers"),
+            ("← →", "on its view's tabs, which Tab from the sidebar goes to: Manager or Board"),
             ("u ctrl+z", "undo the last arrangement; a toast says what"),
             ("m", "mark the highlighted card, as shift+click does"),
             ("shift+g", "group the marked cards; Esc clears the marks"),
@@ -1585,11 +1594,10 @@ class Panes(Horizontal):
         if self._side_of(screen.focused) is content:
             return  # already there: a selected agent's pane took it (``FleetApp._focus_pane``)
         view = content.visible_content
-        pane = getattr(view, "pane", None)
         if view is None:
             target: Widget | None = None
-        elif isinstance(pane, TerminalPane):
-            target = pane
+        elif isinstance(view, AgentView):
+            target = view.takes_keys()
         else:
             # A view may name its first stop (App settings: its tabs, under Search settings);
             # else the first that takes the keyboard, top to bottom.
@@ -3426,13 +3434,14 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             fresh = snapshot.agent(agent_view.status.agent.project_id, agent_view.status.agent.id)
             if fresh is not None and fresh != agent_view.status:
                 agent_view.refresh_status(fresh)
-            agent = agent_view.status.agent
-            seats = self.sidebar.managers.get(agent.project_id, ())
-            seat = next((each for each in seats if each.id == manager_id_of(agent)), None)
-            show_seat = getattr(agent_view, "show_seat", None)  # one of several managers' view
-            if seat is not None and callable(show_seat):
-                show_seat(seat)
-                agent_view.show_agents(snapshot.agents.get(agent.project_id, []))  # type: ignore[attr-defined]
+            show_seat = getattr(agent_view, "show_seat", None)  # a manager's view
+            if not callable(show_seat):
+                continue
+            project_id = agent_view.status.agent.project_id
+            seat, several = self._seated(agent_view.status)
+            show_seat(seat, several=several)
+            if snapshot.notices.get(project_id) is None and project_id in snapshot.agents:
+                agent_view.show_agents(snapshot.agents[project_id])  # type: ignore[attr-defined]
         for project_view in content.query_children(ProjectView):
             fresh_project = snapshot.project(project_view.project.id)
             if fresh_project is None:
@@ -3939,7 +3948,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if not event.browsing and self.sidebar.selected_key == key:
             # Not when an arrow took the highlight elsewhere while the view was built: the
             # user is on the sidebar's rows, and the next arrow would type into the pane.
-            self._focus_pane(view_id)
+            view = self.content.get_child_by_id(view_id)
+            show_tab = getattr(view, "show_tab", None)  # a manager's view
+            if event.board and callable(show_tab):
+                show_tab("board", goes_in=True)
+            else:
+                self._focus_pane(view_id)
 
     def _doctor_scope_of(self, agent: FleetAgent) -> str | None:
         """The Doctor's scope for ``agent``: its project, or ``None`` (the global checks)
@@ -3966,16 +3980,16 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             from aisquare.cli.ui.views.captain import CaptainView
 
             return CaptainView(status, usage=self.shown_usage, named=self.agents_named, id=view_id)
-        seats = self.sidebar.managers.get(status.agent.project_id, ())
-        seat = next((each for each in seats if each.id == manager_id_of(status.agent)), None)
         project = self.snapshot.project(status.agent.project_id) if self.snapshot else None
-        if grouped(seats) and seat is not None and project and status.agent.role == MANAGER_ROLE:
+        if project is not None and status.agent.role == MANAGER_ROLE:
             from aisquare.cli.ui.views.manager import ManagerView
 
+            seat, several = self._seated(status)
             return ManagerView(
                 status,
                 project,
                 seat,
+                several=several,
                 agents=self.snapshot.agents.get(project.id, []) if self.snapshot else (),
                 usage=self.shown_usage,
                 named=self.agents_named,
@@ -3983,10 +3997,23 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             )
         return AgentView(status, usage=self.shown_usage, named=self.agents_named, id=view_id)
 
-    def on_project_board_wanted(self, event: ProjectBoardWanted) -> None:
-        """A manager's board asked for the one its project's managers share."""
-        self.sidebar.select(f"project:{event.project_id}")
-        self.post_message(ProjectSelected(event.project_id))
+    def _seated(self, status: FleetAgentStatus) -> tuple[ManagerSeat | None, bool]:
+        """The seat of the manager whose row ``status`` is, and whether it is one of several."""
+        seats = self.sidebar.managers.get(status.agent.project_id, ())
+        seat = seat_of(seats, status)
+        return seat, grouped(seats) and seat in seats
+
+    async def on_project_board_wanted(self, event: ProjectBoardWanted) -> None:
+        """A manager's board asked for the one its project's managers share: the project's page
+        on that tab, whichever it was left on, and the keyboard there."""
+        await self.on_project_selected(ProjectSelected(event.project_id))
+        view = self.current_view()
+        if isinstance(view, ProjectView) and view.project.id == event.project_id:
+            view.active = view.home_tab
+            board = next(iter(view.query(BoardPanel)), None)
+            if board is not None:
+                # The page's own screen: a dialog may be up by then, whose keyboard this is not.
+                self.call_after_refresh(lambda: view.screen.set_focus(board.takes_keys()))
 
     def on_add_manager(self, event: AddManager) -> None:
         """*Add manager* on a project's page or in its card's menu: the dialog."""
@@ -3995,7 +4022,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.notify("that project is no longer listed", severity="warning", timeout=4)
             return
         listed = self.snapshot.agents.get(project.id, []) if self.snapshot else []
-        if not any(status.agent.is_manager for status in listed):
+        seats = self.sidebar.managers.get(project.id, ())
+        unread = self.snapshot.notices.get(project.id) if self.snapshot else None
+        if unread is not None and not seats:  # nobody is listed: that is not "it has none"
+            self.notify(unread, title="no manager added", severity="warning", timeout=6)
+            return
+        if not seats and not any(status.agent.is_manager for status in listed):
             # Its first has the whole project: the Spawn dialog, which opens on that role.
             self.notify("start the project's first manager, then add another", timeout=6)
             self.post_message(SpawnAgent(project.id))
@@ -4012,8 +4044,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             )
 
         # A project's only manager has no board of its own yet: it is the one to split off from.
-        only = next(status.agent.label for status in listed if status.agent.is_manager)
-        seats = self.sidebar.managers.get(project.id, ()) or (ManagerSeat(only, only),)
+        if not seats:
+            only = next(status.agent.label for status in listed if status.agent.is_manager)
+            seats = (ManagerSeat(only, only),)
         name = project_service.display_name(project)
         self.push_screen(
             AddManagerScreen(name, seats, add, splits=True), callback=self.spawn_finished
@@ -4022,6 +4055,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
     def _of_a_manager(
         self,
         worker: str,
+        about: tuple[str, str, str],
         ask: Callable[[], _Answer],
         then: Callable[[_Answer], None],
         refused: str,
@@ -4030,12 +4064,15 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """``ask`` the service in the thread worker ``worker``, which Update and Quit wait for
         by that name, ``then`` say what it answered. A refusal is a warning titled ``refused``,
         and the frame is read again: one that came too late says that a manager has gone;
-        ``doing`` is on screen for as long as it takes."""
+        ``doing`` is on screen for as long as it takes. A second press while the same is being
+        asked ``about`` the same manager does nothing."""
+        if any(asked.about == about for asked in self._manager_asks.values()):
+            return
         toast = Notification(doing, timeout=STOPPING_TOAST_CAP) if doing is not None else None
         if toast is not None:
             self.post_message(Notify(toast))
         running = self.run_worker(ask, name=worker, group=worker, thread=True, exit_on_error=False)
-        self._manager_asks[running] = _ManagerAsk(then, refused, toast)
+        self._manager_asks[running] = _ManagerAsk(about, then, refused, toast)
 
     def _manager_answered(self, event: Worker.StateChanged) -> None:
         """What :meth:`_of_a_manager` asked is answered, or refused in the service's words."""
@@ -4068,6 +4105,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
         self._of_a_manager(
             MANAGER_WORKER,
+            (project.id, name, "carry on"),
             lambda: fleet_service.carry_on(project, name),
             told,
             f"{name} does not carry on",
@@ -4085,6 +4123,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
         self._of_a_manager(
             MANAGER_WORKER,
+            (project.id, name, "wrap up"),
             lambda: fleet_service.wrap_up(project, name),
             told,
             f"{name} is not wrapping up",
@@ -4115,6 +4154,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
         self._of_a_manager(
             MANAGER_WORKER,
+            (project.id, name, "stop"),
             lambda: fleet_service.stop_manager(project, name),
             stopped,
             f"{name} not stopped",
@@ -4139,10 +4179,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         *,
         ask: bool,
     ) -> None:
-        """Stop on one of several managers: with agents of its running, or open tasks on its
-        board, *Wrap up* or *Stop now*, whatever *Don't ask again* says of a plain stop: this is
-        a choice, not a confirmation. With neither, the stop every other agent has. ``status``
-        is ``None`` for one that is gone: its agents are what is left to stop."""
+        """Stop on one of several managers, or on the last one while it wraps up: with agents
+        of its running, or open tasks on its board, *Wrap up* or *Stop now*, whatever *Don't ask
+        again* says of a plain stop: this is a choice, not a confirmation. With neither, the
+        stop every other agent has. ``status`` is ``None`` for one that is gone: its agents are
+        what is left to stop."""
 
         def answered(choice: StopChoice | None) -> None:
             if choice == "wrap-up":
@@ -4151,6 +4192,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 self._stop_with_its_agents(project, seat.name)
 
         def found(leaves: fleet_service.Leaves | None) -> None:
+            from aisquare.cli.ui.stop import StopAgentScreen
+
+            if any(isinstance(s, (StopManagerScreen, StopAgentScreen)) for s in self.screen_stack):
+                return  # a press more, made before the question of the first was on screen
             if leaves is not None:
                 self.push_screen(StopManagerScreen(seat.name, leaves, seat.waits), answered)
             elif status is not None:
@@ -4161,6 +4206,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
         self._of_a_manager(
             MANAGER_LOOK_WORKER,
+            (project.id, seat.name, "stop"),
             lambda: fleet_service.leaves_agents(project, seat.name),
             found,
             f"{seat.name} not stopped",
@@ -4213,7 +4259,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         )
 
     def _focus_pane(self, view_id: str) -> None:
-        """Give the agent just selected the keyboard (#147).
+        """Give the agent just selected the keyboard (#147): its pane, or what shows in the
+        pane's place, a manager's board.
 
         Selecting a row showed the pane and left focus in the sidebar, where the
         app's bindings are live: a sentence typed at what looked like Claude Code
@@ -4225,20 +4272,19 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             view = self.content.get_child_by_id(view_id)
         except NoMatches:
             return
-        pane = getattr(view, "pane", None)
-        if isinstance(pane, TerminalPane):
-            self.call_after_refresh(self._focus_unless_typing, pane)
+        if isinstance(view, AgentView):
+            self.call_after_refresh(self._focus_unless_typing, view)
 
-    def _focus_unless_typing(self, pane: TerminalPane) -> None:
-        """Focus ``pane`` — unless an in-place field holds the keys by then. A double-click's
-        second click lands while the first one's view is still being shown, and opens a
-        field over the agent's row (its rename): taken from it, the field closed unsaved, as
+    def _focus_unless_typing(self, view: AgentView) -> None:
+        """Focus what ``view`` shows by now — unless an in-place field holds the keys. A
+        double-click's second click lands while the first one's view is still being shown, and
+        opens a field over the agent's row (its rename): taken from it, the field closed unsaved, as
         a blur closes it (validator of #455, minor 2)."""
         if isinstance(self.focused, InPlaceField):
             return
         if any(row.renaming for row in self.sidebar.query(AgentRow)):
             return
-        pane.focus()
+        view.takes_keys().focus()
 
     async def on_agent_restarted(self, event: AgentRestarted) -> None:
         """A restart minted a new row (#138): say so, and show it where the old one was — but
@@ -5179,9 +5225,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if project is None or status is None:
             self.notify("that agent is no longer listed", severity="warning", timeout=4)
             return
-        seats = self.sidebar.managers.get(project.id, ())
-        seat = next((each for each in seats if each.id == manager_id_of(status.agent)), None)
-        if grouped(seats) and seat is not None and status.agent.is_manager:
+        seat, several = self._seated(status)
+        if seat is not None and (several or seat.wrapping_up):
             self._ask_how_to_stop(project, status, seat, ask=event.ask)
             return
         self._ask_to_stop(project, status, ask=event.ask)

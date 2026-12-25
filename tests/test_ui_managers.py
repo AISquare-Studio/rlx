@@ -441,8 +441,15 @@ def test_an_agent_and_a_lone_manager_open_the_view_they_always_did() -> None:
         assert type(app.current_view()) is AgentView
 
     async def lone(pilot: Pilot[None]) -> None:
+        """The Agent view, and nothing more of a manager's on the screen."""
         app = await open_manager(pilot, "docs")
-        assert type(app.current_view()) is AgentView
+        view = app.current_view()
+        assert isinstance(view, AgentView) and not view.query(BoardPanel)
+        for more in ("ViewTabs", "#manager-carry-on", "#manager-info"):
+            assert [node for node in view.query(more) if node.display] == []
+        buttons = view.query("#agent-bar Button").results(Button)
+        bar = [str(button.label) for button in buttons if button.is_on_screen]
+        assert bar == ["Pause", "Stop", "Restart"]
 
     run(agent)
     run(lone, seats=SEATS[:1])
@@ -951,7 +958,8 @@ def test_stop_asks_what_it_always_asked(seats: tuple[ManagerSeat, ...], agents: 
     in_store([row for row in two() if agents or row.agent.role == "manager"])
 
     async def go(pilot: Pilot[None]) -> None:
-        await press_stop(pilot, "docs", StopAgentScreen)
+        app = await press_stop(pilot, "docs", StopAgentScreen)
+        assert isinstance(app.screen, StopAgentScreen) and len(app.screen_stack) == 2
 
     run(go, seats=seats)
 
@@ -996,6 +1004,7 @@ def test_wrap_up_and_carry_on_from_the_bar(monkeypatch: pytest.MonkeyPatch, asks
         assert isinstance(view, ManagerView)
         carry_on = view.query_one("#manager-carry-on", Button)
         await until(pilot, lambda: carry_on.display)
+        assert view.seat is not None
         assert view.seat.wraps == "wrapping up, waits for #1", "the open task on its board"
         await pilot.pause(0.5)
         await pilot.click("#manager-carry-on")
@@ -1181,7 +1190,9 @@ def test_stop_now_on_a_gone_ones_line_says_when_nothing_is_left(
         board, _line, _y = await gone_line(pilot)
         board.query_one("#tasks").focus()
         await pilot.press("x")
-        await until(pilot, lambda: "docs has no agent left running" in said(fleet_app(pilot)))
+        app = fleet_app(pilot)
+        await until(pilot, lambda: "docs has no agent left running" in said(app))
+        assert len(app.screen_stack) == 1, "there is nothing to ask"
 
     run(go)
 
@@ -1352,7 +1363,8 @@ def test_a_conversation_that_is_not_kept_says_so() -> None:
         await pilot.click("#wrapped-read")
         await until(pilot, lambda: isinstance(pilot.app.screen, ConversationScreen))
         text = pilot.app.screen.query_one("#conversation-text", Static)
-        await until(pilot, lambda: "no agent and no session here" in str(text.render()))
+        await until(pilot, lambda: str(text.render()) != "reading …")
+        assert "no agent and no session here" in str(text.render())
 
     run(go)
 

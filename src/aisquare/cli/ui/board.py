@@ -1446,9 +1446,9 @@ class BoardPanel(Vertical):
             tabs = next((node for node in self.ancestors if isinstance(node, TabbedContent)), None)
             if tabs is None or tabs not in focused.ancestors:
                 return
-        self._keys_target().focus()
+        self.takes_keys().focus()
 
-    def _keys_target(self) -> Widget:
+    def takes_keys(self) -> Widget:
         """What takes the focus in the panel: the tasks, else the feed as it shows."""
         if not self.query_one("#board-side").has_class("collapsed"):
             return self.query_one("#tasks")

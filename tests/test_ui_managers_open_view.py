@@ -1,0 +1,902 @@
+"""A manager's view that is open while its project changes (board task 205, the review of 1038):
+where the keyboard goes, from one manager to several and back, a wrap-up to its very end, and
+the whole view by keyboard.
+
+Each test drives the view that is open through the change. One built after it says nothing about
+the one a person has in front of them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from textual import events
+from textual.app import App, ComposeResult
+from textual.containers import Vertical
+from textual.pilot import Pilot
+from textual.widget import Widget
+from textual.widgets import Button, Footer, Input, Static
+from textual.widgets._footer import FooterKey
+
+from aisquare.cli.ui.app import FleetApp
+from aisquare.cli.ui.board import BoardPanel
+from aisquare.cli.ui.manager_dialogs import AddManager, AddManagerScreen, StopManagerScreen
+from aisquare.cli.ui.managers import ManagerSeat
+from aisquare.cli.ui.sidebar import AgentSelected
+from aisquare.cli.ui.stop import StopAgentScreen
+from aisquare.cli.ui.terminal import TerminalPane
+from aisquare.cli.ui.views.agent import AgentView, InfoLine
+from aisquare.cli.ui.views.manager import ViewTabs
+from aisquare.cli.ui.views.project import ProjectView
+from aisquare.core.store import store_session
+from aisquare.models import FleetAgentStatus
+from aisquare.services import fleet as fleet_service
+from tests.fleet_fakes import list_agents_as
+from tests.test_ui_managers import (  # noqa: F401 (fixtures)
+    API,
+    DOCS,
+    PID,
+    SEATS,
+    add_task,
+    in_store,
+    open_manager,
+    owned,
+    row_of,
+    run,
+    said,
+    set_boards,
+    shop,
+    two,
+    until,
+)
+from tests.test_ui_shell import (  # noqa: F401 (fixtures)
+    fleet_app,
+    no_real_tmux,
+    script,
+    settle,
+    to_the_sidebar,
+)
+
+Rows = dict[str, list[FleetAgentStatus]]
+pytestmark = pytest.mark.usefixtures("shop")
+
+
+@pytest.fixture
+def typed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str | None, object]]:
+    """What reached an agent, by its pane's label: keys, a paste, all of it goes this one way."""
+    sent: list[tuple[str | None, object]] = []
+
+    def forward(pane: TerminalPane, _kind: str, value: object) -> bool:
+        sent.append((pane.label, value))
+        return True
+
+    monkeypatch.setattr(TerminalPane, "_forward", forward)
+    return sent
+
+
+def alone(label: str = "docs") -> list[FleetAgentStatus]:
+    """The project while ``label`` is its only manager: no row says whose it is."""
+    return [
+        owned(label, "manager", None, minute=0),
+        owned("coder-pages", "coder", None, minute=3),
+        owned("tester-links", "tester", None, minute=4),
+    ]
+
+
+async def frame(pilot: Pilot[None]) -> FleetApp:
+    """The next frame, as the timer reads it, and what it changed drawn."""
+    app = fleet_app(pilot)
+    app.refresh_data()
+    await settle(app)
+    await pilot.pause()
+    return app
+
+
+async def click_row(pilot: Pilot[None], label: str) -> AgentView:
+    app = fleet_app(pilot)
+    assert await pilot.click(row_of(app, label))
+    await settle(app)
+    await pilot.pause()
+    view = app.current_view()
+    assert isinstance(view, AgentView) and view.status.agent.label == label
+    return view
+
+
+async def show_board(pilot: Pilot[None]) -> BoardPanel:
+    """The Board tab of the manager's view that is open, by the mouse."""
+    app = fleet_app(pilot)
+    assert await pilot.click("#manager-tab-board")
+    await settle(app)
+    await pilot.pause()
+    view = app.current_view()
+    assert view is not None
+    return view.query_one(BoardPanel)
+
+
+def holds(app: FleetApp, widget: Widget) -> bool:
+    """Whether the keyboard is in ``widget``."""
+    focused = app.screen.focused
+    return focused is not None and widget in focused.ancestors_with_self
+
+
+def drawn(view: Widget, query: str) -> bool:
+    """Whether ``query``'s widget is on the screen."""
+    return any(node.is_on_screen and node.region.area > 0 for node in view.query(query))
+
+
+def footer(app: FleetApp) -> dict[str, str]:
+    """The footer's keys that show, each whole, and their words."""
+    bar = app.screen.query_one(Footer)
+    keys = [key for key in bar.query(FooterKey) if key.region.area]
+    assert all(key.region.right <= bar.region.right for key in keys)
+    return {key.key_display: key.description for key in keys}
+
+
+# --- no key goes to a pane that is not on the screen ----------------------------------------
+
+
+@pytest.mark.parametrize("away", [True, False], ids=["by another agent", "its own row again"])
+def test_back_at_a_manager_whose_board_shows_the_board_has_the_keyboard(
+    typed: list[tuple[str | None, object]], away: bool
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        await open_manager(pilot, "docs")
+        board = await show_board(pilot)
+        app = fleet_app(pilot)
+        assert holds(app, board), "a click on the tab gives it the keyboard"
+        if away:
+            await click_row(pilot, "coder-pages")
+        view = await click_row(pilot, "docs")
+        assert drawn(view, "BoardPanel") and not drawn(view, "#agent-pane")
+        assert holds(app, board)
+        folded = "done" in board.folds
+        await pilot.press("d", "enter")
+        await pilot.pause()
+        assert ("done" in board.folds) is not folded, "the board heard its key"
+        assert typed == []
+
+    run(go)
+
+
+def test_below_70_columns_the_board_has_the_keyboard_each_time_it_comes_back(
+    typed: list[tuple[str | None, object]],
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        board = await show_board(pilot)
+        view = app.current_view()
+        assert isinstance(view, AgentView)
+        for _ in range(2):
+            await pilot.press(view.escape_key)
+            await settle(app)
+            assert not board.is_on_screen and holds(app, app.sidebar)
+            await pilot.press(view.escape_key)
+            await settle(app)
+            await pilot.pause()
+            assert board.is_on_screen and holds(app, board)
+        folded = "done" in board.folds
+        await pilot.press("d", "enter")
+        await pilot.pause()
+        assert ("done" in board.folds) is not folded and typed == []
+
+    run(go, size=(60, 30))
+
+
+async def behind_the_board_tab(pilot: Pilot[None]) -> TerminalPane:
+    app = await open_manager(pilot, "docs")
+    view = app.current_view()
+    assert isinstance(view, AgentView)
+    await show_board(pilot)
+    return view.pane
+
+
+async def behind_another_view(pilot: Pilot[None]) -> TerminalPane:
+    app = await open_manager(pilot, "docs")
+    view = app.current_view()
+    assert isinstance(view, AgentView)
+    await click_row(pilot, "coder-pages")
+    return view.pane
+
+
+async def behind_the_sidebar(pilot: Pilot[None]) -> TerminalPane:
+    app = await open_manager(pilot, "docs")
+    view = app.current_view()
+    assert isinstance(view, AgentView)
+    await to_the_sidebar(app)
+    return view.pane
+
+
+@pytest.mark.parametrize(
+    ("hide", "size"),
+    [
+        (behind_the_board_tab, (140, 40)),
+        (behind_another_view, (140, 40)),
+        (behind_the_sidebar, (60, 30)),
+    ],
+    ids=["the board tab", "another view", "the sidebar, below 70 columns"],
+)
+def test_a_pane_that_is_hidden_takes_no_keyboard_and_sends_nothing(
+    typed: list[tuple[str | None, object]],
+    hide: Callable[[Pilot[None]], Any],
+    size: tuple[int, int],
+) -> None:
+    """At both ends: it is not given the keyboard, and one that has it still sends nothing."""
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        pane = await hide(pilot)
+        assert pane.pane_id is not None and not pane.is_on_screen
+        had = app.screen.focused
+        pane.focus()
+        await settle(app)
+        assert app.screen.focused is had and had is not pane
+        for key in ("a", "enter"):
+            pane.on_key(events.Key(key, key if len(key) == 1 else "\r"))
+        pane.on_paste(events.Paste("rm the pages"))
+        await settle(app)
+        assert typed == []
+
+    run(go, size=size)
+
+
+def test_a_one_manager_projects_pane_behind_its_other_tabs_sends_nothing(
+    script: Rows,  # noqa: F811
+    typed: list[tuple[str | None, object]],
+) -> None:
+    script[PID] = alone()
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        page = app.current_view()
+        assert isinstance(page, ProjectView) and page.active == "tab-manager"
+        pane = page.query_one("#manager-pane", TerminalPane)
+        pane.focus()
+        await settle(app)
+        await pilot.press("a")
+        assert typed == [("docs", "a")], "while it shows, it is the agent's"
+        for tab in ("tab-board", "tab-settings"):
+            page.active = tab
+            pane.on_key(events.Key("b", "b"))  # before the hide has been heard, too
+            await settle(app)
+            pane.focus()
+            await settle(app)
+            assert app.screen.focused is not pane
+            pane.on_key(events.Key("b", "b"))
+        assert typed == [("docs", "a")]
+
+    run(go, seats=(DOCS,))
+
+
+def test_any_pane_in_something_hidden_is_no_place_for_the_keyboard(
+    typed: list[tuple[str | None, object]],
+) -> None:
+    """The sign-in's pane, the Doctor's, an editor's: each is in a box that hides it."""
+
+    class Box(App[None]):
+        def compose(self) -> ComposeResult:
+            with Vertical(id="box"):
+                yield TerminalPane("%1", escape_key="f12", label="box")
+            yield Input()
+
+    async def go() -> None:
+        app = Box()
+        async with app.run_test() as pilot:
+            pane = app.query_one(TerminalPane)
+            pane.focus()
+            await pilot.pause()
+            assert app.focused is pane
+            app.query_one("#box").display = False
+            pane.on_key(events.Key("a", "a"))
+            assert typed == []
+            await pilot.pause()
+            pane.focus()
+            await pilot.pause()
+            assert app.focused is not pane
+            app.query_one("#box").display = True
+            await pilot.pause()
+            pane.focus()
+            await pilot.pause()
+            assert app.focused is pane, "shown again, it takes the keyboard as before"
+
+    asyncio.run(go())
+
+
+# --- the open view follows the project ------------------------------------------------------
+
+
+@pytest.mark.parametrize("size", [(140, 40), (80, 24)])
+def test_the_open_view_gets_its_tabs_when_a_second_manager_is_added(
+    script: Rows,  # noqa: F811
+    typed: list[tuple[str | None, object]],
+    size: tuple[int, int],
+) -> None:
+    script[PID] = alone()
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        view = app.current_view()
+        assert isinstance(view, AgentView)
+        pane = view.pane
+        await until(pilot, lambda: holds(app, pane))
+        assert not drawn(view, "ViewTabs") and not drawn(view, "#manager-carry-on")
+        await pilot.press("h", "i")
+        pane.scrollback = 7
+        set_boards(SEATS)
+        script[PID] = two()
+        await frame(pilot)
+        assert app.current_view() is view and view.pane is pane
+        assert drawn(view, "ViewTabs"), "at once, in the view that is open"
+        assert pane.scrollback == 7 and holds(app, pane), "scrolled and typed as it was"
+        await pilot.press("!")
+        assert [value for _label, value in typed] == ["h", "i", "!"]
+        board = await show_board(pilot)
+        assert {row.agent.label for row in board.agents or []} == {
+            "docs",
+            "coder-pages",
+            "tester-links",
+        }
+        with store_session() as store:
+            store.set_manager_wrapping(PID, "docs", datetime.now(tz=UTC))
+        await frame(pilot)
+        assert drawn(view, "#manager-carry-on")
+        script[PID] = [row for row in two() if row.agent.label != "tester-links"]
+        await frame(pilot)
+        assert "tester-links" not in {row.agent.label for row in board.agents or []}
+
+    run(go, seats=(DOCS,), size=size)
+
+
+@pytest.mark.parametrize("size", [(140, 40), (80, 24)])
+@pytest.mark.parametrize("on", ["session", "board", "search"])
+def test_the_open_view_is_the_plain_one_again_when_one_manager_is_left(
+    script: Rows,  # noqa: F811
+    typed: list[tuple[str | None, object]],
+    on: str,
+    size: tuple[int, int],
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        view = app.current_view()
+        assert isinstance(view, AgentView)
+        pane = view.pane
+        await until(pilot, lambda: holds(app, pane))
+        await pilot.press("h")
+        pane.scrollback = 7
+        if on != "session":
+            board = await show_board(pilot)
+            if on == "search":
+                await pilot.press("slash", "p")
+                assert board.stream_filter == "p"
+        set_boards((DOCS,))
+        script[PID] = alone()
+        await frame(pilot)
+        assert app.current_view() is view and view.pane is pane
+        assert drawn(view, "#agent-pane") and pane.scrollback == 7
+        for gone in ("ViewTabs", "BoardPanel", "BoardLine", "#manager-carry-on"):
+            assert not drawn(view, gone)
+        if on == "session":
+            assert holds(app, pane)
+            await pilot.press("i")
+            assert [value for _label, value in typed] == ["h", "i"]
+            return
+        # What was being typed was meant for the board: not a word of it is the manager's, and
+        # none of it is a key of the app's (``q`` quits it).
+        await pilot.press("q", "x", "enter")
+        await settle(app)
+        app.app_focus = False  # another window, and this one again
+        await pilot.pause()
+        app.app_focus = True
+        await pilot.pause()
+        await pilot.press("q", "enter")
+        await settle(app)
+        assert [value for _label, value in typed] == ["h"]
+        assert app.is_running and app.screen is app.screen_stack[0]
+        assert await pilot.click("#agent-pane")
+        await pilot.press("i")
+        assert [value for _label, value in typed] == ["h", "i"], "a click there, and it is"
+        # Several again: its board is there again, with what was searched for.
+        set_boards(SEATS)
+        script[PID] = two()
+        await frame(pilot)
+        assert drawn(view, "ViewTabs") and drawn(view, "#agent-pane")
+        if on == "search":
+            assert (await show_board(pilot)).stream_filter == "p"
+
+    run(go, size=size)
+
+
+@pytest.mark.parametrize("on", ["the manager's board", "the project's page"])
+def test_what_changed_while_another_window_was_in_front_leaves_no_key_loose(
+    script: Rows,  # noqa: F811
+    typed: list[tuple[str | None, object]],
+    on: str,
+) -> None:
+    """Textual gives the keyboard back to the widget that had it, also where it is hidden by
+    then; with nothing to give it to, the app's own keys are live and ``q`` quits."""
+    first, then = (two(), alone()) if on == "the manager's board" else (alone(), two())
+    script[PID] = first
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        if on == "the manager's board":
+            await open_manager(pilot, "docs")
+            await show_board(pilot)
+        else:
+            page = app.current_view()
+            assert isinstance(page, ProjectView)
+            page.query_one("#manager-pane", TerminalPane).focus()
+            await settle(app)
+        app.app_focus = False
+        await pilot.pause()
+        set_boards((DOCS,) if on == "the manager's board" else SEATS)
+        script[PID] = then
+        await frame(pilot)
+        app.app_focus = True
+        await settle(app)
+        await pilot.pause()
+        focused = app.screen.focused
+        assert focused is not None and all(node.display for node in focused.ancestors_with_self)
+        assert not isinstance(focused, TerminalPane)
+        await pilot.press("q", "enter")
+        await settle(app)
+        assert app.is_running and app.screen is app.screen_stack[0] and typed == []
+
+    run(go, seats=SEATS if on == "the manager's board" else (DOCS,))
+
+
+def test_a_b_that_comes_when_one_manager_is_left_shows_its_session(
+    script: Rows,  # noqa: F811
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        view = app.current_view()
+        assert isinstance(view, AgentView)
+        set_boards((DOCS,))
+        script[PID] = alone()
+        await frame(pilot)
+        app.post_message(AgentSelected(PID, view.status.agent.id, board=True))
+        await settle(app)
+        await pilot.pause()
+        assert drawn(view, "#agent-pane") and holds(app, view.pane)
+
+    run(go)
+
+
+def test_the_projects_page_follows_too_and_no_key_goes_astray(
+    script: Rows,  # noqa: F811
+    typed: list[tuple[str | None, object]],
+) -> None:
+    script[PID] = alone()
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        page = app.current_view()
+        assert isinstance(page, ProjectView) and page.active == "tab-manager"
+        pane = page.query_one("#manager-pane", TerminalPane)
+        pane.focus()
+        await settle(app)
+        await pilot.press("h")
+        pane.scrollback = 7
+        set_boards(SEATS)
+        script[PID] = two()
+        await frame(pilot)
+        assert page.active == "tab-board" and not pane.is_on_screen
+        assert app.screen.focused is not None and app.screen.focused.is_on_screen
+        await pilot.press("i", "enter")
+        await settle(app)
+        set_boards((DOCS,))
+        script[PID] = alone()
+        await frame(pilot)
+        assert app.current_view() is page
+        page.active = "tab-manager"
+        await settle(app)
+        assert pane.is_on_screen and pane.scrollback == 7
+        assert typed == [("docs", "h")]
+
+    run(go, seats=(DOCS,))
+
+
+@pytest.mark.parametrize("width", [70, 74, 78, 80, 82, 86, 90, 100])
+def test_an_only_managers_bar_is_laid_out_as_any_agents(
+    script: Rows,  # noqa: F811
+    width: int,
+) -> None:
+    """What the view has hidden for a second manager takes no room from the first."""
+    script[PID] = alone()
+
+    async def go(pilot: Pilot[None]) -> None:
+        bars = []
+        for label in ("docs", "coder-pages"):
+            app = await open_manager(pilot, label)
+            view = app.current_view()
+            assert isinstance(view, AgentView)
+            buttons = [b for b in view.query("#agent-bar Button") if b.is_on_screen]
+            bars.append([(str(b.render()), b.region) for b in buttons])
+            assert view.query_one("#agent-header").visible
+        assert bars[0] == bars[1] and len(bars[0]) == 3
+
+    run(go, seats=(DOCS,), size=(width, 30))
+
+
+# --- a wrap-up is shown to its end ----------------------------------------------------------
+
+
+def last_one(waits: str | None = "your answer") -> list[FleetAgentStatus]:
+    """api alone, docs' board closed: only its row still says that it wraps up."""
+    rows = [
+        owned("api", "manager", "api", "waiting", minute=1),
+        owned("coder-routes", "coder", "api", minute=2),
+    ]
+    rows[0] = rows[0].model_copy(update={"wrapping": waits})
+    return rows
+
+
+def info_of(view: Widget) -> str:
+    """The info line that shows: in the bar, or under it where the bar has no room."""
+    lines = [line for line in view.query(InfoLine) if line.region.area and line.visible]
+    assert len(lines) == 1
+    return "".join(part.text for part in lines[0].render_line(0))
+
+
+@pytest.mark.parametrize("size", [(140, 40), (80, 24)])
+@pytest.mark.parametrize("opened", ["before", "after"])
+def test_the_last_of_several_that_wrap_up_is_shown_so_to_its_end(
+    script: Rows,  # noqa: F811
+    opened: str,
+    size: tuple[int, int],
+) -> None:
+    script[PID] = [*last_one(), owned("docs", "manager", "docs", minute=0)]
+    wraps = tuple(ManagerSeat(seat.id, seat.name, seat.work, wrapping_up=True) for seat in SEATS)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        if opened == "before":
+            await open_manager(pilot, "api")
+        with store_session() as store:
+            store.close_manager_board(PID, "docs", datetime.now(tz=UTC))
+        script[PID] = last_one()
+        await frame(pilot)
+        assert not app.sidebar.managers.get(PID), "no project of several any more"
+        if opened == "after":
+            await open_manager(pilot, "api")
+        view = app.current_view()
+        assert isinstance(view, AgentView)
+        assert drawn(view, "#manager-carry-on") and not drawn(view, "ViewTabs")
+        assert "wrapping up" in info_of(view) and "your answer" in info_of(view)
+        assert "wrap up" in "".join(part.text for part in row_of(app, "api").render_line(0))
+        script[PID] = last_one("coder-routes")
+        await frame(pilot)
+        assert "coder-routes" in info_of(view), "what it waits for is the last look's"
+        await pilot.pause(0.5)  # the guard against a click aimed at what was there before
+        await pilot.click("#manager-carry-on")
+        await until(pilot, lambda: "api carries on" in said(app))
+        script[PID] = last_one(None)
+        await frame(pilot)
+        assert "wrapping up" not in info_of(view) and not drawn(view, "#manager-carry-on")
+        assert "wrap up" not in "".join(part.text for part in row_of(app, "api").render_line(0))
+
+    in_store(script[PID])
+    run(go, seats=wraps, size=size)
+
+
+def test_the_last_of_several_that_wrap_up_is_asked_the_right_stop_question(
+    script: Rows,  # noqa: F811
+) -> None:
+    script[PID] = [*last_one(), owned("docs", "manager", "docs", minute=0)]
+    in_store(script[PID])
+    add_task("api")
+    wraps = tuple(ManagerSeat(seat.id, seat.name, seat.work, wrapping_up=True) for seat in SEATS)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "api")
+        with store_session() as store:
+            store.close_manager_board(PID, "docs", datetime.now(tz=UTC))
+        script[PID] = last_one()
+        await frame(pilot)
+        await pilot.click("#agent-stop")
+        await until(pilot, lambda: len(app.screen_stack) > 1)
+        await pilot.pause()
+        assert isinstance(app.screen, StopManagerScreen)
+        head = str(app.screen.query_one("#stop-manager-head", Static).render())
+        assert "1 agent running and 1 open task" in head and "It is wrapping up" in head
+        assert "It waits for your answer." in head
+        assert not app.screen.query("#stop-wrap-up")
+
+    run(go, seats=wraps)
+
+
+@pytest.mark.parametrize("size", [(140, 40), (80, 24)])
+def test_the_projects_page_says_that_its_last_manager_wraps_up(
+    script: Rows,  # noqa: F811
+    size: tuple[int, int],
+) -> None:
+    script[PID] = last_one()
+    in_store(script[PID])
+    wraps = tuple(ManagerSeat(seat.id, seat.name, seat.work, wrapping_up=True) for seat in SEATS)
+
+    async def go(pilot: Pilot[None]) -> None:
+        with store_session() as store:
+            store.close_manager_board(PID, "docs", datetime.now(tz=UTC))
+        app = await frame(pilot)
+        page = app.current_view()
+        assert isinstance(page, ProjectView)
+        page.active = "tab-manager"
+        await settle(app)
+        await pilot.pause()
+        # Where the row is narrow the wait is what is said, as in the manager's own view.
+        says = "wrapping up, waits for your answer" if size[0] > 80 else "waits for your answer"
+        assert says in info_of(page)
+        assert drawn(page, "#carry-on-manager")
+        await pilot.pause(0.5)
+        await pilot.click("#carry-on-manager")
+        await until(pilot, lambda: "api carries on" in said(app))
+        script[PID] = last_one(None)
+        await frame(pilot)
+        assert "waits for" not in info_of(page) and not drawn(page, "#carry-on-manager")
+
+    run(go, seats=wraps, size=size)
+
+
+# --- the whole view by keyboard -------------------------------------------------------------
+
+
+def names(widget: Widget | None) -> str:
+    return "" if widget is None else widget.id or type(widget).__name__
+
+
+@pytest.mark.parametrize("size", [(160, 48), (80, 24)])
+def test_every_tab_and_button_of_a_managers_view_works_by_keyboard(
+    monkeypatch: pytest.MonkeyPatch,
+    typed: list[tuple[str | None, object]],
+    size: tuple[int, int],
+) -> None:
+    """From the sidebar, where the escape key leads out of the agent's pane."""
+    pressed: list[str] = []
+    monkeypatch.setattr(FleetApp, "on_carry_on", lambda _app, _event: pressed.append("carry on"))
+    monkeypatch.setattr(FleetApp, "on_stop_agent", lambda _app, _event: pressed.append("stop"))
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        view = app.current_view()
+        assert isinstance(view, AgentView)
+        await until(pilot, lambda: holds(app, view.pane))
+        await pilot.press(view.escape_key)
+        await settle(app)
+        assert holds(app, app.sidebar)
+        await pilot.press("tab")
+        await pilot.pause()
+        assert isinstance(app.screen.focused, ViewTabs)
+        keys = footer(app)
+        assert keys["←"] == "Manager" and keys["→"] == "Board"
+        await pilot.press("right")
+        await settle(app)
+        await pilot.pause()
+        board = view.query_one(BoardPanel)
+        assert board.is_on_screen and isinstance(app.screen.focused, ViewTabs)
+        await pilot.press("left")
+        await settle(app)
+        assert view.pane.is_on_screen and not board.is_on_screen
+        await pilot.press("right", "enter")
+        await settle(app)
+        await pilot.pause()
+        assert holds(app, board), "Enter goes into what the tab shows"
+        stops = []
+        for _ in range(12):  # back over the bar, as shift+tab goes
+            await pilot.press("shift+tab")
+            await pilot.pause()
+            stops.append(names(app.screen.focused))
+            if isinstance(app.screen.focused, ViewTabs):
+                break
+        assert {"to-project-board", "agent-stop", "agent-pause", "manager-carry-on"} <= set(stops)
+        assert stops[-1] == "manager-tabs"
+        for button in ("manager-carry-on", "agent-stop"):
+            while names(app.screen.focused) != button:
+                await pilot.press("tab")
+                await pilot.pause()
+            await pilot.press("enter")
+            await settle(app)
+        assert pressed == ["carry on", "stop"]
+        while names(app.screen.focused) != "to-project-board":
+            await pilot.press("tab")
+            await pilot.pause()
+        await pilot.press("enter")
+        await settle(app)
+        await pilot.pause()
+        page = app.current_view()
+        assert isinstance(page, ProjectView) and page.active == "tab-board"
+        assert holds(app, page.query_one(BoardPanel)), "and the keyboard with it"
+        assert typed == []
+
+    wraps = (ManagerSeat("docs", "docs", "the guides", wrapping_up=True), API)
+    run(go, seats=wraps, size=size)
+
+
+@pytest.mark.parametrize("size", [(160, 48), (101, 30), (80, 24), (60, 30)])
+def test_b_on_a_managers_row_opens_its_board_and_the_footer_says_so(
+    typed: list[tuple[str | None, object]], size: tuple[int, int]
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        await to_the_sidebar(app)
+        app.sidebar.focus()
+        await settle(app)
+        await pilot.pause()
+        keys = footer(app) if size[0] >= 80 else {}
+        if keys:
+            assert keys["b"] == "board"
+            assert {"?", "q", "R", "r"} <= set(keys), "nothing it had is pushed off but Welcome"
+        await pilot.press("b")
+        await settle(app)
+        await pilot.pause()
+        view = app.current_view()
+        assert isinstance(view, AgentView)
+        assert drawn(view, "BoardPanel") and holds(app, view.query_one(BoardPanel))
+        await to_the_sidebar(app)
+        app.sidebar.select(f"agent:{row_of(app, 'coder-pages').status.agent.id}")
+        app.sidebar.focus()
+        await settle(app)
+        await pilot.pause()
+        if size[0] >= 80:
+            assert "b" not in footer(app), "an agent has no board of its own"
+        await pilot.press("b")
+        await settle(app)
+        assert typed == []
+
+    run(go, size=size)
+
+
+def test_with_one_manager_b_is_no_key_and_the_footer_is_the_one_it_was(
+    script: Rows,  # noqa: F811
+) -> None:
+    script[PID] = alone()
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        app.sidebar.focus()
+        await settle(app)
+        await pilot.pause()
+        assert "b" not in footer(app) and footer(app)["w"] == "welcome"
+        await pilot.press("b")
+        await settle(app)
+        view = app.current_view()
+        assert isinstance(view, AgentView) and drawn(view, "#agent-pane")
+        assert not view.query(BoardPanel)
+
+    run(go, seats=(DOCS,))
+
+
+def test_the_help_lists_b(script: Rows) -> None:  # noqa: F811
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        app.sidebar.focus()
+        await pilot.press("question_mark")
+        await pilot.pause()
+        text = str(app.screen.query_one("#helpbox Static", Static).render())
+        assert "its board, in a project with several managers" in " ".join(text.split())
+
+    run(go)
+
+
+# --- the smaller ones -----------------------------------------------------------------------
+
+
+def test_project_board_opens_the_board_wherever_the_page_was_left() -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        page = app.current_view()
+        assert isinstance(page, ProjectView)
+        page.active = "tab-settings"
+        await settle(app)
+        await open_manager(pilot, "docs")
+        await show_board(pilot)
+        await pilot.click("#to-project-board")
+        await settle(app)
+        await pilot.pause()
+        assert app.current_view() is page and page.active == "tab-board"
+
+    run(go)
+
+
+def unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fleet's read of the project fails: a frame with a notice, and none of its agents."""
+
+    def fails(*_args: Any, **_kwargs: Any) -> list[FleetAgentStatus]:
+        raise fleet_service.FleetError("tmux did not answer")
+
+    list_agents_as(monkeypatch, fails)
+
+
+def test_a_frame_that_could_not_read_the_agents_leaves_a_managers_board_as_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        board = await show_board(pilot)
+        before = {row.agent.label for row in board.agents or []}
+        assert before == {"docs", "coder-pages", "tester-links"}
+        unread(monkeypatch)
+        await frame(pilot)
+        assert app.snapshot is not None and PID in app.snapshot.notices
+        assert {row.agent.label for row in board.agents or []} == before
+        app.post_message(AddManager(PID))
+        await settle(app)
+        await pilot.pause()
+        assert isinstance(app.screen, AddManagerScreen), "it has two: another can be added"
+        assert not any("first manager" in note for note in said(app))
+
+    run(go)
+
+
+def test_add_manager_with_the_agents_unread_and_no_manager_known_says_so(
+    script: Rows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script[PID] = alone()
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        unread(monkeypatch)
+        await frame(pilot)
+        app.post_message(AddManager(PID))
+        await settle(app)
+        await pilot.pause()
+        assert len(app.screen_stack) == 1
+        assert "tmux did not answer" in " ".join(said(app))
+        assert not any("first manager" in note for note in said(app))
+
+    run(go, seats=(DOCS,))
+
+
+def test_two_quick_presses_of_stop_ask_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    in_store([row for row in two() if row.agent.manager])
+    looks: list[str] = []
+    real = fleet_service.leaves_agents
+
+    def look(project: Any, name: str) -> Any:
+        looks.append(name)
+        return real(project, name)
+
+    monkeypatch.setattr(fleet_service, "leaves_agents", look)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        view = app.current_view()
+        assert isinstance(view, AgentView)
+        stop = view.query_one("#agent-stop", Button)
+        stop.press()
+        stop.press()
+        await until(pilot, lambda: isinstance(app.screen, StopManagerScreen))
+        await settle(app)
+        await pilot.pause()
+        assert looks == ["docs"] and len(app.screen_stack) == 2
+        await pilot.press("escape")
+        await settle(app)
+        await pilot.pause()
+        assert len(app.screen_stack) == 1, "answered once, it is answered"
+        stop.press()
+        await until(pilot, lambda: isinstance(app.screen, StopManagerScreen))
+        assert looks == ["docs", "docs"], "and a later press asks again, of how it is then"
+
+    run(go)
+
+
+def test_the_first_and_the_second_press_of_one_with_nothing_left_ask_once() -> None:
+    in_store([row for row in two() if row.agent.role == "manager"])
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        view = app.current_view()
+        assert isinstance(view, AgentView)
+        stop = view.query_one("#agent-stop", Button)
+        stop.press()
+        stop.press()
+        await until(pilot, lambda: isinstance(app.screen, StopAgentScreen))
+        await settle(app)
+        await pilot.pause()
+        assert len(app.screen_stack) == 2
+
+    run(go)

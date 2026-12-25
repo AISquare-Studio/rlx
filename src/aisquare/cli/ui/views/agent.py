@@ -1253,6 +1253,10 @@ class AgentView(Vertical):
     def pane(self) -> TerminalPane:
         return self.query_one("#agent-pane", TerminalPane)
 
+    def takes_keys(self) -> Widget:
+        """What the keyboard goes to when the view is opened or come back to: what it shows."""
+        return self.pane
+
     @property
     def acting(self) -> bool:
         """Whether its own restart, pause or move still runs: removed now, it would never hear
@@ -1360,7 +1364,11 @@ class AgentView(Vertical):
         width = bar.size.width
         if not width:
             return
-        shown = [button for button in bar.query(Button) if button.display]
+        shown = [
+            button
+            for button in bar.query(Button)
+            if button.display and isinstance(button.parent, Widget) and button.parent.display
+        ]
         restart = self.query_one("#agent-restart", Button)
         words = {button: str(button.label) for button in shown}
         words[restart] = self._restart_words
