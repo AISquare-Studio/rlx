@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 import pytest
 
 from aisquare.core.store import ContextStore, store_session
-from aisquare.models import PROJECT_BOARD, FleetAgent, ManagerBoard, TeamTask
+from aisquare.models import PROJECT_BOARD, FleetAgent, ManagerBoard, ProjectInfo, TeamTask
 from aisquare.services import briefs, managers
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
@@ -504,3 +504,29 @@ def test_opened_again_its_own_manager_reads_what_it_had_not(pair: Pair) -> None:
             pair.project.id, 0, managers=("docs", PROJECT_BOARD), closed_boards=False, limit=200
         )
     assert row.manager == "docs" and "unread" in [event.text for event in page]
+
+
+@pytest.mark.parametrize("others", [1, 2])
+def test_a_note_to_a_closed_manager_says_so_and_whom_to_write_to(others: int, pair: Pair) -> None:
+    """Whoever is left reads it at its next prompt; it wakes nobody."""
+    if others == 2:
+        _third(pair)
+    for label in ("coder-2", "docs"):
+        fleet_service.stop(pair.project, label)
+    code, said = _run(pair.project, pair.monkeypatch, "note", "Up.", "--to", "docs")
+    assert code == 0 and "docs has stopped, and its board is closed" in said, said
+    left = " or ".join(one.name for one in managers.boards(pair.project)) or "manager"
+    assert f"write to {left}" in " ".join(said.split()), said
+
+
+def test_a_note_to_all_managers_names_the_one_that_is_left(pair: Pair) -> None:
+    for label in ("coder-2", "docs"):
+        fleet_service.stop(pair.project, label)
+    code, said = _run(pair.project, pair.monkeypatch, "note", "Up.", "--to", "managers")
+    assert code == 0 and "one manager is left: write to manager" in " ".join(said.split()), said
+
+
+def test_a_project_that_never_had_two_is_told_nothing_of_it(project: ProjectInfo) -> None:
+    for to in ("docs", "managers", "someone"):
+        note = team_service.add_note("Up.", to_role=to, cwd=project.root)
+        assert team_service.unheard(note) is None

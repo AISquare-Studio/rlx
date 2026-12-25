@@ -116,6 +116,8 @@ _NOTES: Final = frozenset({"note", "decision", "question", "result"})
 _NOT_A_NAME: Final = frozenset(
     {"all", "captain", "cli", "everyone", "human", "manager", "none", "owner", "parent"}
     | {"person", "project", "rlx", "team", "user"}
+    | {"anybody", "anyone", "everybody", "me", "no-one", "nobody", "self", "somebody", "someone"}
+    | {"board", "hub", "project-board", "you"}
     | _EVERY_SPELLING
 )
 """What a new manager is not called: each means something else where a manager is named."""
@@ -437,11 +439,19 @@ project's manager."""
 
 def unheard(store: ContextStore, event: TeamEvent) -> str | None:
     """Why nobody reads the post ``event`` now, and whom to write to instead, for the command that
-    wrote it, in a project with several managers. ``None`` where someone does, and in a project
-    with one, whose manager reads all of the board whoever it names."""
+    wrote it, in a project that has, or had, several managers. ``None`` where someone does, and
+    in a project that never had another manager, which reads all of the board whoever it names."""
     to = _word(event.to_role)
+    if not to or to in _SOMEONE_ELSE:
+        return None
     opened = store.board_managers(event.project_id)
-    if not to or not opened or to in _SOMEONE_ELSE or to in _EVERY_SPELLING:
+    left = store.manager_names(event.project_id, open_only=True)
+    closed = next((n for n in _closed_names(store, event.project_id) if n.lower() == to), None)
+    if closed is not None and _called(store, event.project_id, to) is None:
+        return f"{closed} has stopped, and its board is closed: write to {' or '.join(left)}"
+    if to in _EVERY_SPELLING and not opened and len(left) == 1:
+        return f"one manager is left: write to {left[0]}"
+    if not opened or to in _EVERY_SPELLING:
         return None
     names = [board.name for board in opened]
     named = event.manager if to == MANAGER and event.manager in names else to
@@ -535,14 +545,19 @@ class Address(NamedTuple):
     meta: Mapping[str, object] = {}
 
 
-def waiting_on(store: ContextStore, task: TeamTask) -> dict[str, list[TeamTask]]:
-    """The open tasks on other managers' boards that ``task``, now closed, was needed by, by
-    their manager: each is told, as news on its own board alone wakes it."""
-    if task.manager is None or not store.board_managers(task.project_id):
+def waiting_on(store: ContextStore, task: TeamTask, event: TeamEvent) -> dict[str, list[TeamTask]]:
+    """The open tasks on managers' boards that needed ``task``, whoever's it was, now closed, by
+    their manager: each is told, but one that ``event``, the line that says it is closed, is
+    for already, or that closed it itself."""
+    opened = {board.name for board in store.board_managers(task.project_id)}
+    if not opened:
         return {}
+    only = (event.meta or {}).get(FOR_META)
+    told = set(map(str, only)) if isinstance(only, list) else {event.manager or ""}
+    told.add(name_of(_row_of(store, event.session_id)) or "")
     found: dict[str, list[TeamTask]] = {}
     for other in store.team_tasks_in(task.project_id, _OPEN):
-        if task.id in other.needs and other.manager not in (None, task.manager, PROJECT_BOARD):
+        if task.id in other.needs and other.manager in opened - told:
             found.setdefault(other.manager or "", []).append(other)
     return found
 

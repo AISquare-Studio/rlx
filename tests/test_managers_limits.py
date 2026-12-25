@@ -356,7 +356,27 @@ def test_a_stopped_managers_name_stays_taken_while_its_board_is_open(pair: Pair)
     assert pair.now()["docs"].role == "manager"
 
 
-@pytest.mark.parametrize("name", ["all-managers", "human", "everyone", "user", "owner", "managers"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "all-managers",
+        "human",
+        "everyone",
+        "user",
+        "owner",
+        "managers",
+        "you",
+        "me",
+        "self",
+        "nobody",
+        "everybody",
+        "anyone",
+        "someone",
+        "hub",
+        "board",
+        "project-board",
+    ],
+)
 def test_a_word_that_means_someone_else_names_no_manager(name: str) -> None:
     assert managers.name_refusal(name) is not None
 
