@@ -8281,8 +8281,9 @@ prompts, back to a person's (:data:`PROMPTS`)."""
 
 PROMPTS = "prompts:"
 """The ``team_meta`` key ``prompts:<session id>``: the session's newest prompts since one that a
-person may have written, a JSON list, each when it came, whose it is as far as its hook can tell,
-a digest of its words and how long the transcript was (``services.managers.prompt_came``)."""
+person may have written, in a project with several managers (of an only one, theirs), a JSON
+list, each when it came, whose it is as far as its hook can tell, and how long the transcript
+was (``services.managers.prompt_came``). Nothing of its words."""
 
 CHECKING = "checking:"
 """The ``team_meta`` key ``checking:<session id>``: the tasks ``task next --status review``

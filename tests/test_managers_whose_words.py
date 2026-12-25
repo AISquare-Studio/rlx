@@ -19,14 +19,15 @@ from aisquare.core import paths, prompt_origin
 from aisquare.core.agent_adapters.claude_transcript import ClaudeTranscript
 from aisquare.core.agent_adapters.transcripts import Prompted
 from aisquare.core.store import PROMPTS, store_session
-from aisquare.models import CheckStatus, DoctorCheck, FleetAgent, TurnMetric
+from aisquare.models import CheckStatus, DoctorCheck, FleetAgent, ProjectInfo, TurnMetric
 from aisquare.services import come_back, delivery, hooks, managers, quit_choices, remote_actions
 from aisquare.services import fleet as fleet_service
 from aisquare.services import metrics as metrics_service
 from aisquare.services import team as team_service
 from aisquare.services.captain import actions, brain, voice
 from aisquare.services.captain import state as captain_state
-from tests.claude_talk import By, fires, stamp, started, taken_in, writes
+from tests.claude_talk import By, fires, leaves, stamp, started, taken_in, waits, writes
+from tests.test_fleet_service import FakeTmux
 from tests.test_managers_add import _run, _starts_at_once
 from tests.test_managers_fleet import (
     Pair,
@@ -85,12 +86,32 @@ def _submits(row: FleetAgent, text: str, by: By = "typed", *, joins: bool = Fals
     """``row``'s agent takes ``text`` as its prompt, and its hook says so to rlx, before Claude
     Code writes it down: as one that begins a turn, or that a running one takes in (``joins``).
     ``by`` is what it says of a prompt nothing marked: rlx types as a person does."""
-    talk, now = _talk(row), datetime.now(tz=UTC)
+    talk = _talk(row)
     if by == "schedule":
-        writes(talk, fires(text, now))
-    with _in_its_window(row):
+        writes(talk, fires(text, datetime.now(tz=UTC)))
+    ran = _hooked(row, text)
+    if joins:
+        writes(talk, waits(text, ran), leaves(text, ran), taken_in(text, by, ran))
+    else:
+        writes(talk, started(text, by, ran))
+
+
+def _hooked(row: FleetAgent, text: str) -> datetime:
+    """``row``'s agent hands ``text`` to its prompt hook, and when that ran: a test's prompts
+    come milliseconds apart, and are known by it (``claude_box``)."""
+    came = []
+
+    def kept(*args: object, **more: object) -> None:
+        came.append(args[2])
+        real(*args, **more)  # type: ignore[arg-type]
+
+    real, talk = managers.prompt_came, _talk(row)
+    with _in_its_window(row), pytest.MonkeyPatch.context() as inside:
+        inside.setattr(managers, "prompt_came", kept)
         hooks.prompt_submitted(text, row.cwd, session_id=row.session_id, transcript_path=str(talk))
-    writes(talk, (taken_in if joins else started)(text, by, now))
+    [ran] = came
+    assert isinstance(ran, datetime)
+    return ran
 
 
 def _says(text: str) -> dict[str, object]:
@@ -356,12 +377,16 @@ def test_the_phones_tell_is_its_holders(pair: Pair) -> None:
 
 
 def _doctor(pair: Pair) -> str:
-    """The Doctor view's Ask manager: a person pressed it, rlx wrote it."""
+    ask_docs(pair.project, "docs")
+    return _typed_into(pair, pair.docs)
+
+
+def ask_docs(project: ProjectInfo, label: str) -> None:
+    """The Doctor view's Ask manager, of ``label``: a person pressed it, rlx wrote it."""
     check = DoctorCheck(
         name="hooks", status=CheckStatus.warn, detail="old", fix="rlx refresh-hooks"
     )
-    fleet_service.tell(pair.project, "docs", ask_text(check))
-    return _typed_into(pair, pair.docs)
+    fleet_service.tell(project, label, ask_text(check))
 
 
 def _persona(pair: Pair) -> str:
@@ -542,8 +567,9 @@ def test_what_a_person_writes_into_a_running_turn_makes_it_theirs(pair: Pair) ->
     assert _may(pair.docs)
 
 
-def test_no_more_is_kept_than_it_takes(pair: Pair) -> None:
-    """An agent no person writes to costs a read, and a talk that goes on no more than so much."""
+def test_no_more_is_kept_than_it_takes(pair: Pair, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An agent no person writes to costs a read, and a talk that goes on no more than so much:
+    what they wrote last. What came since, its turns' rows say."""
 
     def kept() -> str | None:
         with store_session() as store:
@@ -558,7 +584,14 @@ def test_no_more_is_kept_than_it_takes(pair: Pair) -> None:
     assert len(kept() or "") < 4000
     for _ in range(2):
         _submits(pair.docs, NOTICE, "notice", joins=True)
-    assert kept() is None and not _may(pair.docs)
+    was = kept()
+    assert was is not None and len(was) < 200 and _may(pair.docs)
+    _submits(pair.docs, NOTICE, "notice", joins=True)
+    assert kept() == was
+    monkeypatch.setattr(managers, "_TURNS_READ", 20)
+    assert not _may(pair.docs), "too long ago to know that it is their turn still"
+    _submits(pair.docs, ASKED)
+    assert _may(pair.docs)
 
 
 def test_a_turn_that_was_not_recorded_is_no_persons(
@@ -586,6 +619,10 @@ def test_the_next_turn_is_no_persons_any_more(pair: Pair) -> None:
 
 @pytest.fixture
 def captain(pair: Pair) -> FleetAgent:
+    return captain_up(pair.tmux)
+
+
+def captain_up(tmux: FakeTmux) -> FleetAgent:
     """The captain, running, and its Actions called from its own window."""
     home = captain_state.home_project()
     brain.brain_dir().mkdir(parents=True, exist_ok=True)
@@ -594,8 +631,8 @@ def captain(pair: Pair) -> FleetAgent:
     ).agent
     with _in_its_window(row):
         team_service.hook_session_start(row.session_id or "", row.cwd, "startup")
-    _at_rest(row, pair.tmux)
-    pair.tmux.typed.clear()
+    _at_rest(row, tmux)
+    tmux.typed.clear()
     return row
 
 

@@ -55,7 +55,7 @@ import json
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -258,7 +258,8 @@ def _prompt_line(raw: bytes) -> PromptLine | None:
     if record is None or record.get("type") != PROMPT or not _main(record):
         return None
     theirs = _origin(record).get("kind") not in _SCHEDULES
-    return PromptLine(record_time(record), _texts(record.get("input")), Prompted(theirs, True))
+    words = _texts(record.get("input"))
+    return PromptLine(record_time(record), "begins", words, by_a_person=theirs)
 
 
 def _main(record: Mapping[str, Any]) -> bool:
@@ -507,14 +508,18 @@ class KimiTranscript:
     def activity_since(self, file: Path, offset: int) -> bool:
         return _turn_begun(file, offset)
 
-    def who_typed(
-        self, file: Path | None, said: Callable[[str], bool], at: datetime, size: int | None
-    ) -> Prompted:
+    def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
         """A person, unless the journal says that its schedule wrote the prompt (``cron_job``,
         ``cron_missed``: read from 2.9.0's code, not measured, so nothing else is held against
         a prompt, nor a journal that cannot be read)."""
-        asked = asked_at(file, size, at, said, _prompt_line) if file is not None else None
-        return (asked.prompted if asked is not None else None) or Prompted(True)
+        near = timedelta(seconds=20)  # nobody has measured how far its times are apart
+        asked = None
+        if file is not None:
+            asked = asked_at(file, size, at, _prompt_line, before=near, after=near)
+        its = asked.prompted if asked is not None else None
+        if its is None:
+            return Prompted(True)
+        return Prompted(its.by_a_person is not False, its.opened_a_turn)
 
     def turns(self, file: Path, state: str | None, day_of: Callable[[str], str]) -> TurnsScan:
         from aisquare.core.agent_adapters import kimi_usage

@@ -1,7 +1,7 @@
 """Whether a person typed a prompt that reads as typed (MM1): an agent's own schedule starts a
 turn with the same words, and only its transcript tells the two apart. The record shapes are
-Claude Code 2.1.358's, measured on a one-time schedule, and Kimi Code 2.9.0's, read from its
-code; the words are made up."""
+Claude Code 2.1.358's, measured, and Kimi Code 2.9.0's, read from its code; the words are made up.
+A prompt is found by its hook's time: nothing of its words is kept."""
 
 from __future__ import annotations
 
@@ -15,7 +15,19 @@ import pytest
 
 from aisquare.core.agent_adapters import adapters, get_adapter
 from aisquare.core.agent_adapters.transcripts import Prompted
-from tests.claude_talk import By, fires, stamp, started, taken_in
+from aisquare.core.agent_adapters.types import AgentTranscript
+from tests.claude_talk import (
+    By,
+    ends,
+    fires,
+    leaves,
+    next_up,
+    stamp,
+    started,
+    taken_back,
+    taken_in,
+    waits,
+)
 
 TEXT = "Look whether the build is green."
 AT = datetime(2026, 12, 25, 4, 43, 0, 600_000, tzinfo=UTC)
@@ -62,9 +74,13 @@ def _asked(
 
 
 def _ask(file: Path | None, agent: str, size: int | None) -> Prompted:
+    return reader_of(agent).who_typed(file, AT, size)
+
+
+def reader_of(agent: str) -> AgentTranscript:
     reader = get_adapter(agent).transcript_reader
     assert reader is not None
-    return reader.who_typed(file, lambda text: text == TEXT, AT, size)
+    return reader
 
 
 # --- Claude Code -------------------------------------------------------------------------------
@@ -94,27 +110,33 @@ def test_claude_code_says_who_started_a_turn(
     ("by", "theirs"), [("typed", True), ("older", True), ("peer", False), ("notice", False)]
 )
 def test_what_a_running_turn_takes_in_opens_none(by: By, theirs: bool, tmp_path: Path) -> None:
-    for after in (-0.2, -42):  # it bears the time it was sent, and may have waited for a while
-        taken = taken_in(TEXT, by, _at(after))
-        for before, later in (([], [taken]), ([taken], [])):
-            found = _asked(tmp_path, CLAUDE, before, later)
-            assert (found.by_a_person, found.opened_a_turn) == (theirs, False)
+    """It bears the time it was sent, and may have waited for a while. A person's hook runs as
+    they send it, a notice's as the turn takes it."""
+    hook = 0.0 if theirs else 42.0
+    in_order = [waits(TEXT, _at(0.1 - hook)), _says("Looking.", 20 - hook)]
+    taken = taken_in(TEXT, by, _at(-0.4 - hook))
+    read = _at(42.1 - hook)
+    found = _asked(tmp_path, CLAUDE, [], [*in_order, leaves(TEXT, read), taken])
+    assert found == Prompted(theirs, False, read)
+    alone = _asked(tmp_path, CLAUDE, [], [taken_in(TEXT, by, _at(-0.4))])
+    assert (alone.by_a_person, alone.opened_a_turn) == (theirs, False)
 
 
 def test_an_older_claude_code_that_does_not_say_counts_as_typed(tmp_path: Path) -> None:
     plain = _user(TEXT)
     assert _asked(tmp_path, CLAUDE, [], [plain]).by_a_person is True
     assert _asked(tmp_path, CLAUDE, [_fires()], [plain]).by_a_person is False
-    assert _asked(tmp_path, CLAUDE, [_fires()], []).by_a_person is False
+    assert _asked(tmp_path, CLAUDE, [_fires()], []).by_a_person is None
 
 
 def test_one_that_is_not_in_it_cannot_be_told(tmp_path: Path) -> None:
     """More was written since than is read, or the file is another by now."""
     assert _asked(tmp_path, CLAUDE, [], [_says("Hello.", 1)]).by_a_person is None
+    assert _asked(tmp_path, CLAUDE, [], [_typed(after=7)]).by_a_person is None, "sent later"
     file = tmp_path / "long.jsonl"
     with file.open("w", encoding="utf-8") as handle:
         handle.write(json.dumps(_scheduled()) + "\n")
-        handle.writelines([json.dumps(_says("x" * 1000, 9)) + "\n"] * 1_000)
+        handle.writelines([json.dumps(_says("x" * 1000, 9)) + "\n"] * 40_000)
     assert _ask(file, CLAUDE, None).by_a_person is None
     assert _ask(file, CLAUDE, 0).by_a_person is False
 
@@ -126,7 +148,7 @@ def test_only_a_schedule_that_fired_just_now_with_those_words(tmp_path: Path) ->
     assert _asked(tmp_path, CLAUDE, [long_ago], [plain]).by_a_person is True
 
 
-def test_the_same_words_are_told_apart_by_their_place(tmp_path: Path) -> None:
+def test_the_same_words_are_told_apart_by_their_time(tmp_path: Path) -> None:
     """A loop's words, typed by a person between two of its runs, and the other way round."""
     before, after = [_fires(after=-300), _scheduled(after=-300)], [_fires(after=300)]
     mine = _asked(tmp_path, CLAUDE, before, [_typed(), *after, _scheduled(after=300)])
@@ -135,14 +157,85 @@ def test_the_same_words_are_told_apart_by_their_place(tmp_path: Path) -> None:
     assert its.by_a_person is False
 
 
-def test_a_prompt_written_down_in_other_words_is_found_by_its_time(tmp_path: Path) -> None:
+def test_two_at_the_same_moment_cannot_be_told_apart(tmp_path: Path) -> None:
+    """The person's line, and the loop's half a second after it, which waits."""
+    loops = [waits("Go on.", _at(0.1)), _fires("Go on.", 0.1)]
+    both = [_typed(after=-0.4), *loops, ends(_at(9)), next_up(_at(9)), _scheduled("Go on.", 0.2)]
+    assert _asked(tmp_path, CLAUDE, [], both) == Prompted(None)
+    notice = [_typed(after=-0.4), waits("<task-notification>x</task-notification>", _at(0.1))]
+    assert _asked(tmp_path, CLAUDE, [], notice).by_a_person is True, "its hook has not run"
+
+
+def test_whatever_it_is_written_down_as_it_is_found_by_its_time(tmp_path: Path) -> None:
     """A slash command, a last run's added line, and one whose picture makes it too long a line."""
     command = "<command-name>/check</command-name>\n<command-args>the build</command-args>"
     assert _asked(tmp_path, CLAUDE, [], [_typed(command)]).by_a_person is True
     assert _asked(tmp_path, CLAUDE, [], [_scheduled(f"{TEXT} Last run.")]).by_a_person is False
-    picture = [{"type": "image", "source": {"data": "x" * 400_000}}]
-    assert _asked(tmp_path, CLAUDE, [], [_typed(picture)]).by_a_person is True
-    assert _asked(tmp_path, CLAUDE, [], [_scheduled(picture)]).by_a_person is False
+    older = [_user(f"{TEXT} Last run.")]
+    assert _asked(tmp_path, CLAUDE, [_fires()], older).by_a_person is False
+    assert _asked(tmp_path, CLAUDE, [], [_typed(PICTURE)]).by_a_person is True
+    assert _asked(tmp_path, CLAUDE, [], [_scheduled(PICTURE)]).by_a_person is False
+
+
+# --- one that was sent while a turn ran
+
+
+PICTURE = [{"type": "image", "source": {"data": "x" * 400_000}}]
+
+
+@pytest.mark.parametrize("waited", [0.4, 45.0, 334.0, 1785.0])
+@pytest.mark.parametrize("words", [TEXT, None], ids=["its words", "no words"])
+def test_one_that_began_the_next_turn_counts_from_then(
+    waited: float, words: str | None, tmp_path: Path
+) -> None:
+    """Its hook ran as it was sent, and its record is dated as it was handed over: 334 seconds
+    later, on 9 December."""
+    read = _at(waited)
+    after = [
+        waits(words, _at(0.08)),
+        *[_says("Still at it.", waited / 2)] * 3,
+        waits("<task-notification>built</task-notification>", _at(waited / 2)),
+        next_up(read),
+        ends(_at(waited - 0.01)),
+        started(TEXT, "queued", read),
+        _says("I will.", waited + 3),
+    ]
+    assert _asked(tmp_path, CLAUDE, [_typed("Before.", -30)], after) == Prompted(True, True, read)
+    turn = started(PICTURE, "queued", read)
+    after[-2] = turn
+    assert _asked(tmp_path, CLAUDE, [], after) == Prompted(True, True, read), "a long line"
+
+
+def test_one_that_waits_is_said_to_wait(tmp_path: Path) -> None:
+    """Also behind another, and however much the running turn has written since."""
+    first, then = waits("Another.", _at(-3)), waits(TEXT, _at(0.08))
+    assert _asked(tmp_path, CLAUDE, [first], [then]) == Prompted(None, waits=True)
+    long = [_says("x" * 1000, 60)] * 9_000
+    assert _asked(tmp_path, CLAUDE, [first], [then, *long]).waits
+    handed = [next_up(_at(70)), started("Another.", "queued", _at(70))]
+    assert _asked(tmp_path, CLAUDE, [first], [then, *long, *handed]).waits, "the other's turn"
+    its = [next_up(_at(80)), started(TEXT, "queued", _at(80))]
+    found = _asked(tmp_path, CLAUDE, [first], [then, *long, *handed, *its])
+    assert found == Prompted(True, True, _at(80))
+
+
+def test_one_whose_wait_is_not_written_down_cannot_be_told(tmp_path: Path) -> None:
+    """The turn that another's message began, handed over as this one was sent."""
+    handed = [next_up(_at(-0.3)), started("Another.", "queued", _at(-0.3))]
+    assert _asked(tmp_path, CLAUDE, [], handed) == Prompted(None)
+
+
+def test_one_that_was_taken_back_was_not_read(tmp_path: Path) -> None:
+    after = [waits(TEXT, _at(0.08)), taken_back(TEXT, _at(5)), _says("Done.", 9)]
+    found = _asked(tmp_path, CLAUDE, [], after)
+    assert found.is_unread and found.by_a_person is None and found.read_at is None
+
+
+def test_one_written_down_a_moment_ago_may_stand_before_its_place(tmp_path: Path) -> None:
+    """An agent that writes a prompt before its hook has passed. Not one some seconds older,
+    where this one is not written down yet."""
+    assert _asked(tmp_path, CLAUDE, [_typed(after=-0.4)], []).by_a_person is True
+    assert _asked(tmp_path, CLAUDE, [_typed(after=-3)], []) == Prompted(None)
 
 
 def test_what_claude_code_writes_for_itself_is_no_prompt(tmp_path: Path) -> None:
@@ -193,6 +286,9 @@ def test_a_long_talk_is_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     read = _bytes_read(monkeypatch)
     assert _ask(file, CLAUDE, 30_000_001).by_a_person is False
     assert sum(read) < 2_000_000
+    read.clear()
+    assert reader_of(CLAUDE).who_typed(file, _at(-900), 30_000_001) == Prompted(None)
+    assert sum(read) < 10_000_000, "one that is not in it"
 
 
 def _bytes_read(monkeypatch: pytest.MonkeyPatch) -> list[int]:
@@ -266,5 +362,5 @@ def test_every_agent_with_a_reader_answers() -> None:
     asked = [one.transcript_reader for one in adapters() if one.transcript_reader is not None]
     assert len(asked) >= 3
     for reader in asked:
-        found = reader.who_typed(Path("/nonexistent/talk.jsonl"), lambda text: True, AT, 5)
+        found = reader.who_typed(Path("/nonexistent/talk.jsonl"), AT, 5)
         assert found.by_a_person in (True, None)

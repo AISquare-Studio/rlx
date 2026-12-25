@@ -316,9 +316,7 @@ class CodexTranscript:
         """A turn opened or at work after ``offset`` (:func:`_turn_begun`)."""
         return _turn_begun(file, offset)
 
-    def who_typed(
-        self, file: Path | None, said: Callable[[str], bool], at: datetime, size: int | None
-    ) -> Prompted:
+    def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
         """A person: Codex has no schedule of its own that starts a turn, and its rollout says
         nothing of who did."""
         return Prompted(True)

@@ -1690,18 +1690,17 @@ class AgentTranscript(Protocol):
         quiet-point compaction's acknowledgement for an agent whose compaction fires no hook."""
         ...
 
-    def who_typed(
-        self, file: Path | None, said: Callable[[str], bool], at: datetime, size: int | None
-    ) -> Prompted:
-        """Whether a person typed the prompt whose hook ran at ``at``, and whether it began a
-        turn (:class:`~aisquare.core.agent_adapters.transcripts.Prompted`), for one that no
-        write of aisquare's accounts for: the agent's own schedule starts a turn with the same
-        words, and its hook is not told. ``said`` knows the prompt's words, ``file`` is the
-        session's transcript, ``size`` bytes long as that hook ran (either may be unknown).
-        Asked once the prompt matters, never in its hook: an agent may write it down only
-        after that has passed. An agent that does not write it down says a person did; one that
-        does, and whose file does not say, says that it cannot be told. Reads little of a long
-        file (``transcripts.asked_at``). Never raises."""
+    def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
+        """Whether a person typed the prompt whose hook ran at ``at``, whether it began a turn,
+        and when the agent read it, or that it has not yet
+        (:class:`~aisquare.core.agent_adapters.transcripts.Prompted`): the agent's own schedule
+        starts a turn as a person does, its hook is not told, and it runs as a message is sent,
+        however long that waits. ``file`` is the session's transcript, ``size`` bytes long as
+        that hook ran (either may be unknown). The prompt is known by its time alone: aisquare
+        keeps nothing of its words. Asked once the prompt matters, never in its hook: an agent
+        may write it down only after that has passed. An agent that does not write it down says a
+        person did; one that does, and whose file does not say, says that it cannot be told.
+        Reads little of a long file (``transcripts.asked_at``). Never raises."""
         ...
 
     def reply_since(self, file: Path, since: datetime | None) -> str | None:
