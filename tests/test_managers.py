@@ -379,6 +379,7 @@ def test_an_exit_is_its_managers_once_its_row_has_ended(two: ProjectInfo) -> Non
         ({"manager": PROJECT_BOARD, "to_role": "docs"}, True, False),
         ({"manager": PROJECT_BOARD, "to_role": "manager"}, False, True),
         ({"manager": PROJECT_BOARD, "to_role": "managers"}, True, True),
+        ({"manager": None, "to_role": "docs"}, True, None),
         (
             {"manager": PROJECT_BOARD, "to_role": "managers", "meta": managers.for_these(["docs"])},
             True,
