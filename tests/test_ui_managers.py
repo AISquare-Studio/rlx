@@ -31,7 +31,14 @@ from aisquare.cli.ui.manager_dialogs import (
     StopManagerScreen,
     suggested_name,
 )
-from aisquare.cli.ui.managers import PROJECT_BOARD, RAIL_CELLS, ManagerSeat, agents_of, arranged
+from aisquare.cli.ui.managers import (
+    PROJECT_BOARD,
+    RAIL_CELLS,
+    ManagerSeat,
+    agents_of,
+    arranged,
+    seats_of,
+)
 from aisquare.cli.ui.sidebar import (
     AgentRow,
     AgentSelected,
@@ -381,7 +388,7 @@ def test_carry_on_is_in_the_bar_while_a_manager_wraps_up_and_only_then(
     asked: list[tuple[str, str]] = []
     wraps = {"docs": False}
 
-    def seats_of(boards: Sequence[ManagerBoard]) -> tuple[ManagerSeat, ...]:
+    def seats_of(boards: Sequence[ManagerBoard], _rows: object) -> tuple[ManagerSeat, ...]:
         return tuple(
             ManagerSeat(b.name, b.name, b.work or "", wrapping_up=wraps.get(b.name, False))
             for b in boards
@@ -828,6 +835,47 @@ def test_one_that_wraps_up_already_is_offered_stop_now_alone() -> None:
     assert answers(screen, act) == ["stop-now"]
 
 
+def test_one_that_has_stopped_and_left_its_agents_is_offered_stop_now_alone() -> None:
+    async def act(pilot: Pilot[None]) -> None:
+        screen = pilot.app.screen
+        words = " ".join(str(each.render()) for each in screen.query(Static) if each.display)
+        assert "It has 2 agents running and 1 open task. It has stopped itself." in words
+        assert "Its agents stop now. Their conversations are kept" in words
+        assert not screen.query("#stop-wrap-up")
+        await pilot.click("#stop-now")
+
+    leaves = fleet_service.Leaves(("coder-1", "coder-2"), tasks=1, wrapping=True, stopped=True)
+    assert answers(StopManagerScreen("docs", leaves), act) == ["stop-now"]
+
+
+@pytest.mark.parametrize(
+    ("row", "board", "said"),
+    [
+        ("your answer", "#14", "wrapping up, waits for your answer"),
+        ("", "#14", "wrapping up"),
+        (None, "#14", "wrapping up, waits for #14"),
+        (None, None, "wrapping up"),
+    ],
+    ids=["its row", "nothing any more", "no row", "neither"],
+)
+def test_what_it_waits_for_is_its_rows_word_and_else_its_boards(
+    row: str | None, board: str | None, said: str
+) -> None:
+    """The row is asked for each frame; the board has what the last look found."""
+    now = datetime.now(tz=UTC)
+    boards = [
+        ManagerBoard(project_id=PID, name="docs", board_id=PID, added_at=now),
+        ManagerBoard(project_id=PID, name="web", board_id=PID, added_at=now),
+    ]
+    boards[0] = boards[0].model_copy(update={"wrapping_since": now, "wrapping_waits": board})
+    rows = [
+        each.model_copy(update={"wrapping": row}) if each.agent.label == "docs" else each
+        for each in two()
+    ]
+    docs, web = seats_of(boards, rows)
+    assert (docs.wraps, web.wraps) == (said, None)
+
+
 @pytest.mark.usefixtures("shop")
 @pytest.mark.parametrize("size", [(160, 48), (80, 24)])
 def test_one_that_wraps_up_says_what_it_waits_for_in_its_bar_and_on_the_shared_board(
@@ -837,7 +885,7 @@ def test_one_that_wraps_up_says_what_it_waits_for_in_its_bar_and_on_the_shared_b
     words before it."""
     wait = "waits for your answer"
 
-    def seats_of(boards: Sequence[ManagerBoard]) -> tuple[ManagerSeat, ...]:
+    def seats_of(boards: Sequence[ManagerBoard], _rows: object) -> tuple[ManagerSeat, ...]:
         waits = {"docs": wait}
         return tuple(
             ManagerSeat(b.name, b.name, b.work or "", b.name in waits, waits.get(b.name, ""))
@@ -948,11 +996,59 @@ def test_wrap_up_and_carry_on_from_the_bar(monkeypatch: pytest.MonkeyPatch, asks
         assert isinstance(view, ManagerView)
         carry_on = view.query_one("#manager-carry-on", Button)
         await until(pilot, lambda: carry_on.display)
+        assert view.seat.wraps == "wrapping up, waits for #1", "the open task on its board"
         await pilot.pause(0.5)
         await pilot.click("#manager-carry-on")
         await until(pilot, lambda: wrapping() == [])
         await until(pilot, lambda: "docs carries on" in said(app))
         await until(pilot, lambda: not carry_on.display)
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_carry_on_that_came_too_late_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The core's own answer once rlx has begun to quit it: no word that it carries on."""
+    in_store([row for row in two() if row.agent.manager])
+    set_wraps = [ManagerSeat("docs", "docs", "the guides", wrapping_up=True), *SEATS[1:]]
+    monkeypatch.setattr(wrap_up_service, "quits", lambda _store, _session: True)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        await pilot.click("#manager-carry-on")
+        await until(pilot, lambda: any("too late" in each for each in said(app)))
+        late = next(note for note in app._notifications if "too late" in note.message)
+        assert late.title == "docs does not carry on"
+        assert "docs had finished, and has quit" in late.message
+        assert "docs carries on" not in said(app)
+
+    run(go, seats=set_wraps)
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize(
+    ("ended", "words"),
+    [(("coder-pages", "tester-links"), "✓ stopped 2 agents of docs"), ((), None)],
+    ids=["its agents", "none"],
+)
+def test_stop_now_on_one_that_had_stopped_says_what_it_stopped(
+    monkeypatch: pytest.MonkeyPatch, ended: tuple[str, ...], words: str | None
+) -> None:
+    rows = {row.agent.label: row.agent for row in two()}
+    in_store(two())
+    failed = () if ended else (("coder-pages", "tmux is away"),)
+
+    def stop(project: ProjectInfo, name: str) -> fleet_service.StoppedManager:
+        receipts = tuple(fleet_service.StopReceipt(rows[each], []) for each in ended)
+        return fleet_service.StoppedManager(receipts, failed)
+
+    monkeypatch.setattr(fleet_service, "stop_manager", stop)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await press_stop(pilot, "docs", StopManagerScreen)
+        await pilot.click("#stop-now")
+        await until(pilot, lambda: (words or "tmux is away") in said(app))
+        assert not any(each.startswith("✓ stopped docs") for each in said(app))
 
     run(go)
 

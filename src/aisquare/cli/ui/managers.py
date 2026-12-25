@@ -82,12 +82,30 @@ def manager_id_of(agent: FleetAgent) -> str | None:
     return agent.manager
 
 
-def seats_of(boards: Iterable[ManagerBoard]) -> tuple[ManagerSeat, ...]:
-    """The seats of a project's open manager boards, in their order."""
-    return tuple(
-        ManagerSeat(board.name, board.name, board.work or "", board.wrapping_since is not None)
-        for board in boards
-    )
+def seats_of(
+    boards: Iterable[ManagerBoard], rows: Iterable[FleetAgentStatus] = ()
+) -> tuple[ManagerSeat, ...]:
+    """The seats of a project's open manager boards, in their order. What one that wraps up
+    waits for is as its row of ``rows`` says it, asked for that listing; with no row, as its
+    board kept it at the last look."""
+    asked = {
+        row.agent.label: row.wrapping
+        for row in rows
+        if row.agent.is_manager and row.wrapping is not None
+    }
+    seats = []
+    for board in boards:
+        waits = asked.get(board.name, board.wrapping_waits)
+        seats.append(
+            ManagerSeat(
+                board.name,
+                board.name,
+                board.work or "",
+                wrapping_up=board.wrapping_since is not None,
+                waits=f"waits for {waits}" if waits else "",
+            )
+        )
+    return tuple(seats)
 
 
 def grouped(seats: Sequence[ManagerSeat]) -> bool:

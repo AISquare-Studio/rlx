@@ -923,9 +923,8 @@ def _read_fleet(
             tend = nudges and fleet_service.tend_due(store)
             # Which are fleet-paused, for their Resume (one read of the signals, any board).
             fleet_paused = fleet_service.fleet_paused_projects(store, projects)
-            managers = {  # one read more, of an empty table, where no project has several
-                each: seats_of(store.manager_boards(each))
-                for each in store.projects_with_several_managers()
+            boards = {  # one read more, of an empty table, where no project has several
+                each: store.manager_boards(each) for each in store.projects_with_several_managers()
             }
             # The header's count: `fleet capacity`'s figure, from the rows, not the cards, which
             # leave out a folded group's members, hidden directories and forgotten projects.
@@ -946,6 +945,7 @@ def _read_fleet(
     # A folded project is no key: not read is not "no agents" (`group_header_text`, and
     # `_feed_open_views`, which leaves a view of one as it is).
     agents = {p.id: many.agents.get(p.id, []) for p in projects if p.id not in folded}
+    managers = {each: seats_of(opened, agents.get(each, ())) for each, opened in boards.items()}
     notices: dict[str, str] = {}
     for project_id, failure in many.errors.items():
         if project_id in folded:
@@ -4010,7 +4010,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         doing: str | None = None,
     ) -> None:
         """``ask`` the service in the thread worker ``worker``, which Update and Quit wait for
-        by that name, ``then`` say what it answered. A refusal is a warning titled ``refused``;
+        by that name, ``then`` say what it answered. A refusal is a warning titled ``refused``,
+        and the frame is read again: one that came too late says that a manager has gone;
         ``doing`` is on screen for as long as it takes."""
         toast = Notification(doing, timeout=STOPPING_TOAST_CAP) if doing is not None else None
         if toast is not None:
@@ -4032,6 +4033,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
             why = refusal(event.worker.error)
             self.notify(why, title=asked.refused, severity="warning", timeout=10, markup=False)
+            self.refresh_data()
 
     def on_carry_on(self, event: CarryOn) -> None:
         """*Carry on* in the bar of a manager that wraps up: its wrap-up is taken back."""
@@ -4082,9 +4084,16 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 self.notify(
                     why, title=f"{label} not stopped", severity="warning", timeout=10, markup=False
                 )
-            agents = len(answer.receipts) - 1
-            said = f"✓ stopped {name}" + (f" and {counted(agents, 'agent')}" if agents else "")
-            self.stop_finished(answer.receipts[0].agent, said=said)
+            ended = [receipt.agent for receipt in answer.receipts]
+            itself = next((agent for agent in ended if agent.is_manager), None)
+            if not ended:
+                self.refresh_data()
+            elif itself is None:  # it had stopped before, and they ran on
+                said = f"✓ stopped {counted(len(ended), 'agent')} of {name}"
+                self.stop_finished(ended[0], said=said)
+            else:
+                agents = f" and {counted(len(ended) - 1, 'agent')}" if ended[1:] else ""
+                self.stop_finished(itself, said=f"✓ stopped {name}{agents}")
 
         self._of_a_manager(
             MANAGER_WORKER,

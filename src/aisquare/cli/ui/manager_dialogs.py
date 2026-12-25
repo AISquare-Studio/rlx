@@ -346,7 +346,7 @@ def counted(count: int, one: str) -> str:
 
 class StopManagerScreen(ModalScreen[StopChoice | None]):
     """Stop, on a manager with agents running or open tasks: *Wrap up*, or *Stop now*; for one
-    that wraps up already, *Stop now* alone."""
+    that wraps up already, or has stopped and left its agents running, *Stop now* alone."""
 
     DEFAULT_CSS = """
     StopManagerScreen { align: center middle; }
@@ -369,7 +369,24 @@ class StopManagerScreen(ModalScreen[StopChoice | None]):
         self.waits = waits
         self.agents = len(leaves.agents)
         self.tasks = leaves.tasks
-        self.wrapping = leaves.wrapping
+        self.wrapping = leaves.wrapping and not leaves.stopped
+        self.stopped = leaves.stopped
+
+    def _stands(self) -> str:
+        """How it is with the manager, after what it has."""
+        if self.stopped:
+            return "It has stopped itself."
+        if not self.wrapping:
+            return "The other managers carry on either way."
+        waits = f" It {self.waits}." if self.waits else ""
+        return f"It is wrapping up, and quits by itself when it has finished.{waits}"
+
+    def _stop_now_means(self) -> str:
+        kept = "stop now. Their conversations are kept, so you can resume them"
+        means = "It stops now. Its conversation is kept, so you can resume it"
+        if self.agents:
+            means = f"Its agents {kept}" if self.stopped else f"It and its agents {kept}"
+        return means + (", and its open tasks stay on its board." if self.tasks else ".")
 
     def compose(self) -> ComposeResult:
         head = Text("Stop ")
@@ -377,19 +394,14 @@ class StopManagerScreen(ModalScreen[StopChoice | None]):
         head.append("?\n")
         head.append(
             f"It has {counted(self.agents, 'agent')} running and "
-            f"{counted(self.tasks, 'open task')}. "
-            + (
-                "It is wrapping up, and quits by itself when it has finished."
-                + (f" It {self.waits}." if self.waits else "")
-                if self.wrapping
-                else "The other managers carry on either way."
-            ),
+            f"{counted(self.tasks, 'open task')}. {self._stands()}",
             style="dim",
         )
+        may_wrap_up = not (self.wrapping or self.stopped)
         with Vertical():
             yield Static(head, id="stop-manager-head")
             with Horizontal(classes="stop-choice") as wrap_up:
-                wrap_up.display = not self.wrapping
+                wrap_up.display = may_wrap_up
                 yield Label("Wrap up", classes="stop-name")
                 yield Static(
                     "It finishes what it has, then closes its agents, its tasks and its board, "
@@ -398,18 +410,9 @@ class StopManagerScreen(ModalScreen[StopChoice | None]):
                 )
             with Horizontal(classes="stop-choice"):
                 yield Label("Stop now", classes="stop-name")
-                yield Static(
-                    (
-                        "It and its agents stop now. Their conversations are kept, so you can "
-                        "resume them"
-                        if self.agents
-                        else "It stops now. Its conversation is kept, so you can resume it"
-                    )
-                    + (", and its open tasks stay on its board." if self.tasks else "."),
-                    classes="stop-means",
-                )
+                yield Static(self._stop_now_means(), classes="stop-means")
             with Horizontal(id="stop-manager-buttons"):
-                if not self.wrapping:
+                if may_wrap_up:
                     yield Button("Wrap up", id="stop-wrap-up", variant="primary")
                 yield Button("Stop now", id="stop-now", variant="warning")
                 yield Button("Cancel", id="stop-manager-cancel")
