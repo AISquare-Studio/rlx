@@ -298,9 +298,10 @@ def test_a_word_among_its_arguments_does_not_make_rlxs_line_theirs(
     assert args[1] in line
     _submits(api, line)
     assert not _may(api)
-    _submits(api, args[1])
-    assert _may(api), "typed, it is a person's answer"
-    assert _recorded(api) == "human:typed", "and no prompt that it was started with"
+    for word in args:
+        _submits(api, word)
+        assert _may(api), "typed, it is a person's answer"
+        assert _recorded(api) == "human:typed", "and no prompt that it was started with"
 
 
 def test_only_the_whole_of_what_they_wrote_is_theirs() -> None:
@@ -558,6 +559,17 @@ def test_no_more_is_kept_than_it_takes(pair: Pair) -> None:
     for _ in range(2):
         _submits(pair.docs, NOTICE, "notice", joins=True)
     assert kept() is None and not _may(pair.docs)
+
+
+def test_a_turn_that_was_not_recorded_is_no_persons(
+    pair: Pair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing says then whether it runs still."""
+    _submits(pair.docs, _news(pair))
+    _stops(pair.docs)
+    monkeypatch.setattr(metrics_service, "open_turn", lambda metric: None)
+    _submits(pair.docs, ASKED)
+    assert not _may(pair.docs)
 
 
 def test_the_next_turn_is_no_persons_any_more(pair: Pair) -> None:
