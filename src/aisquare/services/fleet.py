@@ -7779,6 +7779,10 @@ def spawn(
         with prompt_origin.sent_by(_spawn_author(spawned_by)):
             prompt_file = delivery.write_prompt_file(agent_id, first)
         flags += [delivery.FIRST_PROMPT_FLAG, str(prompt_file)]
+    with prompt_origin.sent_by(_spawn_author(spawned_by)):
+        for word in agent_args:  # one may be its prompt, and a restart gives it that again
+            if " " in word.strip():
+                prompt_origin.mark_origin(word, prompt_origin.SPAWN)
     env = {
         orchestrator.FLEET_AGENT_ENV_VAR: agent_id,
         "AISQUARE_LAUNCH_ID": "",
@@ -8301,7 +8305,19 @@ def spawn(
             contextlib.suppress(Exception),
             store_session() as store,
         ):  # the agent runs all the same
-            managers.started_for(store, task, stored)
+            whose = managers.started_for(store, task, stored).manager
+            if stored.manager is not None and whose not in (
+                None, managers.PROJECT_BOARD, stored.manager,
+            ):  # fmt: skip
+                notes.append(
+                    f"task {f'#{task.number}' if task.number else task.id} went to {whose!r} at "
+                    f"the same moment: {stored.label} cannot claim it. Give it another task"
+                    + prog.shell_advice(
+                        f", or stop it: "
+                        f"`{project_service.fleet_command('stop', project, stored.label)}`",
+                        app=", or stop it",
+                    )
+                )
     if joining is not None and joining.board.split_from is not None:
         notes.append(_tell_the_split(project, joining, spawned_by))
     if several and stored.manager is None:

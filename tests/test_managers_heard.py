@@ -170,16 +170,18 @@ def test_a_start_leaves_a_task_another_manager_has_taken_meanwhile(pair: Pair) -
     task = _persons_task(pair)
     starts = managers.started_for
 
-    def late(store: ContextStore, read: TeamTask, agent: FleetAgent) -> None:
+    def late(store: ContextStore, read: TeamTask, agent: FleetAgent) -> TeamTask:
         with pair.monkeypatch.context() as its_own_window:
             its_own_window.setenv("AISQUARE_FLEET_AGENT", pair.coder.id)
             team_service.claim_task(task.id)
         assert _whose(task) == "manager"
-        starts(store, read, agent)
+        return starts(store, read, agent)
 
     pair.monkeypatch.setattr(managers, "started_for", late)
-    _in_window(pair, pair.docs, "fleet", "spawn", "coder", "--task", str(task.number))
+    said = _in_window(pair, pair.docs, "fleet", "spawn", "coder", "--task", str(task.number))
     assert _whose(task) == "manager"
+    assert f"#{task.number} went to 'manager' at the same moment" in said, said
+    assert "cannot claim it" in said and "`rlx fleet stop" in said, said
     pair.read_all()
     team_service.finish_task(task.id, session_ref=pair.coder.session_id)
     assert pair.nudged() == ["manager"]

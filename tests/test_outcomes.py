@@ -1653,6 +1653,39 @@ def test_a_marker_names_its_text_whitespace_folded_and_is_taken_once(as_human: N
     assert prompt_origin.origin_of_prompt("start on tsk_1") == "human:typed"
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["read these:\n1. a\n2. b\n3. c", "word " * 200, "a:\n\tb\n\tc\n\td", "cafe\u0301 " * 200],
+    ids=["lines", "long", "tabs", "accents"],
+)
+def test_a_tell_claude_code_folds_is_still_the_tell(text: str, as_human: None) -> None:
+    """It puts tags of its own around a long paste in the prompt it submits (PC1)."""
+    folded = f'<pasted_content id="9ece">\n{text.expandtabs(4)}\n</pasted_content id="9ece">'
+    assert prompt_origin.origin_of_prompt(folded) == "human:typed", "a person's own paste"
+    prompt_origin.mark_origin(text, prompt_origin.TELL, by=prompt_origin.AGENT)
+    assert prompt_origin.origin_of_prompt(folded) == "agent:tell"
+    assert prompt_origin.origin_of_prompt(folded) == "human:typed", "taken once"
+
+
+def test_what_is_a_persons_is_the_text_they_wrote_and_no_other(as_human: None) -> None:
+    """A door says so for its text; what rlx writes meanwhile is rlx's."""
+    with prompt_origin.persons_words("Drop it.", None, "  "):
+        prompt_origin.mark_origin("Drop  it.", prompt_origin.TELL, by=prompt_origin.AGENT)
+        prompt_origin.mark_origin("They say: Drop it.", prompt_origin.TELL)
+        prompt_origin.mark_origin("Your task: #4\n\nDrop it.", prompt_origin.SPAWN)
+        prompt_origin.mark_origin(prompt_origin.WAKE_TEXT, prompt_origin.WAKE)
+        prompt_origin.mark_origin("You are docs.", prompt_origin.SPAWN)
+    began = prompt_origin.began_by
+    assert began("Drop it.") == ("agent:tell", True)
+    assert began("They say: Drop it.") == ("human:tell", False)
+    assert began("Your task: #4\n\nDrop it.") == ("human:spawn", True)
+    assert began(prompt_origin.WAKE_TEXT) == ("agent:wake", False)
+    assert began("You are docs.") == ("human:spawn", False)
+    assert began("Drop it.") == ("human:typed", True), "typed"
+    assert began("") == began(None) == ("human:typed", False)
+    assert not prompt_origin.are_persons("Drop it."), "past the door"
+
+
 def test_a_marker_says_agent_inside_an_agent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CLAUDECODE", "1")
     prompt_origin.mark_origin("go", prompt_origin.TELL)

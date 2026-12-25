@@ -58,6 +58,7 @@ from textual.widgets import Button, Input, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.views.agent import AgentView
+from aisquare.core import prompt_origin
 from aisquare.models import FleetAgentStatus
 
 _log = logging.getLogger(__name__)
@@ -198,6 +199,8 @@ class MicScreen(ModalScreen[None]):
 def _send_whats_up() -> datetime:
     """Type the quick action through T2's one guarded door; on a worker (it may wait for a
     busy captain, and reads the pane)."""
+    # A press, whose words are rlx's: said first, so that the captain's hook finds it.
+    prompt_origin.mark_origin(WHAT_IS_UP, prompt_origin.TYPED, by=prompt_origin.HUMAN)
     return _send_line(WHAT_IS_UP)
 
 
