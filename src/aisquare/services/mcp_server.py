@@ -57,6 +57,7 @@ from aisquare.services import code as code_service
 from aisquare.services import mcp_host
 from aisquare.services import project as project_service
 from aisquare.services import team as team_service
+from aisquare.services.managers import NotYours
 from aisquare.services.team import ClaimLostError, DeliveryUnconfirmedError, TeamDisabledError
 
 if TYPE_CHECKING:
@@ -295,7 +296,7 @@ def _guard(fn: Any, *args: Any, **kwargs: Any) -> str:
         raise _tool_error(
             "error: the agent orchestrator is disabled on the host (AISQUARE_TEAM=0)"
         ) from exc
-    except (ClaimLostError, project_service.NotAdded) as exc:
+    except (ClaimLostError, NotYours, project_service.NotAdded) as exc:
         raise _tool_error(f"error: {exc}") from exc
     except BriefChangedError as exc:
         # A correction that lands while `task done` runs (the evidence gate): a RuntimeError,
@@ -436,6 +437,8 @@ def note_add(
         # The receipt names the board (project) that recorded the event, so a
         # remote agent can detect a write that landed somewhere unexpected.
         receipt = f"shared ({event.kind}) as event seq {event.seq} on board {event.project_id}"
+        unheard = team_service.unheard(event)
+        receipt += f"\n{unheard}" if unheard is not None else ""
         return receipt + (_woken(event.seq) if to_role else "")
 
     return _guard(run)

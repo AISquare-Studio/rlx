@@ -14,6 +14,7 @@ from rich.table import Table
 from aisquare.cli.common import AgentPath, fail, local_time
 from aisquare.cli.team import (
     STORE_ERRORS,
+    ManagerRef,
     SessionRef,
     _fail_team,
     delivery_fields,
@@ -28,8 +29,10 @@ from aisquare.core.state import get_state
 from aisquare.core.store import BriefChangedError
 from aisquare.models import TaskStatus, TeamTask
 from aisquare.services import briefs as briefs_service
+from aisquare.services import managers as managers_service
 from aisquare.services import store_broker
 from aisquare.services import team as team_service
+from aisquare.services.managers import PROJECT_BOARD
 from aisquare.services.team import ClaimLostError
 
 _STATUSES: tuple[str, ...] = get_args(TaskStatus)
@@ -148,6 +151,15 @@ def add(
             "changes route back here.",
         ),
     ] = None,
+    manager: Annotated[
+        str | None,
+        typer.Option(
+            "--manager",
+            help="In a project with several managers: whose board it goes on, or `project` for "
+            "the one they share. Default: its adder's; the project's for a person.",
+            metavar="NAME",
+        ),
+    ] = None,
     as_session: SessionRef = None,
 ) -> None:
     """Add a shared task. Re-adding an open task is safe — you get it back; re-adding a
@@ -183,9 +195,12 @@ def add(
             session_ref=as_session,
             project=project,
             origin=origin,
+            manager=manager,
         )
     except ValueError as exc:
         said = str(exc)
+        if said.startswith("--manager"):
+            fail(said, error="no_such_manager", ref=manager)
         delegation = said.startswith(("--project", "--origin"))
         fail(said, error="invalid_delegation" if delegation else "invalid_needs")
     except KeyError as exc:
@@ -217,6 +232,19 @@ def add(
             f"✓ {verb}: {team_service.task_label(task)} {task.title}"
             f"{note}{receipt_suffix(delivery)}"
         )
+        if created and task.manager == PROJECT_BOARD:
+            _say_how_to_hand_it_on(task)
+
+
+def _say_how_to_hand_it_on(task: TeamTask) -> None:
+    """A task on the project board is no manager's until one takes it or a person gives it."""
+    ref = task.number if task.number is not None else task.id
+    names = ", ".join(team_service.manager_names(task.project_id))
+    stdout_console().print(
+        f"  on the project board, no manager's yet: `{prog.word()} task move {ref} --to <name>` "
+        f"gives it to one ({names})",
+        markup=False,
+    )
 
 
 def _detail_from(path: Path) -> str:
@@ -261,13 +289,16 @@ def list_(
         str | None,
         typer.Option("--status", help=f"Filter: {_STATUS_HELP}."),
     ] = None,
+    manager: ManagerRef = None,
 ) -> None:
     """List the team's shared tasks."""
     if status is not None and status not in _STATUSES:
         raise typer.BadParameter(f"status must be one of: {_STATUS_HELP}")
     narrowed: TaskStatus | None = status  # type: ignore[assignment]
     try:
-        tasks = team_service.list_tasks(narrowed)
+        tasks = team_service.list_tasks(narrowed, manager=manager)
+    except ValueError as exc:
+        fail(str(exc), error="no_such_manager", ref=manager)
     except STORE_ERRORS as exc:
         _fail_team(exc)
     warn_board_scope(None)
@@ -281,6 +312,9 @@ def list_(
     table.add_column("#", no_wrap=True, justify="right")
     table.add_column("ID", no_wrap=True)
     table.add_column("STATUS", no_wrap=True)
+    several = managers_service.several_on(tasks[0].project_id)
+    if several:
+        table.add_column("MANAGER", no_wrap=True)
     table.add_column("CLAIMED BY", no_wrap=True)
     table.add_column("ROLE", no_wrap=True)
     table.add_column("TITLE")
@@ -289,6 +323,7 @@ def list_(
             f"#{task.number}" if task.number is not None else "",
             task.id,
             task.status,
+            *([managers_service.whose(task.manager)] if several else []),
             team_service.short_id(task.claimed_by) if task.claimed_by else "",
             task.role or "",
             task.title,
@@ -320,6 +355,8 @@ def show(ref: TaskRef, as_session: SessionRef = None) -> None:
     grid.add_row("id", task.id)
     grid.add_row("key", task.key)
     grid.add_row("status", task.status)
+    if task.manager is not None and managers_service.several_on(task.project_id):
+        grid.add_row("manager", managers_service.whose(task.manager))
     if task.needs:
         grid.add_row("needs", ", ".join(task.needs))
     if task.role:
@@ -509,6 +546,31 @@ def drop(ref: TaskRef, as_session: SessionRef = None) -> None:
     except STORE_ERRORS as exc:
         _fail_team(exc, ref)
     _emit_task(task, verb="dropped")
+
+
+@app.command("move")
+def move(
+    ref: TaskRef,
+    to: Annotated[
+        str,
+        typer.Option(
+            "--to",
+            help="The manager whose board it goes on, or `project` for the board they share.",
+            metavar="NAME",
+        ),
+    ],
+    as_session: SessionRef = None,
+) -> None:
+    """Put a task on another manager's board, in a project with several. The manager it goes to
+    is woken. A manager gives none to another: it moves its own to the project board, and takes
+    one from there."""
+    try:
+        task = team_service.move_task(ref, to=to, session_ref=as_session)
+    except STORE_ERRORS as exc:
+        _fail_team(exc, ref)
+    except ValueError as exc:
+        fail(str(exc), error="invalid_state", ref=ref)
+    _emit_task(task, verb=f"moved to {'the project board' if to == 'project' else to}")
 
 
 @app.command("release")

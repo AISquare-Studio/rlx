@@ -157,8 +157,8 @@ class StopAgentScreen(ConfirmActionScreen[FleetAgent | None]):
         return self.status.agent.label
 
     def is_manager(self) -> bool:
-        """The project's manager: ``spawn`` reserves this label for it (``MANAGER_LABEL``)."""
-        return self.label == fleet_service.MANAGER_LABEL
+        """A manager of the project, by its role (``FleetAgent.is_manager``)."""
+        return self.status.agent.is_manager
 
     def has_process(self) -> bool:
         """Whether there is a process to type the exit command into — ``ALIVE_STATES``, the

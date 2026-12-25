@@ -797,7 +797,7 @@ class BroughtBack:
 def _manager_last(kept: Sequence[Kept]) -> list[Kept]:
     """The team before its manager, as a resume brings them back: the manager's first line
     then names no teammate this is about to bring back."""
-    return sorted(kept, key=lambda k: k.label == fleet_service.MANAGER_LABEL)
+    return sorted(kept, key=lambda k: k.role == fleet_service.MANAGER_ROLE)
 
 
 def bring_back(kept: Sequence[Kept], *, on_step: Step | None = None) -> BroughtBack:

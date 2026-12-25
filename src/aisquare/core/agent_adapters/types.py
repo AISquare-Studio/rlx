@@ -23,7 +23,7 @@ from aisquare.core.places import PRESETS_IN_SETTINGS as PRESETS_IN_SETTINGS
 from aisquare.core.places import ROLES_IN_SETTINGS as ROLES_IN_SETTINGS
 
 if TYPE_CHECKING:
-    from aisquare.core.agent_adapters.transcripts import PendingTool, TranscriptTail
+    from aisquare.core.agent_adapters.transcripts import PendingTool, Prompted, TranscriptTail
     from aisquare.core.claude_accounts import FailedTurn, LimitNotice
     from aisquare.core.claude_sharing import TrustScope
     from aisquare.core.config import FleetSettings
@@ -1688,6 +1688,19 @@ class AgentTranscript(Protocol):
     def compacted_since(self, file: Path, since: datetime) -> bool:
         """Whether the transcript says the session was compacted at or after ``since``: the
         quiet-point compaction's acknowledgement for an agent whose compaction fires no hook."""
+        ...
+
+    def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
+        """Whether a person typed the prompt whose hook ran at ``at``, whether it began a turn,
+        and when the agent read it, or that it has not yet
+        (:class:`~aisquare.core.agent_adapters.transcripts.Prompted`): the agent's own schedule
+        starts a turn as a person does, its hook is not told, and it runs as a message is sent,
+        however long that waits. ``file`` is the session's transcript, ``size`` bytes long as
+        that hook ran (either may be unknown). The prompt is known by its time alone: aisquare
+        keeps nothing of its words. Asked once the prompt matters, never in its hook: an agent
+        may write it down only after that has passed. An agent that does not write it down says a
+        person did; one that does, and whose file does not say, says that it cannot be told.
+        Reads little of a long file (``transcripts.asked_at``). Never raises."""
         ...
 
     def reply_since(self, file: Path, since: datetime | None) -> str | None:

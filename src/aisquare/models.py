@@ -32,6 +32,10 @@ Pool = Literal["user", "project"]
 """Where context lives: the global user pool or the current project pool."""
 
 
+def _is_none(value: object) -> bool:
+    return value is None
+
+
 def _default_binary() -> str:
     from aisquare.core.agent_adapters import default_binary  # lazy: the adapters import us
 
@@ -1774,6 +1778,38 @@ class TeamSession(BaseModel):
     (``services.delivery``)."""
 
 
+PROJECT_BOARD = "@project"
+"""The owner of what is on the board every manager of a project shares (``manager`` of a task or
+an event), where a manager's name stands for its own. No agent can have this label."""
+
+
+class ManagerBoard(BaseModel):
+    """One manager of a project that has, or had, several: its board, by its name (MM1).
+
+    A project whose only manager never had another has none of these: a row for it is written
+    when the second is added (``store.open_manager_boards``). All are equal: the order they
+    were added in says nothing."""
+
+    project_id: str
+    name: str
+    """What it is called: its label, and the ``manager`` of its tasks, agents and events."""
+    board_id: str
+    """The team board its agents read: the project's, or a hub's."""
+    work: str | None = None
+    """What it works on, in one line: what a screen shows of it."""
+    brief: str | None = None
+    """All it was told when it was added, in as many words as that took."""
+    added_by: str | None = None
+    """``"user"``, or the session (a manager told to) that added it."""
+    added_at: datetime
+    split_from: str | None = None
+    """The manager it was split off, by name."""
+    split_session: str | None = None
+    """The conversation it was split off, which its brief links to."""
+    closed_at: datetime | None = None
+    """When its board was closed: nothing was left on it and a person had stopped it."""
+
+
 class TeamTask(BaseModel):
     """A shared task on the orchestrator, idempotent on ``(project_id, key)``."""
 
@@ -1800,6 +1836,10 @@ class TeamTask(BaseModel):
     created_by: str | None = None
     created_at: datetime
     updated_at: datetime
+    manager: str | None = Field(default=None, exclude_if=_is_none)
+    """Whose board it is on, in a project with several managers: a manager's name, or
+    :data:`PROJECT_BOARD`. ``None``: the project has one manager, or nothing says whose it is
+    (``services.managers``). Left out of its JSON then, as on an event and an agent."""
 
 
 class TeamEvent(BaseModel):
@@ -1826,6 +1866,9 @@ class TeamEvent(BaseModel):
     meta: dict[str, object] | None = None
     """Its details, by kind: ``agent_exited`` carries ``status``, ``force``, ``released``
     and ``why``."""
+    manager: str | None = Field(default=None, exclude_if=_is_none)
+    """Whose board it is on (:attr:`TeamTask.manager`): only the managers it is for, and their
+    agents, read it."""
 
     def as_envelope(self) -> DataEnvelope:
         """This event as a capture-pipe envelope (``kind`` namespaced ``team.*``).
@@ -1846,6 +1889,8 @@ class TeamEvent(BaseModel):
             "actor": self.actor,
             "meta": self.meta,
         }
+        if self.manager is not None:
+            payload["manager"] = self.manager
         if self.kind == "signal":
             decoded = _SIGNAL_TEXT.match(self.text)
             if decoded:
@@ -2415,6 +2460,17 @@ class FleetAgent(BaseModel):
     boot_id: str | None = None
     """The boot it was spawned in (``core.tmux.boot_id``): a row from another boot is
     no running agent. ``None`` on rows spawned before 0.8.0, or where none is kept."""
+
+    @property
+    def is_manager(self) -> bool:
+        """Whether it is a manager of its project: by its role, never by its label, which is a
+        name. A numbered seat (``manager2``) is an agent like any other, as it always was."""
+        return self.role == "manager"
+
+    manager: str | None = Field(default=None, exclude_if=_is_none)
+    """The manager whose agent it is, in a project with several: its name, which is what a
+    manager's own row carries too. ``None`` in a project with one (:attr:`TeamTask.manager`)."""
+
     server_started_at: datetime | None = None
     """When its server started, as it said at spawn (``#{start_time}``, whole seconds):
     the identity of the server its ``pane_id`` names, since every server numbers its

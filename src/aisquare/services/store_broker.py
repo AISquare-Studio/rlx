@@ -879,12 +879,12 @@ def manager_folder(environ: Mapping[str, str] | None = None) -> tuple[Path, ...]
     ``services.agent_launch.name_tree``), for a command a manager runs: the one place outside
     its tree it reads a file it is named in, since the manager protocol keeps its contracts
     there and passes them by path (#104). Empty for any other role, and for a folder that is
-    not one: only ``<rlx home>/projects/<one name>/manager``, the home resolved, counts, so a
-    name set by hand to a slot's directory, the home itself or another of its folders (which
-    Claude Code asks about first, as it does a tree set by hand) reads nothing there. Which
-    project's folder it is is the launch's to say, from the manager's cycle
-    (``team.own_state_dir``); a link in it, or a ``..``, that leads out is refused by the walk
-    as one out of the tree is (:func:`read_in_tree`)."""
+    not one: only ``<rlx home>/projects/<one name>/manager``, or one of several managers'
+    ``…/managers/<its name>`` (MM1), the home resolved, counts, so a name set by hand to a slot's
+    directory, the home itself or another of its folders (which Claude Code asks about first, as
+    it does a tree set by hand) reads nothing there. Which project's folder it is is the launch's
+    to say, from the manager's cycle (``team.own_state_dir``); a link in it, or a ``..``, that
+    leads out is refused by the walk as one out of the tree is (:func:`read_in_tree`)."""
     from aisquare.core import harness
 
     source = os.environ if environ is None else environ
@@ -894,11 +894,13 @@ def manager_folder(environ: Mapping[str, str] | None = None) -> tuple[Path, ...]
         return ()
     folder = Path(named)
     projects = _resolved(paths.expand_user(paths.aisquare_home())) / "projects"
+    project = folder.parent if folder.name == "manager" else folder.parent.parent
+    own = folder.name == "manager" or folder.parent.name == "managers"
     shaped = (
         folder.is_absolute()
-        and folder.name == "manager"
-        and folder.parent.parent == projects
-        and folder.parent.name not in ("", os.curdir, os.pardir)
+        and own
+        and project.parent == projects
+        and not {project.name, folder.name} & {"", os.curdir, os.pardir}
     )
     return (folder,) if shaped else ()
 

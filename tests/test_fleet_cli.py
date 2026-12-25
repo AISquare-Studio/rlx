@@ -348,6 +348,8 @@ def test_spawn_consumes_its_own_options_and_forwards_nothing_else(
         "remote_control": None,
         "ack_wait": 45.0,  # [fleet] prompt_ack_seconds: the CLI waits for the first turn
         "board_context": None,
+        "manager": None,  # the project has one
+        "part": None,
     }
 
 
@@ -1929,10 +1931,10 @@ def test_reap_server_down_reaches_the_service_as_a_keyword(
 
     assert runner.invoke(app, ["fleet", "reap", "--server-down"]).exit_code == 0
     args, kwargs = reap.calls[-1]
-    assert args == (PROJECT,) and kwargs == {"server_down": True, "end_parks": True}
+    assert args == (PROJECT,) and kwargs == {"server_down": True, "end_parks": True, "only": None}
     assert runner.invoke(app, ["fleet", "reap", "--all"]).exit_code == 0
     args, kwargs = reap.calls[-1]
-    assert args == (None,) and kwargs == {"server_down": False, "end_parks": True}
+    assert args == (None,) and kwargs == {"server_down": False, "end_parks": True, "only": None}
 
 
 def test_reap_json(runner: CliRunner, resolved: Seen, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2569,7 +2571,7 @@ def test_a_capacity_refusal_carries_its_own_json_code(
         raise fleet_service.CapacityRefused("capacity_memory", "1500 MB available, 2048 MB needed")
 
     monkeypatch.setattr(fleet_service, "spawn", refuse)
-    monkeypatch.setattr(fleet_cli, "_project", lambda _ref: None)
+    monkeypatch.setattr(fleet_cli, "_project", lambda _ref: PROJECT)
     result = runner.invoke(app, ["--json", "fleet", "spawn", "coder"])
     assert result.exit_code == 1
     assert json.loads(result.output)["error"] == "capacity_memory"

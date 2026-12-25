@@ -50,6 +50,7 @@ from aisquare.services import explainability as explainability_service
 from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
+from aisquare.services.managers import PROJECT_BOARD, NotYours
 from aisquare.services.store_broker import OutOfScope
 from aisquare.services.team import (
     DeliveryUnconfirmedError,
@@ -64,10 +65,21 @@ SessionRef = Annotated[
     typer.Option("--as", help="Act as this team session (id prefix, from your board)."),
 ]
 
+ManagerRef = Annotated[
+    str | None,
+    typer.Option(
+        "--manager",
+        help="In a project with several managers: this manager's board, `project` for the one "
+        "they share, or `all`. Default: an agent's own board and the project's; all for a person.",
+        metavar="NAME",
+    ),
+]
+
 # Every failure a store-backed team command can hit, routed through _fail_team.
 # DatabaseError covers OperationalError AND the rarer corruption/constraint
 # family — none of them may reach the user as a traceback.
 STORE_ERRORS = (
+    NotYours,
     TeamDisabledError,
     ForeignSessionError,
     OutOfScope,
@@ -81,6 +93,8 @@ STORE_ERRORS = (
 
 def _fail_team(exc: Exception, ref: str | None = None) -> NoReturn:
     """Translate service errors into the shared CLI error contract."""
+    if isinstance(exc, NotYours):
+        fail(str(exc), error="another_managers", ref=ref)
     if isinstance(exc, TeamDisabledError):
         fail(str(exc), error="team_disabled")
     if isinstance(exc, ForeignSessionError):
@@ -1392,6 +1406,7 @@ def log(
         str | None,
         typer.Option("--task", help="Only events about this task (#12, 12, or id prefix)."),
     ] = None,
+    manager: ManagerRef = None,
     as_session: SessionRef = None,
 ) -> None:
     """Show the team pipe: recent events from every session, filterable."""
@@ -1411,7 +1426,10 @@ def log(
             kind=kind,
             task_ref=task,
             session_ref=as_session,
+            manager=manager,
         )
+    except ValueError as exc:
+        fail(str(exc), error="no_such_manager", ref=manager)
     except STORE_ERRORS as exc:
         _fail_team(exc, task or by or as_session)
     warn_board_scope(as_session)
@@ -1748,14 +1766,26 @@ def note(
         _fail_team(exc, task or as_session)
     delivery = team_service.last_delivery()
     emit_write_warning(delivery)
+    unheard = team_service.unheard(event)
     if get_state().json_output:
         payload = event.as_envelope().model_dump(mode="json")
         payload.update(delivery_fields(delivery))
+        if unheard is not None:
+            payload["unheard"] = unheard
         typer.echo(json.dumps(payload))
     else:
         stdout_console().print(
             f"✓ shared ({event.kind}): {event.text}{receipt_suffix(delivery)}", markup=False
         )
+        if unheard is not None:
+            stdout_console().print(f"  ⚠ {unheard}", markup=False)
+        if to is None and event.manager == PROJECT_BOARD:
+            names = ", ".join(team_service.manager_names(event.project_id))
+            stdout_console().print(
+                f"  on the project board: every manager reads it, and it wakes none. `--to` one "
+                f"({names}) or `--to managers` wakes them",
+                markup=False,
+            )
     if to is not None:
         wake_the_addressed(event.seq)
 
@@ -1804,6 +1834,7 @@ def board(
             metavar="PROJECT",
         ),
     ] = None,
+    manager: ManagerRef = None,
 ) -> None:
     """Show the live team board (sessions, tasks, recent updates)."""
     named = _named_project(project_ref)
@@ -1817,10 +1848,12 @@ def board(
         # line per captain tool call filled the list (review of #240, finding 11). The
         # bell and the notices are this board's own; `aisquare captain log` is the audit.
         project, sessions, tasks, events = team_service.board_data(
-            project=named, exclude_kinds=team_service.CAPTAIN_AUDIT_KINDS
+            project=named,
+            exclude_kinds=team_service.CAPTAIN_AUDIT_KINDS,
+            manager=team_service.boards_shown(manager, project=named),
         )
     except STORE_ERRORS as exc:
-        _fail_team(exc)
+        _fail_team(exc, manager)
     if named is None:
         warn_board_scope(None)
     if get_state().json_output:

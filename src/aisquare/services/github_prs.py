@@ -175,6 +175,8 @@ class PrState:
     checks: str | None
     """``success`` or ``failure`` once every check run on the head completed; ``None``
     while any runs, or when it has none."""
+    branch: str = ""
+    """The branch it is from: whose work it is, by the agent that has that branch."""
 
 
 def _verdicts(reviews: Sequence[Mapping[str, Any]]) -> tuple[bool, bool, int | None]:
@@ -238,6 +240,7 @@ def open_pull_requests(repo: str, cache: Cache) -> list[PrState]:
                 changes_requested=bool(kept["changes_requested"]),
                 review_id=kept.get("review_id"),
                 checks=kept.get("checks"),
+                branch=str((pr.get("head") or {}).get("ref") or ""),
             )
         )
     return out

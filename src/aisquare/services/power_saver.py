@@ -896,7 +896,7 @@ def never_paused(row: FleetAgent) -> bool:
     whatever the captain switch says now): never paused by power saver."""
     from aisquare.services import fleet as fleet_service
 
-    return row.role == "manager" or fleet_service.is_the_captains_row(row)
+    return row.is_manager or fleet_service.is_the_captains_row(row)
 
 
 def never_lowered(row: FleetAgent) -> bool:
@@ -1016,7 +1016,9 @@ def _note_to_manager(row: FleetAgent, text: str) -> None:
     from aisquare.services import fleet as fleet_service
     from aisquare.services import team as team_service
 
-    team_service.add_note(text, to_role="manager", board_id=fleet_service._board_of_row(row))
+    team_service.add_note(
+        text, to_role="manager", board_id=fleet_service._board_of_row(row), manager=row.manager
+    )
 
 
 def _idle(row: FleetAgent) -> bool:
@@ -1293,12 +1295,13 @@ def _tick_held(
 
 
 def _managers(rows: Iterable[FleetAgent]) -> list[FleetAgent]:
-    """One running manager row a board: a note is the board's, read by each manager on it."""
-    seen: set[str] = set()
+    """One running manager row a board: a note is the board's, read by each manager on it. Each
+    of a project's several has a board of its own (MM1)."""
+    seen: set[tuple[str, str | None]] = set()
     found = []
     for row in rows:
-        board = row.board or row.project_id
-        if row.role == "manager" and board not in seen:
+        board = (row.board or row.project_id, row.manager)
+        if row.is_manager and board not in seen:
             seen.add(board)
             found.append(row)
     return found

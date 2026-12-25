@@ -886,6 +886,7 @@ def _read_fleet(
             listings = fleet_service.read_listings(store, projects, skip=listed)
             # A manager nudge a draft held back (P0-W2, #276), read in this frame's session.
             owed = fleet_service.deferred_nudge_targets(store)
+            tend = nudges and fleet_service.tend_due(store)
             # Which are fleet-paused, for their Resume (one read of the signals, any board).
             fleet_paused = fleet_service.fleet_paused_projects(store, projects)
             # The header's count: `fleet capacity`'s figure, from the rows, not the cards, which
@@ -922,6 +923,8 @@ def _read_fleet(
     if nudges:  # not while the rlx service runs, which retries them itself (#32)
         with contextlib.suppress(Exception):
             fleet_service.send_deferred_nudges(owed)
+            if tend:  # a project with several managers (MM1)
+                fleet_service.tend_managers()
     return _FleetRead(
         capturing,
         projects,

@@ -84,7 +84,7 @@ from aisquare.cli.ui.spawn import (
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.cli.ui.views.accounts import AccountsView
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import codenames, experimental, harness, paths, personas
+from aisquare.core import codenames, experimental, harness, paths, personas, prompt_origin
 from aisquare.core import tmux as tmux_core
 from aisquare.core.config import FleetRoleSettings, load_config, save_config
 from aisquare.core.ids import new_task_id
@@ -226,6 +226,8 @@ class SpawnRecorder:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, Kwargs]] = []
+        self.theirs: list[bool] = []
+        """Whether each call's prompt was given as the person's own words."""
         self.answer: Callable[[ProjectInfo, str], fleet_service.SpawnReceipt] = (
             lambda project, role: receipt_for(project)
         )
@@ -234,6 +236,7 @@ class SpawnRecorder:
         self, project: ProjectInfo, role: str, **kwargs: object
     ) -> fleet_service.SpawnReceipt:
         self.calls.append((project.id, role, dict(kwargs)))
+        self.theirs.append(prompt_origin.are_persons(str(kwargs.get("prompt") or "")))
         return self.answer(project, role)
 
 
@@ -844,6 +847,15 @@ def test_spawn_sends_exactly_the_chosen_values_with_the_agent_args_shlex_split(
             },
         )
     ]
+    assert spawns.theirs == [True], "a person wrote it, in the form"
+
+
+def test_a_hand_offs_prompt_is_the_persons_too(
+    git_project: ProjectInfo, hand_offs: HandOffRecorder
+) -> None:
+    spawn_module.hand_off(git_project, "coder-1", {"mode": "fork", "prompt": "try it with SQL"})
+    spawn_module.hand_off(git_project, "coder-1", {"mode": "fork"})
+    assert hand_offs.theirs == [True, False]
 
 
 def test_a_quoting_error_in_the_agent_args_is_shown_inline_and_disables_spawn(
@@ -2215,11 +2227,14 @@ class HandOffRecorder:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, Kwargs]] = []
+        self.theirs: list[bool] = []
+        """Whether each call's prompt was given as the person's own words."""
 
     def __call__(
         self, project: ProjectInfo, source: str, **kwargs: object
     ) -> fleet_service.HandoffReceipt:
         self.calls.append((project.id, source, dict(kwargs)))
+        self.theirs.append(prompt_origin.are_persons(str(kwargs.get("prompt") or "")))
         started = receipt_for(project, label="coder-2", notes=["a spawn note"])
         return fleet_service.HandoffReceipt(
             mode="take_over" if kwargs.get("mode") == "take_over" else "fork",

@@ -71,6 +71,7 @@ from aisquare.core.agent_adapters.transcripts import (
     TAIL_RECORDS,
     YOU,
     PendingTool,
+    Prompted,
     TranscriptTail,
     dim_note,
     first_question,
@@ -314,6 +315,11 @@ class CodexTranscript:
     def activity_since(self, file: Path, offset: int) -> bool:
         """A turn opened or at work after ``offset`` (:func:`_turn_begun`)."""
         return _turn_begun(file, offset)
+
+    def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
+        """A person: Codex has no schedule of its own that starts a turn, and its rollout says
+        nothing of who did."""
+        return Prompted(True)
 
     def turns(self, file: Path, state: str | None, day_of: Callable[[str], str]) -> TurnsScan:
         """:meth:`usage`, cut at each prompt of the human's (:mod:`codex_usage`)."""

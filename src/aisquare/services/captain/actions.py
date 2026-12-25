@@ -37,6 +37,7 @@ SDK's ``ToolError``.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import logging
@@ -50,14 +51,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from aisquare.core import paths
+from aisquare.core import paths, prompt_origin
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters.types import PaneText
 from aisquare.core.state_file import StateUnwritableError
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamEvent, TeamTask
-from aisquare.services import delivery, fleet
+from aisquare.services import delivery, fleet, managers
 from aisquare.services import project as project_service
 from aisquare.services import team as team_service
 from aisquare.services.captain import gate as captain_gate
@@ -644,12 +645,26 @@ def _since(target: ProjectInfo, agent: str | None, advance: bool) -> Outcome:
     return Outcome(data, said=said, after=moved)
 
 
+def _passed_on(text: str) -> contextlib.AbstractContextManager[None]:
+    """``text``, which the captain hands an agent: the owner's words in a turn that they wrote
+    (``managers.in_a_persons_turn``), as they are for its spawn; in any other, its own."""
+    with store_session() as store:
+        own = managers.acting(store)
+        asked = (
+            own is not None
+            and own.session_id is not None
+            and managers.in_a_persons_turn(store, own.session_id)
+        )
+    return prompt_origin.persons_words(text if asked else None)
+
+
 def _tell(target: ProjectInfo, label: str, text: str) -> Outcome:
     if not text.strip():
         raise Refused("nothing to tell")
     _before_telling(target, label, "told")
     before = team_service.last_delivery()
-    result = fleet.tell(target, label, text, sender=captain_state.ensure_session(target))
+    with _passed_on(text):
+        result = fleet.tell(target, label, text, sender=captain_state.ensure_session(target))
     return Outcome(
         {"delivered": result.delivered, "how": result.how},
         said=f"told {label}: {result.how}",
@@ -665,8 +680,11 @@ def _ask_manager(target: ProjectInfo, text: str, timeout: int) -> Outcome:
     sender = captain_state.ensure_session(target)
     with store_session() as store:
         cursor = store.latest_seq(target.id)
-    _before_telling(target, fleet.MANAGER_LABEL, "asked")
-    fleet.tell(target, fleet.MANAGER_LABEL, f"{text}\n\n{reply_line()}", sender=sender)
+    manager = fleet.manager_label(target)
+    _before_telling(target, manager, "asked")
+    asks = f"{text}\n\n{reply_line()}"
+    with _passed_on(asks):
+        fleet.tell(target, manager, asks, sender=sender)
     captain_state.set_waiting(target.id)
     try:
         deadline = _clock() + wait
@@ -1027,7 +1045,8 @@ def _paste(target: ProjectInfo, label: str, text: str, submit: bool = False) -> 
     if unsafe is not None:
         raise Refused(f"{label}: {unsafe} — nothing pasted")
     try:  # one bracketed paste: its newlines submit nothing
-        delivery.paste(srv, agent.pane_id, text, agent=agent.agent)
+        with _passed_on(text):  # its prompt once it is sent, now or by a later `press`
+            delivery.paste(srv, agent.pane_id, text, agent=agent.agent)
     except delivery.TypedCommand as exc:  # Kimi Code's `/auto`, its `!` shell (#110)
         raise Refused(f"{label}: {exc} — nothing pasted") from exc
     if submit:
@@ -1901,7 +1920,14 @@ def spawn(
         # No hub: this process carries the home's root as one, which is the captain's own
         # board and never a board for the seats it spawns (`fleet._spawn_board_and_hub`).
         receipt = fleet.spawn(
-            on, role, label=label, task_id=task, persona=persona, spawned_by="captain", hub=""
+            on,
+            role,
+            label=label,
+            task_id=task,
+            persona=persona,
+            spawned_by="captain",
+            owner_asked=True,  # `_confirmation` heard the owner's own words for it
+            hub="",
         )
         agent = receipt.agent
         return Outcome(
