@@ -65,17 +65,20 @@ __all__ = [
     "for_one",
     "for_some",
     "for_these",
+    "given",
     "in_the_open",
     "name_of",
     "name_refusal",
     "names_a_manager",
     "no_ones",
+    "not_its_task",
     "own_agents",
     "owner_of_event",
     "part_of",
     "reads",
     "refuse_a_persons",
     "refuse_agent",
+    "refuse_all_managers",
     "refuse_note",
     "refuse_restart",
     "refuse_task",
@@ -280,7 +283,7 @@ def refuse_a_persons(
 class Own(NamedTuple):
     """The agents a command that acts on every agent is kept to, run by one of a project's
     several managers or by its agent: those of ``manager``, in ``project_id``. A person's is kept
-    to none, nor is any with ``--all-managers``."""
+    to none."""
 
     project_id: str
     manager: str
@@ -289,6 +292,18 @@ class Own(NamedTuple):
         """Whether the command acts on ``row``: its own, or another project's, whose managers
         this one is none of."""
         return row.project_id != self.project_id or (row.manager or name_of(row)) == self.manager
+
+
+def refuse_all_managers(store: ContextStore, session_id: str | None = None) -> None:
+    """Refuse (:class:`NotYours`) one of several managers, or its agent, a command on the agents
+    of every manager (``--all-managers``): none can stop another's (MM0, D)."""
+    only = own_agents(store, session_id)
+    row = one_of_several(store, session_id) if only is not None else None
+    if only is not None and row is not None:
+        raise NotYours(
+            f"every manager's agents are a person's to do this to, and {who(row)}: with none "
+            f"named, it acts on those of {only.manager!r}"
+        )
 
 
 def own_agents(store: ContextStore, session_id: str | None = None) -> Own | None:
@@ -319,6 +334,19 @@ def refuse_whole_project(
             f"{doing} the whole project is a person's to do: it has other managers "
             f"({', '.join(others)}), and {who(row)} — name each agent of {row.manager!r} instead"
         )
+
+
+def not_its_task(
+    store: ContextStore, project_id: str, task: TeamTask, session_id: str | None
+) -> NotYours | None:
+    """Why the agent a command is run by gets nothing started for ``task``, another manager's
+    than its own, though it may hold it: whom it asks. ``None`` for a person, and for an agent
+    that is no manager's of ``project_id``: they may move the task."""
+    row = acting(store, session_id)
+    owner = _others(row, task.manager)
+    if row is None or owner is None or row.project_id != project_id:
+        return None
+    return _refusal(row, owner, f"task #{task.number}" if task.number else f"task {task.id}")
 
 
 def refuse_task(store: ContextStore, task: TeamTask, session_id: str | None) -> None:
@@ -537,10 +565,11 @@ def _taken_by(store: ContextStore, task: TeamTask, manager: str | None) -> str |
 
 
 def started_for(store: ContextStore, task: TeamTask, agent: FleetAgent) -> None:
-    """``agent`` was started for ``task``: one on the project board is its manager's now."""
+    """``agent`` was started for ``task``: one on the project board is its manager's now. Not
+    one that another manager, or its agent, has taken since ``task`` was read."""
     name = _taken_by(store, task, agent.manager)
     if name is not None:
-        store.set_task_manager(task.id, name)
+        store.set_task_manager(task.id, name, only_from=task.manager)
 
 
 def in_the_open(store: ContextStore, task: TeamTask) -> TeamTask:
@@ -622,6 +651,30 @@ def settle(store: ContextStore, project_id: str, now: datetime) -> list[str]:
         if store.close_manager_board(project_id, board.name, now):
             closed.append(board.name)
     return closed
+
+
+def given(project: ProjectInfo, name: str | None = None) -> tuple[str, Part | None]:
+    """The manager ``name``, open or closed, and what it was given to do; ``None`` for one that
+    was given nothing: a project's first has all of it. With no name, the manager whose window,
+    or whose agent's, asks. ``ValueError`` where that is nobody, or no manager's name."""
+    with store_session() as store:
+        known = {one.name: one for one in store.manager_boards(project.id, open_only=False)}
+        if known and name is None:
+            row = acting(store)
+            if row is not None and row.project_id == project.id:
+                name = row.manager or name_of(row)
+        elif not known:
+            seated = (one for one in store.fleet_label_heads(project.id) if one.is_manager)
+            only = next((one.label for one in seated), MANAGER)
+            if name in (None, only):
+                return only, None
+    names = ", ".join(known) or only
+    if name is None:
+        raise ValueError(f"this project has several managers — say whose: {names}")
+    if name not in known:
+        raise ValueError(f"no manager called {name!r}: there is {names}")
+    board = known[name]
+    return name, Part(board.work or "", board.brief) if board.brief else None
 
 
 def whose(manager: str | None) -> str:

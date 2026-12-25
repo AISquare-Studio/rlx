@@ -553,6 +553,38 @@ def spawn(
         console.print(f"  {'✓' if note in receipt.shared else '⚠'} {note}")
 
 
+@app.command("brief")
+def manager_brief(
+    name: Annotated[
+        str | None, typer.Argument(help="Which manager's. A manager's own, when it runs this.")
+    ] = None,
+    project: Annotated[str | None, typer.Option("--project", help="Fleet project or ID.")] = None,
+) -> None:
+    """Print what one of several managers was given to do when it was added, all of it.
+
+    A manager starts with the first part of it, and reads the rest here. One that was
+    stopped, and whose board is closed, is still found by its name."""
+    target = _project(project)
+    try:
+        whose, part = managers_service.given(target, name)
+    except ValueError as exc:
+        fail(str(exc), error="no_such_manager", ref=name or "")
+    if get_state().json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "manager": whose,
+                    "work": part.work if part is not None else None,
+                    "brief": part.brief if part is not None else None,
+                }
+            )
+        )
+    elif part is None:
+        typer.echo(f"{whose} was given no brief: it started with the project")
+    else:
+        typer.echo(part.brief)
+
+
 @app.command("manager-policy")
 def manager_policy(
     key: Annotated[str | None, typer.Argument(help="manager_wake or manager_pass_minutes.")] = None,
@@ -1691,22 +1723,22 @@ def fleet_peek(
 
 def _kept_to(all_managers: bool) -> managers_service.Own | None:
     """The agents a command on every agent acts on, where one of several managers or its agent
-    runs it (``managers.own_agents``); ``None``, all of them: a person's, or the words
-    ``--all-managers``."""
+    runs it (``managers.own_agents``); ``None``, all of them: a person's. ``--all-managers`` is
+    a person's alone (``managers.refuse_all_managers``)."""
     from aisquare.core.store import store_session
 
-    if all_managers:
-        return None
     with store_session() as store:
+        if all_managers:
+            try:
+                managers_service.refuse_all_managers(store)
+            except managers_service.NotYours as exc:
+                fail(str(exc), error="not_yours")
         return managers_service.own_agents(store)
 
 
 def _say_kept_to(only: managers_service.Own | None) -> None:
     if only is not None:
-        stdout_console().print(
-            f"  only the agents of {only.manager!r}: `--all-managers` takes every manager's",
-            markup=False,
-        )
+        stdout_console().print(f"  only the agents of {only.manager!r}", markup=False)
 
 
 def _reap_finished(
@@ -1790,8 +1822,9 @@ def reap(
         bool,
         typer.Option(
             "--all-managers",
-            help="In a project with several managers, every manager's agents. Run by one of "
-            "them, or by an agent, it takes that manager's alone; a person's takes all.",
+            help="In a project with several managers, every manager's agents, as a person's "
+            "own reap takes without it. Run by a manager or its agent, reap takes that "
+            "manager's alone, and this is refused.",
         ),
     ] = False,
 ) -> None:

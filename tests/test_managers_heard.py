@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from aisquare.core.store import store_session
+from aisquare.core.store import ContextStore, store_session
 from aisquare.models import PROJECT_BOARD, FleetAgent, ManagerBoard, TeamTask
 from aisquare.services import briefs, managers
 from aisquare.services import fleet as fleet_service
@@ -127,6 +127,70 @@ def test_no_agent_is_started_for_another_managers_task(pair: Pair) -> None:
     )
     assert code != 0 and f"task move {number} --to docs" in said, said
     assert set(pair.now()) == before and _whose(task) == "manager"
+
+
+def test_one_being_worked_on_is_finished_or_released_before_it_moves(pair: Pair) -> None:
+    """What the refusal names is what the person can do: a task in hand is not moved."""
+    task, _ = team_service.add_task("the API", session_ref=pair.manager.session_id)
+    team_service.claim_task(task.id, session_ref=pair.coder.session_id)
+    number = str(task.number)
+    spawn = ("fleet", "spawn", "tester", "--manager", "docs", "--task", number)
+    code, said = _run(pair.project, pair.monkeypatch, *spawn)
+    assert code != 0 and "coder-1 is working on it" in said, said
+    assert "finished or released" in said and "task move" not in said, said
+    team_service.release_task(task.id)
+    code, said = _run(pair.project, pair.monkeypatch, *spawn)
+    assert code != 0 and f"task move {number} --to docs" in said, said
+    code, said = _run(pair.project, pair.monkeypatch, "task", "move", number, "--to", "docs")
+    assert code == 0, said
+    code, said = _run(pair.project, pair.monkeypatch, *spawn)
+    assert code == 0, said
+
+
+def test_whoever_holds_it_is_told_to_ask_its_manager(pair: Pair) -> None:
+    """`docs` works on a task of `manager`'s: it may finish it, and move it nowhere."""
+    task, _ = team_service.add_task("the API", session_ref=pair.manager.session_id)
+    with store_session() as store:
+        store._conn.execute(  # type: ignore[attr-defined]
+            "UPDATE team_task SET status = 'doing', claimed_by = ? WHERE id = ?",
+            (pair.docs.session_id, task.id),
+        )
+        store._conn.commit()  # type: ignore[attr-defined]
+    with pair.monkeypatch.context() as inside:
+        inside.setenv("AISQUARE_FLEET_AGENT", pair.docs.id)
+        code, said = _run(
+            pair.project, inside, "fleet", "spawn", "coder", "--task", str(task.number)
+        )
+    assert code != 0 and "ask 'manager'" in said and "task move" not in said, said
+
+
+def test_a_start_leaves_a_task_another_manager_has_taken_meanwhile(pair: Pair) -> None:
+    """Both start an agent for one task of the project board. The first agent claims it, and
+    only then does the slower start look whose it is."""
+    task = _persons_task(pair)
+    starts = managers.started_for
+
+    def late(store: ContextStore, read: TeamTask, agent: FleetAgent) -> None:
+        with pair.monkeypatch.context() as its_own_window:
+            its_own_window.setenv("AISQUARE_FLEET_AGENT", pair.coder.id)
+            team_service.claim_task(task.id)
+        assert _whose(task) == "manager"
+        starts(store, read, agent)
+
+    pair.monkeypatch.setattr(managers, "started_for", late)
+    _in_window(pair, pair.docs, "fleet", "spawn", "coder", "--task", str(task.number))
+    assert _whose(task) == "manager"
+    pair.read_all()
+    team_service.finish_task(task.id, session_ref=pair.coder.session_id)
+    assert pair.nudged() == ["manager"]
+
+
+def test_a_board_a_task_left_meanwhile_is_not_taken_back(pair: Pair) -> None:
+    task = _persons_task(pair)
+    with store_session() as store:
+        assert store.set_task_manager(task.id, "docs", only_from=PROJECT_BOARD).manager == "docs"
+        kept = store.set_task_manager(task.id, "manager", only_from=PROJECT_BOARD)
+        assert (kept.manager, store.get_task(task.id)) == ("docs", kept)
 
 
 def test_a_spawn_that_fails_takes_no_task(pair: Pair) -> None:

@@ -3695,7 +3695,9 @@ def _claimed(store: ContextStore, task_id: str, session: TeamSession | None) -> 
     task = store.get_task(task_id)
     assert task is not None  # just claimed
     taken = managers_service.takes(store, task, session.id if session is not None else None)
-    return task if taken is None else store.set_task_manager(task.id, taken)
+    if taken is None:
+        return task
+    return store.set_task_manager(task.id, taken, only_from=task.manager)
 
 
 def claim_task(ref: str, *, session_ref: str | None = None) -> TeamTask:
@@ -6988,7 +6990,7 @@ def _start_pack(
     if assigned is not None:
         pack += _assignment_lines(assigned, me)
     if seat is not None and seat.others:
-        pack += _several_lines(store, home.id, me, seat)
+        pack += _several_lines(store, home, me, seat)
     pack += _protocol_lines(me, assigned=assigned, fleet=fleet, manager=name)
     pack += _parent_briefing(store, home.id)
     pack.append(_pending_line(store, project, me))
@@ -7014,7 +7016,7 @@ def _start_pack(
 
 
 def _several_lines(
-    store: ContextStore, project_id: str, me: TeamSession, seat: managers_service.Seat
+    store: ContextStore, project: ProjectInfo, me: TeamSession, seat: managers_service.Seat
 ) -> list[str]:
     """What one of several managers is told of the others, and of what is its own (MM1)."""
     rlx = prog.word()
@@ -7029,10 +7031,29 @@ def _several_lines(
         "with `--to` nobody stays on your own board. A task on the project board is no one's "
         "until a person or a manager takes it.",
     ]
-    brief = next((b.brief for b in store.manager_boards(project_id) if b.name == seat.name), None)
+    mine = next((b for b in store.manager_boards(project.id) if b.name == seat.name), None)
+    brief = mine.brief if mine is not None else None
     if brief:
-        said.append(f"Your part, as the person who added you put it: {_line_text(brief)}")
+        shown = _first_part(brief)
+        said.append(f"Your part, as the person who added you put it: {shown}")
+        if shown != brief:
+            rest = project_service.fleet_command("brief", project, seat.name)
+            said.append(f"That is only the first part of it: `{rest}` prints it all.")
     return said
+
+
+_BRIEF_SHOWN: Final = 1_500
+"""How much of its brief a manager's start pack shows, by :func:`hook_size`: the pack has its
+open items and its state to show too, and the whole is one command away (``fleet brief``)."""
+
+
+def _first_part(brief: str) -> str:
+    """``brief``, or its first :data:`_BRIEF_SHOWN`, cut at the end of a line or a word."""
+    if hook_size(brief) <= _BRIEF_SHOWN:
+        return brief
+    room = brief.encode("utf-8", "surrogatepass")[:_BRIEF_SHOWN].decode("utf-8", "ignore")
+    cut = next((at for mark in ("\n", " ") if (at := room.rfind(mark)) > len(room) // 2), None)
+    return room[:cut].rstrip() + " …"
 
 
 _SHARED_DECISIONS: Final = 12

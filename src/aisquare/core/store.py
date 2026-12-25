@@ -2332,7 +2332,9 @@ class ContextStore(Protocol):
     def close_manager_board(self, project_id: str, name: str, at: datetime) -> bool: ...
     def manager_names(self, board_id: str, *, open_only: bool = False) -> list[str]: ...
     def session_managers(self, session_ids: Collection[str]) -> dict[str, str | None]: ...
-    def set_task_manager(self, task_id: str, manager: str | None) -> TeamTask: ...
+    def set_task_manager(
+        self, task_id: str, manager: str | None, *, only_from: str | None = None
+    ) -> TeamTask: ...
     def end_fleet_agent(
         self, agent_id: str, *, exit_status: int | None = None, ended_by: EndedBy
     ) -> FleetAgent: ...
@@ -7577,12 +7579,16 @@ class SqliteStore:
         self._commit()
         return cursor.rowcount == 1
 
-    def set_task_manager(self, task_id: str, manager: str | None) -> TeamTask:
+    def set_task_manager(
+        self, task_id: str, manager: str | None, *, only_from: str | None = None
+    ) -> TeamTask:
         """Put a task on another board of its project: a manager's, or the project board; on
-        nobody's (``None``), in a project that is back to one manager."""
+        nobody's (``None``), in a project that is back to one manager. With ``only_from``, only
+        if it is on that board at this moment. The task as it is then, moved or not."""
         self._conn.execute(
-            "UPDATE team_task SET manager = ?, updated_at = ? WHERE id = ?",
-            (manager, _now_iso(), task_id),
+            "UPDATE team_task SET manager = ?, updated_at = ? "
+            "WHERE id = ? AND (? IS NULL OR manager = ?)",
+            (manager, _now_iso(), task_id, only_from, only_from),
         )
         self._commit()
         task = self.get_task(task_id)
