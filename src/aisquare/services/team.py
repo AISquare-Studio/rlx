@@ -3794,7 +3794,9 @@ def _finish_task(
         )
         _route_up(store, event)
         board = _board_of(store, updated.project_id)
-        waiting = managers_service.waiting_on(store, updated) if status in CLOSED_STATUSES else {}
+        waiting = (
+            managers_service.waiting_on(store, updated, event) if status in CLOSED_STATUSES else {}
+        )
         boards = {one.name: one for one in store.board_managers(updated.project_id)}
         if status in CLOSED_STATUSES:
             for project_id in {one.project_id for one in boards.values()}:
@@ -3806,9 +3808,9 @@ def _finish_task(
 
 
 def _tell_the_waiting(done: TeamTask, theirs: ManagerBoard, tasks: list[TeamTask]) -> None:
-    """One line on ``theirs``, another manager's board, that ``done``, which its ``tasks``
-    needed, is closed (MM1): news on its own board alone wakes a manager. Never raises: the
-    task is closed either way."""
+    """One line on ``theirs``, the board of a manager that the news of it does not reach, that
+    ``done``, which its ``tasks`` needed, is closed (MM1). Never raises: the task is closed
+    either way."""
     needing = ", ".join(f"#{task.number}" if task.number else task.id for task in tasks)
     which = f"#{done.number}" if done.number else done.id
     with suppress(Exception):

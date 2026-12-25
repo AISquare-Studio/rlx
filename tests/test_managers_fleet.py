@@ -379,6 +379,46 @@ def test_a_closed_task_tells_the_other_manager_whose_task_needed_it(pair: Pair) 
     assert f"#{ours.number} is done" in told.text and f"#{theirs.number}" in told.text
 
 
+@pytest.mark.parametrize("ends", ["its coder", "a person", "another manager"])
+def test_a_task_that_is_no_managers_tells_whoever_waits_for_it(ends: str, pair: Pair) -> None:
+    """A coder a person started added it, and docs has nothing but the task that needs it."""
+    fleet_service.stop(pair.project, "coder-2")
+    helper = pair.start("coder", label="helper")
+    ours, _ = team_service.add_task("the API", session_ref=helper.session_id)
+    theirs, _ = team_service.add_task(
+        "document the API", session_ref=pair.docs.session_id, needs=[ours.id]
+    )
+    assert (ours.manager, theirs.manager) == (None, "docs")
+    pair.read_all()
+    who = {"its coder": helper, "a person": None, "another manager": pair.manager}[ends]
+    team_service.finish_task(
+        ours.id, session_ref=who.session_id if who else None, cwd=pair.project.root
+    )
+    assert "docs" in pair.nudged()
+    with store_session() as store:
+        told = [e for e in store.recent_events(pair.project.id, limit=5) if e.kind == "watch"]
+    assert [e.manager for e in told] == ["docs"], "manager, which has work, read that it is done"
+
+
+def test_one_of_the_project_board_tells_a_waiting_manager_too(pair: Pair) -> None:
+    fleet_service.stop(pair.project, "coder-2")
+    ours, _ = team_service.add_task("the API", cwd=pair.project.root)
+    team_service.add_task("document it", session_ref=pair.docs.session_id, needs=[ours.id])
+    assert ours.manager == PROJECT_BOARD
+    pair.read_all()
+    team_service.finish_task(ours.id, cwd=pair.project.root)
+    assert "docs" in pair.nudged()
+
+
+def test_whoever_ends_it_is_not_told_that_it_did(pair: Pair) -> None:
+    ours, _ = team_service.add_task("the API", cwd=pair.project.root)
+    team_service.add_task("document it", session_ref=pair.docs.session_id, needs=[ours.id])
+    pair.read_all()
+    team_service.finish_task(ours.id, session_ref=pair.docs.session_id)
+    with store_session() as store:
+        assert [e for e in store.recent_events(pair.project.id, limit=5) if e.kind == "watch"] == []
+
+
 # --- what each is told when it starts ---------------------------------------------------------
 
 

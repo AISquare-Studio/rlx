@@ -36,6 +36,8 @@ project = fleet_suite.project
 
 pytestmark = pytest.mark.usefixtures("claude_box")
 
+LIGHT = str.maketrans("┏━┳┓┃┡╇┩", "┌─┬┐│├┼┤")
+
 DAY = Path(__file__).parent / "fixtures" / "one_manager_day.json"
 
 
@@ -68,7 +70,7 @@ class Day:
         text = re.sub(r"\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", "<session>", text)
         text = re.sub(r"\b\d+[smh](\d+m)? ago", "<ago>", text)
         text = re.sub(r"\b\d\d:\d\d\b", "<clock>", text)
-        return text
+        return text.translate(LIGHT)  # an old Windows console draws a table's head light
 
     def say(self, step: str, what: object) -> None:
         text = what if isinstance(what, str) else json.dumps(what, default=str, sort_keys=True)
@@ -271,7 +273,7 @@ def test_a_day_with_one_manager_is_as_it_was(day: Day) -> None:
     if os.environ.get("RECORD_ONE_MANAGER_DAY"):
         text = json.dumps(day.shown, indent=1, ensure_ascii=False)
         DAY.write_text(text + "\n", encoding="utf-8")
-    then = json.loads(DAY.read_text(encoding="utf-8"))
+    then = json.loads(DAY.read_text(encoding="utf-8").translate(LIGHT))
     for was, now in zip(then, day.shown, strict=False):
         assert now == was
     assert len(then) == len(day.shown)
