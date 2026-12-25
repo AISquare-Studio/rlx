@@ -21,6 +21,7 @@ import os
 import re
 import sys
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, NoReturn
 
@@ -126,6 +127,13 @@ def _refuse_restart(project: ProjectInfo, label: str, as_session: str | None) ->
             managers_service.refuse_restart(store, project.id, label, as_session)
     except managers_service.NotYours as exc:
         _fail_fleet(exc)
+
+
+def _words_of(as_session: str | None, *texts: str | None) -> AbstractContextManager[None]:
+    """``texts`` as whose they are (``team.words_at_a_shell``)."""
+    from aisquare.services import team as team_service
+
+    return team_service.words_at_a_shell(as_session, *texts)
 
 
 def _refuse_for_all(
@@ -512,31 +520,32 @@ def spawn(
         fail("--brief and --split-from go with --work", error="usage", exit_code=2)
     try:
         whose = fleet_service.whose_new_agent(target, role, manager, task=task, actor=as_session)
-        receipt = fleet_service.spawn(
-            target,
-            role,
-            label=label,
-            task_id=task,
-            worktree=worktree,
-            permission_mode=permission_mode,
-            sandbox=sandbox,
-            approval_policy=approval,
-            binary=binary,
-            wrapper=command,
-            agent=agent,
-            prompt=prompt,
-            # The window's `launch` reads these among the spawn's arguments, as 0.9.2's did,
-            # and a restart reads them where they are recorded (#105).
-            agent_args=[*(f"--env={pair}" for pair in env_pairs or ()), *ctx.args],
-            spawned_by=as_session or "user",
-            account=account,
-            persona=persona,
-            remote_control=remote_control,
-            ack_wait=fleet_service.settings().prompt_ack_seconds,
-            board_context=board_context,
-            manager=whose,
-            part=part,
-        )
+        with _words_of(as_session, prompt, *ctx.args):
+            receipt = fleet_service.spawn(
+                target,
+                role,
+                label=label,
+                task_id=task,
+                worktree=worktree,
+                permission_mode=permission_mode,
+                sandbox=sandbox,
+                approval_policy=approval,
+                binary=binary,
+                wrapper=command,
+                agent=agent,
+                prompt=prompt,
+                # The window's `launch` reads these among the spawn's arguments, as 0.9.2's did,
+                # and a restart reads them where they are recorded (#105).
+                agent_args=[*(f"--env={pair}" for pair in env_pairs or ()), *ctx.args],
+                spawned_by=as_session or "user",
+                account=account,
+                persona=persona,
+                remote_control=remote_control,
+                ack_wait=fleet_service.settings().prompt_ack_seconds,
+                board_context=board_context,
+                manager=whose,
+                part=part,
+            )
     except (fleet_service.FleetError, managers_service.NotYours) as exc:
         _fail_fleet(exc)
     if get_state().json_output:
@@ -938,7 +947,8 @@ def tell(
     target = _project(project)
     _refuse_anothers(target, label, as_session)
     try:
-        result = fleet_service.tell(target, label, text, sender=as_session)
+        with _words_of(as_session, text):
+            result = fleet_service.tell(target, label, text, sender=as_session)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     if get_state().json_output:
@@ -1110,13 +1120,15 @@ def wrap_up(
         if name is None:
             fail("name the manager that wraps up", error="no_manager_named")
         if cancel:
-            was = fleet_service.carry_on(target, name, actor=actor)
+            back = fleet_service.carry_on(target, name, actor=actor)
             if get_state().json_output:
-                typer.echo(json.dumps({"manager": name, "wrapping_up": False, "changed": was}))
-            else:
-                stdout_console().print(
-                    f"✓ {name} carries on" if was else f"{name} was not wrapping up"
-                )
+                changed = {"manager": name, "wrapping_up": False, "changed": back.was}
+                typer.echo(json.dumps(changed | {"stopped": list(back.stopped)}))
+                return
+            console = stdout_console()
+            console.print(f"✓ {name} carries on" if back else f"{name} was not wrapping up")
+            if back.said is not None:
+                console.print(f"  {back.said}", markup=False)
             return
         done = fleet_service.wrap_up(target, name, actor=actor)
     except (fleet_service.FleetError, managers_service.NotYours) as exc:

@@ -57,7 +57,14 @@ from aisquare.core.injection import (
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.workspace import active_project
 from aisquare.models import ClaudeAccount, FleetAgent, FleetAgentStatus, ProjectInfo, TeamSession
-from aisquare.services import auto_mode, ci_augment, ci_client, model_memory, quiet_compact
+from aisquare.services import (
+    auto_mode,
+    ci_augment,
+    ci_client,
+    managers,
+    model_memory,
+    quiet_compact,
+)
 from aisquare.services import claude_accounts as claude_accounts_service
 from aisquare.services import code as code_service
 from aisquare.services import explainability as explainability_service
@@ -520,15 +527,18 @@ def _arm_auto_stop(session_id: str) -> None:
 
 
 def _arm_wrap_up(session_id: str, last_message: str | None, *, ended: bool) -> None:
-    """A manager's Stop while it wraps up (MM1): ``wrap_up.arm`` notes how its turn ended, and
-    starts the worker that ends it when nothing is left; not where news keeps the turn going
-    (``ended``), whose question it notes all the same. Never costs a Stop: any other agent's
-    asks its row, and loads nothing."""
+    """A Stop of a manager that wraps up, or of an agent of its (MM1): ``wrap_up.arm`` notes how
+    the turn ended, and starts the worker that ends the manager when nothing is left; not where
+    news keeps the turn going (``ended``), whose question it notes all the same. Never costs a
+    Stop: any other agent's asks its row and its manager's board, and loads nothing."""
     with contextlib.suppress(Exception):
         with store_session() as store:
             row = store.fleet_agent_for_session(session_id)
-            if row is None or not row.is_manager or row.manager is None:
-                return  # no manager, or one of a project that never had another
+            if row is None or row.manager is None:
+                return  # of a project that never had several managers
+            boards = store.manager_boards(row.project_id)
+            if not any(one.name == row.manager and one.wrapping_since for one in boards):
+                return
         from aisquare.services import wrap_up
 
         wrap_up.arm(session_id, last_message=last_message, detach=_detach, ended=ended)
@@ -1710,9 +1720,8 @@ def capture_prompt(
     # for this text (taken, so it is never read twice), else Claude Code's own notice of a
     # finished task, else a person typed it, a slash command too (``core.prompt_origin``).
     # Never raises.
-    origin = prompt_origin.origin_of_prompt(
-        prompt, notice=prompt_origin.only_task_notifications(prompt)
-    )
+    start = prompt_origin.began_by(prompt, notice=prompt_origin.only_task_notifications(prompt))
+    origin = start.origin
     # ``capture.enabled``, read once a prompt (#268). Off, the prompt is neither stored nor
     # spooled; the turn row below still opens, without text, and the teammate delta is the
     # caller's, not capture. A config that cannot be read may have said off, so it records
@@ -1737,6 +1746,17 @@ def capture_prompt(
                 team_service.standby_turn_began(
                     store, session_id, by_person=origin.startswith(f"{prompt_origin.HUMAN}:")
                 )
+                own = orchestrator.env_fleet_agent()
+                if own is not None:
+                    # Whether a person wrote it, which its origin does not say (MM1).
+                    typed = start.origin == prompt_origin.HUMAN_TYPED
+                    managers.prompt_came(
+                        store,
+                        session_id,
+                        began,
+                        theirs=start.theirs,
+                        typed_at=own if typed else None,
+                    )
             project = active_project(store, cwd)
             # Before anything is written, even for an empty prompt: a metric row is
             # written for every turn below, and a row whose project_id has no

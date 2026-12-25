@@ -23,7 +23,7 @@ import sqlite3
 import sys
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import suppress
+from contextlib import AbstractContextManager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -3076,6 +3076,7 @@ def add_note(
             meta=_manager_stamp(store, kind, writer, to_role, fleet),
             manager=manager,
         )
+        managers_service.note_came(store, event)
         _route_up(store, event)
         to = (to_role or "").strip().lower()
         named = (
@@ -6390,6 +6391,16 @@ def _standing(sessions: Sequence[TeamSession]) -> frozenset[str]:
         return frozenset()
 
 
+def words_at_a_shell(as_session: str | None, *texts: str | None) -> AbstractContextManager[None]:
+    """``texts`` as the words of whoever runs this command: a person's own
+    (``core.prompt_origin.persons_words``), unless an agent runs it or it is run as a session
+    (``--as``)."""
+    from aisquare.core import prompt_origin  # lazy, as read_by_an_agent's
+
+    by_an_agent = as_session is not None or read_by_an_agent()
+    return prompt_origin.persons_words(*(() if by_an_agent else texts))
+
+
 def read_by_an_agent() -> bool:
     """Whether what this process prints is read by an agent: a command a sandboxed agent's
     broker runs for it (:func:`brokered`), or one run inside an agent — a fleet window, a
@@ -7040,7 +7051,7 @@ def _wrapping_lines(
         return []
     from aisquare.services import wrap_up  # lazy: it imports this module
 
-    return wrap_up.start_pack_lines(mine, me.id)
+    return wrap_up.start_pack_lines(store, mine, me.id)
 
 
 def _several_lines(

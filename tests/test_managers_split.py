@@ -187,7 +187,7 @@ def test_it_waits_only_where_nobody_said_more_than_one_line(
 def test_a_manager_told_by_its_person_splits_itself(
     pair: Pair, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _turn_of(pair.docs, "human")
+    _turn_of(pair.docs, "human:typed")
     split = (*SPLIT, "--split-from", "docs", "--brief", "Chapter 3.")
     code, said = _run(pair.project, monkeypatch, *split, "--as", pair.docs.session_id or "")
     assert code == 0, said

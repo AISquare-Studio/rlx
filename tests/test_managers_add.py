@@ -63,9 +63,11 @@ def _run(project: ProjectInfo, monkeypatch: pytest.MonkeyPatch, *args: str) -> t
 
 
 def _turn_of(row: FleetAgent, origin: str | None, *, over: bool = False) -> None:
-    """``row``'s newest turn, started by ``origin``."""
+    """``row``'s newest turn, started by ``origin``: a person's own words, where it says so."""
     now = datetime.now(tz=UTC)
     with store_session() as store:
+        theirs = origin in ("human:typed", "human:tell")
+        managers.prompt_came(store, row.session_id or "", now, theirs=theirs)
         store.open_turn(
             TurnMetric(
                 trace_id=f"trc_{origin}_{now.timestamp()}",

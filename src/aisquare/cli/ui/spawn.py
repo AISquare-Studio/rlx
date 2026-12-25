@@ -204,7 +204,7 @@ from aisquare.cli.ui.views.app_settings import (
     permission_options,
 )
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import codenames, experimental, harness, personas
+from aisquare.core import codenames, experimental, harness, personas, prompt_origin
 from aisquare.core.agent_adapters import (
     DEFAULT_AGENT,
     adapters,
@@ -642,6 +642,13 @@ def source_refused(status: FleetAgentStatus) -> str | None:
     return None
 
 
+def _spawned(project: ProjectInfo, role: str, kwargs: dict[str, Any]) -> fleet_service.SpawnReceipt:
+    """Run a spawn whose first prompt, if any, the person wrote in the form, there or among
+    the agent's own arguments."""
+    with prompt_origin.persons_words(kwargs.get("prompt"), *kwargs.get("agent_args") or ()):
+        return fleet_service.spawn(project, role, **kwargs)
+
+
 def hand_off(
     project: ProjectInfo, source: str, kwargs: dict[str, Any]
 ) -> fleet_service.SpawnReceipt:
@@ -651,7 +658,8 @@ def hand_off(
     way it started the agent, so the shell attaches a fork or a take-over as it attaches
     any spawn.
     """
-    result = fleet_service.hand_off(project, source, **kwargs)
+    with prompt_origin.persons_words(kwargs.get("prompt")):
+        result = fleet_service.hand_off(project, source, **kwargs)
     return dataclasses.replace(result.started, notes=list(result.notes))
 
 
@@ -2805,7 +2813,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         self.run_worker(
             (lambda: start_captain(kwargs))
             if self._captain
-            else (lambda: fleet_service.spawn(project, role, **kwargs, press=press)),
+            else (lambda: _spawned(project, role, {**kwargs, "press": press})),
             name=SPAWN_WORKER,
             group=SPAWN_WORKER,
             thread=True,
