@@ -223,14 +223,26 @@ def one_of_several(store: ContextStore, session_id: str | None = None) -> FleetA
     return row if row is not None and row.manager and row.project_id in several else None
 
 
-def prompt_came(store: ContextStore, session_id: str, at: datetime, *, theirs: bool) -> None:
+def prompt_came(
+    store: ContextStore,
+    session_id: str,
+    at: datetime,
+    *,
+    theirs: bool,
+    typed_at: str | None = None,
+) -> None:
     """A prompt started a turn of ``session_id`` at ``at``: keep it where a person wrote it
     (``core.prompt_origin.began_by``), and where not, that what they wrote before is past. From
     the prompt hook of every fleet agent: one no person has written to costs one read. Never
-    raises: what is not kept is not a person's."""
+    raises: what is not kept is not a person's.
+
+    ``typed_at``: the fleet row it reads as typed at, for want of anything that says who sent
+    it. The first prompt of an agent that was given one is that one, whatever is known of it: it
+    may have stood behind a start dialog for longer than its marker is kept."""
     key = PERSON_WROTE + session_id
     try:
-        if theirs:
+        row = store.get_fleet_agent(typed_at) if theirs and typed_at is not None else None
+        if theirs and (row is None or row.first_prompt not in ("pending", "unsent")):
             store.set_meta(key, f"{at.isoformat()} now")
             return
         before = store.get_meta(key)

@@ -157,6 +157,22 @@ def test_the_line_rlx_starts_a_manager_with_is_no_persons(
     assert _may(docs)
 
 
+@pytest.mark.parametrize("again", [_restarted, _restarted_fresh, _paused_and_resumed])
+def test_that_line_is_no_persons_when_nothing_is_known_of_it(
+    again: Callable[[Pair, str, Path], None], pair: Pair, tmp_path: Path
+) -> None:
+    """It stood behind a start dialog for an hour, and what says who wrote it is gone: a text
+    nobody spoke for reads as typed, and the first one an agent takes is what it was given."""
+    again(pair, "docs", tmp_path)
+    docs = _at_rest(pair.now()["docs"], pair.tmux)
+    for marker in prompt_origin.origin_markers_dir().glob("*.json"):
+        marker.unlink()
+    _submits(docs, _first_line(docs))
+    assert not _may(docs)
+    _submits(docs, ASKED)
+    assert _may(docs), "the next is theirs"
+
+
 def test_the_brief_a_manager_is_added_with_asks_for_no_other(pair: Pair) -> None:
     code, said = _as(
         pair, "a person", "fleet", "spawn", "manager", "--label", "api", "--work", "the API"
