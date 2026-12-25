@@ -1025,7 +1025,7 @@ def ended_words(
     short = [(asks, words.split()[0]) for asks, words in acts]
     mark = LOST_MARK if seat.lost else icons.EXITED_ICON
 
-    def state(form: list[tuple[str, str]]) -> str | None:
+    def said_beside(form: list[tuple[str, str]]) -> str | None:
         """How it is, in what ``form`` leaves of the line; ``None`` where not even its mark fits."""
         fits = room - sum(len("  x ") + len(words) for _, words in form)
         if seat.gone:
@@ -1034,11 +1034,11 @@ def ended_words(
             said = [lost_words(running, fits)] if seat.lost else [f"{mark} not running"]
         return next((words for words in (*said, mark) if cell_len(words) <= fits), None)
 
-    whole = state(acts)
+    whole = said_beside(acts)
     # That agents of it run on is worth more than the second words of what can be done.
     if whole is not None and not (seat.gone and whole in (mark, f"{mark} gone")):
         return whole, tuple(acts)
-    return state(short) or mark, tuple(short)
+    return said_beside(short) or mark, tuple(short)
 
 
 def _number_cell(task: TeamTask) -> Text:
