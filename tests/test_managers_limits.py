@@ -4,6 +4,7 @@ between them reaches someone, or says that it did not."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,6 +16,7 @@ from aisquare.models import PROJECT_BOARD, FleetAgent, ProjectInfo
 from aisquare.services import autostop, managers, power_saver
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
+from aisquare.services.captain import actions
 from tests.test_fleet_service import FakeTmux
 from tests.test_managers_add import _run, _starts_at_once, _turn_of, one
 from tests.test_managers_fleet import (
@@ -79,8 +81,8 @@ def _parked(row: FleetAgent) -> bool:
     [
         ("manager", (), {"coder-1"}),
         ("docs", (), {"coder-2"}),
-        ("docs", ("--all-managers",), {"coder-1", "coder-2"}),
         ("a person", (), {"coder-1", "coder-2"}),
+        ("a person", ("--all-managers",), {"coder-1", "coder-2"}),
     ],
 )
 def test_a_reap_ends_the_parks_of_ones_own_agents(
@@ -90,7 +92,21 @@ def test_a_reap_ends_the_parks_of_ones_own_agents(
     code, said = _as(pair, who, "fleet", "reap", *words)
     assert code == 0, said
     assert {label for label, row in rows.items() if not _parked(row)} == ended
-    assert ("--all-managers" in said) is (len(ended) == 1), "it says whose, and how to reap all"
+    assert ("only the agents of" in said) is (len(ended) == 1), "it says whose"
+    assert "--all-managers" not in said, "a person's word is not named to a manager"
+
+
+@pytest.mark.parametrize("more", [(), ("--finished",), ("--finished", "--dry-run")], ids=" ".join)
+@pytest.mark.parametrize("who", ["manager", "docs", "coder-2"])
+def test_every_managers_agents_are_a_persons_to_reap(
+    who: str, more: tuple[str, ...], pair: Pair
+) -> None:
+    """None can stop another's (MM0, D), a manager whose person has just written to it neither."""
+    rows = [_park(pair, label) for label in ("coder-1", "coder-2")]
+    _turn_of(pair.now()["manager"], "human:typed")
+    code, said = _as(pair, who, "fleet", "reap", "--all-managers", *more)
+    assert code != 0 and "a person's to do" in said, said
+    assert all(_parked(row) for row in rows)
 
 
 def test_a_reap_marks_ones_own_dead(pair: Pair) -> None:
@@ -105,8 +121,8 @@ def test_a_reap_marks_ones_own_dead(pair: Pair) -> None:
     [
         ("docs", (), {"coder-2"}),
         ("coder-1", (), {"coder-1"}),
-        ("docs", ("--all-managers",), {"coder-1", "coder-2"}),
         ("a person", (), {"coder-1", "coder-2"}),
+        ("a person", ("--all-managers",), {"coder-1", "coder-2"}),
     ],
 )
 def test_reap_finished_looks_at_ones_own_agents(
@@ -272,6 +288,37 @@ def test_a_stopped_manager_comes_back_on_a_persons_word(
     assert (code == 0) is may, said
     assert may or "a person's decision" in said, said
     assert (pair.now()["docs"].ended_at is None) is may
+
+
+def _captain_starts(pair: Pair, utterance: str) -> dict[str, object]:
+    said = actions.spawn(
+        pair.project.id, "manager", label="docs", confirm=True, utterance=utterance
+    )
+    found = json.loads(said)
+    assert isinstance(found, dict)
+    return found
+
+
+@pytest.mark.parametrize("board", ["open", "closed"])
+def test_the_captain_brings_one_back_on_the_owners_word(board: str, pair: Pair) -> None:
+    """It speaks for the owner, and starts nothing the owner's own words did not ask for."""
+    if board == "open":
+        team_service.add_task("the guide", session_ref=pair.docs.session_id)
+        fleet_service.stop(pair.project, "docs")
+    else:
+        _close_docs(pair)
+    with pytest.raises(Exception, match=r"^Spawn a manager in"):
+        _captain_starts(pair, "yes, go on")
+    assert pair.now()["docs"].ended_at is not None
+    _captain_starts(pair, "start docs again")
+    assert pair.now()["docs"].ended_at is None
+
+
+def test_calling_oneself_the_captain_brings_none_back(pair: Pair) -> None:
+    fleet_service.stop(pair.project, "docs")
+    with pytest.raises(fleet_service.FleetError, match="a person's decision"):
+        fleet_service.spawn(pair.project, "manager", label="docs", spawned_by="captain")
+    assert pair.now()["docs"].ended_at is not None
 
 
 def test_a_managers_own_agent_does_not_bring_it_back_either(pair: Pair) -> None:

@@ -229,7 +229,7 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "explainability doctor", "explainability enable", "explainability env",
     "explainability post-root", "explainability register", "explainability reset",
     "explainability ship", "explainability status", "explainability studios", "explainability use",
-    "explainability workspaces", "fleet adopt", "fleet attach", "fleet capacity",
+    "explainability workspaces", "fleet adopt", "fleet attach", "fleet brief", "fleet capacity",
     "fleet conversation", "fleet gate",
     "fleet ls", "fleet manager-policy", "fleet pause", "fleet peek", "fleet reap",
     "fleet relabel",

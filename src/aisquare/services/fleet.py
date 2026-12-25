@@ -2203,10 +2203,13 @@ def _which_manager(
     part: managers.Part | None,
     spawned_by: str,
     manager: str | None,
+    *,
+    owner_asked: bool = False,
 ) -> tuple[str | None, _Added | None]:
     """Which manager a spawn of one starts: the name it goes by, ``None`` for the one of a
     project that has only ever had one (:func:`_fixed_label` names it, as ever); and, with a
-    ``part``, the board to open for it. ``manager`` is the caller's own word for it."""
+    ``part``, the board to open for it. ``manager`` is the caller's own word for it, and
+    ``owner_asked`` that the caller has a person's word for a stopped one."""
     if label is not None:
         _fixed_label(MANAGER_ROLE, label)  # not a label: said before anything else
     with store_session() as store:
@@ -2236,7 +2239,8 @@ def _which_manager(
             down = head is not None and head.is_manager and stopped_for_good(head)
             alone = [one.name for one in opened] == [name]
             back = known[name].closed_at is not None or (down and not alone)
-            if back and not managers.asked_by_a_person(store, _session_of(spawned_by)):
+            asked = owner_asked or not back
+            if not asked and not managers.asked_by_a_person(store, _session_of(spawned_by)):
                 raise FleetError(f"{name} {managers.BACK_IS_A_PERSONS}")
         return name, None
 
@@ -2497,18 +2501,34 @@ def whose_new_agent(
 
 
 def _refuse_anothers_task(
-    store: ContextStore, project: ProjectInfo, task: TeamTask, manager: str | None
+    store: ContextStore,
+    project: ProjectInfo,
+    task: TeamTask,
+    manager: str | None,
+    spawned_by: str,
 ) -> None:
     """Refuse to start an agent of ``manager``'s for the task of another of the project's
-    managers: it could not claim it (``managers.refuse_task``)."""
+    managers: it could not claim it (``managers.refuse_task``). Said with what whoever reads it
+    can do: a manager and its agent ask the other one, a person moves the task, and one that is
+    being worked on is not moved (``team.move_task``)."""
     named = {one.name for one in store.manager_boards(project.id)} - {manager}
-    if task.manager in named:
-        ref = task.number or task.id
+    if task.manager not in named:
+        return
+    asks = managers.not_its_task(store, project.id, task, _session_of(spawned_by))
+    if asks is not None:
+        raise asks
+    ref = task.number or task.id
+    said = f"task {f'#{task.number}' if task.number else task.id} belongs to {task.manager!r}"
+    if task.status == "doing":
+        holder = store.last_fleet_agent_for_session(task.claimed_by) if task.claimed_by else None
         raise FleetError(
-            f"task {f'#{task.number}' if task.number else task.id} belongs to {task.manager!r}, "
-            f"and an agent of {manager!r} cannot claim it: move the task first"
-            + prog.shell_advice(f" (`{prog.word()} task move {ref} --to {manager}`)")
+            f"{said}, and {holder.label if holder is not None else 'someone'} is working on it: "
+            f"once it is finished or released, move it to {manager!r}, then start an agent for it"
         )
+    raise FleetError(
+        f"{said}, and an agent of {manager!r} cannot claim it: move the task first"
+        + prog.shell_advice(f" (`{prog.word()} task move {ref} --to {manager}`)")
+    )
 
 
 def _keep_its_board_open(project: ProjectInfo, name: str) -> None:
@@ -6714,6 +6734,7 @@ def spawn(
     start_point: str | None = None,
     fork: bool = False,
     hub: str | None = None,
+    owner_asked: bool = False,
     remote_control: bool | None = None,
     admit: bool = True,
     auto_admit: bool = True,
@@ -6737,7 +6758,9 @@ def spawn(
     goes by, which is its label: what a replacement and a fork carry on from the row they come
     from (:func:`_its_manager`). ``None``: its task's manager, else the store says whose, by who
     starts it. ``part`` adds another manager to the project, called ``label``, with a board of
-    its own, for the work ``part`` says (:func:`add_manager`).
+    its own, for the work ``part`` says (:func:`add_manager`). ``owner_asked``: the caller has
+    heard a person ask for this start in their own words, as the captain has, so a manager that
+    was stopped may come back (``managers.BACK_IS_A_PERSONS``).
 
     THE FIRST MESSAGE (P0-W1a, #122) is ``prompt``, and with ``task_id`` and ``kickoff`` a
     kickoff before it that names the task as the agent's ASSIGNED TO YOU block does
@@ -6915,7 +6938,9 @@ def spawn(
     _require_role(role)
     joining: _Added | None = None
     if role == MANAGER_ROLE and not fork and (spec is None or manager is None):
-        manager, joining = _which_manager(project, label, part, spawned_by, manager)
+        manager, joining = _which_manager(
+            project, label, part, spawned_by, manager, owner_asked=owner_asked
+        )
         if joining is not None:
             prompt = prompt or joining.first_message
             board_and_hub = board_and_hub or joining.board_and_hub
@@ -7376,7 +7401,7 @@ def spawn(
             seated = {one.name for one in store.manager_boards(project.id)}
             manager = task.manager if task.manager in seated else None
         elif several and task is not None and spec is None and replaces is None:
-            _refuse_anothers_task(store, project, task, manager)
+            _refuse_anothers_task(store, project, task, manager, spawned_by)
         statuses = store.task_statuses(board) if task is not None and kickoff else {}
         if fork:
             # Held by nothing, where a spawn's label is kept apart from the live agents

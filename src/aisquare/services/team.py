@@ -3707,7 +3707,9 @@ def _claimed(store: ContextStore, task_id: str, session: TeamSession | None) -> 
     task = store.get_task(task_id)
     assert task is not None  # just claimed
     taken = managers_service.takes(store, task, session.id if session is not None else None)
-    return task if taken is None else store.set_task_manager(task.id, taken)
+    if taken is None:
+        return task
+    return store.set_task_manager(task.id, taken, only_from=task.manager)
 
 
 def claim_task(ref: str, *, session_ref: str | None = None) -> TeamTask:
@@ -7057,11 +7059,29 @@ def _several_lines(
     mine = next((b for b in store.manager_boards(project.id) if b.name == seat.name), None)
     brief = mine.brief if mine is not None else None
     if brief:
-        said.append(f"Your part, as the person who added you put it: {_line_text(brief)}")
+        shown = _first_part(brief)
+        said.append(f"Your part, as the person who added you put it: {shown}")
+        if shown != brief:
+            rest = project_service.fleet_command("brief", project, seat.name)
+            said.append(f"That is only the first part of it: `{rest}` prints it all.")
     link = managers_service.split_link(project, mine) if mine is not None else None
     if link is not None:
         said.append(f"{link}.")
     return said
+
+
+_BRIEF_SHOWN: Final = 1_500
+"""How much of its brief a manager's start pack shows, by :func:`hook_size`: the pack has its
+open items and its state to show too, and the whole is one command away (``fleet brief``)."""
+
+
+def _first_part(brief: str) -> str:
+    """``brief``, or its first :data:`_BRIEF_SHOWN`, cut at the end of a line or a word."""
+    if hook_size(brief) <= _BRIEF_SHOWN:
+        return brief
+    room = brief.encode("utf-8", "surrogatepass")[:_BRIEF_SHOWN].decode("utf-8", "ignore")
+    cut = next((at for mark in ("\n", " ") if (at := room.rfind(mark)) > len(room) // 2), None)
+    return room[:cut].rstrip() + " …"
 
 
 _SHARED_DECISIONS: Final = 12
