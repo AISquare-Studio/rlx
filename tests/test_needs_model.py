@@ -12,6 +12,7 @@ from __future__ import annotations
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from rich.cells import cell_len
@@ -137,6 +138,7 @@ def test_the_needs_come_in_the_lane_s_order_and_no_frame_raises_any(now: datetim
         needs.FLEET_DOWN,
         needs.MANAGER_DOWN,
         needs.WAITING,
+        needs.ANSWER,
         needs.FAILED,
         needs.LOST,
         needs.CRASHED,
@@ -146,6 +148,7 @@ def test_the_needs_come_in_the_lane_s_order_and_no_frame_raises_any(now: datetim
     )
     assert {
         needs.WAITING,
+        needs.ANSWER,
         needs.FAILED,
         needs.HANDOVER,
         needs.NOT_RESTARTED,
@@ -153,6 +156,42 @@ def test_the_needs_come_in_the_lane_s_order_and_no_frame_raises_any(now: datetim
         needs.LOST,
         needs.CRASHED,
     } == needs.AGENT_KINDS
+
+
+@pytest.mark.parametrize(
+    ("state", "wrapping", "more", "kind"),
+    [
+        ("waiting", "your answer", {}, needs.ANSWER),
+        ("working", "your answer", {}, needs.ANSWER),
+        ("waiting", "your answer to coder-2", {}, None),  # coder-2's own need says it
+        ("waiting", "coder-2 to finish #7", {}, None),
+        ("waiting", "", {}, None),
+        ("waiting", None, {}, None),
+        ("exited", "your answer", {}, None),
+        ("attention", "your answer", {}, needs.WAITING),
+        ("lost", "your answer", {}, needs.LOST),
+        ("waiting", "your answer", {"turn_failed": "server_error: Overloaded"}, needs.FAILED),
+    ],
+)
+def test_a_wrap_up_that_waits_for_its_person_is_one(
+    state: str, wrapping: str | None, more: dict[str, Any], kind: str | None
+) -> None:
+    now = datetime.now(UTC)
+    row = _row(now, "docs", state, stored="waiting")
+    row = row.model_copy(update={"wrapping": wrapping, **more})
+    assert needs.agent_need(row) == kind
+    if kind == needs.ANSWER:
+        said = needs.agent_said(row, kind)
+        assert said == "docs waits for your answer before it quits"
+        assert needs.short_said(said) == "docs waits for your answer"
+
+
+def test_a_wrap_up_that_waits_rings_no_bell_and_silence_hides_it() -> None:
+    """Nothing broke: it is shown where the person looks, and no more."""
+    assert not needs.rings({"agt_docs": None}, {"agt_docs": needs.ANSWER})
+    assert needs.ANSWER not in needs.CRITICAL
+    assert needs.ANSWER in needs.heard_kinds("off") and not needs.heard_kinds("all")
+    assert needs.ANSWER not in needs.heard_kinds("critical")
 
 
 OVERLOADED = "server_error: Overloaded"

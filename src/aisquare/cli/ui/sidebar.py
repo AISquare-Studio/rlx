@@ -76,6 +76,16 @@ from aisquare.cli.ui.groups import (
     UndoLayout,
 )
 from aisquare.cli.ui.instances_chip import InstancesChip
+from aisquare.cli.ui.managers import (
+    MANAGER_ROLE,
+    RAIL_CELLS,
+    RAILS,
+    ManagerSeat,
+    Place,
+    RailPart,
+    arranged,
+    seat_of,
+)
 from aisquare.cli.ui.power_saver_mark import PowerSaverMark
 from aisquare.cli.ui.terminal import InPlaceField
 from aisquare.cli.ui.theme import (
@@ -93,6 +103,7 @@ from aisquare.cli.ui.theme import (
     MarkStatic,
     icon_ink,
     needs_you_colour,
+    rail_ink,
     readable_on,
     rich_ink,
     role_ink,
@@ -333,9 +344,11 @@ class ProjectSelected(ViewSelected):
 
 
 class AgentSelected(ViewSelected):
-    def __init__(self, project_id: str, agent_id: str) -> None:
+    def __init__(self, project_id: str, agent_id: str, *, board: bool = False) -> None:
         self.project_id = project_id
         self.agent_id = agent_id
+        self.board = board
+        """On its Board tab: one of several managers' (``b``)."""
         super().__init__()
 
 
@@ -594,6 +607,8 @@ def agent_row_text(
     styles: Mapping[str, str] | None = None,
     selected: bool = False,
     role_style: str | None = None,
+    after: Text | None = None,
+    word: str | None = None,
 ) -> Text:
     """``◇ manager       ▶ #1·42% · skeptic`` — icon, label, state chip, the account's slot
     and the session use on it, exit status when exited, persona.
@@ -669,6 +684,8 @@ def agent_row_text(
     elif status.state == "paused":
         # Not exited: `fleet pause` stopped it, and `fleet resume` brings it back.
         tail.append(" paused", style=words)
+    elif word is not None:
+        tail.append(f" {word}", style=words)  # a manager told to wrap up says so
     elif says_suspended(status):
         # Its process stopped (CZ1): the word says so, as paused's does, and its pane resumes it.
         tail.append(f" {SUSPENDED_WORD}", style=words)
@@ -682,6 +699,9 @@ def agent_row_text(
     badge = persona_badge(status)
     if on_bar:
         badge = Text(badge.plain)
+    whole = width
+    if after is not None and width is not None:
+        width -= after.cell_len  # what a folded manager's row says of its agents, held whole
     label = Text(agent.label, style=words if status.done and not on_bar else "")
     if wakes.cell_len and (
         width is None
@@ -720,6 +740,15 @@ def agent_row_text(
     else:
         label.truncate(room, overflow="ellipsis")
         badge = Text()
+    if after is not None:
+        name = Text(label.plain.rstrip(), style=label.style)
+        name.append_text(after)
+        # Its state stands where the other rows' do: the count takes the label's own spare cells.
+        column = LABEL_WIDTH
+        if whole is not None:
+            column = min(column, room + after.cell_len - badge.cell_len)
+        name.pad_right(max(0, column - name.cell_len))
+        label = name
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append_text(icon)
     if mark is not None:
@@ -1867,6 +1896,14 @@ MENU_GLYPH = " ⋯"
 """The row's menu, in its last two cells, on the hovered row and the highlighted one."""
 
 
+WRAPPING_UP = "wrap up"
+"""What the row of a manager told to wrap up says: the button's words, short enough to leave its
+name whole. Its own view says *wrapping up*."""
+
+RAIL_STYLE = "bracket"
+"""Which of ``managers.RAILS`` joins a manager to its agents."""
+
+
 class AgentRow(Activatable):
     """One fleet agent under its project. Click → Agent view; a second click → rename it.
 
@@ -1880,6 +1917,7 @@ class AgentRow(Activatable):
 
     DEFAULT_CSS = """
     AgentRow { padding: 0 1 0 4; }
+    AgentRow.-railed { padding: 0 1 0 2; }
     AgentRow.-renaming { height: 2; }
     AgentRow AgentLabelInput { width: 1fr; height: 1; }
     AgentRow .agent-label-preview {
@@ -1890,10 +1928,21 @@ class AgentRow(Activatable):
     def __init__(self, status: FleetAgentStatus) -> None:
         super().__init__(agent_row_text(status), id=f"agent-row-{status.agent.id}")
         self.status = status
+        self.seat: str | None = None
+        """The manager whose agent it is, in a project of several (``ui.managers``)."""
+        self.part: RailPart | None = None
+        self._stands = (False, True)
+        """Whether it has a line, and is shown: as :meth:`place` last set them."""
+        """Its place on that manager's rail; ``None`` draws no rail and no room for one."""
+        self.seat_index = 0
+        self.lit = False
+        """Its manager is the selected row: the rail says so with it."""
+        self.hidden: tuple[FleetAgentStatus, ...] = ()
+        """A folded manager's agents, which its row counts."""
+        self.word: str | None = None
+        """What a manager's row says in its account's place: :data:`WRAPPING_UP`."""
         self.selection_key = f"agent:{status.agent.id}"
-        self._painted: (
-            tuple[FleetAgentStatus, float | None, int, bool, str, str, bool, bool, bool] | None
-        ) = None
+        self._painted: tuple[object, ...] | None = None
         self.prefill = ""
         """What the name field said when it opened: leaving it so is no change."""
         self._field: AgentLabelInput | None = None
@@ -1911,6 +1960,65 @@ class AgentRow(Activatable):
             # The frame may have changed what is taken (a spawn, another rename): the label
             # it will become is said again, the field itself untouched.
             self._paint_preview(self._field.value)
+
+    def place(self, place: Place, seats: Sequence[ManagerSeat]) -> None:
+        """Where the row stands among its project's managers; the frame paints it after."""
+        self.seat, self.part, self.hidden = place.seat, place.part, place.hidden
+        self.seat_index = next((i for i, seat in enumerate(seats) if seat.id == place.seat), 0)
+        seat = seat_of(seats, place.status)  # the last one that wraps up has no group
+        self.word = WRAPPING_UP if seat is not None and seat.wrapping_up else None
+        stands = (self.part is not None, place.shown)
+        if stands != self._stands:  # asked of every row in every frame that changed a word
+            self._stands = stands
+            self.set_class(self.part is not None, "-railed")
+            self.display = place.shown
+
+    @property
+    def folds(self) -> bool:
+        """Whether its manager's group can fold: it has a line, or is folded already."""
+        return self.part is not None and self.part != "alone"
+
+    def _on_rail(self, event: events.Click) -> bool:
+        """Whether a click landed on the group's line, or on a folded group's ``▸``."""
+        at = event.get_content_offset(self)
+        return self.folds and at is not None and at.x < RAIL_CELLS
+
+    def _after(self, styles: Mapping[str, str], selected: bool) -> Text | None:
+        """`` · 3``, a folded manager's agents counted, with the needs-you dot while one of
+        them needs the person: folded away, it must still be seen."""
+        if not self.hidden:
+            return None
+        text = Text(f" · {len(self.hidden)}", style="" if selected else styles.get(WORDS, "dim"))
+        shown = needs_model.drawn(self.hidden, silenced=silenced(self))
+        if any(status.state == "attention" for status in shown):
+            text.append(f" {needs_model.MARK}", style="" if selected else styles["attention"])
+        return text
+
+    def show_lane(self, lit: bool) -> None:
+        """Its manager is the selected row, or no longer is: the group's soft ground."""
+        self.set_class(lit and not self.has_class("selected"), "-in-lane")
+        if lit != self.lit:
+            self.lit = lit
+            self.paint()
+
+    @property
+    def is_a_manager(self) -> bool:
+        return self.status.agent.role == MANAGER_ROLE
+
+    def _rail(self, selected: bool) -> Text:
+        """The rail's two cells before the row's icon."""
+        assert self.part is not None
+        index = self.seat_index if RAIL_STYLE == "colour" else None
+        ink = (
+            ""
+            if selected and self._keyed()
+            else rail_ink(self.app.current_theme, index, lit=self.lit and RAIL_STYLE != "colour")
+        )
+        return Text(RAILS[RAIL_STYLE][self.part], style=ink)
+
+    def _keyed(self) -> bool:
+        sidebar = self._sidebar()
+        return sidebar is not None and sidebar.has_class(KEYBOARD_CLASS)
 
     def _tip(self) -> None:
         """The rename gesture, on a row that offers one: not the manager's, not the captain's,
@@ -2067,6 +2175,12 @@ class AgentRow(Activatable):
             event.prevent_default()
             sidebar.open_agent_menu(self.status.agent.id)
             return
+        if sidebar is not None and event.button == 1 and self._on_rail(event):
+            # The group's line folds it, as a card's ▾ folds the card; it opens nothing.
+            event.stop()
+            event.prevent_default()
+            sidebar.toggle_seat(self)
+            return
         if (
             sidebar is not None
             and event.button == 1
@@ -2104,18 +2218,39 @@ class AgentRow(Activatable):
         selected = self.has_class("selected")
         status = self.drawn()  # silence mode (OA2) draws no needs-you mark
         drawn = icons.drawn()
-        wanted = (status, percent, width, marked, self.app.theme, drawn, shown, menu, selected)
+        rail = (
+            (
+                self.part,
+                self.seat_index,
+                self.lit,
+                RAIL_STYLE,
+                selected and self._keyed(),
+                self.hidden,
+                self.word,
+                silenced(self),
+            )
+            if self.part is not None
+            else None
+        )
+        wanted = (
+            status, percent, width, marked, self.app.theme, drawn, shown, menu, selected, rail
+        )  # fmt: skip
         if wanted != self._painted:
             self._painted = wanted
             mark = agent_mark(agent_kind(self.status), dark) if marked else None
+            if self.part is not None and width:
+                width -= RAIL_CELLS
             room = width - len(MENU_GLYPH) if menu and width else width
+            styles = state_styles(self.app.current_theme, self.app.ansi_theme)
             text = agent_row_text(
                 status,
                 percent,
                 width=room or None,
                 mark=mark,
                 usage=shown,
-                styles=state_styles(self.app.current_theme, self.app.ansi_theme),
+                styles=styles,
+                after=self._after(styles, selected),
+                word=self.word,
                 selected=selected,
                 role_style=rich_ink(role_ink(self.app.current_theme, status.agent.role)),
             )
@@ -2123,6 +2258,11 @@ class AgentRow(Activatable):
                 # The label gave way for it: the chip and ``#N·NN%`` stay whole.
                 text.truncate(room, pad=True)
                 text.append(MENU_GLYPH, style="bold")
+            if self.part is not None:
+                railed = Text(no_wrap=True, overflow="ellipsis")
+                railed.append_text(self._rail(selected))
+                railed.append_text(text)
+                text = railed
             self.update(text, layout=False)
 
     @property
@@ -2559,6 +2699,8 @@ class ProjectCard(Vertical):
     ProjectCard { height: auto; }
     ProjectCard.even { background: $surface; }
     ProjectCard.odd { background: $panel; }
+    ProjectCard AgentRow.-in-lane { background: $rlx-lane-surface; }
+    ProjectCard.odd AgentRow.-in-lane { background: $rlx-lane-panel; }
     ProjectCard.grouped > #card-header, ProjectCard.grouped > .card-subtitle,
     ProjectCard.grouped AgentRow, ProjectCard.grouped .card-notice {
         border-left: solid $rlx-guide-surface;
@@ -2594,11 +2736,16 @@ class ProjectCard(Vertical):
         *,
         subtitle: str | None = None,
         notice: str | None = None,
+        seats: Sequence[ManagerSeat] = (),
         id: str | None = None,
     ) -> None:
         super().__init__(id=id, classes="project-card")
         self.project = project
         self.statuses = statuses
+        self.seats = tuple(seats)
+        """The project's managers, in order: with two or more the rows go by manager."""
+        self.folded_seats: set[str] = set()
+        """The managers whose agents are folded away."""
         self.subtitle = subtitle
         self.notice = notice
         self.collapsed = False
@@ -2623,9 +2770,15 @@ class ProjectCard(Vertical):
             yield CardMenuButton()
         yield Static(Text(self.subtitle or "", style="dim"), classes="card-subtitle")
         with Vertical(id="agents"):
-            for status in self.statuses:
-                yield AgentRow(status)
+            for place in self.places():
+                row = AgentRow(place.status)
+                row.place(place, self.seats)
+                yield row
             yield Static(Text(self.notice or "", style="dim"), classes="card-notice")
+
+    def places(self) -> list[Place]:
+        """The card's rows in order, by manager in a project of several."""
+        return arranged(self.statuses, self.seats, self.folded_seats)
 
     def on_mount(self) -> None:
         self._paint_decorations()
@@ -2637,6 +2790,7 @@ class ProjectCard(Vertical):
         *,
         subtitle: str | None,
         notice: str | None,
+        seats: Sequence[ManagerSeat] = (),
     ) -> None:
         """Update in place: rows are keyed by agent id and reused.
 
@@ -2646,9 +2800,10 @@ class ProjectCard(Vertical):
         self.statuses = statuses
         self.subtitle = subtitle
         self.notice = notice
+        self.seats = tuple(seats)
         if not self.is_mounted:
             return  # compose() will read the fields above
-        painting = (project, statuses, subtitle, notice)
+        painting = (project, statuses, subtitle, notice, self.seats, frozenset(self.folded_seats))
         if painting == self._painted:
             return
         try:
@@ -2660,12 +2815,15 @@ class ProjectCard(Vertical):
         except NoMatches:  # composing right now — compose reads the fields
             return
         rows = {row.status.agent.id: row for row in holder.query(AgentRow)}
-        for index, status in enumerate(statuses):
-            row = rows.pop(status.agent.id, None)
+        for index, place in enumerate(self.places()):
+            row = rows.pop(place.status.agent.id, None)
             if row is None:
-                holder.mount(AgentRow(status), before=index)
+                row = AgentRow(place.status)
+                row.place(place, self.seats)
+                holder.mount(row, before=index)
             else:
-                row.show(status)
+                row.place(place, self.seats)
+                row.show(place.status)
                 if holder.children[index] is not row:
                     holder.move_child(row, before=index)
         for stale in rows.values():
@@ -2688,6 +2846,17 @@ class ProjectCard(Vertical):
         """The dim line under the name alone, the rest of the card as it is."""
         self.subtitle = subtitle
         self._paint_decorations()
+
+    def toggle_seat(self, seat: str) -> None:
+        """Fold ``seat``'s agents away under its row, or show them again. Nothing is read: the
+        rows are the frame's."""
+        self.folded_seats ^= {seat}
+        places = {place.status.agent.id: place for place in self.places()}
+        for row in self.query(AgentRow):
+            place = places.get(row.status.agent.id)
+            if place is not None:
+                row.place(place, self.seats)
+                row.paint()
 
     def toggle(self) -> None:
         """Collapse or expand the agent rows; the header stays."""
@@ -3379,6 +3548,9 @@ class Sidebar(Vertical):
         Binding("down", "cursor_down", "next", group=MOVE_KEYS),
         Binding("up", "cursor_up", "previous", group=MOVE_KEYS),
         ("enter", "activate", "open"),
+        # Only on the row of one of several managers, and in *w welcome*'s place in the footer
+        # there (``app.ShellFooter``), which is full at 80 columns.
+        Binding("b", "manager_board", "board"),
         # Out of the footer, which is full at 80 columns; the help screen (?) lists it.
         Binding("x", "stop_agent", "stop", show=False),
         # The partition, for terminals without mouse reporting (#137): live only
@@ -3440,6 +3612,8 @@ class Sidebar(Vertical):
         self.session_usage: Mapping[accounts_service.AccountKey, float] = {}
         """Agent and number → its window that limits, percent USED, from the last headroom
         read: the ``#N·NN%`` on the agent rows (``claude_accounts.limit_by_account``)."""
+        self._offers_board = False
+        """The highlighted row is one of several managers', whose board ``b`` opens."""
         self.agents_marked = False
         """Whether the agent rows carry their agent's mark (:func:`agent_row_text`'s ``mark``):
         exactly while the frame's projects list agents of more than one agent
@@ -3464,6 +3638,8 @@ class Sidebar(Vertical):
         """The last row highlighted: where the arrows go on from while none is. Clearing the
         highlight (the Welcome page, onboarding) leaves the place it was."""
         self.last_frame: tuple[list[ProjectInfo], dict[str, list[FleetAgentStatus]]] | None = None
+        self.managers: Mapping[str, Sequence[ManagerSeat]] = {}
+        """Each project's managers, from the last frame (``ui.managers``)."""
         self.live_total = 0
         """The header's "r\\x · N live", from the last frame read (:func:`fleet_title`)."""
         self.arrangement: Arrangement | None = None
@@ -3573,6 +3749,7 @@ class Sidebar(Vertical):
         groups: list[ProjectGroup] | None = None,
         live: Mapping[str, int] | None = None,
         always_show_paths: bool = False,
+        managers: Mapping[str, Sequence[ManagerSeat]] | None = None,
     ) -> None:
         """Paint one frame. Cards and rows are updated in place, keyed by id.
 
@@ -3599,6 +3776,7 @@ class Sidebar(Vertical):
         notices = notices or {}
         self._frame_rest = (notices, groups, live)
         self._always_show_paths = always_show_paths
+        self.managers = managers = managers if managers is not None else self.managers
         kinds = {agent_kind(status) for statuses in agents.values() for status in statuses}
         self._mixed = len(kinds) > 1
         remark = (self._mixed and self.marks_shown) != self.agents_marked
@@ -3640,13 +3818,19 @@ class Sidebar(Vertical):
             statuses = ordered_agents(agents.get(project.id, []))
             subtitle = project_subtitle(project, names, always=always_show_paths)
             notice = notices.get(project.id)
+            seats = managers.get(project.id, ())
             card = existing_cards.pop(project.id, None)
             if card is None:
                 card = ProjectCard(
-                    project, statuses, subtitle=subtitle, notice=notice, id=f"card-{project.id}"
+                    project,
+                    statuses,
+                    subtitle=subtitle,
+                    notice=notice,
+                    seats=seats,
+                    id=f"card-{project.id}",
                 )
             else:
-                card.show(project, statuses, subtitle=subtitle, notice=notice)
+                card.show(project, statuses, subtitle=subtitle, notice=notice, seats=seats)
             card.scope = scope
             card.set_class(scope is not None, "grouped")
             card.show_marked(project.id in self._marked)
@@ -3857,7 +4041,25 @@ class Sidebar(Vertical):
         if target is not None:
             self.post_message(TogglePin(target[0], target[1]))  # type: ignore[arg-type]
 
+    def selected_seat(self) -> str | None:
+        """The manager whose group holds the highlighted row; ``None`` in a project of one."""
+        for row in self.query(AgentRow):
+            if row.selection_key == self.selected_key:
+                return row.seat
+        return None
+
+    def toggle_seat(self, row: AgentRow) -> None:
+        """Fold the group of ``row``'s manager, or open it again."""
+        for card in row.ancestors:
+            if isinstance(card, ProjectCard) and row.seat is not None:
+                card.toggle_seat(row.seat)
+
     def action_toggle_collapse(self) -> None:
+        for row in self.query(AgentRow):
+            # In a project of several managers a row's nearest fold is its manager's group.
+            if row.selection_key == self.selected_key and row.folds:
+                self.toggle_seat(row)
+                return
         target = self._cursor_target()
         if target is None:
             return
@@ -4411,10 +4613,19 @@ class Sidebar(Vertical):
     def _apply_selection(self) -> None:
         # Over EVERY row, the ones hidden in a folded card or group too: a row that kept
         # the class while hidden was a second highlight the moment it came back.
+        lane: str | None = None
+        seated: list[AgentRow] = []
+        self._offer_board()
         for row in self.query(Activatable):
             row.show_selected(row.selection_key == self.selected_key)
             if isinstance(row, AgentRow):
+                if row.seat is not None or row.lit:
+                    seated.append(row)
+                    if row.has_class("selected") and row.is_a_manager:
+                        lane = row.seat
                 row.paint()  # its ⋯ follows the highlight (R17)
+        for row in seated:
+            row.show_lane(row.seat is not None and row.seat == lane)
         self._show_active_menus()
 
     def _show_active_menus(self) -> None:
@@ -4559,6 +4770,36 @@ class Sidebar(Vertical):
             if row.selection_key == self.selected_key:
                 row.activate()
                 return
+
+    def _seated_manager(self) -> AgentRow | None:
+        """The highlighted row, if it is one of several managers'."""
+        if not self.managers:
+            return None
+        return next(
+            (
+                row
+                for row in self.query(AgentRow)
+                if row.selection_key == self.selected_key and row.seat and row.is_a_manager
+            ),
+            None,
+        )
+
+    def _offer_board(self) -> None:
+        """``b`` in the footer or out of it, as the highlight or the managers change."""
+        offered = self._seated_manager() is not None
+        if offered != self._offers_board:
+            self._offers_board = offered
+            self.refresh_bindings()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        return action != "manager_board" or self._offers_board
+
+    def action_manager_board(self) -> None:
+        """``b``: the highlighted manager's own board, the keyboard in it."""
+        row = self._seated_manager()
+        if row is not None:
+            agent = row.status.agent
+            self.post_message(AgentSelected(agent.project_id, agent.id, board=True))
 
     def action_stop_agent(self) -> None:
         """``x``: the Stop dialog for the SELECTED agent; any other selection does nothing.

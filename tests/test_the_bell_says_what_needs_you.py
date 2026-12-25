@@ -793,8 +793,9 @@ def test_the_rule_needs_a_live_limited_agent_whose_failed_hand_over_has_no_reset
 
 def test_the_critical_needs_are_every_kind_but_an_agent_waiting_on_the_person() -> None:
     """SM1: what silence's critical-only choice still hears is rlx failing with a person to act,
-    every kind but ``waiting`` (a permission, a dialog, a first message no turn took: nothing
-    broke). Named in full here, so a kind joining or leaving it is a change to this test."""
+    every kind but ``waiting`` (a permission, a dialog, a first message no turn took) and
+    ``answer`` (MM2: what a manager that wraps up asks): nothing broke. Named in full here, so a
+    kind joining or leaving it is a change to this test."""
     assert {
         needs_model.FAILED,
         needs_model.NOT_RESTARTED,
@@ -805,7 +806,9 @@ def test_the_critical_needs_are_every_kind_but_an_agent_waiting_on_the_person() 
         needs_model.HANDOVER,
         needs_model.KILLED_AGAIN,  # PK1: killed again soon after rlx brought it back
     } == needs_model.CRITICAL
-    assert needs_model.CRITICAL | {needs_model.WAITING} == set(needs_model.KINDS)
+    waits = {needs_model.WAITING, needs_model.ANSWER}
+    assert needs_model.CRITICAL | waits == set(needs_model.KINDS)
+    assert not needs_model.CRITICAL & waits
 
 
 def test_each_silence_hears_its_kinds_and_rings_only_the_ones_that_ring() -> None:

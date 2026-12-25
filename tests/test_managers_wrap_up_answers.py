@@ -16,7 +16,7 @@ from aisquare.core import prompt_origin
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgent
-from aisquare.services import delivery, hooks, managers, power_saver, remote_actions
+from aisquare.services import delivery, hooks, managers, needs, power_saver, remote_actions
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from aisquare.services.captain import actions
@@ -103,6 +103,40 @@ def _asked(pair: Pair) -> None:
     _told(pair)
     _ends(pair, pair.docs, ASKS)
     assert _line(pair) == YOURS
+
+
+def _needs(pair: Pair) -> list[tuple[str, str]]:
+    found = needs.agent_needs(fleet_service.list_agents(pair.project))
+    return [(need.kind, need.said) for need in found]
+
+
+WAITS = [(needs.ANSWER, "docs waits for your answer before it quits")]
+
+
+@pytest.mark.parametrize("ended_by", ["an answer", "carry on", "a stop"])
+def test_one_that_waits_for_its_persons_answer_needs_them_until_it_has_it(
+    ended_by: str, pair: Pair
+) -> None:
+    _asked(pair)
+    assert _needs(pair) == WAITS
+    if ended_by == "an answer":
+        _turn(pair, "docs", "No, keep it.", "It stays.")
+    elif ended_by == "carry on":
+        fleet_service.carry_on(pair.project, "docs")
+    else:
+        fleet_service.stop_manager(pair.project, "docs")
+    assert _needs(pair) == []
+
+
+def test_what_it_asks_outside_a_wrap_up_is_no_need(pair: Pair) -> None:
+    _ends(pair, pair.docs, ASKS)
+    assert _needs(pair) == []
+
+
+def test_one_that_waits_for_its_agent_needs_nobody(pair: Pair) -> None:
+    _told(pair)
+    _agent_asks(pair)
+    assert _line(pair) == ITS and _needs(pair) == []
 
 
 # --- rlx's own lines answer nothing ------------------------------------------------------------
