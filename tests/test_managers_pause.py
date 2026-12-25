@@ -22,6 +22,7 @@ from tests.test_managers_fleet import (
     repo,
     tmux,
 )
+from tests.test_managers_limits import _as
 
 __all__ = ["_starts_at_once", "claude_box", "claude_on_path", "pair", "project", "repo", "tmux"]
 
@@ -113,6 +114,15 @@ def test_a_manager_pauses_its_own_agents_and_no_other_managers(
     assert code != 0 and "ask 'manager'" in said and _asleep(pair) == set(), said
     code, said = _run(pair.project, monkeypatch, "fleet", "pause", "--manager", "docs", "--as", me)
     assert code == 0 and _asleep(pair) == {"coder-2"}, said
+
+
+@pytest.mark.parametrize("who", ["coder-2", "nobody's"])
+def test_only_a_person_pauses_a_manager(who: str, pair: Pair) -> None:
+    """Its own coder, or an agent of nobody's, does not put it to sleep."""
+    if who == "nobody's":
+        who = pair.start("coder").label
+    code, said = _as(pair, who, "fleet", "pause", "--manager", "docs")
+    assert code != 0 and "a person's decision" in said and _asleep(pair) == set(), said
 
 
 @pytest.mark.parametrize("verb", ["pause", "resume"])

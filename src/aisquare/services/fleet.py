@@ -16051,10 +16051,14 @@ def _stop_it_next(actor: str) -> None:
     hooks.start_wrap_up_check(row.session_id)
 
 
-def refuse_manager(project: ProjectInfo, name: str, session_ref: str | None = None) -> None:
+def refuse_manager(
+    project: ProjectInfo, name: str, session_ref: str | None = None, *, pausing: bool = False
+) -> None:
     """Refuse a pause or a resume of the manager ``name`` with its agents (:func:`bulk`) where
     the project has no such manager, or no other (:class:`FleetError`), and to one of several
-    managers, or its agent, that names another (``managers.NotYours``)."""
+    managers, or its agent, that names another (``managers.NotYours``). ``pausing`` a manager is
+    a person's decision, as stopping one is: a manager that runs it pauses its agents, and not
+    itself (:data:`THIS_SESSION`)."""
     with store_session() as store:
         boards = [one.name for one in store.manager_boards(project.id)]
         if len(boards) < 2:
@@ -16067,6 +16071,12 @@ def refuse_manager(project: ProjectInfo, name: str, session_ref: str | None = No
                 f"{_name(project)} has no manager called {name!r}: it has {', '.join(boards)}"
             )
         managers.refuse_agent(store, project.id, name, session_ref)
+        itself = managers.name_of(managers.acting(store, session_ref)) == name
+        if pausing and not itself and not managers.asked_by_a_person(store, session_ref):
+            raise FleetError(
+                "pausing a manager is a person's decision: ask yours, or your manager, which may "
+                "pause its own agents"
+            )
 
 
 def agents_left(project: ProjectInfo, label: str) -> tuple[str, ...] | None:

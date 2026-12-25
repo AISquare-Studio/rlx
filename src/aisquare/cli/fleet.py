@@ -2656,7 +2656,7 @@ def _pause_or_resume(
         targets = _group_targets(group) if group is not None else [_project(project)]
     if manager is not None and targets is not None:
         try:
-            fleet_service.refuse_manager(targets[0], manager, as_session)
+            fleet_service.refuse_manager(targets[0], manager, as_session, pausing=on)
         except (fleet_service.FleetError, managers_service.NotYours) as exc:
             _fail_fleet(exc)
     else:
