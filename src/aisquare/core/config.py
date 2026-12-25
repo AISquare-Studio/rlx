@@ -227,14 +227,33 @@ class ExperimentalSettings(BaseModel):
     feeds: bool = False
 
 
+class FeedCommand(BaseModel):
+    """One command feed declared as ``[feeds.<name>]``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run: list[str] = Field(default_factory=list)
+    every: int = Field(default=300, ge=1)
+    shape: Literal["list", "stream"] = "stream"
+
+
 class FeedsSettings(BaseModel):
-    """``[feeds]``: what the feeds (``services.feeds``) know of the person.
+    """``[feeds]``: the person's handles and their declared command feeds.
 
     ``handles`` are the person's own names in the places feeds read (``"@name"``): a filter's
-    ``me`` stands for this machine's owner and each of them.
+    ``me`` stands for this machine's owner and each of them. Each other table names a command.
     """
 
+    model_config = ConfigDict(extra="allow")
+
     handles: list[str] = Field(default_factory=list)
+
+    def commands(self) -> dict[str, FeedCommand]:
+        return {
+            name: FeedCommand.model_validate(value)
+            for name, value in (self.model_extra or {}).items()
+            if isinstance(value, dict)
+        }
 
 
 class RoleLaunchProfile(BaseModel):

@@ -175,6 +175,17 @@ class PrState:
     checks: str | None
     """``success`` or ``failure`` once every check run on the head completed; ``None``
     while any runs, or when it has none."""
+    author: str = ""
+    requested_reviewers: tuple[str, ...] = ()
+    updated_at: str = ""
+
+
+@dataclass(frozen=True)
+class PrRead:
+    """Pull requests read from one repository, and whether the list was whole."""
+
+    states: list[PrState]
+    complete: bool
 
 
 def _verdicts(reviews: Sequence[Mapping[str, Any]]) -> tuple[bool, bool, int | None]:
@@ -200,9 +211,8 @@ def _checks(runs: Mapping[str, Any] | None) -> str | None:
     return "success" if all(run.get("conclusion") in good for run in items) else "failure"
 
 
-def open_pull_requests(repo: str, cache: Cache) -> list[PrState]:
-    """Every open pull request of ``repo``, judged (:class:`PrState`). Raises
-    :class:`GhError`."""
+def read_pull_requests(repo: str, cache: Cache) -> PrRead:
+    """Open pull requests of ``repo``, with review requests and list completeness."""
     listed = cache.get(f"repos/{repo}/pulls?state=open&per_page=100") or []
     out: list[PrState] = []
     for pr in listed:
@@ -238,9 +248,22 @@ def open_pull_requests(repo: str, cache: Cache) -> list[PrState]:
                 changes_requested=bool(kept["changes_requested"]),
                 review_id=kept.get("review_id"),
                 checks=kept.get("checks"),
+                author=str((pr.get("user") or {}).get("login") or ""),
+                requested_reviewers=tuple(
+                    str(reviewer.get("login") or "")
+                    for reviewer in pr.get("requested_reviewers") or []
+                    if reviewer.get("login")
+                ),
+                updated_at=updated,
             )
         )
-    return out
+    return PrRead(out, complete=len(listed) < 100)
+
+
+def open_pull_requests(repo: str, cache: Cache) -> list[PrState]:
+    """Every open pull request of ``repo``, judged (:class:`PrState`). Raises
+    :class:`GhError`."""
+    return read_pull_requests(repo, cache).states
 
 
 @dataclass(frozen=True)
