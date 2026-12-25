@@ -1682,6 +1682,27 @@ def test_the_board_tab_that_is_open_says_that_its_manager_has_ended(
     run(go, size=size)
 
 
+def test_the_board_tab_of_one_that_is_paused_does_not_say_that_it_is_working(
+    script: Rows,  # noqa: F811
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        await open_manager(pilot, "docs")
+        board = await show_board(pilot)
+        view = fleet_app(pilot).current_view()
+        assert isinstance(view, ManagerView) and "is working" in board_words(board)[0]
+        script[PID] = [owned("docs", "manager", "docs", "paused", minute=0), *two()[1:]]
+        await frame(pilot)
+        lane, body = board_words(board)
+        assert lane == "nothing needs you" and "Manager tab" not in body
+        assert whose_line(view) == "docs's board · paused · the guides"
+        assert "Resume" in shown_buttons(view), "it has not ended"
+        script[PID] = two()
+        await frame(pilot)
+        assert "is working" in board_words(board)[0] and "Manager tab" in board_words(board)[1]
+
+    run(go)
+
+
 @pytest.mark.parametrize("shown", [True, False], ids=["on the Board tab", "on the Manager tab"])
 def test_the_board_of_one_that_has_ended_goes_on_saying_what_needs_the_person(
     script: Rows,  # noqa: F811
