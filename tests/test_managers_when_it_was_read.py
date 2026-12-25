@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -14,7 +15,7 @@ from aisquare.core import prompt_origin
 from aisquare.core.store import PROMPTS, store_session
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
-from aisquare.services import managers
+from aisquare.services import hooks, managers
 from aisquare.services.captain import actions
 from tests.claude_talk import (
     By,
@@ -236,6 +237,25 @@ def test_nothing_of_its_words_is_kept(pair: Pair) -> None:
     kept = _kept(pair.docs)
     assert [(whose, type(size)) for _, whose, size in kept] == [("typed", int), ("other", int)]
     assert prompt_origin.origin_digest("yes") not in json.dumps(kept)
+
+
+def test_its_place_is_where_its_own_transcript_ended(pair: Pair, tmp_path: Path) -> None:
+    """A resume under another account has the hook name a file that Claude Code never writes."""
+    _submits(pair.docs, ASKED)
+    assert _kept(pair.docs)[-1][2] == 0, "a new talk has no file yet: its beginning"
+    written = _talk(pair.docs).stat().st_size
+    with store_session() as store:
+        store.set_transcript_path(pair.docs.session_id or "", str(_talk(pair.docs)))
+    another = tmp_path / "another.jsonl"
+    another.write_text("x" * 5_000, encoding="utf-8")
+    with _in_its_window(pair.docs):
+        hooks.prompt_submitted(
+            "And one more.",
+            pair.docs.cwd,
+            session_id=pair.docs.session_id,
+            transcript_path=str(another),
+        )
+    assert _kept(pair.docs)[-1][2] == written > 0
 
 
 @pytest.fixture

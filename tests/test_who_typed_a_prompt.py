@@ -6,6 +6,7 @@ A prompt is found by its hook's time: nothing of its words is kept."""
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -236,6 +237,15 @@ def test_one_written_down_a_moment_ago_may_stand_before_its_place(tmp_path: Path
     where this one is not written down yet."""
     assert _asked(tmp_path, CLAUDE, [_typed(after=-0.4)], []).by_a_person is True
     assert _asked(tmp_path, CLAUDE, [_typed(after=-3)], []) == Prompted(None)
+    late = _asked(tmp_path, CLAUDE, [_says("Done.", -9)], [_typed(after=-3)])
+    assert late.by_a_person is True, "after its place it is this one: its hook was slow to start"
+
+
+def test_one_that_waited_and_says_no_more_than_that_was_typed(tmp_path: Path) -> None:
+    """A version that does not say who began a turn: a schedule's is known by its fire."""
+    turn = _user(TEXT, 4, promptSource="queued")
+    after = [waits(TEXT, _at(0.08)), next_up(_at(4)), turn]
+    assert _asked(tmp_path, CLAUDE, [], after) == Prompted(True, True, _at(4))
 
 
 def test_what_claude_code_writes_for_itself_is_no_prompt(tmp_path: Path) -> None:
@@ -257,6 +267,21 @@ def test_one_that_cannot_be_read_does_not_say(tmp_path: Path) -> None:
     empty.touch()
     for file in (None, tmp_path / "gone.jsonl", tmp_path, empty):
         assert _ask(file, CLAUDE, 0).by_a_person is None, file
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
+def test_a_pipe_is_not_opened(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It would wait for a writer for good, and the command with it."""
+    opened: list[Path] = []
+
+    def opens(self: Path, *args: object, **kwargs: object) -> None:
+        opened.append(self)
+        raise OSError("not in a test")
+
+    os.mkfifo(tmp_path / "talk.jsonl")
+    monkeypatch.setattr(Path, "open", opens)
+    assert _ask(tmp_path / "talk.jsonl", CLAUDE, 0) == Prompted(None)
+    assert opened == []
 
 
 @pytest.mark.parametrize("cut", ["whole", "in the middle of a line", "beyond its end", "unknown"])
