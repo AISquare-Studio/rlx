@@ -410,9 +410,14 @@ def test_one_of_the_project_board_tells_a_waiting_manager_too(pair: Pair) -> Non
     assert "docs" in pair.nudged()
 
 
-def test_whoever_ends_it_is_not_told_that_it_did(pair: Pair) -> None:
+@pytest.mark.parametrize("whose", ["the project board's", "manager's"])
+def test_whoever_ends_it_is_not_told_that_it_did(whose: str, pair: Pair) -> None:
     ours, _ = team_service.add_task("the API", cwd=pair.project.root)
     team_service.add_task("document it", session_ref=pair.docs.session_id, needs=[ours.id])
+    if whose == "manager's":  # docs works on it all the same, and may finish it
+        team_service.claim_task(ours.id, session_ref=pair.docs.session_id)
+        with store_session() as store:
+            store.set_task_manager(ours.id, "manager")
     pair.read_all()
     team_service.finish_task(ours.id, session_ref=pair.docs.session_id)
     with store_session() as store:
