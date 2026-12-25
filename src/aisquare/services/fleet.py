@@ -16428,7 +16428,7 @@ def _stop_row(
                 and not window.dead
             ):
                 if left:
-                    pane.server().send_keys(pane.pane_id, "Enter")
+                    pane.press("Enter")
                 else:
                     pane.type_line(exit_command_for(place), agent=place.agent, command=True)
                 exited_here = True

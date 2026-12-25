@@ -222,7 +222,7 @@ def test_where_the_hook_names_no_message_the_transcript_does(
         store._conn.commit()  # type: ignore[attr-defined]
     _told(pair)
     with pair.monkeypatch.context() as patched:
-        patched.setattr(wrap_up, "_on_screen", lambda *a, **k: None)  # Claude Code's screens
+        patched.setattr(wrap_up, "_seen_on_screens", lambda *a, **k: None)  # Claude Code's screens
         for said, over in (("Shall I drop chapter 4?", False), ("Dropped.", True)):
             _prompted(pair.docs, "human:typed")
             if timely:
@@ -384,7 +384,7 @@ def test_an_end_that_was_cut_off_is_finished_by_the_net(pair: Pair) -> None:
     _ends(pair, pair.docs, "Done.")
     _during(pair, "docs", lambda: _a_task(pair))
     with pair.monkeypatch.context() as cut:
-        cut.setattr(wrap_up, "_finish", lambda *a: False)
+        cut.setattr(wrap_up, "_finish_the_end", lambda *a: False)
         _look(pair.docs)
     assert pair.now()["docs"].ended_at is not None and _events(pair, wrap_up.KIND) == []
     for _ in range(2):
@@ -694,7 +694,7 @@ def test_a_worker_that_was_cut_off_holds_no_other_for_long(
         raise KeyboardInterrupt
 
     with monkeypatch.context() as cut, pytest.raises(KeyboardInterrupt):
-        cut.setattr(wrap_up, "_on_screen", lambda *a, **k: dies(0))
+        cut.setattr(wrap_up, "_seen_on_screens", lambda *a, **k: dies(0))
         _look(pair.docs)
     later = _now() + timedelta(minutes=3)
     monkeypatch.setattr(wrap_up, "_now", lambda: later)
