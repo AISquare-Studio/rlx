@@ -33,7 +33,7 @@ from textual.widgets import (
 from textual.widgets._footer import FooterKey
 
 from aisquare.cli.ui.app import FleetApp
-from aisquare.cli.ui.board import BoardPanel
+from aisquare.cli.ui.board import BoardPanel, TeamBlock, ended_words
 from aisquare.cli.ui.manager_dialogs import (
     AddManager,
     AddManagerScreen,
@@ -2415,7 +2415,8 @@ def test_one_that_ended_with_no_agent_left_is_removed_from_its_line(
     async def go(pilot: Pilot[None]) -> None:
         app = await frame(pilot)
         y, line = manager_lines(app)["docs"]
-        assert "s Start again  x Remove  m Board" in line and "Stop now" not in line
+        how_it_is = "not running" if size[0] > 80 else "ended"
+        assert f"◌ {how_it_is}  s Start  x Remove  m Board" in line and "Stop now" not in line
         page = app.current_view()
         assert page is not None
         if by == "mouse":
@@ -2530,3 +2531,22 @@ def test_a_wrap_up_that_waits_for_its_person_is_under_needs_you_and_opens_from_t
         assert view.tab == "session", "where it is answered"
 
     run(go, size=size)
+
+
+@pytest.mark.parametrize(
+    ("room", "says"),
+    [
+        (47, "◌ not running  s Start again  x Remove  m Board"),
+        (46, "◌ not running  s Start  x Remove  m Board"),
+        (41, "◌ not running  s Start  x Remove  m Board"),
+        (40, "◌ ended  s Start  x Remove  m Board"),
+        (35, "◌ ended  s Start  x Remove  m Board"),
+        (34, "◌  s Start  x Remove  m Board"),
+        (9, "◌  s Start  x Remove  m Board"),
+    ],
+)
+def test_that_it_is_not_running_is_worth_more_than_the_second_words(room: int, says: str) -> None:
+    docs = ManagerSeat("docs", "docs", stopped=True, listed=True)
+    state, offers = ended_words(docs, 0, room)
+    keys = {TeamBlock.STARTS: "s", TeamBlock.STOPS: "x", TeamBlock.BOARDS: "m"}
+    assert "  ".join([state, *(f"{keys[asks]} {words}" for asks, words in offers)]) == says

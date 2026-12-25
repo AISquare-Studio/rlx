@@ -1037,12 +1037,14 @@ def ended_words(
         if seat.gone:
             said = [gone_words(running, fits)]
         else:
-            said = [lost_words(running, fits)] if seat.lost else [f"{mark} not running"]
+            ended = [f"{mark} not running", f"{mark} ended"]
+            said = [lost_words(running, fits)] if seat.lost else ended
         return next((words for words in (*said, mark) if cell_len(words) <= fits), None)
 
     whole = said_beside(acts)
-    # That agents of it run on is worth more than the second words of what can be done.
-    if whole is not None and not (seat.gone and whole in (mark, f"{mark} gone")):
+    # How it is, and that agents of it run on, are worth more than the second words of what can
+    # be done.
+    if whole is not None and whole not in (mark, f"{mark} gone", f"{mark} ended"):
         return whole, tuple(acts)
     return said_beside(short) or mark, tuple(short)
 
