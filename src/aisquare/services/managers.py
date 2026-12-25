@@ -950,16 +950,23 @@ def _is_gone(store: ContextStore, row: FleetAgent, now: datetime) -> bool:
         return False
     if row.session_id is None:
         return True
+    said = _exit_said(store, row)
+    if said is None:
+        return now - row.ended_at > fleet.HANDOVER_GRACE
+    return not (said.meta or {}).get("why")
+
+
+def _exit_said(store: ContextStore, row: FleetAgent) -> TeamEvent | None:
+    """The line on the board that says that ``row`` has ended (``agent_exited``)."""
+    if row.session_id is None or row.ended_at is None:
+        return None
     session = store.get_session(row.session_id)
-    said = store.newest_session_event(
+    return store.newest_session_event(
         session.project_id if session is not None else row.project_id,
         row.session_id,
         "agent_exited",
         since=row.ended_at,
     )
-    if said is None:
-        return now - row.ended_at > fleet.HANDOVER_GRACE
-    return not (said.meta or {}).get("why")
 
 
 def has_gone(project_id: str, name: str) -> bool:
@@ -970,14 +977,19 @@ def has_gone(project_id: str, name: str) -> bool:
 
 def gone_row(project_id: str, name: str) -> FleetAgent | None:
     """The last row of the manager ``name`` where it :func:`has_gone`: what a restart starts
-    again, its conversation with it."""
+    again, its conversation with it. One whose restart, or move, stopped it and could not start
+    it has gone from the moment that is said, though no stop closes its board (:func:`_is_gone`)."""
     from aisquare.services import fleet  # lazy: fleet imports this module
 
     with store_session() as store:
         row = store.fleet_agent_by_label(project_id, name, live_only=False)
         if row is None or row.ended_at is None or row.paused_at is not None:
             return None
-        ended = not fleet.stopped_for_good(row) or _is_gone(store, row, datetime.now(tz=UTC))
+        ended = (
+            not fleet.stopped_for_good(row)
+            or _is_gone(store, row, datetime.now(tz=UTC))
+            or _exit_said(store, row) is not None
+        )
         return row if ended else None
 
 

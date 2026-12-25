@@ -1153,14 +1153,14 @@ def test_one_that_is_gone_keeps_its_line_and_is_stopped_from_there(
     async def go(pilot: Pilot[None]) -> None:
         app = fleet_app(pilot)
         board, line, y = await gone_line(pilot)
-        says = "gone, 2 agents run on" if size[0] > 80 else "gone, 2 run on"
-        assert f"{says}  x Stop now  m Board" in line and "…" not in line
+        acts = "s Start again  x Stop now" if size[0] > 80 else "s Start  x Stop"
+        assert f"◌ 2 run on  {acts}  m Board" in line and "…" not in line
         assert "docs" not in shown(app), "nothing new in the sidebar"
         if by == "mouse":
-            await pilot.click("#sessions", offset=(line.index("gone") + 1, y + 1))
+            await pilot.click("#sessions", offset=(line.index("run on") + 1, y + 1))
             await pilot.pause()
             assert not isinstance(app.screen, StopManagerScreen), "only its Stop now is a button"
-            await pilot.click("#sessions", offset=(line.index("Stop now") + 3, y + 1))
+            await pilot.click("#sessions", offset=(line.index("x Stop") + 3, y + 1))
         else:
             board.query_one("#tasks").focus()
             await pilot.press("x")
@@ -1180,13 +1180,13 @@ def test_one_that_is_gone_keeps_its_line_and_is_stopped_from_there(
 @pytest.mark.parametrize(
     ("name", "says"),
     [
-        ("doc", "gone, 1 runs on  x Stop now  m Board"),
-        ("doc-pages", "◌ 1 runs on  x Stop now  m Board"),
-        ("docs-pages", "◌ gone  x Stop now  m Board"),
-        ("docs-and-all-guides-too", "◌  x Stop  m Board"),
+        ("doc", "◌ 1 runs on  s Start  x Stop  m Board"),
+        ("doc-page", "◌ gone  s Start  x Stop  m Board"),
+        ("docs-pages", "◌  s Start  x Stop  m Board"),
+        ("docs-and-all-guides-too", "◌  s Start  x Stop  m Board"),
     ],
 )
-def test_a_gone_ones_stop_now_is_whole_at_80_columns(
+def test_all_a_gone_ones_line_offers_is_whole_at_80_columns(
     script: dict[str, list[FleetAgentStatus]],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     name: str,
@@ -1197,7 +1197,7 @@ def test_a_gone_ones_stop_now_is_whole_at_80_columns(
 
     async def go(pilot: Pilot[None]) -> None:
         _board, line, _y = await gone_line(pilot)
-        whole = name if len(name) < 23 else "docs-and-al…guides-too"
+        whole = name if len(name) < 13 else "docs-an…es-too"
         assert f"{whole}  " in line and says in line and line.count("…") == whole.count("…")
 
     run(go, seats=(ManagerSeat(name, name, "the guides"), API), size=(80, 24))

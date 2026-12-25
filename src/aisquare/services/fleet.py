@@ -13299,25 +13299,29 @@ def _not_restarted(
     and then could not start the replacement of (:func:`_abandon_handover`), by row id.
 
     The phone's ``crashed`` rule for them (``remote_needs._needs_crashed``): ended within
-    :data:`NOT_RESTARTED_WINDOW`, not paused, not the ``manager`` (whose own fall is
-    ``manager_down``), a clean exit whose announcement ends in :data:`HANDOVER_FAILED`, still
+    :data:`NOT_RESTARTED_WINDOW`, not paused, not a project's only ``manager`` (whose page has
+    *Start manager* then), a clean exit whose announcement ends in :data:`HANDOVER_FAILED`, still
     its label's newest row (a newer one is the replacement that started after all, or a
     restart since), and its task not closed. Whether a live manager takes it is
     :func:`_statuses`'s to say, from the rows it derived. The exit is announced on the row's
     board after the stop ended it, so only the lines since its end are read, and only for a
-    row the store's columns leave in."""
+    row the store's columns leave in.
+
+    One of several managers (MM1), which its row names, is among them: by the phone's
+    ``manager_down`` rule, for a day (:data:`RECENTLY_ENDED`) and whatever its exit status."""
     newest: dict[str, FleetAgent] = {}
     for row in agents:
         if row.label not in newest or row.created_at > newest[row.label].created_at:
             newest[row.label] = row
     found: set[str] = set()
     for row in agents:
+        of_several = row.is_manager and row.manager is not None
         if (
             row.ended_at is None
-            or now - row.ended_at > NOT_RESTARTED_WINDOW
+            or now - row.ended_at > (RECENTLY_ENDED if of_several else NOT_RESTARTED_WINDOW)
             or row.paused_at is not None
-            or row.is_manager
-            or row.exit_status not in (0, None)
+            or (row.is_manager and not of_several)
+            or (row.exit_status not in (0, None) and not of_several)
             or row.session_id is None
             or newest[row.label] is not row
         ):
@@ -13711,7 +13715,8 @@ def _with_session_failures(
       turn ended on an API error with no hook since (``_Listing.failed_turns``).
     - ``not_restarted`` (RA6): an ended row a hand-over could not replace
       (``_Listing.not_restarted``), unless a live manager on its board takes it: the fleet
-      woke that manager for it (:func:`_abandon_handover`). Then a row the live listing kept
+      woke that manager for it (:func:`_abandon_handover`), but no manager takes another on:
+      that one's own row is flagged either way. Then a row the live listing kept
       for this alone (``only_needed``) leaves it, as before RA6; any other stays, unflagged.
       The phone flags the same rows (``crashed``), on the same rule.
     """
@@ -13721,7 +13726,7 @@ def _with_session_failures(
     for status in statuses:
         agent, session = status.agent, status.session
         if agent.id in listing.not_restarted and agent.ended_at is not None:
-            if _board_of_row(agent) != hears:
+            if agent.is_manager or _board_of_row(agent) != hears:
                 status = status.model_copy(update={"not_restarted": True})
             elif agent.id in only_needed:
                 continue

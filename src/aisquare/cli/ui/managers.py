@@ -76,12 +76,6 @@ class ManagerSeat:
         return self.gone or self.stopped or self.lost
 
     @property
-    def starts(self) -> bool:
-        """Whether what its line offers is to start it again: not *Stop now*, for the agents of
-        one that is gone."""
-        return self.stopped or self.lost
-
-    @property
     def wraps(self) -> str | None:
         """The state of one that wraps up, in words, and what it waits for; ``None`` for one
         that does not wrap up."""

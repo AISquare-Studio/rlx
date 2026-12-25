@@ -803,12 +803,13 @@ def _read_frame(
     done_after: int | None = None,
     first: bool = False,
     seated: Collection[FleetAgent] = (),
+    ended: Mapping[str, Collection[str]] | None = None,
 ) -> _FleetRead:
     """One frame of the sidebar, read on the calling thread: the fleet, then the captain's
     home board and row when the captain is on (``experimental.captain``). ``viewed``,
-    ``scope``, ``sweep_folded`` and ``done_after`` as for :func:`_read_fleet`. The ``first``
-    frame, read on the UI thread (``FleetApp.on_mount``), reads power saver's switch for its
-    mark and never picks its tick: a frame read in a thread does."""
+    ``scope``, ``sweep_folded``, ``done_after`` and ``ended`` as for :func:`_read_fleet`. The
+    ``first`` frame, read on the UI thread (``FleetApp.on_mount``), reads power saver's switch
+    for its mark and never picks its tick: a frame read in a thread does."""
     asqs = _live_asqs()
     service = service_host.hosting(asqs)  # it retries held-back nudges then, not this TUI (#32)
     read = _read_fleet(
@@ -819,6 +820,7 @@ def _read_frame(
         nudges=service is None,
         sweep_folded=sweep_folded,
         done_after=done_after,
+        ended=ended,
     )
     read = replace(_read_captain(read), captain_asked=True) if captain else read
     if seated:
@@ -893,6 +895,7 @@ def _read_fleet(
     nudges: bool = True,
     sweep_folded: bool = False,
     done_after: int | None = None,
+    ended: Mapping[str, Collection[str]] | None = None,
 ) -> _FleetRead:
     """One frame of the fleet, read on the calling thread: the projects and their groups,
     then their agents. One store session reads them all; ``list_agents_many`` then asks
@@ -917,7 +920,10 @@ def _read_fleet(
 
     ``done_after``: the star engine's look at the board (ST1, ``star_ask.read_done``), in the
     same session: the newest event, and the tasks done after this one. ``None`` reads nothing
-    of it; a look that fails is no frame lost."""
+    of it; a look that fails is no frame lost.
+
+    ``ended``: the managers that had ended at the last frame, by project, which stand where the
+    store cannot say (:func:`_seats`)."""
     home_id = project_id_for(paths.aisquare_home().resolve())
     capturing = project_service.capture_on()
     try:
@@ -965,7 +971,10 @@ def _read_fleet(
     # A folded project is no key: not read is not "no agents" (`group_header_text`, and
     # `_feed_open_views`, which leaves a view of one as it is).
     agents = {p.id: many.agents.get(p.id, []) for p in projects if p.id not in folded}
-    managers = {each: _seats(each, opened, agents.get(each, [])) for each, opened in boards.items()}
+    managers = {
+        each: _seats(each, opened, agents.get(each, []), (ended or {}).get(each, ()))
+        for each, opened in boards.items()
+    }
     notices: dict[str, str] = {}
     for project_id, failure in many.errors.items():
         if project_id in folded:
@@ -1022,15 +1031,22 @@ def _over(read: _FleetRead, seated: Collection[FleetAgent]) -> dict[str, bool]:
 
 
 def _seats(
-    project_id: str, boards: Sequence[ManagerBoard], rows: Sequence[FleetAgentStatus]
+    project_id: str,
+    boards: Sequence[ManagerBoard],
+    rows: Sequence[FleetAgentStatus],
+    before: Collection[str] = (),
 ) -> tuple[ManagerSeat, ...]:
     """A project's managers for this frame. The store is asked about one only while it has no
-    row that runs; a store that cannot say calls no manager gone."""
+    row that runs. Where it cannot say, those that had ended ``before``, as the last frame had
+    it, still have, and no other; it is not asked again in the same frame."""
     ended: list[str] = []
-    with contextlib.suppress(sqlite3.Error, OSError):
-        for name in not_up(boards, rows):
+    down = not_up(boards, rows)
+    try:
+        for name in down:
             if managers_service.has_gone(project_id, name):
                 ended.append(name)
+    except (sqlite3.Error, OSError):
+        ended = [name for name in down if name in before or name in ended]
     return seats_of(boards, rows, ended, managers_service.lost_managers(rows))
 
 
@@ -3092,6 +3108,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         power_saves = self._power_saver_saves  # and power saver's switch (QT1)
         done_after = None if self._star is None else self._star.done_after()  # ST1's win
         seated = self._seated_views()
+        ended = {  # as this frame has them, for a store that cannot say
+            project: [seat.id for seat in seats if seat.gone or seat.stopped]
+            for project, seats in self.sidebar.managers.items()
+        }
         self._fleet_worker = self.run_worker(
             lambda: replace(
                 _read_frame(
@@ -3102,6 +3122,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                     sweep_folded=sweep,
                     done_after=done_after,
                     seated=seated,
+                    ended=ended,
                 ),
                 ui_saves=saves,
                 power_saver_saves=power_saves,

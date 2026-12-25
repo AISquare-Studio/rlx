@@ -3,7 +3,11 @@ over the core's own stop and restart, with a stand-in tmux."""
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Collection
 from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -11,11 +15,15 @@ import pytest
 from aisquare.cli.ui.app import _FleetRead, _over, _seats
 from aisquare.cli.ui.managers import ManagerSeat, running_of
 from aisquare.core.store import store_session
+from aisquare.models import ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import managers
 from aisquare.services import team as team_service
+from aisquare.services.needs import agent_needs
+from tests.test_fleet_service import FakeTmux, _two_slots_with_usage
 from tests.test_managers_fleet import (
     Pair,
+    _started,
     claude_box,
     claude_on_path,
     pair,
@@ -30,10 +38,11 @@ __all__ = ["claude_box", "claude_on_path", "pair", "project", "repo", "tmux", "t
 pytestmark = pytest.mark.usefixtures("claude_box", "tree")
 
 
-def _frame(of: Pair) -> tuple[ManagerSeat, ...]:
+def _frame(of: Pair, before: Collection[str] = ()) -> tuple[ManagerSeat, ...]:
+    """The managers of the app's frame, after one in which those ``before`` had ended."""
     with store_session() as store:
         boards = store.manager_boards(of.project.id)
-    return _seats(of.project.id, boards, fleet_service.list_agents(of.project))
+    return _seats(of.project.id, boards, fleet_service.list_agents(of.project), before)
 
 
 def _gone(of: Pair) -> list[str]:
@@ -142,6 +151,116 @@ def test_the_store_is_asked_only_of_a_manager_with_no_row_that_runs(
     assert _gone(pair) == [] and asked == []
     _cut_off(pair)
     assert _gone(pair) == [] and asked == ["docs"], "a store that cannot say calls nobody gone"
+
+
+def test_a_store_that_cannot_say_takes_back_no_end_it_told_of(
+    pair: Pair,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What the last frame had of one stands, and only of one that has no row that runs."""
+    for title, of in (("chapter 3", pair.docs), ("the parser", pair.manager)):
+        team_service.add_task(title, session_ref=of.session_id)
+    _cut_off(pair)
+    assert _gone(pair) == ["docs"]
+    asked: list[str] = []
+
+    def has_gone(project_id: str, name: str) -> bool:
+        asked.append(name)
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as locked:
+        locked.setattr(managers, "has_gone", has_gone)
+        seats = {seat.name: seat for seat in _frame(pair, before=["docs", "manager"])}
+        assert seats["docs"].gone and not seats["manager"].ended, "it has a row that runs"
+        fleet_service.stop_manager(pair.project, "docs")
+        fleet_service.stop_manager(pair.project, "manager")
+        asked.clear()
+        seats = {seat.name: seat for seat in _frame(pair, before=["docs"])}
+        assert seats["docs"].stopped and not seats["docs"].gone, "its agents have ended since"
+        assert not seats["manager"].ended, "nobody has said so yet"
+        assert len(asked) == 1, "a store that is locked is waited for once a frame"
+    assert sorted(_stopped(pair)) == ["docs", "manager"]
+
+
+def _not_replaced(of: Pair, name: str, how: str) -> list[Any]:
+    """The manager ``name`` stopped by a restart, or by a move, that then cannot start it, as
+    tmux refuses a window at the Mac's limit; what a frame said of it in between."""
+    during: list[Any] = []
+    if how == "switch":
+        _two_slots_with_usage(of.monkeypatch, work=95, personal=10)
+
+    def refuses(*_a: Any, **_kw: Any) -> Any:
+        rows = fleet_service.list_agents(of.project)
+        during.append((_gone(of) + _stopped(of), [need.said for need in agent_needs(rows)]))
+        raise fleet_service.FleetError("tmux could not start the window")
+
+    with of.monkeypatch.context() as patched:
+        patched.setattr(fleet_service, "spawn", refuses)
+        with pytest.raises(fleet_service.FleetError, match="could not start the window"):
+            if how == "switch":
+                fleet_service.switch(of.project, name, reason="session limit")
+            else:
+                fleet_service.restart(of.project, name, fresh=how == "restart fresh")
+    return during
+
+
+@pytest.mark.parametrize("left", [True, False], ids=["an agent runs on", "none does"])
+@pytest.mark.parametrize("how", ["restart", "restart fresh", "switch"])
+@pytest.mark.parametrize("name", ["docs", "manager"])
+def test_one_whose_replacement_did_not_start_reads_as_one_that_crashed(
+    name: str, how: str, left: bool, pair: Pair
+) -> None:
+    """The first manager too: the other one, which runs, does not take it on."""
+    was = pair.now()[name]
+    if not left:
+        fleet_service.stop(pair.project, "coder-2" if name == "docs" else "coder-1")
+    assert _not_replaced(pair, name, how) == [([], [])], "it may run again yet"
+    rows = fleet_service.list_agents(pair.project)
+    assert [row.state for row in rows if row.agent.id == was.id] == ["exited"]
+    assert [need.said for need in agent_needs(rows)] == [
+        f"{name} didn't restart: open it to restart it"
+    ]
+    assert (_gone(pair), _stopped(pair)) == (([name], []) if left else ([], [name]))
+    row = managers.gone_row(pair.project.id, name)
+    assert row is not None and row.id == was.id
+    again = fleet_service.restart(pair.project, name, agent_id=row.id).started
+    assert (again.label, again.manager) == (name, name)
+    rows = fleet_service.list_agents(pair.project)
+    assert was.id not in {row.agent.id for row in rows} and agent_needs(rows) == []
+    assert [seat.name for seat in _frame(pair) if seat.ended] == []
+    assert managers.gone_row(pair.project.id, name) is None
+
+
+@pytest.mark.parametrize(("hours", "listed"), [(23, True), (25, False)])
+def test_one_whose_replacement_did_not_start_has_its_line_for_good(
+    hours: int, listed: bool, pair: Pair
+) -> None:
+    """Its row is there for a day, as that of any that crashed; what the board and an open view
+    say of it stands after that."""
+    _not_replaced(pair, "docs", "restart")
+    later = fleet_service._now() + timedelta(hours=hours)
+    pair.monkeypatch.setattr(fleet_service, "_now", lambda: later)
+    rows = fleet_service.list_agents(pair.project)
+    assert (pair.docs.id in {row.agent.id for row in rows}) is listed
+    assert len(agent_needs(rows)) == listed
+    assert _gone(pair) == ["docs"]
+    assert _over(_read(pair), [pair.docs]) == ({} if listed else {pair.docs.id: False})
+
+
+def test_a_projects_only_manager_that_did_not_restart_has_no_row_as_ever(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its page has *Start manager* then."""
+    _started(project, tmux, monkeypatch, "manager")
+
+    def refuses(*_a: Any, **_kw: Any) -> Any:
+        raise fleet_service.FleetError("tmux could not start the window")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fleet_service, "spawn", refuses)
+        with pytest.raises(fleet_service.FleetError):
+            fleet_service.restart(project, "manager")
+    assert fleet_service.list_agents(project) == []
 
 
 def test_with_every_manager_stopped_each_is_started_again_by_its_own_name(pair: Pair) -> None:

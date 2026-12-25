@@ -1012,25 +1012,33 @@ def lost_words(running: int, room: int) -> str:
     return next((words for words in forms if cell_len(words) <= room), whole)
 
 
-def ended_words(seat: ManagerSeat, running: int, room: int) -> tuple[str, str, str]:
-    """What the line of a manager that is not running says and offers, in as many words as
-    fit: its state, what is done about it, and its board."""
-    keys = len("  x ") + len("  m ")
+def ended_words(
+    seat: ManagerSeat, running: int, room: int
+) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """What the line of a manager that is not running says and offers, in as many words as fit:
+    its state, and what can be done, each by what its words carry (:class:`TeamBlock`). *Start
+    again* and its board, and between them *Stop now* where its agents run on. None of these
+    gives way: how it is says less instead, down to its mark."""
+    acts = [(TeamBlock.STARTS, "Start again"), (TeamBlock.BOARDS, "Board")]
     if seat.gone:
-        does = "Stop now"
-        said = [gone_words(running, room - keys - len(does) - len("Board")), icons.EXITED_ICON]
-    elif seat.lost:
-        does = "Start again"
-        said = [lost_words(running, room - keys - len(does) - len("Board")), LOST_MARK]
-    else:
-        does = "Start again"
-        said = [f"{icons.EXITED_ICON} not running", icons.EXITED_ICON]
-    forms = [(state, does, "Board") for state in said]
-    forms.append((icons.EXITED_ICON, does.split()[0], "Board"))
-    return next(
-        (form for form in forms if cell_len("".join(form)) + keys <= room),
-        forms[-1],
-    )
+        acts.insert(1, (TeamBlock.STOPS, "Stop now"))
+    short = [(asks, words.split()[0]) for asks, words in acts]
+    mark = LOST_MARK if seat.lost else icons.EXITED_ICON
+
+    def state(form: list[tuple[str, str]]) -> str | None:
+        """How it is, in what ``form`` leaves of the line; ``None`` where not even its mark fits."""
+        fits = room - sum(len("  x ") + len(words) for _, words in form)
+        if seat.gone:
+            said = [gone_words(running, fits)]
+        else:
+            said = [lost_words(running, fits)] if seat.lost else [f"{mark} not running"]
+        return next((words for words in (*said, mark) if cell_len(words) <= fits), None)
+
+    whole = state(acts)
+    # That agents of it run on is worth more than the second words of what can be done.
+    if whole is not None and not (seat.gone and whole in (mark, f"{mark} gone")):
+        return whole, tuple(acts)
+    return state(short) or mark, tuple(short)
 
 
 def _number_cell(task: TeamTask) -> Text:
@@ -1675,7 +1683,7 @@ class BoardPanel(Vertical):
 
     def action_start_stopped(self) -> None:
         """``s``, as it stands on the first line that has *Start again*; nothing where none has."""
-        name = next((seat.name for seat in self.managers if seat.starts), None)
+        name = next((seat.name for seat in self.managers if seat.ended), None)
         if name is not None:
             self._start_again(name)
 
@@ -1818,9 +1826,8 @@ class BoardPanel(Vertical):
     def _manager_lines(self) -> Text:
         """The shared board's managers: each one's state, how many agents it has, and what it
         works on. One that wraps up says so, as its own view does, and what it waits for in as
-        many words as fit; how many agents it has comes after that. One that is gone while its
-        agents run on says that, with *Stop now* for them; one that has stopped, with none left
-        running, has *Start again*; both have their *Board*, as neither has a view."""
+        many words as fit; how many agents it has comes after that. One that is not running says
+        so, with *Start again* and its *Board*, and *Stop now* for the agents of it that run on."""
         ink = rich_ink(role_ink(self.app.current_theme, "manager"))
         rows = self._drawn_agents() or []
         marks = {"attention": needs_you_style(self.app)}
@@ -1839,15 +1846,21 @@ class BoardPanel(Vertical):
         if width > 0:
             running = [plain[seat.id] for seat in self.managers if not seat.ended]
             says = max((cell_len(chip + agents) for _, chip, _, agents in running), default=0)
+            for state, offers_it in (
+                ended_words(seat, 0, 0) for seat in self.managers if seat.ended
+            ):
+                least = cell_len(state) + sum(len("  x ") + len(words) for _, words in offers_it)
+                says = max(says, least)
             wide = min(wide, max(LABEL_MIN, width - len("*   ") - says))
         lines: list[tuple[str, str, str, str]] = []  # the chip, its style, the count, the work
+        offers: dict[str, tuple[tuple[str, str], ...]] = {}  # what one that has ended has instead
         for seat in self.managers:
             row, chip, style, agents = plain[seat.id]
             work = f"  {seat.work}" if seat.work else ""
             if seat.ended:
                 left = width - wide - len("*   ")
-                chip, does, board = ended_words(seat, running_of(rows, seat.id), left)
-                agents, work = does, board
+                chip, offers[seat.id] = ended_words(seat, running_of(rows, seat.id), left)
+                agents = work = ""
                 style = style if seat.lost else "dim"
             elif seat.wraps and row is not None and row.state in ("working", "waiting"):
                 glyph = chip.split()[0]
@@ -1884,8 +1897,7 @@ class BoardPanel(Vertical):
             pad = 0 if seat.ended else column - cell_len(chip)
             text.append(f"  {chip}{' ' * pad}", style=style)
             if seat.ended:
-                does = TeamBlock.STOPS if seat.gone else TeamBlock.STARTS
-                for asks, said in ((does, agents), (TeamBlock.BOARDS, work)):
+                for asks, said in offers[seat.id]:
                     acts = RichStyle(meta={asks: seat.name})
                     text.append("  ")
                     text.append(keys.pop(asks, ""), style=RichStyle.parse("bold cyan") + acts)
