@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 
+from aisquare.core import program
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent
 from aisquare.services import fleet as fleet_service
-from aisquare.services import managers, wrap_up
+from aisquare.services import hooks, managers, wrap_up
 from aisquare.services import team as team_service
 from tests.test_managers_add import _starts_at_once, _turn_of
 from tests.test_managers_fleet import (
@@ -32,7 +33,7 @@ from tests.test_managers_fleet import (
     tmux,
 )
 from tests.test_managers_limits import _as
-from tests.test_managers_whose_words import _submits
+from tests.test_managers_whose_words import NOTICE, _in_its_window, _submits, _talk
 from tests.test_managers_wrap_up import (
     _board,
     _events,
@@ -155,8 +156,53 @@ def test_no_wait_takes_it_back_while_the_worker_waits_for_the_turn(
 def test_a_wake_does_not_take_it_back(pair: Pair) -> None:
     _stops_itself(pair)
     team_service.add_note("Up.", to_role="docs", session_ref=pair.manager.session_id)
-    _submits(pair.docs, "<task-notification>\nthe build is done\n</task-notification>")
+    _submits(pair.docs, NOTICE, "notice")
+    _submits(pair.docs, "Is the build green?", "schedule")
     assert _look(pair.docs) == "stopped"
+
+
+def test_in_doubt_whether_they_wrote_it_is_not_stopped(pair: Pair) -> None:
+    _stops_itself(pair)
+    _submits(pair.docs, "No, wait.")
+    _talk(pair.docs).unlink()
+    assert _look(pair.docs) == "it is not wrapping up"
+    assert pair.now()["docs"].ended_at is None
+
+
+def _thanks(pair: Pair) -> None:
+    _submits(pair.docs, "Thanks!")
+
+
+def _thanks_in_a_note(pair: Pair) -> None:
+    code, said = _as(pair, "a person", "note", "Thanks!", "--to", "docs")
+    assert code == 0, said
+
+
+@pytest.mark.parametrize("writes", [_thanks, _thanks_in_a_note])
+def test_both_are_told_that_it_was_not_stopped(writes: Callable[[Pair], None], pair: Pair) -> None:
+    """Whatever they write takes it back, and they may not have meant to."""
+    _stops_itself(pair)
+    writes(pair)
+    pair.monkeypatch.setattr(program, "_in_app", True)  # its tick may be the one that says it
+    for _ in range(2):
+        _look(pair.docs)
+        fleet_service.tend_managers()
+    [line] = [e for e in _events(pair, "note") if "was not stopped" in e.text]
+    assert line.to_role == "docs", "docs reads it, and its person on its board"
+    assert "its person wrote to it" in line.text
+    assert "fleet stop" in line.text and "docs --now`" in line.text, "the way to do it after all"
+    with _in_its_window(pair.docs):
+        goes_on = hooks.turn_stopped(
+            pair.project.root, session_id=pair.docs.session_id, last_message="Stopping now."
+        )
+    assert goes_on is not None and "was not stopped" in goes_on.reason, "it reads it at once"
+
+
+def test_nothing_is_said_of_a_stop_that_a_start_ended(pair: Pair, tmp_path: Path) -> None:
+    _stops_itself(pair)
+    _restarted(pair, "docs", tmp_path)
+    _look(_at_rest(pair.now()["docs"], pair.tmux))
+    assert not [e for e in _events(pair, "note") if "was not stopped" in e.text]
 
 
 @pytest.mark.parametrize("agents", [True, False], ids=["with an agent", "alone"])
@@ -217,15 +263,26 @@ def test_a_word_that_it_quits_goes_when_another_hand_ended_it(
     assert _events(pair, wrap_up.KIND) == [], "it was stopped, and has not wrapped up"
 
 
+@pytest.mark.parametrize("over", [False, True], ids=["killed", "it quit"])
 @pytest.mark.parametrize("ago", [timedelta(0), timedelta(seconds=2)])
 def test_a_stop_cut_off_just_now_holds_it_not_for_good(
-    ago: timedelta, pair: Pair, workers: list[list[str]], monkeypatch: pytest.MonkeyPatch
+    ago: timedelta,
+    over: bool,
+    pair: Pair,
+    workers: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No app and no service: only docs' own Stop starts a look, and coder-2's stop was cut off
-    seconds before it."""
+    seconds before it. An agent that quits at its prompt says so by its own hook, and its session
+    is over by then; one that was killed says nothing."""
     _told(pair)
-    pair.tmux.die(pair.writer.pane_id, 0)
     _is_being_stopped(pair.writer, ago=ago)
+    if over:
+        with _in_its_window(pair.writer):
+            hooks.session_ended(
+                pair.project.root, session_id=pair.writer.session_id, reason="prompt_input_exit"
+            )
+    pair.tmux.die(pair.writer.pane_id, 0)
     _ends(pair, pair.docs, "Done.")
     assert _line(pair) == "wrapping up, waits for coder-2's stop or restart"
     assert [argv[-2:] for argv in workers] == [["wrap-up", pair.docs.session_id]]
@@ -272,6 +329,19 @@ def test_carry_on_says_what_it_still_cost(pair: Pair) -> None:
     assert note.to_role == "docs" and pair.nudged() == ["docs"]
     for exit_line in _events(pair, "agent_exited"):
         assert "has wrapped up" not in exit_line.text and "docs is wrapping up" in exit_line.text
+
+
+@pytest.mark.parametrize("labels", [("w1",), ("w1", "w2")])
+def test_the_app_and_the_manager_each_hear_a_way_back(labels: tuple[str, ...], pair: Pair) -> None:
+    """The app names no command to type; docs types one, wherever its person pressed."""
+    _told(pair)
+    pair.monkeypatch.setattr(wrap_up, "stopped_so_far", lambda *_: list(labels))
+    pair.monkeypatch.setattr(program, "_in_app", True)
+    said = fleet_service.carry_on(pair.project, "docs").said or ""
+    [note] = [e for e in _events(pair, "note") if "carry on" in e.text]
+    them = "it" if len(labels) == 1 else "them"
+    assert said.endswith(f"stopped by then; ask docs to bring {them} back") and "`" not in said
+    assert "w1`" in note.text and "fleet restart" in note.text
 
 
 def test_carry_on_just_before_an_agent_is_stopped_keeps_it(

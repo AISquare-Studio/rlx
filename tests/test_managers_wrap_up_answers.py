@@ -15,10 +15,12 @@ import pytest
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent
 from aisquare.services import fleet as fleet_service
-from aisquare.services import hooks, power_saver
+from aisquare.services import hooks, managers, power_saver, remote_actions
 from aisquare.services import team as team_service
 from aisquare.services.captain import actions
 from aisquare.services.remote_server import live_writes
+from tests.claude_talk import By
+from tests.test_first_prompt_delivery import _box
 from tests.test_managers_add import _starts_at_once
 from tests.test_managers_fleet import (
     Pair,
@@ -39,6 +41,7 @@ from tests.test_managers_fleet import (
 )
 from tests.test_managers_limits import _as
 from tests.test_managers_whose_words import (
+    NOTICE,
     _doctor,
     _first_line,
     _in_its_window,
@@ -46,6 +49,7 @@ from tests.test_managers_whose_words import (
     _persona,
     _quit_and_back,
     _submits,
+    _talk,
     _typed_into,
     captain,
 )
@@ -70,12 +74,13 @@ pytestmark = pytest.mark.usefixtures("claude_box", "tree")
 ASKS = "Shall I drop chapter 4?"
 YOURS = "wrapping up, waits for your answer"
 ITS = "wrapping up, waits for an answer to coder-2's question"
+UNREAD = "wrapping up, waits for coder-2 to read its answer"
 
 
-def _turn(pair: Pair, label: str, text: str, last: str | None) -> None:
+def _turn(pair: Pair, label: str, text: str, last: str | None, by: By = "typed") -> None:
     """``label`` takes ``text`` as its prompt, reads its board, and ends its turn on ``last``."""
     row = pair.now()[label]
-    _submits(row, text)
+    _submits(row, text, by)
     _read_up(row)
     with _in_its_window(row):
         hooks.turn_stopped(pair.project.root, session_id=row.session_id, last_message=last)
@@ -197,11 +202,47 @@ def test_a_prompt_no_person_wrote_answers_no_question(
     assert _stays(pair) and _line(pair) == YOURS
 
 
+@pytest.mark.parametrize("label", ["docs", "coder-2"])
+def test_its_own_schedule_answers_no_question(label: str, pair: Pair) -> None:
+    """A loop goes on in the very words that a person once typed."""
+    _told(pair)
+    line = YOURS if label == "docs" else ITS
+    _turn(pair, label, "Go on.", ASKS)
+    if label != "docs":
+        _ends(pair, pair.docs, "Done.")
+    assert _stays(pair) and _line(pair) == line
+    _turn(pair, label, "Go on.", "Nothing new.", "schedule")
+    assert _stays(pair) and _line(pair) == line
+    _turn(pair, label, "Go on.", "Dropped.")
+    if label != "docs":
+        _ends(pair, pair.docs, "Done.")
+    assert _look(pair.docs) == "wrapped up"
+
+
+def test_what_cannot_be_told_to_be_a_persons_answers_none(pair: Pair) -> None:
+    """Its transcript is gone: rlx waits, and its line says for what."""
+    _asked(pair)
+    _submits(pair.docs, "Drop it.")
+    _talk(pair.docs).unlink()
+    _ends_its_turn(pair, "Dropped.")
+    assert _stays(pair) and _line(pair) == YOURS
+
+
 # --- a person's words do, by each of their doors -----------------------------------------------
 
 
 def _shell_note(pair: Pair) -> None:
     code, said = _as(pair, "a person", "note", "Drop it.", "--to", "docs")
+    assert code == 0, said
+
+
+def _to_every_manager(pair: Pair) -> None:
+    code, said = _as(pair, "a person", "note", "Drop what nobody reads.", "--to", "managers")
+    assert code == 0, said
+
+
+def _by_its_sessions_id(pair: Pair) -> None:
+    code, said = _as(pair, "a person", "note", "Drop it.", "--to", pair.docs.session_id or "")
     assert code == 0, said
 
 
@@ -223,7 +264,27 @@ def _the_phones(pair: Pair, **more: str) -> None:
     write({"project": pair.project.id, "text": "Drop it.", "to": "docs", **more})
 
 
-@pytest.mark.parametrize("answers", [_shell_note, _tell_to_a_busy_one, _the_phones])
+def _the_phones_tell_at_a_dialog(pair: Pair) -> None:
+    """Its Enter might answer the dialog: rlx files the words."""
+    with pair.monkeypatch.context() as open_now:
+        open_now.setattr(remote_actions, "action_may_answer", lambda snap: True)
+        told = remote_actions.action_tell_auto(
+            pair.project, "docs", "Drop it.", None, pin=pair.docs.id, agent_id=None, trail=str
+        )
+    assert told.typed == "no" and "filed" in told.how
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        _shell_note,
+        _to_every_manager,
+        _by_its_sessions_id,
+        _tell_to_a_busy_one,
+        _the_phones,
+        _the_phones_tell_at_a_dialog,
+    ],
+)
 def test_a_persons_note_answers_it(answers: Callable[[Pair], None], pair: Pair) -> None:
     _asked(pair)
     answers(pair)
@@ -250,6 +311,28 @@ def test_the_owners_answer_through_the_captain_is_theirs(
     pair.tmux.output_at[pair.docs.pane_id] = _now() - timedelta(minutes=5)
     _ends_its_turn(pair, "Dropped.")
     assert (_look(pair.docs) == "wrapped up") is theirs, _line(pair)
+
+
+@pytest.mark.parametrize("kind", ["note", "question"])
+@pytest.mark.parametrize("wraps_up", [False, True])
+def test_a_persons_note_wakes_the_manager_it_names_once(
+    wraps_up: bool, kind: str, pair: Pair
+) -> None:
+    if wraps_up:
+        _asked(pair)
+    code, said = _as(pair, "a person", "note", "Drop it.", "--kind", kind, "--to", "docs")
+    assert code == 0, said
+    assert pair.nudged() == ["docs"]
+
+
+def test_an_answer_is_not_lost_in_a_long_turn(pair: Pair) -> None:
+    """More came after it in that turn than rlx keeps."""
+    _asked(pair)
+    _submits(pair.docs, "Drop it.")
+    for _ in range(managers.PROMPTS_KEPT + 6):
+        _submits(pair.docs, NOTICE, "notice", joins=True)
+    _ends_its_turn(pair, "Dropped.")
+    assert _look(pair.docs) == "wrapped up"
 
 
 # --- it outlives the conversation that asked it --------------------------------------------------
@@ -310,10 +393,19 @@ def _its_manager_writes_it(pair: Pair) -> str:
     """A note is read in a turn of its own, whatever starts that."""
     code, said = _as(pair, "docs", "note", "Yes, do.", "--to", "coder-2")
     assert code == 0, said
-    return "<task-notification>\nthe build is done\n</task-notification>"
+    return NOTICE
 
 
-@pytest.mark.parametrize("answer", [_its_manager_tells_it, _a_person_types, _its_manager_writes_it])
+def _a_person_writes_it(pair: Pair) -> str:
+    """By its session's id, in full."""
+    code, said = _as(pair, "a person", "note", "Yes, do.", "--to", pair.writer.session_id or "")
+    assert code == 0, said
+    return NOTICE
+
+
+@pytest.mark.parametrize(
+    "answer", [_its_manager_tells_it, _a_person_types, _its_manager_writes_it, _a_person_writes_it]
+)
 def test_an_agent_that_asked_something_is_waited_for(
     answer: Callable[[Pair], str], pair: Pair
 ) -> None:
@@ -327,6 +419,88 @@ def test_an_agent_that_asked_something_is_waited_for(
     _turn(pair, "coder-2", answer(pair), "Fixed.")
     _ends(pair, pair.docs, "Done.")
     assert _look(pair.docs) == "wrapped up"
+
+
+# --- an answer that is a note, which wakes no agent ----------------------------------------------
+
+
+def _answers_it(pair: Pair, who: str = "docs", to: str = "coder-2") -> None:
+    code, said = _as(pair, who, "note", "Yes, do.", "--to", to)
+    assert code == 0, said
+
+
+@pytest.mark.parametrize("who", ["docs", "a person"])
+@pytest.mark.parametrize("by", ["its name", "its session"])
+def test_an_agent_is_woken_once_for_the_note_that_answers_it(by: str, who: str, pair: Pair) -> None:
+    """Its manager waits for it, and it would never read the note. Until it has, the line says
+    what is waited for now."""
+    _told(pair)
+    _agent_asks(pair)
+    _ends(pair, pair.docs, "Done.")
+    session = pair.writer.session_id or ""
+    _answers_it(pair, who, "coder-2" if by == "its name" else session)
+    assert pair.nudged() == ["coder-2"]
+    assert _stays(pair) and _line(pair) == UNREAD
+    assert pair.nudged() == ["coder-2"], "once"
+    with _in_its_window(pair.writer):
+        _submits(pair.writer, fleet_service.NUDGE_TEXT)
+    with store_session() as store:
+        me = store.get_session(session)
+        assert me is not None and me.cursor >= store.latest_seq(pair.project.id), "it reads it"
+    hooks.turn_stopped(pair.project.root, session_id=session, last_message="Fixed.")
+    assert _look(pair.docs) == "wrapped up"
+
+
+def test_a_note_that_comes_in_its_turn_is_read_after_it(pair: Pair) -> None:
+    """A turn that ended before it read the note has not taken the answer."""
+    _told(pair)
+    _agent_asks(pair)
+    _submits(pair.writer, NOTICE, "notice")
+    _answers_it(pair)
+    assert pair.nudged() == [], "it is not at its prompt"
+    with pair.monkeypatch.context() as inside:  # it goes on after no news of its board
+        inside.setattr(team_service, "deliver_notes_at_turn_end", lambda: False)
+        hooks.turn_stopped(
+            pair.project.root, session_id=pair.writer.session_id, last_message="Noted."
+        )
+    _ends(pair, pair.docs, "Done.")
+    assert _line(pair) == UNREAD
+    fleet_service.tend_managers()
+    assert pair.nudged() == ["coder-2"]
+
+
+def test_what_is_in_the_way_is_waited_out(pair: Pair) -> None:
+    _told(pair)
+    _agent_asks(pair)
+    pair.tmux.screens[pair.writer.pane_id] = _box("I think that")
+    _answers_it(pair)
+    fleet_service.tend_managers()
+    assert pair.nudged() == []
+    pair.tmux.screens[pair.writer.pane_id] = _box()
+    fleet_service.tend_managers()
+    fleet_service.tend_managers()
+    assert pair.nudged() == ["coder-2"]
+
+
+def test_a_note_wakes_no_other_agent(pair: Pair) -> None:
+    """Nor one whose manager is not wrapping up, one that asked nothing, or for a note that
+    answers nothing: as ever."""
+    _agent_asks(pair)
+    _answers_it(pair)
+    fleet_service.tend_managers()
+    assert pair.nudged() == [], "docs is not wrapping up"
+    _told(pair)
+    _agent_asks(pair)
+    fleet_service.carry_on(pair.project, "docs")
+    pair.tmux.typed.clear()
+    _answers_it(pair)
+    fleet_service.tend_managers()
+    assert pair.nudged() == [], "nor any more"
+    _told(pair)
+    _turn(pair, "coder-2", "Go on.", "Fixed.")
+    _answers_it(pair)
+    fleet_service.tend_managers()
+    assert pair.nudged() == [], "it asked nothing"
 
 
 def test_a_persona_is_no_answer_to_an_agent(pair: Pair) -> None:

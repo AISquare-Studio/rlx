@@ -7780,9 +7780,9 @@ def spawn(
             prompt_file = delivery.write_prompt_file(agent_id, first)
         flags += [delivery.FIRST_PROMPT_FLAG, str(prompt_file)]
     with prompt_origin.sent_by(_spawn_author(spawned_by)):
-        for word in agent_args:  # one may be its prompt, and a restart gives it that again
-            if " " in word.strip():
-                prompt_origin.mark_origin(word, prompt_origin.SPAWN)
+        # One may be its prompt, and a restart gives it that again.
+        for word in _own_prompts(selected.adapter, agent_args):
+            prompt_origin.mark_origin(word, prompt_origin.SPAWN)
     env = {
         orchestrator.FLEET_AGENT_ENV_VAR: agent_id,
         "AISQUARE_LAUNCH_ID": "",
@@ -12470,6 +12470,21 @@ def _typed_prompt(
     return told.typed, delivered.acked
 
 
+def _own_prompts(adapter: AgentAdapter, args: Sequence[str]) -> list[str]:
+    """What ``args``, an agent's own arguments, give it to say: neither an option nor the value
+    of one (``capabilities.value_options``; an option that is not listed takes none)."""
+    said: list[str] = []
+    words = iter(args)
+    for word in words:
+        if word == "--":
+            return [*said, *words]
+        if word in adapter.capabilities.value_options:
+            next(words, None)
+        elif not word.startswith("-"):
+            said.append(word)
+    return said
+
+
 def _first_message(
     prompt: str | None,
     task: TeamTask | None,
@@ -15972,11 +15987,17 @@ class CarriedOn(NamedTuple):
     stopped: tuple[str, ...] = ()
     """Its agents that the wrap-up had stopped by then, or was stopping, by label."""
     said: str | None = None
-    """What that means, for its person and for itself: which they are, and what brings them
-    back. ``None`` where none was."""
+    """Which they are, and what brings them back, for its person: a command, or in the app the
+    manager, who is told the command. ``None`` where none was."""
 
     def __bool__(self) -> bool:
         return self.was
+
+
+def _way_back(project: ProjectInfo, stopped: Sequence[str]) -> str:
+    """What brings the agents ``stopped`` back, as the end of a sentence that names them."""
+    back = project_service.fleet_command("restart", project, stopped[0])
+    return f": `{back}` brings {'it' if len(stopped) == 1 else stopped[0]} back"
 
 
 def carry_on(project: ProjectInfo, name: str, *, actor: str = "user") -> CarriedOn:
@@ -16002,18 +16023,15 @@ def carry_on(project: ProjectInfo, name: str, *, actor: str = "user") -> Carried
             was = store.set_manager_wrapping(project.id, name, None)
             stopped = tuple(wrapping.stopped_so_far(store, row, board)) if was else ()
         asked_by = managers.acting(store, _session_of(actor))
-    said = None
+    said, told = None, "A person tells you to carry on: you are not wrapping up any more."
     if stopped:
-        said = (
-            f"{', '.join(stopped)} {'was' if len(stopped) == 1 else 'were'} stopped by then"
-            + prog.shell_advice(
-                f": `{project_service.fleet_command('restart', project, stopped[0])}` brings "
-                + ("it back" if len(stopped) == 1 else f"{stopped[0]} back")
-            )
-        )
+        one = len(stopped) == 1
+        cost = f"{', '.join(stopped)} {'was' if one else 'were'} stopped by then"
+        back = _way_back(project, stopped)
+        ask = f"; ask {name} to bring {'it' if one else 'them'} back"
+        said, told = cost + prog.shell_advice(back, app=ask), f"{told} {cost}{back}."
     if was and (asked_by is None or asked_by.id != row.id):
-        told = "A person tells you to carry on: you are not wrapping up any more."
-        _team().add_note(f"{told} {said}." if said else told, to_role=name, board_id=board.board_id)
+        _team().add_note(told, to_role=name, board_id=board.board_id)
     return CarriedOn(was, stopped, said)
 
 
@@ -21453,6 +21471,7 @@ def hand_off(
         # A resumed fork's first message stays one line (see :func:`_fork_prompt`).
         extra = " ".join(prompt.split()) if resume is not None else prompt.strip()
         first = f"{first} {extra}" if resume is not None else f"{first}\n\n{extra}"
+        prompt_origin.now_part_of(prompt, first)
     receipt = spawn(
         project,
         runs_as,
@@ -24863,25 +24882,30 @@ def tend_managers() -> int:
     nudge; how many were. An older release writes lines that wake nobody but ``manager``, and a
     write can end between its line and its nudge. Closes the boards that are done with too
     (``managers.settle``), and has a manager that has wrapped up ended (``services.wrap_up``),
-    also the last of several, and what a cut-off end left to do done. No other project with one
+    also the last of several, what a cut-off end left to do done, and an agent of one that waits
+    for an answer woken for the note that gave it. No other project with one
     manager is read, and none is sent anything. Never raises."""
     from aisquare.services import hooks
     from aisquare.services import wrap_up as wrap_up_service  # lazy: both import this module
 
     sent = 0
     finished: list[str] = []
+    answered: list[tuple[FleetAgent, datetime]] = []
     try:
         with store_session() as store:
             several = store.projects_with_several_managers()
             for project_id in store.projects_to_tend():
                 managers.settle(store, project_id, _now())
                 finished += wrap_up_service.due(store, project_id)
+                answered += wrap_up_service.unread_answers(store, project_id)
                 if project_id not in several:
                     continue  # its one manager is woken as it always was
                 for row, record in _seated_managers(store, project_id):
                     sent += _nudge_one(store, row, record, owe=False, board=None, missed=True)
         for session_id in finished:
             hooks.start_wrap_up_check(session_id)
+        for agent, at in answered:
+            wake_for_answer(agent, at)
     except Exception:
         return sent
     return sent
@@ -24953,67 +24977,112 @@ def _nudge_one(
             if owe:
                 store.set_meta(NUDGE_OWED + project_id, now.isoformat())
             return False
-        if facts is None or not _its_agent(manager, facts):
-            return False  # not the agent, or the id is another agent's on another server
-        view = _PaneView(facts.dead, facts.dead_status, facts.current_command, facts.last_output)
-        state, _ = _derive(manager, session, view, observed=True, now=now)
-        if not _at_its_prompt(pane, manager, session, state, now):
-            return False
-        adapter = recorded_adapter(manager.agent)
-        reads_box = _input_box_of(adapter) is not None
-        quiet = settings().draft_quiet_seconds
-        server = pane.server()
-        # Ours in the box, sent with an Enter and never read as a person's draft: a line
-        # whose Enter was dropped, an older rlx's too, and the line typed there more than
-        # once by posts at the same moment (WK1).
-        ours = delivery.wakes_in_box(server, pane.pane_id, agent=manager.agent) if reads_box else ()
-        if (
-            _dialog_on_its_screen(pane, manager) is not None
-            or delivery.draft_guard(
-                server, pane.pane_id, ours=ours, quiet=quiet, claude_box=claude_box_of(adapter)
-            )
-            is not None
-        ):
-            # A dialog on its screen, as `tell` asks: a picker the human left open (Claude
-            # Code's /config, /resume, R25), its account prompt or a menu no reader names
-            # (TL1), where the Enter after the line would answer it. Held back as a draft
-            # or a person typing holds it back, and retried the same way. Asked before the
-            # wake is taken, so a retry that finds it still held writes nothing.
-            _hold(store, session, now)
-            return False
-        # Marked first, then taken, then typed, and unmarked once sent: a writer that loses
-        # the wake to another at the same moment, and one that dies before its Enter, leave
-        # the mark, and the tickers wake the manager unless a prompt has come by then (WK1:
-        # two posts each typed the line, and neither sent the two).
-        _hold(store, session, now)
-        if not _claim(store, key, last, now):
-            return False
-        # Typed as `tell` types a line (`PlacedPane.deliver_typed`): its Enter a key of its
-        # own, so a Codex manager does not keep it unsent in its composer.
-        done = pane.deliver_typed(
-            NUDGE_TEXT,
-            manager.label,
-            press="press Enter in its pane",
-            acked=delivery.prompted_since(store, session.id, now),
-            reads_box=reads_box,
-            agent=manager.agent,
-            what="the nudge",
-            guard=quiet,
-            re_press=_NUDGE_RE_PRESS,
-            last_wait=_NUDGE_LAST_WAIT,
-            origin=prompt_origin.WAKE,
-            gap=_enter_gap(adapter),
-            ours=ours,
-            dialog=_dialog_reader(manager),
-            claude_box=claude_box_of(adapter),
+        return _wake_at_its_prompt(store, manager, pane, facts, session, last, now, holds=True)
+    except Exception:
+        return False
+
+
+def _wake_at_its_prompt(
+    store: ContextStore,
+    row: FleetAgent,
+    pane: PlacedPane,
+    facts: PaneFacts | None,
+    session: TeamSession,
+    last: str | None,
+    now: datetime,
+    *,
+    holds: bool,
+) -> bool:
+    """Type the fleet's wake line at the prompt of ``row``, placed at ``pane`` with its ``facts``,
+    unless something is in the way there; ``last`` is when its last one was taken. Whether it was
+    sent. ``holds``: one that is held back is marked, for :func:`retry_deferred_nudges`."""
+    if facts is None or not _its_agent(row, facts):
+        return False  # not the agent, or the id is another agent's on another server
+    view = _PaneView(facts.dead, facts.dead_status, facts.current_command, facts.last_output)
+    state, _ = _derive(row, session, view, observed=True, now=now)
+    if not _at_its_prompt(pane, row, session, state, now):
+        return False
+    adapter = recorded_adapter(row.agent)
+    reads_box = _input_box_of(adapter) is not None
+    quiet = settings().draft_quiet_seconds
+    server = pane.server()
+    # Ours in the box, sent with an Enter and never read as a person's draft: a line
+    # whose Enter was dropped, an older rlx's too, and the line typed there more than
+    # once by posts at the same moment (WK1).
+    ours = delivery.wakes_in_box(server, pane.pane_id, agent=row.agent) if reads_box else ()
+    if (
+        _dialog_on_its_screen(pane, row) is not None
+        or delivery.draft_guard(
+            server, pane.pane_id, ours=ours, quiet=quiet, claude_box=claude_box_of(adapter)
         )
-        if done.refused is not None:
-            store.delete_meta(key, expected=now.isoformat())  # not sent: free to take again
+        is not None
+    ):
+        # A dialog on its screen, as `tell` asks: a picker the human left open (Claude
+        # Code's /config, /resume, R25), its account prompt or a menu no reader names
+        # (TL1), where the Enter after the line would answer it. Held back as a draft
+        # or a person typing holds it back, and retried the same way. Asked before the
+        # wake is taken, so a retry that finds it still held writes nothing.
+        if holds:
+            _hold(store, session, now)
+        return False
+    # Marked first, then taken, then typed, and unmarked once sent: a writer that loses
+    # the wake to another at the same moment, and one that dies before its Enter, leave
+    # the mark, and the tickers wake the manager unless a prompt has come by then (WK1:
+    # two posts each typed the line, and neither sent the two).
+    if holds:
+        _hold(store, session, now)
+    key = f"nudge:{session.id}"
+    if not _claim(store, key, last, now):
+        return False
+    # Typed as `tell` types a line (`PlacedPane.deliver_typed`): its Enter a key of its
+    # own, so a Codex agent does not keep it unsent in its composer.
+    done = pane.deliver_typed(
+        NUDGE_TEXT,
+        row.label,
+        press="press Enter in its pane",
+        acked=delivery.prompted_since(store, session.id, now),
+        reads_box=reads_box,
+        agent=row.agent,
+        what="the nudge",
+        guard=quiet,
+        re_press=_NUDGE_RE_PRESS,
+        last_wait=_NUDGE_LAST_WAIT,
+        origin=prompt_origin.WAKE,
+        gap=_enter_gap(adapter),
+        ours=ours,
+        dialog=_dialog_reader(row),
+        claude_box=claude_box_of(adapter),
+    )
+    if done.refused is not None:
+        store.delete_meta(key, expected=now.isoformat())  # not sent: free to take again
+        return False
+    sent = done.told.typed == "yes"
+    if sent and holds:
+        store.set_meta(f"{NUDGE_DEFERRED}{session.id}", "")  # nothing is held any more
+    return sent
+
+
+def wake_for_answer(agent: FleetAgent, since: datetime) -> bool:
+    """Wake ``agent``, which waits at its prompt, for a note written at ``since`` that answers what
+    it asked (``services.wrap_up.unread_answers``), as a manager is woken for news. Once: after
+    that only a line of ours that still stands in its box is sent on. Whether it was woken now.
+    Never raises; what stands in the way now is asked again by the next tick."""
+    try:
+        placement = resolve_place(agent)
+        if not isinstance(placement, Placed) or placement.rewritten is not None:
             return False
-        sent = done.told.typed == "yes"
-        if sent:
-            store.set_meta(f"{NUDGE_DEFERRED}{session.id}", "")  # nothing is held any more
-        return sent
+        row, pane = placement.agent, placement.pane
+        with store_session() as store:
+            session = store.get_session(agent.session_id) if agent.session_id else None
+            if session is None or session.ended_at is not None:
+                return False
+            last = store.get_meta(f"nudge:{session.id}")
+            if last is None or datetime.fromisoformat(last) <= since:
+                facts = pane.facts_or_raise()
+                return _wake_at_its_prompt(
+                    store, row, pane, facts, session, last, _now(), holds=False
+                )
+        return send_left_wake(agent)
     except Exception:
         return False
 

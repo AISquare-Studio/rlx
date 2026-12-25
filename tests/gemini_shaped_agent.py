@@ -40,6 +40,7 @@ from aisquare.core.agent_adapters.mcp_servers import runs_package
 from aisquare.core.agent_adapters.transcripts import (
     YOU,
     PendingTool,
+    Prompted,
     TranscriptTail,
     dim_note,
     head_records,
@@ -468,6 +469,12 @@ class GeminiShapedTranscript:
                 if start >= offset and kind in ("user", "gemini"):
                     return True
         return False
+
+    def who_typed(
+        self, file: Path | None, said: Callable[[str], bool], at: datetime, size: int | None
+    ) -> Prompted:
+        """A person: its records say nothing of who did."""
+        return Prompted(True)
 
     def reply_since(self, file: Path, since: datetime | None) -> str | None:
         said: list[str] = []

@@ -2004,6 +2004,24 @@ def _reading_manager(
     return deepest.id if deepest is not None else None
 
 
+def _wake_the_answered(board_id: str) -> None:
+    """Wake the agents that a note just written answers, where their manager wraps up and waits
+    for them (``wrap_up.unread_answers``). An observer of the write, as :func:`_nudge_manager`."""
+    try:
+        from aisquare.services import fleet, wrap_up  # lazy: both import this module
+
+        with store_session() as store:
+            found = [
+                one
+                for project_id in store.manager_projects(board_id)
+                for one in wrap_up.unread_answers(store, project_id)
+            ]
+        for agent, at in found:
+            fleet.wake_for_answer(agent, at)
+    except Exception:
+        _log.debug("an agent was not woken for its answer", exc_info=True)
+
+
 def _nudge_manager(project_id: str, *, reason: str, board: str) -> None:
     """Wake the project's WAITING manager after a board write it must act on (§7.3, path 2);
     ``project_id`` is :func:`_nudge_target`'s, ``board`` the board the write went on.
@@ -3076,7 +3094,7 @@ def add_note(
             meta=_manager_stamp(store, kind, writer, to_role, fleet),
             manager=manager,
         )
-        managers_service.note_came(store, event)
+        answers = managers_service.note_came(store, event)
         _route_up(store, event)
         to = (to_role or "").strip().lower()
         named = (
@@ -3100,6 +3118,8 @@ def add_note(
         # 'note' is not a MANAGER_WAKE_KIND either, so its Stop hook did not
         # deliver it and it sat past the cursor until some unrelated event.
         _nudge_manager(fleet, reason=f"{kind}_to_manager", board=board.id)
+    if answers:
+        _wake_the_answered(board.id)
     _flush_routed()
     return stored
 

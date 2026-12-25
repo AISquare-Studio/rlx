@@ -129,6 +129,8 @@ ALLOWED: dict[str, str] = {
     "services/fleet.py::_tell_the_split": "agent: what a manager that was split is told to do",
     "services/managers.py::split_link": "agent: where a new manager reads the old conversation",
     "services/wrap_up.py::what_it_means": "agent: what a manager that wraps up is to do",
+    "services/wrap_up.py::_say_it_was_not_stopped": "agent: what the manager is told",
+    "services/fleet.py::_way_back": "data: carry_on wraps it for a person; the manager is told it",
     "core/harness.py::role_cycle": "agent: the role cycle an agent reads",
     "core/harness.py::_role_cycle_core": "agent: the role cycle an agent reads",
     "core/harness.py::_ui_start": "agent: the start pack an agent reads",

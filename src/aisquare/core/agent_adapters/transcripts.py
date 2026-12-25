@@ -19,10 +19,11 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Iterator, Mapping
+import stat
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -249,6 +250,129 @@ def record_time(record: Mapping[str, Any]) -> datetime | None:
     except ValueError:
         return None
     return when if when.tzinfo is not None else when.replace(tzinfo=UTC)
+
+
+# --- whose a prompt is that reads as typed ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Prompted:
+    """What an agent's transcript says of one prompt that reached it as typed
+    (``AgentTranscript.who_typed``)."""
+
+    by_a_person: bool | None
+    """Whether a person typed it, not the agent's own schedule or another session; ``None``
+    where that cannot be told."""
+    opened_a_turn: bool | None = None
+    """Whether it began a turn; ``False`` for one that a running turn took in. ``None``: the
+    transcript does not say."""
+
+
+@dataclass(frozen=True)
+class PromptLine:
+    """One line of a transcript, as its agent's reader reads it for :func:`asked_at`."""
+
+    at: datetime | None
+    text: str | None = None
+    """The prompt's words, or the schedule's; ``None`` for a line too long to read."""
+    prompted: Prompted | None = None
+    """What the line says of the prompt it is; ``None`` for a line that is none."""
+    fires: bool = False
+    """It says that a schedule of the agent's fired, with ``text``."""
+    says: bool = False
+    """It holds the field that says who began a turn: this version of the agent writes it."""
+
+
+@dataclass(frozen=True)
+class Asked:
+    """What :func:`asked_at` found."""
+
+    prompted: Prompted | None
+    """Of the prompt itself; ``None`` where no line is it."""
+    fired: bool
+    """A schedule had just fired with its words."""
+    says: bool
+    """This version of the agent writes down who began a turn."""
+
+
+_PLACE_BEFORE = 524_288
+_PLACE_AFTER = 8_388_608
+"""Most bytes read before and after the place a prompt is looked for at: a picture pasted into
+one is megabytes on its line, and stands after it."""
+_JUST_BEFORE = timedelta(minutes=2)
+_TAKEN_IN_BEFORE = timedelta(hours=1)
+"""How long before its hook ran a prompt's line may be dated: one that waited for the running
+turn to take it in bears the time it was sent."""
+_LATER = timedelta(minutes=1)
+_NEAR = timedelta(seconds=20)
+"""How far from its hook a prompt is still taken for it by its time alone: a slash command's line
+holds other words than its hook was given."""
+
+
+def asked_at(
+    file: Path,
+    size: int | None,
+    at: datetime,
+    said: Callable[[str], bool],
+    read: Callable[[bytes], PromptLine | None],
+) -> Asked | None:
+    """Look in the transcript ``file`` for the prompt whose hook ran at ``at``, when the file was
+    ``size`` bytes long (``None``, or a file rewritten since: at its end): first after that
+    place, where an agent writes a prompt once its hook has passed, then before it. ``said``
+    knows its words, ``read`` each line. Little is read however long the file is. ``None`` where
+    it cannot be read, or holds nothing; only a regular file is opened. Never raises."""
+    found: Prompted | None = None
+    near: Prompted | None = None
+    fired = says = False
+    try:
+        facts = file.stat()
+        if not stat.S_ISREG(facts.st_mode) or facts.st_size == 0:
+            return None
+        place = _next_line(file, size if size is not None else facts.st_size, facts.st_size)
+        for lines, before in (
+            (lines_forward(file, place, budget=_PLACE_AFTER), False),
+            (lines_backwards(file, place, budget=_PLACE_BEFORE), True),
+        ):
+            for _offset, raw in lines:
+                line = read(raw)
+                if line is None:
+                    continue
+                says = says or line.says
+                if line.at is None:
+                    continue
+                if line.at < at - _TAKEN_IN_BEFORE if before else line.at > at + _LATER:
+                    break
+                its = line.text is not None and said(line.text)
+                just = at - _JUST_BEFORE <= line.at
+                if line.fires:
+                    fired = fired or (its and just and line.at <= at + _NEAR)
+                elif line.prompted is None or found is not None:
+                    continue
+                elif its and (just or line.prompted.opened_a_turn is False):
+                    found = line.prompted
+                    if not before:
+                        break
+                elif near is None and line.prompted.opened_a_turn and abs(line.at - at) <= _NEAR:
+                    near = line.prompted
+    except (OSError, ValueError):
+        return None
+    return Asked(found or near, fired, says)
+
+
+def _next_line(file: Path, size: int, end: int) -> int:
+    """Where the first line begins at or after byte ``size`` of ``file``, which is ``end`` long:
+    one that was half written then is whole now."""
+    if size <= 0 or size > end:
+        return 0 if size <= 0 else end
+    with file.open("rb") as handle:
+        handle.seek(size - 1)
+        position = size - 1
+        while block := handle.read(CHUNK):
+            newline = block.find(b"\n")
+            if newline != -1:
+                return position + newline + 1
+            position += len(block)
+    return end
 
 
 def kept_input(payload: object) -> tuple[Mapping[str, object], bool]:

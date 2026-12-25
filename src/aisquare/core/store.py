@@ -2350,6 +2350,7 @@ class ContextStore(Protocol):
     def set_manager_waits(self, project_id: str, name: str, waits: str | None) -> None: ...
     def set_fleet_agent_manager(self, agent_id: str, manager: str | None) -> None: ...
     def manager_names(self, board_id: str, *, open_only: bool = False) -> list[str]: ...
+    def manager_projects(self, board_id: str) -> list[str]: ...
     def session_managers(self, session_ids: Collection[str]) -> dict[str, str | None]: ...
     def set_task_manager(
         self, task_id: str, manager: str | None, *, only_from: str | None = None
@@ -7491,6 +7492,15 @@ class SqliteStore:
         ).fetchall()
         return [str(row["name"]) for row in rows]
 
+    def manager_projects(self, board_id: str) -> list[str]:
+        """The projects that have, or had, several managers whose boards are kept on team board
+        ``board_id``, by id."""
+        rows = self._conn.execute(
+            "SELECT DISTINCT project_id FROM manager_board WHERE board_id = ? ORDER BY project_id",
+            (board_id,),
+        ).fetchall()
+        return [str(row["project_id"]) for row in rows]
+
     def session_managers(self, session_ids: Collection[str]) -> dict[str, str | None]:
         """Whose agent each of ``session_ids`` ran as, by the newest fleet row on it; a session
         no row names is left out. One read per 500."""
@@ -8365,26 +8375,26 @@ def _event_values(event: TeamEvent) -> tuple[object, ...]:
 
 _SESSION_META_KINDS: tuple[str, ...] = (
     "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held",
-    "net-wait", "checking", "person-wrote", "wrap-up", "wrap-up-tried", "wrap-up-held",
+    "net-wait", "checking", "prompts", "wrap-up", "wrap-up-tried", "wrap-up-held",
     "wrap-up-worker", "wrap-up-ends", "wrap-up-quits", "stop-now",
 )  # fmt: skip
 """The ``team_meta`` keys kept per session as ``<kind>:<session id>``: the manager's nudge
 debounce, the solo session's not-yet-briefed mark (#346), the quiet compaction's mark,
 its newest refusal and its latest arm (P1 WS-4), the fleet row a session was before
 the row moved on (:data:`FLEET_HELD`), its turn that failed on the network (NR1,
-``team.NET_WAIT``), the tasks it was handed to check (:data:`CHECKING`), when a person last
-wrote to it (:data:`PERSON_WROTE`), and what a manager's end keeps of it and of its agents
+``team.NET_WAIT``), the tasks it was handed to check (:data:`CHECKING`), its newest prompts, back
+to a person's (:data:`PROMPTS`), and what a manager's end keeps of it and of its agents
 (``services.wrap_up``)."""
 
-PERSON_WROTE = "person-wrote:"
-"""The ``team_meta`` key ``person-wrote:<session id>``: when the newest of that session's turns
-began that a person's own words started (``core.prompt_origin.Began.theirs``), and ``now`` or
-``past``: whether it is the newest of all (``services.managers.prompt_came``)."""
+PROMPTS = "prompts:"
+"""The ``team_meta`` key ``prompts:<session id>``: the session's newest prompts since one that a
+person may have written, a JSON list, each when it came, whose it is as far as its hook can tell,
+a digest of its words and how long the transcript was (``services.managers.prompt_came``)."""
 
 ANSWERED = "answered/{}/{}"
 """The ``team_meta`` key ``answered/<board id>/<name>``: when a manager, or an agent of one, of a
 project with several was last written a note by someone who can answer it: a person, or an
-agent's own manager (``services.managers.note_came``)."""
+agent's own manager; and that note's number (``services.managers.note_came``)."""
 
 WRAP_UP_QUITS = "wrap-up-quits:"
 """``team_meta`` prefix, by session: when rlx found everything done of a manager that wraps up

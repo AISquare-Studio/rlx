@@ -1450,9 +1450,10 @@ def action_tell_auto(
         else:
             why = "it has a tool pending, and a prompt for it may have just opened"
         row = snap.status.agent if snap.status is not None else None
-        filed = action_fleet_call(
-            lambda: fleet_service._file_note(target, label, text, None, agent=row)
-        )
+        with prompt_origin.persons_words(text):
+            filed = action_fleet_call(
+                lambda: fleet_service._file_note(target, label, text, None, agent=row)
+            )
         if snap.status is not None and snap.status.agent.session_id is None:
             # The board reaches an agent through its hooks: `no hooks`, and the note waits unread.
             # Interrupt & tell refuses a dialog as this does, so it types once that is answered.
