@@ -47,8 +47,9 @@ def one(
 def _starts_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """No agent runs here to take a first message, which a command waits for; a test may start
     more agents in a minute than the machine is let to; and its prompts come milliseconds apart,
-    which a transcript is asked for by their time."""
+    which a transcript is asked for by their time. What it does not hold it never will."""
     monkeypatch.setattr(transcripts, "_AS_NEAR", timedelta(milliseconds=1))
+    monkeypatch.setattr(managers, "_sleep", lambda seconds: None)
     now = fleet_service.settings
     monkeypatch.setattr(
         fleet_service,
