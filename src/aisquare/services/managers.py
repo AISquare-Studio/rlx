@@ -859,7 +859,7 @@ def gone_row(project_id: str, name: str) -> FleetAgent | None:
         return row if ended else None
 
 
-def lost(rows: Iterable[FleetAgentStatus], now: datetime | None = None) -> list[str]:
+def lost_managers(rows: Iterable[FleetAgentStatus], now: datetime | None = None) -> list[str]:
     """The managers among ``rows`` whose window is gone while nothing says that they ended, by
     name: a restart starts each again. Not one whose window a stop or a hand-over in flight has
     just closed, nor one out of reach on another tmux server."""

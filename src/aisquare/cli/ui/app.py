@@ -1031,7 +1031,7 @@ def _seats(
         for name in not_up(boards, rows):
             if managers_service.has_gone(project_id, name):
                 ended.append(name)
-    return seats_of(boards, rows, ended, managers_service.lost(rows))
+    return seats_of(boards, rows, ended, managers_service.lost_managers(rows))
 
 
 def net_toast(
@@ -3523,8 +3523,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             if fresh is not None:
                 seat, several = self._seated(fresh)
                 show_seat(seat, several=several)
-            else:
-                self._feed_without_a_row(agent_view, rows, over or {})
+            elif (left := self._without_a_row(agent, rows, over or {})) is not None:
+                seat, running, wrapped, now = left
+                agent_view.show_over(seat, running, wrapped=wrapped, now=now)  # type: ignore[attr-defined]
             agent_view.show_agents(rows)  # type: ignore[attr-defined]
         for project_view in content.query_children(ProjectView):
             fresh_project = snapshot.project(project_view.project.id)
@@ -3556,22 +3557,22 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                         None if unread else snapshot.agents.get(of),
                     )
 
-    def _feed_without_a_row(
-        self, view: AgentView, rows: Sequence[FleetAgentStatus], over: Mapping[str, bool]
-    ) -> None:
-        """A manager's view whose row has left the frame's ``rows``: the manager is in another
-        row by now, or has ended (:func:`_over`). Where it is not known which, as while it is
-        being restarted, what the view says of it stands."""
-        agent = view.status.agent
+    def _without_a_row(
+        self, agent: FleetAgent, rows: Sequence[FleetAgentStatus], over: Mapping[str, bool]
+    ) -> tuple[ManagerSeat | None, int, bool, str | None] | None:
+        """What is true of the manager ``agent``, whose row has left the frame's ``rows``: its
+        seat, how many of its agents run on, whether it had wrapped up, and the state of the row
+        it is in by now, or ``None`` where it has ended (:func:`_over`). ``None`` alone where it
+        is not known which, as while it is being restarted: what its view says stands."""
         there = [row for row in rows if row.agent.is_manager and row.agent.label == agent.label]
         if not there and agent.id not in over:
-            return
+            return None
         seats = self.sidebar.managers.get(agent.project_id, ())
-        view.show_over(  # type: ignore[attr-defined]
+        return (
             next((seat for seat in seats if seat.id == agent.label), None),
             running_of(rows, agent.label),
-            wrapped=over.get(agent.id, False),
-            now=there[0].state if there else None,
+            over.get(agent.id, False),
+            there[0].state if there else None,
         )
 
     def _views_stopped_off_screen(self) -> list[AgentView]:
