@@ -4,13 +4,14 @@ name and its work; and the refusals that keep one manager, and its agents, off a
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
+from aisquare.core.agent_adapters import transcripts
 from aisquare.core.store import store_session
 from aisquare.models import PROJECT_BOARD, FleetAgent, ProjectInfo, TurnMetric
 from aisquare.services import fleet as fleet_service
@@ -44,8 +45,11 @@ def one(
 
 @pytest.fixture(autouse=True)
 def _starts_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No agent runs here to take a first message, which a command waits for; and a test may
-    start more agents in a minute than the machine is let to."""
+    """No agent runs here to take a first message, which a command waits for; a test may start
+    more agents in a minute than the machine is let to; and its prompts come milliseconds apart,
+    which a transcript is asked for by their time. What it does not hold it never will."""
+    monkeypatch.setattr(transcripts, "_AS_NEAR", timedelta(milliseconds=1))
+    monkeypatch.setattr(managers, "_sleep", lambda seconds: None)
     now = fleet_service.settings
     monkeypatch.setattr(
         fleet_service,
@@ -67,7 +71,7 @@ def _turn_of(row: FleetAgent, origin: str | None, *, over: bool = False) -> None
     now = datetime.now(tz=UTC)
     with store_session() as store:
         theirs = origin in ("human:typed", "human:tell")
-        managers.prompt_came(store, row.session_id or "", now, theirs=theirs)
+        managers.prompt_came(store, row.session_id or "", now, agent_id=row.id, theirs=theirs)
         store.open_turn(
             TurnMetric(
                 trace_id=f"trc_{origin}_{now.timestamp()}",

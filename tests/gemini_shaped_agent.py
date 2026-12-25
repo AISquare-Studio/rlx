@@ -470,9 +470,7 @@ class GeminiShapedTranscript:
                     return True
         return False
 
-    def who_typed(
-        self, file: Path | None, said: Callable[[str], bool], at: datetime, size: int | None
-    ) -> Prompted:
+    def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
         """A person: its records say nothing of who did."""
         return Prompted(True)
 

@@ -447,6 +447,12 @@ _ANOTHER_SESSIONS = re.compile(r"\s*<(?:cross-session|agent|teammate)-message[\s
 """How a prompt begins that Claude Code hands on from another session or agent of its own."""
 
 
+def is_another_ones(prompt: str | None) -> bool:
+    """Whether ``prompt`` is a message that Claude Code hands on from another session, or from
+    an agent of its own."""
+    return prompt is not None and _ANOTHER_SESSIONS.match(prompt) is not None
+
+
 def origin_of_prompt(
     prompt: str | None, *, notice: bool = False, now: datetime | None = None
 ) -> str:
@@ -469,7 +475,7 @@ def began_by(prompt: str | None, *, notice: bool = False, now: datetime | None =
         # it, and the report's inference reads it so too.
         return Began(compose_origin(AGENT, WAKE), False)
     said = prompt is not None and bool(prompt.strip())
-    return Began(HUMAN_TYPED, said and _ANOTHER_SESSIONS.match(prompt or "") is None)
+    return Began(HUMAN_TYPED, said and not is_another_ones(prompt))
 
 
 def _now() -> datetime:

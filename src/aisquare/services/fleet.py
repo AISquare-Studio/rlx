@@ -15864,6 +15864,9 @@ class StoppedManager(NamedTuple):
     """The agents that would not stop, each with why."""
     itself_next: bool = False
     """The manager ran it itself: its agents are stopped, and it is once its turn is over."""
+    kept: str | None = None
+    """The manager ran it itself, and is not stopped: its person has written to it since they had
+    it stop. What it and they are told, with those of its agents that were stopped by then."""
 
 
 _A_PERSONS_END: Final = (
@@ -16006,6 +16009,16 @@ class CarriedOn(NamedTuple):
         return self.was
 
 
+def stopped_by_then(project: ProjectInfo, stopped: Sequence[str]) -> str:
+    """Which agents were ``stopped`` before a person took their word back, and what brings them
+    back."""
+    return _cost(stopped) + _way_back(project, stopped)
+
+
+def _cost(stopped: Sequence[str]) -> str:
+    return f"{', '.join(stopped)} {'was' if len(stopped) == 1 else 'were'} stopped by then"
+
+
 def _way_back(project: ProjectInfo, stopped: Sequence[str]) -> str:
     """What brings the agents ``stopped`` back, as the end of a sentence that names them."""
     back = project_service.fleet_command("restart", project, stopped[0])
@@ -16037,11 +16050,9 @@ def carry_on(project: ProjectInfo, name: str, *, actor: str = "user") -> Carried
         asked_by = managers.acting(store, _session_of(actor))
     said, told = None, "A person tells you to carry on: you are not wrapping up any more."
     if stopped:
-        one = len(stopped) == 1
-        cost = f"{', '.join(stopped)} {'was' if one else 'were'} stopped by then"
-        back = _way_back(project, stopped)
-        ask = f"; ask {name} to bring {'it' if one else 'them'} back"
-        said, told = cost + prog.shell_advice(back, app=ask), f"{told} {cost}{back}."
+        ask = f"; ask {name} to bring {'it' if len(stopped) == 1 else 'them'} back"
+        said = _cost(stopped) + prog.shell_advice(_way_back(project, stopped), app=ask)
+        told = f"{told} {stopped_by_then(project, stopped)}."
     if was and (asked_by is None or asked_by.id != row.id):
         _team().add_note(told, to_role=name, board_id=board.board_id)
     return CarriedOn(was, stopped, said)
@@ -16063,10 +16074,15 @@ def stop_manager(
 
     A person's decision, as :func:`wrap_up` is (:func:`refuse_stop`), whose word the caller may
     have read (``said_by_a_person``). Run by the manager itself, in the window that closes: its
-    agents first, and itself by a worker of its own once its turn is over."""
+    agents first, and itself by a worker of its own once its turn is over. Whatever its person
+    writes to it from the message on that allowed it takes the stop back: it is asked for before
+    each agent's stop, the rest stay, and both are told."""
+    from aisquare.services import wrap_up as wrapping  # lazy: it imports this module
+
     if not said_by_a_person:
         refuse_stop(project, name, actor)
     itself = not said_by_a_person and stops_itself(project, name, actor)
+    word = _its_persons_word(actor) if itself else None
     receipts: list[StopReceipt] = []
     failed: list[tuple[str, str]] = []
     if not itself:
@@ -16081,43 +16097,66 @@ def stop_manager(
     asked: set[str] = set()
     while True:
         with store_session() as store:
-            agents = [row for row in _running_agents(store, project, name) if row.id not in asked]
-        if not agents:
+            if word is not None and wrapping.is_taken_back(store, word.manager, word.said):
+                stopped = [receipt.agent.label for receipt in receipts]
+                kept = wrapping.say_it_was_not_stopped(store, word.manager, stopped)
+                kept = kept or f"{name} was not stopped"
+                return StoppedManager(tuple(receipts), tuple(failed), kept=kept)
+            left = (row for row in _running_agents(store, project, name) if row.id not in asked)
+            agent = next(left, None)
+        if agent is None:
             break
-        for agent in agents:
-            asked.add(agent.id)
-            try:
-                receipts.append(
-                    stop(
-                        project,
-                        agent.label,
-                        agent_id=agent.id,
-                        force=force,
-                        actor=actor,
-                        nudge=False,
-                        finishes=True,
-                    )
+        asked.add(agent.id)
+        try:
+            receipts.append(
+                stop(
+                    project,
+                    agent.label,
+                    agent_id=agent.id,
+                    force=force,
+                    actor=actor,
+                    nudge=False,
+                    finishes=True,
                 )
-            except NoSuchAgent:
-                continue  # it ended by itself meanwhile
-            except FleetError as exc:
-                failed.append((agent.label, str(exc)))
-    if itself:
-        _stop_it_next(actor)
+            )
+        except NoSuchAgent:
+            continue  # it ended by itself meanwhile
+        except FleetError as exc:
+            failed.append((agent.label, str(exc)))
+    if word is not None:
+        _stop_it_next(word, actor, [receipt.agent.label for receipt in receipts])
     return StoppedManager(tuple(receipts), tuple(failed), itself)
 
 
-def _stop_it_next(actor: str) -> None:
+class _Word(NamedTuple):
+    """What lets a manager stop itself."""
+
+    manager: FleetAgent
+    session_id: str
+    said: datetime
+    """When its person sent the message that the turn it runs the command in goes back to."""
+
+
+def _its_persons_word(actor: str) -> _Word:
+    """The word of its person that the manager which runs its own stop has for it."""
+    with store_session() as store:
+        row = managers.acting(store, _session_of(actor))
+        if row is None or row.session_id is None:
+            raise FleetError("the manager has no session to stop it by")
+        said = managers.persons_message(store, row.session_id)
+    if said is None:  # that turn ended just now
+        raise FleetError(_A_PERSONS_STOP)
+    return _Word(row, row.session_id, said)
+
+
+def _stop_it_next(word: _Word, actor: str, stopped: Sequence[str]) -> None:
     """Have the manager that runs its own stop ended once its turn is over."""
     from aisquare.services import hooks
     from aisquare.services import wrap_up as wrapping  # lazy: both import this module
 
     with store_session() as store:
-        row = managers.acting(store, _session_of(actor))
-        if row is None or row.session_id is None:
-            raise FleetError("the manager has no session to stop it by")
-        wrapping.stops_itself(store, row.session_id, actor)
-    hooks.start_wrap_up_check(row.session_id)
+        wrapping.stops_itself(store, word.session_id, actor, word.said, stopped)
+    hooks.start_wrap_up_check(word.session_id)
 
 
 def refuse_manager(

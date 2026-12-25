@@ -1181,6 +1181,8 @@ class StopDecision:
     reason: str
     cursor: int
     """The event seq the manager's cursor advanced to — what the reason covers."""
+    since: int = 0
+    """The one it was at before: what it had been handed by the time it wrote its last message."""
 
 
 @dataclass(frozen=True)
@@ -5233,6 +5235,7 @@ def _wakeup(
             shown, authors, truncated=truncated, board=board, numbers=numbers, act=act
         ),
         cursor=shown[-1].seq,
+        since=me.cursor,
     )
 
 

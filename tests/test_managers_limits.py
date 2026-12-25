@@ -48,6 +48,7 @@ pytestmark = pytest.mark.usefixtures("claude_box")
 def _as(pair: Pair, who: str, *command: str) -> tuple[int, str]:
     """``command`` in ``who``'s own window; ``a person``, at a shell of theirs."""
     with pair.monkeypatch.context() as inside:
+        inside.delenv("AISQUARE_FLEET_AGENT", raising=False)  # one may write as another's runs
         if who != "a person":
             inside.setenv("AISQUARE_FLEET_AGENT", pair.now()[who].id)
         return _run(pair.project, inside, *command)
