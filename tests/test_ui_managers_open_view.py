@@ -37,6 +37,7 @@ from aisquare.cli.ui.manager_dialogs import (
     AddManager,
     AddManagerScreen,
     ManagerBoardWanted,
+    ProjectBoardWanted,
     StopManagerScreen,
 )
 from aisquare.cli.ui.managers import ManagerSeat
@@ -741,6 +742,57 @@ def test_every_tab_and_button_of_a_managers_view_works_by_keyboard(
     run(go, seats=wraps, size=size)
 
 
+@pytest.mark.parametrize("size", [(160, 48), (80, 24), (60, 30)])
+@pytest.mark.parametrize("on", ["#tasks", "#manager-tabs", "#to-project-board", "#agent-stop"])
+def test_the_escape_key_leads_from_a_managers_board_to_the_sidebar(
+    typed: list[tuple[str | None, object]], on: str, size: tuple[int, int]
+) -> None:
+    """As it does from the session, whichever of the view's parts has the keyboard."""
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        await show_board(pilot)
+        view = app.current_view()
+        assert isinstance(view, ManagerView)
+        app.set_focus(view.query_one(on))
+        await pilot.pause()
+        assert holds(app, view)
+        await pilot.press("f12")
+        await settle(app)
+        await pilot.pause()
+        assert holds(app, app.sidebar) and drawn(app.screen, "Sidebar")
+        assert view.tab == "board" and typed == []
+        # Then the same from the session, and the keys there are the agent's own.
+        view = await click_row(pilot, "docs")
+        assert isinstance(view, ManagerView)
+        view.show_tab("session", goes_in=True)
+        await settle(app)
+        await pilot.pause()
+        await pilot.press("x", "f12")
+        await pilot.pause()
+        assert holds(app, app.sidebar) and [value for _label, value in typed] == ["x"]
+
+    run(go, size=size)
+
+
+def test_with_one_manager_the_escape_key_is_what_it_was_in_its_view(
+    script: Rows,  # noqa: F811
+) -> None:
+    script[PID] = alone()
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        view = app.current_view()
+        assert view is not None
+        stop = view.query_one("#agent-stop", Button)
+        app.set_focus(stop)
+        await pilot.press("f12")
+        await pilot.pause()
+        assert app.screen.focused is stop, "wide, it is a key of the pane's alone"
+
+    run(go, seats=())
+
+
 @pytest.mark.parametrize("theme", ["rlx", "textual-light", "ansi-dark"])
 def test_the_tab_shown_says_that_it_has_the_keyboard(theme: str) -> None:
     async def go(pilot: Pilot[None]) -> None:
@@ -1006,6 +1058,118 @@ def test_one_that_has_stopped_is_started_again_from_its_line(
         assert len(asked) == 1, "with nobody stopped it is no key"
 
     run(go, size=size)
+
+
+@pytest.mark.parametrize("size", [(160, 48), (80, 24)])
+@pytest.mark.parametrize("by", ["mouse", "keyboard"])
+@pytest.mark.parametrize("left", [0, 2], ids=["none of its agents", "two of its agents"])
+def test_a_lost_one_is_started_again_from_its_line_and_has_its_board_there(
+    script: Rows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    size: tuple[int, int],
+    by: str,
+    left: int,
+) -> None:
+    """Its tmux window was closed: the listing has its row, and the store no word of an end."""
+    lost = owned("docs", "manager", "docs", "lost", minute=0)
+    script[PID] = [lost, *(row for row in two()[1:] if left or row.agent.manager != "docs")]
+    in_store(two())
+    asked: list[tuple[str, str | None]] = []
+
+    def restart(project: Any, label: str, **kw: Any) -> Any:
+        asked.append((label, kw.get("agent_id")))
+        script[PID] = two()
+        raise fleet_service.AlreadyBack("docs is back", lost.agent)
+
+    monkeypatch.setattr(fleet_service, "restart", restart)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        page = app.current_view()
+        assert isinstance(page, ProjectView)
+        y, line = manager_lines(app)["docs"]
+        assert "✗ lost" in line and "Start again" in line and "Board" in line
+        assert ("lost, 2 run on" in line) is (left > 0 and size == (160, 48))
+        assert "Start again" not in manager_lines(app)["api"][1]
+
+        async def ask(key: str, word: str) -> None:
+            if by == "mouse":
+                block = page.query_one("#sessions")  # a manager's board has one too
+                await pilot.click(block, offset=(line.index(word) + 3, y + 1))
+            else:
+                page.query_one("#tasks").focus()
+                await pilot.press(key)
+
+        await ask("m", "Board")
+        await until(pilot, lambda: isinstance(app.current_view(), ManagerView))
+        view = app.current_view()
+        assert isinstance(view, ManagerView) and view.tab == "board"
+        await until(pilot, lambda: bool(view.query("#needs-you-lane Static")))
+        await settle(app)
+        lane, body = board_words(view.query_one(BoardPanel))
+        assert "docs is down: open it to restart it" in lane
+        assert "is working" not in lane and "Manager tab" not in body
+        assert "✗ lost" in whose_line(view)
+        names = shown_buttons(view)
+        assert names[:2] == ["Manager", "Board"] and len(names) == 3
+        assert names[2].startswith("Restart")
+        await app.on_project_board_wanted(ProjectBoardWanted(PID))
+        await settle(app)
+        await pilot.pause()
+        await ask("s", "Start again")
+        await until(pilot, lambda: bool(asked))
+        await settle(app)
+        assert asked == [("docs", lost.agent.id)] and "docs is back" in said(app)
+        await frame(pilot)
+        assert "Start again" not in manager_lines(app)["docs"][1]
+
+    run(go, size=size)
+
+
+def test_a_lost_one_is_named_so_wherever_one_that_is_down_is(
+    script: Rows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In Add manager it writes no brief, and its name is taken; from another stopped one's
+    board, *Next* shows its board."""
+    script[PID] = [
+        owned("docs", "manager", "docs", "lost", minute=0),
+        *(row for row in two() if row.agent.label == "coder-pages"),
+    ]
+    in_store(two())
+    api = next(row.agent for row in two() if row.agent.label == "api")
+    monkeypatch.setattr(managers, "has_gone", lambda _project, name: name == "api")
+    monkeypatch.setattr(managers, "gone_row", lambda _p, name: api if name == "api" else None)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        app.post_message(ManagerBoardWanted(PID, "api"))
+        await stopped_board(pilot, "api")
+        await pilot.press("m")
+        screen = await stopped_board(pilot, "docs")
+        head = str(screen.query_one("#stopped-whose", Static).render())
+        assert "✗ lost, 1 agent runs on" in head and "running" not in head
+        shown = [b.id for b in screen.query("#stopped-head Button") if b.display]
+        assert shown == ["stopped-start", "stopped-next", "stopped-close"]
+        await pilot.press("escape")
+        app.post_message(AddManager(PID))
+        await until(pilot, lambda: isinstance(app.screen, AddManagerScreen))
+        adding = await fill(pilot, "the index", "docs")
+        adding.query_one("#add-manager-submit", Button).press()
+        await pilot.pause()
+        note = str(adding.query_one("#add-manager-status", Static).render())
+        assert note == "docs is lost. Start again is on its line on the project board."
+        adding.query_one("#add-manager-name", Input).value = "index"
+        adding.query_one("#add-split", RadioButton).value = True
+        await pilot.pause()
+        adding.query_one("#add-manager-from", Select).value = "docs"
+        await pilot.pause()
+        adding.query_one("#add-manager-submit", Button).press()
+        await pilot.pause()
+        note = str(adding.query_one("#add-manager-status", Static).render())
+        assert note.startswith("docs is not running and cannot write a brief")
+
+    run(go, size=(160, 48))
 
 
 def test_add_manager_with_the_name_of_a_stopped_one_says_where_it_is_started_again() -> None:
@@ -1462,6 +1626,12 @@ def whose_line(view: AgentView) -> str:
     return str(view.query_one("#board-whose", Static).render())
 
 
+def whose_drawn(view: AgentView) -> str:
+    """The same line as the screen has it, in the room there is."""
+    line = view.query_one("#board-whose", Static)
+    return "".join(part.text for part in line.render_line(0)).rstrip()
+
+
 @pytest.mark.parametrize("size", [(140, 40), (80, 24)])
 @pytest.mark.parametrize("tasks", [True, False], ids=["with tasks", "with none"])
 @pytest.mark.parametrize("how", ["crashed", "stopped"])
@@ -1491,7 +1661,11 @@ def test_the_board_tab_that_is_open_says_that_its_manager_has_ended(
         lane, body = board_words(board)
         assert "is working" not in lane and "Manager tab" not in lane
         assert "Manager tab" not in body and ("No open tasks." in body) is not tasks
-        assert "gone, 2 agents run on" in whose_line(view)
+        whole = size == (140, 40)
+        assert ("gone, 2 agents run on" if whole else "2 run on") in whose_drawn(view)
+        await pilot.resize_terminal(80, 24)
+        await pilot.pause()
+        assert "2 run on" in whose_drawn(view), "in the room it has by now"
         # It runs again, in this row or in one of its own.
         ends.clear()
         new = two()[0]

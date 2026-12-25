@@ -298,8 +298,11 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
         why = None
         if not name:
             why = "Give it a name, or say what it works on."
-        elif any(seat.name == name and seat.stopped for seat in self.seats):
-            why = f"{name} has stopped. Start again is on its line on the project board."
+        elif (
+            down := next((s for s in self.seats if s.name == name and s.starts), None)
+        ) is not None:
+            how = "is lost" if down.lost else "has stopped"
+            why = f"{name} {how}. Start again is on its line on the project board."
         elif name in {seat.name for seat in self.seats}:
             why = f"There is a manager called {name}."
         elif not work:

@@ -998,6 +998,20 @@ def gone_words(running: int, room: int) -> str:
     return next((words for words in whole if cell_len(words) <= room), f"{icons.EXITED_ICON} gone")
 
 
+LOST_MARK = "✗"
+"""The sidebar's mark of a lost agent (``sidebar.STATE_CHIP``)."""
+
+
+def lost_words(running: int, room: int) -> str:
+    """``✗ lost, 2 agents run on``, of a manager whose window is gone, in as many words as fit."""
+    whole = f"{LOST_MARK} lost"
+    if not running:
+        return whole
+    agent, run = ("agent", "runs") if running == 1 else ("agents", "run")
+    forms = (f"{whole}, {running} {agent} {run} on", f"{whole}, {running} {run} on")
+    return next((words for words in forms if cell_len(words) <= room), whole)
+
+
 def ended_words(seat: ManagerSeat, running: int, room: int) -> tuple[str, str, str]:
     """What the line of a manager that is not running says and offers, in as many words as
     fit: its state, what is done about it, and its board."""
@@ -1005,6 +1019,9 @@ def ended_words(seat: ManagerSeat, running: int, room: int) -> tuple[str, str, s
     if seat.gone:
         does = "Stop now"
         said = [gone_words(running, room - keys - len(does) - len("Board")), icons.EXITED_ICON]
+    elif seat.lost:
+        does = "Start again"
+        said = [lost_words(running, room - keys - len(does) - len("Board")), LOST_MARK]
     else:
         does = "Start again"
         said = [f"{icons.EXITED_ICON} not running", icons.EXITED_ICON]
@@ -1658,7 +1675,7 @@ class BoardPanel(Vertical):
 
     def action_start_stopped(self) -> None:
         """``s``, as it stands on the first line that has *Start again*; nothing where none has."""
-        name = next((seat.name for seat in self.managers if seat.stopped), None)
+        name = next((seat.name for seat in self.managers if seat.starts), None)
         if name is not None:
             self._start_again(name)
 
@@ -1830,7 +1847,8 @@ class BoardPanel(Vertical):
             if seat.ended:
                 left = width - wide - len("*   ")
                 chip, does, board = ended_words(seat, running_of(rows, seat.id), left)
-                style, agents, work = "dim", does, board
+                agents, work = does, board
+                style = style if seat.lost else "dim"
             elif seat.wraps and row is not None and row.state in ("working", "waiting"):
                 glyph = chip.split()[0]
                 chip = f"{glyph} {seat.wraps}"

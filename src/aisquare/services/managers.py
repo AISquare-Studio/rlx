@@ -44,6 +44,7 @@ from aisquare.core.store import (
 from aisquare.models import (
     PROJECT_BOARD,
     FleetAgent,
+    FleetAgentStatus,
     ManagerBoard,
     ProjectInfo,
     TaskStatus,
@@ -856,6 +857,23 @@ def gone_row(project_id: str, name: str) -> FleetAgent | None:
             return None
         ended = not fleet.stopped_for_good(row) or _is_gone(store, row, datetime.now(tz=UTC))
         return row if ended else None
+
+
+def lost(rows: Iterable[FleetAgentStatus], now: datetime | None = None) -> list[str]:
+    """The managers among ``rows`` whose window is gone while nothing says that they ended, by
+    name: a restart starts each again. Not one whose window a stop or a hand-over in flight has
+    just closed, nor one out of reach on another tmux server."""
+    from aisquare.services import fleet  # lazy: fleet imports this module
+
+    at = now or datetime.now(tz=UTC)
+    return [
+        row.agent.label
+        for row in rows
+        if row.agent.is_manager
+        and row.state == "lost"
+        and not row.held
+        and not fleet._handed_over(row.agent, row.session, at)
+    ]
 
 
 def has_open_task(store: ContextStore, board: ManagerBoard) -> bool:

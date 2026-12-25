@@ -66,11 +66,20 @@ class ManagerSeat:
     stopped: bool = False
     """It has ended with none of its agents running, its board still open: it can be started
     again."""
+    lost: bool = False
+    """Its tmux window is gone, and nothing says that it ended: it can be started again,
+    whatever runs of its agents."""
 
     @property
     def ended(self) -> bool:
         """It is not running, and has a line of its own for what can be done about that."""
-        return self.gone or self.stopped
+        return self.gone or self.stopped or self.lost
+
+    @property
+    def starts(self) -> bool:
+        """Whether what its line offers is to start it again: not *Stop now*, for the agents of
+        one that is gone."""
+        return self.stopped or self.lost
 
     @property
     def wraps(self) -> str | None:
@@ -155,10 +164,12 @@ def seats_of(
     boards: Iterable[ManagerBoard],
     rows: Sequence[FleetAgentStatus] = (),
     ended: Collection[str] = (),
+    lost: Collection[str] = (),
 ) -> tuple[ManagerSeat, ...]:
     """The seats of a project's open manager boards, in their order. What one that wraps up
     waits for is as its row of ``rows`` says it, asked for that listing; with no row, as its
-    board kept it at the last look. ``ended``: those that have, their agents running on or not."""
+    board kept it at the last look. ``ended``: those that have, their agents running on or not;
+    ``lost``: those whose window is gone."""
     asked = {
         row.agent.label: row.wrapping
         for row in rows
@@ -175,6 +186,7 @@ def seats_of(
                 waits=_waits_for(asked.get(board.name, board.wrapping_waits)),
                 gone=board.name in ended and running_of(rows, board.name) > 0,
                 stopped=board.name in ended and not running_of(rows, board.name),
+                lost=board.name in lost,
             )
         )
     return tuple(seats)

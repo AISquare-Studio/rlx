@@ -205,3 +205,28 @@ def test_the_view_of_an_earlier_row_is_told_when_the_later_one_has_ended_too(pai
     assert not _over(_read(pair), [pair.docs])
     fleet_service.stop_manager(pair.project, "docs", force=True)
     assert _over(_read(pair), [pair.docs]) == {pair.docs.id: False}, "a stop, this time"
+
+
+def test_one_whose_window_was_closed_is_lost_and_is_started_again_by_its_row(pair: Pair) -> None:
+    """The store has no word of an end: what is known is that its window is not there."""
+    assert [seat.name for seat in _frame(pair) if seat.lost] == []
+    pair.tmux.vanish(pair.now()["docs"].pane_id)
+    (docs,) = [seat for seat in _frame(pair) if seat.lost]
+    assert (docs.name, docs.gone, docs.stopped, docs.ended) == ("docs", False, False, True)
+    again = fleet_service.restart(pair.project, "docs", agent_id=pair.docs.id).started
+    assert (again.label, again.manager) == ("docs", "docs") and again.id != pair.docs.id
+    assert [seat.name for seat in _frame(pair) if seat.ended] == []
+
+
+def test_one_whose_window_closes_as_it_is_restarted_is_not_lost(pair: Pair) -> None:
+    """The stop of a restart closes the window a moment before the row says so."""
+    kill = pair.tmux.kill_window
+    seen: list[list[str]] = []
+
+    def killed(pane_id: str) -> None:
+        kill(pane_id)
+        seen.append([seat.name for seat in _frame(pair) if seat.lost])
+
+    pair.monkeypatch.setattr(pair.tmux, "kill_window", killed)
+    fleet_service.restart(pair.project, "docs")
+    assert seen and not any(seen)

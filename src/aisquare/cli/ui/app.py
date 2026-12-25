@@ -1031,7 +1031,7 @@ def _seats(
         for name in not_up(boards, rows):
             if managers_service.has_gone(project_id, name):
                 ended.append(name)
-    return seats_of(boards, rows, ended)
+    return seats_of(boards, rows, ended, managers_service.lost(rows))
 
 
 def net_toast(
@@ -2161,7 +2161,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         accounts read, handed on when it lands; a read that failed leaves it as it was."""
         self.escape_key = escape_key or fleet_service.settings().escape_key
         # Below Panes.ONE_PANE_BELOW columns it switches sides from anywhere an agent's pane
-        # does not hold it (the pane hands it back to the sidebar itself); wide, it is not live.
+        # does not hold it (the pane hands it back to the sidebar itself); wide, it is live in
+        # the view of one of several managers alone.
         self.bind(self.escape_key, "switch_pane", description="switch side", show=False)
         ui = settings_service.ui_settings()
         icons.draw_style(ui.icons)  # the person's set of marks (IC1), before anything is drawn
@@ -2783,7 +2784,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return False  # Remote is off (#46): no R, in the footer either
         if action == "switch_pane":
             panes = next(iter(self.query(Panes)), None)
-            return panes is not None and panes.one_pane
+            return panes is not None and (panes.one_pane or self._beside_a_managers_session())
         if action not in self.SIDEBAR_ACTIONS:
             return True
         focused = self.focused
@@ -2813,8 +2814,23 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.sidebar.focus()
 
     def action_switch_pane(self) -> None:
-        """The escape key while one side shows at a time (L2): the other side."""
-        self.query_one(Panes).switch_side()
+        """The escape key while one side shows at a time (L2): the other side. With both, from a
+        manager's board, its tabs or its buttons: the sidebar, as from its session."""
+        panes = self.query_one(Panes)
+        if panes.one_pane:
+            panes.switch_side()
+        else:
+            self.sidebar.focus()
+
+    def _beside_a_managers_session(self) -> bool:
+        """Whether the keyboard is in the view of one of several managers, and not in its
+        session, whose own way out the escape key is."""
+        for node in self.focused.ancestors_with_self if self.focused is not None else ():
+            if isinstance(node, TerminalPane):
+                return False
+            if isinstance(node, AgentView):
+                return bool(getattr(node, "several", False))
+        return False
 
     def on_panes_side_shown(self, event: Panes.SideShown) -> None:
         self.query_one(PaneSwitch).show_side(event.one_pane, event.side)
@@ -4341,6 +4357,15 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         menu has while it has a row, its conversation with it."""
         project_id, name = event.project_id, event.manager
 
+        lost = next(  # one whose window is gone has not ended, for the store
+            (
+                row.agent
+                for row in self._rows_known(project_id)
+                if row.agent.is_manager and row.agent.label == name and row.state == "lost"
+            ),
+            None,
+        )
+
         def found(agent: FleetAgent | None) -> None:
             if agent is None:  # the line is a frame old: another start brought it back
                 self.notify(f"{name} is not stopped any more", timeout=6, markup=False)
@@ -4352,7 +4377,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._of_a_manager(
             MANAGER_LOOK_WORKER,
             (project_id, name, "start"),
-            lambda: managers_service.gone_row(project_id, name),
+            lambda: managers_service.gone_row(project_id, name) or lost,
             found,
             f"{name} not started",
         )

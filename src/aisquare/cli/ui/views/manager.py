@@ -28,7 +28,7 @@ from textual.message import Message
 from textual.widget import Widget
 from textual.widgets import Button, Static
 
-from aisquare.cli.ui.board import BoardPanel, gone_words
+from aisquare.cli.ui.board import BoardPanel, gone_words, lost_words
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.manager_dialogs import CarryOn, ProjectBoardWanted
 from aisquare.cli.ui.managers import ManagerSeat, agents_of, now_words, over_words, running_of
@@ -118,8 +118,14 @@ class ViewTabs(Horizontal, can_focus=True):
         self.post_message(self.Picked(self.shown, goes_in=True))
 
 
+TO_PROJECT_BOARD = "Project board \u203a"
+
+
 class BoardLine(Horizontal):
     """Over a manager's board: whose it is and what it works on, and the way to the shared one."""
+
+    BESIDE: ClassVar[int] = cell_len(TO_PROJECT_BOARD) + 4
+    """The cells its button and the space at its ends take."""
 
     DEFAULT_CSS = """
     BoardLine { height: 1; padding: 0 1; }
@@ -134,7 +140,7 @@ class BoardLine(Horizontal):
 
     def compose(self) -> ComposeResult:
         yield Static(self._words(), id="board-whose")
-        yield Button("Project board \u203a", id="to-project-board", compact=True)
+        yield Button(TO_PROJECT_BOARD, id="to-project-board", compact=True)
 
     def show(self, seat: ManagerSeat, state: str) -> None:
         """Whose it is by now, and ``state``, how that manager is where it has ended."""
@@ -220,9 +226,17 @@ class ManagerView(AgentView):
 
     @property
     def ended(self) -> bool:
-        """Whether the manager has ended, its row gone or still listed: its agents and its board
-        are there, and what can be done is to start it again."""
-        return bool(self.over) or (self.seat is not None and self.status.state == "exited")
+        """Whether the manager has ended, or its window is gone, its row still listed or not: its
+        agents and its board are there, and what can be done is to start it again."""
+        return bool(self.over) or (
+            self.seat is not None and self.status.state in ("exited", "lost")
+        )
+
+    @property
+    def _is_beside(self) -> bool:
+        """Whether its session is on the Manager tab, to be talked to: not while it is paused, or
+        out of reach."""
+        return not self.ended and self.pane_of(self.status) is not None
 
     def _paint_actions(self) -> None:
         """*Carry on* is there only while the manager wraps up. One of several that has ended
@@ -261,12 +275,16 @@ class ManagerView(AgentView):
 
     def _how_it_is(self) -> str:
         """How the manager is, for its board's own line: nothing while it runs."""
-        if not self.ended or self.seat is None:
-            return ""
+        if self.seat is None or not self.ended:
+            return "paused" if self.status.state == "paused" else ""
         if self.now is not None:
             return now_words(self.now)
-        if running := running_of(self._agents, self.seat.id):
-            return gone_words(running, self.size.width)
+        running = running_of(self._agents, self.seat.id)
+        room = self.size.width - BoardLine.BESIDE - cell_len(f"{self.seat.name}'s board · ")
+        if self.status.state == "lost":
+            return lost_words(running, room)
+        if running:
+            return gone_words(running, room)
         return "wrapped up and quit" if self.over and self.wrapped else "not running"
 
     def pane_of(self, status: FleetAgentStatus) -> str | None:
@@ -303,6 +321,7 @@ class ManagerView(AgentView):
 
     def _fit_actions(self) -> None:
         super()._fit_actions()
+        self._say_whose()
         if self.is_mounted:
             narrow = self.query_one("#agent-header").size.width < INFO_BESIDE
             self.set_class(self.seat is not None and narrow, "-two-rows")
@@ -361,11 +380,16 @@ class ManagerView(AgentView):
         self._agents = list(agents)
         if self.seat is None:
             return  # its board, if it was ever opened, is out of sight: it is the only manager
-        for line in self.query(BoardLine):
-            line.show(self.seat, self._how_it_is())
+        self._say_whose()
         for board in self.query(BoardPanel):
-            board.show_manager(self.seat, session_beside=not self.ended)
+            board.show_manager(self.seat, session_beside=self._is_beside)
             board.show_agents(agents_of(agents, self.seat, own_row=True))
+
+    def _say_whose(self) -> None:
+        """Whose board it is and how that manager is, in the room the line has."""
+        for line in self.query(BoardLine):
+            if self.seat is not None:
+                line.show(self.seat, self._how_it_is())
 
     def takes_keys(self) -> Widget:
         """What the tab shown takes them with: the pane, or its board."""
@@ -386,7 +410,7 @@ class ManagerView(AgentView):
             board = BoardPanel(
                 self.project, interval=self.refresh_seconds, manager=self.seat, id="manager-board"
             )
-            board.show_manager(self.seat, session_beside=not self.ended)
+            board.show_manager(self.seat, session_beside=self._is_beside)
             self.mount(BoardLine(self.seat, self.project.id, self._how_it_is()), board)
             self.call_after_refresh(self.show_agents, self._agents)
         # Each by its own hand, not by a class: a class hides nothing until the styles are

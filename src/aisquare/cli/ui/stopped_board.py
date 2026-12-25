@@ -21,7 +21,7 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
-from aisquare.cli.ui.board import BoardPanel, gone_words
+from aisquare.cli.ui.board import BoardPanel, gone_words, lost_words
 from aisquare.cli.ui.manager_dialogs import StartAgain, StopGone
 from aisquare.cli.ui.managers import ManagerSeat, agents_of, running_of
 from aisquare.models import FleetAgentStatus, ProjectInfo
@@ -116,20 +116,23 @@ class StoppedBoardScreen(ModalScreen[Message | None]):
 
     def _paint(self) -> None:
         seat, following = self.seat, self.following
-        stopped, gone = seat is not None and seat.stopped, seat is not None and seat.gone
-        self.query_one("#stopped-start").display = stopped or gone
+        ended, gone = seat is not None and seat.ended, seat is not None and seat.gone
+        self.query_one("#stopped-start").display = ended
         self.query_one("#stopped-stop").display = gone
         self.query_one("#stopped-next").display = following is not None
+        running = running_of(self.agents, self.called)
         if gone:
-            state = gone_words(running_of(self.agents, self.called), self.size.width)
+            state = gone_words(running, self.size.width)
+        elif seat is not None and seat.lost:
+            state = lost_words(running, self.size.width)
         else:
-            state = "not running" if stopped else "running" if seat is not None else "closed"
+            state = "not running" if ended else "running" if seat is not None else "closed"
         said = Text(f"{self.called}'s board", style="bold")
         said.append(f" · {state}", style="not bold")
         if seat is not None and seat.work:
             said.append(f" · {seat.work}", style="not bold dim")
         self.query_one("#stopped-whose", Static).update(said)
-        keys = [("s", "start again", stopped or gone), ("x", "stop now", gone)]
+        keys = [("s", "start again", ended), ("x", "stop now", gone)]
         keys += [("m", f"{following.name}'s board" if following else "", following is not None)]
         keys += [("Esc", "close", True)]
         shown = [f"{key} {does}" for key, does, there in keys if there]
