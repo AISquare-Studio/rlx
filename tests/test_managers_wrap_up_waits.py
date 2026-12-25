@@ -641,6 +641,7 @@ def test_a_persons_words_beside_it_are_a_draft(pair: Pair) -> None:
     _ends(pair, pair.docs, "Done.")
     pair.tmux.screens[pair.docs.pane_id] = _box(f"{fleet_service.NUDGE_TEXT} and then")
     assert "a draft is in its input box" in _look(pair.docs)
+    assert _stored(pair) == "docs: a draft is in its input box", "said at once, not by the net"
     assert pair.tmux.typed == [] and pair.now()["docs"].ended_at is None
 
 

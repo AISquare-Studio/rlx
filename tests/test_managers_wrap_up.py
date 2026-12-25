@@ -533,6 +533,17 @@ def _captain_stops(pair: Pair, said: str, label: str = "docs", *, confirm: bool 
     return actions.stop(pair.project.id, label, confirm=confirm, utterance=said)
 
 
+@pytest.mark.parametrize("said", ["let it finish first", "stop them now"])
+def test_the_owners_word_to_the_captain_is_a_persons(said: str, pair: Pair) -> None:
+    """The captain runs in a pane of the fleet, and is no manager of the project."""
+    captain = pair.start("coder", label="helper")
+    pair.monkeypatch.setenv("AISQUARE_FLEET_AGENT", captain.id)
+    with pytest.raises(Refused):
+        _captain_stops(pair, "stop docs")
+    _captain_stops(pair, said)
+    assert _is_wrapping(pair) or pair.now()["docs"].ended_at is not None
+
+
 def _nothing_done(pair: Pair) -> bool:
     now = pair.now()
     return not _is_wrapping(pair) and all(now[one].ended_at is None for one in ("docs", "coder-2"))
