@@ -34,7 +34,7 @@ from aisquare.core import harness
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import agents_named, recorded_adapter
 from aisquare.core.agent_adapters.types import staged_label
-from aisquare.core.claude_accounts import agent_label
+from aisquare.core.claude_accounts import account_agents_named, agent_label
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
 from aisquare.models import FleetAgentStatus, ProjectInfo
@@ -336,7 +336,8 @@ def spawn(
         typer.Option(
             "--account",
             "-a",
-            help="Account to run under, one of the agent's own (Claude Code or Codex): a "
+            help="Account to run under, one of the agent's own "
+            f"({account_agents_named()}): a "
             "slot number, alias or email (see `rlx accounts`); default: the role's "
             "binding, the project default, then the machine default. -a is this option's, "
             "as launch's is (Codex's own --ask-for-approval: spell it out, or after --).",
@@ -376,9 +377,10 @@ def spawn(
         str | None,
         typer.Option(
             "--board-context",
-            help="What of the board it reads: all, relevant (its tasks, what is addressed "
-            "to it, decisions) or none; default: the role's "
-            "fleet.roles.<role>.board_context (reviewer: none). Kept by restart and switch.",
+            help="What of the board it reads: all, relevant (its tasks, what is sent to it or "
+            "names it, decisions, what is said to everyone) or none; default: the role's "
+            "fleet.roles.<role>.board_context (coder and tester: relevant, reviewer: none). "
+            "Kept by restart and switch.",
             metavar="all|relevant|none",
         ),
     ] = None,
@@ -999,6 +1001,8 @@ def _emit_bulk(report: fleet_service.BulkReport, console: Console, *, as_json: b
             f"`{project_service.fleet_command('resume', project)}` brings them back",
             markup=False,
         )
+    for receipt in report.copies:
+        console.print(f"⏸ {fleet_service.copy_said(receipt)}", markup=False)
     if report.interrupted:
         console.print(f"⚠ {report.interrupted}", markup=False)
     released = sum(
@@ -1541,6 +1545,46 @@ def attach(project: ProjectRef = None) -> None:
         )
 
 
+@app.command("peek")
+def fleet_peek(
+    label: Annotated[str, typer.Argument(help="The agent's label, e.g. coder-1.")],
+    lines: Annotated[
+        int,
+        typer.Option(
+            "--lines",
+            "-n",
+            min=1,
+            max=fleet_service.PEEK_MAX,
+            help="How many of its last rows to print.",
+        ),
+    ] = fleet_service.PEEK_LINES,
+    project: ProjectRef = None,
+) -> None:
+    """Print the last rows of an agent's pane, read only (nothing is typed).
+
+    Text Claude Code draws in its input box itself, faint or grey, prints as what it is:
+    (Claude Code suggests: "…", not typed) for its suggested next prompt, (Claude Code's
+    hint: "…", not typed) for a hint. It is not the owner's words, and a plain capture of the
+    pane cannot tell it from text someone typed. Where rlx cannot tell them apart on a
+    screen, it says so.
+    """
+    target = _project(project)
+    try:
+        seen = fleet_service.peek(target, label, lines)
+    except fleet_service.FleetError as exc:
+        _fail_fleet(exc)
+    if get_state().json_output:
+        typer.echo(
+            json.dumps({"label": seen.agent.label, "lines": seen.lines, "unread": seen.unread})
+        )
+        return
+    console = stdout_console()
+    for row in seen.lines:
+        console.print(row, markup=False, highlight=False, emoji=False, soft_wrap=True)
+    if seen.unread is not None:
+        typer.echo(f"{seen.unread}.", err=True)
+
+
 def _reap_finished(target: ProjectInfo | None, *, dry_run: bool) -> None:
     """``fleet reap --finished``: every auto-stoppable worker, stopped when it has finished
     (P2-W1b, #283). A person asked, so it stops them with ``[fleet] auto_stop_finished``
@@ -1621,10 +1665,10 @@ def reap(
     A finished worktree is an ended agent's tree that is clean and whose commits
     are on the default branch or pushed to any remote branch. Its `fleet/…` branch
     stays until the default branch has its work, and is named until then; a branch
-    no agent's row recorded is never touched. A tree with uncommitted changes or
-    unpushed commits is kept, and named with why. This project by default, `--all`
-    for every project — never both. Exits 1 when a released claim could not be given
-    back to the board.
+    no agent's row recorded is never touched. A tree with uncommitted changes,
+    unpushed commits, or a rebase, merge or bisect under way is kept, and named with
+    why. This project by default, `--all` for every project — never both. Exits 1
+    when a released claim could not be given back to the board.
     """
     refuse_conflicting_scope(every, project)
     if dry_run and not finished:
@@ -1896,6 +1940,17 @@ def capacity() -> None:
     out.print(f"floor:    {floor} (min_free_mb)", markup=False)
     budget = str(report.max_agents_total) if report.max_agents_total else "no budget"
     out.print(f"agents:   {report.live_total} live ({budget}; max_agents_total)", markup=False)
+    # Counted all the same (the count admission makes), and said: a dead server's agents
+    # read live here while `fleet stop --all` reads them lost (RP3c tester, seq 12455).
+    # Every project's, as the count is: `--all` (reviewer-fu2, round 1, 2).
+    stopped = fleet_service.counted_on_stopped_servers() if report.live_total else 0
+    if stopped:
+        reap = prog.words("fleet", "reap", "--all", "--server-down")
+        out.print(
+            f"  {stopped} of them on a tmux server that is not running, counted until "
+            f"{reap} records them",
+            markup=False,
+        )
     for name, count in report.live.items():
         if not report.auto:
             out.print(f"  {name}: {count} of {report.max_agents_per_project}", markup=False)

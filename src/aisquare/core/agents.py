@@ -27,13 +27,14 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from aisquare.core import atomic, paths, selfcli
+from aisquare.core import atomic, locking, paths, regular_files, selfcli
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import adapters, get_adapter
+from aisquare.core.agent_adapters import adapters, get_adapter, registered
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.agent_adapters.types import (
     GENERIC_HOOK,
     AgentAdapter,
+    AgentHooksFile,
     AgentPlugin,
     HookPlace,
     HookSpec,
@@ -234,6 +235,11 @@ def _is_aisquare_program(token: str, names: frozenset[str] = _PROGRAM_NAMES) -> 
     return PureWindowsPath(token).stem.lower() in names
 
 
+def quote_hook_word(word: str) -> str:
+    """One word of a hook command, quoted for the shell that will run it (:func:`_quote`)."""
+    return _quote(word)
+
+
 def _quote(path: str) -> str:
     """Quote ``path`` for the shell that will run the hook.
 
@@ -246,6 +252,12 @@ def _quote(path: str) -> str:
     if sys.platform != "win32":
         return shlex.quote(path)
     return f'"{path}"' if " " in path else path
+
+
+def quote_for_hook(part: str) -> str:
+    """One word of a hook command, quoted for the shell that runs it (:func:`_quote`): the
+    kill guard a fleet launch carries in its own ``--settings`` (PK1) is written so too."""
+    return _quote(part)
 
 
 def _split_command(command: str) -> list[str]:
@@ -299,6 +311,20 @@ def _aisquare_command(isolated: bool = False) -> str:
     return " ".join(_quote(part) for part in selfcli.argv_for([]))
 
 
+def held_command(agent: str, commands: Sequence[str], files: Sequence[Path]) -> str:
+    """The command line a confined session of ``agent``'s asks before each tool call
+    (``AgentAdapter.confined_args``): ``aisquare hook held``, told the ``commands`` and ``files``
+    it is held to. Where a shell can say so, a hook that cannot run at all refuses the call too
+    (2 is a hook's no; any other failure of one lets the call go on)."""
+    words = ["hook", "held", "--agent", agent]
+    for command in commands:
+        words += ["--command", command]
+    for file in files:
+        words += ["--file", file.as_posix()]
+    line = " ".join([_aisquare_command(), *(_quote(word) for word in words)])
+    return line if sys.platform == "win32" else f"{line} || exit 2"
+
+
 class AgentSettingsError(ValueError):
     """A native settings file cannot be safely inspected or changed."""
 
@@ -323,9 +349,15 @@ def read_settings(path: Path) -> dict[str, Any]:
     """
     if not path.exists():
         return {}
-    text = path.read_text(encoding="utf-8")
+    text = regular_files.read_regular(path).decode("utf-8")
     if not text.strip():
         return {}
+    codec = _hooks_file_of(path)
+    if codec is not None:
+        try:
+            return codec.read(text)
+        except ValueError as exc:
+            raise SettingsNotAnObjectError(f"can't read {path}: {exc}") from exc
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -442,9 +474,37 @@ def _write_settings(path: Path, settings: dict[str, Any]) -> None:
     differs, in its links, owner, group, device or Windows DACL.
 
     No change means no rewrite: Codex trust refers to the installed definition.
+
+    An agent's hooks file of its own format (``AgentAdapter.hooks_file``: Kimi Code's
+    ``config.toml``) is written by its codec, from the text it holds, which keeps what the
+    file held beside its hooks as it was.
     """
-    text = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
-    write_settings_text(path, text.encode("utf-8", errors="backslashreplace").decode("utf-8"))
+    codec = _hooks_file_of(path)
+    if codec is not None:
+        try:
+            # Its line ends as they are (a Windows editor's \r\n), which the codec keeps.
+            before = (
+                regular_files.read_regular(path).decode("utf-8") if _regular_settings(path) else ""
+            )
+        except FileNotFoundError:
+            before = ""
+        try:
+            body = codec.write(before, settings)
+        except ValueError as exc:
+            raise AgentSettingsError(f"{path}: {exc}; existing settings preserved") from exc
+        write_settings_text(path, body.encode("utf-8"))
+        return
+    write_settings_text(path, settings_text(settings))
+
+
+def settings_text(
+    settings: Mapping[str, Any], *, allow_nan: bool = True, indent: int | str | None = 2
+) -> str:
+    """``settings`` as the text :func:`_write_settings` writes: UTF-8 whatever it holds, a lone
+    surrogate kept as its escape. Without ``allow_nan``, a number JSON has no spelling for
+    raises ``ValueError`` (``json.dumps``): one past a double's range reads as infinity."""
+    text = json.dumps(settings, indent=indent, ensure_ascii=False, allow_nan=allow_nan) + "\n"
+    return text.encode("utf-8", errors="backslashreplace").decode("utf-8")
 
 
 def write_settings_text(path: Path, body: str | bytes) -> None:
@@ -465,10 +525,11 @@ def write_settings_text(path: Path, body: str | bytes) -> None:
     if _regular_settings(path) is not None:
         with suppress(OSError, UnicodeError):
             if isinstance(body, bytes):
-                if path.read_bytes() == body:
+                if regular_files.read_regular(path) == body:
                     return
-            elif path.read_text(encoding="utf-8") == body:
+            elif regular_files.read_regular_text(path) == body:
                 return
+        _regular_settings(path)  # still a file after that read: nothing else is written over
     target = Path(os.path.realpath(path))
     there = os.path.exists(target)
     if there and not os.access(target, os.W_OK):
@@ -586,6 +647,17 @@ def _regular_settings(path: Path) -> os.stat_result | None:
     if not stat.S_ISREG(info.st_mode):
         raise AgentSettingsError(f"{path} is not a regular file; existing settings preserved.")
     return info
+
+
+def _hooks_file_of(path: Path) -> AgentHooksFile | None:
+    """The codec of the agent whose hooks file ``path`` is, where that file is not JSON
+    (``AgentAdapter.hooks_file``: Kimi Code's ``config.toml``); ``None`` for a JSON one. Known
+    by its name: no other file the hook writers read is named as such an agent's is."""
+    for adapter in adapters():
+        codec = adapter.hooks_file
+        if codec is not None and path.name == adapter.settings_name:
+            return codec
+    return None
 
 
 def _adapter(name: str) -> AgentAdapter | None:
@@ -821,13 +893,19 @@ def remove_hooks(name: str, config_dir: Path | None = None) -> bool:
 
     A file :func:`install_hooks` made, where there was none, and that holds nothing once
     they are out is removed, not left as ``{}`` (SMOKE13, N2), whatever the agent: its hook
-    file is read by its ``settings_name``. One the user had, or one they wrote in since,
+    file is read by its ``settings_name``. An agent's hooks file of its own format takes back
+    what else of rlx's its home keeps first (``AgentHooksFile.take_back``: Kimi Code's
+    launch settings). One the user had, or one they wrote in since,
     keeps all of theirs; either way the record that aisquare made it goes, since what is left
     in it is theirs.
     """
     spec = _spec(name, config_dir)
     if spec is None or spec.settings_path is None:
         return False
+    adapter = _adapter(name)
+    if adapter is not None and adapter.hooks_file is not None:
+        # Its launch settings first: what is read below is then the hooks and the operator's.
+        adapter.hooks_file.take_back(spec.settings_path)
     try:
         settings = settings_for_write(spec.settings_path, strict=hooks_shape_strict(name))
     except (SettingsNotAnObjectError, UnicodeDecodeError) as exc:
@@ -860,6 +938,14 @@ def remove_hooks(name: str, config_dir: Path | None = None) -> bool:
         spec.settings_path.unlink()
     elif removed:
         _write_settings(spec.settings_path, settings)
+        if (
+            made
+            and _plain_file(spec.settings_path)
+            and not regular_files.read_regular(spec.settings_path).strip()
+        ):
+            # Written as nothing: what else it held was rlx's (Kimi Code's ask rule, which goes
+            # with its hook), so a file connect made goes, as one that held only the hooks does.
+            spec.settings_path.unlink()
     if made:
         with suppress(OSError):
             _record_made(spec.settings_path, False)
@@ -1117,7 +1203,7 @@ def hook_timeout_shortfall(name: str, config_dir: Path | None = None) -> list[st
 
 
 #: Each agent's switch for every hook, as messages that name it without a file write it.
-HOOKS_OFF_SETTINGS = {adapter.id: adapter.hooks_off_setting for adapter in adapters()}
+HOOKS_OFF_SETTINGS = {adapter.id: adapter.hooks_off_setting for adapter in registered()}
 
 
 def hooks_switch(
@@ -1398,8 +1484,8 @@ def read_json(path: Path) -> dict[str, Any]:
     if once is not None and path in once:
         return once[path]
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(regular_files.read_regular_text(path))
+    except (OSError, ValueError, RecursionError):  # a pipe, never waited on, among them
         data = {}
     found: dict[str, Any] = data if isinstance(data, dict) else {}
     if once is not None:
@@ -1735,20 +1821,81 @@ def _hook_files_made(registry: dict[str, Any] | None = None) -> list[str]:
     return [item for item in raw if isinstance(item, str)] if isinstance(raw, list) else []
 
 
-def _record_made(path: Path, made: bool) -> None:
-    """Record (or forget) that aisquare made the hook file ``path``. Raises ``OSError``."""
-    registry = _registry()
+def made_here(path: Path) -> bool:
+    """Whether aisquare made the file ``path`` in an agent's home (:func:`record_made`)."""
+    return str(path) in _hook_files_made()
+
+
+def record_made(path: Path, made: bool = True) -> None:
+    """Record (or forget) that aisquare made the file ``path`` in an agent's home: a hooks file
+    connect made, or one a launch made there (Kimi Code's ``tui.toml``, its migration marker),
+    which is removed again where it is left holding nothing (:func:`remove_hooks`,
+    ``AgentHooksFile.take_back``). A record it cannot write is none: the file then stays."""
+    with suppress(OSError):
+        _record_made(path, made)
+
+
+def _made_after(registry: dict[str, Any], path: Path, made: bool) -> list[str] | None:
+    """``registry``'s list of made files with ``path`` recorded (or forgotten), or ``None``
+    where that changes nothing."""
     was = _hook_files_made(registry)
     kept = [item for item in was if item != str(path)] + ([str(path)] if made else [])
-    if kept == was:
-        return
+    return None if kept == was else kept
+
+
+def _record_made(path: Path, made: bool) -> None:
+    """Record (or forget) that aisquare made the hook file ``path``. Raises ``OSError``
+    (``TimeoutError`` where another writer holds the registry past its wait)."""
+    if _made_after(_registry(), path, made) is None:
+        return  # nothing to write: the home is left as it is, no lock file made in it
+    with _registry_held():
+        registry = _registry()
+        kept = _made_after(registry, path, made)
+        if kept is None:
+            return
+        # The rest of the registry as it was read: only this list changes.
+        if kept:
+            registry[_MADE_KEY] = kept
+        else:
+            registry.pop(_MADE_KEY, None)
+        _save_registry(registry)
+
+
+#: How long a write of the agent registry waits for another's (a connect, a disconnect, a
+#: launch recording a file it made) before it gives up.
+_REGISTRY_WAIT_S = 5.0
+
+
+@contextmanager
+def _registry_held() -> Iterator[None]:
+    """Hold the registry's lock (``agents.json.lock`` beside it) for one read-modify-write of
+    it. Launches record the files they make there (:func:`record_made`), and two at the same
+    moment, or one beside a connect, each read the registry and wrote it back: the later
+    write dropped the earlier's change, and a read of a file half written read nothing, so
+    the connections went (review of round 4, item 7). Raises ``OSError``."""
     paths.ensure_home()
-    # The rest of the registry as it was read: only this list changes.
-    if kept:
-        registry[_MADE_KEY] = kept
-    else:
-        registry.pop(_MADE_KEY, None)
-    paths.agents_registry_path().write_text(json.dumps(registry, indent=2) + "\n", encoding="utf-8")
+    registry = paths.agents_registry_path()
+    with locking.holding(registry.with_name(f"{registry.name}.lock"), wait_s=_REGISTRY_WAIT_S):
+        yield
+
+
+def _save_registry(body: dict[str, Any]) -> None:
+    """``body`` over the agent registry by rename: no reader sees it half written."""
+    with atomic.replacement(paths.agents_registry_path()) as pending:
+        pending.publish(json.dumps(body, indent=2) + "\n")
+
+
+def settings_file_was_made(path: Path) -> bool:
+    """Whether aisquare made the settings file ``path`` (:func:`_record_made`)."""
+    return str(path) in _hook_files_made()
+
+
+def note_settings_file_made(path: Path, *, made: bool = True) -> None:
+    """Note that aisquare made ``path``, so :func:`remove_hooks` removes it once its hooks were
+    all it held, or (``made`` false) that the one it made is gone. Best effort, as
+    :func:`install_hooks`' own note is."""
+    with suppress(OSError):
+        _record_made(path, made)
 
 
 def _write_registry(names: set[str], sites: dict[str, list[Path]], made: list[str]) -> None:
@@ -1763,7 +1910,7 @@ def _write_registry(names: set[str], sites: dict[str, list[Path]], made: list[st
     }
     if made:
         body[_MADE_KEY] = made
-    paths.agents_registry_path().write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+    _save_registry(body)
 
 
 def _connected_set(registry: dict[str, Any] | None = None) -> set[str]:
@@ -1802,24 +1949,23 @@ def set_connected(name: str, connected: bool, config_dir: Path | None = None) ->
     disconnecting removes only the targeted one, and the agent stops counting
     as connected once its last site is gone.
     """
-    paths.ensure_home()
-    registry = _registry()
-    names = _connected_set(registry)
-    sites = {agent: connected_dirs(agent, registry) for agent in {*names, name}}
-
     spec = _spec(name, config_dir)
     target = _hook_dir(spec) if spec is not None else None
-    current = sites.get(name, [])
-    if connected:
-        if target is not None and target not in current:
-            current.append(target)
-        names.add(name)
-    else:
-        current = [path for path in current if path != target]
-        if not current:
-            names.discard(name)
-    sites[name] = current
-    _write_registry(names, sites, _hook_files_made(registry))
+    with _registry_held():
+        registry = _registry()
+        names = _connected_set(registry)
+        sites = {agent: connected_dirs(agent, registry) for agent in {*names, name}}
+        current = sites.get(name, [])
+        if connected:
+            if target is not None and target not in current:
+                current.append(target)
+            names.add(name)
+        else:
+            current = [path for path in current if path != target]
+            if not current:
+                names.discard(name)
+        sites[name] = current
+        _write_registry(names, sites, _hook_files_made(registry))
 
 
 #: What ``Path.exists`` reads as "nothing there" (pathlib's ignored errnos and Windows

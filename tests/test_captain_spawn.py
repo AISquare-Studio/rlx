@@ -525,6 +525,7 @@ def test_a_restart_keeps_the_captain_in_its_brain_folder(
     tmux: FakeTmux,
     claude_on_path: Path,
 ) -> None:
+    tmux.draws_box = tmux.box_at_once = True  # at its idle box: a stop types /exit there
     first = brain.start().agent
     home = captain_state.home_project()
     receipt = fleet_service.restart(home, "captain")
@@ -544,7 +545,7 @@ def test_the_captains_restart_prompt_names_its_tools_not_a_shell(
     row = brain.start().agent
     prompt = fleet_service._restart_prompt(row)
     assert "attention()" in prompt
-    assert "git status" not in prompt and "aisquare board" not in prompt
+    assert "git status" not in prompt and "rlx board" not in prompt
 
 
 # --- the briefing -----------------------------------------------------------------------
@@ -552,9 +553,7 @@ def test_the_captains_restart_prompt_names_its_tools_not_a_shell(
 
 @pytest.mark.needs_captain
 def test_the_captain_role_cycle_names_tools_never_shell_verbs() -> None:
-    cycle = "\n".join(
-        role_cycle("captain", "abcd1234", fleet=lambda verb: f"aisquare fleet {verb}")
-    )
+    cycle = "\n".join(role_cycle("captain", "abcd1234", fleet=lambda verb: f"rlx fleet {verb}"))
     assert "attention()" in cycle
     assert "one item at a time" in cycle
     assert "confirm=true" in cycle
@@ -672,7 +671,7 @@ def test_the_captains_session_start_is_the_captains_briefing(
     text = team_service.hook_session_start("captain-claude-1", brain.brain_dir(), "startup")
     assert "attention()" in text, "its role cycle"
     assert "act as the owner" in text.lower(), "its persona"
-    assert "aisquare task claim" not in text, "no shell protocol: the captain has no shell"
+    assert "rlx task claim" not in text, "no shell protocol: the captain has no shell"
     assert '"tool": "projects"' not in text, "the owner's audit is not the captain's briefing"
     with store_session() as store:
         session = store.get_session("captain-claude-1")

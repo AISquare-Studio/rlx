@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -440,6 +442,87 @@ def test_attribution_negative_cache_avoids_refetch_every_tick(
             return calls["n"]
 
     assert asyncio.run(drive()) == 1  # fetched once, negative result cached
+
+
+LANDS = ("as its board is pruned", "once its screens are gone")
+"""Where in ``run_test``'s end a held fleet read is let land (#123): while Textual prunes the
+board, and after ``_close_all`` has cleared the screen stack, just before the app's loop closes
+(``run_test`` keeps its default screen to query, with no board left in it)."""
+
+
+@pytest.mark.parametrize("lands", LANDS)
+def test_a_fleet_read_that_ends_as_the_board_closes_reaches_no_board(
+    work_dir: Path, monkeypatch: pytest.MonkeyPatch, lands: str
+) -> None:
+    """#123: ``board -w`` reads its fleet on a thread of its own (``BoardApp._read_fleet``), and
+    under ``run_test`` Textual shuts the app down while the app's message loop still runs: a
+    read that ended then reached ``on_worker_state_changed`` once the board was pruned, and
+    ``self.board`` raised ``NoMatches`` (Windows shards of #855, round 1 in test_board_layout,
+    round 3 in test_attribution_negative_cache_avoids_refetch_every_tick). BW1 drops such a read
+    (``BoardApp._board_shown``; ``tests/test_board_needs_you.py``'s
+    ``test_board_w_drops_a_fleet_read_that_lands_after_quit_quietly``). Here the race is forced
+    at each of :data:`LANDS`: the read is held until that moment, and the app's shutdown until the
+    read has ended (its answer posted to the app, which takes it next): without that hold the
+    app's loop closes first and the answer is never taken. With the handler asking
+    :attr:`board` again, as before BW1, both fail with CI's ``NoMatches``."""
+    pytest.importorskip("textual", reason="the [tui] extra is not installed")
+    from textual.worker import WorkerState
+
+    from aisquare.cli import watch as watch_mod
+    from aisquare.cli.ui import board as board_mod
+    from aisquare.services import fleet as fleet_service
+
+    team_service.activate()
+    reading, landing, answered = threading.Event(), threading.Event(), threading.Event()
+
+    def held_read(*_args: object, **_kwargs: object) -> list[object]:
+        reading.set()
+        assert landing.wait(30), "the moment never came"
+        return []
+
+    async def land(app: Any) -> None:
+        landing.set()
+        for worker in [w for w in app.workers if w.group == watch_mod.FLEET_WORKER]:
+            await asyncio.wait_for(worker.wait(), 10)
+
+    async def on_unmount(panel: Any) -> None:
+        await land(panel.app)
+
+    monkeypatch.setattr(fleet_service, "list_agents", held_read)
+    if lands == LANDS[0]:
+        monkeypatch.setattr(board_mod.BoardPanel, "on_unmount", on_unmount, raising=False)
+    app_cls = watch_mod._build_app_class(interval=60.0)
+    taken = app_cls.on_worker_state_changed
+
+    def answer(app: Any, event: Any) -> None:
+        try:
+            taken(app, event)
+        finally:
+            if event.worker.group == watch_mod.FLEET_WORKER and event.state is WorkerState.SUCCESS:
+                answered.set()
+
+    monkeypatch.setattr(app_cls, "on_worker_state_changed", answer)
+
+    async def drive() -> None:
+        app = app_cls()
+        if lands == LANDS[1]:
+            close_all = app._close_all
+
+            async def closed_then_land() -> None:
+                await close_all()
+                assert not app.screen_stack, "the premise: no screen left"
+                await land(app)
+
+            app._close_all = closed_then_land
+        async with app.run_test(size=(120, 40)) as pilot:
+            deadline = time.monotonic() + 10
+            while not reading.is_set() and time.monotonic() < deadline:
+                await pilot.pause(0.05)
+            assert reading.is_set(), "the board read its fleet"
+            assert not landing.is_set(), "the read is still out as the test leaves"
+
+    asyncio.run(drive())  # before BW1: NoMatches: No nodes match 'BoardPanel' on Screen('_default')
+    assert answered.is_set(), "the read's answer reached the app as it closed"
 
 
 def test_single_click_shows_task_detail(runner: CliRunner, work_dir: Path) -> None:

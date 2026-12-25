@@ -25,7 +25,7 @@ from aisquare.cli.common import fail
 from aisquare.core import agents as agent_core
 from aisquare.core import paths, selfcli
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import default_adapter, get_adapter
+from aisquare.core.agent_adapters import default_adapter, every_agent, get_adapter
 from aisquare.core.agent_adapters.types import LastingInstall
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
@@ -303,6 +303,25 @@ def _home_lines(home: lifecycle_service.HomeMove) -> None:
 def _moving(line: str) -> None:
     """A step of the move, said as the detached mover makes it (0.10.2.1)."""
     _say(f"  … {line}")
+
+
+def _waiting(line: str) -> None:
+    """What the run waits for, said as the wait starts; on stderr under ``--json``, beside uv's
+    own output there."""
+    if get_state().json_output:
+        stderr_console().print(f"  … {line}", markup=False)
+    else:
+        _moving(line)
+
+
+def _note(line: str) -> None:
+    """One note of a run that did not end well, which :func:`_emit_report` never says: whether
+    the rlx service it stopped runs again, or why not. On stderr under ``--json``, whose one
+    object is the error."""
+    if get_state().json_output:
+        stderr_console().print(f"· {line}", markup=False)
+    else:
+        _say(f"· {line}")
 
 
 def _home_json(home: lifecycle_service.HomeMove | None) -> dict[str, Any] | None:
@@ -745,7 +764,30 @@ def _fallback(plan: lifecycle_service.UpgradePlan) -> str:
     )
 
 
+def _bring_it_back(report: lifecycle_service.UpgradeReport) -> str:
+    """:func:`_fallback`, and what goes with it when the failed install took rlx along: that
+    nothing of the person's is lost, and what follows the command."""
+    then = (
+        prog.shell_advice(
+            f" — then run `{prog.words('service', 'start')}` and "
+            f"`{prog.words('agents', 'refresh-hooks', '--recorded')}`"
+        )
+        if report.service_left
+        else ""
+    )
+    kept = "Your agents and your board are kept. " if report.version is None else ""
+    return f"{kept}{_fallback(report.plan)}{then}"
+
+
 def upgrade(
+    release: Annotated[
+        str | None,
+        typer.Argument(
+            metavar="V",
+            show_default=False,
+            help="The version to install instead of the latest, as --version V.",
+        ),
+    ] = None,
     check: Annotated[
         bool,
         typer.Option(
@@ -801,6 +843,7 @@ def upgrade(
     and Linux outside WSL) is reinstalled at the version that runs, with it.
     Asks first at a terminal; off a terminal it is a dry run unless --yes.
     """
+    version = _asked_for(release, version)
     if not one_click:
         _upgrade(check=check, version=version, yes=yes, dry_run=dry_run, reopen=reopen)
         return
@@ -849,6 +892,20 @@ def upgrade(
         raise
 
 
+def _asked_for(release: str | None, version: str | None) -> str | None:
+    """The one version asked for: ``rlx upgrade 0.10.4`` is ``rlx upgrade --version 0.10.4``.
+    Both, naming two versions, are refused: neither is the one to guess."""
+    if release is None or version is None:
+        return version if release is None else release
+    if not install_route.same_version(release, version):
+        fail(
+            f"two versions were asked for, {release} and --version {version}: name one",
+            error="usage",
+            exit_code=2,
+        )
+    return version
+
+
 def _upgrade(
     *,
     check: bool,
@@ -868,7 +925,7 @@ def _upgrade(
         fail(
             # The release that runs: it exists, so a copied example asks uv for nothing
             # no index has, and it follows every version bump (sweep of #257).
-            f"--version takes a version such as {__version__}, not {str(exc)!r}",
+            f"{prog.word()} upgrade takes a version such as {__version__}, not {str(exc)!r}",
             error="invalid_version",
         )
     if check:
@@ -987,14 +1044,48 @@ def _upgrade(
         _say(f"{move}: {plan.command}")
     try:
         report = lifecycle_service.upgrade(
-            plan, to_stderr=json_output, progress=None if json_output else _moving
+            plan,
+            to_stderr=json_output,
+            progress=None if json_output else _moving,
+            waiting=_waiting,
+            noting=_note,
         )
     except lifecycle_service.UpgradeRefused as refused:
-        # Refused at the last moment, before uv ran: the rlx service would not stop (#32).
-        _reopen(reopen)
-        fail(refused.reason, error="service_running", detail=refused.reason)
+        # Refused at the last moment, before uv ran: the rlx service would not stop (#32). Said
+        # before asq opens over it, which left the press answered by nothing.
+        try:
+            fail(refused.reason, error="service_running", detail=refused.reason)
+        finally:
+            if refused.stopping is not None:
+                back = lifecycle_service.service_back_after_refusal(
+                    plan, refused.stopping, say=_waiting
+                )
+                stderr_console().print(f"· {back}", markup=False)
+            if not one_click:  # whose own reopen comes after every failure (`upgrade`)
+                _reopen(reopen)
     if report.tray_problem is not None:
         _the_tray_not_added(report, yes=yes, one_click=one_click)
+    if not report.upgraded:
+        for note in report.notes:
+            _note(note)
+        if json_output and report.service_left:  # else said last (`_bring_it_back`)
+            _note(report.service_left)
+    if report.behind:
+        # Nothing failed: rlx works, at the release before. Said as install.sh says it, as a
+        # note and not as a failure, though a script is told by the exit code.
+        again = (
+            "Try the update again in a minute."
+            if one_click
+            else f"Run the same upgrade again in a minute: {_by_hand(None)}"
+        )
+        fail(
+            f"{report.problem}. {release_name(plan.current)} is still installed and works as "
+            f"before. {again}",
+            error="pypi_behind",
+            hint=plan.command,
+            detail=report.problem,
+            mark="·",
+        )
     if not report.installed:
         # A run uv could not resolve (a cutoff in its settings that excludes even the release
         # that runs) leaves that release in place. The one-liner's own upgrade asks uv for
@@ -1005,7 +1096,7 @@ def _upgrade(
         then = (
             f"{release_name(plan.current)} is still installed. Run it again by hand: {plan.command}"
             if kept
-            else _fallback(plan)
+            else _bring_it_back(report)
         )
         failed = f"the {_tray_icon(plan)} was not added" if plan.tray_only else "the upgrade failed"
         fail(
@@ -1137,6 +1228,7 @@ def _uninstall_plan_json(plan: lifecycle_service.UninstallPlan) -> dict[str, Any
         "asqs": list(plan.asqs),
         "launchers": list(plan.launchers),
         "commands_taken": [str(path) for path in plan.commands_taken],
+        "key_rules": [str(path) for path in plan.key_rules] if plan.purges else [],
         "app_entry": [str(path) for path in plan.app_entry],
         "app_entry_record": None
         if plan.app_entry_record is None
@@ -1262,6 +1354,10 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
         _say(f"  ⚠ cannot take the hooks out of {where}: {site.reason}")
         if site not in blocking:
             _say(f"    they are deleted with {plan.home}")
+    if plan.purges and plan.key_rules:
+        _say("  take rlx's rules about your Amazon Ergo key out of:")
+        for path in plan.key_rules:
+            _say(f"    {paths.shown(path)}")
     if plan.purges:
         _say(f"  DELETE {_home_line(plan)}")
         if plan.keychain and plan.accounts:
@@ -1353,6 +1449,7 @@ def _emit_uninstall_report(report: lifecycle_service.UninstallReport) -> None:
                     }
                     for hook in report.hooks
                 ],
+                "key_rules_taken": [str(path) for path in report.key_rules_taken],
                 "home": {
                     "path": str(plan.home),
                     "deleted": report.purged,
@@ -1402,6 +1499,8 @@ def _emit_uninstall_report(report: lifecycle_service.UninstallReport) -> None:
             _say(f"✓ hooks removed from {_place(hook.config_dir, hook.agent)}")
         else:
             _say(f"✗ hooks in {_place(hook.config_dir, hook.agent)} were not removed: {hook.error}")
+    for path in report.key_rules_taken:
+        _say(f"✓ rlx's rules about your Amazon Ergo key taken out of {path}")
     if report.purged:
         _say(f"✓ deleted {plan.home}")
     elif report.purge_error is not None:
@@ -1458,6 +1557,9 @@ def _uninstall_question(plan: lifecycle_service.UninstallPlan) -> str | None:
         steps.append("remove rlx from your installed apps")
     if plan.hooks:
         steps.append(f"remove rlx's hooks from {_listed([str(s.config_dir) for s in plan.hooks])}")
+    if plan.purges and plan.key_rules:
+        files = _listed([str(path) for path in plan.key_rules])
+        steps.append(f"take rlx's rules about your Amazon Ergo key out of {files}")
     if plan.purges:
         steps.append(f"DELETE {plan.home}")
     if plan.deletes_answers:
@@ -1519,6 +1621,7 @@ def _left_out(plan: lifecycle_service.UninstallPlan) -> str:
     return f"{_listed(parts)} {stay}"
 
 
+@every_agent()  # a removal: the hooks written while an agent's switch was on go, off or not
 def uninstall(
     purge: Annotated[
         bool,

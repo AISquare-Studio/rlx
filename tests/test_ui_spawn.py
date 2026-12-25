@@ -70,8 +70,11 @@ from aisquare.cli.ui.sidebar import (
     short_path,
 )
 from aisquare.cli.ui.spawn import (
+    INTENT_CHOICES,
     LABEL_RULE,
     NO_TASK,
+    PRESSED_VIA,
+    ROLE_DEFAULT,
     AgentKey,
     PickTargetRequested,
     SpawnDialog,
@@ -257,8 +260,10 @@ UNTOUCHED: Kwargs = {
     "remote_control": None,
     "model": None,
     "effort": None,
+    "press": fleet_service.PersonsPress(via=PRESSED_VIA),
 }
-"""What a Spawn press sends for a form nobody changed: the role's default everywhere."""
+"""What a Spawn press sends for a form nobody changed: the role's default everywhere, and
+the press itself, a person's (AD1: the fresh check, no *Spawn anyway*)."""
 
 
 def overview(*slots: tuple[int, str | None]) -> AccountsOverview:
@@ -835,6 +840,7 @@ def test_spawn_sends_exactly_the_chosen_values_with_the_agent_args_shlex_split(
                 "remote_control": None,
                 "model": None,  # untouched: the typed --model is this spawn's
                 "effort": "max",
+                "press": fleet_service.PersonsPress(via=PRESSED_VIA),
             },
         )
     ]
@@ -2240,8 +2246,9 @@ def teammate(
     task_id: str | None = None,
     slot: int | None = 2,
     persona: str | None = "careful",
+    agent: str | None = None,
 ) -> FleetAgentStatus:
-    agent = FleetAgent(
+    row = FleetAgent(
         id=f"agt_{label.replace('-', '')}",
         project_id=project.id,
         label=label,
@@ -2253,8 +2260,9 @@ def teammate(
         task_id=task_id,
         account_slot=slot,
         persona=persona,
+        agent=agent,
     )
-    return FleetAgentStatus(agent=agent, state=state)
+    return FleetAgentStatus(agent=row, state=state)
 
 
 NO_CHANGE: Kwargs = {
@@ -2266,9 +2274,11 @@ NO_CHANGE: Kwargs = {
     "label": None,
     "prompt": None,
     "to_agent": None,
+    "press": fleet_service.PersonsPress(via=PRESSED_VIA),
 }
 """What a hand-off sends for a form that shows the teammate's own: its role, account, persona
-and agent. Its ``agent_id``, the row the form shows, is sent as well, and is each test's own."""
+and agent, and the press (AD1). Its ``agent_id``, the row the form shows, is sent as well, and
+is each test's own."""
 
 
 def test_the_hand_off_field_lists_the_open_teammates_and_none_is_todays_spawn(
@@ -2335,6 +2345,81 @@ def test_a_teammate_prefills_role_account_and_persona_and_forks_by_default(
     [receipt] = results
     assert isinstance(receipt, fleet_service.SpawnReceipt)
     assert receipt.notes == ["a hand-off note", "a spawn note"]
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["flag off", "flag on"])
+def test_a_teammate_on_an_agent_that_is_switched_off_is_no_hand_off_and_the_form_says_why(
+    git_project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+    spawns: SpawnRecorder,
+    hand_offs: HandOffRecorder,
+    teammates: list[FleetAgentStatus],
+    enabled: bool,
+) -> None:
+    """A Kimi Code teammate still running while ``experimental.kimi`` is off is listed, marked
+    as off. Picked, its agent is no option of the Agent field, which raised out of the dialog:
+    the field goes back to ``(none)``, the form stays the plain spawn, and the note says Kimi
+    Code is off and where to turn it on, in rlx's own words (no command to type). The next
+    teammate picked is a hand-off as ever, and the note goes. With the switch on, the Kimi
+    Code teammate is one too."""
+    from aisquare.core import program
+
+    monkeypatch.setenv("AISQUARE_EXPERIMENTAL_KIMI", "1" if enabled else "0")
+    teammates.extend(
+        [teammate(git_project, label="kimi-1", agent="kimi", slot=None), teammate(git_project)]
+    )
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
+        field = select(dialog, "from")
+        seen: list[Any] = [str(prompt) for prompt, _ in field._options][1:2]
+        field.value = teammates[0].agent.id
+        await settle(pilot)
+        seen += [
+            field.value,
+            select(dialog, "agent").value,
+            note(dialog, "#spawn-from-note"),
+            dialog.query_one("#spawn-how-row").display,
+            str(submit(dialog).label),
+        ]
+        field.value = teammates[1].agent.id
+        await settle(pilot)
+        seen += [field.value, note(dialog, "#spawn-from-note"), str(submit(dialog).label)]
+        field.value = teammates[0].agent.id
+        await settle(pilot)
+        await pilot.click("#spawn-submit")
+        await settle(pilot)
+        return seen
+
+    program.enter_app()
+    try:
+        row, chosen, agent, said, how, button, *after = drive(git_project, scenario)
+        off = experimental.kimi_off()
+    finally:
+        program.leave_app()
+    assert after == [teammates[1].agent.id, None, "Fork"]
+    if enabled:
+        assert row == "kimi-1 · working · coder · no task · this shell's"
+        assert (chosen, agent, said, how, button) == (
+            teammates[0].agent.id,
+            "kimi",
+            None,
+            True,
+            "Fork",
+        )
+        sent = {**NO_CHANGE, "agent_id": teammates[0].agent.id}
+        assert hand_offs.calls == [(git_project.id, "kimi-1", sent)] and spawns.calls == []
+        return
+    assert (
+        row == "kimi-1 · working · coder · no task · this shell's · Kimi Code is off (experimental)"
+    )
+    assert (chosen, agent, how, button) == (spawn_module.NO_SOURCE, "", False, "Spawn")
+    assert said == off, "the one refusal the switch gives everywhere"
+    assert said.startswith("native Kimi Code is experimental and off; turn it on with ")
+    assert said.endswith("[experimental] kimi = true in config.toml")
+    # Back on (none) after the second refusal, so the press is the plain spawn, nobody's fork.
+    assert hand_offs.calls == [] and [call[:2] for call in spawns.calls] == [
+        (git_project.id, "coder")
+    ]
 
 
 def test_take_over_locks_the_label_and_task_to_the_teammates_and_asks_first(
@@ -2528,7 +2613,63 @@ def offered(dialog: SpawnDialog, name: str) -> list[str]:
     return [str(value) for _prompt, value in select(dialog, name)._options]
 
 
-def test_the_agent_select_offers_that_agents_accounts_and_the_spawn_names_both(
+def test_the_account_field_offers_every_agents_accounts_and_a_pick_brings_its_agent(
+    git_project: ProjectInfo, spawns: SpawnRecorder
+) -> None:
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
+        initial = [(str(prompt), value) for prompt, value in select(dialog, "account")._options]
+        select(dialog, "account").value = "5"
+        await settle(pilot)
+        codex = select(dialog, "agent").value
+        select(dialog, "account").value = "2"
+        await settle(pilot)
+        claude = select(dialog, "agent").value
+        await pilot.click("#spawn-submit")
+        await settle(pilot)
+        return [initial, codex, claude]
+
+    initial, codex, claude = drive(git_project, scenario, accounts=lambda: agents_overview(*MIXED))
+    assert [value for _prompt, value in initial] == ["", "2", "5"]
+    # Each by its agent's mark, as the Accounts page's rows carry it, padded to the widest.
+    assert [prompt for prompt, _value in initial[1:]] == [
+        "✻  2 · slot2@example.com",
+        ">_ 5 · slot5@example.com",
+    ]
+    assert (codex, claude) == ("codex", "claude-code")
+    [(_, role, kwargs)] = spawns.calls
+    assert role == "coder"
+    assert kwargs == {**UNTOUCHED, "agent": "claude-code", "account": "2"}
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["flag off", "flag on"])
+def test_kimi_agents_and_accounts_follow_the_experimental_flag(
+    git_project: ProjectInfo, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    monkeypatch.setenv("AISQUARE_EXPERIMENTAL_KIMI", "1" if enabled else "0")
+    slots = (*MIXED, (8, "kimi"))
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
+        agents = [value for _prompt, value in select(dialog, "agent")._options]
+        accounts = {value: str(prompt) for prompt, value in select(dialog, "account")._options}
+        if enabled:  # its account picked from a role that is Claude Code's
+            select(dialog, "account").value = "8"
+            await settle(pilot)
+        return [agents, accounts, select(dialog, "agent").value]
+
+    agents, accounts, agent = drive(git_project, scenario, accounts=lambda: agents_overview(*slots))
+    assert ("kimi" in agents) is enabled
+    assert ("8" in accounts) is enabled
+    assert "kimi:8" not in accounts
+    if enabled:
+        assert accounts["8"] == "⬢  8 · slot8@example.com"
+        assert agent == "kimi", "the account picked brought its agent"
+    else:
+        # Every agent's accounts came with native Kimi Code: off, the role's agent's alone,
+        # unmarked, as 0.10.5 lists them (KM1).
+        assert accounts == {"": "(this shell's)", "2": "2 · slot2@example.com"}, accounts
+
+
+def test_the_agent_select_keeps_every_agents_accounts_and_the_spawn_names_both(
     git_project: ProjectInfo, spawns: SpawnRecorder
 ) -> None:
     async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
@@ -2546,9 +2687,9 @@ def test_the_agent_select_offers_that_agents_accounts_and_the_spawn_names_both(
         return seen
 
     seen = drive(git_project, scenario, accounts=lambda: agents_overview(*MIXED))
-    assert seen[0] == ["(role's: Claude Code)", "Claude Code", "Codex"]
-    assert seen[1:3] == [["", "2"], "claude"]  # the role's agent: Claude Code's slot alone
-    assert seen[3:] == [["", "5"], "codex"]  # Codex picked: its slot, its binary
+    assert seen[0] == ["(role's: Claude Code)", "Claude Code", "Codex", "Kimi Code (experimental)"]
+    assert seen[1:3] == [["", "2", "5"], "claude"]
+    assert seen[3:] == [["", "2", "5"], "codex"]  # Agent picked: its binary; accounts stay
     [(_, role, kwargs)] = spawns.calls
     assert role == "coder" and kwargs == {**UNTOUCHED, "agent": "codex", "account": "5"}
 
@@ -2592,6 +2733,99 @@ def test_the_permission_controls_are_the_launch_agents_own_and_sent_in_its_words
         assert kwargs["sandbox"] is None and kwargs["approval_policy"] is None
         assert "--permission-mode plan" in line
     assert kwargs["agent"] == agent
+
+
+KIMI_INTENTS = [
+    ("role default (full:never — Never Ask (--auto))", ROLE_DEFAULT),
+    ("read_only:ask — Read-only, Always Ask", "read_only:ask"),
+    ("read_only:auto — Read-only, Ask When Needed (--yolo)", "read_only:auto"),
+    ("read_only:never — Read-only, Never Ask (--auto)", "read_only:never"),
+    ("workspace:ask — Always Ask", "workspace:ask"),
+    ("workspace:auto — Ask When Needed (--yolo)", "workspace:auto"),
+    ("full:ask — Always Ask", "full:ask"),
+    ("full:auto — Ask When Needed (--yolo)", "full:auto"),
+    ("full:never — Never Ask (--auto)", "full:never"),
+]
+"""Kimi Code's Permission field (KB3): the intents it takes, each by its mode's name and flags,
+its own for the role first (Never Ask); not ``workspace:never``, which its spawn refuses."""
+
+
+def test_a_kimi_spawn_offers_its_own_modes_by_name_and_sends_the_intent_chosen(
+    git_project: ProjectInfo, spawns: SpawnRecorder
+) -> None:
+    """KB3 (#112): Kimi Code's permission is a mode of its own (Always Ask, Ask When Needed,
+    Never Ask, Plan), neither Claude Code's nor a sandbox. Its Permission field names them and
+    offers only those its spawn takes; Claude Code's *Permission mode* row and Codex's hide.
+    Before, Claude Code's row showed for it, and a mode chosen there was sent to Kimi's
+    ``fleet_args``, which refused it as no ``WRITE:APPROVALS`` (the next test)."""
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
+        select(dialog, "agent").value = "claude-code"
+        await settle(pilot)
+        select(dialog, "permission").value = "plan"
+        await settle(pilot)
+        select(dialog, "agent").value = "kimi"
+        await settle(pilot)
+        rows = [
+            dialog.query_one(f"#spawn-{name}-row").display
+            for name in ("permission", "sandbox", "approval")
+        ]
+        options = [(str(prompt), value) for prompt, value in select(dialog, "intent")._options]
+        default_line = shown(dialog.query_one("#spawn-launch", Static))
+        select(dialog, "intent").value = "workspace:auto"
+        await settle(pilot)
+        line = shown(dialog.query_one("#spawn-launch", Static))
+        await pilot.click("#spawn-submit")
+        await settle(pilot)
+        return [rows, options, default_line, line]
+
+    rows, options, default_line, line = drive(git_project, scenario)
+    assert rows == [False, False, False]
+    assert options == KIMI_INTENTS
+    # Left at the role's: Kimi Code's own for it, Never Ask, and no Claude Code mode.
+    assert "--auto" in default_line and "--yolo" not in default_line, default_line
+    assert "--permission-mode" not in default_line, default_line
+    assert "--yolo" in line and "--auto" not in line, line
+    [(_, _, kwargs)] = spawns.calls
+    assert kwargs["agent"] == "kimi" and kwargs["permission_mode"] == "workspace:auto"
+    assert kwargs["sandbox"] is None and kwargs["approval_policy"] is None
+
+
+def test_a_kimi_spawn_left_at_the_roles_permission_sends_none_and_back_on_claude_all_return(
+    git_project: ProjectInfo, spawns: SpawnRecorder
+) -> None:
+    """An intent Kimi refuses, chosen first, goes back to the role's default when Kimi is
+    picked; picked away, Claude Code's row and every intent are back, as before; and left at
+    its role's default, a Kimi spawn sends no permission (the service maps the role's own),
+    never the Claude Code mode chosen before the agent changed (``plan``, which Kimi's
+    ``fleet_args`` refused: the spawn failed)."""
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
+        select(dialog, "agent").value = "claude-code"
+        await settle(pilot)
+        select(dialog, "permission").value = "plan"  # Claude Code's own, chosen for it
+        select(dialog, "intent").value = "workspace:never"
+        await settle(pilot)
+        select(dialog, "agent").value = "kimi"
+        await settle(pilot)
+        kimi = [select(dialog, "intent").value, dialog.query_one("#spawn-permission-row").display]
+        select(dialog, "agent").value = "claude-code"
+        await settle(pilot)
+        claude = [
+            [(str(prompt), value) for prompt, value in select(dialog, "intent")._options],
+            dialog.query_one("#spawn-permission-row").display,
+        ]
+        select(dialog, "agent").value = "kimi"
+        await settle(pilot)
+        await pilot.click("#spawn-submit")
+        await settle(pilot)
+        return [kimi, claude]
+
+    kimi, claude = drive(git_project, scenario)
+    assert kimi == [ROLE_DEFAULT, False]
+    [(_, _, kwargs)] = spawns.calls
+    assert kwargs["agent"] == "kimi" and kwargs["permission_mode"] is None
+    assert claude == [[(str(p), v) for p, v in INTENT_CHOICES], True]
 
 
 def test_one_permission_for_every_agent_replaces_the_agents_own_controls(
@@ -2654,7 +2888,7 @@ def test_the_roles_own_agent_is_named_and_followed_and_sent_as_none(
         return seen
 
     seen = drive(git_project, scenario, accounts=lambda: agents_overview(*MIXED))
-    assert seen == ["", "(role's: Codex)", ["", "5"], True]
+    assert seen == ["", "(role's: Codex)", ["", "2", "5"], True]
     assert spawns.calls == [(git_project.id, "coder", UNTOUCHED)]  # the role decides
 
 
@@ -2778,9 +3012,9 @@ def test_opening_the_dialog_reads_no_usage_on_the_ui_thread_and_says_it_is_picki
     assert held[1] is True, "Spawn waits for the agent its controls follow"
     assert "picking…" in held[2]
     assert held[3] is False, "no permission controls for an agent not yet known"
-    assert held[4] == [""], "no account of an agent not yet known"
+    assert held[4] == ["", "2", "5"], "every agent's accounts need no role-agent answer"
     assert threads and ui_thread not in threads, "usage was read on the UI thread"
-    assert filled == ["(role's: Codex)", False, True, ["", "5"]]
+    assert filled == ["(role's: Codex)", False, True, ["", "2", "5"]]
 
 
 def test_a_picked_agent_needs_no_wait_for_the_roles_own(
@@ -2975,7 +3209,7 @@ def test_a_preset_agent_is_honoured_and_a_preset_account_brings_its_agent(
         accounts=lambda: agents_overview(*MIXED),
         presets={"agent": "codex", "persona": "skeptic"},
     )
-    assert seen == ["codex", ["", "5"]]
+    assert seen == ["codex", ["", "2", "5"]]
     [(_, _, kwargs)] = spawns.calls
     assert kwargs["agent"] == "codex" and kwargs["persona"] == "skeptic"
     spawns.calls.clear()
@@ -3038,7 +3272,11 @@ def test_the_accounts_are_read_once_off_the_ui_thread_whatever_the_agent_or_role
 
     labels = drive(git_project, scenario, accounts=accounts)
     assert len(readers) == 1 and threading.main_thread() not in readers
-    assert labels == ["(this shell's)", "2 · slot2@example.com"]
+    assert labels == [
+        "(this shell's)",
+        "✻  2 · slot2@example.com",
+        ">_ 5 · slot5@example.com",
+    ]
 
 
 def test_a_codex_teammate_hands_off_on_its_own_agent_and_accounts_until_another_is_picked(
@@ -3068,7 +3306,7 @@ def test_a_codex_teammate_hands_off_on_its_own_agent_and_accounts_until_another_
         return seen
 
     seen = drive(git_project, scenario, accounts=lambda: agents_overview(*MIXED))
-    assert seen == ["codex", False, "5", ["", "5"], "", ["", "2"]]
+    assert seen == ["codex", False, "5", ["", "2", "5"], "", ["", "2", "5"]]
 
 
 @pytest.mark.parametrize("take_over", [False, True])
@@ -3078,8 +3316,8 @@ def test_another_agent_picked_for_a_hand_off_starts_it_fresh_there_with_the_brie
     teammates: list[FleetAgentStatus],
     take_over: bool,
 ) -> None:
-    """Task #15: a Codex teammate handed off onto Claude Code. The Account offers Claude
-    Code's accounts, Start fresh is checked and locked (no conversation moves between
+    """A Codex teammate handed off onto Claude Code. Every agent's accounts stay
+    offered, Start fresh is checked and locked (no conversation moves between
     agents), the note says the brief goes instead, and the hand-off sends the agent. Its own
     agent picked again gives Start fresh back as the owner left it."""
     mate = teammate(git_project, slot=5)
@@ -3118,7 +3356,7 @@ def test_another_agent_picked_for_a_hand_off_starts_it_fresh_there_with_the_brie
 
     seen = drive(git_project, scenario, accounts=lambda: agents_overview(*MIXED))
     accounts, checked, locked, said, *given_back = seen
-    assert accounts == ["", "2"] and (checked, locked) == (True, True)
+    assert accounts == ["", "2", "5"] and (checked, locked) == (True, True)
     assert said is not None and "Claude Code" in said
     assert "a conversation does not move between agents" in said and "brief" in said
     assert given_back == [False, False]

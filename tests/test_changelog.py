@@ -35,6 +35,7 @@ RELEASED = {
     "0.10.2.1": "883e98293eab9656ace95ef8e041642164987e29b94bc0f021c15b127e42ef3a",
     "0.10.3": "50737ffb7fcaa6f0cbd832aa1f4c04b0ec83ba0003e6052521d9f511d2130769",
     "0.10.4": "09ee74ba748dbdd1d294b1fa2537cdd6356d7b50a34bd1d9c01f6c262cf4e0d4",
+    "0.10.5": "8db78473cf45959ecdcb2a95dd6f43a8bce60d20233f90bfa3cc9b002d9ab139",
 }
 
 
@@ -72,15 +73,34 @@ def _asq_for_the_app(entry: str) -> list[str]:
     return re.findall(r"(?<![`\w-])asq(?![`\w-])", entry)
 
 
+def _kimi_without_its_stage(entry: str) -> list[str]:
+    """Two Kimis, two stages: Claude Code on a Kimi key is beta (0.10.5), and Kimi Code CLI,
+    rlx's native Kimi Code agent, is experimental, behind ``[experimental] kimi`` (KM1). A bold
+    lead that names Kimi says one of the two, and an experimental one says it is the native
+    agent, so no reader takes the one for the other (the review of KM1's CHANGELOG)."""
+    leads = re.findall(r"^- \*\*(.+?)\*\*", re.sub(r"\n  ", " ", entry), re.MULTILINE)
+    return [
+        lead
+        for lead in leads
+        if "Kimi" in lead
+        and (
+            ("beta" in lead) == ("experiment" in lead)
+            or ("experiment" in lead and not re.search(r"(?i)native|Kimi Code CLI", lead))
+        )
+    ]
+
+
 RULES: dict[str, Callable[[str], list[str]]] = {
     "one-blank-line": _blank_lines_too_many,
     "rlx-never-asq": _asq_for_the_app,
+    "kimi-says-its-stage": _kimi_without_its_stage,
 }
 
 #: Each rule's violation, as an entry would carry it.
 PLANTED = {
     "one-blank-line": "\n- **A line after two blank lines.**\n\n\n",
     "rlx-never-asq": "- **asq starts its agents on their own.**\n\n",
+    "kimi-says-its-stage": "- **Kimi Code agents run in rlx.**\n\n",
 }
 
 

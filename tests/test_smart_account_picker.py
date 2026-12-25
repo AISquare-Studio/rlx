@@ -38,6 +38,7 @@ from aisquare.services import claude_accounts as service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
 from aisquare.services.claude_accounts import Seat, Tier
+from tests.rendered import plain
 from tests.test_claude_accounts import NOW, _sign_in
 from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     FakeTmux,
@@ -235,6 +236,15 @@ def test_consecutive_launches_through_the_resolver_alternate(
         picks.append(choice.account.slot)
         _live(work, f"coder-{number}", "coder", choice.account.slot)
     assert picks == [2, 3, 2, 3]
+
+
+def test_the_order_commands_help_says_the_order_settles_ties() -> None:
+    """``accounts order --help`` said the order is what a spawn tries first, which ended with
+    fill-first: a pick weighs the plan, the week and the role, and the order settles ties."""
+    said = plain(CliRunner().invoke(app, ["accounts", "order", "--help"]).output)
+    assert "Set the priority order: it settles ties" in said
+    assert "weighed by its plan, what is left of its week and the agent's role" in said
+    assert "tries first" not in said
 
 
 # --------------------------------------------------------------------------- the hard edges

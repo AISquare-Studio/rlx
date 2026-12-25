@@ -25,13 +25,20 @@ from textual.geometry import Offset
 from textual.pilot import Pilot
 from textual.widgets import Button, Static
 
-from aisquare.cli.ui import icons, sidebar
+from aisquare.cli.ui import icons, quit_menu, sidebar
 from aisquare.cli.ui.app import FleetApp
+from aisquare.cli.ui.busy_hold import BusyHoldScreen
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.sidebar import SettingsRow, SettingsSelected
 from aisquare.cli.ui.views.agent import AgentView
-from aisquare.cli.ui.views.fleet_bulk import BULK_WORKER, TITLE, ConfirmBulk, PickRow
-from aisquare.cli.ui.views.settings_hub import SettingsHubView
+from aisquare.cli.ui.views.fleet_bulk import (
+    BULK_WORKER,
+    TITLE,
+    BulkAsked,
+    ConfirmBulk,
+    PickRow,
+)
+from aisquare.cli.ui.views.settings_hub import FLEET_VIA, SettingsHubView
 from aisquare.core import tmux as tmux_core
 from aisquare.core.store import store_session
 from aisquare.core.tmux import Completed
@@ -749,6 +756,55 @@ def test_a_quit_is_refused_while_the_run_goes_on_and_quits_once_it_ended(acted: 
     assert quit_after == 0
 
 
+@pytest.mark.parametrize("door", ["settings", "a card"])
+@pytest.mark.parametrize("worker", list(quit_menu.WORKER_WORDS))
+def test_no_action_on_many_starts_beside_the_quit_menus_work(
+    acted: Acted, worker: str, door: str
+) -> None:
+    """*Restart all…*, *Stop all…*, *Pause…* and *Resume…* beside the stop or restart of every
+    agent, or the start's return of those the last quit stopped: refused with what runs, as
+    those are refused beside these. Asked before the dialog, and again on its confirm: that
+    work may have started while it was up."""
+
+    async def go(pilot: Pilot[None]) -> tuple[bool, list[str], list[str]]:
+        app = _app(pilot)
+        told = toast_log.record(app)
+        gate = threading.Event()
+
+        def work() -> None:
+            app.run_worker(
+                lambda: gate.wait(10), name=worker, group=worker, thread=True, exit_on_error=False
+            )
+
+        async def ask(action: Any) -> None:
+            if door == "settings":
+                app.query_one(f"#fleet-{action}-all", Button).press()
+            else:
+                app.post_message(BulkAsked(action, "prj_a"))
+            await settle_page(app, group="nothing-runs-here")
+
+        await ask("pause")
+        await settle(app)  # nothing is held yet: its plan is read, and Confirm no longer greyed
+        dialog = app.screen
+        assert isinstance(dialog, ConfirmBulk), "the premise: it opens with nothing running"
+        assert not _confirm(dialog).disabled, "the premise: it can be confirmed"
+        work()
+        _confirm(dialog).press()
+        await settle_page(app, group="nothing-runs-here")
+        confirmed = [w.name for w in app.workers if w.name == BULK_WORKER]
+        for action in ("pause", "resume") if door == "a card" else ("restart", "stop"):
+            await ask(action)
+        opened = isinstance(app.screen, ConfirmBulk)
+        gate.set()
+        await settle(app)
+        return opened, confirmed, told
+
+    opened, confirmed, told = drive(go)
+    assert not opened and confirmed == [] and acted.calls == []
+    line = f"{quit_menu.WORKER_WORDS[worker]} is still running — wait for that first"
+    assert [t for t in told if "still running" in t] == [line] * 3
+
+
 def test_a_restart_of_all_is_told_per_agent_and_never_moves_the_view(acted: Acted) -> None:
     async def go(pilot: Pilot[None]) -> tuple[str | None, list[str]]:
         app = _app(pilot)
@@ -834,6 +890,139 @@ def test_a_failing_agent_is_toasted_and_named_in_the_summary_and_the_rest_go_on(
         "skipped: tester-1 (beta) — exited",
         "failed: coder-1 (alpha) — tmux refused the kill",
     ]
+
+
+HELD = fleet_service.BusyHeld(
+    "This computer is busy right now, and alpha already has 3 agents running.",
+    "Another agent may slow everything down.",
+    "cpu load 3.86 per CPU, busy from 1 per CPU · 3 running · the first 3 always start",
+    kind="busy",
+)
+"""Auto admission's hold of a person's restart, as ``fleet`` says it (AD1)."""
+
+
+class HeldOnce(Acted):
+    """The restarts, each press recorded; alpha's coder-1 held by auto admission until the
+    person's *Spawn anyway*."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__(monkeypatch)
+        self.presses: list[tuple[str | None, object]] = []
+
+    def restart(
+        self, project: ProjectInfo, label: str, **kwargs: Any
+    ) -> fleet_service.RestartReceipt:
+        press = kwargs.get("press")
+        self.presses.append((kwargs.get("agent_id"), press))
+        anyway = isinstance(press, fleet_service.PersonsPress) and press.anyway
+        if kwargs.get("agent_id") == "agt_a_coder-1" and press is not None and not anyway:
+            raise HELD
+        return super().restart(project, label, **kwargs)
+
+
+@pytest.fixture
+def held_once(monkeypatch: pytest.MonkeyPatch, two_projects: Script) -> Iterator[HeldOnce]:
+    _ROWS[:] = [row for rows in two_projects.values() for row in rows]
+    yield HeldOnce(monkeypatch)
+    _ROWS.clear()
+
+
+PLAIN = fleet_service.PersonsPress(via=FLEET_VIA)
+ANYWAY = fleet_service.PersonsPress(anyway=True, via=FLEET_VIA)
+
+
+def test_restart_all_is_a_persons_press_and_a_held_restart_is_said_plainly_with_spawn_anyway(
+    held_once: HeldOnce,
+) -> None:
+    """AD1, tester's round 2 MAJOR: *Restart all…* sent no press, so a busy machine answered
+    a dead agent's restart with the agents' text in a red toast, and no Spawn anyway. Each
+    restart is a person's press now: the held one is no failure in red; the summary says the
+    hold's headline and who was not started; one box says it as an agent's own Restart does,
+    and its *Spawn anyway* restarts that agent alone, as the person's choice."""
+
+    async def go(pilot: Pilot[None]) -> tuple[list[str], list[str]]:
+        app = _app(pilot)
+        told = toast_log.record(app)
+        dialog = await _open(pilot, "restart")
+        _confirm(dialog).press()
+        await settle_until(app, lambda: isinstance(app.screen, BusyHoldScreen))
+        box = app.screen
+        assert isinstance(box, BusyHoldScreen), type(box).__name__
+        said = [
+            str(box.query_one(f"#busy-hold-{part}", Static).visual)
+            for part in ("said", "details", "left")
+        ]
+        await pilot.click("#busy-hold-anyway")
+        await settle_until(app, lambda: len(held_once.presses) == 6, group=BULK_WORKER)
+        await settle_page(app)
+        return said, list(told)
+
+    said, toasts = drive(go)
+    assert said == [
+        f"{HELD.headline}\n{HELD.consequence}",
+        HELD.details,
+        "Not started: coder-1 (alpha).",
+    ]
+    restarted = ["agt_a_manager", "agt_a_coder-1", "agt_b_manager", "agt_b_coder-1"]
+    first = held_once.presses[:4]
+    assert sorted(str(agent) for agent, _ in first) == sorted(restarted)
+    assert {press for _, press in first} == {PLAIN}, "each restart is the person's press"
+    assert held_once.presses[4:] == [("agt_a_coder-1", ANYWAY)], "Spawn anyway: that one alone"
+    assert not [t for t in toasts if t.startswith("could not restart")], toasts
+    [summary, *later] = [t for t in toasts if t.startswith("restarted ")]
+    assert summary.splitlines()[:2] == [
+        "restarted 3 · skipped 1 · failed 0",
+        f"{HELD.headline} Not started: coder-1 (alpha).",
+    ], summary
+    for words in ("busy_floor", "load5", "retry"):
+        assert words not in summary, (words, summary)
+    assert later and later[0].splitlines()[0] == "restarted 1 · skipped 0 · failed 0", later
+
+
+@pytest.mark.parametrize("worker", list(quit_menu.WORKER_WORDS))
+def test_spawn_anyway_for_the_held_ones_waits_for_the_quit_menus_work_too(
+    held_once: HeldOnce, worker: str
+) -> None:
+    """The box may be up as the stop or restart of every agent begins: its *Spawn anyway*
+    restarts agents, as *Restart all…* does, so it is refused beside that as *Restart all…* is."""
+
+    async def go(pilot: Pilot[None]) -> list[str]:
+        app = _app(pilot)
+        told = toast_log.record(app)
+        gate = threading.Event()
+        dialog = await _open(pilot, "restart")
+        _confirm(dialog).press()
+        await settle_until(app, lambda: isinstance(app.screen, BusyHoldScreen))
+        app.run_worker(
+            lambda: gate.wait(10), name=worker, group=worker, thread=True, exit_on_error=False
+        )
+        await pilot.click("#busy-hold-anyway")
+        await settle_page(app, group="nothing-runs-here")
+        gate.set()
+        await settle(app)
+        return told
+
+    told = drive(go)
+    assert len(held_once.presses) == 4 and ANYWAY not in {press for _, press in held_once.presses}
+    line = f"{quit_menu.WORKER_WORDS[worker]} is still running — wait for that first"
+    assert [t for t in told if "still running" in t] == [line]
+
+
+def test_bulk_gives_each_restart_the_press_and_keeps_a_hold_on_its_receipt(
+    held_once: HeldOnce,
+) -> None:
+    """The service: ``bulk`` hands the person's press to every restart, and a held one is its
+    receipt, ``failed`` as the CLI and ``--json`` have it, with the hold for the app. At a
+    shell (``fleet restart --all``) there is no press: the agents' path."""
+    report = fleet_service.bulk("restart", press=PLAIN)
+    [receipt] = [r for r in report.receipts if r.held is not None]
+    assert (receipt.agent.id, receipt.outcome, receipt.held) == ("agt_a_coder-1", "failed", HELD)
+    assert receipt.why == str(HELD)
+    assert {press for _, press in held_once.presses} == {PLAIN}
+    held_once.presses.clear()
+    shell = fleet_service.bulk("restart")
+    assert {press for _, press in held_once.presses} == {None}
+    assert not [r for r in shell.receipts if r.held is not None]
 
 
 def _ended(scripted: FleetAgentStatus, how: str) -> FleetAgentStatus:

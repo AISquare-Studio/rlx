@@ -55,6 +55,7 @@ from aisquare.core.agent_adapters.types import (
     GENERIC_HOOK,
     AgentCapabilities,
     AgentEvent,
+    AgentHomeMode,
     AgentHookTrust,
     AgentMark,
     AgentScreen,
@@ -81,6 +82,7 @@ from aisquare.core.agent_adapters.types import (
     SharedMemory,
     SharePart,
     SkillDirs,
+    SlotProfile,
     TelemetryReader,
     TranscriptFact,
     TurnsScan,
@@ -440,6 +442,9 @@ class GeminiShapedTranscript:
         """None listed: its chats are kept per project hash (``tmp/<hash>/chats``), unmeasured."""
         return iter(())
 
+    def compressed(self, home: Path) -> Iterator[Path]:
+        return iter(())  # unmeasured, as ``conversations``
+
     def opening(self, file: Path) -> tuple[str | None, str | None]:
         """The first ``user`` record's ``content``; its log names no folder."""
         for record in head_records(file):
@@ -686,6 +691,14 @@ class GeminiShapedAccounts:
 
     browser_sign_in_hint = ""
 
+    opt_in = False  # every slot of it is an automatic pick's from the start
+    limits_from_errors = False  # its readings are its limits
+    regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
+    profile: SlotProfile | None = None  # its own login file names its person
+
+    def prepare_slot(self, home: Path, region: str | None) -> None:
+        return None
+
     def refresh_args(self) -> tuple[str, ...]:
         return ()  # no quiet refresh: a stale token reads as it is
 
@@ -792,6 +805,8 @@ class GeminiShapedAdapter:
     accounts = GeminiShapedAccounts()
     plugin = None
     mcp_registration = GeminiShapedMcp()
+    hooks_file = None  # a JSON hooks file
+    home_mode: AgentHomeMode | None = None  # a flag puts it in a mode that asks
     telemetry_reader: TelemetryReader | None = GeminiShapedTelemetry()
     transcript_reader: AgentTranscript | None = GeminiShapedTranscript()
     price_table: PriceTable | None = PRICES
@@ -1008,6 +1023,12 @@ class GeminiShapedAdapter:
     def merged_args(self, under: Sequence[str], over: Sequence[str]) -> list[str]:
         return without_options_named(under, over, once=(("--model", "-m"),))
 
+    def default_model(self, home: Path | None = None) -> str | None:
+        return None  # its own default
+
+    def default_intent(self, role: str) -> PermissionIntent | None:
+        return None  # every agent's (``PermissionIntent.for_role``)
+
     def permission_args(
         self, intent: PermissionIntent, role: str, native: Sequence[str] = ()
     ) -> PermissionArgs:
@@ -1049,6 +1070,9 @@ class GeminiShapedAdapter:
     ) -> list[str] | None:
         return None
 
+    def sandbox_mount_point(self, path: Path) -> bool:
+        return False  # its own sandbox is the operator's: none of aisquare's to read
+
     def fleet_args(
         self,
         role: str,
@@ -1089,6 +1113,16 @@ class GeminiShapedAdapter:
             return None
         at = next((i for i, word in enumerate(args) if word == "--resume"), None)
         return args[at + 1] if at is not None and at + 1 < len(args) else None
+
+    def confined_args(
+        self, commands: Sequence[str], *, files: Sequence[Path], ask: str
+    ) -> list[str] | None:
+        return None
+
+    def confined_reply(
+        self, payload: Mapping[str, Any], commands: Sequence[str], *, files: Sequence[Path]
+    ) -> str:
+        raise NotImplementedError("it is never confined")
 
     def queue_args(self, native_session_id: str, message: str) -> list[str] | None:
         return None
@@ -1160,7 +1194,14 @@ class GeminiShapedAdapter:
         return SkillDirs((home / "skills",), project)
 
     def headless_call(
-        self, schema: Path, out: Path, model: str | None, *, home: Path, cwd: Path
+        self,
+        schema: Path,
+        out: Path,
+        model: str | None,
+        *,
+        home: Path,
+        cwd: Path,
+        version: str | None = None,
     ) -> list[str] | None:
         return None  # no schema for its -p answer: the engine ladder goes on
 

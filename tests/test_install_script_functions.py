@@ -40,6 +40,7 @@ from aisquare.core import agents as agent_core
 from aisquare.core import paths
 from aisquare.core.store import store_session
 from aisquare.services import diagnostics
+from tests.real_tools import real_tool
 
 # `install.sh` is a POSIX shell script and every test here drives it through
 # `sh`, `pty.fork` and `os.execve`. None of that exists on Windows, and `pty`
@@ -164,7 +165,7 @@ def base_path(tmp_path: Path) -> str:
         "readlink",
         "sh",
     ):
-        found = shutil.which(tool)
+        found = real_tool(tool)
         if found and not (real / tool).exists():
             (real / tool).symlink_to(found)
     return str(real)
@@ -2040,7 +2041,7 @@ def test_a_missing_extra_alone_is_not_sent_to_the_doctor(tmp_path: Path) -> None
     )
 
     assert _NODE_FAILED in alone.stdout
-    assert "aisquare doctor" not in alone.stdout, alone.stdout
+    assert "a fix for each" not in alone.stdout, alone.stdout
     assert alone.returncode == 2
     pointer = both.stdout.index("the full detail and a fix for each: rlx doctor")
     assert both.stdout.index("  python\n") < pointer < both.stdout.index(_NODE_FAILED)
@@ -4193,7 +4194,7 @@ def test_a_refresh_that_fails_is_a_warning_and_the_run_goes_on(tmp_path: Path) -
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "warn `aisquare agents refresh-hooks --recorded` failed" in result.stderr, result.stderr
+    assert "warn `rlx agents refresh-hooks --recorded` failed" in result.stderr, result.stderr
     assert "set up" in result.stdout and "AFTER=0" in result.stdout, result.stdout
 
 
@@ -4266,8 +4267,8 @@ def test_a_dry_run_says_the_refresh_only_with_an_agent(
     result = sh(f"parse_args {flags}; init_home", path=base_path(tmp_path))
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "would run: aisquare init --local --yes" in result.stdout, result.stdout
-    line = "would run: aisquare agents refresh-hooks --recorded"
+    assert "would run: rlx init --local --yes" in result.stdout, result.stdout
+    line = "would run: rlx agents refresh-hooks --recorded"
     assert (line in result.stdout) is said, result.stdout
 
 
@@ -4404,8 +4405,7 @@ def test_a_dry_run_says_the_first_run_options(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert (
-        "would run: aisquare init --local --yes --agent claude-code --first-run-if-new "
-        "--no-project\n"
+        "would run: rlx init --local --yes --agent claude-code --first-run-if-new --no-project\n"
     ) in result.stdout, result.stdout
 
 
@@ -4892,7 +4892,7 @@ def test_the_dry_run_banner_names_codex_and_where_it_writes(tmp_path: Path) -> N
     assert "Claude Code" not in out, out
     assert f"{tmp_path / 'codex-home'}/hooks.json" in out, out
     assert "MERGED — rlx's hook groups only" in out, out
-    assert "would run: aisquare agents use codex" in out, out
+    assert "would run: rlx agents use codex" in out, out
 
 
 def test_claude_code_is_left_alone_when_only_codex_is_asked_for(tmp_path: Path) -> None:
@@ -5441,9 +5441,9 @@ def test_the_plan_says_the_service_starts_at_login(
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert line in result.stdout, result.stdout
-    init = next(text for text in result.stdout.splitlines() if "would run: aisquare init" in text)
+    init = next(text for text in result.stdout.splitlines() if "would run: rlx init" in text)
     assert ("--no-service" in init.split()) is bool(flags), init
-    step = "would run: aisquare service install --if-undecided\n"
+    step = "would run: rlx service install --if-undecided\n"
     assert (step in result.stdout) is not bool(flags), result.stdout
 
 

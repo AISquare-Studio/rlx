@@ -8,6 +8,7 @@ no parser covers).
 
 from __future__ import annotations
 
+import ctypes
 import os
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -261,6 +263,100 @@ def test_a_process_that_runs_is_alive_and_one_that_is_gone_is_not() -> None:
     assert procs.alive(0) is False and procs.alive(-1) is False
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps no zombie")
+def test_a_process_that_ended_and_was_never_waited_for_is_not_alive() -> None:
+    """Signal 0 reaches a zombie. The rlx service one update's process starts is, once that
+    process has become the app, a child nobody waits for: asked to stop by the next update, it
+    ended, and read as alive until the wait for it gave up."""
+    pid = subprocess.Popen([sys.executable, "-c", ""], stdin=subprocess.DEVNULL)
+    deadline = time.monotonic() + 10
+    while procs.alive(pid.pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    os.kill(pid.pid, 0)  # control: it is still there to signal, as nobody read its exit
+    assert procs.alive(pid.pid) is False
+    assert pid.wait() == 0
+
+
+_ONE_THREAD_LEFT = """
+import ctypes, platform, threading, time
+threading.Thread(target=time.sleep, args=(60,)).start()
+exit_this_thread = {"x86_64": 60, "aarch64": 93}[platform.machine()]
+ctypes.CDLL(None).syscall(exit_this_thread, 0)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the state Linux gives such a process")
+def test_a_process_whose_first_thread_ended_while_another_runs_is_alive() -> None:
+    """Linux gives it a zombie's state, and it still runs."""
+    proc = subprocess.Popen([sys.executable, "-c", _ONE_THREAD_LEFT], stdin=subprocess.DEVNULL)
+    try:
+        stat, deadline = Path(f"/proc/{proc.pid}/stat"), time.monotonic() + 10
+        while ") Z " not in stat.read_text(encoding="utf-8") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ") Z " in stat.read_text(encoding="utf-8"), "control: its first thread ended"
+        assert proc.poll() is None and procs.alive(proc.pid) is True
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.parametrize(
+    ("state", "threads", "alive"),
+    [
+        ("Z", "1", False),
+        ("Z", "2", True),
+        ("X", "0", False),
+        ("S", "1", True),
+        ("R", "3", True),
+        ("Z", "", True),
+        (None, "", True),
+    ],
+)
+def test_linux_reads_a_zombie_from_its_stat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str | None, threads: str, alive: bool
+) -> None:
+    """One whose state or thread count cannot be read is alive, as signal 0 said: never gone on
+    a guess. Nor is one whose first thread ended while another runs, a ``Z`` of two threads."""
+    root = tmp_path / "proc"
+    if state is not None:
+        (root / "500").mkdir(parents=True)
+        fields = f"{state} 1 5 5 0 -1 4 0 0 0 0 0 0 0 0 20 0 {threads}"
+        (root / "500" / "stat").write_text(f"500 (a) Z) b) {fields}\n", encoding="utf-8")
+    monkeypatch.setattr(procs, "_PROC", root)
+    monkeypatch.setattr(procs, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+
+    assert procs.alive(500) is alive
+
+
+@pytest.mark.parametrize(
+    ("got", "status", "alive"),
+    [(64, 5, False), (64, 2, True), (0, 5, True), (32, 5, True)],
+    ids=["a-zombie", "running", "no-answer", "a-short-answer"],
+)
+def test_macos_calls_a_process_ended_only_on_a_whole_answer(
+    monkeypatch: pytest.MonkeyPatch, got: int, status: int, alive: bool
+) -> None:
+    """``proc_pidinfo`` returns how many bytes it filled: fewer than the struct's are no
+    status to read, whatever the words hold."""
+    asked: list[tuple[int, int, int, int]] = []
+
+    class _Libc:
+        @staticmethod
+        def proc_pidinfo(pid: int, flavor: int, arg: Any, words: Any, size: int) -> int:
+            asked.append((pid, flavor, arg.value, size))
+            words._obj[3] = status
+            return got
+
+    monkeypatch.setattr(ctypes, "CDLL", lambda _name: _Libc)
+    monkeypatch.setattr(procs, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+
+    assert procs.alive(500) is alive
+    assert asked == [(500, 13, 1, 64)], "the argument 1 asks for a zombie too"
+
+
 def test_liveness_on_windows_asks_the_process_and_never_signals_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -285,12 +381,18 @@ def test_liveness_on_windows_asks_the_process_and_never_signals_it(
 # --- what a process was started with ------------------------------------------------------
 
 
-def _procargs(argv: list[bytes], environ: list[bytes], after: bytes = b"") -> bytes:
-    """``KERN_PROCARGS2`` as macOS lays it out: the count, the path and its padding, then the
-    arguments and the variables, then an empty string and words of the kernel's own."""
+def _procargs(
+    argv: list[bytes],
+    environ: list[bytes],
+    after: bytes = b"",
+    path: bytes = b"/usr/local/bin/tool",
+) -> bytes:
+    """``KERN_PROCARGS2`` as macOS lays it out: the count, the path and the NULs that fill it to
+    whole 8-byte words (one at least, its own), then the arguments and the variables, then an
+    empty string and words of the kernel's own."""
     words = b"".join(word + b"\0" for word in (*argv, *environ))
     count = len(argv).to_bytes(4, sys.byteorder)
-    return count + b"/usr/local/bin/tool\0\0\0\0\0" + words + b"\0" + after
+    return count + path.ljust(8 * (len(path) // 8 + 1), b"\0") + words + b"\0" + after
 
 
 def test_each_argument_and_each_variable_is_read_apart() -> None:
@@ -311,7 +413,51 @@ def test_each_argument_and_each_variable_is_read_apart() -> None:
     }, "the kernel's own words after the variables are none of them"
     hidden = procs.parse_procargs(_procargs([b"/bin/sleep", b"20"], []))
     assert hidden == procs.Invocation(("/bin/sleep", "20"), {})
+    none = _procargs([b"/opt/tool", b"x"], [], b"\0\0ptr_munge=\0main_stack=\0")
+    assert procs.parse_procargs(none) == procs.Invocation(("/opt/tool", "x"), {}), "nor then"
     assert procs.parse_procargs(None) is None and procs.parse_procargs(b"\1") is None
+
+
+@pytest.mark.parametrize("length", range(12, 20))
+def test_an_empty_first_argument_moves_nothing(length: int) -> None:
+    """The path's fill is one NUL to eight, and an empty argument is one more: whatever the
+    path's length, it is the argument's own."""
+    path = b"/opt/bin/".ljust(length, b"x")
+    found = procs.parse_procargs(_procargs([b"", b"-c", b"x"], [b"TMPDIR=/t", b"A=b"], path=path))
+    assert found == procs.Invocation(("", "-c", "x"), {"TMPDIR": "/t", "A": "b"})
+
+
+def test_a_program_that_renamed_itself_keeps_its_variables() -> None:
+    """Node's ``process.title`` writes the name over the arguments, and NULs over what is left of
+    them: more empty words than there were arguments, and the variables after them as they were."""
+    argv = [b"/opt/homebrew/bin/node", b"/w/node_modules/.bin/next", b"start"]
+    region = b"next-server (v15.1.0)".ljust(sum(len(word) + 1 for word in argv) - 1, b"\0")
+    told = _procargs(argv, [b"TMPDIR=/t", b"EMPTY=", b"A=b"], b"ptr_munge=\0")
+    found = procs.parse_procargs(told.replace(b"\0".join(argv), region))
+    assert found is not None and found.argv == ("next-server (v15.1.0)", "", "")
+    assert found.env == {"TMPDIR": "/t", "EMPTY": "", "A": "b"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows is not read")
+def test_a_child_started_with_an_empty_name_is_read_as_it_was_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Python's posix_spawn refuses an empty name, and from 3.13 Popen goes by it on Linux. This is
+    # subprocess's own documented switch back to fork and exec, which take one.
+    monkeypatch.setattr(subprocess, "_USE_POSIX_SPAWN", False)
+    env = {"PATH": "/usr/bin:/bin", "TMPDIR": "/real one"}
+    code = "import sys; print('up', flush=True); sys.stdin.read()"
+    with subprocess.Popen(
+        ["", "-c", code, "a b"],
+        executable=sys.executable,
+        env=env | {"PYTHONHOME": sys.base_prefix},  # with no name, Python cannot find its library
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as child:
+        assert child.stdout is not None and child.stdout.readline() == b"up\n"
+        found = procs.invocation(child.pid)
+    assert found is not None and found.argv == ("", "-c", code, "a b")
+    assert {name: found.env.get(name) for name in env} == env
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows is not read")

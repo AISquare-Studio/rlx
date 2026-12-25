@@ -35,7 +35,7 @@ from datetime import UTC, datetime, timedelta
 from functools import wraps
 from pathlib import Path
 from types import EllipsisType
-from typing import Any, Concatenate, Literal, NamedTuple, ParamSpec, Protocol, TypeVar
+from typing import Any, Concatenate, Final, Literal, NamedTuple, ParamSpec, Protocol, TypeVar
 
 from aisquare.core import paths
 from aisquare.core import program as prog
@@ -1523,6 +1523,24 @@ CREATE TABLE IF NOT EXISTS account_rank (
 # recorded Codex rows before the column (review r28 of #113, m1). One neither names keeps
 # NULL, which reads as the default agent's, only where the store never recorded another.
 _SCHEMA_V50 = ""
+# v51: what an agent did with its own memory (MS1, #179): a row each time a session opened or
+# wrote one of the facts its agent keeps on disk (Claude Code's auto-memory), read by the Stop
+# hook off the transcript bytes it reads for usage anyway. Local, shown by `rlx metrics memory`
+# and shared with nobody: the opt-in usage share names its tables and this is none of them. No
+# foreign key, as the usage tables have none: a purge deletes by ``project_id``.
+_SCHEMA_V51 = """
+CREATE TABLE IF NOT EXISTS memory_use (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    fact          TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    session_id    TEXT NOT NULL,
+    project_id    TEXT NOT NULL,
+    role          TEXT,
+    account_slot  INTEGER,
+    at            TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS memory_use_fact ON memory_use (fact, at);
+"""
 # Ordered migrations; index i upgrades the db from user_version i to i+1.
 _MIGRATIONS = (
     _SCHEMA_V1,
@@ -1575,6 +1593,7 @@ _MIGRATIONS = (
     _SCHEMA_V48,
     _SCHEMA_V49,
     _SCHEMA_V50,
+    _SCHEMA_V51,
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 
@@ -1679,6 +1698,7 @@ _PRODUCTS: dict[int, _Products] = {
     47: _Products(columns=(("claude_usage", "windows", "TEXT"),)),
     48: _Products(("account_rank",)),
     49: _Products(columns=(("usage_session", "agent", "TEXT"),)),
+    50: _Products(("memory_use", "memory_use_fact")),
 }
 
 _PROJECT_COLUMNS = (
@@ -1901,6 +1921,11 @@ class ContextStore(Protocol):
     ) -> TeamTask | None: ...
     def task_by_number(self, project_id: str, number: int) -> TeamTask | None: ...
     def task_numbers(self, project_id: str) -> dict[str, int]: ...
+    def tasks_acted_on(
+        self, project_id: str, session_id: str, *, since: datetime, names: Collection[str] = ()
+    ) -> set[str]: ...
+    def checking(self, session_id: str) -> list[str]: ...
+    def note_checking(self, session_id: str, task_id: str) -> None: ...
     def team_tasks(
         self, project_id: str, *, status: TaskStatus | None = None
     ) -> list[TeamTask]: ...
@@ -1948,7 +1973,9 @@ class ContextStore(Protocol):
         previous_state: str | None,
         metric_counts: tuple[int, int, int] | None = None,
         more_turns: Sequence[TurnUsage] = (),
+        memory: Sequence[MemoryUse] = (),
     ) -> bool: ...
+    def memory_uses(self) -> list[MemoryUse]: ...
     def session_usages(
         self,
         *,
@@ -1962,6 +1989,7 @@ class ContextStore(Protocol):
     ) -> list[UsageTurnRow]: ...
     def session_runs(self, session_id: str | None = None) -> dict[str, SessionRuns]: ...
     def usage_transcripts(self) -> dict[str, str]: ...
+    def usage_files_read(self, names: Collection[str]) -> set[str]: ...
     def fleet_activity(
         self, since: datetime, until: datetime
     ) -> tuple[list[tuple[datetime, str, str | None]], list[tuple[datetime, str | None]]]: ...
@@ -2000,6 +2028,9 @@ class ContextStore(Protocol):
         self, writes: Sequence[tuple[TeamEvent, str, dict[str, Any]]]
     ) -> list[TeamEvent]: ...
     def add_team_event(self, event: TeamEvent) -> TeamEvent: ...
+    def fold_team_event(
+        self, seq: int, *, text: str, created_at: datetime, meta: dict[str, object]
+    ) -> bool: ...
     def add_brief(
         self, brief_id: str, project_id: str, data: str, created_at: datetime, event: TeamEvent
     ) -> tuple[int, TeamEvent]: ...
@@ -2082,8 +2113,11 @@ class ContextStore(Protocol):
     def set_project_nickname(self, project_id: str, nickname: str | None) -> ProjectInfo: ...
     def codenames_in_use(self) -> set[str]: ...
     def upsert_fleet_agent(self, agent: FleetAgent) -> FleetAgent: ...
-    def upsert_fleet_agent_unless_stopped(
-        self, agent: FleetAgent, replaces: str
+    def bring_back_fleet_agent(
+        self, agent: FleetAgent, *, unless_stopped: str | None = None
+    ) -> FleetAgent | None: ...
+    def fleet_copy_running_as(
+        self, project_id: str, label: str, session_id: str | None, *, but: str | None = None
     ) -> FleetAgent | None: ...
     def mark_prompted(
         self, session_id: str, at: datetime, *, agent_id: str | None = None
@@ -2191,7 +2225,9 @@ class ContextStore(Protocol):
         paused: bool = False,
     ) -> FleetAgent | None: ...
     def mark_fleet_agent_stopped(self, agent_id: str) -> FleetAgent: ...
-    def mark_fleet_agent_paused(self, agent_id: str) -> FleetAgent | None: ...
+    def mark_fleet_agent_paused(
+        self, agent_id: str, *, over_a_stop: bool = False
+    ) -> FleetAgent | None: ...
     def forget_fleet_agent_server_start(self, agent_id: str, started: datetime) -> bool: ...
     def record_fleet_agent_branch(self, agent_id: str, branch: str | None) -> None: ...
     # The Claude account registry (v15, #145): the arrangement of the slots.
@@ -2404,6 +2440,13 @@ def _maybe_dt(value: str | None) -> datetime | None:
 #: when no session does (``services.team``'s task writes): what ``fleet_activity`` gives a
 #: task marked done there without ``--as`` (tester-42b on #42).
 LAUNCH_AGENT_META = "launch_agent"
+
+#: The ``team_meta`` prefix of a retired assignment's record (:meth:`SqliteStore.
+#: retire_fleet_assignments`), one per row, ``<prefix><row id>`` → ``{"task", "at"}``: the
+#: task a live row was spawned for when its closing took it off the row. rlx reads it before
+#: it brings back an agent a signal ended (``services.revive``, PK1): never one whose task
+#: is done, however the task was closed.
+FLEET_RETIRED_META = "fleet:retired:"
 
 _SESSION_USAGE_COLUMNS = (
     "session_id, project_id, transcript_path, state, usage, turns, total_tokens, weighted, "
@@ -3221,6 +3264,7 @@ class SqliteStore:
                 "metric",
                 "usage_turn",
                 "usage_session",
+                "memory_use",
                 "brief",
             ):
                 if table in removed:
@@ -4620,6 +4664,7 @@ class SqliteStore:
         previous_state: str | None,
         metric_counts: tuple[int, int, int] | None = None,
         more_turns: Sequence[TurnUsage] = (),
+        memory: Sequence[MemoryUse] = (),
     ) -> bool:
         """Write a scan's result as ONE transaction; ``False`` when another writer won.
 
@@ -4631,7 +4676,8 @@ class SqliteStore:
         calls) fill the CI test bed's columns on the ``metric`` row the turn closed: the
         transcript is the evidence those columns were waiting for. ``more_turns`` are
         the further turn rows of a scan that read several (the sweep's), written with
-        ``turn``.
+        ``turn``. ``memory`` is what the same bytes say of the agent's own memory, in the same
+        transaction: counted once, as the usage is.
 
         The account, repository and agent the session ran in are written once known and never
         unset: a later record that does not know them leaves what an earlier one did.
@@ -4699,11 +4745,22 @@ class SqliteStore:
                         "WHERE trace_id = ?",
                         (*metric_counts, row.trace_id),
                     )
+            self._conn.executemany(
+                f"INSERT INTO memory_use ({_MEMORY_USE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(*use[:-1], use.at.isoformat()) for use in memory],
+            )
             self._conn.commit()
         except BaseException:
             self._conn.rollback()
             raise
         return True
+
+    def memory_uses(self) -> list[MemoryUse]:
+        """Every recorded use of a fact, oldest first."""
+        rows = self._conn.execute(
+            f"SELECT {_MEMORY_USE_COLUMNS} FROM memory_use ORDER BY at, id"
+        ).fetchall()
+        return [MemoryUse(**{**dict(row), "at": datetime.fromisoformat(row["at"])}) for row in rows]
 
     def session_usages(
         self,
@@ -4788,7 +4845,9 @@ class SqliteStore:
 
         A row's session is its own column, else the one its launch bound (``fleet-session:``),
         as :meth:`fleet_agent_for_session` reads it; and the one it has left since for another
-        (a ``/clear`` after the move), which :data:`FLEET_HELD` keeps."""
+        (a ``/clear`` after the move), which :data:`FLEET_HELD` keeps. Not the one a fresh
+        hand-over only took the claims of, which its launch spec names
+        (``LaunchSpec.took_over``): that process never ran it."""
         owned = (
             "COALESCE(session_id, (SELECT value FROM team_meta "
             "WHERE key = 'fleet-session:' || fleet_agent.id))"
@@ -4805,11 +4864,16 @@ class SqliteStore:
             params = (session_id, len(FLEET_HELD) + 1, f"{FLEET_HELD}{session_id}")
         found: dict[str, list[SessionRun]] = {}
         for row in self._conn.execute(
-            f"SELECT {owned} AS owned, account_slot, created_at, agent FROM fleet_agent "
-            f"WHERE {which} UNION ALL "
-            "SELECT substr(held.key, ?), ran.account_slot, ran.created_at, ran.agent "
+            "SELECT owned, account_slot, created_at, agent FROM ("
+            f"SELECT {owned} AS owned, account_slot, created_at, agent, launch_spec "
+            f"FROM fleet_agent WHERE {which} UNION ALL "
+            "SELECT substr(held.key, ?), ran.account_slot, ran.created_at, ran.agent, "
+            "ran.launch_spec "
             "FROM team_meta AS held JOIN fleet_agent AS ran ON ran.id = held.value "
-            f"WHERE {held}",
+            f"WHERE {held}) "
+            # As the spec is written (compact JSON): a quote inside an argument is escaped there,
+            # so only the field itself reads so, and no spec is parsed to ask.
+            "WHERE instr(COALESCE(launch_spec, ''), '\"took_over\":\"' || owned || '\"') = 0",
             params,
         ).fetchall():
             found.setdefault(str(row["owned"]), []).append(
@@ -4959,6 +5023,21 @@ class SqliteStore:
             "WHERE transcript_path IS NOT NULL"
         ).fetchall()
         return {row["transcript_path"]: row["session_id"] for row in rows}
+
+    def usage_files_read(self, names: Collection[str]) -> set[str]:
+        """Which of the transcript file ``names`` a session row was counted from: the files its
+        scan state has read (``usage_tally.Tally.offsets``), its subagents' among them, and its
+        own transcript's. By name, as a home may be reached by another path since."""
+        wanted = set(names)
+        read: set[str] = set()
+        if not wanted:
+            return read
+        for row in self._conn.execute("SELECT transcript_path, state FROM usage_session"):
+            files = [row["transcript_path"]] if row["transcript_path"] else []
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                files += json.loads(row["state"])["offsets"]
+            read |= wanted.intersection(Path(file).name for file in files)
+        return read
 
     def unattributed_usage(self, limit: int = 5_000) -> list[SessionUsage]:
         """Sessions whose repository was never noted (recorded before it was), or whose account
@@ -5462,6 +5541,21 @@ class SqliteStore:
         self._commit()
         return event.model_copy(update={"seq": cursor.lastrowid})
 
+    def fold_team_event(
+        self, seq: int, *, text: str, created_at: datetime, meta: dict[str, object]
+    ) -> bool:
+        """Rewrite event ``seq``'s text, time and details in place: one agent's repeated
+        network failures folded into its one line, with a count (NR1,
+        ``team.hook_stop_failure``). Its seq stays, so a reader already past it (a cursor, the
+        gateway's spool) is not handed it again; its time is the newest failure's, which the
+        fleet's failed-turn read compares with the session's last hook. Whether it was there."""
+        cursor = self._conn.execute(
+            "UPDATE team_event SET text = ?, created_at = ?, meta = ? WHERE seq = ?",
+            (text, created_at.astimezone(UTC).isoformat(), json.dumps(meta, sort_keys=True), seq),
+        )
+        self._commit()
+        return cursor.rowcount == 1
+
     def get_event(self, event_id: str) -> TeamEvent | None:
         """One event by exact id — the write path's post-commit read-back."""
         row = self._conn.execute(
@@ -5597,6 +5691,58 @@ class SqliteStore:
             ),
         ).fetchall()
         return [_row_to_event(row) for row in rows]
+
+    def tasks_acted_on(
+        self, project_id: str, session_id: str, *, since: datetime, names: Collection[str] = ()
+    ) -> set[str]:
+        """The tasks ``session_id`` has written of on ``project_id``'s board since ``since``:
+        claimed, sent to review, verified, reopened or noted on. Reopening a task clears its
+        claim, so the claims alone no longer name whose work came back.
+
+        With ``names`` (its label, its session's id), also the tasks of the lines sent to one
+        of them since then: what it was told to look at (MS1 round 2). A tester never claims
+        the task it checks. Never a role's word: a note to every coder on a task makes it no
+        one coder's.
+
+        And the tasks those lines name in their text (:func:`task_numbers_named`), linked or
+        not: 132 of the 182 notes to a tester on rlx's own board named its task only so
+        (``Manager to tester-nr1b (#153): …``), and ``fleet tell`` files a line with no task
+        (MS1 round 3). A task named in passing only adds its lines."""
+        to = sorted({name.strip().lower() for name in names if name.strip()})
+        addressed = f"lower(trim(to_role, char(9, 10, 13, 32))) IN ({', '.join('?' * len(to))})"
+        rows = self._conn.execute(
+            "SELECT DISTINCT task_id FROM team_event "
+            "WHERE project_id = ? AND created_at >= ? AND task_id IS NOT NULL "
+            f"AND (session_id = ?{f' OR {addressed}' if to else ''})",
+            (project_id, since.isoformat(), session_id, *to),
+        ).fetchall()
+        acted = {row["task_id"] for row in rows}
+        if not to:
+            return acted
+        texts = self._conn.execute(
+            f"SELECT text FROM team_event WHERE project_id = ? AND created_at >= ? AND {addressed}",
+            (project_id, since.isoformat(), *to),
+        ).fetchall()
+        named = set().union(*(task_numbers_named(row["text"] or "") for row in texts))
+        if named:
+            acted |= {task for task, n in self.task_numbers(project_id).items() if n in named}
+        return acted
+
+    def checking(self, session_id: str) -> list[str]:
+        """The tasks ``task next`` handed ``session_id`` to check, unclaimed, oldest first
+        (:data:`CHECKING`); none for a value that will not read."""
+        raw = self.get_meta(f"{CHECKING}{session_id}")
+        try:
+            tasks = json.loads(raw) if raw else []
+        except ValueError:
+            return []
+        return [task for task in tasks if isinstance(task, str)] if isinstance(tasks, list) else []
+
+    def note_checking(self, session_id: str, task_id: str) -> None:
+        """Record that ``task next`` handed ``session_id`` the task ``task_id`` to check
+        (:data:`CHECKING`): the latest :data:`_CHECKING_KEPT` of them."""
+        kept = [task for task in self.checking(session_id) if task != task_id]
+        self.set_meta(f"{CHECKING}{session_id}", json.dumps([*kept, task_id][-_CHECKING_KEPT:]))
 
     def recent_events(
         self,
@@ -5846,29 +5992,73 @@ class SqliteStore:
         :meth:`mark_first_prompt_unsent`), so an upsert of a row read before its
         ``UserPromptSubmit`` cannot put an ``acked`` message back to ``pending``.
         """
-        stored = self._upsert_fleet_agent(agent, None)
+        stored = self._upsert_fleet_agent(agent)
         assert stored is not None  # nothing guards it
         return stored
 
-    def upsert_fleet_agent_unless_stopped(
-        self, agent: FleetAgent, replaces: str
+    def bring_back_fleet_agent(
+        self, agent: FleetAgent, *, unless_stopped: str | None = None
     ) -> FleetAgent | None:
-        """:meth:`upsert_fleet_agent` for the row that brings ``replaces`` back: nothing is
-        written, and ``None`` returned, when that row is recorded stopped by then. One
-        statement, so an owner's ``fleet stop`` that lands at any point before the new row
-        exists wins (last delta review of #274, m3). A paused row (``paused_at``) is stopped
-        and still the resume's to bring back; the stop that ends its pause clears the mark."""
-        return self._upsert_fleet_agent(agent, replaces)
+        """:meth:`upsert_fleet_agent` for a row that brings an agent back (a restart, a
+        switch, a resume): nothing is written, and ``None`` returned, when a live row already
+        holds its label in the project, or its session under any label in any project
+        (:meth:`fleet_copy_running_as` names it). Two restarts of one agent at once each
+        started a copy on the one conversation, the second as ``merge-2`` (#1014). Never an
+        ``IntegrityError`` for the label, which a new agent's row is renamed on.
+
+        Nor when the row ``unless_stopped`` is recorded stopped by then, so an owner's ``fleet
+        stop`` that lands at any point before the new row exists wins (last delta review of
+        #274, m3). A paused row (``paused_at``) is stopped and still the resume's to bring
+        back; the stop that ends its pause clears the mark. One statement for all of it."""
+        clause, holding = self._holds_label_or_session(
+            agent.project_id, agent.label, agent.session_id, agent.id
+        )
+        guard = f"WHERE NOT EXISTS (SELECT 1 FROM fleet_agent WHERE {clause}) "
+        if unless_stopped is None:
+            return self._upsert_fleet_agent(agent, guard, holding)
+        guard += (
+            "AND NOT EXISTS (SELECT 1 FROM fleet_agent "
+            "WHERE id = ? AND ended_by = 'stopped' AND paused_at IS NULL) "
+        )
+        return self._upsert_fleet_agent(agent, guard, (*holding, unless_stopped))
+
+    @staticmethod
+    def _holds_label_or_session(
+        project_id: str, label: str, session_id: str | None, but: str | None
+    ) -> tuple[str, tuple[str | None, ...]]:
+        """The condition a live row other than ``but`` meets when it holds ``label`` in
+        ``project_id``, or ``session_id`` anywhere (its own column, else the session its
+        launch bound, as :meth:`_bound_fleet_agent` reads it), and its parameters. The one
+        rule :meth:`bring_back_fleet_agent` refuses by and :meth:`fleet_copy_running_as`
+        answers by."""
+        return (
+            "ended_at IS NULL AND id IS NOT ? AND ((project_id = ? AND label = ?) "
+            "OR COALESCE(session_id, (SELECT value FROM team_meta "
+            "WHERE key = 'fleet-session:' || fleet_agent.id)) = ?)",
+            (but, project_id, label, session_id),
+        )
+
+    def fleet_copy_running_as(
+        self, project_id: str, label: str, session_id: str | None, *, but: str | None = None
+    ) -> FleetAgent | None:
+        """The live row that holds ``label`` in ``project_id``, else the newest live one on
+        ``session_id``, under any label and in any project; never the row ``but``. ``None``
+        when there is none, so nothing stops an agent of that label and session from being
+        brought back (:meth:`bring_back_fleet_agent`)."""
+        clause, holding = self._holds_label_or_session(project_id, label, session_id, but)
+        row = self._conn.execute(
+            f"SELECT {self._fleet_agent_read} FROM fleet_agent WHERE {clause} "
+            "ORDER BY (project_id = ? AND label = ?) DESC, created_at DESC, id DESC LIMIT 1",
+            (*holding, project_id, label),
+        ).fetchone()
+        return self._bound_fleet_agent(row) if row is not None else None
 
     def _upsert_fleet_agent(
-        self, agent: FleetAgent, unless_stopped: str | None
+        self,
+        agent: FleetAgent,
+        guard: str = "WHERE true ",  # INSERT … SELECT … ON CONFLICT needs a WHERE to parse
+        guarded_by: tuple[str | None, ...] = (),
     ) -> FleetAgent | None:
-        guard = (
-            "WHERE NOT EXISTS (SELECT 1 FROM fleet_agent "
-            "WHERE id = ? AND ended_by = 'stopped' AND paused_at IS NULL) "
-            if unless_stopped is not None
-            else "WHERE true "  # INSERT … SELECT … ON CONFLICT needs a WHERE to parse
-        )
         # A row with no session of its own takes the one its launch bound already
         # (`fleet-session:<id>`): its agent may start before the spawn records it, and the
         # column is then what `land_fleet_session` would have made it (SMOKE11, 5B).
@@ -5915,7 +6105,7 @@ class SqliteStore:
                 agent.first_prompt,
                 agent.first_prompt_at.isoformat() if agent.first_prompt_at else None,
                 agent.paused_at.isoformat() if agent.paused_at else None,
-                *((unless_stopped,) if unless_stopped is not None else ()),
+                *guarded_by,
             ),
         )
         self._commit()
@@ -6928,15 +7118,19 @@ class SqliteStore:
         :meth:`_bound_fleet_agent` reads it, and moves into the column.
 
         The session it leaves is recorded as the row's (:data:`FLEET_HELD`), for the board
-        to name it as the agent once no row is recorded against it (#140).
+        to name it as the agent once no row is recorded against it (#140). One a fresh
+        hand-over goes BACK to, resumed in its own pane, it runs from now on: its spec stops
+        saying that it never did (``LaunchSpec.took_over``, :meth:`session_runs`).
         """
+        took = f'"took_over":"{session_id}"' if previous != session_id else ""
         try:
             cursor = self._conn.execute(
-                "UPDATE fleet_agent SET session_id = ? "
+                "UPDATE fleet_agent SET session_id = ?, "
+                "launch_spec = replace(launch_spec, ?, '\"took_over\":null') "
                 "WHERE id = ? AND ended_at IS NULL AND COALESCE(session_id, "
                 "(SELECT value FROM team_meta WHERE key = 'fleet-session:' || fleet_agent.id)) "
                 "IS ?",
-                (session_id, agent_id, previous),
+                (session_id, took, agent_id, previous),
             )
             if cursor.rowcount != 1:
                 self._rollback()
@@ -6990,10 +7184,26 @@ class SqliteStore:
         row still says what it was spawned for (review of #135, second round,
         finding 7). The agent info line shows no task at all since #267: the
         label is the tie there.
+
+        Each row it takes the task off keeps a record of it (:data:`FLEET_RETIRED_META`), in
+        the same write: a row that names no task reads as one spawned for none, and rlx
+        brought back an agent a signal ended after its task was done through the board (PK1).
         """
+        rows = [
+            str(row[0])
+            for row in self._conn.execute(
+                "SELECT id FROM fleet_agent WHERE task_id = ? AND ended_at IS NULL", (task_id,)
+            ).fetchall()
+        ]
         cursor = self._conn.execute(
             "UPDATE fleet_agent SET task_id = NULL WHERE task_id = ? AND ended_at IS NULL",
             (task_id,),
+        )
+        record = json.dumps({"task": task_id, "at": _now_iso()})
+        self._conn.executemany(
+            "INSERT INTO team_meta (key, value) VALUES (?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [(f"{FLEET_RETIRED_META}{row}", record) for row in rows],
         )
         self._commit()
         return cursor.rowcount
@@ -7174,14 +7384,20 @@ class SqliteStore:
             raise KeyError(agent_id)
         return agent
 
-    def mark_fleet_agent_paused(self, agent_id: str) -> FleetAgent | None:
+    def mark_fleet_agent_paused(
+        self, agent_id: str, *, over_a_stop: bool = False
+    ) -> FleetAgent | None:
         """Record an ENDED row as paused (``services.fleet.pause_agent``): one a listing
         recorded as died while the pause's ``/exit`` took it down. ``stopped`` with
         ``paused_at``, as a pause writes it (v42). Never over a stop, which is the owner's
-        word, nor on a live row; ``None`` when nothing was written."""
+        word, nor on a live row; ``None`` when nothing was written.
+
+        ``over_a_stop``: the stop was rlx's own quit of every agent, which brings each one back
+        (``services.quit_choices``), so a *Resume agents* finds this one too."""
+        stops = "" if over_a_stop else " AND (ended_by IS NULL OR ended_by = 'died')"
         cursor = self._conn.execute(
             "UPDATE fleet_agent SET ended_by = 'stopped', paused_at = ? "
-            "WHERE id = ? AND ended_at IS NOT NULL AND (ended_by IS NULL OR ended_by = 'died')",
+            f"WHERE id = ? AND ended_at IS NOT NULL{stops}",
             (_now_iso(), agent_id),
         )
         self._conn.commit()
@@ -7681,12 +7897,25 @@ def _event_values(event: TeamEvent) -> tuple[object, ...]:
 
 
 _SESSION_META_KINDS: tuple[str, ...] = (
-    "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held"
+    "nudge", "unbriefed", "compact", "compact-refused", "compact-armed", "fleet-held",
+    "net-wait", "checking",
 )  # fmt: skip
 """The ``team_meta`` keys kept per session as ``<kind>:<session id>``: the manager's nudge
 debounce, the solo session's not-yet-briefed mark (#346), the quiet compaction's mark,
-its newest refusal and its latest arm (P1 WS-4), and the fleet row a session was before
-the row moved on (:data:`FLEET_HELD`)."""
+its newest refusal and its latest arm (P1 WS-4), the fleet row a session was before
+the row moved on (:data:`FLEET_HELD`), its turn that failed on the network (NR1,
+``team.NET_WAIT``), and the tasks it was handed to check (:data:`CHECKING`)."""
+
+CHECKING = "checking:"
+"""The ``team_meta`` key ``checking:<session id>``: the tasks ``task next --status review``
+handed that session without a claim, as a JSON list (MS1 round 2). A tester or a reviewer never
+claims what it checks, so its ``relevant`` board read nothing of the task until it wrote on it
+itself: the coder's new head and the reviewer's FAIL went by unseen. It goes with the session
+(:data:`_SESSION_META_KINDS`)."""
+
+_CHECKING_KEPT = 8
+"""How many of a session's :data:`CHECKING` tasks are kept: one is its own, and a pool tester
+goes through a few in a session."""
 
 FLEET_HELD = "fleet-held:"
 """The ``team_meta`` key ``fleet-held:<session id>``: the id of the fleet row that session was
@@ -7734,17 +7963,21 @@ session they run (``core.agent_sessions``, keyed by launch id and by row id) and
 alias (``session-alias:<provisional id>``)."""
 
 _FLEET_META: tuple[str, ...] = (
+    "autostop-woken:",
+    "fleet-left:",
     "first-prompt:",
     "fleet-session:",
     "fleet-stopped:",
     "launch-refused:",
 )
 """The ``team_meta`` keys kept per fleet row as ``<prefix><agent id>``: what a spawn's first
-message was given as (``services.fleet.FIRST_PROMPT_META``), the row's session binding, the
-mark the stop that ended the row took (``services.fleet._end_store_ended``) and the reason of
-the launch record's refusal its board was last told (``services.fleet._say_refused``). They
-go with the row (:func:`_fleet_meta_terms`): nothing else expires a ``first-prompt:``,
-``fleet-stopped:`` or ``launch-refused:`` key."""
+message was given as (``services.fleet.FIRST_PROMPT_META``), that the row is an auto-stopped
+agent's, woken (``services.fleet.AUTO_WOKEN``), the commit its worktree was left on
+(``services.fleet.LEFT_ON``), the row's session binding, the mark the stop that ended the row
+took (``services.fleet._end_store_ended``) and the reason of the launch record's refusal its
+board was last told (``services.fleet._say_refused``). They go with the row
+(:func:`_fleet_meta_terms`): nothing else expires an ``autostop-woken:``, ``fleet-left:``,
+``first-prompt:``, ``fleet-stopped:`` or ``launch-refused:`` key."""
 
 _PROJECT_META: tuple[str, ...] = ("signal/{}/*", "nudge-owed:{}", "broker-refused:{}:*")
 """The ``team_meta`` keys kept per project, as GLOBs of its id: its signals, the nudge a board
@@ -7814,15 +8047,67 @@ class GroupSettings(NamedTuple):
     """Live agents across the group's members and parent; ``0`` is no cap."""
 
 
+_MEMORY_USE_COLUMNS = "fact, kind, session_id, project_id, role, account_slot, at"
+
+
+class MemoryUse(NamedTuple):
+    """One time a session opened or wrote a fact of its agent's own memory (``memory_use``)."""
+
+    fact: str
+    """The fact's file."""
+    kind: str
+    """``open`` or ``edit`` (``core.usage.MemoryKind``)."""
+    session_id: str
+    project_id: str
+    """The project the SESSION ran in; whose memory it is, the file's path says."""
+    role: str | None
+    account_slot: int | None
+    at: datetime
+
+
 class Relevance(NamedTuple):
     """What a ``relevant`` board context keeps (P1 WS-2, #279): events on these tasks,
-    events addressed to these names (a role or a label, any case), and decisions unless
-    ``decisions`` is off: what a ``none`` agent's turn end asks for, the notes addressed to
-    it and nothing else (sync #365)."""
+    events addressed to these names (a role, a label or a session's id, any case), and
+    decisions unless ``decisions`` is off: what a ``none`` agent's turn end asks for, the
+    notes addressed to it and nothing else (sync #365).
+
+    And what is about the agent with nothing on the row to say so (MS1, #179, measured on
+    29,000 delivered lines): a text that names one of ``labels`` as a word, or one of the
+    tasks ``numbers`` (``#12``, ``task 12``), which is how agents write of each other's work;
+    and, with ``to_all``, a note to nobody in particular from a manager, the captain, a
+    person or rlx itself: how a manager says what everyone must do."""
 
     task_ids: tuple[str, ...] = ()
     names: tuple[str, ...] = ()
     decisions: bool = True
+    labels: tuple[str, ...] = ()
+    numbers: tuple[int, ...] = ()
+    to_all: bool = False
+    adds_while_open: bool = False
+    """A task added for one of ``names`` (a role) only while that task is open: in an
+    assigned coder's start, four of five updates were adds of tasks long done (MS1 round 2).
+    Its own task's add is a line on its task, and stays."""
+
+
+#: How a text names a task by its number, ``#12`` and ``task 12``: what comes before the number
+#: and the character after it, as GLOB pieces matched in the text padded with a space at each
+#: end and lower-cased (SQLite's ``lower``: ASCII letters only), so its ends are edges.
+_NUMBER_SPELLINGS: Final = (("#", "[^0-9]"), ("task ", "[^0-9]"))
+
+#: :data:`_NUMBER_SPELLINGS` as one pattern, for a text read here and not in the query. No
+#: number of a task begins with 0, so ``#012`` names none, as the GLOB for ``#12`` finds none.
+_NUMBER_NAMED = re.compile(r"(?:#|task )([1-9][0-9]*)(?![0-9])", re.ASCII | re.IGNORECASE)
+
+
+def task_numbers_named(text: str) -> set[int]:
+    """The task numbers ``text`` names: exactly those whose :data:`_NUMBER_SPELLINGS` the
+    relevant query's GLOB finds in it (:func:`_relevant_clause`)."""
+    return {int(found[1]) for found in _NUMBER_NAMED.finditer(text)}
+
+
+def _glob_text(text: str) -> str:
+    """``text`` as a GLOB pattern that matches it alone: a label may hold any character."""
+    return re.sub(r"[*?\[]", lambda found: f"[{found[0]}]", text)
 
 
 def _relevant_clause(relevant: Relevance | None) -> tuple[str, list[str]]:
@@ -7837,8 +8122,28 @@ def _relevant_clause(relevant: Relevance | None) -> tuple[str, list[str]]:
         terms.append(f"task_id IN ({', '.join('?' * len(relevant.task_ids))})")
         params += relevant.task_ids
     if relevant.names:
-        terms.append(f"lower(to_role) IN ({', '.join('?' * len(relevant.names))})")
+        # Trimmed as the names are: a line to "coder-1 " is coder-1's.
+        to = "lower(trim(to_role, char(9, 10, 13, 32)))"
+        named = f"{to} IN ({', '.join('?' * len(relevant.names))})"
+        if relevant.adds_while_open:
+            named = (
+                f"({named} AND (kind <> 'task_added' OR task_id IN (SELECT id FROM team_task "
+                "WHERE status IN ('todo', 'doing', 'review', 'blocked'))))"
+            )
+        terms.append(named)
         params += [name.strip().lower() for name in relevant.names]
+    if relevant.to_all:
+        terms.append(
+            "(kind IN ('note', 'question') AND COALESCE(to_role, '') = '' AND (session_id IS NULL "
+            "OR session_id IN (SELECT id FROM team_session "
+            "WHERE role GLOB 'manager*' OR role = 'captain')))"
+        )
+    spelt = [f"[^a-z0-9_-]{_glob_text(label.lower())}[^a-z0-9_-]" for label in relevant.labels]
+    for number in relevant.numbers:
+        spelt += [f"{before}{number}{after}" for before, after in _NUMBER_SPELLINGS]
+    for pattern in spelt:
+        terms.append("' ' || lower(text) || ' ' GLOB ?")  # padded: the text's ends are edges
+        params.append(f"*{pattern}*")
     if not terms:
         return "AND 0 ", []  # keeps nothing: no task, no name, no decisions
     return f"AND ({' OR '.join(terms)}) ", params

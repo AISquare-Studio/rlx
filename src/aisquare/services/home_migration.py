@@ -1366,14 +1366,19 @@ def _resume_agent(agent: PausedAgent, line: str) -> str:
     from aisquare.services import fleet as fleet_service
 
     project = _project(agent.project_id)
-    receipt = fleet_service.restart(
-        project,
-        agent.label,
-        agent_id=agent.agent_id,
-        spawned_by="user",
-        verb="resume",
-        first_line=line,
-    )
+    try:
+        receipt = fleet_service.restart(
+            project,
+            agent.label,
+            agent_id=agent.agent_id,
+            spawned_by="user",
+            verb="resume",
+            first_line=line,
+        )
+    except fleet_service.AlreadyBack as back:
+        if back.live.label != agent.label:
+            raise
+        return back.live.id  # another hand resumed it first: it is back
     return receipt.started.id
 
 
@@ -1703,7 +1708,7 @@ def resume_line(pause: Pause, agent: PausedAgent) -> str:
     whether its step was cut (:attr:`PausedAgent.cut`), and what it was waiting on when it was
     (:attr:`PausedAgent.waiting_on`): never "Nothing was cut" for one paused at a question or a
     draft, which nobody answered and nobody sent."""
-    check = "check it (re-read `aisquare board` and `git status`) and redo it if it did not"
+    check = f"check it (re-read `{prog.word()} board` and `git status`) and redo it if it did not"
     if agent.waiting_on == "question":
         return (
             f"You are {agent.label}: rlx paused you at {pause.at}, in the middle of a step, to "
@@ -1724,7 +1729,7 @@ def resume_line(pause: Pause, agent: PausedAgent) -> str:
         return (
             f"You are {agent.label}: rlx paused you at {pause.at}, in the middle of a step, to "
             "move its home, and has resumed your session after the move. That step may not "
-            "have finished: check it (re-read `aisquare board` and `git status`) and redo it "
+            f"have finished: check it (re-read `{prog.word()} board` and `git status`) and redo it "
             "if it did not, then carry on where you left off."
         )
     return (
@@ -3189,7 +3194,8 @@ def cache_size() -> int:
     """How many bytes this home's cache holds (``paths.cache_dir``): regenerable, so the move
     offers to drop it (the owner's brief, must-handle 5). Links are not followed."""
     total = 0
-    for directory, _dirs, files in os.walk(paths.cache_dir()):
+    for directory, dirs, files in os.walk(paths.cache_dir()):
+        dirs[:] = paths.own_folders(directory, dirs)
         for name in files:
             with contextlib.suppress(OSError):
                 total += os.lstat(os.path.join(directory, name)).st_size

@@ -38,7 +38,7 @@ import os
 import stat
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypeVar
@@ -548,6 +548,22 @@ def lists_a_link_or_junction(entry: os.DirEntry[str]) -> bool:
     it: ``DirEntry.is_symlink`` says a junction is none, so a walk that left out what it says
     went into one (JF2). Read as :func:`lists_a_folder_of_its_own` reads it."""
     return entry.is_symlink() or _lists_a_junction(entry)
+
+
+def own_folders(folder: str | Path, names: Iterable[str]) -> list[str]:
+    """The folders ``os.walk`` lists in ``folder`` (``names``) that it may go into: none that is a
+    link. ``followlinks=False`` goes into no symbolic link, but into a Windows junction, which
+    ``islink`` says is none. A workspace's packages are linked by junctions there, often in a
+    circle, and a walk that followed them went round until the path was too long (JF3)."""
+    kept = []
+    for name in names:
+        try:
+            linked = is_link_or_junction(os.lstat(os.path.join(folder, name)))
+        except OSError:
+            linked = False  # the walk finds out for itself
+        if not linked:
+            kept.append(name)
+    return kept
 
 
 def _lists_a_junction(entry: os.DirEntry[str]) -> bool:
@@ -1064,6 +1080,33 @@ def star_state_path() -> Path:
     return aisquare_home() / "star.json"
 
 
+def share_dir() -> Path:
+    """*Your week*'s folder (``services.share``): when rlx may point it out (``share.json``), the
+    last picture copied, and the folder its own agent works in. Kept on this machine alone."""
+    return aisquare_home() / "share"
+
+
+YOUR_WEEK = "your-week"
+
+
+def your_week_dir() -> Path:
+    """Where the agent of *Make it your own* works: a project of its own, holding the figures it
+    was given and what it made (``services.share.maker``)."""
+    return share_dir() / YOUR_WEEK
+
+
+def in_your_week(cwd: Path | None) -> bool:
+    """Whether ``cwd`` is :func:`your_week_dir`: the session there is that agent's. Asked of every
+    folder a project is resolved for, so by its name first: the home's disk is asked of none
+    other."""
+    if cwd is None or cwd.name != YOUR_WEEK:
+        return False
+    try:
+        return cwd.resolve() == your_week_dir().resolve()
+    except (OSError, RuntimeError):
+        return False
+
+
 def remote_state_path() -> Path:
     """``remote.json`` — the Remote Control server's token, password, switches and devices."""
     return _in_layout(("remote", "remote.json"), ("remote.json",))
@@ -1499,6 +1542,12 @@ def active_ping_lock_path() -> Path:
     return _in_layout(("run", "locks", "active-ping.lock"), ("active-ping.lock",))
 
 
+def quit_choices_lock_path() -> Path:
+    """The lock one stop, restart or return of every agent at a time holds
+    (``services.quit_choices``)."""
+    return _in_layout(("run", "locks", "quit-choices.lock"), ("quit-choices.lock",))
+
+
 def broker_dir(home: Path) -> Path:
     """The launches' broker folders under the home ``home``, as a sandbox's launch names it
     (``services.store_broker``): ``broker`` in either layout."""
@@ -1532,6 +1581,7 @@ MOVES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("usage-sweep.lock", ("run", "locks", "usage-sweep.lock")),
     ("usage-share.lock", ("run", "locks", "usage-share.lock")),
     ("active-ping.lock", ("run", "locks", "active-ping.lock")),
+    ("quit-choices.lock", ("run", "locks", "quit-choices.lock")),
     ("remote.json", ("remote", "remote.json")),
     ("remote-audit.log", ("remote", "audit.log")),
     ("remote-dist", ("remote", "dist")),

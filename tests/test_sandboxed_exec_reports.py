@@ -167,6 +167,8 @@ def test_exec_in_a_sandbox_asks_its_broker_to_seal_the_report_it_saved(
 @pytest.mark.parametrize(
     ("answer", "why"),
     [
+        ({"code": 1, "stdout": "", "stderr": "rlx: it holds a link\n"}, "it holds a link"),
+        # A broker an older rlx started answers so for as long as its launch lives:
         ({"code": 1, "stdout": "", "stderr": "aisquare: it holds a link\n"}, "it holds a link"),
         ({"code": 2, "stdout": "", "stderr": ""}, "refused"),
         (
@@ -174,7 +176,7 @@ def test_exec_in_a_sandbox_asks_its_broker_to_seal_the_report_it_saved(
             "this agent's broker is gone",
         ),
     ],
-    ids=["refused", "refused-silently", "unavailable"],
+    ids=["refused", "refused-by-an-older-broker", "refused-silently", "unavailable"],
 )
 def test_a_report_the_broker_would_not_seal_is_said_and_the_commands_status_stands(
     answer: object, why: str, repo: Path, launch: Path, monkeypatch: pytest.MonkeyPatch
@@ -192,7 +194,7 @@ def test_a_report_the_broker_would_not_seal_is_said_and_the_commands_status_stan
     assert code == 3, "the command's own status"
     [saved] = (launch / store_broker.REPORTS).iterdir()
     assert (
-        f"asq: report {saved.name} is not sealed ({why}); it cannot back `brief evidence`" in shown
+        f"rlx: report {saved.name} is not sealed ({why}); it cannot back `brief evidence`" in shown
     )
 
 

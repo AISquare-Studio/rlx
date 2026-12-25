@@ -33,8 +33,13 @@ from typing import Any, TypeVar
 
 import pytest
 
-from aisquare.core import agents, personas, selfcli
+from aisquare.core import agents, kill_guard, personas, selfcli
 from aisquare.core.agent_adapters import get_adapter
+from aisquare.core.agent_adapters.claude_code import (
+    KILL_GUARD_MATCHER,
+    KILL_GUARD_MODULE,
+    KILL_GUARD_TIMEOUT_SECONDS,
+)
 from aisquare.core.agent_adapters.types import screen_of
 from aisquare.core.config import (
     FLEET_DENY_TOOLS,
@@ -43,10 +48,11 @@ from aisquare.core.config import (
     load_config,
     save_config,
 )
+from aisquare.core.kill_guard import DENY_RULES
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import FleetAgent, ProjectInfo, TeamSession
-from aisquare.services import fleet, team
+from aisquare.services import fleet, revive, team
 from tests.conftest import _PRIVATE_FLEETS
 
 AGENT = "claude-code"
@@ -65,12 +71,22 @@ QUIET_ENV = {
 HEARD = "native fixture heard you"
 #: What it answers once a tool's result comes back.
 DONE = "native fixture done"
+QUOTA = (
+    "You've reached your monthly usage limit for this billing cycle. Your quota will be "
+    "refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: "
+    "https://www.kimi.com/membership/subscription?tab=quota"
+)
+"""Kimi's monthly quota's words, as its API's 429 says them (``[[quota]]``)."""
 #: What Claude Code's ``/compact`` asks the model for (2.1.318), and the stub's answer.
 COMPACTING = "<summary>"
 SUMMARY = "<summary>native fixture summary of the conversation</summary>"
 #: A directive in a prompt: ``[[bash <command>]]``, ``[[write <path> <text>]]``,
 #: ``[[hold]]`` (the turn waits until the test releases it), ``[[stall]]`` (its first words
-#: stream, the rest wait the same), ``[[fail]]`` (an API error).
+#: stream, the rest wait the same), ``[[fail]]`` (an API error), ``[[agent <verb> <rest>]]``
+#: (a subagent, its ``Agent`` call's prompt the directive ``[[<verb> <rest>]]``: Kimi Code's
+#: tool, #111), ``[[ask <question>]]`` (an ``AskUserQuestion`` of it, two options) and
+#: ``[[call <tool> <its arguments, a JSON object with no brackets>]]`` (any tool, as an agent
+#: other than Claude Code names its arguments: Kimi Code's ``Write`` takes ``path``).
 DIRECTIVE = re.compile(r"\[\[(\w+)(?: ([^\]]*))?\]\]")
 
 pytestmark = pytest.mark.skipif(
@@ -232,10 +248,24 @@ class Stub(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _Messages)
         self.turns: list[Turn] = []
         self.side: list[dict[str, Any]] = []
+        self.scripted: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+        """The tool calls (each its name and its arguments), one after the other, that answer a
+        prompt saying these words, where a directive in the prompt would change what is being
+        tested: the words themselves."""
+        self.going: list[tuple[str, dict[str, Any]]] = []
+        """What is left of them in the turn being answered."""
         self.gate = threading.Semaphore(0)
         self.holding = threading.Event()
         self.lock = threading.Lock()
         self.thread = threading.Thread(target=self.serve_forever, daemon=True)
+        self.script: Callable[[Turn], str | None] | None = None
+        """A model's reading of a prompt that carries no directive: the directive it answers
+        with (``[[bash …]]``), or ``None`` for its plain words. Not asked of a tool's result."""
+        self.gets: list[str] = []
+        """Every path asked with a ``GET``, in order. Not ``asked``: the Kimi suite's
+        ``KimiService`` keeps the configs it is asked for there when a test gives it one."""
+        self.refuse_next = threading.Event()
+        """Set: the next main-loop request is refused with Kimi's quota 429 (``[[quota]]``)."""
 
     @property
     def url(self) -> str:
@@ -281,6 +311,8 @@ class _Messages(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
+        with self.server.lock:
+            self.server.gets.append(self.path.split("?", 1)[0])
         self._send(404, b"{}")
 
     def do_POST(self) -> None:
@@ -307,7 +339,19 @@ class _Messages(BaseHTTPRequestHandler):
         # The newest directive: a prompt after a failed turn rides in one user message with
         # the failed one's, and one after an interrupted tool with its refused result.
         found = DIRECTIVE.findall(turn.said)
+        if self.server.refuse_next.is_set():
+            self.server.refuse_next.clear()
+            found = [("quota", "")]
+        elif not found and not turn.tool_results and self.server.script is not None:
+            found = DIRECTIVE.findall(self.server.script(turn) or "")
         verb, rest = found[-1] if found else ("", "")
+        if not turn.tool_results:
+            calls = (one for words, one in self.server.scripted.items() if words in turn.said)
+            self.server.going = list(next(calls, []))
+        if self.server.going:
+            tool_, arguments_ = self.server.going.pop(0)
+            self._reply(body, model, tool_reply(model, tool_, arguments_), "")
+            return
         if turn.tool_results and not found:
             self._reply(body, model, text_reply(model, DONE), DONE)
             return
@@ -316,11 +360,30 @@ class _Messages(BaseHTTPRequestHandler):
         elif verb == "write":
             path_, _, text = rest.partition(" ")
             reply = tool_reply(model, "Write", {"file_path": path_, "content": text + "\n"})
+        elif verb == "agent":  # `[[agent bash echo x]]`: a subagent told `[[bash echo x]]`
+            inner, _, words = rest.partition(" ")
+            reply = tool_reply(
+                model, "Agent", {"prompt": f"[[{inner} {words}]]", "description": "native fixture"}
+            )
+        elif verb == "ask":
+            options = [{"label": "Yes", "description": "go on"}, {"label": "No", "description": ""}]
+            asked = {"question": rest, "header": "Fixture", "options": options}
+            reply = tool_reply(model, "AskUserQuestion", {"questions": [asked]})
+        elif verb == "call":  # `[[call Write {"path": "/w/x", "content": "hi"}]]`
+            tool, _, arguments = rest.partition(" ")
+            reply = tool_reply(model, tool, json.loads(arguments or "{}"))
         elif verb == "mcp":  # `[[mcp <rlx's tool> <its arguments, as JSON>]]`
             tool, _, arguments = rest.partition(" ")
             reply = tool_reply(model, f"mcp__aisquare__{tool}", json.loads(arguments or "{}"))
         elif verb == "stall":
             self._stall(model)
+            return
+        elif verb == "quota":  # Kimi's monthly quota, as its API answers it: a 429 of its type
+            error = {
+                "type": "error",
+                "error": {"type": "exceeded_current_quota_error", "message": QUOTA},
+            }
+            self._send(429, json.dumps(error).encode())
             return
         elif verb == "fail":
             error = {
@@ -769,6 +832,20 @@ def until_result(native: Native, words: str, seconds: float = 40) -> Turn:
     return native.until(answered, seconds, f"the result of {words!r}")
 
 
+def until_results(native: Native, words: str, many: int, seconds: float = 60) -> list[str]:
+    """The results of the ``many`` calls (``Stub.scripted``) the prompt ``words`` was answered
+    with, in their order."""
+    asked = native.heard(words, seconds)
+
+    def answered() -> list[str] | None:
+        with native.stub.lock:
+            later = native.stub.turns[native.stub.turns.index(asked) + 1 :]
+        results = [result for turn in later for result in turn.tool_results]
+        return results[:many] if len(results) >= many else None
+
+    return native.until(answered, seconds, f"{many} results of {words!r}")
+
+
 # --- the folder-trust dialog ----------------------------------------------------------------
 
 
@@ -1002,8 +1079,18 @@ def test_real_claude_code_launch_argv_env_and_settings_for_the_default_role(nati
     assert f"--permission-mode {role.permission_mode} " in args, args
     assert f"--session-id {row.session_id} " in args, args
     assert f"--name {row.label} " in args, args
-    assert f"--disallowedTools={' '.join(sorted(FLEET_DENY_TOOLS))} " in args, args
-    assert '--settings {"skillListingMaxDescChars": 1}' in args, args
+    # PK1: the role's deny set and the rules against killing by name or pattern, one token;
+    # and one ``--settings``, the skill listing's size beside rlx's kill guard hook.
+    denied = sorted({*FLEET_DENY_TOOLS, *DENY_RULES})
+    assert f"--disallowedTools={' '.join(denied)} " in args, args
+    assert args.count("--settings ") == 1, args
+    settings, _ = json.JSONDecoder().raw_decode(args, args.index("--settings ") + 11)
+    [guard] = settings.pop("hooks")["PreToolUse"]
+    assert settings == {"skillListingMaxDescChars": 1}, settings
+    [hook] = guard.pop("hooks")
+    assert guard == {"matcher": KILL_GUARD_MATCHER}, guard
+    assert hook["command"].endswith(f"-m {KILL_GUARD_MODULE} --pid-env CLAUDE_PID"), hook
+    assert hook["timeout"] == KILL_GUARD_TIMEOUT_SECONDS, hook
     assert args.endswith(" -- launch [[bash printenv]]"), "the first message, on its argv"
     assert env["AISQUARE_ROLE"] == "coder"
     assert env["AISQUARE_FLEET_AGENT"] == row.id
@@ -1069,6 +1156,102 @@ def test_real_claude_code_launch_with_a_model_pin_extra_args_and_a_persona(nativ
     session = native.until(lambda: native.session(receipt.agent.session_id), 20, "the session")
     assert session.persona == "skeptic"
     assert session.model == "claude-sonnet-4-5"
+
+
+def _claude_pid(native: Native, pane: str) -> int:
+    """The pid of the pane's Claude Code process."""
+    for pid in native.pane_pids(pane):
+        args = subprocess.run(
+            ["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True, text=True
+        ).stdout.split()
+        if args and Path(args[0]).name in ("claude", "claude.exe"):
+            return pid
+    raise AssertionError(f"no claude process in pane {pane}")
+
+
+def _group_below(root: int) -> tuple[int, bool]:
+    """``root``'s process group, and whether every process in it runs below ``root`` (or is
+    it): a group the agent may kill whole."""
+    table = subprocess.run(
+        ["ps", "-A", "-o", "pid=,ppid=,pgid="], capture_output=True, text=True, check=True
+    ).stdout
+    rows = [tuple(int(part) for part in line.split()) for line in table.splitlines()]
+    parents = {pid: ppid for pid, ppid, _ in rows}
+    group = next(pgid for pid, _, pgid in rows if pid == root)
+
+    def below(pid: int) -> bool:
+        seen: set[int] = set()
+        while pid > 1 and pid not in seen:
+            if pid == root:
+                return True
+            seen.add(pid)
+            pid = parents.get(pid, 0)
+        return False
+
+    return group, all(below(pid) for pid, _, pgid in rows if pgid == group)
+
+
+@pytest.mark.parametrize("quit_with", ["ctrl-c twice", "/exit"])
+def test_a_person_quitting_real_claude_code_is_never_read_as_killed(
+    native: Native, quit_with: str
+) -> None:
+    """PK1: rlx brings back an agent a signal from outside ended, by its exit status. A person
+    quitting Claude Code at its prompt must never read as one: the status the fleet records
+    for the ways a person quits is not a killed one, so rlx leaves the agent down."""
+    receipt = native.spawn()
+    pane = receipt.agent.pane_id
+    native.ready(pane)
+    if quit_with == "/exit":
+        native.type(pane, "/exit")
+    else:
+        native.srv.send_keys(pane, "C-c")
+        time.sleep(0.5)
+        native.srv.send_keys(pane, "C-c")
+
+    def ended() -> FleetAgent | None:
+        fleet.list_agents(native.project)  # a listing records the death
+        row = native.row(receipt.agent.id)
+        return row if row.ended_at is not None else None
+
+    row = native.until(ended, 30, f"the agent's end after {quit_with}", pane)
+    print(f"PK1 evidence: {quit_with} -> exit_status={row.exit_status} ended_by={row.ended_by}")
+    assert not revive.killed_by_signal(row.exit_status), (quit_with, row.exit_status)
+
+
+@options(allow=("Bash(kill:*)",))
+def test_real_claude_code_runs_rlxs_kill_guard_before_a_shell_command(native: Native) -> None:
+    """PK1: the hook in the launch's own settings runs before Claude Code's Bash tool. A kill
+    by pattern never reaches the program (a stand-in here, which would leave a mark), and the
+    reason reaches the model and the transcript. A kill of a group of the agent's own
+    processes is let through: the agent's pid reaches the hook."""
+    stand_in = native.outside / "bin" / "pkill"
+    stand_in.parent.mkdir()
+    ran = native.outside / "the-stand-in-ran"
+    stand_in.write_text(f"#!/bin/sh\ntouch {ran}\n", encoding="utf-8")
+    stand_in.chmod(0o755)
+    receipt = native.spawn(prompt=f"guarded [[bash sh -c '{stand_in} -f native-fixture-none']]")
+    pane = receipt.agent.pane_id
+    [result] = until_result(native, "guarded").tool_results
+    assert kill_guard.SAFE_WAY in result, result
+    assert "rlx refused pkill" in result, result
+    assert not ran.exists(), "the stand-in never ran"
+    session = native.until(lambda: native.session(receipt.agent.session_id), 20, "the session")
+    transcript = Path(str(session.transcript_path))
+    native.until(
+        lambda: transcript.exists() and kill_guard.SAFE_WAY in transcript.read_text("utf-8"),
+        20,
+        "the reason in the transcript",
+        pane,
+    )
+
+    native.ready(pane)
+    group, own = _group_below(_claude_pid(native, pane))
+    native.type(pane, f"own-group [[bash kill -0 -- -{group}]]")
+    [result] = until_result(native, "own-group").tool_results
+    if own:
+        assert kill_guard.SAFE_WAY not in result, result
+    else:  # a launch that leaves a process above Claude Code in its group: not its to kill
+        assert kill_guard.SAFE_WAY in result, result
 
 
 @options(allow=("Bash(printenv)",))

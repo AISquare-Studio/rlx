@@ -90,6 +90,10 @@ narrowing their environment would be change without a reason:
   * ``core/clipboard.py::write`` — the platform's clipboard tool (``pbcopy``,
     ``clip.exe``, ``wl-copy``, ``xclip``, ``xsel``), handed a copy's text on
     stdin. No model.
+  * ``core/clipboard.py::_run_picture`` — the same for a picture (``osascript``,
+    PowerShell, ``wl-copy``, ``xclip``): the share card's PNG. No model.
+  * ``core/folders.py::_run_show`` — ``open -R``, ``explorer /select`` or ``xdg-open``:
+    the file manager on a picture the person saved. No model.
   * ``core/clipboard.py::_ask`` — ``tmux show-environment SSH_CONNECTION`` in the
     user's own tmux, and ``ps`` for this process's ancestors: whether the session
     is remote. Strings, no model.
@@ -504,6 +508,13 @@ SEAMS: dict[str, Seam] = {
         "detached `rlx power-saver on` or `off` (PS1); aisquare's own command (#34)",
         strips_identity=True,
     ),
+    "aisquare/core/netcheck.py::_run_flush": Seam(
+        EXCLUDED,
+        "Flush DNS (NR1): the OS's own DNS flush (`osascript`'s password prompt over "
+        "`dscacheutil` and `killall -HUP mDNSResponder` on macOS, `ipconfig /flushdns` on "
+        "Windows), which a person runs from the app or the menu bar; never a model process",
+        strips_identity=True,
+    ),
     "aisquare/services/service_login.py::_service_manager": Seam(
         EXCLUDED,
         "`launchctl`, `systemctl --user`, `loginctl` and `busctl`: the rlx service's login item "
@@ -549,6 +560,12 @@ SEAMS: dict[str, Seam] = {
     "aisquare/core/clipboard.py::write": Seam(
         EXCLUDED, "the platform's clipboard tool, handed a copy's text on stdin; no model"
     ),
+    "aisquare/core/clipboard.py::_run_picture": Seam(
+        EXCLUDED, "the platform's clipboard tool, handed the share card's picture; no model"
+    ),
+    "aisquare/core/folders.py::_run_show": Seam(
+        EXCLUDED, "the platform's file manager, shown a picture the person saved; no model"
+    ),
     "aisquare/core/clipboard.py::_ask": Seam(
         EXCLUDED, "`tmux show-environment` and `ps`, asking whether the session is remote"
     ),
@@ -571,6 +588,12 @@ SEAMS: dict[str, Seam] = {
         EXCLUDED,
         "`ps -E -p <pid>` on macOS and the BSDs: one asq's AISQUARE_HOME and HOME, whether it "
         "runs on this home (#21). No model",
+    ),
+    "aisquare/core/kill_guard.py::_process_groups": Seam(
+        EXCLUDED,
+        "`ps -A -o pid=,ppid=,pgid=`: which processes are in the group an agent asks to kill, "
+        "for rlx's kill guard (PK1), which lets an agent signal only a group of its own. A "
+        "listing, no model",
     ),
     "aisquare/core/process_table.py::ps_text": Seam(
         EXCLUDED,

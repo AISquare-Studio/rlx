@@ -259,6 +259,7 @@ from aisquare.core.tmux_control import (
     StampUnknown,
     sent_stamp,
 )
+from aisquare.core.version import PRODUCT_NAME
 from aisquare.services import delivery
 from aisquare.services import fleet as fleet_service
 
@@ -271,6 +272,10 @@ NOTICE = Style(dim=True, italic=True)
 
 NO_PANE = "(no agent selected)"
 PANE_GONE = "(pane gone)"
+STOPPED_FROM_ELSEWHERE = (
+    f"{PRODUCT_NAME} is stopping or restarting every agent, from the menu bar or another window."
+)
+"""Why a pane went while another process runs that, where ``%17: (pane gone)`` says nothing."""
 TMUX_UNAVAILABLE = "(tmux unavailable)"
 INPUT_UNCONFIRMED = "(input not confirmed)"
 """The notice when tmux never said what ran of input the control client died with
@@ -1849,7 +1854,13 @@ class TerminalPane(Widget, can_focus=True):
         A hidden pane is not captured, so the control client is told it left the
         screen: it is paused there, and sends nothing. Nor does it keep the rows it
         rendered (#42): shown again, its next frame renders them anew.
+
+        Nor the size it last sent: the same agent may be shown in another view meanwhile,
+        its own or its project's, whose pane is a few rows taller and sizes the window to
+        itself. Shown again at its old size, this one sent nothing, and the window kept the
+        other's rows (NM1).
         """
+        self._synced = None
         self._interrupt_gesture()
         if self.text_selection is not None:
             self._clear_own_selection()
@@ -2026,8 +2037,15 @@ class TerminalPane(Widget, can_focus=True):
         if stale:
             self._clear_own_selection()
         if self.scrollback == 0 and (changed or self.frames == 1):
+            # Off the pane's whole screen, not the rows shown: the bar this read puts up
+            # takes rows from the widget, which then shows the pane's last rows until the
+            # debounced resize, without the line at its top. Read there, the bar went, the
+            # widget grew back, the next frame put the bar up again, and polled at 50 ms the
+            # resize, put off at each turn, never came.
             reads = self.suspended_screen
-            self._screen_suspended = bool(reads is not None and not facts.dead and reads(lines))
+            self._screen_suspended = bool(
+                reads is not None and not facts.dead and reads(capture.lines)
+            )
             self._say_suspended()
         self._repaint_rows(dirty)
         return bool(dirty)
@@ -2367,7 +2385,13 @@ class TerminalPane(Widget, can_focus=True):
             self.refresh()
         if toast and not self._reported_gone and self.pane_id is not None:
             self._reported_gone = True
-            if not (notice == PANE_GONE and self._replaced_by_restart()):
+            if notice == PANE_GONE and (self._replaced_by_restart() or self._quit_stops_it()):
+                pass  # said by what stops it
+            elif notice == PANE_GONE and self._stopped_from_elsewhere():
+                self.notify(
+                    f"{self.label or 'This agent'} stopped: {STOPPED_FROM_ELSEWHERE}", markup=False
+                )
+            else:
                 self.notify(f"{self.pane_id}: {notice}", severity="warning", markup=False)
         return changed
 
@@ -2395,6 +2419,22 @@ class TerminalPane(Widget, can_focus=True):
             return True
         ask = getattr(self.app, "restarting_pane", None)
         return bool(callable(ask) and ask(self.server, self.pane_id))
+
+    def _quit_stops_it(self) -> bool:
+        """Whether the *Quit…* menu's stop or restart of every agent is running: the pane going
+        is its doing, and its progress box and its toast say how it goes. ``%9: (pane gone)``
+        over that box was the first thing read at 80x24 (board 13259)."""
+        from aisquare.cli.ui import quit_menu  # it loads the fleet's quit: read once a pane goes
+
+        stops = (quit_menu.STOP_WORKER, quit_menu.RESTART_WORKER)
+        return any(w.name in stops and not w.is_finished for w in self.app.workers)
+
+    def _stopped_from_elsewhere(self) -> bool:
+        """Whether another process is stopping or restarting every agent: the menu bar, or rlx in
+        another window."""
+        from aisquare.cli.ui import quit_menu  # as :meth:`_quit_stops_it`
+
+        return quit_menu.another_works()
 
     def _repaint_rows(self, rows: set[int]) -> None:
         """Mark exactly ``rows`` dirty; Textual asks :meth:`render_line` for those alone.
