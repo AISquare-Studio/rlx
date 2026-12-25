@@ -38,6 +38,9 @@ PASSES = "as its caller says"
 """A step on the way: whose the text is was said before it, or it is nobody's."""
 RLXS = "nobody's"
 """rlx's own words, whoever pressed or ran what, or an agent's."""
+ON_A_TASK = "nobody's: it stands on the board"
+"""The words that go with a task as it is moved. Who reads it is woken by a line of rlx's own, and
+finds them on the board: they are no answer, and let no one do what a person decides."""
 
 
 class Door(NamedTuple):
@@ -72,6 +75,7 @@ RLX_TYPES: dict[str, Door] = {
     "cli/ui/terminal.py::TerminalPane._polled": Door(KEYS, "the app's terminal"),
     "services/remote_needs.py::_needs_send": Door(KEYS, "the phone's answer to a dialog"),
     "services/remote_server.py::live_writes.write_send_keys": Door(KEYS, "the phone's keys"),
+    "services/remote_actions.py::action_press_escape": Door(KEYS, "the phone's Escape"),
     # rlx's own words
     "services/fleet.py::_wake_at_its_prompt": Door(RLXS, "the wake"),
     "services/fleet.py::send_left_wake": Door(RLXS, "the wake, its Enter alone"),
@@ -95,7 +99,22 @@ RLX_TYPES: dict[str, Door] = {
         RLXS, "a finding of the doctor's, which they pressed Ask manager for"
     ),
     "services/captain/actions.py::_wololo": Door(RLXS, "the task the captain moved to it"),
+    "services/captain/actions.py::_press": Door(RLXS, "the captain's one key at a dialog"),
+    "services/fleet.py::PlacedPane.press": Door(RLXS, "a dialog's own key: no text"),
+    "services/fleet.py::PlacedPane.erase": Door(RLXS, "Backspace, over what was not sent"),
+    # with a task that is moved
+    "cli/task.py::done": Door(ON_A_TASK, "`task done --note`"),
+    "cli/task.py::review": Door(ON_A_TASK, "`task review --note`"),
+    "cli/task.py::reopen": Door(ON_A_TASK, "`task reopen --reason`"),
+    "cli/task.py::block": Door(ON_A_TASK, "`task block --reason`"),
+    "services/captain/actions.py::_task": Door(ON_A_TASK, "the captain's, with a task it moves"),
+    "services/captain/actions.py::_undo": Door(ON_A_TASK, "the captain's, with one it reopens"),
+    "services/mcp_server.py::task_update.run": Door(ON_A_TASK, "an agent's, by its tool"),
+    "services/remote_server.py::live_writes.task_done": Door(ON_A_TASK, "the phone's"),
+    "services/team.py::reopen_task": Door(ON_A_TASK, "a reopen: the step itself"),
     # the steps between
+    "core/tmux.py::TmuxServer.send_literal": Door(PASSES, "what is typed, as bytes"),
+    "core/tmux_control.py::ControlClient.send_literal": Door(PASSES, "what is typed, as bytes"),
     "services/fleet.py::spawn": Door(PASSES, "an agent's first message"),
     "services/fleet.py::hand_off": Door(PASSES, "the one line a resumed fork starts with"),
     "services/fleet.py::tell": Door(PASSES, "a tell"),
@@ -128,12 +147,14 @@ TYPES = frozenset(
     {
         "paste", "send_literal", "type_line", "deliver_typed", "type_then_enter",
         "_queue_message", "queue_args", "write_prompt_file", "mark_origin", "_passed_on",
-        "add_note", "_file_note",
+        "add_note", "_file_note", "send_keys", "send_bytes",
+        "finish_task", "review_task", "reopen_task", "block_task",
     }
 )  # fmt: skip
-"""What puts words before an agent, at its prompt or on its board, or says of them that rlx did.
-A line of rlx's that is written without ``team.add_note`` answers nothing: ``note_came`` is not
-asked."""
+"""What puts words before an agent, at its prompt or on its board, or says of them that rlx did;
+the keys that answer a dialog; and what is written with a task that is moved, which its agent or its
+manager reads. A line of rlx's that is written without ``team.add_note`` answers nothing:
+``note_came`` is not asked."""
 TELLS = frozenset({"fleet.tell", "fleet_service.tell"})
 SAYS_THEIRS = frozenset({"persons_words", "words_at_a_shell", "_words_of"})
 ASKS = frozenset({"are_persons", "now_part_of"})
@@ -269,7 +290,7 @@ ITS_OWN: dict[str, dict[str, Own | str]] = {
         COMMAND: _kimi(True, "plugin_command"),
         SCHEDULE: _kimi(False, "cron_job"),
         MISSED: _kimi(False, "cron_missed"),
-        NOTICE: _kimi(True, "task"),  # read in its code, not measured: nothing is held against it
+        NOTICE: "its hook does not run: that turn has no row, and is nobody's",
         SESSION: "it has none",
         UNKNOWN: _kimi(True, "something_new"),
     },
@@ -290,13 +311,8 @@ def test_every_agent_program_has_a_line_for_every_way() -> None:
     assert set(ITS_OWN) == set(agent_adapters._ADAPTERS), "say how prompts come to a new agent"
     for agent, ways in ITS_OWN.items():
         assert tuple(ways) == WAYS, agent
-    kinds = {
-        record["origin"]["kind"]
-        for own in ITS_OWN["kimi"].values()
-        if isinstance(own, Own)
-        for record in own.records
-    }
-    assert kinds > kimi_transcript._NOTICES, "Kimi Code opens a turn on news that has no line"
+    news = {NOTICE: "task", SCHEDULE: "cron_job", MISSED: "cron_missed"}
+    assert set(news.values()) == kimi_transcript._NOTICES, "Kimi Code's news has a line each"
 
 
 @pytest.mark.parametrize(("agent", "way"), COMES)
@@ -315,7 +331,7 @@ def _theirs(agent: str, prompt: str, talk: Path | None) -> bool:
     adapter = agent_adapters.recorded_adapter(agent)
     assert adapter is not None and adapter.transcript_reader is not None
     ran = AT + timedelta(seconds=0.2)
-    said = adapter.transcript_reader.who_typed(talk, lambda text: text == prompt, ran, 0)
+    said = adapter.transcript_reader.who_typed(talk, ran, 0)
     return said.by_a_person is True
 
 
@@ -327,7 +343,7 @@ def test_what_a_running_turn_takes_in_starts_none(way: Any, tmp_path: Path) -> N
     writes(talk, taken_in(TEXT, way, AT))
     reader = agent_adapters.get_adapter("claude-code").transcript_reader
     assert reader is not None
-    assert reader.who_typed(talk, lambda text: text == TEXT, AT, 0) == Prompted(False, False)
+    assert reader.who_typed(talk, AT, 0) == Prompted(False, False, AT)
 
 
 @pytest.mark.parametrize(

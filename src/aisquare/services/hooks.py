@@ -1752,14 +1752,13 @@ def capture_prompt(
                 own = orchestrator.env_fleet_agent()
                 if own is not None:
                     # Whether a person wrote it, which its origin does not say (MM1).
-                    typed = start.origin == prompt_origin.HUMAN_TYPED
                     managers.prompt_came(
                         store,
                         session_id,
                         began,
+                        agent_id=own,
                         theirs=start.theirs,
-                        typed_at=own if typed else None,
-                        prompt=prompt or "",
+                        typed=start.origin == prompt_origin.HUMAN_TYPED,
                         transcript=transcript_path,
                     )
             project = active_project(store, cwd)

@@ -389,9 +389,7 @@ class FakeTranscript:
                     return True
         return False
 
-    def who_typed(
-        self, file: Path | None, said: Callable[[str], bool], at: datetime, size: int | None
-    ) -> Prompted:
+    def who_typed(self, file: Path | None, at: datetime, size: int | None) -> Prompted:
         return Prompted(True)  # it writes nothing of who did
 
     def reply_since(self, file: Path, since: datetime | None) -> str | None:
