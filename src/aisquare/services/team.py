@@ -3059,6 +3059,7 @@ def add_note(
         by_name = managers_service.by_name(store, board.id, to_role, writer)
         if by_name is not None:
             to_role, manager = by_name[0], manager or by_name[1]
+        to_role = managers_service.as_named(store, board.id, to_role)
         names_one = _addressed_to_manager(to_role) or managers_service.names_a_manager(
             store, board.id, to_role
         )

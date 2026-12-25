@@ -1131,6 +1131,7 @@ def wrap_up(
                     "agents": list(done.agents),
                     "open_tasks": done.tasks,
                     "waits": done.waits,
+                    "waits_for": done.waits_for,
                 }
             )
         )
@@ -1140,6 +1141,8 @@ def wrap_up(
     has = f"{done.tasks} open task{'' if done.tasks == 1 else 's'}"
     has += f", and running: {', '.join(done.agents)}" if done.agents else ", and no agent running"
     console.print(f"  it has {has}; it quits by itself once that is done", markup=False)
+    if not done.begun and done.waits_for is not None:
+        console.print(f"  it waits for {done.waits_for}", markup=False)
     if done.waits is not None:
         console.print(f"  ⚠ {done.waits}", markup=False)
     if done.own:

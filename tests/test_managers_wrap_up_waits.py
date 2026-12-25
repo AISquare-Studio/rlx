@@ -236,6 +236,32 @@ def test_where_the_hook_names_no_message_the_transcript_does(
             assert (_look(pair.docs) == "wrapped up") is over, said
 
 
+def test_a_message_not_read_at_its_stop_is_read_by_the_net(pair: Pair, tmp_path: Path) -> None:
+    """Not written yet at the Stop, with a task still open: read a moment later, it is no
+    question for good."""
+    path = tmp_path / "rollout.jsonl"
+    with store_session() as store:
+        for sql in (
+            "UPDATE fleet_agent SET agent = 'codex' WHERE session_id = ?",
+            f"UPDATE team_session SET agent = 'codex', transcript_path = '{path}' WHERE id = ?",
+        ):
+            store._conn.execute(sql, (pair.docs.session_id,))  # type: ignore[attr-defined]
+        store._conn.commit()  # type: ignore[attr-defined]
+    task, _ = team_service.add_task("a", session_ref=pair.docs.session_id)
+    _told(pair)
+    _prompted(pair.docs)
+    _read_up(pair.docs)
+    hooks.turn_stopped(pair.project.root, session_id=pair.docs.session_id, agent="codex")
+    _codex(path, "One is left.")
+    fleet_service.tend_managers()
+    team_service.finish_task(task.id, session_ref=pair.docs.session_id)
+    _prompted(pair.docs)
+    _codex(path, "Done.")
+    _read_up(pair.docs)
+    hooks.turn_stopped(pair.project.root, session_id=pair.docs.session_id, agent="codex")
+    assert _line(pair) == "wrapping up", "nothing holds it, and no question is open"
+
+
 # --- a turn that is not over -----------------------------------------------------------------
 
 
@@ -414,6 +440,18 @@ def test_a_question_to_all_managers_is_answered_by_any(pair: Pair) -> None:
     team_service.add_note("I do.", to_role="docs", session_ref=pair.manager.session_id)
     _ends(pair, pair.docs, "Done.")
     assert _look(pair.docs) == "wrapped up"
+
+
+@pytest.mark.parametrize("to", ["all managers", "all-managers", "its id"])
+def test_a_question_holds_it_however_the_other_is_named(to: str, pair: Pair) -> None:
+    _told(pair)
+    name = (pair.manager.session_id or "")[:8] if to == "its id" else to
+    team_service.add_note("Who keeps it?", to_role=name, session_ref=pair.docs.session_id)
+    _ends(pair, pair.docs, "Asked.")
+    assert _stays(pair) and "manager's answer" in _line(pair)
+    team_service.add_note("I do, all.", to_role="managers", session_ref=pair.manager.session_id)
+    _ends(pair, pair.docs, "Done.")
+    assert _look(pair.docs) == "wrapped up", "an answer to all of them answers it"
 
 
 # --- between the last look and the end -------------------------------------------------------
@@ -748,6 +786,27 @@ def test_it_stops_itself_last_when_its_person_asked_it(
     assert _events(pair, wrap_up.KIND) == [], "it was stopped, and wrapped up nothing"
 
 
+def test_its_own_stop_is_taken_up_by_the_net_or_forgotten(
+    pair: Pair, workers: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker that was to end it was cut off: the net starts another. Not hours later,
+    when docs may have been told to go on."""
+    _turn_of(pair.docs, "human:typed")
+    fleet_service.stop_manager(pair.project, "docs", actor=pair.docs.session_id or "")
+    workers.clear()
+    fleet_service.tend_managers()
+    assert workers == [], "the first has it in hand"
+    start = _now()
+    monkeypatch.setattr(wrap_up, "_now", lambda: start + timedelta(minutes=3))
+    fleet_service.tend_managers()
+    assert [argv[-2:] for argv in workers] == [["wrap-up", pair.docs.session_id]]
+    monkeypatch.setattr(wrap_up, "_now", lambda: start + timedelta(hours=1))
+    workers.clear()
+    fleet_service.tend_managers()
+    assert workers == [] and _look(pair.docs) == "it is not wrapping up"
+    assert pair.now()["docs"].ended_at is None
+
+
 @pytest.mark.parametrize("door", ["shell", "captain"])
 def test_a_stop_now_that_was_cut_off_is_finished_by_the_next(door: str, pair: Pair) -> None:
     fleet_service.stop(pair.project, "docs")
@@ -824,6 +883,23 @@ def test_the_board_says_it_as_the_last_look_found_it(pair: Pair) -> None:
     assert _stored(pair) == "coder-2, paused", "the net looks where no turn of its ends"
     fleet_service.carry_on(pair.project, "docs")
     assert _stored(pair) is None and _line(pair) == ""
+
+
+def test_told_again_it_says_what_it_waits_for(pair: Pair) -> None:
+    _told(pair)
+    _ends(pair, pair.docs, "Shall I drop it?")
+    code, said = _run(pair.project, pair.monkeypatch, "fleet", "wrap-up", "docs")
+    assert code == 0 and "wrapping up already" in said and "it waits for your answer" in said
+    code, said = _run(pair.project, pair.monkeypatch, "--json", "fleet", "wrap-up", "docs")
+    assert code == 0 and json.loads(said)["waits_for"] == "your answer"
+
+
+def test_one_that_crashed_waits_for_its_person(pair: Pair) -> None:
+    _told(pair)
+    _ends(pair, pair.docs, "Done.")
+    pair.tmux.die(pair.docs.pane_id, 137)
+    assert _look(pair.docs) == "kept: it waits for you to start it again"
+    assert _stored(pair) == "you to start it again"
 
 
 def test_what_an_agent_asks_a_person_comes_first(pair: Pair) -> None:

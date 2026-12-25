@@ -476,6 +476,13 @@ def by_name(
     return None
 
 
+def as_named(store: ContextStore, board_id: str, to_role: str | None) -> str | None:
+    """``to_role``, in the letters of the one of several managers it names in others."""
+    to = _word(to_role)
+    names = (board.name for board in store.board_managers(board_id))
+    return next((name for name in names if name.lower() == to), to_role)
+
+
 _SOMEONE_ELSE: Final = frozenset(
     {"all", "captain", "everyone", "human", "owner", "parent", "person", "user"}
 )

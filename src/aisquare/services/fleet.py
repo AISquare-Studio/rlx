@@ -15804,6 +15804,8 @@ class WrappingUp(NamedTuple):
     """Why it starts later than now (paused, at its limit), or ``None``."""
     own: str | None = None
     """What it means, for the manager that ran the command itself and is sent no note."""
+    waits_for: str | None = None
+    """What it waits for before it quits, in words that follow "waits for"."""
 
 
 class StoppedManager(NamedTuple):
@@ -15912,9 +15914,10 @@ def wrap_up(
         asked_by = managers.acting(store, _session_of(actor))
         agents = tuple(one.label for one in _running_agents(store, project, name))
         tasks = managers.open_tasks_in(store, project.id).get(name, 0)
+        waits_for = wrapping.waits_for(store, row) or None
     if asked_by is not None and asked_by.id == row.id:
         means = f"You are to {wrapping.what_it_means(name, row.session_id)}."
-        return WrappingUp(board, begun, agents, tasks, None, means)
+        return WrappingUp(board, begun, agents, tasks, None, means, waits_for)
     if begun:
         _team().add_note(
             f"A person tells you to wrap up: {wrapping.what_it_means(name)}.",
@@ -15924,7 +15927,7 @@ def wrap_up(
     waits = "it is paused: it wraps up once it is resumed" if row.ended_at is not None else None
     if waits is None and status_of(row).state == "limited":
         waits = "it is at its usage limit: it wraps up once that resets"
-    return WrappingUp(board, begun, agents, tasks, waits)
+    return WrappingUp(board, begun, agents, tasks, waits, waits_for=waits_for)
 
 
 def manager_that_asks(actor: str) -> str | None:
