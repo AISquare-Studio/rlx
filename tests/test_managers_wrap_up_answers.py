@@ -12,10 +12,12 @@ from typing import Any
 
 import pytest
 
+from aisquare.core import prompt_origin
 from aisquare.core.store import store_session
+from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgent
+from aisquare.services import delivery, hooks, managers, power_saver, remote_actions
 from aisquare.services import fleet as fleet_service
-from aisquare.services import hooks, managers, power_saver, remote_actions
 from aisquare.services import team as team_service
 from aisquare.services.captain import actions
 from aisquare.services.remote_server import live_writes
@@ -40,6 +42,7 @@ from tests.test_managers_fleet import (
     tmux,
 )
 from tests.test_managers_limits import _as
+from tests.test_managers_when_it_was_read import _a_while_ago, _is_next, _sends, _takes
 from tests.test_managers_whose_words import (
     NOTICE,
     _doctor,
@@ -333,6 +336,113 @@ def test_an_answer_is_not_lost_in_a_long_turn(pair: Pair) -> None:
         _submits(pair.docs, NOTICE, "notice", joins=True)
     _ends_its_turn(pair, "Dropped.")
     assert _look(pair.docs) == "wrapped up"
+
+
+# --- an answer that comes before the question is whole -------------------------------------------
+
+
+def _types_it(pair: Pair, row: FleetAgent) -> None:
+    _sends(row, "Drop it.")
+
+
+def _its_manager_types_it(pair: Pair, row: FleetAgent) -> None:
+    with prompt_origin.sent_by(prompt_origin.AGENT):
+        delivery.paste(TmuxServer("none"), row.pane_id, "Drop it.", agent="claude-code")
+    _sends(row, "Drop it.")
+
+
+@pytest.mark.parametrize("waited", [0, 90, 1785])
+@pytest.mark.parametrize(
+    ("label", "sends"),
+    [("docs", _types_it), ("coder-2", _types_it), ("coder-2", _its_manager_types_it)],
+)
+def test_an_answer_sent_while_it_still_writes_is_read_after_it(
+    label: str, sends: Callable[[Pair, FleetAgent], None], waited: int, pair: Pair
+) -> None:
+    """They read the question on its screen as it writes it, and answer. The answer waits for the
+    end of that turn, as long as that takes, and begins the next."""
+    pair.monkeypatch.setattr(TmuxServer, "paste", lambda *_: None)
+    line = YOURS if label == "docs" else ITS
+    _told(pair)
+    row = pair.now()[label]
+    _submits(row, NOTICE, "notice")
+    sends(pair, row)
+    _a_while_ago(row, timedelta(seconds=waited))
+    _ends_on(pair, label, ASKS)
+    assert _line(pair) == line, "it has not read it"
+    _is_next(row, "Drop it.")
+    _ends_on(pair, label, "Dropped.")
+    assert _look(pair.docs) == "wrapped up", _line(pair)
+
+
+@pytest.mark.parametrize("label", ["docs", "coder-2"])
+def test_what_it_had_read_as_it_asked_is_no_answer(label: str, pair: Pair) -> None:
+    line = YOURS if label == "docs" else ITS
+    _told(pair)
+    row = pair.now()[label]
+    _submits(row, NOTICE, "notice")
+    sent = _sends(row, "Look at chapter 4.")
+    _takes(row, "Look at chapter 4.", sent)
+    _ends_on(pair, label, ASKS)
+    _submits(row, NOTICE, "notice")
+    _ends_on(pair, label, "Noted.")
+    assert _stays(pair) and _line(pair) == line
+
+
+@pytest.mark.parametrize("agent", ["codex", "kimi"])
+def test_where_no_record_says_when_it_was_read_it_counts_from_its_hook(
+    agent: str, pair: Pair
+) -> None:
+    _told(pair)
+    with store_session() as store:
+        store._conn.execute(  # type: ignore[attr-defined]
+            "UPDATE team_session SET agent = ? WHERE id = ?", (agent, pair.docs.session_id)
+        )
+        store._conn.commit()  # type: ignore[attr-defined]
+    _submits(pair.docs, "Go on.")
+    _ends_on(pair, "docs", ASKS)
+    assert _stays(pair) and _line(pair) == YOURS
+    _submits(pair.docs, "Drop it.")
+    _ends_on(pair, "docs", "Dropped.")
+    assert _look(pair.docs) == "wrapped up"
+
+
+@pytest.mark.parametrize(
+    ("label", "who"), [("docs", "a person"), ("coder-2", "a person"), ("coder-2", "docs")]
+)
+def test_a_note_that_came_while_it_still_wrote_answers_it(label: str, who: str, pair: Pair) -> None:
+    """The end of the turn that asks hands it the note, and it goes on with that."""
+    _told(pair)
+    row = pair.now()[label]
+    _submits(row, NOTICE, "notice")
+    _answers_it(pair, who, label)
+    with _in_its_window(row):
+        goes_on = hooks.turn_stopped(row.cwd, session_id=row.session_id, last_message=ASKS)
+    assert goes_on is not None and "Yes, do." in goes_on.reason
+    _ends_on(pair, label, "Dropped.")
+    assert _look(pair.docs) == "wrapped up", _line(pair)
+
+
+def test_a_note_it_had_read_as_it_asked_is_no_answer(pair: Pair) -> None:
+    _told(pair)
+    _answers_it(pair, "a person", "docs")
+    _submits(pair.docs, NOTICE, "notice")
+    _read_up(pair.docs, state="working")
+    _ends_on(pair, "docs", ASKS)
+    _submits(pair.docs, NOTICE, "notice")
+    _ends_on(pair, "docs", "Noted.")
+    assert _stays(pair) and _line(pair) == YOURS
+
+
+def _ends_on(pair: Pair, label: str, last: str) -> None:
+    """``label``'s turn ends on ``last``, and where it is an agent's, docs ends one after it."""
+    row = pair.now()[label]
+    _read_up(row, state="working")
+    with _in_its_window(row):
+        hooks.turn_stopped(row.cwd, session_id=row.session_id, last_message=last)
+    pair.tmux.typed.clear()
+    if label != "docs":
+        _ends(pair, pair.docs, "Done.")
 
 
 # --- it outlives the conversation that asked it --------------------------------------------------

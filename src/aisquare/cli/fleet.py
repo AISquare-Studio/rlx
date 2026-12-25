@@ -1080,6 +1080,7 @@ def _stop_with_its_agents(target: ProjectInfo, label: str, *, actor: str, force:
                     "stopped": [_stop_json(receipt) for receipt in done.receipts],
                     "failed": [{"label": one, "detail": why} for one, why in done.failed],
                     "stops_next": label if done.itself_next else None,
+                    "kept": done.kept,
                 }
             )
         )
@@ -1093,7 +1094,13 @@ def _stop_with_its_agents(target: ProjectInfo, label: str, *, actor: str, force:
             console.print(f"✗ {one} was not stopped: {why}", markup=False)
         if done.itself_next:
             console.print(f"  {label} stops next, once this turn of its is over", markup=False)
-    if done.failed or any(receipt.release_failed for receipt in done.receipts):
+        if done.kept is not None:
+            console.print(f"✗ {done.kept}", markup=False)
+    if (
+        done.failed
+        or done.kept is not None
+        or any(receipt.release_failed for receipt in done.receipts)
+    ):
         raise typer.Exit(code=1)
 
 

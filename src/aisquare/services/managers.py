@@ -395,21 +395,56 @@ def _who_typed(session: TeamSession | None, came: Came, *, wait: bool = False) -
     return found
 
 
-def person_wrote_since(
-    store: ContextStore, session_id: str | None, since: datetime, *, or_may_have: bool = False
-) -> bool:
-    """Whether a person has written to ``session_id`` at its prompt since ``since``, as far as is
-    sure: at one of rlx's doors, or by its transcript's word (:func:`_who_typed`). With
-    ``or_may_have``, also where that cannot be told: for what a person takes back so."""
-    if session_id is None:
+def person_wrote_since(store: ContextStore, session_id: str | None, since: datetime) -> bool:
+    """Whether the agent of ``session_id`` has read since ``since`` what a person wrote at its
+    prompt, as far as is sure: at one of rlx's doors, or by its transcript's word
+    (:func:`_who_typed`). One sent before that and read after it counts, and one that still waits
+    does not yet."""
+    session = store.get_session(session_id) if session_id is not None else None
+    if session is None:
         return False
-    kept = (one for one in _prompts(store, session_id) if one.at > since)
-    came = [one for one in kept if one.whose in ("person", "typed")]
-    if any(one.whose == "person" for one in came):
-        return True
-    session = store.get_session(session_id) if came else None
-    said = (_who_typed(session, one).by_a_person for one in reversed(came))
-    return any(by or (or_may_have and by is None) for by in said)
+    for came in reversed(_prompts(store, session.id)):
+        if came.whose not in ("person", "typed"):
+            continue
+        found = _who_typed(session, came)
+        if found.is_unread:
+            continue
+        if (found.read_at or came.at) > since:
+            if came.whose == "person" or found.by_a_person:
+                return True
+        elif found.read_at is not None:
+            return False  # what was sent before it was read before it
+    return False
+
+
+def told_since(store: ContextStore, session_id: str | None, since: datetime) -> bool:
+    """Whether the agent of ``session_id`` has read since ``since`` what another agent told it (a
+    ``fleet tell``). A tell that a person's press had rlx write is recorded as theirs, and is
+    none."""
+    session = store.get_session(session_id) if session_id is not None else None
+    if session is None:
+        return False
+    tell = prompt_origin.compose_origin(prompt_origin.AGENT, prompt_origin.TELL)
+    for turn in store.turn_metrics(session_id=session.id, limit=_TURNS_READ):
+        if turn.origin != tell:
+            continue
+        found = _who_typed(session, Came(turn.started_at, "other"))
+        if not found.is_unread:  # the newest that it has read
+            return (found.read_at or turn.started_at) > since
+    return False
+
+
+def may_have_taken_back(store: ContextStore, session_id: str, said: datetime) -> bool:
+    """Whether a person has sent ``session_id`` a message since the one they sent at ``said``,
+    read or not, whatever it says; also where it cannot be told that a prompt is not theirs."""
+    session = store.get_session(session_id)
+    return any(
+        came.whose == "person"
+        or session is None
+        or _who_typed(session, came, wait=True).by_a_person is not False
+        for came in reversed(_prompts(store, session_id))
+        if came.at > said and came.whose in ("person", "typed")
+    )
 
 
 class Noted(NamedTuple):

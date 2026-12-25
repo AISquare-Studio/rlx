@@ -33,6 +33,7 @@ from tests.test_managers_fleet import (
     tmux,
 )
 from tests.test_managers_limits import _as
+from tests.test_managers_when_it_was_read import _sends
 from tests.test_managers_whose_words import NOTICE, _in_its_window, _submits, _talk
 from tests.test_managers_wrap_up import (
     _board,
@@ -196,6 +197,126 @@ def test_both_are_told_that_it_was_not_stopped(writes: Callable[[Pair], None], p
             pair.project.root, session_id=pair.docs.session_id, last_message="Stopping now."
         )
     assert goes_on is not None and "was not stopped" in goes_on.reason, "it reads it at once"
+
+
+def _types_it(pair: Pair) -> None:
+    """It waits for docs' turn, which runs the command."""
+    _sends(pair.docs, "No, wait.")
+
+
+def _just_typed_it(pair: Pair) -> None:
+    """Claude Code has not written it down yet."""
+    _sends(pair.docs, "No, wait.", written=False)
+
+
+def _notes_it(pair: Pair) -> None:
+    code, said = _as(pair, "a person", "note", "No, wait.", "--to", "docs")
+    assert code == 0, said
+
+
+def _tells_it(pair: Pair) -> None:
+    """docs is busy: rlx files the words."""
+    pair.tmux.output_at[pair.docs.pane_id] = _now()
+    code, said = _as(pair, "a person", "fleet", "tell", "docs", "No, wait.")
+    assert code == 0 and "typed" not in said, said
+
+
+THEY_WRITE = pytest.mark.parametrize("writes", [_types_it, _just_typed_it, _notes_it, _tells_it])
+
+
+def _told_what_it_cost(pair: Pair, said: str, stopped: list[str]) -> None:
+    """docs runs on, and it and its person are told so, once, and which agents did not."""
+    now = pair.now()
+    ended = {label for label, row in now.items() if row.manager == "docs" and row.ended_at}
+    assert ended == set(stopped)
+    assert _look(pair.docs) == "it is not wrapping up"
+    [note] = [e for e in _events(pair, "note") if "was not stopped" in e.text]
+    assert note.to_role == "docs"
+    for text in (said, note.text):
+        assert "docs was not stopped" in text and "docs --now`" in text, text
+        assert ("stopped by then" in text) is bool(stopped)
+        assert all(label in text for label in stopped)
+        assert not stopped or f"{stopped[0]}` brings" in text, text
+
+
+@THEY_WRITE
+def test_no_wait_while_its_agents_are_stopped_keeps_the_rest(
+    writes: Callable[[Pair], None], pair: Pair
+) -> None:
+    """They write while the second of four is being stopped: that one goes too."""
+    rows = _agents(pair, 4)
+    _submits(pair.docs, "Stop now, please.")
+    first, second = _order_of_stops(pair, rows, lambda: writes(pair))
+    code, said = _as(pair, "docs", "fleet", "stop", "docs", "--now")
+    assert code == 1 and "stops next" not in said, said
+    _told_what_it_cost(pair, said, [first[0], second[0]])
+
+
+@pytest.mark.parametrize("writes", [_types_it, _notes_it, _tells_it])
+def test_no_wait_before_the_command_runs_costs_nothing(
+    writes: Callable[[Pair], None], pair: Pair
+) -> None:
+    """docs has not read it as it runs the command."""
+    _submits(pair.docs, "Stop now, please.")
+    writes(pair)
+    code, said = _as(pair, "docs", "--json", "fleet", "stop", "docs", "--now")
+    told = json.loads(said)
+    assert code == 1 and told["stopped"] == [] and told["stops_next"] is None, said
+    _told_what_it_cost(pair, told["kept"], [])
+
+
+@THEY_WRITE
+def test_no_wait_as_the_last_agent_is_stopped_keeps_the_manager(
+    writes: Callable[[Pair], None], pair: Pair
+) -> None:
+    _submits(pair.docs, "Stop now, please.")
+    _during(pair, "coder-2", lambda: writes(pair), after=True)
+    code, said = _as(pair, "docs", "fleet", "stop", "docs", "--now")
+    assert code == 1, said
+    _told_what_it_cost(pair, said, ["coder-2"])
+
+
+def test_no_wait_after_the_command_says_what_it_cost(pair: Pair) -> None:
+    _stops_itself(pair)
+    _types_it(pair)
+    _look(pair.docs)
+    [note] = [e for e in _events(pair, "note") if "was not stopped" in e.text]
+    _told_what_it_cost(pair, note.text, ["coder-2"])
+
+
+def test_what_it_has_read_as_it_runs_the_command_lets_it(pair: Pair) -> None:
+    """The newest of theirs that it has read is the one that the stop goes back to."""
+    _submits(pair.docs, "Stop now, please.")
+    _submits(pair.docs, "Yes, all of it.", joins=True)
+    code, said = _as(pair, "docs", "fleet", "stop", "docs", "--now")
+    assert code == 0 and "docs stops next" in said, said
+    assert _look(pair.docs) == "stopped"
+
+
+def _its_schedule(pair: Pair) -> None:
+    _submits(pair.docs, "Is the build green?", "schedule")
+
+
+def _a_notice(pair: Pair) -> None:
+    _submits(pair.docs, NOTICE, "notice", joins=True)
+
+
+def _the_other_manager(pair: Pair) -> None:
+    code, said = _as(pair, "manager", "note", "No, wait.", "--to", "docs")
+    assert code == 0, said
+
+
+@pytest.mark.parametrize("comes", [_its_schedule, _a_notice, _the_other_manager])
+def test_what_no_person_wrote_does_not_take_a_stop_back(
+    comes: Callable[[Pair], None], pair: Pair
+) -> None:
+    rows = _agents(pair, 3)
+    _submits(pair.docs, "Stop now, please.")
+    _order_of_stops(pair, rows, lambda: comes(pair))
+    code, said = _as(pair, "docs", "fleet", "stop", "docs", "--now")
+    assert code == 0 and "docs stops next" in said, said
+    assert _look(pair.docs) == "stopped"
+    assert all(pair.now()[row.label].ended_at is not None for row in rows)
 
 
 def test_nothing_is_said_of_a_stop_that_a_start_ended(pair: Pair, tmp_path: Path) -> None:
@@ -424,6 +545,31 @@ def test_the_last_one_is_stopped_with_its_agents_while_it_wraps_up(pair: Pair) -
     code, said = _as(pair, "a person", "fleet", "stop", "manager", "--now")
     now = pair.now()
     assert code == 0 and now["manager"].ended_at is not None is not now["coder-1"].ended_at, said
+
+
+@pytest.mark.parametrize("label", ["manager", "coder-1"])
+def test_the_last_ones_question_is_answered_at_its_prompt(label: str, pair: Pair) -> None:
+    """What a person types is kept for it as for one of several, and for its agents."""
+    _last_and_wrapping(pair)
+    row = pair.now()[label]
+    for text, last in (("Go on.", "Shall I drop the index?"), ("Drop it.", "Dropped.")):
+        _submits(row, text)
+        _read_up(row, state="working")
+        with _in_its_window(row):
+            hooks.turn_stopped(row.cwd, session_id=row.session_id, last_message=last)
+        if label != "manager":
+            _ends(pair, pair.manager, "Done.")
+        _look(pair.manager)
+        assert (pair.now()["manager"].ended_at is not None) is (last == "Dropped."), last
+
+
+def test_the_last_one_that_stops_itself_heeds_no_wait_too(pair: Pair) -> None:
+    _last_and_wrapping(pair)
+    _submits(pair.manager, "Stop now, please.")
+    _sends(pair.manager, "No, wait.")
+    code, said = _as(pair, "manager", "fleet", "stop", "manager", "--now")
+    assert code == 1 and "manager was not stopped" in said, said
+    assert pair.now()["coder-1"].ended_at is None
 
 
 def test_one_alone_that_does_not_wrap_up_is_asked_nothing(pair: Pair) -> None:
