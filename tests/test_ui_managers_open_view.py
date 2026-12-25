@@ -1553,7 +1553,9 @@ def test_one_that_is_not_running_is_split_off_from_with_a_persons_brief_alone(
         assert "api carries on with the rest" in str(note.render())
         source.value = "docs"
         await pilot.pause()
-        assert str(note.render()).startswith("docs is not running and cannot write a brief.")
+        assert str(note.render()).startswith(
+            "docs is not running and cannot write a brief. The new manager gets yours"
+        )
         assert "carries on" not in str(note.render()) and "writes it" not in str(brief.placeholder)
         assert screen.region.contains_region(note.region) and note.region.height > 0
         screen.query_one("#add-manager-submit", Button).press()

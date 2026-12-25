@@ -263,8 +263,8 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
         if source.id in self.down:
             brief.placeholder = "what it needs to know"
             note.update(
-                f"{cannot_write(source.name)}. It gets yours, and a link to {source.name}'s "
-                "conversation to read if it needs more."
+                f"{cannot_write(source.name)}. The new manager gets yours, and a link to "
+                f"{source.name}'s conversation to read if it needs more."
             )
             return
         brief.placeholder = f"what it needs to know · empty: {source.name} writes it"
