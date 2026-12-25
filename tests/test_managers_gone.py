@@ -46,6 +46,12 @@ def _stopped(of: Pair) -> list[str]:
     return [seat.name for seat in _frame(of) if seat.stopped]
 
 
+def _read(of: Pair) -> _FleetRead:
+    """The app's read of the project, as a frame has it."""
+    agents = {of.project.id: fleet_service.list_agents(of.project)}
+    return _FleetRead(True, projects=[of.project], agents=agents)
+
+
 def _cut_off(of: Pair) -> None:
     """A Stop now of docs that ends with rlx, once docs itself has stopped."""
     stop = fleet_service.stop
@@ -168,14 +174,34 @@ def test_one_that_wrapped_up_and_quit_has_gone_and_comes_back_with_its_board(pai
     """What an open view of it says, and what its *Start again* does (the app's ``_over``)."""
     fleet_service.wrap_up(pair.project, "docs")
     _turn_ends(pair, pair.docs, "All of it is done.")
-    read = _FleetRead(True, agents={pair.project.id: fleet_service.list_agents(pair.project)})
-    assert _over(read, [pair.docs]) == frozenset(), "it is still listed"
+    assert _over(_read(pair), [pair.docs]) == {}, "it is still listed"
     assert _look(pair.docs) == "wrapped up"
-    read = _FleetRead(True, agents={pair.project.id: fleet_service.list_agents(pair.project)})
-    assert _over(read, [pair.docs, pair.manager]) == {pair.docs.id}
+    read = _read(pair)
+    assert _over(read, [pair.docs, pair.manager]) == {pair.docs.id: True}
     unread = replace(read, notices={pair.project.id: "agents unavailable"})
-    assert _over(unread, [pair.docs]) == frozenset()
+    assert _over(unread, [pair.docs]) == {}
     fleet_service.restart(pair.project, "docs", agent_id=pair.docs.id)
-    assert _over(read, [pair.docs]) == frozenset(), "it runs again, in another row"
+    assert _over(read, [pair.docs]) == {}, "it runs again, in another row"
     with store_session() as store:
         assert "docs" in {board.name for board in store.manager_boards(pair.project.id)}
+
+
+@pytest.mark.parametrize("by", ["stop", "stop now"])
+def test_one_that_was_stopped_as_it_wrapped_up_has_not_wrapped_up(by: str, pair: Pair) -> None:
+    """It has ended all the same: an open view says that, and not that all was finished."""
+    fleet_service.wrap_up(pair.project, "docs")
+    if by == "stop":
+        fleet_service.stop(pair.project, "docs")
+    else:
+        fleet_service.stop_manager(pair.project, "docs")
+    assert dict(_over(_read(pair), [pair.docs])) == {pair.docs.id: False}
+
+
+def test_the_view_of_an_earlier_row_is_told_when_the_later_one_has_ended_too(pair: Pair) -> None:
+    fleet_service.wrap_up(pair.project, "docs")
+    _turn_ends(pair, pair.docs, "All of it is done.")
+    assert _look(pair.docs) == "wrapped up"
+    fleet_service.restart(pair.project, "docs", agent_id=pair.docs.id)
+    assert not _over(_read(pair), [pair.docs])
+    fleet_service.stop_manager(pair.project, "docs", force=True)
+    assert _over(_read(pair), [pair.docs]) == {pair.docs.id: False}, "a stop, this time"

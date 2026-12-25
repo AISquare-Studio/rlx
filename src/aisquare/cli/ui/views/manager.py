@@ -28,10 +28,10 @@ from textual.message import Message
 from textual.widget import Widget
 from textual.widgets import Button, Static
 
-from aisquare.cli.ui.board import BoardPanel
+from aisquare.cli.ui.board import BoardPanel, gone_words
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.manager_dialogs import CarryOn, ProjectBoardWanted
-from aisquare.cli.ui.managers import ManagerSeat, agents_of, over_words, running_of
+from aisquare.cli.ui.managers import ManagerSeat, agents_of, now_words, over_words, running_of
 from aisquare.cli.ui.views.agent import AgentView, InfoLine
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services.claude_accounts import AccountKey
@@ -127,17 +127,31 @@ class BoardLine(Horizontal):
     BoardLine #to-project-board { min-width: 0; background: transparent; }
     """
 
-    def __init__(self, seat: ManagerSeat, project_id: str) -> None:
+    def __init__(self, seat: ManagerSeat, project_id: str, state: str = "") -> None:
         super().__init__()
-        self.seat = seat
+        self.said = (seat.name, state, seat.work)
         self.project_id = project_id
 
     def compose(self) -> ComposeResult:
-        said = Text(f"{self.seat.name}'s board", style="bold")
-        if self.seat.work:
-            said.append(f" · {self.seat.work}", style="not bold dim")
-        yield Static(said, id="board-whose")
+        yield Static(self._words(), id="board-whose")
         yield Button("Project board \u203a", id="to-project-board", compact=True)
+
+    def show(self, seat: ManagerSeat, state: str) -> None:
+        """Whose it is by now, and ``state``, how that manager is where it has ended."""
+        said = (seat.name, state, seat.work)
+        if said != self.said:
+            self.said = said
+            if self.is_mounted:  # else it is composed with them
+                self.query_one("#board-whose", Static).update(self._words())
+
+    def _words(self) -> Text:
+        name, state, work = self.said
+        words = Text(f"{name}'s board", style="bold")
+        if state:
+            words.append(f" · {state}", style="not bold")
+        if work:
+            words.append(f" · {work}", style="not bold dim")
+        return words
 
     @on(Button.Pressed, "#to-project-board")
     def _asked(self, event: Button.Pressed) -> None:
@@ -181,8 +195,10 @@ class ManagerView(AgentView):
         self.tab = SESSION
         self.over = ""
         """What it says once the manager has ended and has no row any more (:meth:`show_over`)."""
-        self.back = False
-        """Whether it runs again by then, in a row and a view of its own."""
+        self.now: str | None = None
+        """The state of the row it is in by then, where it has one again, with a view of its own."""
+        self.wrapped = False
+        """Whether it had wrapped up by then."""
 
     def on_mount(self) -> None:
         # No super(): Textual calls the Agent view's own after this one.
@@ -221,25 +237,37 @@ class ManagerView(AgentView):
             self.query_one(name, Button).display = False
         if self.over:
             restart = self.query_one("#agent-restart", Button)
-            restart.display = not self.back
+            restart.display = self.now is None
             restart.label = self._restart_words = "Start again"
         self._fit_actions()
 
-    def show_over(self, running: int, *, back: bool) -> None:
-        """The manager has ended and has no row any more, ``running`` agents of its left; or it
-        runs again, in a row of its own (``back``). The board it had stays beside it. A project's
-        only manager has its view as any agent has."""
+    def show_over(
+        self, seat: ManagerSeat | None, running: int, *, wrapped: bool = False, now: str | None
+    ) -> None:
+        """The manager's row has left the frame: it has ended, ``wrapped`` up or not, ``running``
+        agents of its left; or it is in another row, of the state ``now``. ``seat`` is what the
+        frame has of it, if its board is open. That board stays beside it. A project's only
+        manager has its view as any agent has."""
         if self.seat is None or not self.is_mounted:
             return
-        if back and self._busy():
+        if now is not None and self._busy():
             return  # its own restart: the new row's view takes this one's place
-        wrapped = self.seat.wrapping_up
-        name = self.status.agent.label
-        words = over_words(name, running, wrapped=wrapped, back=back)
-        if (words, back) == (self.over, self.back):
+        self.seat, self.wrapped = seat or self.seat, wrapped
+        words = over_words(self.status.agent.label, running, wrapped=wrapped, now=now)
+        if (words, now) == (self.over, self.now):
             return
-        self.over, self.back = words, back
+        self.over, self.now = words, now
         self.refresh_status(self.status.model_copy(update={"state": "exited", "detail": None}))
+
+    def _how_it_is(self) -> str:
+        """How the manager is, for its board's own line: nothing while it runs."""
+        if not self.ended or self.seat is None:
+            return ""
+        if self.now is not None:
+            return now_words(self.now)
+        if running := running_of(self._agents, self.seat.id):
+            return gone_words(running, self.size.width)
+        return "wrapped up and quit" if self.over and self.wrapped else "not running"
 
     def pane_of(self, status: FleetAgentStatus) -> str | None:
         # Once its row has gone, so has its window, whose id may be another agent's by now.
@@ -247,7 +275,7 @@ class ManagerView(AgentView):
 
     def refresh_status(self, status: FleetAgentStatus) -> None:
         if status.state != "exited":
-            self.over, self.back = "", False
+            self.over, self.now, self.wrapped = "", None, False
         super().refresh_status(status)
         if self.over and self.is_mounted:
             self.pane.placeholder = self.over
@@ -328,11 +356,15 @@ class ManagerView(AgentView):
             self._rest_keyboard()
 
     def show_agents(self, agents: Sequence[FleetAgentStatus]) -> None:
-        """The project's agents from the shell's frame: the board draws this manager's alone."""
+        """The project's agents from the shell's frame: the board draws this manager's alone.
+        The last of what a frame hands over, so the board says how the manager is by now too."""
         self._agents = list(agents)
         if self.seat is None:
             return  # its board, if it was ever opened, is out of sight: it is the only manager
+        for line in self.query(BoardLine):
+            line.show(self.seat, self._how_it_is())
         for board in self.query(BoardPanel):
+            board.show_manager(self.seat, session_beside=not self.ended)
             board.show_agents(agents_of(agents, self.seat, own_row=True))
 
     def takes_keys(self) -> Widget:
@@ -351,15 +383,11 @@ class ManagerView(AgentView):
         if goes_in and self.several:
             self.screen.set_focus(tabs)  # till there is something to give it to, below
         if tab == BOARD and self.seat is not None and not self.query(BoardPanel):
-            self.mount(
-                BoardLine(self.seat, self.project.id),
-                BoardPanel(
-                    self.project,
-                    interval=self.refresh_seconds,
-                    manager=self.seat,
-                    id="manager-board",
-                ),
+            board = BoardPanel(
+                self.project, interval=self.refresh_seconds, manager=self.seat, id="manager-board"
             )
+            board.show_manager(self.seat, session_beside=not self.ended)
+            self.mount(BoardLine(self.seat, self.project.id, self._how_it_is()), board)
             self.call_after_refresh(self.show_agents, self._agents)
         # Each by its own hand, not by a class: a class hides nothing until the styles are
         # next worked out, and a key typed by then went to the pane.

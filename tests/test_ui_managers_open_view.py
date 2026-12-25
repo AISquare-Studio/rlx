@@ -50,7 +50,7 @@ from aisquare.cli.ui.views.project import ProjectView
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgentStatus
 from aisquare.services import fleet as fleet_service
-from aisquare.services import managers
+from aisquare.services import managers, wrap_up
 from tests.fleet_fakes import list_agents_as
 from tests.test_ui_managers import (  # noqa: F401 (fixtures)
     API,
@@ -143,6 +143,15 @@ def holds(app: FleetApp, widget: Widget) -> bool:
 def drawn(view: Widget, query: str) -> bool:
     """Whether ``query``'s widget is on the screen."""
     return any(node.is_on_screen and node.region.area > 0 for node in view.query(query))
+
+
+def board_words(board: BoardPanel) -> tuple[str, str]:
+    """What a board says needs the person, every line of it, and what its tasks' table says."""
+    table = board.query_one("#tasks", DataTable)
+    rows = [str(cell) for key in table.rows for cell in table.get_row(key)]
+    lane = board.query_one("#needs-you-lane")
+    said_there = [str(line.render()) for line in lane.query(Static) if line.display]
+    return "\n".join(said_there), " ".join(" ".join(rows).split())
 
 
 def footer(app: FleetApp) -> dict[str, str]:
@@ -1254,22 +1263,16 @@ def test_no_board_sends_a_person_to_a_manager_tab_that_is_not_there(
         add_task("docs")
     monkeypatch.setattr(managers, "has_gone", lambda _project, name: name == "docs")
 
-    def words(board: BoardPanel) -> tuple[str, str]:
-        table = board.query_one("#tasks", DataTable)
-        rows = [str(cell) for key in table.rows for cell in table.get_row(key)]
-        lane = str(board.query_one("#needs-you-lane").query(Static).first().render())
-        return lane, " ".join(" ".join(rows).split())
-
     async def go(pilot: Pilot[None]) -> None:
         app = await frame(pilot)
         page = app.current_view()
         assert page is not None
-        lane, body = words(page.query_one(BoardPanel))
+        lane, body = board_words(page.query_one(BoardPanel))
         assert lane == "nothing needs you"
         assert "No open tasks here. Each manager's own are on its board." in body
         app.post_message(ManagerBoardWanted(PID, "docs"))
         screen = await stopped_board(pilot, "docs")
-        lane, body = words(screen.query_one(BoardPanel))
+        lane, body = board_words(screen.query_one(BoardPanel))
         assert lane == "nothing needs you" and "Manager tab" not in body
         assert ("No open tasks." in body) is not tasks
         await pilot.press("escape")
@@ -1280,7 +1283,7 @@ def test_no_board_sends_a_person_to_a_manager_tab_that_is_not_there(
         assert view is not None
         await until(pilot, lambda: bool(view.query("#needs-you-lane Static")))
         await settle(app)
-        lane, body = words(view.query_one(BoardPanel))
+        lane, body = board_words(view.query_one(BoardPanel))
         assert "Manager tab" in lane and "Manager tab" in body, "it is the tab beside this one"
 
     run(go)
@@ -1318,6 +1321,8 @@ def test_the_open_view_of_one_that_wrapped_up_and_quit_says_so(
     monkeypatch.setattr(
         managers, "gone_row", lambda _project, name: docs.agent if name in quit_ else None
     )
+    done = wrap_up.Ended("docs", datetime.now(tz=UTC), 1, ((1, "the first guide"),), None, 1)
+    monkeypatch.setattr(wrap_up, "ended", lambda _project: [done] if quit_ else [])
     asked: list[tuple[str, str | None]] = []
 
     def restart(project: Any, label: str, **kw: Any) -> Any:
@@ -1351,9 +1356,14 @@ def test_the_open_view_of_one_that_wrapped_up_and_quit_says_so(
         assert typed == []
         view.show_tab("board")
         await settle(app)
+        await until(pilot, lambda: bool(view.query("#needs-you-lane Static")))
+        await settle(app)
         board = view.query_one(BoardPanel)
         assert drawn(view, "BoardPanel") and board.manager is not None
         assert board.manager.id == "docs"
+        assert board_words(board)[0] == "nothing needs you"
+        assert "No open tasks." in board_words(board)[1] and "Manager" not in board_words(board)[1]
+        assert whose_line(view) == "docs's board · wrapped up and quit · the guides"
         view.show_tab("session")
         view.query_one("#agent-restart", Button).press()
         await until(pilot, lambda: bool(asked) or len(app.screen_stack) == 2)
@@ -1423,6 +1433,336 @@ def test_one_whose_dead_window_is_still_listed_is_offered_its_restart_and_its_bo
         assert "exited" in info_of(view) and "wrapping up" not in info_of(view)
 
     run(go, seats=seats)
+
+
+def ended_as(how: str) -> list[FleetAgentStatus]:
+    """The project's rows once docs has ended: ``crashed``, its window still listed, or stopped
+    with its agents running on."""
+    left = [row for row in two() if row.agent.label != "docs"]
+    if how == "crashed":
+        return [owned("docs", "manager", "docs", "exited", minute=0), *left]
+    return left
+
+
+@pytest.fixture
+def ends(script: Rows, monkeypatch: pytest.MonkeyPatch) -> list[bool]:  # noqa: F811
+    """Whether docs has ended, for the store's word on it: append to it, and it has."""
+    script[PID] = two()
+    in_store(two())
+    docs = two()[0].agent
+    ended: list[bool] = []
+    monkeypatch.setattr(managers, "has_gone", lambda _p, name: name == "docs" and bool(ended))
+    monkeypatch.setattr(
+        managers, "gone_row", lambda _p, name: docs if name == "docs" and ended else None
+    )
+    return ended
+
+
+def whose_line(view: AgentView) -> str:
+    return str(view.query_one("#board-whose", Static).render())
+
+
+@pytest.mark.parametrize("size", [(140, 40), (80, 24)])
+@pytest.mark.parametrize("tasks", [True, False], ids=["with tasks", "with none"])
+@pytest.mark.parametrize("how", ["crashed", "stopped"])
+def test_the_board_tab_that_is_open_says_that_its_manager_has_ended(
+    script: Rows,  # noqa: F811
+    ends: list[bool],
+    how: str,
+    tasks: bool,
+    size: tuple[int, int],
+) -> None:
+    if tasks:
+        add_task("docs")
+
+    async def go(pilot: Pilot[None]) -> None:
+        await open_manager(pilot, "docs")
+        board = await show_board(pilot)
+        view = fleet_app(pilot).current_view()
+        assert isinstance(view, ManagerView)
+        lane, body = board_words(board)
+        assert lane.startswith("nothing needs you")
+        assert ("on the Manager tab" in body) is not tasks, "its session is beside it"
+        assert whose_line(view) == "docs's board · the guides"
+        ends.append(True)
+        script[PID] = ended_as(how)
+        await frame(pilot)
+        assert drawn(view, "BoardPanel") and view.query_one(BoardPanel) is board
+        lane, body = board_words(board)
+        assert "is working" not in lane and "Manager tab" not in lane
+        assert "Manager tab" not in body and ("No open tasks." in body) is not tasks
+        assert "gone, 2 agents run on" in whose_line(view)
+        # It runs again, in this row or in one of its own.
+        ends.clear()
+        new = two()[0]
+        if how == "stopped":
+            new = new.model_copy(update={"agent": new.agent.model_copy(update={"id": "agt_new"})})
+        script[PID] = [new, *two()[1:]]
+        await frame(pilot)
+        lane, body = board_words(board)
+        here = how == "crashed"
+        assert ("on the Manager tab" in body) is (here and not tasks)
+        assert ("runs again" in whose_line(view)) is not here
+        assert "gone" not in whose_line(view)
+
+    run(go, size=size)
+
+
+@pytest.mark.parametrize("shown", [True, False], ids=["on the Board tab", "on the Manager tab"])
+def test_the_board_of_one_that_has_ended_goes_on_saying_what_needs_the_person(
+    script: Rows,  # noqa: F811
+    ends: list[bool],
+    shown: bool,
+) -> None:
+    """Its agents run on: what one asks shows there, and goes with it. ``shown``: what the
+    person looks at meanwhile; they come to the Board tab in the end."""
+    routes = [row for row in two() if row.agent.manager == "api"]
+    waits = owned("coder-pages", "coder", "docs", "attention", minute=3)
+    tester = owned("tester-links", "tester", "docs", minute=4)
+
+    async def go(pilot: Pilot[None]) -> None:
+        await open_manager(pilot, "docs")
+        board = await show_board(pilot)
+        view = fleet_app(pilot).current_view()
+        assert isinstance(view, ManagerView)
+
+        async def says(rows: list[FleetAgentStatus]) -> str:
+            script[PID] = rows
+            if not shown:
+                view.show_tab("session")
+            await frame(pilot)
+            if not shown:
+                view.show_tab("board")
+                await settle(fleet_app(pilot))
+                await pilot.pause()
+            return board_words(board)[0]
+
+        assert "coder-pages" not in await says(two())
+        ends.append(True)
+        assert "coder-pages" not in await says(ended_as("stopped"))
+        assert "coder-pages" in await says([*routes, waits, tester])
+        assert "gone, 2 agents run on" in whose_line(view)
+        assert "coder-pages" not in await says([*routes, tester]), "stopped as it waited"
+        assert "gone, 1 agent runs on" in whose_line(view)
+        assert await says(routes) == "nothing needs you"
+        assert "not running" in whose_line(view)
+
+    run(go)
+
+
+def looks(view: ManagerView) -> tuple[object, ...]:
+    """All that a frame can change of a manager's view, as the person sees it."""
+    board = view.query_one(BoardPanel)
+    return (
+        shown_buttons(view),
+        view.tab,
+        view.pane.placeholder,
+        view.pane.pane_id,
+        info_of(view),
+        whose_line(view),
+        board_words(board),
+        [row.agent.label for row in board.agents or []],
+    )
+
+
+@pytest.mark.parametrize("tab", ["session", "board"])
+@pytest.mark.parametrize("how", ["runs", "crashed", "stopped", "closed"])
+def test_a_frame_that_could_not_be_read_changes_nothing_on_an_open_view(
+    script: Rows,  # noqa: F811
+    ends: list[bool],
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+    tab: str,
+) -> None:
+    """``closed``: stopped with nothing open, so its board is closed, and api is the only one."""
+
+    async def go(pilot: Pilot[None]) -> None:
+        await open_manager(pilot, "docs")
+        await show_board(pilot)
+        app = fleet_app(pilot)
+        view = app.current_view()
+        assert isinstance(view, ManagerView)
+        view.show_tab(tab)
+        if how != "runs":
+            ends.append(True)
+            script[PID] = ended_as(how)
+        if how == "closed":
+            script[PID] = [row for row in two() if row.agent.manager == "api"]
+            with store_session() as store:
+                store.close_manager_board(PID, "docs", datetime.now(tz=UTC))
+        await frame(pilot)
+        before = looks(view)
+        rows = script[PID]
+        with monkeypatch.context() as patched:
+            unread(patched)
+            for _ in range(2):
+                await frame(pilot)
+                assert app.snapshot is not None and PID in app.snapshot.notices
+                assert looks(view) == before
+        list_agents_as(monkeypatch, lambda project, **_kw: list(script.get(project.id, [])))
+        await frame(pilot)
+        assert app.snapshot is not None and PID not in app.snapshot.notices
+        assert looks(view) == before, "nor does the one after it"
+        assert shown_buttons(view)[:2] == ["Manager", "Board"]
+        # And it is fed again: docs is started elsewhere.
+        ends.clear()
+        new = two()[0]
+        new = new.model_copy(update={"agent": new.agent.model_copy(update={"id": "agt_new"})})
+        script[PID] = [new, *(row for row in rows if row.agent.label != "docs")]
+        await frame(pilot)
+        assert "docs runs again" in view.pane.placeholder
+
+    run(go)
+
+
+@pytest.mark.parametrize("asks", ["pause", "stop"])
+def test_what_a_question_says_of_its_agents_stands_where_they_could_not_be_read(
+    monkeypatch: pytest.MonkeyPatch, asks: str
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        monkeypatch.setattr(fleet_service, "leaves_agents", lambda *_a, **_kw: None)
+        unread(monkeypatch)
+        await frame(pilot)
+        assert await pilot.click(f"#agent-{asks}")
+        await until(pilot, lambda: len(app.screen_stack) > 1)
+        await pilot.pause()
+        asked = " ".join(str(line.render()) for line in app.screen.query(Static))
+        assert "its 2 agents keep running" in " ".join(asked.split())
+
+    run(go)
+
+
+def test_a_gone_ones_board_keeps_its_stop_through_a_frame_that_could_not_be_read(
+    script: Rows,  # noqa: F811
+    ends: list[bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ends.append(True)
+    script[PID] = ended_as("stopped")
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        page = app.current_view()
+        assert page is not None
+        page.query_one("#tasks").focus()
+        line = manager_lines(app)["docs"]
+        await pilot.press("m")
+        screen = await stopped_board(pilot, "docs")
+
+        def there() -> tuple[object, ...]:
+            head = str(screen.query_one("#stopped-whose", Static).render())
+            buttons = [b.id for b in screen.query("#stopped-head Button") if b.display]
+            return head, buttons, screen.query_one(Vertical).border_subtitle
+
+        before = there()
+        assert "gone, 2 agents run on" in str(before[0]) and "stopped-stop" in str(before[1])
+        unread(monkeypatch)
+        await frame(pilot)
+        assert app.snapshot is not None and PID in app.snapshot.notices
+        assert there() == before
+        await pilot.press("escape")
+        await pilot.pause()
+        assert manager_lines(app)["docs"] == line
+        app.post_message(ManagerBoardWanted(PID, "docs"))
+        screen = await stopped_board(pilot, "docs")
+        assert there() == before, "one opened by now too"
+        await pilot.press("x")
+        await until(pilot, lambda: isinstance(app.screen, StopManagerScreen))
+
+    run(go)
+
+
+def test_the_open_view_of_one_stopped_as_it_wrapped_up_does_not_say_that_it_has(
+    script: Rows,  # noqa: F811
+    ends: list[bool],
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        await open_manager(pilot, "docs")
+        await show_board(pilot)
+        view = fleet_app(pilot).current_view()
+        assert isinstance(view, ManagerView) and "wrapping up" in info_of(view)
+        ends.append(True)
+        script[PID] = [row for row in two() if row.agent.manager == "api"]
+        await frame(pilot)
+        assert view.pane.placeholder.startswith("docs is not running. Start again brings it back")
+        assert "not running" in whose_line(view)
+
+    run(go, seats=[ManagerSeat("docs", "docs", "the guides", wrapping_up=True), API])
+
+
+@pytest.mark.parametrize("to", ["the pane", "nothing"])
+def test_a_paste_in_the_moment_a_pane_is_hidden_goes_to_no_agent(
+    monkeypatch: pytest.MonkeyPatch, to: str
+) -> None:
+    """The last frame drew it, so ``is_on_screen`` still says that it is there."""
+    pasted: list[str] = []
+    monkeypatch.setattr(TerminalPane, "paste_text", lambda _pane, text: pasted.append(text))
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await open_manager(pilot, "docs")
+        view = app.current_view()
+        assert isinstance(view, ManagerView)
+        app.on_paste(events.Paste("for docs"))
+        assert pasted == ["for docs"], "to the one pane on the screen"
+        pasted.clear()
+        app.set_focus(view.pane if to == "the pane" else app.sidebar)
+        await pilot.pause()
+        kept = app.screen.focused
+        view.show_tab("board")
+        assert view.pane.is_on_screen and view.pane.hidden_away
+        event = events.Paste("the owner's words")
+        if to == "the pane":
+            view.pane.on_paste(event)
+        app.on_paste(event)
+        assert pasted == [] and app.screen.focused is kept
+        await settle(app)
+        await pilot.pause()
+        assert "nothing to paste into" in " ".join(said(app))
+
+    run(go)
+
+
+@pytest.mark.parametrize(
+    ("state", "words"),
+    [
+        ("paused", "docs is paused."),
+        ("exited", "docs has exited."),
+        ("working", "docs runs again."),
+    ],
+)
+def test_one_that_is_in_another_row_by_now_is_said_to_be_as_that_row_is(
+    script: Rows,  # noqa: F811
+    ends: list[bool],
+    state: str,
+    words: str,
+) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        await open_manager(pilot, "docs")
+        await show_board(pilot)
+        view = fleet_app(pilot).current_view()
+        assert isinstance(view, ManagerView)
+        ends.append(True)
+        script[PID] = ended_as("stopped")
+        await frame(pilot)
+        ends.clear()
+        new = owned("docs", "manager", "docs", state, minute=9)
+        new = new.model_copy(update={"agent": new.agent.model_copy(update={"id": "agt_new"})})
+        script[PID] = [new, *two()[1:]]
+        await frame(pilot)
+        assert view.pane.placeholder == f"{words} Its row in the sidebar opens it."
+        assert words.removeprefix("docs ").rstrip(".") in whose_line(view)
+        assert shown_buttons(view) == ["Manager", "Board"]
+        # That row goes too: till it is known to have ended, and not to be restarted, no word.
+        script[PID] = two()[1:]
+        await frame(pilot)
+        assert view.pane.placeholder.startswith(words)
+        ends.append(True)
+        await frame(pilot)
+        assert view.pane.placeholder.startswith("docs is not running; 2 of its agents run on.")
+        assert shown_buttons(view) == ["Manager", "Board", "Start again"]
+
+    run(go)
 
 
 def test_an_only_managers_view_that_has_ended_is_as_any_agents(

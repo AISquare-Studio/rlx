@@ -33,6 +33,7 @@ __all__ = [
     "keeps_running",
     "manager_id_of",
     "not_up",
+    "now_words",
     "over_words",
     "running_of",
     "seat_of",
@@ -109,13 +110,20 @@ def running_of(rows: Iterable[FleetAgentStatus], name: str) -> int:
     )
 
 
-def over_words(name: str, running: int, *, wrapped: bool, back: bool) -> str:
+def now_words(state: str) -> str:
+    """How a manager is, by the ``state`` of the row it is in now, for where its last one was."""
+    return {"paused": "is paused", "exited": "has exited", "lost": "is lost"}.get(
+        state, "runs again"
+    )
+
+
+def over_words(name: str, running: int, *, wrapped: bool, now: str | None) -> str:
     """What the open view of the manager ``name`` says in its session's place once it has ended:
-    ``wrapped`` up, or with ``running`` agents of its left; or that it is ``back``, in a row of
+    ``wrapped`` up, or with ``running`` agents of its left; or how it is ``now``, in a row of
     its own."""
-    if back:
-        return f"{name} runs again. Its row in the sidebar opens it."
-    if wrapped:
+    if now is not None:
+        return f"{name} {now_words(now)}. Its row in the sidebar opens it."
+    if wrapped and not running:
         how = f"{name} has wrapped up and quit."
     elif running:
         runs = "1 of its agents runs" if running == 1 else f"{running} of its agents run"

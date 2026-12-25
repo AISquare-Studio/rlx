@@ -314,6 +314,7 @@ from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
 from aisquare.services import updates as updates_service
 from aisquare.services import usage_stats as usage_service
+from aisquare.services import wrap_up as wrap_up_service
 
 if TYPE_CHECKING:
     # Imported where each is first opened (#45, :func:`_opened`): here for annotations alone.
@@ -738,9 +739,10 @@ class _FleetRead:
     """The projects whose ``fleet-paused`` signal reads on (``FleetSnapshot.fleet_paused``)."""
     managers: dict[str, tuple[ManagerSeat, ...]] = field(default_factory=dict)
     """The managers of each project that has several (MM2); a project with one is no key."""
-    over: frozenset[str] = frozenset()
-    """Of the managers whose views were open as the read began, the rows (by id) this frame no
-    longer lists and that have ended (:func:`_over`): their views say so."""
+    over: Mapping[str, bool] = field(default_factory=dict)
+    """Of the managers whose views were open as the read began, those this frame has no row of
+    and that have ended, by their view's row, and whether each had wrapped up (:func:`_over`):
+    their views say so."""
     asqs: tuple[instances.Instance, ...] | None = None
     """The asqs live on this home (#20), for the chip under the status line; ``None`` when the
     read did not ask (a read a test builds) or the registry could not be read."""
@@ -999,22 +1001,24 @@ def _read_fleet(
     )
 
 
-def _over(read: _FleetRead, seated: Collection[FleetAgent]) -> frozenset[str]:
-    """Which of the managers' rows ``seated`` have ended and left the frame. The store is asked
-    about one only once the frame has no row of it, and one that is being restarted, or runs
-    again in another row, is none of them (``managers.gone_row``)."""
-    over: set[str] = set()
+def _over(read: _FleetRead, seated: Collection[FleetAgent]) -> dict[str, bool]:
+    """Which of the managers whose views' rows are ``seated`` have ended and left the frame, by
+    that row, and whether each had wrapped up. The store is asked about one only while the frame
+    has no row of it, and one that is being restarted, or is paused, is none of them
+    (``managers.gone_row``)."""
+    over: dict[str, bool] = {}
     for row in seated:
+        project = next((one for one in read.projects if one.id == row.project_id), None)
         listed = read.agents.get(row.project_id)
-        if listed is None or row.project_id in read.notices:
+        if project is None or listed is None or row.project_id in read.notices:
             continue
-        if any(status.agent.id == row.id for status in listed):
+        if any(one.agent.is_manager and one.agent.label == row.label for one in listed):
             continue
         with contextlib.suppress(sqlite3.Error, OSError):
-            gone = managers_service.gone_row(row.project_id, row.label)
-            if gone is not None and gone.id == row.id:
-                over.add(row.id)
-    return frozenset(over)
+            if managers_service.gone_row(project.id, row.label) is not None:
+                ended = wrap_up_service.ended(project)
+                over[row.id] = any(one.name == row.label for one in ended)
+    return over
 
 
 def _seats(
@@ -2195,6 +2199,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         its ``stopping …`` toast: a second press for that row while it runs does nothing
         (:meth:`_stop_at_once`), and the toast goes when the stop answers."""
         self.snapshot: FleetSnapshot | None = None
+        self._rows_kept: dict[str, list[FleetAgentStatus]] = {}
+        """The rows last read of each project whose agents this frame could not read
+        (:meth:`_rows_known`)."""
         """The last frame that was read successfully; ``None`` before the first."""
         self.after_sign_in: ReturnTo | None = None
         """Where a sign-in started from Welcome, the picker or the Spawn dialog goes back to
@@ -3208,6 +3215,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             cards = {**read.agents, home.id: own} if home.id in read.agents else read.agents
             agents = {**read.agents, home.id: [*([captain] if captain is not None else []), *own]}
         self.store_error = None
+        self._rows_kept = {unread: self._rows_known(unread) for unread in read.notices}
         self.snapshot = FleetSnapshot(
             read.projects,
             agents,
@@ -3225,7 +3233,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             groups=read.groups,
             live=read.live,
             always_show_paths=self.always_show_project_path,
-            managers=read.managers,
+            managers=self._managers_now(read),
         )
         sidebar.show_live_total(read.live_total)
         self._feed_open_views(self.snapshot, read.over)
@@ -3237,6 +3245,24 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.call_later(self._remove_views_left)
         if asked is None or self._accounts_began < asked:
             self.refresh_accounts()
+
+    def _rows_known(self, project_id: str) -> list[FleetAgentStatus]:
+        """The project's agents as last read: the frame's, or where it could not read them (a
+        notice, and no rows) those of the last one that did. For what is said of a manager's
+        agents: none read is not none running."""
+        if project_id in self._rows_kept:
+            return self._rows_kept[project_id]
+        return self.snapshot.agents.get(project_id, []) if self.snapshot is not None else []
+
+    def _managers_now(self, read: _FleetRead) -> dict[str, tuple[ManagerSeat, ...]]:
+        """Each project's managers for this frame: the last one's where a project's agents could
+        not be read, since how a manager that has ended left them is read off those."""
+        managers = dict(read.managers)
+        before = self.sidebar.managers
+        for unread in read.notices:
+            if unread in managers and unread in before:
+                managers[unread] = tuple(before[unread])
+        return managers
 
     def _captain(
         self, read: _FleetRead
@@ -3432,7 +3458,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         return frozenset() if shown is None else frozenset({shown})
 
     def _feed_open_views(
-        self, snapshot: FleetSnapshot, over: Collection[str] = frozenset()
+        self, snapshot: FleetSnapshot, over: Mapping[str, bool] | None = None
     ) -> None:
         """Hand every open Project/Agent view its row from the new frame.
 
@@ -3454,6 +3480,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         header that ages until the next read succeeds, while the sidebar carries
         the reason on the project's own card.
 
+        A manager's view is held to that whole: a frame that read its project hands it all that
+        is true now, its board's agents too and once its row has gone as well; one that did not
+        changes nothing on it.
+
         The views are the content switcher's own children, and only they are looked
         at: a query of the app walked every widget on the screen, three times a frame.
         """
@@ -3470,21 +3500,16 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             show_seat = getattr(agent_view, "show_seat", None)  # a manager's view
             if not callable(show_seat):
                 continue
-            project_id = agent_view.status.agent.project_id
-            read = snapshot.notices.get(project_id) is None and project_id in snapshot.agents
-            if fresh is None and read:
-                # Its row has left the frame: it has ended, or runs in another row by now. Till
-                # it is known which, the view stays as it is.
-                agent, rows = agent_view.status.agent, snapshot.agents[project_id]
-                names = {row.agent.label for row in rows if row.agent.is_manager}
-                back = agent.label in names
-                if back or agent.id in over or agent_view.over:  # type: ignore[attr-defined]
-                    agent_view.show_over(running_of(rows, agent.label), back=back)  # type: ignore[attr-defined]
+            agent = agent_view.status.agent
+            rows = snapshot.agents.get(agent.project_id)
+            if rows is None or snapshot.notices.get(agent.project_id) is not None:
                 continue
-            seat, several = self._seated(agent_view.status)
-            show_seat(seat, several=several)
-            if read:
-                agent_view.show_agents(snapshot.agents[project_id])  # type: ignore[attr-defined]
+            if fresh is not None:
+                seat, several = self._seated(fresh)
+                show_seat(seat, several=several)
+            else:
+                self._feed_without_a_row(agent_view, rows, over or {})
+            agent_view.show_agents(rows)  # type: ignore[attr-defined]
         for project_view in content.query_children(ProjectView):
             fresh_project = snapshot.project(project_view.project.id)
             if fresh_project is None:
@@ -3514,6 +3539,24 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                         self.sidebar.managers.get(of, ()),
                         None if unread else snapshot.agents.get(of),
                     )
+
+    def _feed_without_a_row(
+        self, view: AgentView, rows: Sequence[FleetAgentStatus], over: Mapping[str, bool]
+    ) -> None:
+        """A manager's view whose row has left the frame's ``rows``: the manager is in another
+        row by now, or has ended (:func:`_over`). Where it is not known which, as while it is
+        being restarted, what the view says of it stands."""
+        agent = view.status.agent
+        there = [row for row in rows if row.agent.is_manager and row.agent.label == agent.label]
+        if not there and agent.id not in over:
+            return
+        seats = self.sidebar.managers.get(agent.project_id, ())
+        view.show_over(  # type: ignore[attr-defined]
+            next((seat for seat in seats if seat.id == agent.label), None),
+            running_of(rows, agent.label),
+            wrapped=over.get(agent.id, False),
+            now=there[0].state if there else None,
+        )
 
     def _views_stopped_off_screen(self) -> list[AgentView]:
         """The agent views off screen whose agent has stopped (#43): its row is no longer
@@ -4044,7 +4087,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 project,
                 seat,
                 several=several,
-                agents=self.snapshot.agents.get(project.id, []) if self.snapshot else (),
+                agents=self._rows_known(project.id),
                 usage=self.shown_usage,
                 named=self.agents_named,
                 id=view_id,
@@ -4057,7 +4100,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         return [
             view.status.agent
             for view in self.content.query_children(AgentView)
-            if getattr(view, "seat", None) is not None and not getattr(view, "over", "")
+            if getattr(view, "seat", None) is not None
         ]
 
     def _seated(self, status: FleetAgentStatus) -> tuple[ManagerSeat | None, bool]:
@@ -4072,8 +4115,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         seat, several = self._seated(status)
         if seat is None or not several:
             return None
-        rows = self.snapshot.agents.get(status.agent.project_id, []) if self.snapshot else []
-        return running_of(rows, seat.id)
+        return running_of(self._rows_known(status.agent.project_id), seat.id)
 
     async def on_project_board_wanted(self, event: ProjectBoardWanted) -> None:
         """A manager's board asked for the one its project's managers share: the project's page
@@ -4285,7 +4327,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
         self.push_screen(
             StoppedBoardScreen(
-                project, event.manager, seats, rows, refresh_seconds=self.refresh_seconds
+                project,
+                event.manager,
+                seats,
+                self._rows_known(event.project_id),
+                refresh_seconds=self.refresh_seconds,
             ),
             asked,
         )
@@ -5222,8 +5268,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         live = [
             pane
             for pane in self.screen.query(TerminalPane)
-            if pane.pane_id is not None and pane.is_on_screen
-        ]
+            if pane.pane_id is not None and pane.is_on_screen and not pane.hidden_away
+        ]  # on screen as last drawn, and not hidden since
         if not live:
             self.notify("nothing to paste into — open an agent first", timeout=4)
             return

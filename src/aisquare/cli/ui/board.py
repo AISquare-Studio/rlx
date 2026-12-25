@@ -1215,6 +1215,9 @@ class BoardPanel(Vertical):
         self.manager = manager
         """Whose board it is, in a project of several managers: that one's tasks, agents and
         news alone."""
+        self.session_beside = True
+        """Whether that manager's session is on a Manager tab beside this board, to be talked to
+        (:meth:`show_manager`)."""
         self.managers: tuple[ManagerSeat, ...] = ()
         """The project's managers while this is the board they share (:meth:`share`)."""
         self._wrapped: Sequence[Ended] = ()
@@ -1612,6 +1615,16 @@ class BoardPanel(Vertical):
             if self.size.width > 0 and self.size.height > 0:
                 self._fit(self.size.width, self.size.height)
             self.start_over()
+
+    def show_manager(self, manager: ManagerSeat, *, session_beside: bool) -> None:
+        """The manager whose board this is, as the shell's frame has it now: it may have ended
+        since the board was built, or run again."""
+        talked = not self._no_one_to_talk_to()
+        self.manager, self.session_beside = manager, session_beside
+        if self._no_one_to_talk_to() is not talked or not self.is_mounted:
+            return  # the words stand, or are drawn as it is built
+        self._refresh_tasks(self._all_tasks)
+        self._show_lane()
 
     def _read_wrapped(self) -> None:
         """The managers that have wrapped up, for the line that stays: read when the board is
@@ -2092,8 +2105,10 @@ class BoardPanel(Vertical):
 
     def _no_one_to_talk_to(self) -> bool:
         """Whether no manager is on a Manager tab beside this board: several share it, or its
-        own is not running."""
-        return bool(self.managers) or (self.manager is not None and self.manager.ended)
+        own is not running, or not there."""
+        if self.managers or not self.session_beside:
+            return True
+        return self.manager is not None and self.manager.ended
 
     def _show_lane(self) -> None:
         """The needs-you lane (B2): one row per thing that needs the person, from what this
