@@ -15656,6 +15656,7 @@ def stop(
     reason: str | None = None,
     ended_by: EndedBy = "stopped",
     paused: bool = False,
+    finishes: bool = False,
 ) -> StopReceipt:
     """``/exit`` the agent named ``label``, wait ``grace`` seconds, then kill its window.
 
@@ -15697,6 +15698,9 @@ def stop(
     owner's word that it stays down. Its row is recorded stopped, the claims the pause kept
     go back to the board, and its exit is announced as a stop's is
     (:func:`_stop_a_paused_agent`); ``fleet resume`` leaves it from then on.
+
+    ``finishes`` is :func:`stop_manager`'s: an exit command that a stop before it typed and did
+    not send is sent, and is no draft of a person's (:func:`_left_exit`).
     """
     if not (handover or live_only) and ended_by == "stopped":
         unpaused = _stop_a_paused_agent(
@@ -15787,6 +15791,7 @@ def stop(
         actor=actor,
         reason=reason,
         paused=paused,
+        finishes=finishes,
     )
 
 
@@ -16005,7 +16010,9 @@ def stop_manager(
     failed: list[tuple[str, str]] = []
     if not itself:
         try:
-            receipts.append(stop(project, name, force=force, actor=actor, nudge=False))
+            receipts.append(
+                stop(project, name, force=force, actor=actor, nudge=False, finishes=True)
+            )
         except NoSuchAgent:
             if not agents_left(project, name):
                 raise
@@ -16027,6 +16034,7 @@ def stop_manager(
                         force=force,
                         actor=actor,
                         nudge=False,
+                        finishes=True,
                     )
                 )
             except NoSuchAgent:
@@ -16180,6 +16188,7 @@ def _stop_row(
     ended_by: EndedBy = "stopped",
     paused: bool = False,
     comes_back: bool = False,
+    finishes: bool = False,
 ) -> StopReceipt:
     """``/exit`` the agent in ``agent``'s pane, wait ``grace`` seconds, then kill its window.
 
@@ -16380,6 +16389,13 @@ def _stop_row(
     try:
         try:
             window = _window()
+            left = (
+                finishes
+                and window is not None
+                and not window.dead
+                and place is not None
+                and _left_exit(pane, place)
+            )
             if window is not None and not handover:
                 # A hand-over marked the session before its `/exit`; a stop marks it here,
                 # before it types or presses anything, so no listing reads the pane its
@@ -16390,7 +16406,7 @@ def _stop_row(
                     f"{unrecorded}: its window was killed, with no exit command typed into a "
                     "pane the fleet has no record of"
                 )
-            if not force and killed is None and window is not None and not window.dead:
+            if not (force or left) and killed is None and window is not None and not window.dead:
                 kept = _exit_held(pane, place) if place is not None else None
                 if kept is not None:
                     raise ExitHeld(kept)
@@ -16408,7 +16424,10 @@ def _stop_row(
                 and window is not None
                 and not window.dead
             ):
-                pane.type_line(exit_command_for(place), agent=place.agent, command=True)
+                if left:
+                    pane.server().send_keys(pane.pane_id, "Enter")
+                else:
+                    pane.type_line(exit_command_for(place), agent=place.agent, command=True)
                 exited_here = True
                 deadline = _monotonic() + grace
                 dead_seen: float | None = None
@@ -16625,6 +16644,20 @@ def _dialog_to_exit(pane: PlacedPane, agent: FleetAgent) -> str | None:
         f"its exit command could not be typed: its screen shows {named}, not its input box, so "
         "its window was killed without one, and its session-end note may be missing"
     )
+
+
+def _left_exit(pane: PlacedPane, agent: FleetAgent) -> bool:
+    """Whether ``agent``'s input box holds its exit command and nothing else, and a stop has
+    marked its session (:func:`_mark_stopping`): one that was cut off before its Enter."""
+    with store_session() as store:
+        session = store.get_session(agent.session_id) if agent.session_id else None
+    if session is None or session.state != _team().HANDOVER_STATE:
+        return False
+    try:
+        there = delivery.in_the_box(pane.server(), pane.pane_id, agent=agent.agent)
+    except TmuxError:
+        return False
+    return there == exit_command_for(agent)
 
 
 def _exit_held(pane: PlacedPane, agent: FleetAgent) -> str | None:

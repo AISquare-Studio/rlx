@@ -393,6 +393,17 @@ def test_an_end_that_was_cut_off_is_finished_by_the_net(pair: Pair) -> None:
     assert any("chapter 9" in e.text for e in _events(pair, "watch"))
 
 
+def test_one_that_a_person_stopped_has_not_wrapped_up(pair: Pair) -> None:
+    """The worker was killed as it began to quit docs, and its person stopped it then."""
+    _told(pair)
+    with store_session() as store:
+        store.set_meta(wrap_up._QUITS + (pair.docs.session_id or ""), _now().isoformat())
+    fleet_service.stop_manager(pair.project, "docs")
+    for _ in range(2):
+        fleet_service.tend_managers()
+    assert _events(pair, wrap_up.KIND) == [], "it was stopped: nobody says that it had finished"
+
+
 def test_a_paused_managers_line_says_who_resumes_it(pair: Pair) -> None:
     _told(pair)
     fleet_service.pause_agent(pair.project, "docs", actor="user")
@@ -826,11 +837,40 @@ def test_a_stop_now_that_was_cut_off_is_finished_by_the_next(door: str, pair: Pa
     assert pair.now()["coder-2"].ended_at is not None and _board(pair) is None
 
 
-def test_an_agent_started_as_the_manager_stops_is_stopped_too(pair: Pair) -> None:
+@pytest.mark.parametrize("who", ["docs", "coder-2"])
+@pytest.mark.parametrize("box", ["/exit", "/exit now", "/exit, marked by nobody"])
+def test_a_stop_now_cut_off_before_its_enter_is_finished(who: str, box: str, pair: Pair) -> None:
+    """rlx's own exit command, typed and not sent. A letter more is a person's, and so is one
+    that no stop had begun."""
+    from tests.test_first_prompt_delivery import _box
+
+    row = pair.now()[who]
+    text, _, unmarked = box.partition(", ")
+    pair.tmux.screens[row.pane_id] = _box(text)
+    if not unmarked:
+        with store_session() as store:
+            assert store.mark_handover(row.session_id or "", held_after=_now())
+    if box == "/exit":
+        done = fleet_service.stop_manager(pair.project, "docs")
+        assert {one.agent.label for one in done.receipts} == {"docs", "coder-2"}
+        sent = [(kind, said) for pane, kind, said in pair.tmux.typed if pane == row.pane_id]
+        assert sent == [("key", "Enter")], "sent as it stands, and not typed again"
+        return
+    if who == "docs":
+        with pytest.raises(fleet_service.FleetError, match="unsent text"):
+            fleet_service.stop_manager(pair.project, "docs")
+    else:
+        [(label, why)] = fleet_service.stop_manager(pair.project, "docs").failed
+        assert label == "coder-2" and "unsent text" in why
+    assert pair.now()[who].ended_at is None
+
+
+@pytest.mark.parametrize("stops", ["docs", "coder-2"])
+def test_an_agent_started_as_the_manager_stops_is_stopped_too(stops: str, pair: Pair) -> None:
     late: list[FleetAgent] = []
     _during(
         pair,
-        "docs",
+        stops,
         lambda: late.append(pair.start("coder", label="late", spawned_by=pair.docs.session_id)),
     )
     done = fleet_service.stop_manager(pair.project, "docs")

@@ -865,13 +865,18 @@ def _composer(server: TmuxServer, pane_id: str, reader: _BoxReader = _CLAUDE_BOX
     return reader.composer(lines) if lines is not None else None
 
 
+def in_the_box(server: TmuxServer, pane_id: str, *, agent: str | None) -> str | None:
+    """What ``agent``'s input box on ``pane_id`` holds, or ``None`` where none is to be read."""
+    return _composer(server, pane_id, _box_reader(agent))
+
+
 def wakes_in_box(server: TmuxServer, pane_id: str, *, agent: str | None) -> tuple[str, ...]:
     """What ``agent``'s input box on ``pane_id`` holds where that is the fleet's wake line, once
     or several times over, and nothing else (``prompt_origin.is_wake``); else nothing (WK1). Two
     posts at the same moment each typed the line, and the two read as a person's draft, which
     held back every later wake. A letter more, a space between two of them or a paste chip is a
     person's. Blanks at a row's end, or two in a row, are not to be seen on a screen."""
-    there = _composer(server, pane_id, _box_reader(agent))
+    there = in_the_box(server, pane_id, agent=agent)
     return (there,) if there and prompt_origin.is_wake(there) else ()
 
 

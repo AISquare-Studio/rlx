@@ -1140,9 +1140,10 @@ def wrap_up(
     console.print(f"✓ {name} is wrapping up" + ("" if done.begun else " already"))
     has = f"{done.tasks} open task{'' if done.tasks == 1 else 's'}"
     has += f", and running: {', '.join(done.agents)}" if done.agents else ", and no agent running"
-    console.print(f"  it has {has}; it quits by itself once that is done", markup=False)
-    if not done.begun and done.waits_for is not None:
-        console.print(f"  it waits for {done.waits_for}", markup=False)
+    if done.begun or done.waits_for is None:
+        console.print(f"  it has {has}; it quits by itself once that is done", markup=False)
+    else:
+        console.print(f"  it has {has}; it waits for {done.waits_for}", markup=False)
     if done.waits is not None:
         console.print(f"  ⚠ {done.waits}", markup=False)
     if done.own:
