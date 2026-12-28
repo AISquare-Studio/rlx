@@ -783,6 +783,28 @@ def close_many(
     return [_close(item, ref, reason, now=now) for item, ref in items]
 
 
+NAME_LETTERS = 40
+"""The longest name kept, in letters."""
+
+_A_NAME = re.compile(r"[^\W\d_]+(?:[ .'\-]+[^\W\d_]+){0,3}\.?")
+"""Up to four words of letters, joined by spaces, periods, apostrophes or hyphens."""
+
+_NOT_NAMES = frozenset(
+    {"rlx", "rlxtry", "asq", "aisquare", "relax", "pending", "git", "export", "unset", "cd",
+     "rm", "mkdir", "sudo", "python", "uv", "close", "mine", "show", "iam"}
+)  # fmt: skip
+"""Words of a command line pasted by mistake: none of them is a person's name here."""
+
+
+def looks_like_a_name(text: str) -> bool:
+    """Whether ``text`` can be the person's name: up to four words of letters, at most
+    :data:`NAME_LETTERS`, none of them a word of a command line ("rlx pending" is no name)."""
+    words = " ".join(text.split())
+    if not words or len(words) > NAME_LETTERS or not _A_NAME.fullmatch(words):
+        return False
+    return not any(part.lower() in _NOT_NAMES for part in re.split(r"[ .'\-]+", words))
+
+
 def get_person() -> str | None:
     """The kept name; ``""`` when the person skipped the question, ``None`` when never asked."""
     with store_session() as store:

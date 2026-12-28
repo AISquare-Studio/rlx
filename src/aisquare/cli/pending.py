@@ -128,10 +128,12 @@ def _a_person_writes(command: str) -> None:
     session, it writes nothing and says why. No flag lets it through."""
     if _a_person_looks():
         return
-    where = "inside an agent's session" if _interactive() else "with no terminal"
+    if _interactive():
+        said = "it ran inside an agent's session; the person runs it in a terminal of their own"
+    else:
+        said = "it ran with no terminal; run it in a terminal"
     fail(
-        f"nothing is written: {_pending()} {command} is a person's act, and it ran {where}; "
-        "run it in a terminal",
+        f"nothing is written: {_pending()} {command} is a person's act, and {said}",
         error="not_a_person",
     )
 
@@ -170,11 +172,16 @@ def _plural(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
+def _dialogs_read(read: pending_service.PendingRead) -> bool:
+    return "dialogs" not in read.stale
+
+
 def _counts_row(read: pending_service.PendingRead, *, notes: bool) -> str:
     counts = read.counts()
     said = f"{_plural(counts['not_sure'], 'note names', 'notes name')} you · " if notes else ""
+    unread = "" if _dialogs_read(read) else " (dialogs not counted)"
     return (
-        f"{_plural(counts['now'], 'waits', 'wait')} for you now · {said}"
+        f"{_plural(counts['now'], 'waits', 'wait')} for you now{unread} · {said}"
         f"{counts['older']} older · {len(read.items)} in all"
     )
 
@@ -212,10 +219,13 @@ def screen(
         shown = items if every else items[:SHOWN]
         more = len(items) - len(shown)
         head = heads[group]
-        if not items:
+        unread = group == "now" and not _dialogs_read(read)
+        if not items and unread:
+            head = "NOW · no question waits; the dialogs were not read"
+        elif not items:
             head = f"{head.split(':')[0]} · nothing waits"
         else:
-            head = f"{head} · {len(items)}"
+            head = f"{head} · {len(items)}" + (" · the dialogs were not read" if unread else "")
             if more:
                 head = f"{head} · {more} more: {_pending()} --all"
         if group != "now":
@@ -233,8 +243,13 @@ def _ask_name() -> None:
     again. Never an agent, whose pane is a terminal too."""
     if pending_service.get_person() is not None or not _a_person_looks():
         return
-    name = typer.prompt(ASK, default="", show_default=False)
-    pending_service.set_person(name.strip())
+    for _ in range(3):
+        name = " ".join(typer.prompt(ASK, default="", show_default=False).split())
+        if not name or pending_service.looks_like_a_name(name):
+            pending_service.set_person(name)
+            return
+        typer.echo(f"That does not look like a name: {_fit(name, 40)}. Your first name, or Enter.")
+    pending_service.set_person("")  # asked enough: kept as skipped, and not asked again
 
 
 @app.callback(invoke_without_command=True)
@@ -282,6 +297,7 @@ def pending_list(
                     "earlier": read.earlier,
                     "seq": read.seq,
                     "stale": list(read.stale),
+                    "dialogs_read": _dialogs_read(read),
                     "items": [item.as_json() for item in read.items],
                 },
                 ensure_ascii=False,
@@ -365,5 +381,11 @@ def iam_name(
 ) -> None:
     """Keep who you are on this laptop: notes that name you wait for you."""
     _a_person_writes("iam")
+    if not pending_service.looks_like_a_name(name):
+        fail(
+            f"{_fit(' '.join(name.split()), 40)} does not look like a name: give your first "
+            "name, as agents write it",
+            error="not_a_name",
+        )
     kept = pending_service.set_person(name.strip())
     typer.echo(f"✓ on this laptop you are {kept}" if kept else "✓ no name is kept")

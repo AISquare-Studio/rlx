@@ -34,8 +34,11 @@ OUR_WORDS = ("baton", "words v1", "ends: answer", "pane dialog", "existing note"
 class Dialogs:
     def __init__(self) -> None:
         self.open: list[pending.Dialog] = []
+        self.fails = False
 
     def __call__(self, now: datetime) -> Sequence[pending.Dialog]:
+        if self.fails:
+            raise RuntimeError("the panes did not answer in time")
         return list(self.open)
 
 
@@ -366,7 +369,12 @@ def test_a_write_from_no_terminal_or_an_agent_writes_nothing(
         ):
             out = _run(*args)
             assert out.exit_code != 0, (where, args)
-            assert "run it in a terminal" in out.output, (where, args)
+            said = (
+                "the person runs it in a terminal of their own"
+                if where == "an agent's terminal"
+                else "run it in a terminal"
+            )
+            assert said in out.output, (where, args, out.output)
             assert store_state() == before, (where, args)
 
 
@@ -425,3 +433,41 @@ def test_pending_needs_no_sign_in_daemon_model_or_network(
     assert out.exit_code == 0, out.output
     assert "May the old guide go?" in out.stdout
     assert asked == []
+
+
+def test_a_look_whose_dialogs_were_not_read_says_so_and_not_that_nothing_waits(
+    tmp_path: Path, dialogs: Dialogs
+) -> None:
+    shop = _project(tmp_path, "shop")
+    _line(shop, "Keep the old page for one more month?", ago=3 * DAY)
+    dialogs.fails = True
+    rows = _run().stdout.rstrip("\n").split("\n")
+    assert rows[1] == "0 wait for you now (dialogs not counted) · 1 older · 1 in all", rows[1]
+    assert "NOW · no question waits; the dialogs were not read" in rows
+    assert not any(row.startswith("NOW · nothing waits") for row in rows)
+    assert max(len(row) for row in rows) <= 80
+    asked = _line(shop, "Which logo?", ago=MINUTE)
+    rows = _run().stdout.split("\n")
+    assert "NOW · 1 · the dialogs were not read" in rows
+    assert _json()["dialogs_read"] is False and asked.id in {i["id"] for i in _json()["items"]}
+    dialogs.fails = False
+    assert _json()["dialogs_read"] is True
+
+
+def test_the_name_question_refuses_what_is_not_a_name(
+    tmp_path: Path, dialogs: Dialogs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shop = _project(tmp_path, "shop")
+    _line(shop, "Mira must say yes to the new prices first.", kind="note")
+    monkeypatch.setattr(pending_cli, "_interactive", lambda: True)
+    monkeypatch.setattr(pending_cli, "_in_agent_session", lambda: False)
+    asked = _run("--notes", input="rlxtry pending --all\nMira\n")
+    assert "does not look like a name" in asked.stdout
+    assert pending.get_person() == "Mira"
+    for not_a_name in ("rlx pending", "export RLX_HOME=~/x", "42", "a/b", "x" * 41):
+        refused = _run("iam", not_a_name)
+        assert refused.exit_code != 0 and "does not look like a name" in refused.output, not_a_name
+    assert pending.get_person() == "Mira"
+    for name in ("Mira K.", "Anne-Marie", "O'Neil", "José"):
+        assert _run("iam", name).exit_code == 0, name
+        assert pending.get_person() == name
