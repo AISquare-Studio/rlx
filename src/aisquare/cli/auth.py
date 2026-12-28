@@ -382,6 +382,8 @@ def _emit_signed_in(session: iam.Session) -> None:
         when = end.astimezone().strftime("%b %d, %Y")
         lasts = "Your sign-in lasts until" if session.refresh_token else "This session expires"
         stdout_console().print(f"  {lasts} {when}. Sign out any time with {prog.word()} logout.")
+    elif session.refresh_token:
+        stdout_console().print(f"  Sign out any time with {prog.word()} logout.")
     _say_if_it_ends_soon(session)
 
 
@@ -487,7 +489,10 @@ def whoami() -> None:
         stdout_console().print(f"token from {iam.TOKEN_ENV_VAR} · {session.api_url}")
     else:
         days = session.expires_in_days()
-        expiry = f"expires in {days} days" if days is not None else "no recorded expiry"
+        if days is not None:
+            expiry = f"expires in {days} days"
+        else:
+            expiry = "renews itself" if session.refresh_token else "no recorded expiry"
         who = f"{session.name} ({session.email})" if session.name and session.email else None
         stdout_console().print(
             f"{who or session.email or session.sub} · {session.api_url} · {expiry}", markup=False

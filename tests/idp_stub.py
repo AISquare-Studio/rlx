@@ -50,7 +50,7 @@ import base64
 import json
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, parse_qsl, urlparse
 
@@ -83,6 +83,7 @@ class IdentityProviderStub:
         id_token: bool = True,
         audiences: tuple[str, ...] | None = None,
         refresh: bool = True,
+        threaded: bool = False,
     ) -> None:
         self.token_script = list(token_script or ["pending", "token"])
         #: Whether discovery names a userinfo endpoint, and the endpoint answers.
@@ -109,6 +110,11 @@ class IdentityProviderStub:
         self.family_of: dict[str, dict[str, Any]] = {}
         #: Every refresh request, answered or not.
         self.refreshes = 0
+        #: Seconds a refresh answer is on its way, after the pair has turned.
+        self.refresh_delay = 0.0
+        #: How long a sign-in lasts, said in each token answer as ``refresh_token_expires_in``
+        #: (as GitHub and Google say it); ``None``: the answers say nothing of it.
+        self.refresh_token_lifetime: int | None = None
         self.discovery = discovery
         self.discovery_overrides = dict(discovery_overrides or {})
         self.verification_uri = verification_uri
@@ -211,7 +217,10 @@ class IdentityProviderStub:
                 record = self._record()
                 stub.route(self, record)
 
-        self._server = HTTPServer(("127.0.0.1", 0), Handler)
+        # One request at a time, unless a test needs two at once (a logout while a renewal's
+        # answer is on its way).
+        server = ThreadingHTTPServer if threaded else HTTPServer
+        self._server = server(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
         #: The web app's origin, where the sign-in pages are: the API's own by default.
         self.frontend = frontend or self.url
@@ -523,10 +532,13 @@ class IdentityProviderStub:
                     "turned": 0.0,
                     "off": False,
                     "last": None,
+                    "ends": self.now() + (self.refresh_token_lifetime or 0),
                 }
                 self.families.append(family)
                 self.family_of[token] = family
                 answer["refresh_token"] = family["now"]
+                if self.refresh_token_lifetime is not None:
+                    answer["refresh_token_expires_in"] = self.refresh_token_lifetime
             handler._send(200, answer)
         else:  # pragma: no cover - a typo in a test script
             handler._send(500, {"error": f"unknown script step {step}"})
@@ -574,6 +586,10 @@ class IdentityProviderStub:
                 "scope": family["scope"],
                 "refresh_token": turned,
             }
+            if self.refresh_token_lifetime is not None:
+                family["last"]["refresh_token_expires_in"] = int(family["ends"] - self.now())
+            if self.refresh_delay:
+                time.sleep(self.refresh_delay)  # turned; the answer is on its way
             if self.lose_refresh_answers:
                 self.lose_refresh_answers -= 1
                 handler.close_connection = True  # the answer is lost on its way

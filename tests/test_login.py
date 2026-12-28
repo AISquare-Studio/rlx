@@ -68,7 +68,9 @@ def test_login_walks_the_device_flow_and_stores_the_session(
     assert USER_CODE in result.output
     assert f"{idp.url}/rlx?code={USER_CODE}" in result.output
     assert "Signed in as anmol@example.com" in result.output
-    assert "Your sign-in lasts until" in result.output
+    # The sign-in service said no end, so none is shown: rlx guesses none.
+    assert "Sign out any time with rlx logout." in result.output
+    assert "lasts until" not in result.output
 
     stored = _stored()
     assert stored["iam_token"] == idp.issued[0]
@@ -126,7 +128,7 @@ def test_json_login_puts_one_object_on_stdout_and_the_link_on_stderr(
     }
     assert payload["api_url"] == idp.url
     assert payload["source"] == "file"
-    assert payload["expires_at"]
+    assert "expires_at" in payload and payload["expires_at"] is None, "no end said, none shown"
     event_lines = [line for line in result.stderr.splitlines() if line.startswith("{")]
     event = json.loads(event_lines[0])
     assert event["event"] == "verification"
@@ -687,7 +689,7 @@ def test_whoami_reads_the_file_offline(runner: CliRunner, idp: IdentityProviderS
     assert result.exit_code == 0, result.output
     assert "anmol@example.com" in result.output
     assert idp.url in result.output
-    assert "expires in" in result.output
+    assert "renews itself" in result.output
     assert len(idp.requests) == seen
 
     as_json = runner.invoke(app, ["--json", "whoami"])

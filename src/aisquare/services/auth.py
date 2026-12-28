@@ -39,7 +39,7 @@ def complete_sign_in(
         client_id=client_id,
         issuer=endpoints.issuer,
         refresh_token=str(token_response.get("refresh_token") or ""),
-        signed_in_at=iam.signed_in_at(claims),
+        sign_in_ends_at=iam.sign_in_end(token_response),
     )
     _retire(previous, endpoints, access_token)
     return session
@@ -124,17 +124,30 @@ class SignedOut(NamedTuple):
 
 def sign_out(session: iam.Session) -> SignedOut:
     """Revoke at the sign-in service that issued it (as the session's own client) when it can
-    be reached, then forget. A sign-in from before the move is only forgotten: its token
-    goes to nobody (``iam.from_before_the_move``)."""
+    be reached, then forget, under the renewal's lock (``iam.renewal_lock``): a renewal whose
+    answer is on its way finishes first, its new refresh token is the one given back, and it
+    cannot write a pair after the sign-in is forgotten. A sign-in from before the move is only
+    forgotten: its token goes to nobody (``iam.from_before_the_move``)."""
     if iam.from_before_the_move(session):
         return SignedOut(revoked=False, restricted=iam.clear_session(), from_before_the_move=True)
-    revoked = False
     try:
-        endpoints = iam.discover(session.issued_by)
-        revoked = iam.revoke(endpoints, session)
+        with iam.renewal_lock():
+            # Under the renewal's lock, the file again: a renewal that turned the pair
+            # meanwhile has written its new refresh token, and that is the one to give back.
+            current = iam.stored_session()
+            if current is not None and current.issued_by == session.issued_by:
+                session = current
+            return SignedOut(revoked=_revoked(session), restricted=iam.clear_session())
+    except iam.IamError:  # the lock was held past its wait: give back what was read
+        return SignedOut(revoked=_revoked(session), restricted=iam.clear_session())
+
+
+def _revoked(session: iam.Session) -> bool:
+    """Whether the sign-in service that issued ``session`` took it back (RFC 7009)."""
+    try:
+        return iam.revoke(iam.discover(session.issued_by), session)
     except iam.IamError:
-        revoked = False
-    return SignedOut(revoked=revoked, restricted=iam.clear_session())
+        return False
 
 
 def live_check(session: iam.Session) -> dict[str, Any]:
