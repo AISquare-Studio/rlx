@@ -106,13 +106,16 @@ def _read(
     since: int | None = None,
     person: str | None = None,
     first_look: bool = False,
+    notes: bool = True,
 ) -> pending.PendingRead:
+    """A read with the notes (``rlx pending --notes``), unless a test says otherwise."""
     return pending.list_local_waiting(
         person,
         sources=pending.PendingSources(dialogs=dialogs),
         now=now,
         since=since,
         first_look=first_look,
+        notes=notes,
     )
 
 
@@ -294,6 +297,7 @@ def test_names_a_person_with_names_of_real_shape() -> None:
         "Dev B must sign the form.": "Dev B",
         "dev a, may I merge?": "Dev A",
         "The owner picks the cover.": "the owner",
+        "The user must approve the release.": "the user",
         "Miranda wrote the guide.": None,
         "Plan B is ready.": None,
         "Phase A passed.": None,
@@ -336,6 +340,7 @@ def test_notes_from_before_the_line_of_older_are_counted_not_listed(
     every = pending.list_local_waiting(
         sources=pending.PendingSources(dialogs=dialogs), now=NOW, with_earlier=True
     )
+    assert every.earlier == 4
     assert len([i for i in every.items if i.group == "not_sure"]) == 5
 
 
@@ -508,6 +513,111 @@ def test_the_asker_is_the_seats_name_never_the_role_word(shop: ProjectInfo) -> N
     items = _by_text(_read(FakeDialogs()))
     assert items["Which logo?"].asker == "an agent"
     assert items["Which font?"].asker == "design-coder"
+
+
+def test_the_default_read_reads_no_notes_but_a_taken_one(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    question = _line(shop, "Which logo?")
+    taken = _line(shop, "The owner picks the cover image.", kind="note")
+    _line(shop, "The owner may want the second host.", kind="note")
+    plain = _read(dialogs, notes=False)
+    assert [i.id for i in plain.items] == [question.id]
+    assert plain.counts()["not_sure"] == 0 and plain.earlier == 0
+    pending.mine(str(taken.seq), now=NOW)
+    after = _read(dialogs, notes=False)
+    assert {(i.id, i.group) for i in after.items} == {(question.id, "now"), (taken.id, "now")}
+
+
+def test_a_close_reads_one_line_not_the_list(
+    shop: ProjectInfo, dialogs: FakeDialogs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    line = _line(shop, "Rename the invoice page?", ago=3 * DAY)
+    note = _line(shop, "The owner picks the cover image.", kind="note")
+
+    def no_list(*args: object, **kw: object) -> pending.PendingRead:
+        raise AssertionError("a close of a number read the whole list")
+
+    monkeypatch.setattr(pending, "list_local_waiting", no_list)
+    assert pending.find(str(line.seq), now=NOW).group == "older"
+    assert pending.mine(str(note.seq), now=NOW).group == "now"
+    assert pending.close(line.id, now=NOW).id == line.id
+    with pytest.raises(pending.NotWaiting, match="is closed already"):
+        pending.close(str(line.seq), now=NOW)
+    with pytest.raises(pending.NotWaiting):
+        pending.mine(str(note.seq), now=NOW)
+
+
+def test_a_replaced_question_waits_no_more(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
+    old = _line(shop, "Use the first host for the retry?", ago=2 * DAY)
+    first = _read(dialogs)
+    new = _line(shop, "Use the second host for the retry?", meta={"replaces": old.id})
+    read = _read(dialogs)
+    assert [i.id for i in read.items] == [new.id], "a replaced question waits no more"
+    assert read.items[0].replaces == old.id
+    later = _read(dialogs, since=first.seq)
+    assert [i.id for i in later.items] == [new.id] and later.ended == (old.id,)
+    with pytest.raises(pending.NotWaiting):
+        pending.find(str(old.seq), now=NOW)
+
+
+def test_a_line_to_an_agent_that_replaces_a_question_ends_it(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    old = _line(shop, "May the old size table go?")
+    _line(
+        shop, "Settled: the size table goes.", kind="note", to="coder-2", meta={"replaces": old.id}
+    )
+    assert _read(dialogs).items == (), "the replacing line is an agent's, and it ends the question"
+
+
+def test_a_replace_counts_only_from_the_writer_of_the_line_it_names(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    a = _agent(shop, "design-coder")
+    b = _agent(shop, "shop-coder")
+    asked = _line(shop, "Choose the blue or the plain logo?", session=a)
+    _line(shop, "Settled, take the blue.", kind="note", session=b, meta={"replaces": asked.id})
+    read = _read(dialogs)
+    assert [i.id for i in read.items] == [asked.id], "another agent's copied id ends nothing"
+    assert pending.find(str(asked.seq), now=NOW).id == asked.id
+    own = _line(shop, "Choose the blue logo?", session=a, meta={"replaces": asked.id})
+    assert [i.id for i in _read(dialogs).items] == [own.id], "its writer may replace it"
+    nobody = _line(shop, "Keep the old guide?")
+    _line(shop, "Keep the new guide?", session=b, meta={"replaces": nobody.id})
+    assert nobody.id in {i.id for i in _read(dialogs).items}, "a session cannot replace no one's"
+    _line(shop, "Keep the newest guide?", meta={"replaces": nobody.id})
+    assert nobody.id not in {i.id for i in _read(dialogs).items}, "no session replaces no one's"
+
+
+class _Tty:
+    def __init__(self, tty: bool) -> None:
+        self.tty = tty
+
+    def isatty(self) -> bool:
+        return self.tty
+
+
+def test_a_person_runs_this_is_a_terminal_with_no_agents_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    from aisquare.core import prompt_origin
+
+    monkeypatch.setattr(prompt_origin, "origin_sender", lambda: prompt_origin.HUMAN)
+    for stdin, stdout, person in ((True, True, True), (True, False, False), (False, True, False)):
+        monkeypatch.setattr(sys, "stdin", _Tty(stdin))
+        monkeypatch.setattr(sys, "stdout", _Tty(stdout))
+        assert pending.a_person_runs_this() is person, (stdin, stdout)
+    monkeypatch.setattr(sys, "stdin", _Tty(True))
+    monkeypatch.setattr(sys, "stdout", _Tty(True))
+    assert pending.a_person_runs_this() is True, "the control: a person in a terminal"
+    monkeypatch.setattr(prompt_origin, "origin_sender", lambda: prompt_origin.AGENT)
+    assert pending.a_person_runs_this() is False, "an agent's pane is a terminal too"
+    monkeypatch.undo()
+    monkeypatch.setenv("AISQUARE_FLEET_AGENT", "agt_made_up")
+    assert pending.in_agent_session() is True, "rlx's own sign of an agent"
 
 
 def test_the_task_of_a_line_is_kept(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
