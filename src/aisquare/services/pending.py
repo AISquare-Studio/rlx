@@ -198,35 +198,11 @@ class Dialog:
 
 @dataclass(frozen=True)
 class PendingSources:
-    """What the list reads besides the store: the dialogs. A test's fake, or the live scan."""
+    """What the list reads besides the store: the dialogs. The caller hands them in: the
+    command (``cli.pending``) the live scan of the panes, a test its fake. With none, a read
+    reads no pane (the rail, and any other caller)."""
 
     dialogs: Callable[[datetime], Sequence[Dialog]]
-
-
-def live_sources() -> PendingSources:
-    """The dialogs of the live fleet, through the phone's needs scan (its dialogs only)."""
-
-    def dialogs(now: datetime) -> Sequence[Dialog]:
-        from aisquare.services import remote_needs
-
-        found = remote_needs.scan_needs_you(
-            remote_needs.live_needs_sources(), now=now, dismissed=()
-        )
-        return [
-            Dialog(
-                id=item.id,
-                project=item.project_id,
-                project_name=item.project_name,
-                agent=item.agent or "an agent",
-                text=item.excerpt or item.reason,
-                since=item.since,
-                kind=item.kind,
-            )
-            for item in found
-            if item.kind in DIALOG_KINDS
-        ]
-
-    return PendingSources(dialogs=dialogs)
 
 
 OWNER_ROLES = frozenset({"owner", "you", "user", "human", "person", "me"})
@@ -490,11 +466,11 @@ class _DialogRead:
         self._key = id(sources.dialogs)
         self._found: list[Dialog] | None = None
         self._thread = threading.Thread(
-            target=self._run, args=(sources, now), name="pending-dialogs", daemon=True
+            target=self._read_the_dialogs, args=(sources, now), name="pending-dialogs", daemon=True
         )
         self._thread.start()
 
-    def _run(self, sources: PendingSources, now: datetime) -> None:
+    def _read_the_dialogs(self, sources: PendingSources, now: datetime) -> None:
         try:
             found = list(sources.dialogs(now))
         except Exception as exc:  # a failed read keeps the last good list; it never empties it
@@ -606,8 +582,7 @@ def list_local_waiting(
     ``not_sure`` instead of counting them."""
     notes = notes or with_earlier
     now = now or datetime.now(UTC)
-    sources = sources or live_sources()
-    dialog_read = _DialogRead(sources, now)
+    dialog_read = _DialogRead(sources, now) if sources is not None else None
     with store_session() as store:
         first_open, kept_look = _first_open(store, now, first_look=first_look)
         kept = store.get_meta(PERSON_KEY)
@@ -653,7 +628,7 @@ def list_local_waiting(
                     items.append(replace(item, group="not_sure"))
             else:
                 items.append(item)
-    dialogs, stale = dialog_read.result(DIALOG_WAIT)
+    dialogs, stale = dialog_read.result(DIALOG_WAIT) if dialog_read is not None else ([], False)
     items.extend(_dialog_items(dialogs))
     ended = tuple(sorted(closed)) if since else ()
     seq = max(newest, since or 0)
@@ -683,7 +658,7 @@ class NotWaiting(LookupError):
     """The number names nothing that waits, or a line that is closed already: a sentence."""
 
 
-def find(
+def find_waiting(
     ref: str, *, sources: PendingSources | None = None, now: datetime | None = None
 ) -> WaitingItem:
     """The waiting item ``ref`` names: its number (``seq``), its ``evt_…`` id (or the start of
@@ -748,11 +723,17 @@ def _write_mark(item: WaitingItem, kind: str, text: str, why: str = "") -> bool:
     return True
 
 
-def close(ref: str, reason: str = "", *, now: datetime | None = None) -> WaitingItem:
+def close_waiting(
+    ref: str,
+    reason: str = "",
+    *,
+    now: datetime | None = None,
+    sources: PendingSources | None = None,
+) -> WaitingItem:
     """End the waiting line ``ref`` by hand: one mark on its own board, which names it and
     keeps ``reason``. The line stays; nothing is deleted. A dialog is not closed here: it
     ends when it is answered in its agent's terminal."""
-    return _close(find(ref, now=now), ref, reason, now=now)
+    return _close(find_waiting(ref, now=now, sources=sources), ref, reason, now=now)
 
 
 def _close(item: WaitingItem, ref: str, reason: str, *, now: datetime | None) -> WaitingItem:
@@ -768,10 +749,12 @@ def _close(item: WaitingItem, ref: str, reason: str, *, now: datetime | None) ->
     return replace(item, stopped={"why": reason, "at": (now or datetime.now(UTC)).isoformat()})
 
 
-def mine(ref: str, *, now: datetime | None = None) -> WaitingItem:
+def take_note(
+    ref: str, *, now: datetime | None = None, sources: PendingSources | None = None
+) -> WaitingItem:
     """Say that the note ``ref`` waits for the person: one mark on its board; it moves to
     ``now``."""
-    item = find(ref, now=now)
+    item = find_waiting(ref, now=now, sources=sources)
     if item.group != "not_sure":
         raise NotWaiting(f"{item.number} waits for you already")
     if not _write_mark(
@@ -782,11 +765,15 @@ def mine(ref: str, *, now: datetime | None = None) -> WaitingItem:
 
 
 def close_many(
-    refs: Sequence[str], reason: str = "", *, now: datetime | None = None
+    refs: Sequence[str],
+    reason: str = "",
+    *,
+    now: datetime | None = None,
+    sources: PendingSources | None = None,
 ) -> list[WaitingItem]:
     """Close several lines at once. Every number is checked first: if one does not wait, none
     is closed (:class:`NotWaiting` names it)."""
-    items = [(find(ref, now=now), ref) for ref in refs]
+    items = [(find_waiting(ref, now=now, sources=sources), ref) for ref in refs]
     for item, _ in items:
         if item.source.type == "dialog":
             raise NotWaiting(
