@@ -143,6 +143,33 @@ def test_with_no_answer_an_old_sign_in_is_removed_and_the_line_says_until_when(
     assert signin.requests == []
 
 
+@pytest.mark.parametrize("how", ["a redirect", "a refusal"])
+def test_an_old_address_that_answers_without_taking_it_back_is_said_so(
+    runner: CliRunner,
+    old: IdentityProviderStub,
+    signin: IdentityProviderStub,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+) -> None:
+    """The old address answers, but does not take the sign-in back (a redirect, which is not
+    followed, or a refusal): the line says that, and not that it did not answer."""
+    if how == "a redirect":
+        old.redirects["/o/revoke_token/"] = f"{signin.url}/elsewhere/"
+    else:
+        old.issued.append(OLD_TOKEN)
+        old.issued_to[OLD_TOKEN] = "another-program"
+    _stored_before_the_move(old.url)
+    _moved(monkeypatch, signin)
+
+    result = runner.invoke(app, ["logout"])
+
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())
+    assert "did not take it back" in said and "did not answer" not in said
+    assert "could not be ended at the server" in said
+    assert signin.requests == []
+
+
 def test_signing_in_once_more_replaces_it_without_sending_it(
     runner: CliRunner,
     old: IdentityProviderStub,

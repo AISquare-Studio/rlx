@@ -115,6 +115,8 @@ class IdentityProviderStub:
         #: How long a sign-in lasts, said in each token answer as ``refresh_token_expires_in``
         #: (as GitHub and Google say it); ``None``: the answers say nothing of it.
         self.refresh_token_lifetime: int | None = None
+        #: Paths answered with a redirect to the address given, whatever else they serve.
+        self.redirects: dict[str, str] = {}
         self.discovery = discovery
         self.discovery_overrides = dict(discovery_overrides or {})
         self.verification_uri = verification_uri
@@ -230,6 +232,9 @@ class IdentityProviderStub:
 
     def route(self, handler: Any, record: dict[str, Any]) -> None:
         path = record["path"]
+        if path in self.redirects:
+            handler._send(302, None, {"Location": self.redirects[path]})
+            return
         if path == DISCOVERY_PATH:
             if not self.discovery:
                 handler._send(404, {"detail": "Not found."})
