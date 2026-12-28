@@ -105,15 +105,25 @@ def _read(
     now: datetime = NOW,
     since: int | None = None,
     person: str | None = None,
+    first_look: bool = False,
 ) -> pending.PendingRead:
     return pending.list_local_waiting(
-        person, sources=pending.PendingSources(dialogs=dialogs), now=now, since=since
+        person,
+        sources=pending.PendingSources(dialogs=dialogs),
+        now=now,
+        since=since,
+        first_look=first_look,
     )
 
 
 def _first_look(dialogs: FakeDialogs, at: datetime = NOW) -> None:
-    """The laptop's first look, at ``at``: it stores when that was."""
-    _read(dialogs, now=at)
+    """The person's first look, at ``at``: it stores when that was."""
+    _read(dialogs, now=at, first_look=True)
+
+
+def _settings() -> dict[str, str]:
+    with store_session() as store:
+        return store.list_meta("pending")
 
 
 def _by_text(read: pending.PendingRead) -> dict[str, pending.WaitingItem]:
@@ -201,6 +211,47 @@ def test_closed_old_question_keeps_reason_and_line(shop: ProjectInfo, dialogs: F
     assert marks[0].meta["reply_to"] == gone.id
     assert marks[0].meta["why"] == "the bank said no"
     assert "the owner" not in marks[0].text.lower(), "a mark names nobody, so it waits for nobody"
+    assert "paper invoice" not in marks[0].text, "a mark holds ids and the reason, not the words"
+
+
+def test_the_agent_that_asked_hears_the_close(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
+    asker = _agent(shop, "design-coder")
+    line = _line(shop, "Choose the blue or the plain logo?", session=asker)
+    pending.close(str(line.seq), "the plain one", now=NOW)
+    with store_session() as store:
+        mark = store.events_since(shop.id, line.seq, limit=5)[-1]
+    assert (mark.to_role, mark.session_id, mark.actor) == ("design-coder", None, "user")
+
+
+def test_a_second_mark_at_once_writes_nothing(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
+    line = _line(shop, "Rename the invoice page?")
+    item = pending.find(str(line.seq), sources=pending.PendingSources(dialogs=dialogs), now=NOW)
+    assert pending._write_mark(item, "close", "first") is True
+    assert pending._write_mark(item, "close", "second") is False
+    with store_session() as store:
+        marks = [e for e in store.lines_after(line.seq, ("note",)) if e.meta]
+    assert len(marks) == 1
+
+
+def test_close_many_closes_none_when_one_does_not_wait(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    a = _line(shop, "Rename the invoice page?")
+    b = _line(shop, "May the old size table go?")
+    with pytest.raises(pending.NotWaiting):
+        pending.close_many([str(a.seq), "999999"], now=NOW)
+    assert {i.id for i in _read(dialogs).items} == {a.id, b.id}
+    pending.close_many([str(a.seq), b.id], now=NOW)
+    assert _read(dialogs).items == ()
+
+
+def test_close_older_closes_only_the_older_group(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
+    _line(shop, "Asked today?", ago=MINUTE)
+    for i in range(3):
+        _line(shop, f"Asked {i + 2} days ago?", ago=(i + 2) * DAY)
+    closed = pending.close_older(now=NOW)
+    assert len(closed) == 3
+    assert [i.text for i in _read(dialogs).items] == ["Asked today?"]
 
 
 def test_note_naming_the_person_is_not_sure_and_another_persons_is_not_listed(
@@ -211,6 +262,11 @@ def test_note_naming_the_person_is_not_sure_and_another_persons_is_not_listed(
     _line(shop, "Mira must say yes to the new prices first.", kind="result", session=asker)
     _line(shop, "Tomas must check the tax rule.", kind="note", session=asker)
     _line(shop, "A plain line.", kind="note", session=asker)
+    _line(shop, "The owner must sign the form.", kind="note", to="manager", session=asker)
+    _line(shop, "Logs are in /home/mira/work and @mira and mira.k@example.com.", kind="note")
+    _line(shop, "Miranda wrote the guide.", kind="note")
+    _line(shop, "MIRA decides the colour.", kind="note")
+    _line(shop, "This waits for Mira's word.", kind="note")
     before = _by_text(_read(dialogs))
     assert before["The owner must tell the bank by noon."].group == "not_sure"
     assert "Mira must say yes to the new prices first." not in before, "no name is kept yet"
@@ -221,12 +277,41 @@ def test_note_naming_the_person_is_not_sure_and_another_persons_is_not_listed(
     assert after["Mira must say yes to the new prices first."].asker == "shop-coder"
     assert "Tomas must check the tax rule." not in after
     assert "A plain line." not in after
+    assert "The owner must sign the form." not in after, "a note to a seat is between agents"
+    assert "Logs are in /home/mira/work and @mira and mira.k@example.com." not in after
+    assert "Miranda wrote the guide." not in after
+    assert after["MIRA decides the colour."].group == "not_sure"
+    assert after["This waits for Mira's word."].group == "not_sure"
+
+
+def test_notes_that_ask_stand_first_in_their_group(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
+    _line(shop, "The owner must pick a cover.", kind="note", ago=3 * MINUTE * 10)
+    _line(shop, "The owner was told about the build.", kind="note", ago=MINUTE)
+    notes = [i.text for i in _read(dialogs).items if i.group == "not_sure"]
+    assert notes == ["The owner must pick a cover.", "The owner was told about the build."]
 
 
 def test_a_note_ages_but_stays_not_sure(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
-    _line(shop, "The owner picks the cover image.", kind="note", ago=5 * DAY)
-    item = _by_text(_read(dialogs))["The owner picks the cover image."]
+    _line(shop, "The owner picks the cover image.", kind="note", ago=timedelta(hours=1))
+    _first_look(dialogs)
+    item = _by_text(_read(dialogs, now=NOW + 30 * DAY))["The owner picks the cover image."]
     assert item.group == "not_sure"
+
+
+def test_notes_from_before_the_line_of_older_are_counted_not_listed(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    for i in range(4):
+        _line(shop, f"The owner signs list {i}.", kind="note", ago=(i + 2) * DAY)
+    _line(shop, "The owner signs the new list.", kind="note", ago=MINUTE)
+    read = _read(dialogs)
+    assert [i.text for i in read.items] == ["The owner signs the new list."]
+    assert read.earlier == 4
+    assert read.counts()["not_sure"] == 1, "the head counts only what the group lists"
+    every = pending.list_local_waiting(
+        sources=pending.PendingSources(dialogs=dialogs), now=NOW, with_earlier=True
+    )
+    assert len([i for i in every.items if i.group == "not_sure"]) == 5
 
 
 def test_mine_moves_a_note_to_now_and_close_ends_it(
@@ -282,9 +367,10 @@ def test_dialog_ends_only_when_its_source_disappears(
     assert (item.group, item.source.type, item.number, item.asker) == (
         "now",
         "dialog",
-        "d1",
+        pending.dialog_number("need-1"),
         "pay-coder",
     )
+    assert item.number.startswith("d") and len(item.number) == 5
     dialogs.fails = True
     stale = _read(dialogs)
     assert "Allow the test retry?" in _by_text(stale), "a failed read never closes a dialog"
@@ -314,9 +400,17 @@ def test_first_open_is_stored_once_and_looking_writes_no_line(
     _line(shop, "Which blue do we take?")
     with store_session() as store:
         lines = store.newest_event_seq()
-    first = _read(dialogs, now=NOW)
-    second = _read(dialogs, now=NOW + 3 * DAY)
-    assert first.first_open == NOW == second.first_open
+    before = _settings()
+    looked = _read(dialogs, now=NOW)
+    assert (looked.first_open, looked.first_look_kept) == (NOW, False), "counts from now"
+    assert _settings() == before, "a look that is not a person's first look writes nothing"
+    first = _read(dialogs, now=NOW, first_look=True)
+    kept = _settings()
+    assert kept == {**before, pending.FIRST_OPEN_KEY: NOW.isoformat()}
+    second = _read(dialogs, now=NOW + 3 * DAY, first_look=True)
+    third = _read(dialogs, now=NOW + 4 * DAY)
+    assert first.first_open == NOW == second.first_open == third.first_open
+    assert _settings() == kept, "the first look is stored once"
     with store_session() as store:
         assert store.newest_event_seq() == lines
 

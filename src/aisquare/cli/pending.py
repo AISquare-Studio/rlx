@@ -6,9 +6,13 @@ prints, so a real day fits 23 rows of 80 letters. Each row starts with the numbe
 (the line's own number on its board, or ``d1`` for a dialog), then its project.
 
 ``show N`` prints one whole, and where to answer it; ``mine N`` says a note waits for you;
-``close N`` says it does not, or that a question is settled; ``iam NAME`` keeps who you are on
-this laptop, which the list asks once, in a terminal. ``--json`` (here or global) prints the
-whole list, every item whole.
+``close N [N …]`` says it is done or not for you (``--older``: every older question at once);
+``iam NAME`` keeps who you are on this laptop. ``--json`` (here or global) prints the whole
+list, every item whole.
+
+A look writes nothing, except a person's first look: in a terminal, not inside an agent's
+session, not ``--json``. Only that one stores when the first look was (from it, OLDER counts)
+and asks "Who are you on this laptop?", once.
 """
 
 from __future__ import annotations
@@ -44,7 +48,7 @@ HEADS: dict[pending_service.Group, str] = {
 }
 """Each group's head, in the order the screen prints them."""
 
-WAYS_OUT = "show N: all of it · mine N: it waits for me · close N: not for me"
+WAYS_OUT = "rlx pending show N · mine N: it waits for me · close N: done, or not for me"
 ASK = "Who are you on this laptop? Your first name (Enter skips)"
 NO_NAME = "who are you? rlx pending iam NAME"
 
@@ -56,8 +60,22 @@ Ref = Annotated[
 
 
 def _interactive() -> bool:
-    """Whether a person types at this terminal: only then is the name asked."""
+    """Whether this runs in a terminal, both ways."""
     return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _in_agent_session() -> bool:
+    """Whether an agent runs this command (its pane is a terminal too): rlx's own sign of it,
+    the fleet's variable, each agent's mark in the processes it starts (Claude Code's
+    ``CLAUDECODE``, Codex's ``CODEX_THREAD_ID``) and rlx's launch marks."""
+    from aisquare.core import prompt_origin
+
+    return prompt_origin.origin_sender() != prompt_origin.HUMAN
+
+
+def _a_person_looks() -> bool:
+    """Only a person's look in a terminal may store the first look and ask the name."""
+    return _interactive() and not _in_agent_session()
 
 
 def _width() -> int:
@@ -102,58 +120,66 @@ def _counts_row(read: pending_service.PendingRead) -> str:
     )
 
 
+def _older_head(read: pending_service.PendingRead) -> str:
+    return f"OLDER: ASKED BEFORE {read.older_before.astimezone():%d %b, %H:%M}".upper()
+
+
 def screen(read: pending_service.PendingRead, now: datetime, *, every: bool, width: int) -> str:
-    """The list as a person reads it: the head, the counts, then each group."""
+    """The list as a person reads it: the head, the counts, then each group, at most 23 rows."""
     who = f" · {read.person}" if read.person else f" · {NO_NAME}"
     rows = [_fit(f"What waits for you on this laptop · {now.astimezone():%H:%M}{who}", width)]
     rows.append(_fit(_counts_row(read), width))
     if read.stale:
-        rows.append(
-            _fit(
-                f"Could not read the {', '.join(read.stale)} now: the last good ones are shown.",
-                width,
-            )
-        )
+        rows.append(_fit(f"Could not read the {', '.join(read.stale)} now.", width))
+    heads = {**HEADS, "older": _older_head(read)}
     for group in pending_service.GROUPS:
-        items = sorted(
-            (item for item in read.items if item.group == group),
-            key=lambda item: item.created,
-            reverse=True,
-        )
+        items = [item for item in read.items if item.group == group]  # in the service's order
         shown = items if every else items[:SHOWN]
         more = len(items) - len(shown)
-        head = HEADS[group]
+        head = heads[group]
         if not items:
             head = f"{head.split(':')[0]} · nothing waits"
         else:
             head = f"{head} · {len(items)}"
             if more:
                 head = f"{head} · {more} more: rlx pending --all"
-        if group != "older" and not (group == "now" and read.stale):
-            rows.append("")  # one blank above NOW and the notes: 23 rows at most
+        if group == "not_sure":
+            rows.append("")  # one blank row, above the notes: 23 rows at most
         rows.append(_fit(head, width))
         rows.extend(_row(item, now, width) for item in shown)
+    if read.earlier:
+        earlier = _plural(read.earlier, "earlier note names", "earlier notes name")
+        rows.append(_fit(f"{earlier} you: rlx pending --earlier", width))
     rows.append(_fit(WAYS_OUT, width))
     return "\n".join(rows)
 
 
 def _ask_name() -> None:
-    """Ask once, in a terminal, who the person is; Enter keeps "" so it is not asked again."""
-    if pending_service.get_person() is not None or not _interactive():
+    """Ask a person once, in a terminal, who they are; Enter keeps "" so it is not asked
+    again. Never an agent, whose pane is a terminal too."""
+    if pending_service.get_person() is not None or not _a_person_looks():
         return
     name = typer.prompt(ASK, default="", show_default=False)
     pending_service.set_person(name.strip())
 
 
 @app.callback(invoke_without_command=True)
-def pending(ctx: typer.Context, every: AllOpt = False, as_json: JsonOpt = False) -> None:
+def pending(
+    ctx: typer.Context,
+    every: AllOpt = False,
+    as_json: JsonOpt = False,
+    earlier: Annotated[
+        bool, typer.Option("--earlier", help="Also the notes from before OLDER's line.")
+    ] = False,
+) -> None:
     """What waits for you on this laptop: questions, notes that name you, dialogs."""
     if ctx.invoked_subcommand is not None:
         return
     now = datetime.now().astimezone()
-    if not _json_wanted(as_json):
+    person = not _json_wanted(as_json) and _a_person_looks()
+    if person:
         _ask_name()
-    read = pending_service.list_local_waiting(now=now)
+    read = pending_service.list_local_waiting(now=now, first_look=person, with_earlier=earlier)
     if _json_wanted(as_json):
         typer.echo(
             json.dumps(
@@ -161,7 +187,10 @@ def pending(ctx: typer.Context, every: AllOpt = False, as_json: JsonOpt = False)
                     "version": 1,
                     "person": read.person,
                     "first_open": read.first_open.isoformat(),
+                    "first_look_kept": read.first_look_kept,
+                    "older_before": read.older_before.isoformat(),
                     "counts": read.counts(),
+                    "earlier": read.earlier,
                     "seq": read.seq,
                     "stale": list(read.stale),
                     "items": [item.as_json() for item in read.items],
@@ -170,7 +199,7 @@ def pending(ctx: typer.Context, every: AllOpt = False, as_json: JsonOpt = False)
             )
         )
         return
-    typer.echo(screen(read, now, every=every, width=_width()))
+    typer.echo(screen(read, now, every=every or earlier, width=_width()))
 
 
 def _found(ref: str) -> pending_service.WaitingItem:
@@ -200,22 +229,43 @@ def show(ref: Ref) -> None:
         typer.echo(f"Answer in {item.asker}'s terminal: rlx ui")
         return
     typer.echo(f'To answer: rlx note "…" --to {item.asker}')
+    typer.echo(f"Answered there already? rlx pending close {item.number}")
     if item.group == "not_sure":
         typer.echo(f"It waits for you: rlx pending mine {item.number}")
-    typer.echo(f"Not for you, or settled: rlx pending close {item.number}")
 
 
 @app.command("close")
 def close(
-    ref: Ref,
+    refs: Annotated[
+        list[str] | None,
+        typer.Argument(help="The numbers of the lines (as the list shows them), or their ids."),
+    ] = None,
     why: Annotated[str, typer.Option("--why", help="Why it no longer waits; kept with it.")] = "",
+    older: Annotated[
+        bool, typer.Option("--older", help="Every question in OLDER at once; says how many.")
+    ] = False,
 ) -> None:
-    """Say that a line no longer waits for you. It stays on its board; nothing is deleted."""
+    """Say that lines no longer wait for you: done, or not for you. Each stays on its board,
+    with one more line that says so; nothing is deleted. Every number is checked first: if
+    one does not wait, none is closed."""
+    if older == bool(refs):
+        fail("give the numbers to close, or --older", error="usage")
+    if older and _in_agent_session():
+        fail("only a person closes every older question at once", error="not_a_person")
     try:
-        item = pending_service.close(ref, why)
+        items = (
+            pending_service.close_older(why)
+            if older
+            else pending_service.close_many(refs or [], why)
+        )
     except pending_service.NotWaiting as exc:
-        fail(str(exc), error="not_waiting", ref=ref)
-    typer.echo(f"✓ {item.number} no longer waits: {_fit(' '.join(item.text.split()), 60)}")
+        fail(str(exc), error="not_waiting", ref=" ".join(refs or []))
+    if older:
+        count = _plural(len(items), "older question", "older questions")
+        typer.echo(f"✓ {count} no longer wait; nothing is deleted")
+        return
+    for item in items:
+        typer.echo(f"✓ {item.number} no longer waits: {_fit(' '.join(item.text.split()), 60)}")
 
 
 @app.command("mine")
