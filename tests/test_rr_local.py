@@ -50,12 +50,15 @@ def test_whom_a_question_waits_for() -> None:
     assert LocalRailSource().studios()[0].counts == Counts(me=2, team=2, older=0)
 
 
-def test_a_question_waits_until_a_line_answers_it_by_its_id() -> None:
+def test_a_question_waits_until_rlx_pending_ends_it() -> None:
+    """One rule, in rlx pending's list: its close ends a question. A note after it ends none,
+    and so does a chat line that only names it (``reply_to`` with no close), as in that list."""
     shop = project("shop")
     coder = agent(shop, "design-coder")
     asked = line(shop, "Which basket design do you want?", kind="question", to="owner", by=coder)
     other = line(shop, "May the old size table go?", kind="question", to="owner", by=coder)
-    line(shop, "The second one, please.", to="design-coder")  # names no question: ends none
+    line(shop, "The second one, please.", to="design-coder")
+    line(shop, "Yes, the old one may go.", meta={"reply_to": other.id})
     source = LocalRailSource()
     assert [n.comment_id for n in source.needs()] == [asked.id, other.id]
 

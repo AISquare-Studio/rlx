@@ -12,11 +12,12 @@ note that only names the person is not in it. The rail passes no reader of panes
 pane starts a process): a dialog is answered in its pane, in rlx. The board only grows: a line
 that a newer line replaces (``meta.replaces``) waits no more.
 
-Who asked is the seat's own name, as ``rlx note --to`` knows it (``fleet_labels_for_sessions``),
-never its role: with no name it is ``an agent``, answered in its terminal.
+Who asked is the seat's own name, as ``rlx note --to`` knows it (``pending.asker_name``, the one
+rule for the list and the rail), never its role: with no name it is ``an agent``, answered in its
+terminal.
 
-A question waits until a line names it as the one it answers (``meta.reply_to``, also how
-``rlx pending close`` ends one): never by age, and never because somebody wrote after it. It
+A question waits until ``rlx pending`` ends it (today ``rlx pending close N``): one rule, in
+that list, so the two never disagree. Never by age, and never because somebody wrote after it. It
 waits for the person (:data:`~aisquare.services.rr_source.ME`) when it is addressed to
 nobody or to the person (the owner, a user, a human), for the team
 (:data:`~aisquare.services.rr_source.TEAM`) when it is addressed to all, everyone or the team:
@@ -78,7 +79,7 @@ KEEP = 2000
 YOU = "you"
 """Who wrote a line that no agent wrote."""
 
-NO_NAME = "an agent"
+NO_NAME = pending.NO_NAME
 """Who wrote a line whose seat has no name: never its role, which several seats share."""
 
 
@@ -112,8 +113,6 @@ class _Board:
     line_session: dict[str, str | None] = field(default_factory=dict)
     """Each line's session, by the line's id: who asked a question of the list."""
     replaced: set[str] = field(default_factory=set)
-    answered: dict[str, int] = field(default_factory=dict)
-    """Each question a line answers, by its id, with the position of that line."""
     post_lines: dict[str, tuple[int, _Line]] = field(default_factory=dict)
     unplaced: int = 0
     last_unplaced: _Line | None = None
@@ -147,6 +146,8 @@ class LocalRailSource:
         self._sources = PendingSources(dialogs=lambda now: [])
         """Made once and kept: ``rlx pending`` keeps the last good dialogs by it, in memory."""
         self._waiting: dict[str, WaitingItem] = {}
+        self._ended: dict[str, tuple[str, int]] = {}
+        """The questions ``rlx pending`` ended while the rail read: their studio and where."""
         self._waiting_seq: int | None = None
 
     # --- the four calls ------------------------------------------------------------------
@@ -211,7 +212,7 @@ class LocalRailSource:
                 lines,
                 [p for p in _posts(board) if p.seq > seq],
                 [n for n in self._needs() if n.studio_id == studio_id and n.seq > seq],
-                [q for q, at in board.answered.items() if at > seq and q in self._waiting],
+                [q for q, (where, at) in self._ended.items() if where == studio_id and at > seq],
                 board.unplaced,
             )
 
@@ -231,7 +232,9 @@ class LocalRailSource:
             if item.source.type == "board":
                 self._waiting[item.id] = item
         for ended in read.ended:
-            self._waiting.pop(ended, None)
+            gone = self._waiting.pop(ended, None)
+            if gone is not None:
+                self._ended[ended] = (gone.project, read.seq)
         self._waiting_seq = read.seq
 
     def _read_boards(self) -> bool:
@@ -276,18 +279,13 @@ class LocalRailSource:
         unknown = {e.session_id for e in page if e.session_id and e.session_id not in board.authors}
         if not unknown:
             return
-        labels = store.fleet_labels_for_sessions(unknown)
-        own = {s.id: s.label for s in store.board_sessions(board.project.id, unknown)}
         for session_id in unknown:
-            name = labels.get(session_id) or own.get(session_id) or None
+            name = pending.asker_name(store, session_id)
             board.seats[session_id] = name
             board.authors[session_id] = name or NO_NAME
 
     def _take(self, board: _Board, event: TeamEvent) -> None:
-        meta = event.meta or {}
-        reply_to, replaces = meta.get("reply_to"), meta.get("replaces")
-        if isinstance(reply_to, str) and reply_to:
-            board.answered.setdefault(reply_to, event.seq)
+        replaces = (event.meta or {}).get("replaces")
         if isinstance(replaces, str) and replaces:
             board.replaced.add(replaces)
         if event.kind not in LINE_KINDS:
@@ -313,7 +311,6 @@ class LocalRailSource:
             if (
                 board is None
                 or item.group == "not_sure"
-                or item.id in board.answered
                 or item.id in board.replaced
                 or item.audience not in (ME, TEAM)
             ):
