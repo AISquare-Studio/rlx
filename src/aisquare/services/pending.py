@@ -36,6 +36,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import threading
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -239,16 +240,34 @@ def _names(person: str | None) -> list[str]:
     return [part.strip() for part in (person or "").split(",") if len(part.strip()) >= 2]
 
 
-def _names_the_person(text: str, names: Collection[str]) -> bool:
-    """Whether ``text`` names the person: "the owner", or a kept name as a word. A name inside
-    a path, a folder, a handle or a mail address (``docs/mira/``, ``@mira``, ``mira.k@…``,
-    ``mira-laptop``) is no name: a login is often a first name."""
+def _as_a_word(name: str) -> re.Pattern[str]:
+    """``name`` as a word of a sentence: any case, not inside a longer word, a path, a folder,
+    a handle or a mail address (``docs/mira/``, ``@mira``, ``mira.k@…``, ``mira-laptop``):
+    a login is often a first name."""
+    return re.compile(rf"(?<![\w/\\@.\-]){re.escape(name)}(?![\w/\\@\-]|\.\w)", re.IGNORECASE)
+
+
+def names_a_person(
+    text: str, person: str | None = None, people: Collection[str] = ()
+) -> str | None:
+    """Whom ``text`` names: ``"the owner"``; the person's kept name ``person`` (each part
+    after a comma: "Mira, Mira K."); or one of the known ``people``. ``None``: nobody.
+
+    The one rule for every part of rlx that asks "does this name a person?" (the list, the
+    rail, the writer's "must this person act?"). A name counts as a word of the sentence,
+    in any case: "Mira" never matches "Miranda", and "MIRA" and "Mira's" match. A name
+    inside a path, a folder, a handle or a mail address is no name. Only names that are
+    given count, so "Plan B is ready" names nobody however its words look."""
     if _THE_OWNER.search(text):
-        return True
-    return any(
-        re.search(rf"(?<![\w/\\@.\-]){re.escape(name)}(?![\w/\\@\-]|\.\w)", text, re.IGNORECASE)
-        for name in names
-    )
+        return "the owner"
+    for name in (*_names(person), *(p.strip() for p in people if len(p.strip()) >= 2)):
+        if _as_a_word(name).search(text):
+            return name
+    return None
+
+
+def _names_the_person(text: str, names: Collection[str]) -> bool:
+    return names_a_person(text, ", ".join(names)) is not None
 
 
 _ASKS = re.compile(
@@ -302,6 +321,23 @@ def _first_open(store: ContextStore, now: datetime, *, first_look: bool) -> tupl
         return now, False
 
 
+NO_NAME = "an agent"
+"""Who asked, when the seat has no name: never the role word, which names many seats."""
+
+
+def asker_name(store: ContextStore, session_id: str | None) -> str | None:
+    """The name ``rlx note --to`` reaches this session's seat by: its fleet row's label, else
+    the session's own label. ``None``: no session, or a seat with no name (then the way to
+    answer is its terminal). The one rule for the list and the rail."""
+    if not session_id:
+        return None
+    label = store.fleet_labels_for_sessions((session_id,)).get(session_id)
+    if label:
+        return label
+    session = store.get_session(session_id)
+    return session.label if session is not None and session.label else None
+
+
 class _Names:
     """Who asked, and the project's name, each read once per read."""
 
@@ -314,18 +350,27 @@ class _Names:
             for project in store.list_projects(all=True, include_forgotten=True)
         }
         self._sessions: dict[str, str] = {}
+        self._seats: dict[str, str] = {}
 
     def project(self, project_id: str) -> str:
         return self.projects.get(project_id) or project_id
 
+    def know(self, session_ids: Collection[str]) -> None:
+        """Read the seats' names of these sessions at once: what ``rlx note --to`` knows them
+        by (their fleet row's label, as the board names them)."""
+        wanted = {sid for sid in session_ids if sid and sid not in self._seats}
+        if wanted:
+            self._seats.update(self._store.fleet_labels_for_sessions(wanted))
+
     def asker(self, session_id: str | None) -> str:
+        """Who asked, by the name ``rlx note --to`` takes: the seat's label; else the session's
+        own label or role; :data:`NO_AGENT` for a line no session wrote."""
         if not session_id:
             return NO_AGENT
         if session_id not in self._sessions:
-            session = self._store.get_session(session_id)
-            self._sessions[session_id] = (
-                (session.label or session.role) if session is not None else session_id[:8]
-            )
+            self.know((session_id,))
+            name = self._seats.get(session_id) or asker_name(self._store, session_id)
+            self._sessions[session_id] = name or NO_NAME
         return self._sessions[session_id]
 
 
@@ -382,16 +427,37 @@ _LAST_DIALOGS: dict[int, list[Dialog]] = {}
 reads; a short command has none and says that it could not read them."""
 
 
-def _dialogs(sources: PendingSources, now: datetime) -> tuple[list[Dialog], bool]:
-    """The open dialogs, or when the read fails the last good ones and ``True`` (stale)."""
-    key = id(sources.dialogs)
-    try:
-        found = list(sources.dialogs(now))
-    except Exception as exc:  # a failed read keeps the last good list; it never empties it
-        log.warning("pending: the dialogs could not be read: %s", exc)
-        return list(_LAST_DIALOGS.get(key, [])), True
-    _LAST_DIALOGS[key] = found
-    return found, False
+DIALOG_WAIT = 1.0
+"""How long a look waits for the dialogs, in seconds, beside its read of the boards. A scan
+that takes longer (many live agents) leaves the last good dialogs, marked as stale."""
+
+
+class _DialogRead:
+    """The dialogs, read in a thread of their own while the boards are read."""
+
+    def __init__(self, sources: PendingSources, now: datetime) -> None:
+        self._key = id(sources.dialogs)
+        self._found: list[Dialog] | None = None
+        self._thread = threading.Thread(
+            target=self._run, args=(sources, now), name="pending-dialogs", daemon=True
+        )
+        self._thread.start()
+
+    def _run(self, sources: PendingSources, now: datetime) -> None:
+        try:
+            found = list(sources.dialogs(now))
+        except Exception as exc:  # a failed read keeps the last good list; it never empties it
+            log.warning("pending: the dialogs could not be read: %s", exc)
+            return
+        _LAST_DIALOGS[self._key] = found
+        self._found = found
+
+    def result(self, wait: float) -> tuple[list[Dialog], bool]:
+        """The dialogs, and whether they are stale (the last good ones, or none)."""
+        self._thread.join(wait)
+        if self._found is not None:
+            return self._found, False
+        return list(_LAST_DIALOGS.get(self._key, [])), True
 
 
 def dialog_number(dialog_id: str) -> str:
@@ -439,6 +505,28 @@ def _ordered(items: Sequence[WaitingItem]) -> tuple[WaitingItem, ...]:
     )
 
 
+def _candidate_lines(
+    store: ContextStore, since: int, upto: int, names: Collection[str]
+) -> list[TeamEvent]:
+    """The lines after ``since`` that can wait for the person, cut in the store's query so that
+    a store of 40,000 lines between agents is not read whole: the questions to nobody, the
+    person or the team; the notes to nobody or the person that hold "the owner" or a kept
+    name; the marks of this list. :func:`_item` still decides each one."""
+    to_me = (*OWNER_ROLES, *names)
+    found = {
+        line.seq: line
+        for line in (
+            *store.lines_after(since, QUESTION_KINDS, upto=upto, to_roles=(*to_me, *TEAM_ROLES)),
+            *store.lines_after(
+                since, NOTE_KINDS, upto=upto, to_roles=to_me, contains=("the owner", *names)
+            ),
+            *store.lines_after(since, NOTE_KINDS, upto=upto, to_roles=to_me, nobody=False),
+            *store.lines_after(since, ("note",), upto=upto, meta_like=f'%"{MARK}"%'),
+        )
+    }
+    return [found[seq] for seq in sorted(found)]
+
+
 def list_local_waiting(
     person: str | None = None,
     *,
@@ -458,12 +546,14 @@ def list_local_waiting(
     in ``not_sure`` instead of counting them."""
     now = now or datetime.now(UTC)
     sources = sources or live_sources()
+    dialog_read = _DialogRead(sources, now)
     with store_session() as store:
         first_open, kept_look = _first_open(store, now, first_look=first_look)
         kept = store.get_meta(PERSON_KEY)
         name = person if person is not None else (kept or None)
         names_of_person = _names(name)
-        lines = store.lines_after(since or 0, LINE_KINDS)
+        newest = store.newest_event_seq()
+        lines = _candidate_lines(store, since or 0, newest, names_of_person)
         closed: set[str] = set()
         mined: set[str] = set()
         for line in lines:
@@ -478,6 +568,7 @@ def list_local_waiting(
                 if event is not None:
                     candidates.append(event)
         names = _Names(store)
+        names.know({line.session_id for line in candidates if line.session_id})
         items: list[WaitingItem] = []
         earlier = 0
         for line in candidates:
@@ -494,10 +585,10 @@ def list_local_waiting(
                     items.append(replace(item, group="not_sure"))
             else:
                 items.append(item)
-    dialogs, stale = _dialogs(sources, now)
+    dialogs, stale = dialog_read.result(DIALOG_WAIT)
     items.extend(_dialog_items(dialogs))
     ended = tuple(sorted(closed)) if since else ()
-    seq = max((line.seq for line in lines), default=since or 0)
+    seq = max(newest, since or 0)
     return PendingRead(
         items=_ordered(items),
         ended=ended,
@@ -510,6 +601,10 @@ def list_local_waiting(
     )
 
 
+def _no_dialogs(now: datetime) -> Sequence[Dialog]:
+    return ()
+
+
 class NotWaiting(LookupError):
     """The number names nothing that waits, or a line that is closed already: a sentence."""
 
@@ -520,6 +615,8 @@ def find(
     """The waiting item ``ref`` names: its number (``seq``), its ``evt_…`` id (or the start of
     it), or ``d1`` for a dialog. :class:`NotWaiting` with a sentence otherwise."""
     wanted = ref.strip().lstrip("#")
+    if not wanted.startswith("d"):
+        sources = PendingSources(dialogs=_no_dialogs)  # a line's number: no scan of the panes
     read = list_local_waiting(sources=sources, now=now)
     exact = [item for item in read.items if wanted in (item.number, item.id)]
     if exact:
@@ -541,9 +638,12 @@ def _why_not_waiting(wanted: str, ref: str) -> str:
             event = store.get_event_by_seq(int(wanted))
         elif wanted.startswith("evt_"):
             event = store.get_event(wanted)
+        closed = event is not None and store.get_meta(CLOSED_KEY + event.id) is not None
     if event is None:
         return f"nothing waits for you as {ref}: see the numbers in rlx pending"
-    return f"{ref} does not wait for you (it is closed, or it is not a question for you)"
+    if closed:
+        return f"{wanted} is closed already"
+    return f"{ref} does not wait for you (it is not a question for you)"
 
 
 def _write_mark(item: WaitingItem, kind: str, text: str, why: str = "") -> bool:
@@ -561,8 +661,7 @@ def _write_mark(item: WaitingItem, kind: str, text: str, why: str = "") -> bool:
         if kind == "close" and not store.set_meta_once(CLOSED_KEY + item.id, why or "-"):
             return False
         event = store.get_event(item.id)
-        session = store.get_session(event.session_id) if event and event.session_id else None
-        to = (session.label or session.role) if session is not None else None
+        to = asker_name(store, event.session_id) if event else None
         team._emit(store, item.project, "note", text, to_role=to, actor="user", meta=meta)
     return True
 
@@ -571,7 +670,10 @@ def close(ref: str, reason: str = "", *, now: datetime | None = None) -> Waiting
     """End the waiting line ``ref`` by hand: one mark on its own board, which names it and
     keeps ``reason``. The line stays; nothing is deleted. A dialog is not closed here: it
     ends when it is answered in its agent's terminal."""
-    item = find(ref, now=now)
+    return _close(find(ref, now=now), ref, reason, now=now)
+
+
+def _close(item: WaitingItem, ref: str, reason: str, *, now: datetime | None) -> WaitingItem:
     if item.source.type == "dialog":
         raise NotWaiting(
             f"{item.number} is a dialog in {item.asker}'s terminal: answer it there (rlx ui)"
@@ -580,7 +682,7 @@ def close(ref: str, reason: str = "", *, now: datetime | None = None) -> Waiting
     if reason:
         text = f"{text} Why: {reason}"
     if not _write_mark(item, "close", text, reason):
-        raise NotWaiting(f"{item.number} is closed already")
+        raise NotWaiting(f"{ref.strip().lstrip('#')} is closed already")
     return replace(item, stopped={"why": reason, "at": (now or datetime.now(UTC)).isoformat()})
 
 
@@ -602,20 +704,13 @@ def close_many(
 ) -> list[WaitingItem]:
     """Close several lines at once. Every number is checked first: if one does not wait, none
     is closed (:class:`NotWaiting` names it)."""
-    items = [find(ref, now=now) for ref in refs]
-    for item in items:
+    items = [(find(ref, now=now), ref) for ref in refs]
+    for item, _ in items:
         if item.source.type == "dialog":
             raise NotWaiting(
                 f"{item.number} is a dialog in {item.asker}'s terminal: answer it there (rlx ui)"
             )
-    return [close(item.id, reason, now=now) for item in items]
-
-
-def close_older(reason: str = "", *, now: datetime | None = None) -> list[WaitingItem]:
-    """Close every question in ``older`` at once: the person's own act, so nothing ends by
-    age still holds. Each gets its mark; nothing is deleted."""
-    read = list_local_waiting(now=now)
-    return [close(item.id, reason, now=now) for item in read.items if item.group == "older"]
+    return [_close(item, ref, reason, now=now) for item, ref in items]
 
 
 def get_person() -> str | None:

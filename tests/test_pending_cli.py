@@ -287,7 +287,7 @@ def test_an_agent_and_json_leave_the_store_settings_as_they_were(
     assert pending.FIRST_OPEN_KEY in settings(), "a person's first look is the one write"
 
 
-def test_close_several_numbers_and_the_older_group(tmp_path: Path, dialogs: Dialogs) -> None:
+def test_close_several_numbers(tmp_path: Path, dialogs: Dialogs) -> None:
     shop = _project(tmp_path, "shop")
     a = _line(shop, "Asked today?", ago=MINUTE)
     b = _line(shop, "Asked a minute later?", ago=MINUTE / 2)
@@ -296,10 +296,24 @@ def test_close_several_numbers_and_the_older_group(tmp_path: Path, dialogs: Dial
     refused = _run("close", str(a.seq), "999999")
     assert refused.exit_code != 0 and len(_json()["items"]) == 5, "one wrong number closes none"
     assert _run("close", str(a.seq), str(b.seq)).exit_code == 0
-    older = _run("close", "--older")
-    assert older.exit_code == 0 and "3 older questions no longer wait" in older.stdout
-    assert _json()["items"] == []
+    assert len(_json()["items"]) == 3
+    again = _run("close", str(a.seq))
+    assert again.exit_code != 0 and f"{a.seq} is closed already" in again.output
     assert _run("close").exit_code != 0
+    assert _run("close", "--older").exit_code != 0, "a bulk close waits for the owner's pick"
+
+
+def test_earlier_notes_are_not_on_the_screen_until_asked(tmp_path: Path, dialogs: Dialogs) -> None:
+    shop = _project(tmp_path, "shop")
+    for i in range(4):
+        _line(shop, f"The owner signs list {i}.", kind="note", ago=(i + 2) * DAY)
+    _line(shop, "The owner signs the new list.", kind="note", ago=MINUTE)
+    text = _run().stdout
+    assert "earlier" not in text.lower() and "list 0." not in text
+    assert "1 note names you" in text
+    every = _run("--earlier").stdout
+    assert all(f"list {i}." in every for i in range(4))
+    assert _json()["earlier"] == 4
 
 
 def test_json_is_version_1_with_every_item_whole(tmp_path: Path, dialogs: Dialogs) -> None:
@@ -345,15 +359,14 @@ def test_pending_needs_no_sign_in_daemon_model_or_network(
 
     real_popen = subprocess.Popen
 
-    class Popen(real_popen):  # type: ignore[type-arg,misc]
-        def __init__(self, args: Any, *rest: Any, **kw: Any) -> None:
-            first = str(args[0] if isinstance(args, (list, tuple)) else args)
-            if Path(first).name in {"claude", "codex", "kimi", "curl"}:
-                asked.append(f"program {first}")
-            super().__init__(args, *rest, **kw)
+    def popen(args: Any, *rest: Any, **kw: Any) -> subprocess.Popen[Any]:
+        first = str(args[0] if isinstance(args, (list, tuple)) else args)
+        if Path(first).name in {"claude", "codex", "kimi", "curl"}:
+            asked.append(f"program {first}")
+        return real_popen(args, *rest, **kw)
 
     monkeypatch.setattr(socket.socket, "connect", connect)
-    monkeypatch.setattr(subprocess, "Popen", Popen)
+    monkeypatch.setattr(subprocess, "Popen", popen)
     out = _run()
     assert out.exit_code == 0, out.output
     assert "May the old guide go?" in out.stdout

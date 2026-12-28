@@ -245,15 +245,6 @@ def test_close_many_closes_none_when_one_does_not_wait(
     assert _read(dialogs).items == ()
 
 
-def test_close_older_closes_only_the_older_group(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
-    _line(shop, "Asked today?", ago=MINUTE)
-    for i in range(3):
-        _line(shop, f"Asked {i + 2} days ago?", ago=(i + 2) * DAY)
-    closed = pending.close_older(now=NOW)
-    assert len(closed) == 3
-    assert [i.text for i in _read(dialogs).items] == ["Asked today?"]
-
-
 def test_note_naming_the_person_is_not_sure_and_another_persons_is_not_listed(
     shop: ProjectInfo, dialogs: FakeDialogs
 ) -> None:
@@ -282,6 +273,40 @@ def test_note_naming_the_person_is_not_sure_and_another_persons_is_not_listed(
     assert "Miranda wrote the guide." not in after
     assert after["MIRA decides the colour."].group == "not_sure"
     assert after["This waits for Mira's word."].group == "not_sure"
+
+
+def test_a_note_to_the_owner_waits_even_when_its_words_name_nobody(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    _line(shop, "The cover is ready for a look.", kind="note", to="owner")
+    _line(shop, "The cover is ready for review.", kind="note", to="coder-2")
+    items = _by_text(_read(dialogs))
+    assert items["The cover is ready for a look."].group == "not_sure"
+    assert "The cover is ready for review." not in items
+
+
+def test_names_a_person_with_names_of_real_shape() -> None:
+    people = ("Dev A", "Dev B", "Mira")
+    said = {
+        "Mira must tell the bank by noon.": "Mira",
+        "MIRA decides.": "Mira",
+        "This waits for Mira's word.": "Mira",
+        "Dev B must sign the form.": "Dev B",
+        "dev a, may I merge?": "Dev A",
+        "The owner picks the cover.": "the owner",
+        "Miranda wrote the guide.": None,
+        "Plan B is ready.": None,
+        "Phase A passed.": None,
+        "Logs are in docs/mira/work.": None,
+        "Ask @mira on the chat.": None,
+        "Write to mira.k@example.com.": None,
+        "The mira-laptop is slow.": None,
+        "A plain line.": None,
+    }
+    for text, name in said.items():
+        assert pending.names_a_person(text, people=people) == name, text
+    assert pending.names_a_person("Tomas must check.", "Tomas") == "Tomas"
+    assert pending.names_a_person("Mira K. signs.", "Mira K., Mira") == "Mira K."
 
 
 def test_notes_that_ask_stand_first_in_their_group(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
@@ -427,6 +452,62 @@ def test_a_team_question_is_the_teams(shop: ProjectInfo, dialogs: FakeDialogs) -
     _line(shop, "Who takes the release notes?", to="team")
     item = _by_text(_read(dialogs))["Who takes the release notes?"]
     assert (item.audience, item.group) == ("team", "now")
+
+
+def test_a_slow_dialog_scan_leaves_the_last_good_ones_and_says_so(
+    shop: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    dialog = pending.Dialog("need-9", shop.id, "shop", "web-coder", "Run the build?", NOW, "plan")
+    slow = {"wait": 0.0}
+
+    def scan(now: datetime) -> Sequence[pending.Dialog]:
+        time.sleep(slow["wait"])
+        return [dialog]
+
+    sources = pending.PendingSources(dialogs=scan)
+    first = pending.list_local_waiting(sources=sources, now=NOW)
+    assert first.stale == () and [i.text for i in first.items] == ["Run the build?"]
+    monkeypatch.setattr(pending, "DIALOG_WAIT", 0.05)
+    slow["wait"] = 1.0
+    started = time.monotonic()
+    late = pending.list_local_waiting(sources=sources, now=NOW)
+    assert time.monotonic() - started < 0.8, "a look does not wait for a slow scan"
+    assert late.stale == ("dialogs",) and [i.text for i in late.items] == ["Run the build?"]
+
+
+def test_a_close_reads_no_dialogs(shop: ProjectInfo) -> None:
+    line = _line(shop, "Rename the invoice page?")
+    asked: list[datetime] = []
+
+    def scan(now: datetime) -> Sequence[pending.Dialog]:
+        asked.append(now)
+        return []
+
+    sources = pending.PendingSources(dialogs=scan)
+    assert pending.find(str(line.seq), sources=sources, now=NOW).id == line.id
+    pending.close(str(line.seq), now=NOW)
+    assert asked == [], "a line's number needs no scan of the panes"
+
+
+def test_the_asker_is_the_seats_name_never_the_role_word(shop: ProjectInfo) -> None:
+    named = _agent(shop, "design-coder")
+    unnamed = "ses-no-label"
+    with store_session() as store:
+        store.upsert_session(
+            TeamSession(
+                id=unnamed, project_id=shop.id, role="coder", started_at=NOW, last_seen_at=NOW
+            )
+        )
+        assert pending.asker_name(store, named) == "design-coder"
+        assert pending.asker_name(store, unnamed) is None
+        assert pending.asker_name(store, None) is None
+    _line(shop, "Which logo?", session=unnamed)
+    _line(shop, "Which font?", session=named)
+    items = _by_text(_read(FakeDialogs()))
+    assert items["Which logo?"].asker == "an agent"
+    assert items["Which font?"].asker == "design-coder"
 
 
 def test_the_task_of_a_line_is_kept(shop: ProjectInfo, dialogs: FakeDialogs) -> None:

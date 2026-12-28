@@ -6,7 +6,7 @@ prints, so a real day fits 23 rows of 80 letters. Each row starts with the numbe
 (the line's own number on its board, or ``d1`` for a dialog), then its project.
 
 ``show N`` prints one whole, and where to answer it; ``mine N`` says a note waits for you;
-``close N [N …]`` says it is done or not for you (``--older``: every older question at once);
+``close N [N …]`` says it is done or not for you;
 ``iam NAME`` keeps who you are on this laptop. ``--json`` (here or global) prints the whole
 list, every item whole.
 
@@ -53,7 +53,6 @@ ASK = "Who are you on this laptop? Your first name (Enter skips)"
 NO_NAME = "who are you? rlx pending iam NAME"
 
 AllOpt = Annotated[bool, typer.Option("--all", help="Every item, not the 5 newest of each group.")]
-JsonOpt = Annotated[bool, typer.Option("--json", help="The whole list as JSON.")]
 Ref = Annotated[
     str, typer.Argument(help="The number of the line (as the list shows it), or its id.")
 ]
@@ -82,8 +81,9 @@ def _width() -> int:
     return max(40, min(WIDEST, shutil.get_terminal_size((WIDEST, 24)).columns))
 
 
-def _json_wanted(flag: bool) -> bool:
-    return flag or get_state().json_output
+def _json_wanted() -> bool:
+    """``--json``, anywhere on the line: rlx's global flag (``cli.global_flags``)."""
+    return get_state().json_output
 
 
 def _age(created: datetime, now: datetime) -> str:
@@ -147,9 +147,6 @@ def screen(read: pending_service.PendingRead, now: datetime, *, every: bool, wid
             rows.append("")  # one blank row, above the notes: 23 rows at most
         rows.append(_fit(head, width))
         rows.extend(_row(item, now, width) for item in shown)
-    if read.earlier:
-        earlier = _plural(read.earlier, "earlier note names", "earlier notes name")
-        rows.append(_fit(f"{earlier} you: rlx pending --earlier", width))
     rows.append(_fit(WAYS_OUT, width))
     return "\n".join(rows)
 
@@ -167,20 +164,23 @@ def _ask_name() -> None:
 def pending(
     ctx: typer.Context,
     every: AllOpt = False,
-    as_json: JsonOpt = False,
     earlier: Annotated[
-        bool, typer.Option("--earlier", help="Also the notes from before OLDER's line.")
+        bool,
+        typer.Option(
+            "--earlier",
+            help="Also the notes that name you from before OLDER's line (not counted otherwise).",
+        ),
     ] = False,
 ) -> None:
     """What waits for you on this laptop: questions, notes that name you, dialogs."""
     if ctx.invoked_subcommand is not None:
         return
     now = datetime.now().astimezone()
-    person = not _json_wanted(as_json) and _a_person_looks()
+    person = not _json_wanted() and _a_person_looks()
     if person:
         _ask_name()
     read = pending_service.list_local_waiting(now=now, first_look=person, with_earlier=earlier)
-    if _json_wanted(as_json):
+    if _json_wanted():
         typer.echo(
             json.dumps(
                 {
@@ -228,7 +228,10 @@ def show(ref: Ref) -> None:
     if item.source.type == "dialog":
         typer.echo(f"Answer in {item.asker}'s terminal: rlx ui")
         return
-    typer.echo(f'To answer: rlx note "…" --to {item.asker}')
+    if item.asker in (pending_service.NO_NAME, pending_service.NO_AGENT):
+        typer.echo("To answer: in its agent's terminal: rlx ui")
+    else:
+        typer.echo(f'To answer: rlx note "…" --to {item.asker}')
     typer.echo(f"Answered there already? rlx pending close {item.number}")
     if item.group == "not_sure":
         typer.echo(f"It waits for you: rlx pending mine {item.number}")
@@ -241,29 +244,16 @@ def close(
         typer.Argument(help="The numbers of the lines (as the list shows them), or their ids."),
     ] = None,
     why: Annotated[str, typer.Option("--why", help="Why it no longer waits; kept with it.")] = "",
-    older: Annotated[
-        bool, typer.Option("--older", help="Every question in OLDER at once; says how many.")
-    ] = False,
 ) -> None:
     """Say that lines no longer wait for you: done, or not for you. Each stays on its board,
     with one more line that says so; nothing is deleted. Every number is checked first: if
     one does not wait, none is closed."""
-    if older == bool(refs):
-        fail("give the numbers to close, or --older", error="usage")
-    if older and _in_agent_session():
-        fail("only a person closes every older question at once", error="not_a_person")
+    if not refs:
+        fail("give the numbers to close: rlx pending close N [N …]", error="usage")
     try:
-        items = (
-            pending_service.close_older(why)
-            if older
-            else pending_service.close_many(refs or [], why)
-        )
+        items = pending_service.close_many(refs, why)
     except pending_service.NotWaiting as exc:
-        fail(str(exc), error="not_waiting", ref=" ".join(refs or []))
-    if older:
-        count = _plural(len(items), "older question", "older questions")
-        typer.echo(f"✓ {count} no longer wait; nothing is deleted")
-        return
+        fail(str(exc), error="not_waiting", ref=" ".join(refs))
     for item in items:
         typer.echo(f"✓ {item.number} no longer waits: {_fit(' '.join(item.text.split()), 60)}")
 
