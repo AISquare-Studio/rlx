@@ -29,6 +29,16 @@ than once; ``form`` keeps the first value of each name. The ``id_token`` is not 
 real: a client that has it straight from the token endpoint over TLS may take the TLS
 check in place of the signature (Core, section 3.1.3.7, item 6).
 
+A sign-in comes with a refresh token (RFC 6749, section 6), and each refresh gives a new
+pair and retires the refresh token it was given (rotation). The retired one, used again
+within ``reuse_grace`` seconds, gets the same new pair once more: a server's choice, so
+that an answer lost on its way costs nothing. Used later, it ends the whole sign-in, as a
+copy in a second place would. Revoking a refresh token ends its sign-in, and the access
+tokens of it too (RFC 7009, section 2.1). ``skew`` moves the server's clock, and an access
+token lives ``token_lifetime`` seconds by it. ``refresh_answer`` scripts the refresh:
+``"invalid_client"`` (401), ``"invalid_client_400"``, ``"invalid_grant"`` or
+``"server_error"``; ``lose_refresh_answers`` drops that many answers after the rotation.
+
 Same pattern as ``tests/test_explainability_ops._gateway``: a real HTTP
 server on an ephemeral port, so the code under test exercises its actual
 ``urllib`` path rather than a mock of it.
@@ -72,6 +82,7 @@ class IdentityProviderStub:
         userinfo: bool = True,
         id_token: bool = True,
         audiences: tuple[str, ...] | None = None,
+        refresh: bool = True,
     ) -> None:
         self.token_script = list(token_script or ["pending", "token"])
         #: Whether discovery names a userinfo endpoint, and the endpoint answers.
@@ -85,6 +96,19 @@ class IdentityProviderStub:
         #: The scope and the ``resource`` values each device code was started with.
         self.asked_scope: dict[str, str] = {}
         self.asked_resources: dict[str, list[str]] = {}
+        #: Whether a sign-in's answer carries a refresh token.
+        self.refresh = refresh
+        #: Seconds the server's clock is ahead of this machine's.
+        self.skew = 0.0
+        self.reuse_grace = 10.0
+        self.refresh_answer = "ok"
+        self.lose_refresh_answers = 0
+        #: Each sign-in, with its refresh token now and the one before, and whether it ended.
+        self.families: list[dict[str, Any]] = []
+        self.issued_at: dict[str, float] = {}
+        self.family_of: dict[str, dict[str, Any]] = {}
+        #: Every refresh request, answered or not.
+        self.refreshes = 0
         self.discovery = discovery
         self.discovery_overrides = dict(discovery_overrides or {})
         self.verification_uri = verification_uri
@@ -270,7 +294,7 @@ class IdentityProviderStub:
             return
         if path == "/o/userinfo/" and self.userinfo:
             bearer = record["headers"].get("authorization", "").removeprefix("Bearer ").strip()
-            if bearer in self.issued and bearer not in self.revoked:
+            if self.live(bearer):
                 handler._send(200, self.claims)
             else:
                 handler._send(401, {"error": "invalid_token"})
@@ -283,12 +307,15 @@ class IdentityProviderStub:
             if self.issued_to.get(token, client) != client:
                 handler._send(400, {"error": "unauthorized_client"})
                 return
+            for family in self.families:
+                if token in (family["now"], family["before"]):
+                    family["off"] = True
             self.revoked.append(token)
             handler._send(200)
             return
         if path == "/api/v1/ping/":
             bearer = record["headers"].get("authorization", "").removeprefix("Bearer ").strip()
-            if bearer in self.issued and bearer not in self.revoked:
+            if self.live(bearer):
                 handler._send(
                     200, {"pong": True, "workspace": record["headers"].get("x-workspace-id")}
                 )
@@ -304,7 +331,20 @@ class IdentityProviderStub:
 
     def _signed_in(self, record: dict[str, Any]) -> bool:
         bearer = record["headers"].get("authorization", "").removeprefix("Bearer ").strip()
-        return bearer in self.issued and bearer not in self.revoked
+        return self.live(bearer)
+
+    def now(self) -> float:
+        return time.time() + self.skew
+
+    def live(self, token: str) -> bool:
+        """An access token the server takes: issued, not revoked, not past its life by the
+        server's clock, and of a sign-in that has not ended."""
+        if token not in self.issued or token in self.revoked:
+            return False
+        if self.now() >= self.issued_at.get(token, self.now()) + self.token_lifetime:
+            return False
+        family = self.family_of.get(token)
+        return family is None or not family["off"]
 
     def _page(self, record: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
         """The API's envelope: ``count/next/previous/page/page_size/total/results``."""
@@ -441,6 +481,9 @@ class IdentityProviderStub:
         handler._send(404, {"detail": "no route"})
 
     def _token(self, handler: Any, record: dict[str, Any]) -> None:
+        if record["form"].get("grant_type") == "refresh_token":
+            self._refresh(handler, record)
+            return
         code, client = record["form"].get("device_code"), record["form"].get("client_id")
         if code != DEVICE_CODE or client is None or self.started_by.get(code) != client:
             # An unknown code, or one another client started: bound to its client.
@@ -471,6 +514,19 @@ class IdentityProviderStub:
             }
             if self.id_token and "openid" in scope.split():
                 answer["id_token"] = self.make_id_token(client)
+            if self.refresh:
+                family = {
+                    "client": client,
+                    "scope": scope,
+                    "now": f"aisqr_{len(self.families):02d}a" + "r" * 40,
+                    "before": None,
+                    "turned": 0.0,
+                    "off": False,
+                    "last": None,
+                }
+                self.families.append(family)
+                self.family_of[token] = family
+                answer["refresh_token"] = family["now"]
             handler._send(200, answer)
         else:  # pragma: no cover - a typo in a test script
             handler._send(500, {"error": f"unknown script step {step}"})
@@ -480,7 +536,55 @@ class IdentityProviderStub:
         token = f"aisq_{len(self.issued):02d}" + "t" * 41
         self.issued.append(token)
         self.issued_to[token] = client_id
+        self.issued_at[token] = self.now()
         return token
+
+    def _refresh(self, handler: Any, record: dict[str, Any]) -> None:
+        """RFC 6749, section 6, with rotation: see the module's docstring."""
+        self.refreshes += 1
+        given, client = record["form"].get("refresh_token"), record["form"].get("client_id")
+        scripted = {
+            "invalid_client": (401, "invalid_client"),
+            "invalid_client_400": (400, "invalid_client"),
+            "invalid_grant": (400, "invalid_grant"),
+            "server_error": (500, "server_error"),
+        }.get(self.refresh_answer)
+        if scripted is not None:
+            handler._send(scripted[0], {"error": scripted[1]})
+            return
+        for family in self.families:
+            if family["client"] != client or given not in (family["now"], family["before"]):
+                continue
+            if family["off"]:
+                break
+            if given == family["before"]:
+                if self.now() - family["turned"] <= self.reuse_grace and family["last"]:
+                    handler._send(200, family["last"])  # the same new pair, once more
+                    return
+                family["off"] = True  # a copy, used late: the whole sign-in ends
+                break
+            token = self.issue(client)
+            self.family_of[token] = family
+            turned = f"aisqr_{len(self.families):02d}{self.refreshes:02d}" + "r" * 38
+            family["before"], family["now"], family["turned"] = given, turned, self.now()
+            family["last"] = {
+                "access_token": token,
+                "token_type": "Bearer",
+                "expires_in": self.token_lifetime,
+                "scope": family["scope"],
+                "refresh_token": turned,
+            }
+            if self.lose_refresh_answers:
+                self.lose_refresh_answers -= 1
+                handler.close_connection = True  # the answer is lost on its way
+                return
+            handler._send(200, family["last"])
+            return
+        handler._send(400, {"error": "invalid_grant", "error_description": "not valid"})
+
+    def refresh_token(self) -> str:
+        """The refresh token the newest sign-in holds now."""
+        return str(self.families[-1]["now"])
 
     @property
     def issuer(self) -> str:
