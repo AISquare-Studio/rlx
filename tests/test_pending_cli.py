@@ -100,6 +100,8 @@ def _run(*args: str, input: str | None = None) -> Result:
 
 
 def _json(*args: str) -> dict[str, Any]:
+    """``--json`` with the notes, unless the test gives its own flags."""
+    args = args or ("--notes",)
     result = _run(*args, "--json")
     assert result.exit_code == 0, result.output
     data: dict[str, Any] = json.loads(result.stdout)
@@ -144,20 +146,28 @@ def test_counts_first_and_equal_to_json(tmp_path: Path, dialogs: Dialogs) -> Non
     _real_day(tmp_path)
     data = _json()
     assert data["counts"] == {"now": 3, "not_sure": 60, "older": 40}
-    rows = _run().stdout.splitlines()
+    rows = _run("--notes").stdout.splitlines()
     assert rows[1] == "3 wait for you now · 60 notes name you · 40 older · 103 in all"
+    plain = _run().stdout.splitlines()
+    assert plain[1] == "3 wait for you now · 40 older · 43 in all"
+    assert _json("--all")["counts"] == {"now": 3, "not_sure": 0, "older": 40}
 
 
 def test_a_real_day_fits_23_rows_and_80_columns(tmp_path: Path, dialogs: Dialogs) -> None:
     _real_day(tmp_path)
-    out = _run()
+    out = _run("--notes")
     assert out.exit_code == 0, out.output
     rows = out.stdout.rstrip("\n").split("\n")
     assert 15 <= len(rows) <= 23, len(rows)
     assert max(len(row) for row in rows) <= 80
     assert any("55 more: rlx pending --all" in row for row in rows)
     assert any("35 more: rlx pending --all" in row for row in rows)
-    whole = _run("--all").stdout
+    plain = _run().stdout.rstrip("\n").split("\n")
+    assert len(plain) <= 17 and max(len(row) for row in plain) <= 80
+    assert "A NOTE NAMES YOU" not in "\n".join(plain)
+    assert plain[-2] == "Notes that name you: rlx pending --notes (older ones: --earlier)"
+    assert plain[-1] == "rlx pending show N · close N: done, or not for me"
+    whole = _run("--all", "--notes").stdout
     assert all(f"price list {i}." in whole for i in range(60))
 
 
@@ -174,7 +184,7 @@ def test_every_row_names_its_project_and_no_word_of_ours(tmp_path: Path, dialogs
             "permission",
         )
     ]
-    text = _run("--all").stdout
+    text = _run("--all", "--notes").stdout
     items = [row for row in text.split("\n") if row.startswith(" ") and row.strip()]
     assert len(items) == 104
     for row in items:
@@ -192,7 +202,7 @@ def test_the_notes_stand_above_older_with_their_two_ways_out(
     shop = _project(tmp_path, "shop")
     _line(shop, "The owner must tell the bank by noon.", kind="note")
     _line(shop, "Nine days old, still open?", ago=9 * DAY)
-    text = _run().stdout
+    text = _run("--notes").stdout
     notes = text.index("A NOTE NAMES YOU: DOES IT WAIT FOR YOU?")
     older = text.index("\nOLDER")
     assert notes < text.index("tell the bank") < older < text.index("Nine days old")
@@ -237,8 +247,9 @@ def test_mine_moves_a_note_to_now_on_screen(tmp_path: Path, dialogs: Dialogs) ->
     shop = _project(tmp_path, "shop")
     note = _line(shop, "The owner picks the cover image.", kind="note")
     assert _run("mine", str(note.seq)).exit_code == 0
-    text = _run().stdout
+    text = _run("--notes").stdout
     assert text.index("NOW") < text.index("cover image") < text.index("A NOTE NAMES YOU")
+    assert "cover image" in _run().stdout, "a note taken waits in NOW on the plain look too"
 
 
 def test_iam_keeps_the_name_and_the_question_is_asked_once(
@@ -251,14 +262,14 @@ def test_iam_keeps_the_name_and_the_question_is_asked_once(
     assert "who are you? rlx pending iam NAME" in head
     monkeypatch.setattr(pending_cli, "_interactive", lambda: True)
     monkeypatch.setattr(pending_cli, "_in_agent_session", lambda: False)
-    asked = _run(input="Mira\n")
+    asked = _run("--notes", input="Mira\n")
     assert "Who are you on this laptop?" in asked.stdout
     assert asked.stdout.split("\n")[1].endswith("· Mira") or "· Mira" in asked.stdout
-    again = _run(input="Tomas\n")
+    again = _run("--notes", input="Tomas\n")
     assert "Who are you on this laptop?" not in again.stdout
     assert "new prices" in again.stdout and "tax rule" not in again.stdout
     assert _run("iam", "Tomas").exit_code == 0
-    assert "tax rule" in _run().stdout
+    assert "tax rule" in _run("--notes").stdout
 
 
 def test_an_agent_and_json_leave_the_store_settings_as_they_were(
@@ -308,12 +319,15 @@ def test_earlier_notes_are_not_on_the_screen_until_asked(tmp_path: Path, dialogs
     for i in range(4):
         _line(shop, f"The owner signs list {i}.", kind="note", ago=(i + 2) * DAY)
     _line(shop, "The owner signs the new list.", kind="note", ago=MINUTE)
-    text = _run().stdout
+    text = _run("--notes").stdout
     assert "earlier" not in text.lower() and "list 0." not in text
     assert "1 note names you" in text
+    plain = _run().stdout
+    assert "note" not in plain.split("\n")[1] and "new list" not in plain
     every = _run("--earlier").stdout
     assert all(f"list {i}." in every for i in range(4))
     assert _json()["earlier"] == 4
+    assert _json("--all")["earlier"] == 0, "the plain look counts no notes"
 
 
 def test_json_is_version_1_with_every_item_whole(tmp_path: Path, dialogs: Dialogs) -> None:
@@ -339,7 +353,7 @@ def test_a_calm_day(tmp_path: Path, dialogs: Dialogs) -> None:
         )
     ]
     rows = _run().stdout.rstrip("\n").split("\n")
-    assert rows[1] == "1 waits for you now · 0 notes name you · 0 older · 1 in all"
+    assert rows[1] == "1 waits for you now · 0 older · 1 in all"
     assert "OLDER · nothing waits" in rows
 
 

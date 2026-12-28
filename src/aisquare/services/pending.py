@@ -42,7 +42,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from aisquare.core.store import ContextStore, store_session
+from aisquare.core.store import AmbiguousIdError, ContextStore, store_session
 from aisquare.models import TeamEvent
 
 log = logging.getLogger(__name__)
@@ -71,6 +71,9 @@ skipped the question, so it is asked once."""
 CLOSED_KEY = "pending.closed:"
 """``team_meta``: one key per closed line, written in the close's own transaction, so that two
 closes of one line at the same moment write one mark."""
+
+MINE_KEY = "pending.mine:"
+"""``team_meta``: one key per note the person took (``mine``), written with its mark."""
 
 MARK = "pending"
 """The ``meta`` key of a mark line: ``close`` or ``mine``."""
@@ -226,8 +229,11 @@ OWNER_ROLES = frozenset({"owner", "you", "user", "human", "person", "me"})
 TEAM_ROLES = frozenset({"team", "all", "everyone", "anyone"})
 """What a line may be addressed to when it is for the whole team."""
 
-_THE_OWNER = re.compile(r"\bthe owner\b", re.IGNORECASE)
-"""How agents name the person in a note today, with no name kept."""
+_THE_OWNER = re.compile(r"\bthe (owner|user)\b", re.IGNORECASE)
+"""How agents name the person in a note today, with no name kept: "the owner", "the user"."""
+
+SURE_WORDS = ("the owner", "the user")
+"""The words that name the person on any laptop, beside the kept name."""
 
 NO_AGENT = "you"
 """The asker of a line that no session wrote: the person, as the board calls them."""
@@ -250,16 +256,18 @@ def _as_a_word(name: str) -> re.Pattern[str]:
 def names_a_person(
     text: str, person: str | None = None, people: Collection[str] = ()
 ) -> str | None:
-    """Whom ``text`` names: ``"the owner"``; the person's kept name ``person`` (each part
-    after a comma: "Mira, Mira K."); or one of the known ``people``. ``None``: nobody.
+    """Whom ``text`` names: ``"the owner"`` or ``"the user"``; the person's kept name
+    ``person`` (each part after a comma: "Mira, Mira K."); or one of the known ``people``.
+    ``None``: nobody.
 
     The one rule for every part of rlx that asks "does this name a person?" (the list, the
     rail, the writer's "must this person act?"). A name counts as a word of the sentence,
     in any case: "Mira" never matches "Miranda", and "MIRA" and "Mira's" match. A name
     inside a path, a folder, a handle or a mail address is no name. Only names that are
     given count, so "Plan B is ready" names nobody however its words look."""
-    if _THE_OWNER.search(text):
-        return "the owner"
+    said = _THE_OWNER.search(text)
+    if said:
+        return said.group(0).lower()
     for name in (*_names(person), *(p.strip() for p in people if len(p.strip()) >= 2)):
         if _as_a_word(name).search(text):
             return name
@@ -506,24 +514,26 @@ def _ordered(items: Sequence[WaitingItem]) -> tuple[WaitingItem, ...]:
 
 
 def _candidate_lines(
-    store: ContextStore, since: int, upto: int, names: Collection[str]
+    store: ContextStore, since: int, upto: int, names: Collection[str], *, notes: bool
 ) -> list[TeamEvent]:
     """The lines after ``since`` that can wait for the person, cut in the store's query so that
     a store of 40,000 lines between agents is not read whole: the questions to nobody, the
-    person or the team; the notes to nobody or the person that hold "the owner" or a kept
-    name; the marks of this list. :func:`_item` still decides each one."""
+    person or the team; with ``notes``, the notes to nobody or the person that hold a sure
+    word or a kept name, and the notes addressed to the person; always the marks of this
+    list. :func:`_item` still decides each one."""
     to_me = (*OWNER_ROLES, *names)
-    found = {
-        line.seq: line
-        for line in (
-            *store.lines_after(since, QUESTION_KINDS, upto=upto, to_roles=(*to_me, *TEAM_ROLES)),
-            *store.lines_after(
-                since, NOTE_KINDS, upto=upto, to_roles=to_me, contains=("the owner", *names)
-            ),
-            *store.lines_after(since, NOTE_KINDS, upto=upto, to_roles=to_me, nobody=False),
-            *store.lines_after(since, ("note",), upto=upto, meta_like=f'%"{MARK}"%'),
+    reads = [
+        store.lines_after(since, QUESTION_KINDS, upto=upto, to_roles=(*to_me, *TEAM_ROLES)),
+        store.lines_after(since, ("note",), upto=upto, meta_like=f'%"{MARK}"%'),
+    ]
+    if notes:
+        reads.append(
+            store.lines_after(
+                since, NOTE_KINDS, upto=upto, to_roles=to_me, contains=(*SURE_WORDS, *names)
+            )
         )
-    }
+        reads.append(store.lines_after(since, NOTE_KINDS, upto=upto, to_roles=to_me, nobody=False))
+    found = {line.seq: line for read in reads for line in read}
     return [found[seq] for seq in sorted(found)]
 
 
@@ -534,6 +544,7 @@ def list_local_waiting(
     now: datetime | None = None,
     since: int | None = None,
     first_look: bool = False,
+    notes: bool = False,
     with_earlier: bool = False,
 ) -> PendingRead:
     """Everything that waits for the person on this laptop (``since=None``), or what came,
@@ -542,8 +553,14 @@ def list_local_waiting(
     whole on every read; they have no line. ``person`` names the person for this read; the
     kept name (:data:`PERSON_KEY`) otherwise. A read writes nothing, except with
     ``first_look`` (a person's look in a terminal, ``cli.pending``): that one stores when the
-    first look was, once. ``with_earlier`` lists the notes from before the line of ``older``
-    in ``not_sure`` instead of counting them."""
+    first look was, once.
+
+    The notes that name the person are read only with ``notes`` (``rlx pending --notes``): on
+    a real laptop almost none of them waits for the person, so the default look reads none
+    and counts none. A note the person took (``mine``) waits in ``now`` in any case.
+    ``with_earlier`` (implies ``notes``) lists the notes from before the line of ``older`` in
+    ``not_sure`` instead of counting them."""
+    notes = notes or with_earlier
     now = now or datetime.now(UTC)
     sources = sources or live_sources()
     dialog_read = _DialogRead(sources, now)
@@ -553,7 +570,7 @@ def list_local_waiting(
         name = person if person is not None else (kept or None)
         names_of_person = _names(name)
         newest = store.newest_event_seq()
-        lines = _candidate_lines(store, since or 0, newest, names_of_person)
+        lines = _candidate_lines(store, since or 0, newest, names_of_person, notes=notes)
         closed: set[str] = set()
         mined: set[str] = set()
         for line in lines:
@@ -561,12 +578,11 @@ def list_local_waiting(
             if mark is not None:
                 (closed if mark[0] == "close" else mined).add(mark[1])
         candidates = [line for line in lines if _mark(line) is None]
-        if since:
-            have = {line.id for line in candidates}
-            for ref in sorted(mined - closed - have):
-                event = store.get_event(ref)
-                if event is not None:
-                    candidates.append(event)
+        have = {line.id for line in candidates}
+        for ref in sorted(mined - closed - have):  # a note taken: in now, read or not
+            event = store.get_event(ref)
+            if event is not None:
+                candidates.append(event)
         names = _Names(store)
         names.know({line.session_id for line in candidates if line.session_id})
         items: list[WaitingItem] = []
@@ -601,10 +617,6 @@ def list_local_waiting(
     )
 
 
-def _no_dialogs(now: datetime) -> Sequence[Dialog]:
-    return ()
-
-
 class NotWaiting(LookupError):
     """The number names nothing that waits, or a line that is closed already: a sentence."""
 
@@ -613,37 +625,40 @@ def find(
     ref: str, *, sources: PendingSources | None = None, now: datetime | None = None
 ) -> WaitingItem:
     """The waiting item ``ref`` names: its number (``seq``), its ``evt_…`` id (or the start of
-    it), or ``d1`` for a dialog. :class:`NotWaiting` with a sentence otherwise."""
+    it), or ``d…`` for a dialog. :class:`NotWaiting` with a sentence otherwise. A line's
+    number reads that one line, never the list or the panes: a close is quick on any store."""
     wanted = ref.strip().lstrip("#")
-    if not wanted.startswith("d"):
-        sources = PendingSources(dialogs=_no_dialogs)  # a line's number: no scan of the panes
-    read = list_local_waiting(sources=sources, now=now)
-    exact = [item for item in read.items if wanted in (item.number, item.id)]
-    if exact:
-        return exact[0]
-    started = [
-        item for item in read.items if wanted.startswith("evt_") and item.id.startswith(wanted)
-    ]
-    if len(started) == 1:
-        return started[0]
-    if len(started) > 1:
-        raise NotWaiting(f"{ref} names {len(started)} lines: give more of the id")
-    raise NotWaiting(_why_not_waiting(wanted, ref))
-
-
-def _why_not_waiting(wanted: str, ref: str) -> str:
+    now = now or datetime.now(UTC)
+    if wanted.startswith("d") and not wanted.startswith("evt_"):
+        read = list_local_waiting(sources=sources, now=now)
+        for item in read.items:
+            if item.number == wanted:
+                return item
+        raise NotWaiting(f"no dialog waits as {ref}: see the numbers in rlx pending")
     with store_session() as store:
-        event = None
-        if wanted.isdigit():
-            event = store.get_event_by_seq(int(wanted))
-        elif wanted.startswith("evt_"):
-            event = store.get_event(wanted)
-        closed = event is not None and store.get_meta(CLOSED_KEY + event.id) is not None
-    if event is None:
-        return f"nothing waits for you as {ref}: see the numbers in rlx pending"
-    if closed:
-        return f"{wanted} is closed already"
-    return f"{ref} does not wait for you (it is not a question for you)"
+        try:
+            event = (
+                store.get_event_by_seq(int(wanted))
+                if wanted.isdigit()
+                else store.find_event_by_id(wanted)
+                if wanted.startswith("evt_")
+                else None
+            )
+        except AmbiguousIdError:
+            raise NotWaiting(f"{ref} names more than one line: give more of the id") from None
+        if event is None or _mark(event) is not None:
+            raise NotWaiting(f"nothing waits for you as {ref}: see the numbers in rlx pending")
+        if store.get_meta(CLOSED_KEY + event.id) is not None:
+            raise NotWaiting(f"{wanted} is closed already")
+        first_open, _ = _first_open(store, now, first_look=False)
+        person = _names(store.get_meta(PERSON_KEY) or None)
+        mined = store.get_meta(MINE_KEY + event.id) is not None
+        line = _item(event, _Names(store), person, first_open=first_open, mined=mined)
+    if line is None:
+        raise NotWaiting(f"{ref} does not wait for you (it is not a question for you)")
+    if line.kind in NOTE_KINDS and line.group == "older":
+        return replace(line, group="not_sure")  # an earlier note, as --earlier lists it
+    return line
 
 
 def _write_mark(item: WaitingItem, kind: str, text: str, why: str = "") -> bool:
@@ -659,6 +674,8 @@ def _write_mark(item: WaitingItem, kind: str, text: str, why: str = "") -> bool:
         if store.get_meta(CLOSED_KEY + item.id) is not None:
             return False
         if kind == "close" and not store.set_meta_once(CLOSED_KEY + item.id, why or "-"):
+            return False
+        if kind == "mine" and not store.set_meta_once(MINE_KEY + item.id, "-"):
             return False
         event = store.get_event(item.id)
         to = asker_name(store, event.session_id) if event else None

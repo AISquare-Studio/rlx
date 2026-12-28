@@ -106,13 +106,16 @@ def _read(
     since: int | None = None,
     person: str | None = None,
     first_look: bool = False,
+    notes: bool = True,
 ) -> pending.PendingRead:
+    """A read with the notes (``rlx pending --notes``), unless a test says otherwise."""
     return pending.list_local_waiting(
         person,
         sources=pending.PendingSources(dialogs=dialogs),
         now=now,
         since=since,
         first_look=first_look,
+        notes=notes,
     )
 
 
@@ -294,6 +297,7 @@ def test_names_a_person_with_names_of_real_shape() -> None:
         "Dev B must sign the form.": "Dev B",
         "dev a, may I merge?": "Dev A",
         "The owner picks the cover.": "the owner",
+        "The user must approve the release.": "the user",
         "Miranda wrote the guide.": None,
         "Plan B is ready.": None,
         "Phase A passed.": None,
@@ -336,6 +340,7 @@ def test_notes_from_before_the_line_of_older_are_counted_not_listed(
     every = pending.list_local_waiting(
         sources=pending.PendingSources(dialogs=dialogs), now=NOW, with_earlier=True
     )
+    assert every.earlier == 4
     assert len([i for i in every.items if i.group == "not_sure"]) == 5
 
 
@@ -508,6 +513,39 @@ def test_the_asker_is_the_seats_name_never_the_role_word(shop: ProjectInfo) -> N
     items = _by_text(_read(FakeDialogs()))
     assert items["Which logo?"].asker == "an agent"
     assert items["Which font?"].asker == "design-coder"
+
+
+def test_the_default_read_reads_no_notes_but_a_taken_one(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    question = _line(shop, "Which logo?")
+    taken = _line(shop, "The owner picks the cover image.", kind="note")
+    _line(shop, "The owner may want the second host.", kind="note")
+    plain = _read(dialogs, notes=False)
+    assert [i.id for i in plain.items] == [question.id]
+    assert plain.counts()["not_sure"] == 0 and plain.earlier == 0
+    pending.mine(str(taken.seq), now=NOW)
+    after = _read(dialogs, notes=False)
+    assert {(i.id, i.group) for i in after.items} == {(question.id, "now"), (taken.id, "now")}
+
+
+def test_a_close_reads_one_line_not_the_list(
+    shop: ProjectInfo, dialogs: FakeDialogs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    line = _line(shop, "Rename the invoice page?", ago=3 * DAY)
+    note = _line(shop, "The owner picks the cover image.", kind="note")
+
+    def no_list(*args: object, **kw: object) -> pending.PendingRead:
+        raise AssertionError("a close of a number read the whole list")
+
+    monkeypatch.setattr(pending, "list_local_waiting", no_list)
+    assert pending.find(str(line.seq), now=NOW).group == "older"
+    assert pending.mine(str(note.seq), now=NOW).group == "now"
+    assert pending.close(line.id, now=NOW).id == line.id
+    with pytest.raises(pending.NotWaiting, match="is closed already"):
+        pending.close(str(line.seq), now=NOW)
+    with pytest.raises(pending.NotWaiting):
+        pending.mine(str(note.seq), now=NOW)
 
 
 def test_the_task_of_a_line_is_kept(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
