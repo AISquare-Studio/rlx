@@ -147,9 +147,6 @@ def screen(read: pending_service.PendingRead, now: datetime, *, every: bool, wid
             rows.append("")  # one blank row, above the notes: 23 rows at most
         rows.append(_fit(head, width))
         rows.extend(_row(item, now, width) for item in shown)
-    if read.earlier:
-        earlier = _plural(read.earlier, "earlier note names", "earlier notes name")
-        rows.append(_fit(f"{earlier} you: rlx pending --earlier", width))
     rows.append(_fit(WAYS_OUT, width))
     return "\n".join(rows)
 
@@ -168,7 +165,11 @@ def pending(
     ctx: typer.Context,
     every: AllOpt = False,
     earlier: Annotated[
-        bool, typer.Option("--earlier", help="Also the notes from before OLDER's line.")
+        bool,
+        typer.Option(
+            "--earlier",
+            help="Also the notes that name you from before OLDER's line (not counted otherwise).",
+        ),
     ] = False,
 ) -> None:
     """What waits for you on this laptop: questions, notes that name you, dialogs."""

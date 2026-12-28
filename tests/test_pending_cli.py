@@ -303,6 +303,19 @@ def test_close_several_numbers(tmp_path: Path, dialogs: Dialogs) -> None:
     assert _run("close", "--older").exit_code != 0, "a bulk close waits for the owner's pick"
 
 
+def test_earlier_notes_are_not_on_the_screen_until_asked(tmp_path: Path, dialogs: Dialogs) -> None:
+    shop = _project(tmp_path, "shop")
+    for i in range(4):
+        _line(shop, f"The owner signs list {i}.", kind="note", ago=(i + 2) * DAY)
+    _line(shop, "The owner signs the new list.", kind="note", ago=MINUTE)
+    text = _run().stdout
+    assert "earlier" not in text.lower() and "list 0." not in text
+    assert "1 note names you" in text
+    every = _run("--earlier").stdout
+    assert all(f"list {i}." in every for i in range(4))
+    assert _json()["earlier"] == 4
+
+
 def test_json_is_version_1_with_every_item_whole(tmp_path: Path, dialogs: Dialogs) -> None:
     shop = _project(tmp_path, "shop")
     _line(shop, LONG)
