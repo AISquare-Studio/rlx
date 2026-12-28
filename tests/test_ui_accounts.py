@@ -1494,13 +1494,12 @@ def _script_device_flow(
         verification_uri_complete="https://home.aisquare.studio/cli?code=WDJB-MJHT",
         expires_in=900,
         interval=5,
-        # A server that does not know rlx yet: the grant is aisquare-cli's, and so is the
-        # session it ends in.
-        client_id=iam.FALLBACK_CLIENT_ID,
+        # Every grant is rlx's, and so is the session it ends in.
+        client_id=iam.CLIENT_ID,
     )
     monkeypatch.setattr(iam, "resolve_api_url", lambda explicit=None: "https://api.aisquare.studio")
-    monkeypatch.setattr(iam, "discover", lambda api_url, refresh=False: endpoints)
-    monkeypatch.setattr(iam, "start_device_authorization", lambda e: grant)
+    monkeypatch.setattr(iam, "discover", lambda issuer, refresh=False: endpoints)
+    monkeypatch.setattr(iam, "start_device_authorization", lambda e, sign_in=None: grant)
 
     def wait(e: iam.Endpoints, g: iam.DeviceAuthorization, *, cancelled: Any) -> dict[str, Any]:
         seen.append(f"wait:{g.user_code}")
@@ -1548,7 +1547,7 @@ def test_sign_in_shows_the_code_then_the_new_session(
 
     status, said, code_shown, signed_in = drive(go)
     assert seen == ["wait:WDJB-MJHT", "complete:aisq_new"]
-    assert no_network["client_id"] == "aisquare-cli", "stored as the client that started it"
+    assert no_network["client_id"] == "rlx", "stored as the client that started it"
     # The browser helper decides (an explicit BROWSER beats the headless heuristics),
     # so it is asked even where is_headless() says no.
     assert no_network["opened"] == ["https://home.aisquare.studio/cli?code=WDJB-MJHT"]
@@ -1638,7 +1637,7 @@ def test_a_refused_sign_in_says_so_beside_its_button_on_an_80_by_24_screen(
     _script_device_flow(monkeypatch, no_network, outcome={"access_token": "never"})
     asked: list[str] = []
 
-    def refuse(endpoints: iam.Endpoints, client_id: str) -> iam.HttpResult:
+    def refuse(endpoints: iam.Endpoints, client_id: str, sign_in: iam.SignIn) -> iam.HttpResult:
         asked.append(client_id)
         return iam.HttpResult(status, {"error": "refused"}, {"Retry-After": retry_after})
 

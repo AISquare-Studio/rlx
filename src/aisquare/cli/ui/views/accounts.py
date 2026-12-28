@@ -2934,8 +2934,9 @@ class AccountsView(SavesAsYouGo, Vertical):
     def _device_flow(self, cancel: threading.Event) -> iam.Session:
         """Runs in a thread: discovery, the grant, the browser, the wait, the stored session."""
         api_url = iam.resolve_api_url()
-        endpoints = iam.discover(api_url)
-        grant = iam.start_device_authorization(endpoints)
+        sign_in = iam.sign_in_for(api_url)
+        endpoints = iam.discover(sign_in.issuer)
+        grant = iam.start_device_authorization(endpoints, sign_in)
         self.app.call_from_thread(self._show_grant, grant, None)
         # The helper owns the decision: an explicit BROWSER wins over the
         # headless heuristics (an SSH session with a bridge browser configured),
@@ -2943,7 +2944,7 @@ class AccountsView(SavesAsYouGo, Vertical):
         opened = browser.open_url(grant.verification_uri_complete)
         self.app.call_from_thread(self._show_grant, grant, opened)
         token = device_flow.wait_for_token(endpoints, grant, cancelled=cancel.is_set)
-        # The commit checks the flag once more after the userinfo request, the
+        # The commit checks the flag once more after it knows who signed in, the
         # last thing before the session is written: nothing is stored past a Cancel.
         return device_flow.commit_sign_in(
             api_url, endpoints, token, client_id=grant.client_id, cancelled=cancel.is_set

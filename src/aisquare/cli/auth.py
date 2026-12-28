@@ -106,6 +106,7 @@ def login(
     """Sign in to AISquare through your browser."""
     try:
         resolved = iam.resolve_api_url(api_url)
+        sign_in = iam.sign_in_for(resolved)
         if with_token:
             session = auth_service.sign_in_with_token(resolved, sys.stdin.read().strip())
             _emit_signed_in(session)
@@ -122,8 +123,8 @@ def login(
                 f"  Already signed in as {previous.email or previous.sub} on "
                 f"{_host(previous.api_url)}. Continuing replaces that session."
             )
-        endpoints = iam.discover(resolved)
-        grant = iam.start_device_authorization(endpoints)
+        endpoints = iam.discover(sign_in.issuer)
+        grant = iam.start_device_authorization(endpoints, sign_in)
         _show_verification(grant, no_browser=no_browser)
         token = _wait_for_approval(endpoints, grant)
         session = auth_service.complete_sign_in(
@@ -476,7 +477,10 @@ def whoami() -> None:
     else:
         days = session.expires_in_days()
         expiry = f"expires in {days} days" if days is not None else "no recorded expiry"
-        stdout_console().print(f"{session.email or session.sub} · {session.api_url} · {expiry}")
+        who = f"{session.name} ({session.email})" if session.name and session.email else None
+        stdout_console().print(
+            f"{who or session.email or session.sub} · {session.api_url} · {expiry}", markup=False
+        )
     if lands_in is not None:
         # The workspace and studio of the project a launch here joins (#142),
         # on the line that answers "who am I here": the same sign-in, the other

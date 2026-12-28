@@ -11,21 +11,24 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple
 
+from aisquare.core import program as prog
 from aisquare.services import iam
 
 
 def complete_sign_in(
     api_url: str, endpoints: iam.Endpoints, token_response: dict[str, Any], *, client_id: str
 ) -> iam.Session:
-    """Identify the user, store the session, and retire the previous token for this host.
+    """Identify the user, store the session, and retire the previous token of this issuer.
 
     ``client_id`` is the client that started the grant (``DeviceAuthorization.client_id``):
-    the token is that client's, so the session is stored as that client's.
+    the token is that client's, so the session is stored as that client's. Who it is comes
+    from the token answer itself (``iam.who_signed_in``). ``api_url`` stays the name of the
+    environment the session belongs to; ``endpoints.issuer`` is where it was made.
     """
     access_token = str(token_response["access_token"])
     expires_in = token_response.get("expires_in")
     scope = str(token_response.get("scope") or iam.SCOPE)
-    claims = iam.fetch_userinfo(endpoints, access_token)
+    claims = iam.who_signed_in(endpoints, token_response, client_id=client_id)
     previous = iam.stored_session()
     session = iam.store_session(
         api_url=api_url,
@@ -34,26 +37,26 @@ def complete_sign_in(
         scope=scope,
         claims=claims,
         client_id=client_id,
+        issuer=endpoints.issuer,
     )
-    _retire(previous, api_url, endpoints, access_token)
+    _retire(previous, endpoints, access_token)
     return session
 
 
-def _retire(
-    previous: iam.Session | None, api_url: str, endpoints: iam.Endpoints, new_token: str
-) -> None:
-    """Revoke the session this sign-in replaced, but only against its own host.
+def _retire(previous: iam.Session | None, endpoints: iam.Endpoints, new_token: str) -> None:
+    """Revoke the session this sign-in replaced, but only at the sign-in service that issued it.
 
-    A stored token belongs to ``previous.api_url``. Sending it to any other
+    A stored token belongs to ``previous.issued_by``. Sending it to any other
     server's revocation endpoint would hand that server a live bearer for the
-    first one, so a sign-in to a different host leaves the old token alone (it
-    expires on its own). Best effort: a failed revoke is not a failed sign-in.
-    It is revoked as its own client, which need not be the new session's: an
-    rlx sign-in retires a session ``aisquare-cli`` started.
+    first one, so a sign-in at another sign-in service leaves the old token alone
+    (it expires on its own). So does the first sign-in after the move: the token
+    before it was made at the API's own ``/o``. Best effort: a failed revoke is
+    not a failed sign-in. It is revoked as its own client, which need not be the
+    new session's: an rlx sign-in retires a session ``aisquare-cli`` started.
     """
     if previous is None or previous.token == new_token:
         return
-    if previous.api_url.rstrip("/") != api_url.rstrip("/"):
+    if previous.issued_by.rstrip("/") != endpoints.issuer.rstrip("/"):
         return
     iam.revoke(endpoints, previous)
 
@@ -62,11 +65,19 @@ def sign_in_with_token(api_url: str, token: str) -> iam.Session:
     """``login --with-token``: a token obtained elsewhere, checked against userinfo, then stored.
 
     Retires the session it replaces exactly like the browser flow does, so the
-    two ways of signing in agree about what "replaces" means.
+    two ways of signing in agree about what "replaces" means. A token names nobody, so a
+    sign-in service with no userinfo endpoint cannot say whose it is, and it is not stored.
     """
     if not token:
         raise iam.IamError("invalid_token", "No token was read from stdin.")
-    endpoints = iam.discover(api_url)
+    endpoints = iam.discover(iam.sign_in_for(api_url).issuer)
+    if not endpoints.userinfo:
+        raise iam.IamError(
+            "invalid_token",
+            f"{endpoints.issuer} cannot say whose token this is, so it was not stored. "
+            f"Sign in with {prog.word()} login, or give a program its token in "
+            f"{iam.TOKEN_ENV_VAR}.",
+        )
     try:
         claims = iam.fetch_userinfo(endpoints, token)
     except iam.IamError as exc:
@@ -85,8 +96,9 @@ def sign_in_with_token(api_url: str, token: str) -> iam.Session:
         scope="",
         claims=claims,
         client_id=iam.FALLBACK_CLIENT_ID,
+        issuer=endpoints.issuer,
     )
-    _retire(previous, api_url, endpoints, token)
+    _retire(previous, endpoints, token)
     return session
 
 
@@ -105,10 +117,11 @@ class SignedOut(NamedTuple):
 
 
 def sign_out(session: iam.Session) -> SignedOut:
-    """Revoke on the server (as the session's own client) when it can be reached, then forget."""
+    """Revoke at the sign-in service that issued it (as the session's own client) when it can
+    be reached, then forget."""
     revoked = False
     try:
-        endpoints = iam.discover(session.api_url)
+        endpoints = iam.discover(session.issued_by)
         revoked = iam.revoke(endpoints, session)
     except iam.IamError:
         revoked = False
@@ -116,9 +129,24 @@ def sign_out(session: iam.Session) -> SignedOut:
 
 
 def live_check(session: iam.Session) -> dict[str, Any]:
-    """Ask the server whether the session still works. Never raises."""
+    """Ask the server whether the session still works. Never raises.
+
+    The sign-in service that issued it answers, at its userinfo endpoint; ``AISQUARE_TOKEN``'s
+    is asked about at the environment's. One with no userinfo endpoint cannot be asked here.
+    """
     try:
-        endpoints = iam.discover(session.api_url)
+        issuer = (
+            iam.sign_in_for(session.api_url).issuer
+            if session.source == "env"
+            else session.issued_by
+        )
+        endpoints = iam.discover(issuer)
+        if not endpoints.userinfo:
+            return {
+                "ok": False,
+                "error": "no_live_check",
+                "message": f"{endpoints.issuer} offers no way to check a session from here.",
+            }
         claims = iam.fetch_userinfo(endpoints, session.token)
     except iam.IamError as exc:
         return {"ok": False, "error": exc.code, "message": exc.message}

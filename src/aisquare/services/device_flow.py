@@ -104,12 +104,13 @@ def commit_sign_in(
 ) -> iam.Session:
     """``services.auth.complete_sign_in`` with the cancel check at the commit boundary.
 
-    The userinfo request is the last thing before the session is written and
-    the previous token retired, and a Cancel — or the page unmounting — that
-    lands while it is in flight must still store nothing. Step for step the
+    Knowing who signed in is the last thing before the session is written and
+    the previous token retired: the ``id_token`` of the answer, or a userinfo
+    request where the server sent none. A Cancel — or the page unmounting — that
+    lands while that request is in flight must still store nothing. Step for step the
     terminal's completion: identify the user, store the session, retire the
-    token this one replaces but only against its own host (a stored token
-    belongs to ``previous.api_url``; sent to another server's revocation
+    token this one replaces but only at the sign-in service that issued it (a stored
+    token belongs to ``previous.issued_by``; sent to another server's revocation
     endpoint it would hand that server a live bearer for the first). Kept
     interchangeable with the terminal's so that, when the dependency grows a
     cancel hook of its own, this collapses back into it. ``client_id`` is the
@@ -118,7 +119,7 @@ def commit_sign_in(
     access_token = str(token_response["access_token"])
     expires_in = token_response.get("expires_in")
     scope = str(token_response.get("scope") or iam.SCOPE)
-    claims = iam.fetch_userinfo(endpoints, access_token)
+    claims = iam.who_signed_in(endpoints, token_response, client_id=client_id)
     if cancelled():
         raise iam.IamError("cancelled", "Sign-in cancelled. Nothing was stored.")
     previous = iam.stored_session()
@@ -129,11 +130,12 @@ def commit_sign_in(
         scope=scope,
         claims=claims,
         client_id=client_id,
+        issuer=endpoints.issuer,
     )
     if (
         previous is not None
         and previous.token != access_token
-        and previous.api_url.rstrip("/") == api_url.rstrip("/")
+        and previous.issued_by.rstrip("/") == endpoints.issuer.rstrip("/")
     ):
         # Best effort: a failed revoke is not a failed sign-in. As its own client.
         iam.revoke(endpoints, previous)

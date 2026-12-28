@@ -76,28 +76,31 @@ def test_login_walks_the_device_flow_and_stores_the_session(
     assert stored["iam_email"] == "anmol@example.com"
     assert stored["iam_sub"] == "uid-123"
     assert stored["iam_client_id"] == "rlx"
-    assert stored["iam_scope"] == "openid profile email aisquare"
+    assert stored["iam_scope"] == "openid profile email"
+    assert stored["iam_issuer"] == idp.issuer
     assert stored["iam_token_expires_at"]
 
-    # discovery, start, two polls, userinfo: the standard shape, nothing custom.
+    # discovery, start, two polls: the standard shape, nothing custom. The answer's
+    # id_token says who signed in, so nobody is asked a second time.
     assert idp.paths() == [
         "/o/.well-known/openid-configuration",
         "/o/device-authorization/",
         "/o/token/",
         "/o/token/",
-        "/o/userinfo/",
     ]
     start = idp.requests[1]
-    assert start["form"] == {"client_id": "rlx", "scope": "openid profile email aisquare"}
+    assert start["form"] == {
+        "client_id": "rlx",
+        "scope": "openid profile email",
+        "device_name": iam.device_name(),
+    }
     assert start["headers"]["user-agent"].startswith("aisquare-cli/")
     assert "(" in start["headers"]["user-agent"]
-    assert start["headers"]["x-device-name"]
     assert start["headers"]["content-type"] == "application/x-www-form-urlencoded"
     poll = idp.requests[2]
     assert poll["form"]["grant_type"] == "urn:ietf:params:oauth:grant-type:device_code"
     assert poll["form"]["device_code"] == DEVICE_CODE
     assert poll["form"]["client_id"] == "rlx"
-    assert idp.requests[4]["headers"]["authorization"] == f"Bearer {idp.issued[0]}"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
@@ -191,44 +194,9 @@ def test_an_rlx_aware_server_signs_in_as_rlx_all_the_way(runner: CliRunner) -> N
         idp.close()
 
 
-def test_an_old_server_falls_back_to_aisquare_cli_and_says_nothing_of_it(
-    runner: CliRunner,
-) -> None:
-    """Until the identity provider knows rlx it answers 401 invalid_client, and the sign-in
-    starts again as aisquare-cli at the /cli page: the same sign-in, so the same words."""
-    old = IdentityProviderStub(clients=(CLI,), frontend=FRONTEND)
-    new = IdentityProviderStub(frontend=FRONTEND)
-    try:
-        fell_back = _login(runner, old.url)
-        assert fell_back.exit_code == 0, fell_back.output
-        assert f"{FRONTEND}/cli?code={USER_CODE}" in fell_back.output
-        assert "/rlx" not in fell_back.output
-        assert old.starts() == [RLX, CLI]  # rlx first, refused; then aisquare-cli
-        assert old.polled_as() == [CLI, CLI]  # every poll as the client that started it
-        [token] = old.issued
-        assert old.issued_to[token] == CLI
-        assert _stored()["iam_client_id"] == CLI
-
-        out = runner.invoke(app, ["logout"])
-        assert out.exit_code == 0, out.output
-        assert "revoked on the server" in out.output
-        assert old.revocations == [(token, CLI)]
-        assert old.revoked == [token]
-
-        # Nothing alarming: word for word what a sign-in on an rlx-aware server says.
-        direct = _login(runner, new.url)
-        assert direct.exit_code == 0, direct.output
-        assert fell_back.output == direct.output.replace("/rlx?code=", "/cli?code=")
-    finally:
-        old.close()
-        new.close()
-
-
-@pytest.mark.parametrize(("clients", "page"), [((RLX, CLI), "/rlx"), ((CLI,), "/cli")])
-def test_the_links_shown_are_the_ones_the_server_sent(
-    runner: CliRunner, clients: tuple[str, ...], page: str
-) -> None:
-    idp = IdentityProviderStub(clients=clients, frontend=FRONTEND)
+def test_the_links_shown_are_the_ones_the_server_sent(runner: CliRunner) -> None:
+    page = "/rlx"
+    idp = IdentityProviderStub(frontend=FRONTEND)
     try:
         result = _login(runner, idp.url, json_mode=True)
         assert result.exit_code == 0, result.output
@@ -242,22 +210,21 @@ def test_the_links_shown_are_the_ones_the_server_sent(
 
 
 @pytest.mark.parametrize("status", [401, 400])
-def test_an_old_server_answering_400_or_401_invalid_client_falls_back(
+def test_a_server_answering_400_or_401_invalid_client_is_asked_once(
     runner: CliRunner, status: int
 ) -> None:
-    """R26a (the final review of #503, M2): production and staging answer an unknown client
-    401 ``{"error": "invalid_client", "error_description": "Unknown client_id."}`` (cedar-swan,
-    live, 2026-11-18), and RFC 6749 lets a server answer it 400 where no client
-    authentication is used. Either falls back, read from the JSON body."""
-    old = IdentityProviderStub(clients=(CLI,), frontend=FRONTEND, unknown_client_status=status)
+    """A sign-in service without a record of rlx answers ``invalid_client``: 401, or 400,
+    which RFC 6749 allows where no client authentication is used. rlx says so and starts
+    no second sign-in as another program: the sign-in service has no other for it."""
+    idp = IdentityProviderStub(clients=(CLI,), frontend=FRONTEND, unknown_client_status=status)
     try:
-        result = _login(runner, old.url)
-        assert result.exit_code == 0, result.output
-        assert f"{FRONTEND}/cli?code={USER_CODE}" in result.output
-        assert old.starts() == [RLX, CLI]
-        assert _stored()["iam_client_id"] == CLI
+        result = _login(runner, idp.url)
+        assert result.exit_code == 1
+        assert "(invalid_client): it does not know rlx yet. Try again later." in result.output
+        assert idp.starts() == [RLX] and idp.polls() == 0
+        assert "iam_token" not in _stored()
     finally:
-        old.close()
+        idp.close()
 
 
 @pytest.mark.parametrize(
@@ -273,7 +240,7 @@ def test_an_old_server_answering_400_or_401_invalid_client_falls_back(
         (500, "server_error", "unreachable"),
     ],
 )
-def test_no_other_answer_to_the_start_falls_back(
+def test_a_refused_start_is_asked_once_and_said_by_its_code(
     runner: CliRunner, status: int, error: str, code: str
 ) -> None:
     idp = IdentityProviderStub(start_status=status, start_error=error)
@@ -281,7 +248,7 @@ def test_no_other_answer_to_the_start_falls_back(
         result = _login(runner, idp.url, json_mode=True)
         assert result.exit_code == 1
         assert json.loads(result.stdout)["error"] == code
-        assert idp.starts() == [RLX], "only HTTP 400 or 401 invalid_client is an old server"
+        assert idp.starts() == [RLX], "one start: no answer makes rlx start again as another"
         assert idp.polls() == 0
     finally:
         idp.close()
@@ -330,41 +297,33 @@ def test_a_paused_start_says_when_to_try_again_and_asks_once(
         idp.close()
 
 
-def test_a_server_that_knows_neither_client_is_asked_once_as_each(runner: CliRunner) -> None:
-    idp = IdentityProviderStub(clients=())
-    try:
-        result = _login(runner, idp.url)
-        assert result.exit_code == 1
-        # aisquare-cli's refusal, said as it always was.
-        assert "refused to start a device sign-in (invalid_client)" in result.output
-        assert idp.starts() == [RLX, CLI]
-    finally:
-        idp.close()
-
-
 def test_the_accounts_pages_wait_polls_and_stores_as_the_client_that_started() -> None:
-    """The fleet UI's sign-in (``services.device_flow``) against an old server, for real."""
-    old = IdentityProviderStub(clients=(CLI,))
+    """The fleet UI's sign-in (``services.device_flow``) against a sign-in service, for real:
+    the issuer the environment names, and who signed in from the answer itself."""
+    idp = IdentityProviderStub()
     now = [0.0]
 
     def sleep(seconds: float) -> None:
         now[0] += seconds
 
     try:
-        endpoints = iam.discover(old.url)
-        grant = iam.start_device_authorization(endpoints)
-        assert grant.client_id == CLI
-        assert grant.verification_uri_complete == f"{old.url}/cli?code={USER_CODE}"
+        sign_in = iam.sign_in_for(idp.url)
+        endpoints = iam.discover(sign_in.issuer)
+        grant = iam.start_device_authorization(endpoints, sign_in)
+        assert grant.client_id == RLX
+        assert grant.verification_uri_complete == f"{idp.url}/rlx?code={USER_CODE}"
         token = device_flow.wait_for_token(
             endpoints, grant, cancelled=lambda: False, sleep=sleep, monotonic=lambda: now[0]
         )
         session = device_flow.commit_sign_in(
-            old.url, endpoints, token, client_id=grant.client_id, cancelled=lambda: False
+            idp.url, endpoints, token, client_id=grant.client_id, cancelled=lambda: False
         )
-        assert old.polled_as() == [CLI, CLI]
-        assert session.client_id == CLI and _stored()["iam_client_id"] == CLI
+        assert idp.polled_as() == [RLX, RLX]
+        assert "/o/userinfo/" not in idp.paths()
+        assert session.client_id == RLX and _stored()["iam_client_id"] == RLX
+        assert _stored()["iam_issuer"] == idp.issuer
     finally:
-        old.close()
+        idp.close()
 
 
 @pytest.mark.parametrize("client_key", [True, False], ids=["0.10.0", "no-client-key"])
@@ -431,7 +390,8 @@ def test_a_link_to_the_web_apps_rlx_page_is_shown_as_it_came() -> None:
 def test_the_stub_binds_codes_and_tokens_to_their_client(idp: IdentityProviderStub) -> None:
     """The contract the tests above lean on: another client's poll for a device code is
     ``invalid_grant``, and another client's revocation of a token leaves it live."""
-    endpoints = iam.discover(idp.url)
+    endpoints = iam.discover(idp.issuer)
+    assert endpoints.revocation is not None
     for starter, other in ((RLX, CLI), (CLI, RLX)):
         started = iam._http(
             "POST", endpoints.device_authorization, form={"client_id": starter, "scope": iam.SCOPE}
