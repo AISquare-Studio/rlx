@@ -461,14 +461,14 @@ def _given_back_line(session: iam.Session, *, given_back: bool) -> str:
     host = _host(session.api_url)
     if given_back:
         return f"✓ Signed out. Your sign-in from before the move was given back to {host}."
-    until = (
-        f"until {session.expires_at.astimezone().strftime('%b %d, %Y')}"
+    ends = (
+        f"It ends by itself on {session.expires_at.astimezone().strftime('%b %d, %Y')}."
         if session.expires_at is not None
-        else "until it ends there"
+        else "It ends there by itself."
     )
     return (
-        f"✓ Signed out on this machine. {host} did not answer, so your sign-in from before "
-        f"the move is still valid there, {until}."
+        f"✓ Signed out on this machine. {host} did not answer, so this sign-in could not be "
+        f"ended at the server. {ends}"
     )
 
 

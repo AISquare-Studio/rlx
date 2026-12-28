@@ -137,7 +137,8 @@ def test_with_no_answer_an_old_sign_in_is_removed_and_the_line_says_until_when(
     assert result.exit_code == 0, result.output
     said = " ".join(result.output.split())
     assert "given back" not in said and "did not answer" in said
-    assert f"until {until}" in said
+    assert "could not be ended at the server" in said
+    assert f"It ends by itself on {until}." in said
     assert "iam_token" not in credentials.load_all()
     assert signin.requests == []
 
