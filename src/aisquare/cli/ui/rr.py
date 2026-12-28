@@ -26,6 +26,7 @@ import textwrap
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import PurePath
 from typing import Any, ClassVar, NamedTuple
 
 from rich.cells import cell_len, set_cell_size
@@ -40,6 +41,9 @@ from aisquare.services.rr_source import ME, TEAM, Need, Post, Posts, RailSource,
 
 READ_SECONDS = 1.0
 """How often the rail reads its source."""
+
+READ_WORKER = "rr-read"
+"""The worker of the rail's read: it only reads, so a hand-over may wait for it."""
 
 MIN_WIDTH, MIN_HEIGHT = 40, 10
 WORDS_FROM = 140
@@ -68,12 +72,49 @@ HELP = (
     "A new line changes the numbers at once;",
     "the list waits for n.",
     "",
-    "An answer does not end a question yet:",
-    "rlx pending close N does.",
 )
 
-DIALOGS = "dialogs: rlx pending"
-"""Beside every number on top: the rail reads no pane, so a dialog is counted by rlx pending."""
+
+class Ways:
+    """Where an answer goes and what ends a question, as the rail says it. These words are the
+    F3 door's, inside rlx: they name a place and never a command to type, as nothing in the app
+    does (R13): the asker's pane, and a shell for the close. ``rlx rr``, started from a shell,
+    hands in its own (``cli.rr``), which name the commands."""
+
+    dialogs = "dialogs: in their panes"
+    """Beside every number on top: the rail reads no pane, so a dialog that waits in an agent's
+    pane is in none of its numbers."""
+
+    help_close: tuple[str, ...] = (
+        "Your answer does not close a question:",
+        "you close it, from a shell, by its number.",
+    )
+
+    def answer_row(self, need: Need) -> str:
+        """The row under a marked question: where its answer goes, or, for his own question,
+        who answers it."""
+        if need.by == "you":
+            return "asked by you: the team answers" if need.group == TEAM else "asked by you"
+        return f"to answer: in {_pane_of(need)}"
+
+    def close_row(self, need: Need) -> str:
+        """The row after it: what ends the question today."""
+        return f"then: close {need.seq}, from a shell"
+
+    def ends(self, need: Need) -> tuple[str, ...]:
+        """The words column's last lines: where to answer, and what ends the question."""
+        where = (
+            () if need.by == "you" else (f"To answer: type it in {_pane_of(need)}, here in rlx.",)
+        )
+        return (*where, "Your answer does not close it.", f"Close {need.seq} from a shell.")
+
+
+def _pane_of(need: Need) -> str:
+    """The asker's pane, by the seat's own name; the asker's, when the seat has none."""
+    return f"{need.by}'s pane" if need.to else "the asker's pane"
+
+
+PLACES = Ways()
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
@@ -135,11 +176,13 @@ def start_studio(
     ids = [s.id for s in studios]
     if wish in ids:
         return wish
-    here = (folder or "").rstrip("/\\")
+    here = PurePath(folder) if folder else None
     inside = [
         s
         for s in studios
-        if s.folder and (here == s.folder or here.startswith(s.folder.rstrip("/\\") + "/"))
+        if s.folder
+        and here is not None
+        and (here == PurePath(s.folder) or PurePath(s.folder) in here.parents)
     ]
     if inside:
         return max(inside, key=lambda s: len(s.folder)).id
@@ -159,10 +202,10 @@ def read_frame(
     can (``reading``) is asked once for the whole read."""
     reading = getattr(source, "reading", None)
     with reading() if callable(reading) else contextlib.nullcontext():
-        return _read_frame(source, open_id, since, folder=folder, wish=wish)
+        return _read_rail_frame(source, open_id, since, folder=folder, wish=wish)
 
 
-def _read_frame(
+def _read_rail_frame(
     source: RailSource,
     open_id: str | None,
     since: int | None,
@@ -215,6 +258,8 @@ class RailModel:
     """The folder ``rlx rr`` started in: the first read opens the studio it is part of."""
     wish: str | None = None
     """The studio to open as soon as it is read: the project in view, for F3."""
+    ways: Ways = field(default_factory=lambda: PLACES)
+    """How the rail says where an answer goes: places at F3; commands from a shell."""
     studios: list[Studio] = field(default_factory=list)
     needs: list[Need] = field(default_factory=list)
     posts: dict[str, Posts] = field(default_factory=dict)
@@ -401,15 +446,13 @@ class RailModel:
         glyph = "◆" if need.group == ME else "◇"
         post = self._post_title(need.post_id)
         about = f"   {need.by}" + (f" · in {post}" if post else "")
-        if need.group == ME and width > 60:
-            about += " · your answer ends it"
         rows = [
             _Row(key, (">" if marked else " ") + glyph + " " + need.line, "", when(need.at, now)),
             _Row(key, about, "dim", ""),
         ]
         if marked:
-            rows.append(_Row(key, f"   to answer: {_answer_in(need, short=True)}", "", ""))
-            rows.append(_Row(key, f"   then: rlx pending close {need.seq}", "dim", ""))
+            rows.append(_Row(key, f"   {self.ways.answer_row(need)}", "", ""))
+            rows.append(_Row(key, f"   {self.ways.close_row(need)}", "dim", ""))
         return rows
 
     def _post_title(self, post_id: str | None) -> str:
@@ -485,7 +528,7 @@ class RailModel:
     def _words(self, now: datetime) -> list[str]:
         """The words of the marked row, for the fourth column or for Enter."""
         if self.help_open:
-            return list(HELP)
+            return [*HELP, *self.ways.help_close]
         mark, shown = self.mark, self.shown
         if mark is None or shown is None:
             studio = self.studio(self.open_id)
@@ -508,11 +551,11 @@ class RailModel:
                 ("◆ " if need.group == ME else "◇ ") + need.words,
                 "",
                 f"{need.by} · {when(need.at, now).strip()}" + (f" · in {post}" if post else ""),
-                "Your answer ends it." if need.group == ME else "Somebody of the team answers it.",
+                "It waits for your answer."
+                if need.group == ME
+                else "It waits for the team's answer.",
                 "",
-                "To answer: " + _answer_in(need),
-                "An answer does not end it yet. This does:",
-                f"rlx pending close {need.seq}",
+                *self.ways.ends(need),
             ]
         if mark.startswith("post:"):
             post_ = next((p for p in shown.posts.posts if f"post:{p.id}" == mark), None)
@@ -580,15 +623,19 @@ class RailModel:
             me = sum(n.group == ME and not n.older for n in self.needs)
             team = sum(n.group == TEAM and not n.older for n in self.needs)
             # The rail reads no pane (it starts no process), so a dialog that waits in an agent's
-            # terminal is in rlx pending's numbers alone: every form of the numbers says so.
+            # terminal is in none of its numbers: every form of the numbers says so.
             forms = (
-                f"m ◆{me} for you    t ◇{team} for the team    {DIALOGS}",
-                f"m ◆{me} for you · t ◇{team} for the team · {DIALOGS}",
-                f"◆{me} for you · ◇{team} for the team · {DIALOGS}",
-                f"◆{me} ◇{team} · {DIALOGS}",
+                f"m ◆{me} for you    t ◇{team} for the team    {self.ways.dialogs}",
+                f"m ◆{me} for you · t ◇{team} for the team · {self.ways.dialogs}",
+                f"◆{me} for you · ◇{team} for the team · {self.ways.dialogs}",
+                f"◆{me} ◇{team} · {self.ways.dialogs}",
             )
-            room = width - min(cell_len(left), 16) - 1
-            right = next((f for f in forms if cell_len(f) <= room), forms[-1])
+            whole = width - cell_len(left) - 1  # the studio's name whole, if a form leaves room
+            cut = width - min(cell_len(left), 16) - 1  # else the name cut, the words kept
+            right = next(
+                (f for f in forms if cell_len(f) <= whole),
+                next((f for f in forms if cell_len(f) <= cut), forms[-1]),
+            )
         row = Text(apart(left, right, width))
         row.stylize("bold", 0, cell_len(left))
         row.highlight_regex("◆", mark_style)
@@ -664,17 +711,6 @@ class RailModel:
             cells.append((fit("", width), ""))
             times.append("")
         return cells, times
-
-
-def _answer_in(need: Need, *, short: bool = False) -> str:
-    """Where an answer to ``need`` goes: to the asker's own name, never to a role that several
-    seats share; to a seat with no name, in its terminal. ``short`` for a row of the list."""
-    where = "" if short else ", in the folder of the project"
-    if need.to:
-        return f'rlx note "…" --to {need.to}{where}'
-    if need.by == "you":
-        return f'rlx note "…"{where}'
-    return "in its terminal" + ("" if short else ", in rlx: its seat has no name")
 
 
 def _widths(width: int) -> list[int]:
@@ -762,10 +798,10 @@ class RailScreen(ModalScreen[None]):
     def on_mount(self) -> None:
         # The frame first, with "reading" where the lists come; the first read starts once it
         # is on the screen, so the window is never empty while a store is read.
-        self.call_after_refresh(self.read)
-        self.set_interval(READ_SECONDS, self.read)
+        self.call_after_refresh(self.read_source)
+        self.set_interval(READ_SECONDS, self.read_source)
 
-    def read(self) -> None:
+    def read_source(self) -> None:
         """Read the source on a thread, unless a read still runs."""
         if self._reading is not None and not self._reading.is_finished:
             return
@@ -773,8 +809,8 @@ class RailScreen(ModalScreen[None]):
         open_id, since, folder, wish = model.open_id, model.since, model.start_folder, model.wish
         self._reading = self.run_worker(
             lambda: read_frame(self.source, open_id, since, folder=folder, wish=wish),
-            name="rr-read",
-            group="rr-read",
+            name=READ_WORKER,
+            group=READ_WORKER,
             thread=True,
             exit_on_error=False,
         )
@@ -786,13 +822,14 @@ class RailScreen(ModalScreen[None]):
             minute = datetime.now(UTC).replace(second=0, microsecond=0)
             if self.model.take(event.worker.result) or minute != self._drawn_minute:
                 self._drawn_minute = minute  # the times and ages on screen move with the minute
-                self._redraw()
+                self._draw_rows_again()
         elif event.state == WorkerState.ERROR:
             self.model.failed(datetime.now(UTC))
-            self._redraw()
+            self._draw_rows_again()
 
-    def _redraw(self) -> None:
-        self.query_one(RailView).refresh()
+    def _draw_rows_again(self) -> None:
+        view = self.query_one(RailView)
+        view.refresh()
 
     @property
     def _wide(self) -> bool:
@@ -800,45 +837,45 @@ class RailScreen(ModalScreen[None]):
 
     def action_studio(self, index: int) -> None:
         if self.model.open_studio(index):
-            self._redraw()
-            self.read()
+            self._draw_rows_again()
+            self.read_source()
 
     def action_step_studio(self, step: int) -> None:
         if self.model.step_studio(step):
-            self._redraw()
-            self.read()
+            self._draw_rows_again()
+            self.read_source()
 
     def action_move(self, step: int) -> None:
         self.model.move(step)
-        self._redraw()
+        self._draw_rows_again()
 
     def action_page(self, step: int) -> None:
         self.model.move(step * max(1, (self.size.height - 6) // 2))
-        self._redraw()
+        self._draw_rows_again()
 
     def action_enter(self) -> None:
         self.model.enter(self._wide)
-        self._redraw()
+        self._draw_rows_again()
 
     def action_next_need(self, group: str) -> None:
         if self.model.next_need(group):
-            self._redraw()
+            self._draw_rows_again()
 
     def action_let_in(self) -> None:
         self.model.let_in()
-        self._redraw()
-        self.read()
+        self._draw_rows_again()
+        self.read_source()
 
     def action_read(self) -> None:
-        self.read()
+        self.read_source()
 
     def action_help(self) -> None:
         self.model.help_open = not self.model.help_open
-        self._redraw()
+        self._draw_rows_again()
 
     def action_back(self) -> None:
         if self.model.back():
-            self._redraw()
+            self._draw_rows_again()
         elif not self.model.standalone:
             self.dismiss()
 
@@ -854,17 +891,21 @@ class RailApp(App[None]):
     check for a release, no usage read, no Remote, no service, and no other process."""
 
     ENABLE_COMMAND_PALETTE = False
-    TITLE = "rlx rr"
+    TITLE = "rlx · the rail"
 
     def __init__(
-        self, source: RailSource | None = None, *, start_folder: str | None = None
+        self,
+        source: RailSource | None = None,
+        *,
+        start_folder: str | None = None,
+        ways: Ways = PLACES,
     ) -> None:
         super().__init__()
         from aisquare.cli.ui.theme import register_themes
 
         register_themes(self)
         self.source: RailSource = source or _local_source()
-        self.model = RailModel(standalone=True, start_folder=start_folder)
+        self.model = RailModel(standalone=True, start_folder=start_folder, ways=ways)
 
     def on_mount(self) -> None:
         from aisquare.cli.ui.theme import restore_theme
@@ -894,6 +935,6 @@ def rail_screen(app: Any) -> RailScreen:
     return RailScreen(source, model)
 
 
-def run_rail(start_folder: str | None = None) -> None:
-    """Run ``rlx rr`` until ``q``, open on the studio of ``start_folder``."""
-    RailApp(start_folder=start_folder).run()
+def run_rail(start_folder: str | None = None, ways: Ways = PLACES) -> None:
+    """Run ``rlx rr`` until ``q``, open on the studio of ``start_folder``, saying ``ways``."""
+    RailApp(start_folder=start_folder, ways=ways).run()

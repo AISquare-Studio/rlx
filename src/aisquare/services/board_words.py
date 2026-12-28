@@ -194,7 +194,7 @@ RLX_COMMANDS = (
     "move-home", "note", "open", "outcomes", "pending", "persona", "policy", "power-saver",
     "project",
     "remember",
-    "remote", "reports", "serve", "service", "share", "standby", "star", "status", "sync",
+    "remote", "reports", "rr", "serve", "service", "share", "standby", "star", "status", "sync",
     "task", "team",
     "tidy", "ui", "uninstall", "upgrade", "watch", "whoami", "why", "workspace",
 )  # fmt: skip
@@ -240,7 +240,8 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "hook user-prompt-submit", "key clear", "key set",
     "key show", "metrics backfill", "metrics ledger", "metrics list", "metrics memory",
     "metrics ping",
-    "metrics ship", "metrics show", "metrics stats", "metrics tokens", "persona attach",
+    "metrics ship", "metrics show", "metrics stats", "metrics tokens",
+    "pending close", "pending iam", "pending mine", "pending show", "persona attach",
     "persona edit", "persona export", "persona import", "persona list", "persona new",
     "persona rm", "persona show", "persona validate", "policy list", "power-saver off",
     "power-saver on", "power-saver status", "project forget",

@@ -110,5 +110,6 @@ def test_f3_opens_the_project_in_view(monkeypatch: pytest.MonkeyPatch) -> None:
         pilot.app.doctor_scope = ids["docs"]
         await pilot.press("f3")
         await _until(pilot, lambda: _plain(pilot.app)[0].startswith("rlx / rr / docs"))
+        assert pilot.app.screen.model.open_id == ids["docs"], "the second door, the second view"
 
     _run((100, 30), door, _fleet)

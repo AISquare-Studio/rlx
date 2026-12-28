@@ -8,11 +8,16 @@ rlx, F3 opens the same rail once ``[experimental] rr`` is on.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import typer
 
 from aisquare.cli.common import fail
 from aisquare.core import program as prog
 from aisquare.core.state import get_state
+
+if TYPE_CHECKING:
+    from aisquare.cli.ui.rr import Ways
 
 app = typer.Typer(
     help="The rail: what waits for you on this laptop, and the posts of each project.",
@@ -47,7 +52,45 @@ def rr(ctx: typer.Context) -> None:
 
     from aisquare.cli.ui.rr import run_rail  # lazy: textual is heavy and only the screen needs it
 
-    run_rail(os.getcwd())  # open on the studio of the folder it starts in
+    run_rail(os.getcwd(), shell_ways())  # open on the studio of the folder it starts in
+
+
+def shell_ways() -> Ways:
+    """The rail's words at the shell's door: the person started ``rlx rr`` from a shell and is
+    at one when they leave it, so the rail names the commands. At F3, inside rlx, it names
+    places instead (``cli.ui.rr.Ways``), as the app never points to the command line."""
+    from aisquare.cli.ui.rr import Ways
+    from aisquare.services.rr_source import Need
+
+    word = prog.word()
+
+    class ShellWays(Ways):
+        dialogs = f"dialogs: {word} pending"
+        help_close = (
+            "Your answer does not close a question:",
+            f"{word} pending close N does.",
+        )
+
+        def answer_row(self, need: Need) -> str:
+            if need.to:
+                return f'to answer: {word} note "…" --to {need.to}'
+            if need.by == "you":
+                return "asked by you: the team answers" if need.group == "team" else "asked by you"
+            return "to answer: in the asker's pane, in rlx"
+
+        def close_row(self, need: Need) -> str:
+            return f"then: {word} pending close {need.seq}"
+
+        def ends(self, need: Need) -> tuple[str, ...]:
+            where = (
+                (f'To answer: {word} note "…" --to {need.to}, in the folder of the project',)
+                if need.to
+                else ()
+            )
+            close = f"{word} pending close {need.seq}"
+            return (*where, "Your answer does not close it. This does:", close)
+
+    return ShellWays()
 
 
 from aisquare.cli import rr_write  # noqa: E402

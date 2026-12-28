@@ -1132,6 +1132,7 @@ class HelpScreen(ModalScreen[None]):
         capturing: bool = False,
         confirm_stop: bool = True,
         remote_on: bool = True,
+        rr_on: bool = False,
     ) -> None:
         super().__init__()
         self.escape_key = escape_key
@@ -1141,6 +1142,8 @@ class HelpScreen(ModalScreen[None]):
         """``[ui] confirm_stop``: whether ``x`` asks first, or stops at once."""
         self.remote_on = remote_on
         """Whether Remote is on (#46): off, ``R`` is no key of the fleet's."""
+        self.rr_on = rr_on
+        """Whether the rail is on (``[experimental] rr``): off, F3 is no key of the fleet's."""
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="helpbox"):
@@ -1224,7 +1227,7 @@ class HelpScreen(ModalScreen[None]):
             ("F1", "command palette"),
             *(
                 [("F3", "the rail: what waits for you on this laptop, and the posts")]
-                if getattr(self.app, "rr_on", False)
+                if self.rr_on
                 else []
             ),
             ("q", "quit — from the sidebar; inside a pane every key goes to the agent"),
@@ -2882,6 +2885,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 capturing=self.capturing,
                 confirm_stop=self.confirm_stop,
                 remote_on=self.remote_on,
+                rr_on=self.rr_on,
             )
         )
 
@@ -6505,6 +6509,7 @@ def _waited_reads() -> dict[str, str]:
         persona_dialogs,
         quit_menu,
         remote_workers,
+        rr,
         spawn,
         terminal,
     )
@@ -6572,6 +6577,7 @@ def _waited_reads() -> dict[str, str]:
         captain.BAR_WORKER: "the captain's bar",
         captain.MIC_WORKER: "the captain's microphone check",
         remote_workers.CHECK_WORKER: "what Remote needs",
+        rr.READ_WORKER: "the rail's read of the boards",
         remote_workers.RESTORE_WORKER: "Remote's wait for the one turning off",
         terminal.WSLPATH_WORKER: "a pasted Windows path's conversion",
         fresh.PLAN_WORKER: "Start fresh's read of the project",

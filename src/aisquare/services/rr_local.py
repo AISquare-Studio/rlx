@@ -404,15 +404,15 @@ def _studio_order(projects: list[ProjectInfo]) -> list[ProjectInfo]:
     def key(project: ProjectInfo) -> tuple[bool, datetime, datetime, str]:
         return (
             project.pinned_at is None,
-            _aware(project.pinned_at) or far,
-            _aware(project.onboarded_at) or far,
+            _as_utc(project.pinned_at) or far,
+            _as_utc(project.onboarded_at) or far,
             _name(project),
         )
 
     return sorted(projects, key=key)
 
 
-def _aware(moment: datetime | None) -> datetime | None:
+def _as_utc(moment: datetime | None) -> datetime | None:
     if moment is None:
         return None
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
@@ -434,7 +434,7 @@ def _posts(board: _Board) -> list[Post]:
         count, last = board.post_lines.get(task.id, (0, None))
         if count == 0 and task.status not in ("todo", "doing", "review", "blocked"):
             continue
-        updated = _aware(task.updated_at) or task.updated_at
+        updated = _as_utc(task.updated_at) or task.updated_at
         at = max(updated, last.at) if last else updated
         out.append(
             Post(

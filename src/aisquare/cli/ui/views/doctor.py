@@ -106,7 +106,7 @@ RLX_COMMANDS = (
     "move-home", "note", "open", "outcomes", "pending", "persona", "policy", "power-saver",
     "project",
     "remember",
-    "remote", "reports", "serve", "service", "share", "standby", "star", "status", "sync",
+    "remote", "reports", "rr", "serve", "service", "share", "standby", "star", "status", "sync",
     "task", "team",
     "tidy", "ui", "uninstall", "upgrade", "watch", "whoami", "why", "workspace",
 )  # fmt: skip
