@@ -143,7 +143,7 @@ def register(app: typer.Typer) -> None:
         text: Annotated[str, typer.Argument(help="What is true and finished now.")],
         as_session: SessionRef = None,
     ) -> None:
-        """Replace the writer's current result and attach its run."""
+        """Add a new current result and attach its run; rlx names the earlier one."""
         try:
             event = rr_write.done(text, session_ref=as_session)
         except rr_write.WriteRefused as exc:
