@@ -446,10 +446,10 @@ _LAST_DIALOGS: dict[int, list[Dialog]] = {}
 reads; a short command has none and says that it could not read them."""
 
 
-DIALOG_WAIT = 0.4
-"""How long a look waits for the dialogs, in seconds, beside its read of the boards: a look
-adds at most about half a second to rlx's own start. A scan that takes longer (many live
-agents) leaves the last good dialogs, marked as stale; ``rlx ui`` shows them live."""
+DIALOG_WAIT = 1.0
+"""How long a look waits for the dialogs, in seconds, beside its read of the boards. A scan
+that takes longer (many live agents) leaves the last good dialogs, marked as stale; ``rlx ui``
+shows them live."""
 
 
 class _DialogRead:
