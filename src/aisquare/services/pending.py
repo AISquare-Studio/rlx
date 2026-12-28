@@ -14,19 +14,26 @@ The rules, each one a test (``tests/test_pending_local.py``):
 - **A question that names nobody is the person's**, on a laptop with no team. One to
   ``owner``, ``you`` or the person's kept name is the person's too; one to ``team`` is the
   team's; one to any other role is an agent's, and is not in the list.
-- **A note, result or decision that names the person** ("the owner", or the kept name) is not
-  a question, and it is not lost: it stands in the group ``not_sure`` until the person says
-  ``mine`` (then it waits in ``now``) or ``close``.
+- **A note, result or decision to nobody or to the person that names them** ("the owner", or
+  the kept name, but not inside a path, a handle or a mail address) is not a question, and it
+  is not lost: it stands in the group ``not_sure`` until the person says ``mine`` (then it
+  waits in ``now``) or ``close``. A note to a seat or to the manager is talk between agents.
+  Notes from before :data:`OLDER_AFTER` ahead of the first look are only counted
+  (:attr:`PendingRead.earlier`); those that ask something stand first in the group.
 - **Nothing ends by age.** A question asked more than :data:`OLDER_AFTER` before the first
   look (:data:`FIRST_OPEN_KEY`) stands in ``older``; it waits there until it is closed.
+- **A look writes nothing**, except a person's first look in a terminal, outside an agent's
+  session (``first_look=True``): only that one stores when it was. Until then everything
+  counts from now. The rail, ``--json`` and an agent never store it.
 - **Only an explicit link ends a line**: a mark (``close`` or ``mine``) is one more note on the
   line's own board whose ``meta`` names the line (``reply_to``). Nothing is deleted.
-- **A failed read keeps the last good dialogs** and says so (``stale``).
+- **A failed read keeps the last good dialogs** (in this process's memory, never in the
+  store) and says so (``stale``).
 """
 
 from __future__ import annotations
 
-import json
+import hashlib
 import logging
 import re
 from collections.abc import Callable, Collection, Sequence
@@ -60,8 +67,9 @@ PERSON_KEY = "pending.person"
 """``team_meta``: the name the person gave to "Who are you on this laptop?"; ``""`` when they
 skipped the question, so it is asked once."""
 
-DIALOGS_KEY = "pending.dialogs"
-"""``team_meta``: the last dialogs read well, kept for a read that fails."""
+CLOSED_KEY = "pending.closed:"
+"""``team_meta``: one key per closed line, written in the close's own transaction, so that two
+closes of one line at the same moment write one mark."""
 
 MARK = "pending"
 """The ``meta`` key of a mark line: ``close`` or ``mine``."""
@@ -150,6 +158,15 @@ class PendingRead:
     first_open: datetime
     person: str | None
     stale: tuple[str, ...] = ()
+    earlier: int = 0
+    """How many notes name the person from before :attr:`older_before`: counted, not listed."""
+    first_look_kept: bool = False
+    """Whether a person's first look is stored; ``False``: everything counts from now."""
+
+    @property
+    def older_before(self) -> datetime:
+        """A question asked before this stands in ``older``."""
+        return self.first_open - OLDER_AFTER
 
     def counts(self) -> dict[Group, int]:
         """How many items stand in each group, counted from :attr:`items`."""
@@ -223,9 +240,28 @@ def _names(person: str | None) -> list[str]:
 
 
 def _names_the_person(text: str, names: Collection[str]) -> bool:
+    """Whether ``text`` names the person: "the owner", or a kept name as a word. A name inside
+    a path, a folder, a handle or a mail address (``docs/mira/``, ``@mira``, ``mira.k@…``,
+    ``mira-laptop``) is no name: a login is often a first name."""
     if _THE_OWNER.search(text):
         return True
-    return any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.IGNORECASE) for name in names)
+    return any(
+        re.search(rf"(?<![\w/\\@.\-]){re.escape(name)}(?![\w/\\@\-]|\.\w)", text, re.IGNORECASE)
+        for name in names
+    )
+
+
+_ASKS = re.compile(
+    r"\?|\b(must|should|decides?|waits? for|ask|asks|yes or no|needs? your|your call|"
+    r"please)\b",
+    re.IGNORECASE,
+)
+"""A word of asking: a note with one stands first in its group. It sorts; it never hides."""
+
+
+def asks(item: WaitingItem) -> bool:
+    """Whether the item's text asks something (:data:`_ASKS`)."""
+    return bool(_ASKS.search(item.text))
 
 
 def _audience(to_role: str | None, names: Collection[str]) -> Audience | None:
@@ -254,13 +290,16 @@ def _mark(event: TeamEvent) -> tuple[str, str] | None:
     return None
 
 
-def _first_open(store: ContextStore, now: datetime) -> datetime:
-    store.set_meta_once(FIRST_OPEN_KEY, now.astimezone(UTC).isoformat())
+def _first_open(store: ContextStore, now: datetime, *, first_look: bool) -> tuple[datetime, bool]:
+    """When the person first looked, and whether it is stored. Only ``first_look`` (a person's
+    look in a terminal) stores it, once; without it, everything counts from ``now``."""
+    if first_look:
+        store.set_meta_once(FIRST_OPEN_KEY, now.astimezone(UTC).isoformat())
     stored = store.get_meta(FIRST_OPEN_KEY)
     try:
-        return datetime.fromisoformat(stored) if stored else now
+        return (datetime.fromisoformat(stored), True) if stored else (now, False)
     except ValueError:
-        return now
+        return now, False
 
 
 class _Names:
@@ -298,7 +337,9 @@ def _item(
     first_open: datetime,
     mined: bool,
 ) -> WaitingItem | None:
-    """The waiting item ``event`` is, or ``None``: an agent's line, or one that names nobody."""
+    """The waiting item ``event`` is, or ``None``: an agent's line, or one that names nobody.
+    A note from before the line of ``older`` comes back with the group ``older``: the caller
+    counts it (:attr:`PendingRead.earlier`) and does not list it."""
     group: Group
     if event.kind in QUESTION_KINDS:
         audience = _audience(event.to_role, person)
@@ -306,11 +347,17 @@ def _item(
             return None
         group = "older" if event.created_at < first_open - OLDER_AFTER else "now"
     elif event.kind in NOTE_KINDS:
-        to = (event.to_role or "").strip().lower()
-        addressed = bool(to) and (to in OWNER_ROLES or to in {n.lower() for n in person})
-        if not (addressed or _names_the_person(event.text, person)):
+        if _audience(event.to_role, person) != "me":
+            return None  # a note to a seat, the manager or the team: talk between agents
+        if not (event.to_role or _names_the_person(event.text, person)):
             return None
-        audience, group = "me", "now" if mined else "not_sure"
+        audience = "me"
+        if mined:
+            group = "now"
+        elif event.created_at < first_open - OLDER_AFTER:
+            group = "older"
+        else:
+            group = "not_sure"
     else:
         return None
     return WaitingItem(
@@ -330,33 +377,27 @@ def _item(
     )
 
 
-def _dialogs(
-    store: ContextStore, sources: PendingSources, now: datetime
-) -> tuple[list[Dialog], bool]:
+_LAST_DIALOGS: dict[int, list[Dialog]] = {}
+"""The last dialogs each source read well, in this process: the rail keeps them across its
+reads; a short command has none and says that it could not read them."""
+
+
+def _dialogs(sources: PendingSources, now: datetime) -> tuple[list[Dialog], bool]:
     """The open dialogs, or when the read fails the last good ones and ``True`` (stale)."""
+    key = id(sources.dialogs)
     try:
         found = list(sources.dialogs(now))
     except Exception as exc:  # a failed read keeps the last good list; it never empties it
         log.warning("pending: the dialogs could not be read: %s", exc)
-        return _kept_dialogs(store), True
-    kept = json.dumps(
-        [
-            {**d.__dict__, "since": d.since.astimezone(UTC).isoformat()}
-            for d in sorted(found, key=lambda d: d.id)
-        ],
-        sort_keys=True,
-    )
-    if store.get_meta(DIALOGS_KEY) != kept:
-        store.set_meta(DIALOGS_KEY, kept)
+        return list(_LAST_DIALOGS.get(key, [])), True
+    _LAST_DIALOGS[key] = found
     return found, False
 
 
-def _kept_dialogs(store: ContextStore) -> list[Dialog]:
-    try:
-        rows = json.loads(store.get_meta(DIALOGS_KEY) or "[]")
-        return [Dialog(**{**row, "since": datetime.fromisoformat(row["since"])}) for row in rows]
-    except (ValueError, TypeError, KeyError):
-        return []
+def dialog_number(dialog_id: str) -> str:
+    """A dialog's number: ``d`` and four letters of its id's hash. It stays while the dialog
+    stays, so ``close d3f2a`` can never hit another dialog after the first one ends."""
+    return "d" + hashlib.sha1(dialog_id.encode()).hexdigest()[:4]
 
 
 def _dialog_items(dialogs: Sequence[Dialog]) -> list[WaitingItem]:
@@ -376,16 +417,26 @@ def _dialog_items(dialogs: Sequence[Dialog]) -> list[WaitingItem]:
             asker=dialog.agent,
             task_id=None,
             created=dialog.since,
-            detail={"number": f"d{index}"},
+            detail={"number": dialog_number(dialog.id)},
         )
-        for index, dialog in enumerate(ordered, start=1)
+        for dialog in ordered
     ]
 
 
 def _ordered(items: Sequence[WaitingItem]) -> tuple[WaitingItem, ...]:
-    """By group as a person reads them, the newest first in each."""
+    """By group as a person reads them; in the notes, those that ask first; then newest."""
     rank = {group: index for index, group in enumerate(GROUPS)}
-    return tuple(sorted(items, key=lambda i: (rank[i.group], -i.created.timestamp(), i.number)))
+    return tuple(
+        sorted(
+            items,
+            key=lambda i: (
+                rank[i.group],
+                i.group == "not_sure" and not asks(i),
+                -i.created.timestamp(),
+                i.number,
+            ),
+        )
+    )
 
 
 def list_local_waiting(
@@ -394,16 +445,21 @@ def list_local_waiting(
     sources: PendingSources | None = None,
     now: datetime | None = None,
     since: int | None = None,
+    first_look: bool = False,
+    with_earlier: bool = False,
 ) -> PendingRead:
     """Everything that waits for the person on this laptop (``since=None``), or what came,
     changed or ended after the line ``since``: the new items, the notes that moved to
     ``now``, and in :attr:`PendingRead.ended` the ids that no longer wait. The dialogs come
     whole on every read; they have no line. ``person`` names the person for this read; the
-    kept name (:data:`PERSON_KEY`) otherwise."""
+    kept name (:data:`PERSON_KEY`) otherwise. A read writes nothing, except with
+    ``first_look`` (a person's look in a terminal, ``cli.pending``): that one stores when the
+    first look was, once. ``with_earlier`` lists the notes from before the line of ``older``
+    in ``not_sure`` instead of counting them."""
     now = now or datetime.now(UTC)
     sources = sources or live_sources()
     with store_session() as store:
-        first_open = _first_open(store, now)
+        first_open, kept_look = _first_open(store, now, first_look=first_look)
         kept = store.get_meta(PERSON_KEY)
         name = person if person is not None else (kept or None)
         names_of_person = _names(name)
@@ -423,18 +479,25 @@ def list_local_waiting(
                     candidates.append(event)
         names = _Names(store)
         items: list[WaitingItem] = []
+        earlier = 0
         for line in candidates:
             if line.id in closed:
                 continue
             item = _item(
                 line, names, names_of_person, first_open=first_open, mined=line.id in mined
             )
-            if item is not None:
+            if item is None:
+                continue
+            if item.kind in NOTE_KINDS and item.group == "older":
+                earlier += 1
+                if with_earlier:
+                    items.append(replace(item, group="not_sure"))
+            else:
                 items.append(item)
-        dialogs, stale = _dialogs(store, sources, now)
-        items.extend(_dialog_items(dialogs))
-        ended = tuple(sorted(closed)) if since else ()
-        seq = max((line.seq for line in lines), default=since or 0)
+    dialogs, stale = _dialogs(sources, now)
+    items.extend(_dialog_items(dialogs))
+    ended = tuple(sorted(closed)) if since else ()
+    seq = max((line.seq for line in lines), default=since or 0)
     return PendingRead(
         items=_ordered(items),
         ended=ended,
@@ -442,6 +505,8 @@ def list_local_waiting(
         first_open=first_open,
         person=name,
         stale=("dialogs",) if stale else (),
+        earlier=earlier,
+        first_look_kept=kept_look,
     )
 
 
@@ -481,14 +546,25 @@ def _why_not_waiting(wanted: str, ref: str) -> str:
     return f"{ref} does not wait for you (it is closed, or it is not a question for you)"
 
 
-def _write_mark(item: WaitingItem, kind: str, text: str, why: str = "") -> None:
+def _write_mark(item: WaitingItem, kind: str, text: str, why: str = "") -> bool:
+    """One mark on the line's own board, addressed to the agent that asked, so that it hears
+    it; ids and the person's reason only, never the line's words. ``False``: the line was
+    closed already (a second close, also at the same moment, writes nothing)."""
     from aisquare.services import team
 
     meta: dict[str, object] = {"reply_to": item.id, MARK: kind}
     if why:
         meta["why"] = why
-    with store_session() as store:
-        team._emit(store, item.project, "note", text, actor="user", meta=meta)
+    with store_session() as store, store.transaction():
+        if store.get_meta(CLOSED_KEY + item.id) is not None:
+            return False
+        if kind == "close" and not store.set_meta_once(CLOSED_KEY + item.id, why or "-"):
+            return False
+        event = store.get_event(item.id)
+        session = store.get_session(event.session_id) if event and event.session_id else None
+        to = (session.label or session.role) if session is not None else None
+        team._emit(store, item.project, "note", text, to_role=to, actor="user", meta=meta)
+    return True
 
 
 def close(ref: str, reason: str = "", *, now: datetime | None = None) -> WaitingItem:
@@ -503,7 +579,8 @@ def close(ref: str, reason: str = "", *, now: datetime | None = None) -> Waiting
     text = f"rlx pending: #{item.seq} no longer waits, closed by hand."
     if reason:
         text = f"{text} Why: {reason}"
-    _write_mark(item, "close", text, reason)
+    if not _write_mark(item, "close", text, reason):
+        raise NotWaiting(f"{item.number} is closed already")
     return replace(item, stopped={"why": reason, "at": (now or datetime.now(UTC)).isoformat()})
 
 
@@ -513,8 +590,32 @@ def mine(ref: str, *, now: datetime | None = None) -> WaitingItem:
     item = find(ref, now=now)
     if item.group != "not_sure":
         raise NotWaiting(f"{item.number} waits for you already")
-    _write_mark(item, "mine", f"rlx pending: #{item.seq} waits for the person on this laptop.")
+    if not _write_mark(
+        item, "mine", f"rlx pending: #{item.seq} waits for the person on this laptop."
+    ):
+        raise NotWaiting(f"{item.number} is closed already")
     return replace(item, group="now")
+
+
+def close_many(
+    refs: Sequence[str], reason: str = "", *, now: datetime | None = None
+) -> list[WaitingItem]:
+    """Close several lines at once. Every number is checked first: if one does not wait, none
+    is closed (:class:`NotWaiting` names it)."""
+    items = [find(ref, now=now) for ref in refs]
+    for item in items:
+        if item.source.type == "dialog":
+            raise NotWaiting(
+                f"{item.number} is a dialog in {item.asker}'s terminal: answer it there (rlx ui)"
+            )
+    return [close(item.id, reason, now=now) for item in items]
+
+
+def close_older(reason: str = "", *, now: datetime | None = None) -> list[WaitingItem]:
+    """Close every question in ``older`` at once: the person's own act, so nothing ends by
+    age still holds. Each gets its mark; nothing is deleted."""
+    read = list_local_waiting(now=now)
+    return [close(item.id, reason, now=now) for item in read.items if item.group == "older"]
 
 
 def get_person() -> str | None:

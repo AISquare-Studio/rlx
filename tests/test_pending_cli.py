@@ -179,7 +179,8 @@ def test_every_row_names_its_project_and_no_word_of_ours(tmp_path: Path, dialogs
     assert len(items) == 104
     for row in items:
         assert any(f" {name} · " in row for name in projects), row
-    assert " d1     payments · a dialog in pay-coder's terminal · " in text
+    number = pending.dialog_number("need-1")
+    assert f" {number}  payments · a dialog in pay-coder's terminal · " in text
     for word in OUR_WORDS:
         assert word not in text.lower(), word
     assert text.startswith("What waits for you on this laptop · ")
@@ -195,7 +196,10 @@ def test_the_notes_stand_above_older_with_their_two_ways_out(
     notes = text.index("A NOTE NAMES YOU: DOES IT WAIT FOR YOU?")
     older = text.index("\nOLDER")
     assert notes < text.index("tell the bank") < older < text.index("Nine days old")
-    assert "mine N: it waits for me · close N: not for me" in text
+    assert text.rstrip().endswith(
+        "rlx pending show N · mine N: it waits for me · close N: done, or not for me"
+    )
+    assert "OLDER: ASKED BEFORE " in text
 
 
 def test_show_prints_the_whole_question_and_where_to_answer(
@@ -246,6 +250,7 @@ def test_iam_keeps_the_name_and_the_question_is_asked_once(
     head = _run().stdout.split("\n")[0]
     assert "who are you? rlx pending iam NAME" in head
     monkeypatch.setattr(pending_cli, "_interactive", lambda: True)
+    monkeypatch.setattr(pending_cli, "_in_agent_session", lambda: False)
     asked = _run(input="Mira\n")
     assert "Who are you on this laptop?" in asked.stdout
     assert asked.stdout.split("\n")[1].endswith("· Mira") or "· Mira" in asked.stdout
@@ -254,6 +259,47 @@ def test_iam_keeps_the_name_and_the_question_is_asked_once(
     assert "new prices" in again.stdout and "tax rule" not in again.stdout
     assert _run("iam", "Tomas").exit_code == 0
     assert "tax rule" in _run().stdout
+
+
+def test_an_agent_and_json_leave_the_store_settings_as_they_were(
+    tmp_path: Path, dialogs: Dialogs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shop = _project(tmp_path, "shop")
+    _line(shop, "May the old guide go?", to="owner")
+
+    def settings() -> dict[str, str]:
+        with store_session() as store:
+            return store.list_meta("")
+
+    before = settings()
+    for kind in ("pipe", "json", "all"):
+        _run(*{"pipe": (), "json": ("--json",), "all": ("--all",)}[kind])
+        assert settings() == before, kind
+    monkeypatch.setattr(pending_cli, "_interactive", lambda: True)
+    monkeypatch.setenv("AISQUARE_FLEET_AGENT", "agt_made_up")
+    in_pane = _run(input="coder-1\n")
+    assert "Who are you on this laptop?" not in in_pane.stdout
+    assert settings() == before, "an agent's pane is a terminal too, and it is never asked"
+    assert _run("--json").exit_code == 0 and settings() == before
+    monkeypatch.delenv("AISQUARE_FLEET_AGENT")
+    monkeypatch.setattr(pending_cli, "_in_agent_session", lambda: False)
+    _run(input="\n")
+    assert pending.FIRST_OPEN_KEY in settings(), "a person's first look is the one write"
+
+
+def test_close_several_numbers_and_the_older_group(tmp_path: Path, dialogs: Dialogs) -> None:
+    shop = _project(tmp_path, "shop")
+    a = _line(shop, "Asked today?", ago=MINUTE)
+    b = _line(shop, "Asked a minute later?", ago=MINUTE / 2)
+    for i in range(3):
+        _line(shop, f"Asked {i + 2} days ago?", ago=(i + 2) * DAY)
+    refused = _run("close", str(a.seq), "999999")
+    assert refused.exit_code != 0 and len(_json()["items"]) == 5, "one wrong number closes none"
+    assert _run("close", str(a.seq), str(b.seq)).exit_code == 0
+    older = _run("close", "--older")
+    assert older.exit_code == 0 and "3 older questions no longer wait" in older.stdout
+    assert _json()["items"] == []
+    assert _run("close").exit_code != 0
 
 
 def test_json_is_version_1_with_every_item_whole(tmp_path: Path, dialogs: Dialogs) -> None:
