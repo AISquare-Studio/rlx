@@ -1,0 +1,334 @@
+"""The writer's side of rr on the local team store."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+import typer
+from typer.testing import CliRunner
+
+from aisquare.cli import rr_write as rr_cli
+from aisquare.core.orchestrator import team_project
+from aisquare.core.state import get_state
+from aisquare.core.store import store_session
+from aisquare.models import TeamEvent, TeamSession
+from aisquare.services import rr_write
+
+ASKER = "aaaa1111-0000-0000-0000-000000000000"
+ANSWERER = "bbbb2222-0000-0000-0000-000000000000"
+
+pytestmark = pytest.mark.usefixtures("project_capture")
+
+
+@pytest.fixture(autouse=True)
+def work_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    work = tmp_path / "repo"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    return work
+
+
+def _agent(ref: str = ASKER) -> None:
+    project = team_project(Path.cwd())
+    now = datetime.now(tz=UTC)
+    with store_session() as store:
+        store.ensure_project(project)
+        store.upsert_session(
+            TeamSession(id=ref, project_id=project.id, started_at=now, last_seen_at=now)
+        )
+
+
+def _events() -> list[TeamEvent]:
+    with store_session() as store:
+        return store.filtered_events(team_project(Path.cwd()).id, limit=100)
+
+
+def _question(**kwargs: object) -> TeamEvent:
+    _agent()
+    return rr_write.ask(
+        "Dev A",
+        "Use the second host?",
+        ends_with="answer",
+        session_ref=ASKER,
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+def test_ask_requires_a_named_person_or_team() -> None:
+    _agent()
+    with pytest.raises(rr_write.WriteRefused) as caught:
+        rr_write.ask("", "Use the second host?", ends_with="answer", session_ref=ASKER)
+    assert caught.value.code == "who"
+    assert "Name a person or `team`" in caught.value.repair
+    assert _events() == []
+
+
+def test_short_question_needs_no_summary_and_choices_survive() -> None:
+    question = _question(choices=["second host", "wait"])
+    assert question.kind == "question"
+    assert question.to_role == "Dev A"
+    assert question.meta is not None
+    assert question.meta["summary"] == "Use the second host?"
+    assert question.meta["choices"] == ["second host", "wait"]
+    assert question.meta["version"] == 1
+    assert "agent_may" not in question.meta
+    assert "only_you" not in question.meta
+
+
+def test_summary_must_be_the_short_question_itself() -> None:
+    _agent()
+    with pytest.raises(rr_write.WriteRefused) as caught:
+        rr_write.ask(
+            "Dev A",
+            "Use the second host?",
+            ends_with="answer",
+            summary="Host choice",
+            session_ref=ASKER,
+        )
+    assert caught.value.code == "short_line"
+    with pytest.raises(rr_write.WriteRefused):
+        rr_write.ask("Dev A", "x" * 81, ends_with="answer", session_ref=ASKER)
+
+
+def test_an_agent_may_not_answer_without_explicit_consent() -> None:
+    question = _question()
+    _agent(ANSWERER)
+    with pytest.raises(rr_write.WriteRefused) as caught:
+        rr_write.answer(
+            in_reply_to=question.id,
+            to_version=1,
+            text="Use the second host.",
+            session_ref=ANSWERER,
+        )
+    assert caught.value.code == "person_only"
+    assert "--agent-may" in caught.value.repair
+    assert _events() == [question]
+
+
+def test_agent_may_is_team_only_and_absent_without_consent() -> None:
+    _agent()
+    with pytest.raises(rr_write.WriteRefused) as caught:
+        rr_write.ask(
+            "Dev A",
+            "Use the second host?",
+            ends_with="answer",
+            agent_may=True,
+            session_ref=ASKER,
+        )
+    assert caught.value.code == "usage"
+    assert "`team` only" in caught.value.repair
+    assert _events() == []
+    question = rr_write.ask("team", "Why is the retry red?", ends_with="answer", session_ref=ASKER)
+    assert question.meta is not None and "agent_may" not in question.meta
+
+
+def test_an_agent_may_answer_a_consenting_team_question() -> None:
+    _agent()
+    question = rr_write.ask(
+        "team", "Why is the retry red?", ends_with="answer", agent_may=True, session_ref=ASKER
+    )
+    _agent(ANSWERER)
+    answer = rr_write.answer(
+        in_reply_to=question.id,
+        to_version=1,
+        text="The old cache is stale.",
+        session_ref=ANSWERER,
+    )
+    assert answer.kind == "answer"
+    assert answer.meta is not None
+    assert answer.meta["reply_to"] == question.id
+    assert answer.meta["to_version"] == 1
+    assert answer.to_role == ASKER
+
+
+def test_agent_consent_never_overrides_only_you() -> None:
+    _agent()
+    question = rr_write.ask(
+        "team", "May I merge #42?", ends_with="answer", agent_may=True, session_ref=ASKER
+    )
+    assert question.meta is not None and question.meta["only_you"] is True
+    _agent(ANSWERER)
+    with pytest.raises(rr_write.WriteRefused) as caught:
+        rr_write.answer(
+            in_reply_to=question.id,
+            to_version=1,
+            text="Merge it.",
+            session_ref=ANSWERER,
+        )
+    assert caught.value.code == "person_only"
+
+
+def test_a_person_answers_without_agent_consent() -> None:
+    question = _question()
+    answer = rr_write.answer(in_reply_to=question.id, to_version=1, text="Use the second host.")
+    assert answer.session_id is None
+    assert answer.meta is not None and answer.meta["reply_to"] == question.id
+
+
+def test_an_answer_is_linked_and_a_duplicate_is_stored_once() -> None:
+    _agent()
+    question = rr_write.ask(
+        "team", "Use the second host?", ends_with="answer", agent_may=True, session_ref=ASKER
+    )
+    _agent(ANSWERER)
+    first = rr_write.answer(
+        in_reply_to=question.id,
+        to_version=1,
+        text="Use the second host.",
+        session_ref=ANSWERER,
+    )
+    again = rr_write.answer(
+        in_reply_to=question.id,
+        to_version=1,
+        text="Use the second host.",
+        session_ref=ANSWERER,
+    )
+    assert again.id == first.id
+    assert len(_events()) == 2
+
+
+def test_a_stale_answer_keeps_its_words_without_closing_the_question() -> None:
+    _agent()
+    question = rr_write.ask(
+        "team", "Use the second host?", ends_with="answer", agent_may=True, session_ref=ASKER
+    )
+    _agent(ANSWERER)
+    with store_session() as store:
+        assert question.meta is not None
+        assert store.fold_team_event(
+            question.seq,
+            text=question.text,
+            created_at=question.created_at,
+            meta={**question.meta, "version": 2},
+        )
+    answer = rr_write.answer(
+        in_reply_to=question.id,
+        to_version=1,
+        text="Use the second host.",
+        session_ref=ANSWERER,
+    )
+    assert answer.meta is not None
+    assert answer.meta["status"] == "question_changed"
+    assert answer.text == "Use the second host."
+    stored_question = next(event for event in _events() if event.id == question.id)
+    assert stored_question.meta is not None and "answered_by" not in stored_question.meta
+
+
+def test_ask_requires_an_end() -> None:
+    _agent()
+    with pytest.raises(rr_write.WriteRefused) as caught:
+        rr_write.ask("Dev A", "Use the second host?", ends_with=None, session_ref=ASKER)
+    assert caught.value.code == "ends_with"
+    assert "--ends-with" in caught.value.repair
+    assert _events() == []
+
+
+def test_a_note_naming_a_person_needs_fyi() -> None:
+    _agent()
+    with pytest.raises(rr_write.WriteRefused) as caught:
+        rr_write.note("Dev A may like the new guide.", session_ref=ASKER)
+    assert caught.value.code == "names_a_person"
+    assert "--fyi" in caught.value.repair
+    assert _events() == []
+    event = rr_write.note("Dev A may like the new guide.", fyi=True, session_ref=ASKER)
+    assert event.kind == "note"
+    assert event.meta is not None and event.meta["fyi"] is True
+
+
+def test_done_replaces_the_writers_current_result() -> None:
+    _agent()
+    first = rr_write.done("The retry page passes its checks.", session_ref=ASKER)
+    second = rr_write.done("The old guide is live.", session_ref=ASKER)
+    assert second.id == first.id
+    assert second.seq == first.seq
+    assert second.text == "The old guide is live."
+    assert second.meta is not None and second.meta["run_id"] == ASKER
+    assert [event for event in _events() if event.kind == "result"] == [second]
+
+
+def test_a_persons_done_does_not_replace_an_agents_result() -> None:
+    _agent()
+    agent_result = rr_write.done("The agent finished.", session_ref=ASKER)
+    person_result = rr_write.done("The person finished.")
+    assert person_result.id != agent_result.id
+    assert person_result.session_id is None
+
+
+def test_cli_parses_ask_answer_and_done(runner: CliRunner) -> None:
+    _agent()
+    get_state().json_output = True
+    app = typer.Typer()
+    group = typer.Typer()
+    rr_cli.register(group)
+    app.add_typer(group, name="rr")
+    asked = runner.invoke(
+        app,
+        [
+            "rr",
+            "ask",
+            "Dev A",
+            "Old guide or new?",
+            "--ends-with",
+            "answer",
+            "--choice",
+            "old guide",
+            "--choice",
+            "new guide",
+            "--as",
+            ASKER,
+        ],
+    )
+    assert asked.exit_code == 0, asked.output
+    question = next(event for event in _events() if event.kind == "question")
+    assert question.meta is not None and question.meta["choices"] == ["old guide", "new guide"]
+    answered = runner.invoke(
+        app,
+        [
+            "rr",
+            "answer",
+            "--in-reply-to",
+            question.id,
+            "--to-version",
+            "1",
+            "Use the new guide.",
+        ],
+    )
+    assert answered.exit_code == 0, answered.output
+    done = runner.invoke(app, ["rr", "done", "The guide is live.", "--as", ASKER])
+    assert done.exit_code == 0, done.output
+    payload = json.loads(done.output)
+    assert payload["kind"] == "result"
+    assert payload["text"] == "The guide is live."
+    noted = runner.invoke(app, ["rr", "note", "Dev A may like the new guide.", "--fyi"])
+    assert noted.exit_code == 0, noted.output
+    assert json.loads(noted.output)["meta"]["fyi"] is True
+
+
+def test_cli_refusals_write_nothing(runner: CliRunner) -> None:
+    _agent()
+    app = typer.Typer()
+    group = typer.Typer()
+    rr_cli.register(group)
+    app.add_typer(group, name="rr")
+    missing_who = runner.invoke(app, ["rr", "ask", "May #42 go out?", "--ends-with", "answer"])
+    assert missing_who.exit_code != 0
+    assert "Name a person or `team`" in missing_who.output
+    missing_end = runner.invoke(app, ["rr", "ask", "Dev A", "May #42 go out?"])
+    assert missing_end.exit_code != 0
+    assert "--ends-with" in missing_end.output
+    named = runner.invoke(app, ["rr", "note", "Dev A may like the new guide."])
+    assert named.exit_code != 0
+    assert "--fyi" in named.output
+    assert _events() == []
+
+
+def test_the_agent_start_pack_has_twelve_current_rules() -> None:
+    assert len(rr_write.AGENT_START_LINES) == 12
+    pack = "\n".join(rr_write.AGENT_START_LINES)
+    assert "--agent-may" in pack
+    assert "--choice" in pack
+    assert "Answer under its question" in pack
+    assert "what was decided and where" in pack

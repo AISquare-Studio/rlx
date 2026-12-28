@@ -30,6 +30,9 @@ setting it comes from.
 
 - `context.db` holds your memory entries, the board, and every prompt you
   submit, verbatim. Claude Code's `UserPromptSubmit` hook captures them.
+  `rlx rr ask|answer|done|note` adds the question's answerer, version, choices
+  and agent-answer consent, the answer's question link, the result's run, and
+  whether a note is information only.
   It also holds the board's work briefs (`rlx brief`): their text, and for
   each recorded check the artifact's SHA-256 and where it was.
 - `briefs/<project>/<brief>/` holds a **copy of every artifact** a brief check
