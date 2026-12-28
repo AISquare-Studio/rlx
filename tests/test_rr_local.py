@@ -151,7 +151,7 @@ def test_a_read_with_nothing_new_reads_no_board_again(monkeypatch: pytest.Monkey
     shop = project("shop")
     line(shop, "A first line")
     source = LocalRailSource()
-    source.studios()
+    source.posts(shop)  # the studio it opens on: read whole
     real = store_module.SqliteStore.events_since
     read: list[str] = []
 

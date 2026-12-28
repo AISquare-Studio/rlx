@@ -91,6 +91,8 @@ class Posts(NamedTuple):
     unplaced: int
     last_unplaced: str
     last_unplaced_at: datetime | None
+    ready: bool = True
+    """``False`` while the source has not read this studio yet (``posts(wait=False)``)."""
 
 
 class Changes(NamedTuple):
@@ -118,6 +120,9 @@ class RailSource(Protocol):
 
     def needs(self) -> list[Need]: ...
 
-    def posts(self, studio_id: str, limit: int = 200) -> Posts: ...
+    def posts(self, studio_id: str, limit: int = 200, *, wait: bool = True) -> Posts:
+        """The posts of ``studio_id``; with ``wait=False`` a studio not read yet answers at once,
+        ``ready=False``, and is read soon after."""
+        ...
 
     def changes(self, studio_id: str, since: tuple[str, int] | None) -> Changes: ...

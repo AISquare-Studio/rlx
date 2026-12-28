@@ -26,7 +26,9 @@ an agent waits for that agent, and the rail does not show it. A question asked m
 :data:`OLDER_AFTER` before the waiting list was first opened on this laptop is older: it still
 waits, and is counted apart.
 
-Nothing here writes. The first read takes every line of every board once; each read after it
+Nothing here writes. A studio's board is read whole the first time it is asked for (the open
+one first, then one more at each read, so the first screen waits for one board, not all); each
+read after it
 asks the store for the newest position first, and reads only the lines after the one it read
 last, so a read every second costs one small query while nothing happens.
 """
@@ -110,9 +112,10 @@ class _Board:
     authors: dict[str, str] = field(default_factory=dict)
     seats: dict[str, str | None] = field(default_factory=dict)
     """Each session's own name, as ``rlx note --to`` knows it; ``None`` for none."""
-    line_session: dict[str, str | None] = field(default_factory=dict)
-    """Each line's session, by the line's id: who asked a question of the list."""
-    replaced: set[str] = field(default_factory=set)
+    loaded: bool = False
+    """Whether the board's lines are read: posts and lines in no post exist only then."""
+    latest: int = 0
+    """The board's newest event, of any kind: what a studio's news is measured by."""
     post_lines: dict[str, tuple[int, _Line]] = field(default_factory=dict)
     unplaced: int = 0
     last_unplaced: _Line | None = None
@@ -146,6 +149,9 @@ class LocalRailSource:
         self._sources = PendingSources(dialogs=lambda now: [])
         """Made once and kept: ``rlx pending`` keeps the last good dialogs by it, in memory."""
         self._waiting: dict[str, WaitingItem] = {}
+        self._replaced: set[str] = set()
+        """The lines that a newer line replaces (``meta.replaces``), on every board."""
+        self._replaced_seq = 0
         self._ended: dict[str, tuple[str, int]] = {}
         """The questions ``rlx pending`` ended while the rail read: their studio and where."""
         self._waiting_seq: int | None = None
@@ -165,17 +171,17 @@ class LocalRailSource:
                     team=sum(n.group == TEAM and not n.older for n in mine),
                     older=sum(n.older for n in mine),
                 )
-                newest = board.line_seqs[-1] if board.line_seqs else 0
                 out.append(
                     Studio(
                         project_id,
                         _name(board.project),
                         counts,
                         board.last_at,
-                        newest,
+                        board.latest,
                         str(board.project.root),
                     )
                 )
+            self._load_one_more()
             return out
 
     def needs(self) -> list[Need]:
@@ -183,12 +189,16 @@ class LocalRailSource:
             self._catch_up()
             return self._needs()
 
-    def posts(self, studio_id: str, limit: int = 200) -> Posts:
+    def posts(self, studio_id: str, limit: int = 200, *, wait: bool = True) -> Posts:
         with self._lock:
             self._catch_up()
             board = self._boards.get(studio_id)
             if board is None:
                 return Posts([], 0, "", None)
+            if not board.loaded:
+                if not wait:
+                    return Posts([], 0, "", None, ready=False)
+                self._load(board)
             return Posts(
                 _posts(board)[:limit],
                 board.unplaced,
@@ -202,6 +212,8 @@ class LocalRailSource:
             board = self._boards.get(studio_id)
             if board is None:
                 return Changes(STORE, self._newest, True, 0, [], [], [], 0)
+            if not board.loaded:
+                self._load(board)
             snapshot = since is None or since[0] != STORE
             seq = 0 if snapshot or since is None else since[1]
             lines = len(board.line_seqs) - bisect.bisect_right(board.line_seqs, seq)
@@ -246,16 +258,42 @@ class LocalRailSource:
                 board = self._boards.get(project.id)
                 if board is None:
                     self._boards[project.id] = _Board(project)
-                    self._load_tasks(store, self._boards[project.id])
                 else:
                     board.project = project
             newest = store.newest_event_seq()
             if newest == self._newest:
                 return False
+            for line in store.lines_after(
+                self._replaced_seq, LINE_KINDS, upto=newest, meta_like='%"replaces"%'
+            ):
+                replaces = (line.meta or {}).get("replaces")
+                if isinstance(replaces, str) and replaces:
+                    self._replaced.add(replaces)
+            self._replaced_seq = newest
             for project_id in self._order:
-                self._read_board(store, self._boards[project_id])
+                board = self._boards[project_id]
+                board.latest = store.latest_seq(project_id)
+                if board.loaded and board.latest > board.cursor:
+                    self._load_tasks(store, board)
+                    self._read_board(store, board)
             self._newest = newest
             return True
+
+    def _load(self, board: _Board) -> None:
+        """Read one board whole: its tasks and every line of it."""
+        with store_session() as store:
+            self._load_tasks(store, board)
+            self._read_board(store, board)
+        board.loaded = True
+
+    def _load_one_more(self) -> None:
+        """One board not read yet, in the studios' order: all of them fill in, one per read.
+        Not at the first read, which waits for the studio it opens on alone."""
+        if not any(board.loaded for board in self._boards.values()):
+            return
+        board = next((self._boards[i] for i in self._order if not self._boards[i].loaded), None)
+        if board is not None:
+            self._load(board)
 
     def _load_tasks(self, store: ContextStore, board: _Board) -> None:
         board.tasks = {task.id: task for task in store.team_tasks(board.project.id)}
@@ -285,12 +323,8 @@ class LocalRailSource:
             board.authors[session_id] = name or NO_NAME
 
     def _take(self, board: _Board, event: TeamEvent) -> None:
-        replaces = (event.meta or {}).get("replaces")
-        if isinstance(replaces, str) and replaces:
-            board.replaced.add(replaces)
         if event.kind not in LINE_KINDS:
             return
-        board.line_session[event.id] = event.session_id
         at = event.created_at if event.created_at.tzinfo else event.created_at.replace(tzinfo=UTC)
         by = board.authors.get(event.session_id or "", YOU) if event.session_id else YOU
         line = _Line(event.seq, at, by, event.text[:KEEP])
@@ -311,12 +345,10 @@ class LocalRailSource:
             if (
                 board is None
                 or item.group == "not_sure"
-                or item.id in board.replaced
+                or item.id in self._replaced
                 or item.audience not in (ME, TEAM)
             ):
                 continue
-            session = board.line_session.get(item.id)
-            seat = board.seats.get(session) if session else None
             at = item.created if item.created.tzinfo else item.created.replace(tzinfo=UTC)
             out.append(
                 Need(
@@ -326,13 +358,13 @@ class LocalRailSource:
                     group=ME if item.audience == ME else TEAM,
                     line=one_line(item.text),
                     words=item.text,
-                    by=(seat or NO_NAME) if session else YOU,
+                    by=item.asker,
                     at=at,
                     ends_with=item.ends_with,
                     version=item.words_version,
                     older=item.group == "older",
                     seq=item.seq or 0,
-                    to=seat,
+                    to=None if item.asker in (NO_NAME, YOU) else item.asker,
                 )
             )
         return sorted(out, key=lambda n: (n.at, n.seq))
