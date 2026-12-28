@@ -1,6 +1,7 @@
 """What waits for the person on this laptop: one list over every board and every dialog.
 
-``rlx pending`` (``cli.pending``) prints it; the rail reads it with :func:`list_local_waiting`.
+``rlx pending`` (``cli.pending``) prints it; a later screen (the rail) reads it with
+:func:`list_local_waiting`.
 It needs no sign-in, no service, no daemon, no model and no network: it reads the local store
 and, for the dialogs that agents hold open in their terminals, the same scan the phone's
 needs feed makes (``remote_needs.scan_needs_you``), of which it takes the dialogs only.

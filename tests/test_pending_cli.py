@@ -108,7 +108,7 @@ def _json(*args: str) -> dict[str, Any]:
 
 def _real_day(tmp_path: Path) -> dict[str, ProjectInfo]:
     """3 wait now, 60 notes name the owner, 40 questions are older: the counts of a real
-    morning (x32), over five projects."""
+    morning, over five projects."""
     names = ("shop", "payments", "docs", "website", "billing")
     projects = {name: _project(tmp_path, name) for name in names}
     agents = {name: _agent(p, f"{name}-coder") for name, p in projects.items()}
