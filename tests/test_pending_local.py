@@ -157,7 +157,7 @@ def test_a_question_of_the_last_day_is_not_older_and_one_of_two_days_is(
     _line(shop, "Asked an hour before the first look?", ago=timedelta(hours=1))
     _line(shop, "Asked two days before the first look?", ago=2 * DAY)
     items = _by_text(_read(dialogs))
-    assert pending.OLDER_AFTER == timedelta(hours=24)
+    assert timedelta(hours=24) == pending.OLDER_AFTER
     assert items["Asked an hour before the first look?"].group == "now"
     assert items["Asked two days before the first look?"].group == "older"
 
