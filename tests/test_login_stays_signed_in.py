@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -221,27 +222,41 @@ def test_an_environment_token_is_never_refreshed(
 # --------------------------------------------------------------------- the 30 days
 
 
-def test_the_sign_in_lasts_30_days_from_the_moment_you_signed_in(
+def test_the_end_shown_comes_from_the_token_answer(
     runner: CliRunner, signin: IdentityProviderStub
 ) -> None:
+    """The sign-in service says when a sign-in ends (``refresh_token_expires_in``, as GitHub
+    and Google say it). rlx shows that, and no number of its own."""
+    signin.refresh_token_lifetime = 20 * 86400
     login = _login(runner, signin.url)
-    end = (datetime.now(UTC) + timedelta(days=30)).astimezone().strftime("%b %d, %Y")
+    end = (datetime.now(UTC) + timedelta(days=20)).astimezone().strftime("%b %d, %Y")
     assert f"Your sign-in lasts until {end}" in login.output
     whoami = runner.invoke(app, ["whoami"])
-    assert "expires in 30 days" in whoami.output, "the sign-in's end, not the hour's"
+    assert "expires in 20 days" in whoami.output
     assert "ends in" not in whoami.output
+
+
+def test_no_end_is_shown_when_the_answer_has_none(
+    runner: CliRunner, signin: IdentityProviderStub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no end in the answer, rlx shows none, and does not guess one: the token renews
+    itself until the sign-in service ends it, and then it says so once."""
+    login = _login(runner, signin.url)
+    assert "lasts until" not in login.output and "expires" not in login.output
+    whoami = runner.invoke(app, ["whoami"])
+    assert "renews itself" in whoami.output and "expires in" not in whoami.output
+    _later(monkeypatch, signin, 40 * 86400)
+    signin.refresh_answer = "invalid_grant"
+    with pytest.raises(iam.IamError) as caught:
+        iam.request(PING, api_url=signin.url)
+    assert caught.value.message == "Your sign-in has ended. Sign in again: rlx login."
 
 
 def test_two_days_before_the_end_it_says_so(
     runner: CliRunner, signin: IdentityProviderStub
 ) -> None:
-    """The 30 days count from the person's sign-in in the browser, which may be older than
-    this machine's: the ``id_token``'s ``auth_time`` says when it was."""
-    signin.id_token_overrides = {"auth_time": int(datetime.now(UTC).timestamp()) - 28 * 86400}
-    said = (
-        "Your sign-in ends in 2 days. To renew it: sign out of AISquare in your browser, "
-        "then run rlx login."
-    )
+    signin.refresh_token_lifetime = 2 * 86400
+    said = "Your sign-in ends in 2 days. Then sign in again: rlx login."
 
     login = _login(runner, signin.url)
     whoami = runner.invoke(app, ["whoami"])
@@ -249,6 +264,61 @@ def test_two_days_before_the_end_it_says_so(
     assert said in " ".join(login.output.split())
     assert said in " ".join(whoami.output.split())
     assert "expires in 2 days" in whoami.output
+
+
+def test_a_renewal_keeps_the_end_and_rewrites_the_print(
+    runner: CliRunner, signin: IdentityProviderStub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each renewal writes the new pair with a new print, so the new keys stay this sign-in's,
+    and the end the service said."""
+    signin.refresh_token_lifetime = 20 * 86400
+    _login(runner, signin.url)
+    _later(monkeypatch, signin, 2 * HOUR)
+    assert iam.request(PING, api_url=signin.url).status == 200
+    session = iam.stored_session()
+    assert session is not None and session.refresh_token == signin.refresh_token()
+    assert session.expires_in_days() == 20
+
+
+def test_a_logout_during_a_renewal_leaves_nobody_signed_in(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A renewal has turned the pair and its answer is on its way when the person signs out.
+    The logout waits for the renewal, gives back the newest refresh token and forgets it:
+    the renewal does not sign the person in again."""
+    stub = IdentityProviderStub(threaded=True)
+    stub.claims = dict(DEV_A)
+    stub.token_lifetime = HOUR
+    try:
+        _login(runner, stub.url)
+        _later(monkeypatch, stub, 2 * HOUR)
+        stub.refresh_delay = 1.0
+        failed: list[BaseException] = []
+
+        def renew() -> None:
+            # The renewal alone, as a command does it before its call: the call after it
+            # would meet the ended sign-in and clean up, which hides the window.
+            try:
+                session = iam.stored_session()
+                assert session is not None
+                iam.refreshed(session)
+            except BaseException as exc:  # what the renewal met is the test's to read
+                failed.append(exc)
+
+        renewing = threading.Thread(target=renew)
+        renewing.start()
+        for _ in range(100):
+            if stub.refreshes:
+                break
+            time.sleep(0.02)
+        result = runner.invoke(app, ["logout"])
+        renewing.join(timeout=15)
+
+        assert result.exit_code == 0, result.output
+        assert iam.stored_session() is None, "signed out, and not signed in again"
+        assert stub.families[-1]["off"], "the sign-in was given back"
+    finally:
+        stub.close()
 
 
 # --------------------------------------------------------------------- what is kept
@@ -291,24 +361,31 @@ def test_an_older_rlx_sign_in_over_this_one_is_never_renewed(
     beside a token they were not written for. None of them is read beside it, so the older
     token is never renewed with this one's refresh token, which would end this sign-in."""
     _login(runner, signin.url)
-    older = "aisq_" + "p" * 43
+    older, elsewhere = "aisq_" + "p" * 43, "http://127.0.0.1:9"
     credentials.store(
         replace=("iam_api_url", "iam_token", "iam_token_expires_at", "iam_scope", "iam_sub",
                  "iam_email", "iam_name", "iam_client_id"),
-        iam_api_url=signin.url,
+        iam_api_url=elsewhere,
         iam_token=older,
         iam_scope="openid profile email aisquare",
-        iam_sub="sub-dev-a",
+        iam_sub="sub-dev-b",
+        iam_email="dev.b@example.com",
+        iam_name="Dev B",
         iam_client_id="aisquare-cli",
     )  # fmt: skip
     session = iam.stored_session()
-    assert session is not None and session.token == older
-    assert session.refresh_token == "" and session.signed_in_at is None
+    assert session is not None, "that 0.10.6 sign-in, whole"
+    assert (session.api_url, session.token, session.email) == (
+        elsewhere,
+        older,
+        "dev.b@example.com",
+    )
+    assert session.refresh_token == "" and session.issued_by == iam.default_issuer(elsewhere)
+    monkeypatch.setenv("AISQUARE_API_URL", elsewhere)
     _later(monkeypatch, signin, 2 * HOUR)
 
-    with pytest.raises(iam.IamError) as caught:
-        iam.request(PING, api_url=signin.url)
+    with pytest.raises(iam.IamError):
+        iam.request(PING, api_url=elsewhere)
 
-    assert caught.value.code == "session_expired"
-    assert signin.refreshes == 0
+    assert signin.refreshes == 0, "it renews nothing"
     assert not signin.families[-1]["off"], "this sign-in's refresh token was not spent"
