@@ -95,23 +95,51 @@ def test_an_old_sign_in_gets_one_line_and_no_call(
     assert OLD_TOKEN not in result.output
 
 
-def test_logout_of_an_old_sign_in_forgets_it_and_sends_it_nowhere(
+def test_logout_gives_an_old_sign_in_back_to_the_address_that_issued_it(
     runner: CliRunner,
     old: IdentityProviderStub,
     signin: IdentityProviderStub,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The one call that goes to the old address: the old token, given back to the address
+    that issued it, as the program that it was issued to. Nothing goes to the sign-in
+    service, and the line says 'given back' because the old address answered."""
+    old.issued.append(OLD_TOKEN)
+    old.issued_to[OLD_TOKEN] = CLI
     _stored_before_the_move(old.url)
     _moved(monkeypatch, signin)
 
     result = runner.invoke(app, ["logout"])
 
     assert result.exit_code == 0, result.output
-    assert "Signed out on this machine" in result.output
-    assert "Couldn't reach" not in result.output, "nothing was tried, so nothing failed"
-    assert old.requests == [] and signin.requests == []
+    assert old.paths() == ["/o/revoke_token/"], "one call, and only that one"
+    assert old.revocations == [(OLD_TOKEN, CLI)]
+    assert signin.requests == []
+    assert "given back" in result.output
     stored = credentials.load_all()
     assert "iam_token" not in stored and stored["api_key"] == "keep-me"
+
+
+def test_with_no_answer_an_old_sign_in_is_removed_and_the_line_says_until_when(
+    runner: CliRunner, signin: IdentityProviderStub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old address does not answer: the sign-in is removed from this laptop all the
+    same, and the line says the truth, with the date until which it stays valid there."""
+    gone = IdentityProviderStub()
+    url = gone.url
+    gone.close()
+    _stored_before_the_move(url)
+    _moved(monkeypatch, signin)
+    until = (datetime.now(UTC) + timedelta(days=89)).astimezone().strftime("%b %d, %Y")
+
+    result = runner.invoke(app, ["logout"])
+
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())
+    assert "given back" not in said and "did not answer" in said
+    assert f"until {until}" in said
+    assert "iam_token" not in credentials.load_all()
+    assert signin.requests == []
 
 
 def test_signing_in_once_more_replaces_it_without_sending_it(
