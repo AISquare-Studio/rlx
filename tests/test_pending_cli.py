@@ -483,12 +483,16 @@ def test_the_name_question_refuses_what_is_not_a_name(
         "mira_s",
         "Mira--Lou",
         "Mira -all",
+        "git status",
+        "cd ~/work",
     ):
         refused = _run("iam", not_a_name)
         assert refused.exit_code != 0, not_a_name
         assert f'"{not_a_name}" does not look like a name' in refused.output, refused.output
         assert "letters only, up to four words" in refused.output, refused.output
     assert pending.get_person() == "Mira"
+    for not_a_name in ("--notes", "-all", "rlx", "sudo rm x", "python script"):
+        assert not pending.looks_like_a_name(not_a_name), not_a_name  # a flag never reaches iam
     names = (
         "Mira K.",
         "Anne-Marie",
@@ -498,7 +502,47 @@ def test_the_name_question_refuses_what_is_not_a_name(
         "\u0e27\u0e34\u0e44\u0e25",  # a Thai name, with a vowel mark above
         "\u0b95\u0bb5\u0bbf\u0ba4\u0bbe",  # a Tamil name, with vowel signs
         "Jose\u0301",  # a Latin name typed with a separate accent mark
+        "Mine",  # a first name, though "mine" is a word of this command
+        "Jo Git",
+        "Ana Close",
+        "\u0645\u062d\u0645\u062f\u200c\u0631\u0636\u0627",  # a Persian name with a non-joiner
+        "\u30de\u30ea\u30fb\u30eb\u30a4",  # a Japanese name with the middle dot
     )
     for name in names:
         assert _run("iam", name).exit_code == 0, name
         assert pending.get_person() == name
+
+
+def test_the_line_under_the_counts_is_said_only_when_they_hold_no_dialog() -> None:
+    """A long-lived caller keeps the last good dialogs and counts them: there the line 'not in
+    these counts' would be false, so it stands only when no dialog is counted."""
+    from aisquare.services import pending as service
+
+    now = datetime(2026, 3, 4, 12, 0, tzinfo=UTC)
+    kept = service.WaitingItem(
+        id="need-1",
+        seq=None,
+        source=service.Source("dialog", "need-1"),
+        project="prj",
+        project_name="shop",
+        group="now",
+        audience="me",
+        kind="permission",
+        text="Allow the test retry?",
+        summary="Allow the test retry?",
+        asker="pay-coder",
+        task_id=None,
+        created=now,
+        detail={"number": "d3f2a"},
+    )
+
+    def read(items: tuple[service.WaitingItem, ...]) -> service.PendingRead:
+        return service.PendingRead(
+            items=items, ended=(), seq=1, first_open=now, person="Mira", stale=("dialogs",)
+        )
+
+    none_counted = pending_cli.screen(read(()), now, every=False, width=80)
+    assert "not in these counts" in none_counted
+    kept_counted = pending_cli.screen(read((kept,)), now, every=False, width=80)
+    assert "not in these counts" not in kept_counted and "not read" not in kept_counted
+    assert "the last ones read well" in kept_counted

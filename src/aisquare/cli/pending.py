@@ -177,6 +177,13 @@ def _dialogs_read(read: pending_service.PendingRead) -> bool:
     return "dialogs" not in read.stale
 
 
+def _no_dialog_counted(read: pending_service.PendingRead) -> bool:
+    """The dialogs were not read, and the counts hold none: a short command has no earlier
+    good read. A long-lived caller keeps the last good dialogs and counts them, and for it
+    the words say so instead (a test holds both)."""
+    return not _dialogs_read(read) and not any(i.source.type == "dialog" for i in read.items)
+
+
 def _counts_row(read: pending_service.PendingRead, *, notes: bool) -> str:
     counts = read.counts()
     said = f"{_plural(counts['not_sure'], 'note names', 'notes name')} you · " if notes else ""
@@ -204,12 +211,12 @@ def screen(
     rows = [_fit(f"What waits for you on this laptop · {now.astimezone():%H:%M}{who}", width)]
     rows.append(_fit(_counts_row(read, notes=notes), width))
     if read.stale:
-        rows.append(
-            _fit(
-                f"Dialogs not read in time, not in these counts: {prog.words('ui')} shows them.",
-                width,
-            )
+        said = (
+            f"Dialogs not read in time, not in these counts: {prog.words('ui')} shows them."
+            if _no_dialog_counted(read)
+            else f"The dialogs are the last ones read well: {prog.words('ui')} shows them now."
         )
+        rows.append(_fit(said, width))
     heads = {**HEADS, "older": _older_head(read)}
     for group in pending_service.GROUPS:
         if group == "not_sure" and not notes:
@@ -218,7 +225,7 @@ def screen(
         shown = items if every else items[:SHOWN]
         more = len(items) - len(shown)
         head = heads[group]
-        unread = group == "now" and not _dialogs_read(read)
+        unread = group == "now" and _no_dialog_counted(read)
         if not items and unread:
             head = "NOW · no question waits; the dialogs were not read"
         elif not items:

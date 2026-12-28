@@ -790,19 +790,22 @@ NAME_LETTERS = 40
 NAME_WORDS = 4
 """The most words a name has."""
 
-_NAME_JOINERS = ".'\u2019-"
-"""What may stand between two letters of one word of a name: "K.", "O'Neil", "Anne-Marie"."""
+_NAME_JOINERS = ".'\u2019-\u200c\u30fb"
+"""What may stand between two letters of one word of a name: "K.", "O'Neil", "Anne-Marie",
+the zero-width non-joiner of some Persian names, the katakana middle dot of a Japanese one."""
 
-_NOT_NAMES = frozenset(
-    {"rlx", "rlxtry", "asq", "aisquare", "relax", "pending", "git", "export", "unset", "cd",
-     "rm", "mkdir", "sudo", "python", "uv", "close", "mine", "show", "iam"}
+_COMMAND_WORDS = frozenset(
+    {"rlx", "rlxtry", "asq", "aisquare", "git", "sudo", "cd", "rm", "mkdir", "export",
+     "unset", "python", "uv"}
 )  # fmt: skip
-"""Words of a command line pasted by mistake: none of them is a person's name here."""
+"""A program's or the shell's command: a name that starts with one is a command line pasted
+by mistake. Only the first word counts, so "Mine", "Jo Git" and "Ana Close" are names."""
 
 
 def looks_like_a_name(text: str) -> bool:
     """Whether ``text`` can be the person's name: up to :data:`NAME_WORDS` words, at most
-    :data:`NAME_LETTERS`, none of them a word of a command line ("rlx pending" is no name).
+    :data:`NAME_LETTERS`, whose first word is not a command (:data:`_COMMAND_WORDS`: "rlx
+    pending" is no name).
 
     A word starts with a letter and holds letters and marks (Unicode's ``L`` and ``M``
     classes: a script that writes its vowels as marks, as Devanagari, Thai and Tamil do, or a
@@ -828,8 +831,8 @@ def looks_like_a_name(text: str) -> bool:
                 joined = False
             else:
                 return False
-    parts = re.split(f"[ {re.escape(_NAME_JOINERS)}]+", words)
-    return not any(part.lower() in _NOT_NAMES for part in parts if part)
+    first = re.split(f"[{re.escape(_NAME_JOINERS)}]", tokens[0])[0]
+    return first.lower() not in _COMMAND_WORDS
 
 
 def get_person() -> str | None:
