@@ -215,11 +215,16 @@ class ExperimentalSettings(BaseModel):
     ``kimi``: native Kimi Code CLI agents. Off, agent pickers and account lists omit them and
     an explicit request refuses with how to turn them on. Claude Code accounts on Kimi keys
     are independent of this switch. ``AISQUARE_EXPERIMENTAL_KIMI`` wins either way.
+
+    ``rr``: the rail (``cli.ui.rr``): F3 in rlx opens it while this is on. ``rlx rr`` opens it
+    whatever the switch says: typing the command is the yes. ``AISQUARE_EXPERIMENTAL_RR`` wins
+    either way; ``core.experimental.rr_enabled`` is the one reader of both.
     """
 
     captain: bool = False
     remote: bool | None = None
     kimi: bool = False
+    rr: bool = False
 
 
 class RoleLaunchProfile(BaseModel):

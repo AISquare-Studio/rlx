@@ -1222,6 +1222,11 @@ class HelpScreen(ModalScreen[None]):
                 "when nothing is marked, or a click on the logo",
             ),
             ("F1", "command palette"),
+            *(
+                [("F3", "the rail: what waits for you on this laptop, and the posts")]
+                if getattr(self.app, "rr_on", False)
+                else []
+            ),
             ("q", "quit — from the sidebar; inside a pane every key goes to the agent"),
             ("Q", "quit rlx, quit rlx and stop agents, or restart agents — from the sidebar"),
             ("?", "this help — from anywhere but an agent's pane"),
@@ -1876,6 +1881,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         Binding("R", "remote_panel", "remote"),
         Binding("r", "refresh_now", "refresh"),
         Binding("a", "toggle_captured", "captured", show=False),
+        # The rail's second door (0.10.7): live only with ``[experimental] rr`` on.
+        Binding("f3", "rail", "rail", show=False),
     ]
     SIDEBAR_ACTIONS: ClassVar[frozenset[str]] = frozenset(
         {
@@ -2162,6 +2169,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._bulk_action: fleet_service.BulkAction = "pause"
         """What the shell's own :data:`BULK_WORKER` does (a card's pause or resume): the verb
         of its error toast."""
+        self.rr_on = experimental.rr_enabled()
+        """The rail (``cli.ui.rr``), read at the start: off, F3 is no key."""
         self.captain_on = experimental.captain_enabled()
         """The experimental captain, read at the start: off, there is no Start captain, captain
         row or captain view, and no ui receiver is started (:meth:`on_mount`). Settings'
@@ -2673,6 +2682,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             )
         if action == "toggle_captured" and not self.capturing:
             return False  # nothing is captured, so there is nothing to show (#139)
+        if action == "rail":
+            return self.rr_on and not self._rail_open()
+        if action == "command_palette" and self._rail_open():
+            return False  # F1 is the one key of rlx that reached past the rail's screen
         if action == "remote_panel" and not self.remote_on:
             return False  # Remote is off (#46): no R, in the footer either
         if action == "switch_pane":
@@ -2687,6 +2700,17 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if focused is None or sidebar is None:
             return True
         return focused is sidebar or sidebar in focused.ancestors
+
+    def _rail_open(self) -> bool:
+        from aisquare.cli.ui.rr import RailScreen
+
+        return isinstance(self.screen, RailScreen)
+
+    def action_rail(self) -> None:
+        """F3: the rail over what is open (``cli.ui.rr``); Esc comes back here."""
+        from aisquare.cli.ui.rr import rail_screen
+
+        self.push_screen(rail_screen(self))
 
     def on_enter(self, event: events.Enter) -> None:
         self._mouse_moved(event.node)
