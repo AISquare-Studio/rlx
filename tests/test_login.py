@@ -68,11 +68,15 @@ def test_login_walks_the_device_flow_and_stores_the_session(
     assert USER_CODE in result.output
     assert f"{idp.url}/rlx?code={USER_CODE}" in result.output
     assert "Signed in as anmol@example.com" in result.output
-    assert "This session expires" in result.output
+    # The sign-in service said no end, so none is shown: rlx guesses none.
+    assert "Sign out any time with rlx logout." in result.output
+    assert "lasts until" not in result.output
 
     stored = _stored()
     assert stored["iam_token"] == idp.issued[0]
-    assert stored["iam_api_url"] == idp.url
+    assert stored["iam_refresh_token"] == idp.refresh_token()
+    assert stored["iam_environment"] == idp.url
+    assert "iam_api_url" not in stored, "an rlx of 0.10.6 beside this one finds no sign-in"
     assert stored["iam_email"] == "anmol@example.com"
     assert stored["iam_sub"] == "uid-123"
     assert stored["iam_client_id"] == "rlx"
@@ -124,7 +128,7 @@ def test_json_login_puts_one_object_on_stdout_and_the_link_on_stderr(
     }
     assert payload["api_url"] == idp.url
     assert payload["source"] == "file"
-    assert payload["expires_at"]
+    assert "expires_at" in payload and payload["expires_at"] is None, "no end said, none shown"
     event_lines = [line for line in result.stderr.splitlines() if line.startswith("{")]
     event = json.loads(event_lines[0])
     assert event["event"] == "verification"
@@ -185,11 +189,13 @@ def test_an_rlx_aware_server_signs_in_as_rlx_all_the_way(runner: CliRunner) -> N
         session = iam.stored_session()
         assert session is not None and session.client_id == RLX
 
+        refresh = idp.refresh_token()
         out = runner.invoke(app, ["logout"])
         assert out.exit_code == 0, out.output
         assert "revoked on the server" in out.output
-        assert idp.revocations == [(token, RLX)]
-        assert idp.revoked == [token]
+        assert idp.revocations == [(refresh, RLX)], "the refresh token, which ends it all"
+        assert idp.revoked == [refresh]
+        assert not idp.live(token)
     finally:
         idp.close()
 
@@ -683,7 +689,7 @@ def test_whoami_reads_the_file_offline(runner: CliRunner, idp: IdentityProviderS
     assert result.exit_code == 0, result.output
     assert "anmol@example.com" in result.output
     assert idp.url in result.output
-    assert "expires in" in result.output
+    assert "renews itself" in result.output
     assert len(idp.requests) == seen
 
     as_json = runner.invoke(app, ["--json", "whoami"])
@@ -782,7 +788,8 @@ def test_logout_revokes_and_forgets_but_keeps_other_credentials(
     result = runner.invoke(app, ["logout"])
     assert result.exit_code == 0, result.output
     assert "revoked on the server" in result.output
-    assert idp.revoked == [idp.issued[0]]
+    assert idp.revoked == [idp.refresh_token()], "the refresh token, which ends it all"
+    assert not idp.live(idp.issued[0])
     stored = _stored()
     assert "iam_token" not in stored
     assert stored["api_key"] == "keep-me"
@@ -818,12 +825,12 @@ def test_a_second_login_replaces_and_revokes_the_first(
     runner: CliRunner, idp: IdentityProviderStub
 ) -> None:
     assert _login(runner, idp.url).exit_code == 0
-    first = idp.issued[0]
+    first = idp.refresh_token()
     result = _login(runner, idp.url)
     assert result.exit_code == 0, result.output
     assert "Already signed in as anmol@example.com" in result.output
     assert _stored()["iam_token"] == idp.issued[1]
-    assert idp.revoked == [first]
+    assert idp.revoked == [first], "the first sign-in's refresh token"
 
 
 def test_a_login_to_another_host_never_hands_it_the_first_hosts_token(
@@ -843,14 +850,14 @@ def test_a_login_to_another_host_never_hands_it_the_first_hosts_token(
         other.close()
     assert idp.revoked == []
     assert "/o/revoke_token/" not in idp.paths()
-    assert _stored()["iam_api_url"] == other.url
+    assert _stored()["iam_environment"] == other.url
 
 
 def test_login_with_token_retires_the_previous_session_on_the_same_host(
     runner: CliRunner, idp: IdentityProviderStub
 ) -> None:
     assert _login(runner, idp.url).exit_code == 0
-    first = idp.issued[0]
+    first = idp.refresh_token()
     idp.issued.append("aisq_" + "v" * 43)
     result = runner.invoke(
         app, ["login", "--with-token", "--api-url", idp.url], input="aisq_" + "v" * 43 + "\n"
@@ -944,10 +951,16 @@ def test_request_sends_the_bearer_and_workspace_and_maps_401(
     assert result.status == 200
     assert result.body == {"pong": True, "workspace": "ws-7"}
 
+    # The API refuses the token: renewed once, and the call made again.
     idp.revoked.append(idp.issued[0])
+    assert iam.request("api/v1/ping/", api_url=idp.url).status == 200
+    assert idp.refreshes == 1
+    # The sign-in ended at the server: the renewal is refused, and that is the one line.
+    idp.families[-1]["off"] = True
+    idp.revoked.append(idp.issued[-1])
     with pytest.raises(iam.IamError) as caught:
         iam.request("api/v1/ping/", api_url=idp.url)
-    assert caught.value.code == "session_expired"
+    assert caught.value.code == "signed_out"
 
 
 def test_request_refuses_a_token_for_a_different_host(

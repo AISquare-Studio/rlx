@@ -99,7 +99,7 @@ def test_login_asks_the_sign_in_address_and_never_the_api(
     assert api.requests == [], "the API is not asked anything to sign in"
     assert signin.paths() == [DISCOVERY_PATH, START, "/o/token/", "/o/token/"]
     stored = credentials.load_all()
-    assert stored["iam_api_url"] == api.url, "the API's address stays the environment's name"
+    assert stored["iam_environment"] == api.url, "the API's address stays the environment's name"
     session = iam.stored_session()
     assert session is not None
     assert session.issuer == signin.issuer
@@ -311,13 +311,13 @@ def test_logout_gives_the_token_back_where_it_was_issued(
 ) -> None:
     _local(monkeypatch, issuer=signin.issuer)
     assert _login(runner, api.url).exit_code == 0
-    [token] = signin.issued
+    refresh = signin.refresh_token()
 
     result = runner.invoke(app, ["logout"])
 
     assert result.exit_code == 0, result.output
     assert "revoked on the server" in result.output
-    assert signin.revocations == [(token, RLX)]
+    assert signin.revocations == [(refresh, RLX)]
     assert api.requests == []
 
 
