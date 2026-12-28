@@ -590,6 +590,36 @@ def test_a_replace_counts_only_from_the_writer_of_the_line_it_names(
     assert nobody.id not in {i.id for i in _read(dialogs).items}, "no session replaces no one's"
 
 
+class _Tty:
+    def __init__(self, tty: bool) -> None:
+        self.tty = tty
+
+    def isatty(self) -> bool:
+        return self.tty
+
+
+def test_a_person_runs_this_is_a_terminal_with_no_agents_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    from aisquare.core import prompt_origin
+
+    monkeypatch.setattr(prompt_origin, "origin_sender", lambda: prompt_origin.HUMAN)
+    for stdin, stdout, person in ((True, True, True), (True, False, False), (False, True, False)):
+        monkeypatch.setattr(sys, "stdin", _Tty(stdin))
+        monkeypatch.setattr(sys, "stdout", _Tty(stdout))
+        assert pending.a_person_runs_this() is person, (stdin, stdout)
+    monkeypatch.setattr(sys, "stdin", _Tty(True))
+    monkeypatch.setattr(sys, "stdout", _Tty(True))
+    assert pending.a_person_runs_this() is True, "the control: a person in a terminal"
+    monkeypatch.setattr(prompt_origin, "origin_sender", lambda: prompt_origin.AGENT)
+    assert pending.a_person_runs_this() is False, "an agent's pane is a terminal too"
+    monkeypatch.undo()
+    monkeypatch.setenv("AISQUARE_FLEET_AGENT", "agt_made_up")
+    assert pending.in_agent_session() is True, "rlx's own sign of an agent"
+
+
 def test_the_task_of_a_line_is_kept(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
     with store_session() as store:
         task, _ = store.upsert_task(

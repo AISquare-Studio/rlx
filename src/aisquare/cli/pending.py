@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import sys
 from datetime import datetime
 from typing import Annotated
 
@@ -63,21 +62,18 @@ Ref = Annotated[
 
 
 def _interactive() -> bool:
-    """Whether this runs in a terminal, both ways."""
-    return sys.stdin.isatty() and sys.stdout.isatty()
+    """Whether this runs in a terminal, both ways (``pending.in_a_terminal``)."""
+    return pending_service.in_a_terminal()
 
 
 def _in_agent_session() -> bool:
-    """Whether an agent runs this command (its pane is a terminal too): rlx's own sign of it,
-    the fleet's variable, each agent's mark in the processes it starts (Claude Code's
-    ``CLAUDECODE``, Codex's ``CODEX_THREAD_ID``) and rlx's launch marks."""
-    from aisquare.core import prompt_origin
-
-    return prompt_origin.origin_sender() != prompt_origin.HUMAN
+    """Whether an agent runs this command (``pending.in_agent_session``)."""
+    return pending_service.in_agent_session()
 
 
 def _a_person_looks() -> bool:
-    """Only a person's look in a terminal may store the first look and ask the name."""
+    """Only a person may store the first look, be asked the name, or write: the rule of
+    ``pending.a_person_runs_this``, read through the two checks above (which tests replace)."""
     return _interactive() and not _in_agent_session()
 
 

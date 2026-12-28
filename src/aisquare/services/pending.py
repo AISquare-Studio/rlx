@@ -37,6 +37,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import sys
 import threading
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
@@ -344,6 +345,28 @@ def _first_open(store: ContextStore, now: datetime, *, first_look: bool) -> tupl
         return (datetime.fromisoformat(stored), True) if stored else (now, False)
     except ValueError:
         return now, False
+
+
+def in_a_terminal() -> bool:
+    """Whether this process reads from a terminal and writes to one (stdin and stdout): output
+    sent to a file or a pipe is no terminal."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def in_agent_session() -> bool:
+    """Whether an agent runs this process (its pane is a terminal too): rlx's own sign of it,
+    ``prompt_origin.origin_sender``: the fleet's variable, each agent's mark in the processes
+    it starts (Claude Code's ``CLAUDECODE``, Codex's ``CODEX_THREAD_ID``), rlx's launch marks."""
+    from aisquare.core import prompt_origin
+
+    return prompt_origin.origin_sender() != prompt_origin.HUMAN
+
+
+def a_person_runs_this() -> bool:
+    """Whether a person runs this command: a terminal both ways, and no agent's mark. The one
+    rule for every write that only a person may make: ``rlx pending close``, ``mine`` and
+    ``iam``, and an answer that only a person may give."""
+    return in_a_terminal() and not in_agent_session()
 
 
 NO_NAME = "an agent"
