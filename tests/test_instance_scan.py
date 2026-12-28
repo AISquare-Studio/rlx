@@ -125,6 +125,11 @@ def test_ps_elapsed_time_is_read_in_every_form_ps_writes(
 # --- the look ----------------------------------------------------------------------------------
 
 
+# The listings' made-up process ids are odd and above 4,194,304 (Linux's largest pid_max):
+# no real process has one on any platform (a Windows id is a multiple of 4), so none of them is
+# ever the test's own, which the scan leaves out with its parents (os.getpid() beside them).
+
+
 def _line(pid: int, ppid: int, etime: str, tty: str, command: str) -> str:
     return f"{pid:>7} {ppid:>6} {etime:>11} {tty:<8} {command}"
 
@@ -145,28 +150,28 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
 
 
 def test_an_asq_ui_with_no_record_is_found_and_nothing_else(listing: Any) -> None:
-    me, parent, grandparent = os.getpid(), 70001, 70000
+    me, parent, grandparent = os.getpid(), 70001001, 70000001
     listing(
         [
             _line(grandparent, 1, "03:00:00", "ttys002", f"{UV} {BIN}/asq"),  # e.g. `asq` wrapping
             _line(parent, grandparent, "00:05", "ttys002", "/bin/zsh -c asq"),
             _line(me, parent, "00:01", "ttys002", f"{UV} {BIN}/asq"),
-            _line(4242, 1, "02:31:07", "ttys004", f"{UV} {BIN}/asq"),  # the Mac's 0.9.1
-            _line(4300, 1, "01:00:00", "ttys005", f"{UV} {BIN}/asq"),  # a registered one
-            _line(4400, 1, "00:03", "ttys006", f"{UV} {BIN}/asq"),  # starting: no record yet
-            _line(4500, 1, "01:00:00", "ttys007", f"{UV} {BIN}/asq"),  # another home's
-            _line(4600, 1, "01:00:00", "??", f"{UV} -P -m aisquare watch"),
+            _line(4242001, 1, "02:31:07", "ttys004", f"{UV} {BIN}/asq"),  # the Mac's 0.9.1
+            _line(4300001, 1, "01:00:00", "ttys005", f"{UV} {BIN}/asq"),  # a registered one
+            _line(4400001, 1, "00:03", "ttys006", f"{UV} {BIN}/asq"),  # starting: no record yet
+            _line(4500001, 1, "01:00:00", "ttys007", f"{UV} {BIN}/asq"),  # another home's
+            _line(4600001, 1, "01:00:00", "??", f"{UV} -P -m aisquare watch"),
             "  garbage line",
         ],
-        elsewhere=frozenset({4500}),
+        elsewhere=frozenset({4500001}),
     )
 
-    [found] = instance_scan.unregistered_uis({4300})
+    [found] = instance_scan.unregistered_uis({4300001})
 
-    assert (found.pid, found.tty, found.command) == (4242, "/dev/ttys004", f"{UV} {BIN}/asq")
+    assert (found.pid, found.tty, found.command) == (4242001, "/dev/ttys004", f"{UV} {BIN}/asq")
     started = datetime.now(UTC) - timedelta(hours=2, minutes=31, seconds=7)
     assert abs(found.started_at - started) < timedelta(seconds=5)
-    assert found.where.startswith("pid 4242, /dev/ttys004, since ")
+    assert found.where.startswith("pid 4242001, /dev/ttys004, since ")
 
 
 def test_with_nothing_else_running_the_look_is_one_ps_bounded_at_two_seconds(
@@ -281,7 +286,7 @@ def _no_registration_outlives_its_test(monkeypatch: pytest.MonkeyPatch) -> Any:
 def test_beside_an_asq_older_than_the_registry_asq_builds_nothing_and_says_how_to_quit_it(
     listing: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    listing([_line(4242, 1, "02:31:07", "ttys004", f"{UV} {BIN}/asq")])
+    listing([_line(4242001, 1, "02:31:07", "ttys004", f"{UV} {BIN}/asq")])
     built: list[object] = []
     asked: list[str] = []
     monkeypatch.setattr(ui_app, "FleetApp", lambda **options: built.append(options))
@@ -293,10 +298,10 @@ def test_beside_an_asq_older_than_the_registry_asq_builds_nothing_and_says_how_t
 
     said = " ".join(capsys.readouterr().err.split())
     assert refused.value.exit_code == 1 and built == [] and asked == [], "nothing to ask it"
-    assert "rlx of a release before the registry — pid 4242, /dev/ttys004, since " in said
+    assert "rlx of a release before the registry — pid 4242001, /dev/ttys004, since " in said
     assert "~/.local/bin/asq" in said or f"{BIN}/asq" in said, "its command, named"
-    assert "The rlx of pid 4242 predates the registry: its release is unknown" in said
-    assert "Quit it in its own terminal (q), or end it with `kill 4242`: a SIGTERM skips" in said
+    assert "The rlx of pid 4242001 predates the registry: its release is unknown" in said
+    assert "Quit it in its own terminal (q), or end it with `kill 4242001`: a SIGTERM skips" in said
     assert "rlx did not start. Start it again once that rlx has quit." in said
     assert instances.live_instances() == [], "nothing of this rlx registered"
 
@@ -308,8 +313,8 @@ def test_beside_two_that_cannot_be_asked_the_refusal_is_no_longer_than_it_was(
     instances" made the line wrap once more at 60 columns (the tester's F3, seq 12524)."""
     listing(
         [
-            _line(4242, 1, "02:31:07", "ttys004", f"{UV} {BIN}/asq"),
-            _line(4343, 1, "02:31:09", "ttys005", f"{UV} {BIN}/asq"),
+            _line(4242001, 1, "02:31:07", "ttys004", f"{UV} {BIN}/asq"),
+            _line(4343001, 1, "02:31:09", "ttys005", f"{UV} {BIN}/asq"),
         ]
     )
     monkeypatch.setattr(ui_app, "FleetApp", lambda **options: None)
@@ -384,12 +389,12 @@ def test_an_asq_whose_record_this_release_cannot_read_is_not_also_taken_for_a_pr
     the unreadable record, never as one that predates the registry."""
     from tests.asq_elsewhere import asq_running
 
-    with asq_running(version="0.9.9", pid=4242) as later:
+    with asq_running(version="0.9.9", pid=4242001) as later:
         path = instances.registry_dir() / f"{later.id}.json"
         path.write_text(
             json.dumps({**later.to_record(), "started_at": 1793377097}), encoding="utf-8"
         )
-        listing([_line(4242, 1, "01:00:00", "ttys004", f"{UV} {BIN}/asq")])
+        listing([_line(4242001, 1, "01:00:00", "ttys004", f"{UV} {BIN}/asq")])
 
         with pytest.raises(typer.Exit):
             instance_gate.admit(interactive=False)
@@ -413,14 +418,14 @@ def test_a_live_record_whose_lock_is_held_is_never_taken_for_a_pre_registry_asq(
 
     renamed = "dhcp-10-0-0-5.example.net"
     assert renamed != instances.host_name()
-    with asq_running(host=renamed, pid=4242) as mine_renamed:
-        listing([_line(4242, 1, "01:00:00", "ttys003", f"{UV} {BIN}/asq")])
+    with asq_running(host=renamed, pid=4242001) as mine_renamed:
+        listing([_line(4242001, 1, "01:00:00", "ttys003", f"{UV} {BIN}/asq")])
 
         registration = instance_gate.admit(interactive=False)
 
         said = capsys.readouterr().err
         assert registration is not None, said
-        assert "before the registry" not in said and "kill 4242" not in said
+        assert "before the registry" not in said and "kill 4242001" not in said
         assert instances.other_instances() == [mine_renamed], "both live, each sees the other"
 
 
@@ -452,7 +457,7 @@ def test_the_look_in_ps_runs_outside_the_gates_lock(monkeypatch: pytest.MonkeyPa
 
     def ps() -> str:
         seen.append(("ps", _gate_held()))
-        return _line(4500, 1, "01:00:00", "ttys007", f"{UV} {BIN}/asq") + "\n"
+        return _line(4500001, 1, "01:00:00", "ttys007", f"{UV} {BIN}/asq") + "\n"
 
     def environment(process: Any) -> dict[str, str]:
         seen.append(("ps -E", _gate_held()))
@@ -503,18 +508,18 @@ def test_beside_an_unreadable_record_whose_pid_cannot_be_read_no_asq_is_called_p
     release before the registry, with `kill <pid>` advice. The refusal names the record."""
     from tests.asq_elsewhere import asq_running
 
-    with asq_running(version="0.9.9", pid=4242) as later:
+    with asq_running(version="0.9.9", pid=4242001) as later:
         path = instances.registry_dir() / f"{later.id}.json"
         unreadable = {**later.to_record(), "started_at": 1, "pid": "a pid this release cannot read"}
         path.write_text(json.dumps(unreadable), encoding="utf-8")
-        listing([_line(4242, 1, "01:00:00", "ttys004", f"{UV} {BIN}/asq")])
+        listing([_line(4242001, 1, "01:00:00", "ttys004", f"{UV} {BIN}/asq")])
 
         with pytest.raises(typer.Exit):
             instance_gate.admit(interactive=False)
 
     said = " ".join(capsys.readouterr().err.split())
     assert f"its record {path}" in said
-    assert "before the registry" not in said and "kill 4242" not in said
+    assert "before the registry" not in said and "kill 4242001" not in said
 
 
 _RENAMED_STAND_IN = r"""
@@ -685,7 +690,7 @@ def test_a_record_of_another_live_machine_is_still_waited_for(
 
     now = [0.0]
     monkeypatch.setattr(time, "sleep", lambda seconds: now.__setitem__(0, now[0] + 1))
-    with asq_running(host="elsewhere.example.net", pid=4242, hold_lock=False) as other:
+    with asq_running(host="elsewhere.example.net", pid=4242001, hold_lock=False) as other:
         gone = instances.wait_gone(other, 3.0, clock=lambda: now[0])
         assert not gone, "a live machine's asq is waited for"
         assert instances.registry_dir().joinpath(f"{other.id}.json").exists(), "never removed"
