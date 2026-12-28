@@ -46,6 +46,14 @@ def dialogs(monkeypatch: pytest.MonkeyPatch) -> Iterator[Dialogs]:
     yield fake
 
 
+@pytest.fixture
+def a_person(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The command runs in a person's terminal: only there does it write (close, mine, iam)."""
+    monkeypatch.setattr(pending_cli, "_interactive", lambda: True)
+    monkeypatch.setattr(pending_cli, "_in_agent_session", lambda: False)
+    pending.set_person("")  # the name question was asked once and skipped
+
+
 def _project(tmp_path: Path, name: str) -> ProjectInfo:
     root = tmp_path / name
     root.mkdir()
@@ -227,7 +235,7 @@ def test_show_prints_the_whole_question_and_where_to_answer(
 
 
 def test_close_takes_number_or_id_and_refuses_twice_and_a_wrong_one(
-    tmp_path: Path, dialogs: Dialogs
+    tmp_path: Path, dialogs: Dialogs, a_person: None
 ) -> None:
     shop = _project(tmp_path, "shop")
     a = _line(shop, "Rename the invoice page?", ago=8 * DAY)
@@ -243,7 +251,9 @@ def test_close_takes_number_or_id_and_refuses_twice_and_a_wrong_one(
         assert store.get_event(a.id) is not None and store.get_event(b.id) is not None
 
 
-def test_mine_moves_a_note_to_now_on_screen(tmp_path: Path, dialogs: Dialogs) -> None:
+def test_mine_moves_a_note_to_now_on_screen(
+    tmp_path: Path, dialogs: Dialogs, a_person: None
+) -> None:
     shop = _project(tmp_path, "shop")
     note = _line(shop, "The owner picks the cover image.", kind="note")
     assert _run("mine", str(note.seq)).exit_code == 0
@@ -298,7 +308,7 @@ def test_an_agent_and_json_leave_the_store_settings_as_they_were(
     assert pending.FIRST_OPEN_KEY in settings(), "a person's first look is the one write"
 
 
-def test_close_several_numbers(tmp_path: Path, dialogs: Dialogs) -> None:
+def test_close_several_numbers(tmp_path: Path, dialogs: Dialogs, a_person: None) -> None:
     shop = _project(tmp_path, "shop")
     a = _line(shop, "Asked today?", ago=MINUTE)
     b = _line(shop, "Asked a minute later?", ago=MINUTE / 2)
@@ -328,6 +338,34 @@ def test_earlier_notes_are_not_on_the_screen_until_asked(tmp_path: Path, dialogs
     assert all(f"list {i}." in every for i in range(4))
     assert _json()["earlier"] == 4
     assert _json("--all")["earlier"] == 0, "the plain look counts no notes"
+
+
+def test_a_write_from_no_terminal_or_an_agent_writes_nothing(
+    tmp_path: Path, dialogs: Dialogs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shop = _project(tmp_path, "shop")
+    question = _line(shop, "Rename the invoice page?")
+    note = _line(shop, "The owner picks the cover image.", kind="note")
+
+    def store_state() -> tuple[int, dict[str, str]]:
+        with store_session() as store:
+            return store.newest_event_seq(), store.list_meta("")
+
+    before = store_state()
+    for where in ("no terminal", "an agent's terminal"):
+        if where == "an agent's terminal":
+            monkeypatch.setattr(pending_cli, "_interactive", lambda: True)
+            monkeypatch.setenv("AISQUARE_FLEET_AGENT", "agt_made_up")
+        for args in (
+            ("close", str(question.seq)),
+            ("close", str(question.seq), str(note.seq)),
+            ("mine", str(note.seq)),
+            ("iam", "Mira"),
+        ):
+            out = _run(*args)
+            assert out.exit_code != 0, (where, args)
+            assert "run it in a terminal" in out.output, (where, args)
+            assert store_state() == before, (where, args)
 
 
 def test_json_is_version_1_with_every_item_whole(tmp_path: Path, dialogs: Dialogs) -> None:

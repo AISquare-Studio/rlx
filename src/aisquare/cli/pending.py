@@ -81,6 +81,19 @@ def _a_person_looks() -> bool:
     return _interactive() and not _in_agent_session()
 
 
+def _a_person_writes(command: str) -> None:
+    """A write (close, mine, iam) is a person's act: from no terminal, or inside an agent's
+    session, it writes nothing and says why. No flag lets it through."""
+    if _a_person_looks():
+        return
+    where = "inside an agent's session" if _interactive() else "with no terminal"
+    fail(
+        f"nothing is written: rlx pending {command} is a person's act, and it ran {where}; "
+        "run it in a terminal",
+        error="not_a_person",
+    )
+
+
 def _width() -> int:
     return max(40, min(WIDEST, shutil.get_terminal_size((WIDEST, 24)).columns))
 
@@ -142,7 +155,9 @@ def screen(
     rows = [_fit(f"What waits for you on this laptop · {now.astimezone():%H:%M}{who}", width)]
     rows.append(_fit(_counts_row(read, notes=notes), width))
     if read.stale:
-        rows.append(_fit(f"Could not read the {', '.join(read.stale)} now.", width))
+        rows.append(
+            _fit(f"Could not read the {', '.join(read.stale)} in time: rlx ui shows them.", width)
+        )
     heads = {**HEADS, "older": _older_head(read)}
     for group in pending_service.GROUPS:
         if group == "not_sure" and not notes:
@@ -274,6 +289,7 @@ def close(
     one does not wait, none is closed."""
     if not refs:
         fail("give the numbers to close: rlx pending close N [N …]", error="usage")
+    _a_person_writes("close")
     try:
         items = pending_service.close_many(refs, why)
     except pending_service.NotWaiting as exc:
@@ -285,6 +301,7 @@ def close(
 @app.command("mine")
 def mine(ref: Ref) -> None:
     """Say that a note waits for you: it moves to NOW."""
+    _a_person_writes("mine")
     try:
         item = pending_service.mine(ref)
     except pending_service.NotWaiting as exc:
@@ -295,5 +312,6 @@ def mine(ref: Ref) -> None:
 @app.command("iam")
 def iam(name: Annotated[str, typer.Argument(help="Your first name, as agents write it.")]) -> None:
     """Keep who you are on this laptop: notes that name you wait for you."""
+    _a_person_writes("iam")
     kept = pending_service.set_person(name.strip())
     typer.echo(f"✓ on this laptop you are {kept}" if kept else "✓ no name is kept")

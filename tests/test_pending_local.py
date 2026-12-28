@@ -548,6 +548,29 @@ def test_a_close_reads_one_line_not_the_list(
         pending.mine(str(note.seq), now=NOW)
 
 
+def test_a_replaced_question_waits_no_more(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
+    old = _line(shop, "Use the first host for the retry?", ago=2 * DAY)
+    first = _read(dialogs)
+    new = _line(shop, "Use the second host for the retry?", meta={"replaces": old.id})
+    read = _read(dialogs)
+    assert [i.id for i in read.items] == [new.id], "a replaced question waits no more"
+    assert read.items[0].replaces == old.id
+    later = _read(dialogs, since=first.seq)
+    assert [i.id for i in later.items] == [new.id] and later.ended == (old.id,)
+    with pytest.raises(pending.NotWaiting):
+        pending.find(str(old.seq), now=NOW)
+
+
+def test_a_line_to_an_agent_that_replaces_a_question_ends_it(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    old = _line(shop, "May the old size table go?")
+    _line(
+        shop, "Settled: the size table goes.", kind="note", to="coder-2", meta={"replaces": old.id}
+    )
+    assert _read(dialogs).items == (), "the replacing line is an agent's, and it ends the question"
+
+
 def test_the_task_of_a_line_is_kept(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
     with store_session() as store:
         task, _ = store.upsert_task(

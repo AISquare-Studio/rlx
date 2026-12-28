@@ -26,7 +26,8 @@ The rules, each one a test (``tests/test_pending_local.py``):
   session (``first_look=True``): only that one stores when it was. Until then everything
   counts from now. The rail, ``--json`` and an agent never store it.
 - **Only an explicit link ends a line**: a mark (``close`` or ``mine``) is one more note on the
-  line's own board whose ``meta`` names the line (``reply_to``). Nothing is deleted.
+  line's own board whose ``meta`` names the line (``reply_to``); or a newer question that
+  replaces it (its ``meta.replaces`` names the line). Nothing is deleted.
 - **A failed read keeps the last good dialogs** (in this process's memory, never in the
   store) and says so (``stale``).
 """
@@ -74,6 +75,9 @@ closes of one line at the same moment write one mark."""
 
 MINE_KEY = "pending.mine:"
 """``team_meta``: one key per note the person took (``mine``), written with its mark."""
+
+REPLACES = "replaces"
+"""The ``meta`` key of a line that replaces an older one: the older one waits no more."""
 
 MARK = "pending"
 """The ``meta`` key of a mark line: ``close`` or ``mine``."""
@@ -317,6 +321,12 @@ def _mark(event: TeamEvent) -> tuple[str, str] | None:
     return None
 
 
+def _replaced(event: TeamEvent) -> str | None:
+    """The id of the line ``event`` replaces (its ``meta.replaces``), if any."""
+    ref = (event.meta or {}).get(REPLACES)
+    return ref if isinstance(ref, str) and ref else None
+
+
 def _first_open(store: ContextStore, now: datetime, *, first_look: bool) -> tuple[datetime, bool]:
     """When the person first looked, and whether it is stored. Only ``first_look`` (a person's
     look in a terminal) stores it, once; without it, everything counts from ``now``."""
@@ -427,6 +437,7 @@ def _item(
         asker=names.asker(event.session_id),
         task_id=event.task_id,
         created=event.created_at,
+        replaces=_replaced(event),
     )
 
 
@@ -435,9 +446,10 @@ _LAST_DIALOGS: dict[int, list[Dialog]] = {}
 reads; a short command has none and says that it could not read them."""
 
 
-DIALOG_WAIT = 1.0
-"""How long a look waits for the dialogs, in seconds, beside its read of the boards. A scan
-that takes longer (many live agents) leaves the last good dialogs, marked as stale."""
+DIALOG_WAIT = 0.4
+"""How long a look waits for the dialogs, in seconds, beside its read of the boards: a look
+adds at most about half a second to rlx's own start. A scan that takes longer (many live
+agents) leaves the last good dialogs, marked as stale; ``rlx ui`` shows them live."""
 
 
 class _DialogRead:
@@ -525,6 +537,7 @@ def _candidate_lines(
     reads = [
         store.lines_after(since, QUESTION_KINDS, upto=upto, to_roles=(*to_me, *TEAM_ROLES)),
         store.lines_after(since, ("note",), upto=upto, meta_like=f'%"{MARK}"%'),
+        store.lines_after(since, LINE_KINDS, upto=upto, meta_like=f'%"{REPLACES}"%'),
     ]
     if notes:
         reads.append(
@@ -577,6 +590,8 @@ def list_local_waiting(
             mark = _mark(line)
             if mark is not None:
                 (closed if mark[0] == "close" else mined).add(mark[1])
+        replaced = {ref for line in lines if (ref := _replaced(line)) is not None}
+        closed |= replaced  # a newer question replaces it: it waits no more
         candidates = [line for line in lines if _mark(line) is None]
         have = {line.id for line in candidates}
         for ref in sorted(mined - closed - have):  # a note taken: in now, read or not
@@ -650,6 +665,9 @@ def find(
             raise NotWaiting(f"nothing waits for you as {ref}: see the numbers in rlx pending")
         if store.get_meta(CLOSED_KEY + event.id) is not None:
             raise NotWaiting(f"{wanted} is closed already")
+        newer = store.lines_after(event.seq, LINE_KINDS, meta_like=f'%"{REPLACES}"%')
+        if any(_replaced(line) == event.id for line in newer):
+            raise NotWaiting(f"{wanted} waits no more: a newer question replaces it")
         first_open, _ = _first_open(store, now, first_look=False)
         person = _names(store.get_meta(PERSON_KEY) or None)
         mined = store.get_meta(MINE_KEY + event.id) is not None
