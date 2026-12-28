@@ -119,17 +119,22 @@ class SignedOut(NamedTuple):
     revoked: bool
     restricted: bool
     from_before_the_move: bool = False
-    """The sign-in was made before the move: nothing was sent anywhere, it was forgotten."""
+    """The sign-in was made before the move: it was given back to the old address (when
+    ``revoked``) or not, and forgotten either way."""
 
 
 def sign_out(session: iam.Session) -> SignedOut:
     """Revoke at the sign-in service that issued it (as the session's own client) when it can
     be reached, then forget, under the renewal's lock (``iam.renewal_lock``): a renewal whose
     answer is on its way finishes first, its new refresh token is the one given back, and it
-    cannot write a pair after the sign-in is forgotten. A sign-in from before the move is only
-    forgotten: its token goes to nobody (``iam.from_before_the_move``)."""
+    cannot write a pair after the sign-in is forgotten. A sign-in from before the move
+    (``iam.from_before_the_move``) is given back to the address that issued it, in the one
+    call that goes there, and forgotten whether that address answers or not."""
     if iam.from_before_the_move(session):
-        return SignedOut(revoked=False, restricted=iam.clear_session(), from_before_the_move=True)
+        given_back = iam.give_back_from_before_the_move(session)
+        return SignedOut(
+            revoked=given_back, restricted=iam.clear_session(), from_before_the_move=True
+        )
     try:
         with iam.renewal_lock():
             # Under the renewal's lock, the file again: a renewal that turned the pair

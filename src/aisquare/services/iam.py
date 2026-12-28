@@ -875,6 +875,28 @@ def from_before_the_move(session: Session) -> bool:
     return now_at.rstrip("/") != default_issuer(session.api_url).rstrip("/")
 
 
+def give_back_from_before_the_move(session: Session) -> bool:
+    """Give a sign-in from before the move back to the address that issued it (RFC 7009), as
+    the program it was issued to: ``True`` when that address took it.
+
+    It is the one call that goes to the old address, so it asks no discovery document first:
+    it goes to the revocation path that the API's own ``/o`` served before the move, the one
+    0.10.6 fell back to. No redirect is followed: the token goes there and nowhere else.
+    """
+    form = {
+        "token": session.token,
+        "token_type_hint": "access_token",
+        "client_id": session.client_id,
+    }
+    try:
+        result = _http(
+            "POST", f"{session.issued_by}/revoke_token/", form=form, follow_redirects=False
+        )
+    except IamError:
+        return False
+    return 200 <= result.status < 300
+
+
 def moved_line() -> str:
     """What a sign-in from before the move says, from every command."""
     return "AISquare's sign-in has moved." + prog.shell_advice(

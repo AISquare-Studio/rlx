@@ -443,10 +443,10 @@ def logout() -> None:
         # Kept owed, not forgotten: the next sign-in's `use` or `doctor --live` tries again.
         retry = destinations.shell_revoke_retry()
         _say(f"⚠ {destinations.describe_owed(keys.revocations.owed)} — {retry}")
-    if revoked:
+    if signed_out.from_before_the_move:
+        _say(_given_back_line(session, given_back=revoked))
+    elif revoked:
         _say("✓ Signed out. The session was revoked on the server.")
-    elif signed_out.from_before_the_move:
-        _say("✓ Signed out on this machine. Your sign-in from before the move was sent nowhere.")
     else:
         _say(
             "✓ Signed out on this machine. Couldn't reach the server. "
@@ -454,6 +454,22 @@ def logout() -> None:
         )
     if env_set:
         _say(f"⚠ {iam.TOKEN_ENV_VAR} is still set in this shell.")
+
+
+def _given_back_line(session: iam.Session, *, given_back: bool) -> str:
+    """What the logout of a sign-in from before the move did, in the words that are true."""
+    host = _host(session.api_url)
+    if given_back:
+        return f"✓ Signed out. Your sign-in from before the move was given back to {host}."
+    until = (
+        f"until {session.expires_at.astimezone().strftime('%b %d, %Y')}"
+        if session.expires_at is not None
+        else "until it ends there"
+    )
+    return (
+        f"✓ Signed out on this machine. {host} did not answer, so your sign-in from before "
+        f"the move is still valid there, {until}."
+    )
 
 
 def whoami() -> None:
