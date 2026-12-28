@@ -27,7 +27,7 @@ AGENT_START_LINES = (
     "Answer under the question with answer. Never answer a question that is for a person; "
     "a team question is for a person too unless it says agents may answer. "
     'Example: rlx rr answer --in-reply-to q7 --to-version 1 "Use the second host."; '
-    "the id and version stand in the question that reached you; person_only means stop.",
+    "the id and version stand in the question that reached you; needs_the_person means stop.",
     "Use hand for an agent when no person is needed; nobody is asked.",
     "Merge, release, send, pay and delete belong to the person alone; the rail marks such "
     "a question only you. Use take-back for other settled questions, and write what was "
@@ -65,9 +65,9 @@ _REPAIRS = {
         "Give a real `in_reply_to` and its current `to_version`; "
         "use the newer question after replacement."
     ),
-    "person_only": (
-        "A person must answer. For a team question, the writer may ask again with "
-        "`--agent-may`; a named person always needs a person."
+    "needs_the_person": (
+        "A person must answer in a terminal with no agent mark. "
+        "A team question needs `--agent-may` before an agent may answer."
     ),
 }
 _ONLY_YOU = re.compile(r"\b(?:merge|release|send|pay|delete)\b", re.IGNORECASE)
@@ -150,6 +150,28 @@ def ask(
         meta["replaces"] = replaces
     if _ONLY_YOU.search(short):
         meta.update({"only_you": True, "a_person": True})
+    with store_session() as store:
+        writer = _writer(store, session_ref)
+        project_id = _board_id(writer, cwd)
+        session_id = writer.id if writer is not None else None
+        questions = store.filtered_events(project_id, kind="question", limit=100_000)
+        answers = store.filtered_events(project_id, kind="answer", limit=100_000)
+        answered = {
+            answer.meta["reply_to"]
+            for answer in answers
+            if answer.meta is not None
+            and answer.meta.get("status") == "ok"
+            and answer.meta.get("reply_to") is not None
+        }
+        for question in questions:
+            if (
+                question.text == text
+                and question.to_role == audience
+                and question.session_id == session_id
+                and question.id not in answered
+                and not (question.meta or {}).get("over")
+            ):
+                return question
     return team_service.add_note(
         text,
         session_ref=session_ref,
@@ -176,10 +198,13 @@ def answer(
         project_id = _board_id(writer, cwd)
         question = _question(store, project_id, in_reply_to)
         question_meta = question.meta or {}
-        if writer is not None and (
-            question_meta.get("only_you") is True or question_meta.get("agent_may") is not True
-        ):
-            raise WriteRefused("person_only")
+        agent_may = (
+            (question.to_role or "").lower() == "team"
+            and question_meta.get("agent_may") is True
+            and question_meta.get("only_you") is not True
+        )
+        if not pending.a_person_runs_this() and not agent_may:
+            raise WriteRefused("needs_the_person")
         session_id = writer.id if writer is not None else None
         previous = _answers(store, project_id, question.id)
         duplicate = next(

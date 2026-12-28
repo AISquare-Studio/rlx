@@ -571,6 +571,54 @@ def test_a_line_to_an_agent_that_replaces_a_question_ends_it(
     assert _read(dialogs).items == (), "the replacing line is an agent's, and it ends the question"
 
 
+def test_an_ok_answer_ends_its_question_and_since_reports_it(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    asked = _line(shop, "Use the second host?", to="owner")
+    _line(
+        shop,
+        "Use the second host.",
+        kind="answer",
+        meta={"reply_to": asked.id, "status": "ok"},
+    )
+    assert _read(dialogs).items == ()
+    assert _read(dialogs, since=asked.seq).ended == (asked.id,)
+    with pytest.raises(pending.NotWaiting, match="answered already"):
+        pending.find(str(asked.seq), sources=pending.PendingSources(dialogs=dialogs), now=NOW)
+
+
+@pytest.mark.parametrize("status", ["question_changed", "stopped"])
+def test_a_stale_or_stopped_answer_does_not_end_its_question(
+    shop: ProjectInfo, dialogs: FakeDialogs, status: str
+) -> None:
+    asked = _line(shop, "Use the second host?", to="owner")
+    _line(
+        shop, "Use the second host.", kind="answer", meta={"reply_to": asked.id, "status": status}
+    )
+    assert [item.id for item in _read(dialogs).items] == [asked.id]
+
+
+def test_an_agents_ok_answer_does_not_end_an_only_you_question(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    writer = _agent(shop, "answerer")
+    asked = _line(
+        shop,
+        "May I merge #42?",
+        to="team",
+        session=writer,
+        meta={"agent_may": True, "only_you": True},
+    )
+    _line(
+        shop,
+        "Merge it.",
+        kind="answer",
+        session=writer,
+        meta={"reply_to": asked.id, "status": "ok"},
+    )
+    assert [item.id for item in _read(dialogs).items] == [asked.id]
+
+
 def test_a_replace_counts_only_from_the_writer_of_the_line_it_names(
     shop: ProjectInfo, dialogs: FakeDialogs
 ) -> None:

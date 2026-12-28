@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from aisquare.core.state import get_state
 from aisquare.core.store import store_session
 from aisquare.models import TeamEvent, TeamSession
 from aisquare.services import pending, rr_write
+from aisquare.services import project as project_service
 
 ASKER = "aaaa1111-0000-0000-0000-000000000000"
 ANSWERER = "bbbb2222-0000-0000-0000-000000000000"
@@ -104,7 +106,7 @@ def test_an_agent_may_not_answer_without_explicit_consent() -> None:
             text="Use the second host.",
             session_ref=ANSWERER,
         )
-    assert caught.value.code == "person_only"
+    assert caught.value.code == "needs_the_person"
     assert "--agent-may" in caught.value.repair
     assert _events() == [question]
 
@@ -159,10 +161,43 @@ def test_agent_consent_never_overrides_only_you() -> None:
             text="Merge it.",
             session_ref=ANSWERER,
         )
-    assert caught.value.code == "person_only"
+    assert caught.value.code == "needs_the_person"
 
 
-def test_a_person_answers_without_agent_consent() -> None:
+def test_an_only_you_answer_from_no_terminal_needs_the_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _agent()
+    question = rr_write.ask(
+        "team", "May I merge #42?", ends_with="answer", agent_may=True, session_ref=ASKER
+    )
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    with pytest.raises(rr_write.WriteRefused) as caught:
+        rr_write.answer(in_reply_to=question.id, to_version=1, text="Merge it.")
+    assert caught.value.code == "needs_the_person"
+    assert _events() == [question]
+
+
+def test_an_only_you_answer_with_an_agent_mark_needs_the_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _agent()
+    question = rr_write.ask(
+        "team", "May I merge #42?", ends_with="answer", agent_may=True, session_ref=ASKER
+    )
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    with pytest.raises(rr_write.WriteRefused) as caught:
+        rr_write.answer(in_reply_to=question.id, to_version=1, text="Merge it.")
+    assert caught.value.code == "needs_the_person"
+    assert _events() == [question]
+
+
+def test_a_person_answers_without_agent_consent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pending, "in_a_terminal", lambda: True)
+    monkeypatch.setattr(pending, "in_agent_session", lambda: False)
     question = _question()
     answer = rr_write.answer(in_reply_to=question.id, to_version=1, text="Use the second host.")
     assert answer.session_id is None
@@ -216,6 +251,13 @@ def test_a_stale_answer_keeps_its_words_without_closing_the_question() -> None:
     assert answer.text == "Use the second host."
     stored_question = next(event for event in _events() if event.id == question.id)
     assert stored_question.meta is not None and "answered_by" not in stored_question.meta
+
+
+def test_the_same_open_question_is_stored_once() -> None:
+    first = _question()
+    second = rr_write.ask("Dev A", "Use the second host?", ends_with="answer", session_ref=ASKER)
+    assert second.id == first.id
+    assert _events() == [first]
 
 
 def test_ask_requires_an_end() -> None:
@@ -331,7 +373,23 @@ def test_a_persons_done_does_not_replace_an_agents_result() -> None:
     assert person_result.session_id is None
 
 
-def test_cli_parses_ask_answer_and_done(runner: CliRunner) -> None:
+def test_cli_not_added_is_one_repair_and_exit_two(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(project_service, "capture_on", lambda: False)
+    app = typer.Typer()
+    group = typer.Typer()
+    rr_cli.register(group)
+    app.add_typer(group, name="rr")
+    result = runner.invoke(app, ["rr", "done", "The guide is live."])
+    assert result.exit_code == 2
+    assert "project onboard" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_cli_parses_ask_answer_and_done(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pending, "in_a_terminal", lambda: True)
+    monkeypatch.setattr(pending, "in_agent_session", lambda: False)
     _agent()
     get_state().json_output = True
     app = typer.Typer()
@@ -406,7 +464,7 @@ def test_the_agent_start_pack_has_twelve_current_rules() -> None:
     assert "--choice" in pack
     assert "Answer under the question" in pack
     assert "--in-reply-to q7 --to-version 1" in pack
-    assert "person_only means stop" in pack
+    assert "needs_the_person means stop" in pack
     assert "the id and version stand in the question that reached you" in pack
     assert "belong to the person alone" in pack
     assert "After ask, go on with other work" in pack

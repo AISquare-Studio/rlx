@@ -335,6 +335,17 @@ def _replaces(newer: TeamEvent, older: TeamEvent) -> bool:
     return _replaced(newer) == older.id and newer.session_id == older.session_id
 
 
+def _answers(newer: TeamEvent, older: TeamEvent) -> bool:
+    """Whether an allowed answer ends its question: status ok, and its writer may answer it."""
+    meta = newer.meta or {}
+    if newer.kind != "answer" or meta.get("reply_to") != older.id or meta.get("status") != "ok":
+        return False
+    if newer.session_id is None:
+        return True
+    older_meta = older.meta or {}
+    return older_meta.get("agent_may") is True and older_meta.get("only_you") is not True
+
+
 def _first_open(store: ContextStore, now: datetime, *, first_look: bool) -> tuple[datetime, bool]:
     """When the person first looked, and whether it is stored. Only ``first_look`` (a person's
     look in a terminal) stores it, once; without it, everything counts from ``now``."""
@@ -568,6 +579,7 @@ def _candidate_lines(
         store.lines_after(since, QUESTION_KINDS, upto=upto, to_roles=(*to_me, *TEAM_ROLES)),
         store.lines_after(since, ("note",), upto=upto, meta_like=f'%"{MARK}"%'),
         store.lines_after(since, LINE_KINDS, upto=upto, meta_like=f'%"{REPLACES}"%'),
+        store.lines_after(since, ("answer",), upto=upto, meta_like='%"reply_to"%'),
     ]
     if notes:
         reads.append(
@@ -628,6 +640,17 @@ def list_local_waiting(
             if older is not None and _replaces(line, older):
                 replaced.add(older.id)
         closed |= replaced  # its writer replaced it: it waits no more
+        answered: set[str] = set()
+        for line in lines:
+            if line.kind != "answer":
+                continue
+            answer_ref = (line.meta or {}).get("reply_to")
+            older = by_id.get(answer_ref) if isinstance(answer_ref, str) else None
+            if older is None and isinstance(answer_ref, str):
+                older = store.get_event(answer_ref)
+            if older is not None and _answers(line, older):
+                answered.add(older.id)
+        closed |= answered
         candidates = [line for line in lines if _mark(line) is None]
         have = {line.id for line in candidates}
         for ref in sorted(mined - closed - have):  # a note taken: in now, read or not
@@ -704,6 +727,9 @@ def find(
         newer = store.lines_after(event.seq, LINE_KINDS, meta_like=f'%"{REPLACES}"%')
         if any(_replaces(line, event) for line in newer):
             raise NotWaiting(f"{wanted} waits no more: a newer question replaces it")
+        answers = store.lines_after(event.seq, ("answer",), meta_like='%"reply_to"%')
+        if any(_answers(line, event) for line in answers):
+            raise NotWaiting(f"{wanted} is answered already")
         first_open, _ = _first_open(store, now, first_look=False)
         person = _names(store.get_meta(PERSON_KEY) or None)
         mined = store.get_meta(MINE_KEY + event.id) is not None

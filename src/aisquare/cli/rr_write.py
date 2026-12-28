@@ -11,6 +11,7 @@ from aisquare.cli.common import fail
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
 from aisquare.models import TeamEvent
+from aisquare.services import project as project_service
 from aisquare.services import rr_write
 
 SessionRef = Annotated[
@@ -88,6 +89,8 @@ def register(app: typer.Typer) -> None:
             )
         except rr_write.WriteRefused as exc:
             fail(str(exc), error=exc.code, exit_code=2)
+        except project_service.NotAdded as exc:
+            fail(str(exc), error="not_added", exit_code=2)
         _said(event)
 
     @app.command("answer")
@@ -109,6 +112,8 @@ def register(app: typer.Typer) -> None:
             )
         except rr_write.WriteRefused as exc:
             fail(str(exc), error=exc.code, exit_code=2)
+        except project_service.NotAdded as exc:
+            fail(str(exc), error="not_added", exit_code=2)
         _said(event)
 
     @app.command("note")
@@ -124,6 +129,8 @@ def register(app: typer.Typer) -> None:
             event = rr_write.note(text, fyi=fyi, session_ref=as_session)
         except rr_write.WriteRefused as exc:
             fail(str(exc), error=exc.code, exit_code=2)
+        except project_service.NotAdded as exc:
+            fail(str(exc), error="not_added", exit_code=2)
         _said(event)
 
     @app.command("done")
@@ -136,4 +143,6 @@ def register(app: typer.Typer) -> None:
             event = rr_write.done(text, session_ref=as_session)
         except rr_write.WriteRefused as exc:
             fail(str(exc), error=exc.code, exit_code=2)
+        except project_service.NotAdded as exc:
+            fail(str(exc), error="not_added", exit_code=2)
         _said(event)
