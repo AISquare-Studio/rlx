@@ -20,6 +20,7 @@ so ``x``, ``R`` or ``+`` there can never stop an agent or open a page.
 
 from __future__ import annotations
 
+import contextlib
 import re
 import textwrap
 from collections.abc import Sequence
@@ -71,6 +72,9 @@ HELP = (
     "rlx pending close N does.",
 )
 
+DIALOGS = "dialogs: rlx pending"
+"""Beside every number on top: the rail reads no pane, so a dialog is counted by rlx pending."""
+
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
@@ -118,20 +122,67 @@ class RailFrame(NamedTuple):
     new: int
     """How many lines came in after that position."""
     at: datetime
+    seq: int = 0
+    """The source's newest position: a read at the same one, with as many studios read, brings
+    nothing new to draw."""
 
 
-def read_frame(source: RailSource, open_id: str | None, since: int | None) -> RailFrame:
-    """Read everything the screen shows, off its thread."""
+def start_studio(
+    studios: Sequence[Studio], folder: str | None, wish: str | None = None
+) -> str | None:
+    """The studio to open first: the one wished for (F3: the project in view), else the one of
+    the start folder (the deepest that holds it), else the first."""
+    ids = [s.id for s in studios]
+    if wish in ids:
+        return wish
+    here = (folder or "").rstrip("/\\")
+    inside = [
+        s
+        for s in studios
+        if s.folder and (here == s.folder or here.startswith(s.folder.rstrip("/\\") + "/"))
+    ]
+    if inside:
+        return max(inside, key=lambda s: len(s.folder)).id
+    return ids[0] if ids else None
+
+
+def read_frame(
+    source: RailSource,
+    open_id: str | None,
+    since: int | None,
+    *,
+    folder: str | None = None,
+    wish: str | None = None,
+) -> RailFrame:
+    """Read what the screen shows, off its thread: the open studio's posts whole (the first
+    read: the start studio's), the others' as far as the source has read them. A source that
+    can (``reading``) is asked once for the whole read."""
+    reading = getattr(source, "reading", None)
+    with reading() if callable(reading) else contextlib.nullcontext():
+        return _read_frame(source, open_id, since, folder=folder, wish=wish)
+
+
+def _read_frame(
+    source: RailSource,
+    open_id: str | None,
+    since: int | None,
+    *,
+    folder: str | None,
+    wish: str | None,
+) -> RailFrame:
     studios = source.studios()
+    looked = (
+        open_id if open_id is not None and wish is None else start_studio(studios, folder, wish)
+    )
     needs = source.needs()
-    posts = {studio.id: source.posts(studio.id) for studio in studios}
-    looked = open_id or (studios[0].id if studios else None)
-    store, new = "", 0
+    posts = {studio.id: source.posts(studio.id, wait=studio.id == looked) for studio in studios}
+    store, new, seq = "", 0, 0
     if looked is not None:
-        store = source.changes(looked, None).store
+        whole = source.changes(looked, None)
+        store, seq = whole.store, whole.seq
         if since is not None:
             new = source.changes(looked, (store, since)).lines
-    return RailFrame(studios, needs, posts, store, (open_id, since), new, datetime.now(UTC))
+    return RailFrame(studios, needs, posts, store, (open_id, since), new, datetime.now(UTC), seq)
 
 
 @dataclass
@@ -179,11 +230,25 @@ class RailModel:
     help_open: bool = False
     read_at: datetime | None = None
     failed_at: datetime | None = None
+    _digest: tuple[object, ...] = ()
 
     # --- what the source said --------------------------------------------------------------
 
-    def take(self, frame: RailFrame) -> None:
-        """A read landed: the numbers change at once, the list waits behind the bar."""
+    def take(self, frame: RailFrame) -> bool:
+        """A read landed: the numbers change at once, the list waits behind the bar. Whether
+        anything on the screen can be other than before: a read with nothing new draws
+        nothing."""
+        ready = sum(p.ready for p in frame.posts.values())
+        digest = (frame.seq, ready, frame.asked, frame.new, len(frame.studios))
+        same = digest == self._digest and self.failed_at is None and self.wish is None
+        self._digest = digest
+        if same:
+            self.read_at = frame.at
+            return False
+        self._take(frame)
+        return True
+
+    def _take(self, frame: RailFrame) -> None:
         self.studios, self.needs, self.posts = frame.studios, frame.needs, frame.posts
         self.store, self.read_at, self.failed_at = frame.store, frame.at, None
         for studio in frame.studios:
@@ -195,25 +260,16 @@ class RailModel:
             self.let_in()
             return
         if self.open_id not in ids:
-            self.open_id = self._start_studio(frame.studios)
+            self.open_id = start_studio(frame.studios, self.start_folder)
             self.let_in()
             return
+        if self.shown is not None and not self.shown.posts.ready:
+            posts = self.posts.get(self.shown.studio_id)
+            if posts is not None and posts.ready:
+                self.shown.posts = posts  # nothing was there to read: the posts come in now
+                self._mark_first()
         if frame.asked == (self.open_id, self.since):
             self.new = frame.new
-
-    def _start_studio(self, studios: Sequence[Studio]) -> str | None:
-        """The studio of the start folder (the deepest one it is in), else the first."""
-        if not studios:
-            return None
-        here = (self.start_folder or "").rstrip("/\\")
-        inside = [
-            s
-            for s in studios
-            if s.folder and (here == s.folder or here.startswith(s.folder.rstrip("/\\") + "/"))
-        ]
-        if inside:
-            return max(inside, key=lambda s: len(s.folder)).id
-        return studios[0].id
 
     def failed(self, at: datetime) -> None:
         """A read failed: the rows stay, and the top row says since when."""
@@ -241,6 +297,13 @@ class RailModel:
         self.seen[studio.id] = studio.seq
         if self.mark is not None and self.mark not in self._keys():
             self.mark = None
+        self._mark_first()
+
+    def _mark_first(self) -> None:
+        """A studio opens with its first row marked, so Enter shows something at once."""
+        if self.mark is None:
+            keys = self._keys()
+            self.mark = keys[0] if keys else None
 
     def studio(self, studio_id: str | None) -> Studio | None:
         return next((s for s in self.studios if s.id == studio_id), None)
@@ -389,6 +452,9 @@ class RailModel:
             rows.append(_Row(None, "   Nothing waits for you here.", "dim", ""))
         rows.append(_Row(None, RULE * width, "dim", RULE * TIME))
         posts = self.shown.posts
+        if not posts.ready:
+            rows.append(_Row(None, "   Reading the posts of this studio…", "dim", ""))
+            return rows
         for post in posts.posts:
             rows += self._post_rows(post, now)
         if not posts.posts:
@@ -513,9 +579,16 @@ class RailModel:
         else:
             me = sum(n.group == ME and not n.older for n in self.needs)
             team = sum(n.group == TEAM and not n.older for n in self.needs)
-            right = f"m ◆{me} for you    t ◇{team} for the team"
-            if cell_len(left) + cell_len(right) + 1 > width:
-                right = f"◆{me} ◇{team}"
+            # The rail reads no pane (it starts no process), so a dialog that waits in an agent's
+            # terminal is in rlx pending's numbers alone: every form of the numbers says so.
+            forms = (
+                f"m ◆{me} for you    t ◇{team} for the team    {DIALOGS}",
+                f"m ◆{me} for you · t ◇{team} for the team · {DIALOGS}",
+                f"◆{me} for you · ◇{team} for the team · {DIALOGS}",
+                f"◆{me} ◇{team} · {DIALOGS}",
+            )
+            room = width - min(cell_len(left), 16) - 1
+            right = next((f for f in forms if cell_len(f) <= room), forms[-1])
         row = Text(apart(left, right, width))
         row.stylize("bold", 0, cell_len(left))
         row.highlight_regex("◆", mark_style)
@@ -634,6 +707,8 @@ class RailView(Widget):
     def __init__(self, model: RailModel) -> None:
         super().__init__()
         self.model = model
+        self.drawn = 0
+        """How many times the rows were drawn: the first read waits for the first."""
 
     def lines(self) -> list[Text]:
         from aisquare.cli.ui.theme import needs_you_style
@@ -643,6 +718,7 @@ class RailView(Widget):
         )
 
     def render(self) -> Text:
+        self.drawn += 1
         text = Text("\n").join(self.lines())
         text.no_wrap = True
         text.overflow = "crop"
@@ -678,21 +754,25 @@ class RailScreen(ModalScreen[None]):
         self.source = source
         self.model = model
         self._reading: Worker[RailFrame] | None = None
+        self._drawn_minute: datetime | None = None
 
     def compose(self) -> ComposeResult:
         yield RailView(self.model)
 
     def on_mount(self) -> None:
-        self.read()
+        # The frame first, with "reading" where the lists come; the first read starts once it
+        # is on the screen, so the window is never empty while a store is read.
+        self.call_after_refresh(self.read)
         self.set_interval(READ_SECONDS, self.read)
 
     def read(self) -> None:
         """Read the source on a thread, unless a read still runs."""
         if self._reading is not None and not self._reading.is_finished:
             return
-        open_id, since = self.model.open_id, self.model.since
+        model = self.model
+        open_id, since, folder, wish = model.open_id, model.since, model.start_folder, model.wish
         self._reading = self.run_worker(
-            lambda: read_frame(self.source, open_id, since),
+            lambda: read_frame(self.source, open_id, since, folder=folder, wish=wish),
             name="rr-read",
             group="rr-read",
             thread=True,
@@ -703,8 +783,10 @@ class RailScreen(ModalScreen[None]):
         if event.worker is not self._reading:
             return
         if event.state == WorkerState.SUCCESS and isinstance(event.worker.result, RailFrame):
-            self.model.take(event.worker.result)
-            self._redraw()
+            minute = datetime.now(UTC).replace(second=0, microsecond=0)
+            if self.model.take(event.worker.result) or minute != self._drawn_minute:
+                self._drawn_minute = minute  # the times and ages on screen move with the minute
+                self._redraw()
         elif event.state == WorkerState.ERROR:
             self.model.failed(datetime.now(UTC))
             self._redraw()

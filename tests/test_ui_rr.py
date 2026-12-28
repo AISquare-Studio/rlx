@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import socket
 import subprocess
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -22,6 +23,8 @@ from aisquare.cli.app import app as cli
 from aisquare.cli.ui import rr as rail
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.rr import RailApp, RailModel, RailScreen, RailView, read_frame
+from aisquare.services import pending
+from aisquare.services.pending import Dialog, PendingSources
 from aisquare.services.rr_local import LocalRailSource
 from aisquare.services.rr_source import Changes, Need, Posts, RailSource, Studio
 from tests.rr_scenes import NOW, agent, line, project, task
@@ -140,9 +143,9 @@ class _Failing:
         self._check()
         return self.real.needs()
 
-    def posts(self, studio_id: str, limit: int = 200) -> Posts:
+    def posts(self, studio_id: str, limit: int = 200, *, wait: bool = True) -> Posts:
         self._check()
-        return self.real.posts(studio_id, limit)
+        return self.real.posts(studio_id, limit, wait=wait)
 
     def changes(self, studio_id: str, since: tuple[str, int] | None) -> Changes:
         self._check()
@@ -209,7 +212,7 @@ def test_the_marked_row_survives_a_refresh_and_a_resize() -> None:
     _scene()
 
     async def look(pilot: Any) -> None:
-        await pilot.press("1", "m", "m")
+        await pilot.press("1", "m")
         marked = [r for r in _cols(_plain(pilot.app), 1) if r.lstrip().startswith(">")]
         assert len(marked) == 1 and "Start." in marked[0]
         for size in ((100, 30), (160, 45), (80, 24)):
@@ -240,12 +243,15 @@ def test_m_goes_to_the_next_question_for_you_then_to_the_next_studio() -> None:
     model = RailModel()
     model.take(read_frame(LocalRailSource(), None, None))
 
-    seen = []
-    for _ in range(4):
-        model.next_need("me")
+    def marked() -> tuple[str, str]:
         studio = model.studio(model.open_id)
         need = next(n for n in model.needs if f"need:{n.comment_id}" == model.mark)
-        seen.append((studio.name if studio else "", need.line[:20]))
+        return (studio.name if studio else "", need.line[:20])
+
+    seen = [marked()]  # a studio opens with its first row marked
+    for _ in range(3):
+        model.next_need("me")
+        seen.append(marked())
 
     assert seen == [
         ("shop", "Which of the two bas"),
@@ -325,7 +331,7 @@ def test_older_questions_stand_apart_and_enter_shows_them() -> None:
     rows = [row.plain for row in model.draw(100, 30)]
     assert any("older: 1 · Enter shows them" in row for row in rows)
     assert "◆0 for you" in rows[0]
-    model.move(1)
+    assert model.mark == "older", "the first row, marked as the studio opens"
     model.enter(wide=False)
     assert any("Asked last week?" in row for row in (r.plain for r in model.draw(100, 30)))
 
@@ -383,3 +389,128 @@ def test_a_seat_with_no_name_is_answered_in_its_terminal() -> None:
         assert not any("--to coder" in row for row in middle)
 
     _run((100, 30), look)
+
+
+class _Slow:
+    """A source whose first read takes long: a big store."""
+
+    def __init__(self, real: RailSource, seconds: float) -> None:
+        self.real, self.seconds, self.first = real, seconds, True
+
+    def studios(self) -> list[Studio]:
+        if self.first:
+            self.first = False
+            time.sleep(self.seconds)
+        return self.real.studios()
+
+    def needs(self) -> list[Need]:
+        return self.real.needs()
+
+    def posts(self, studio_id: str, limit: int = 200, *, wait: bool = True) -> Posts:
+        return self.real.posts(studio_id, limit, wait=wait)
+
+    def changes(self, studio_id: str, since: tuple[str, int] | None) -> Changes:
+        return self.real.changes(studio_id, since)
+
+
+def test_the_frame_is_on_screen_before_the_first_read_lands() -> None:
+    """A big store takes seconds to read once: the frame is drawn at once, with "reading" where
+    the lists come, and the lists fill in after."""
+    _scene()
+    source = _Slow(LocalRailSource(), 2.0)
+
+    async def run() -> None:
+        app = RailApp(source)
+        async with app.run_test(size=(100, 30)) as pilot:
+            started = time.monotonic()
+            await _until(pilot, lambda: "reading the boards" in "".join(_plain(pilot.app)), 1.0)
+            assert time.monotonic() - started < 1.0
+            rows = _plain(pilot.app)
+            assert len(rows) == 30 and all(cell_len(row) == 100 for row in rows)
+            assert rows[0].startswith("rlx / rr") and "│" in rows[3]
+            await _until(pilot, lambda: app.model.read_at is not None, 8.0)
+            await pilot.pause()
+            assert any("WAITS FOR YOU HERE" in row for row in _plain(pilot.app))
+
+    asyncio.run(run())
+
+
+def test_the_first_read_waits_for_the_studio_it_opens_on_alone() -> None:
+    ids = _scene()
+    source = LocalRailSource()
+
+    frame = read_frame(source, None, None, folder="/tmp/rr-scenes/design")
+
+    loaded = {s.name for s in frame.studios if frame.posts[s.id].ready}
+    assert loaded == {"design"}
+    for _ in NAMES:
+        source.studios()
+    assert all(source.posts(i, wait=False).ready for i in ids.values()), "then one per read"
+
+
+def test_a_studio_not_read_yet_says_so_then_fills_in() -> None:
+    ids = _scene()
+    source = LocalRailSource()
+    model = RailModel(start_folder="/tmp/rr-scenes/design")
+    model.take(read_frame(source, None, None, folder=model.start_folder))
+    assert model.open_id == ids["design"]
+
+    model.open_studio(0)  # shop: not read yet
+    middle = [row.strip() for row in _cols([r.plain for r in model.draw(100, 30)], 1)]
+    assert "Reading the posts of this studio…" in middle
+
+    model.take(read_frame(source, model.open_id, model.since))
+    middle = [row.strip() for row in _cols([r.plain for r in model.draw(100, 30)], 1)]
+    assert "Reading the posts of this studio…" not in middle
+    assert any(row.endswith("A wish list") for row in middle)
+    assert model.mark is not None, "and its first row is marked"
+
+
+def test_the_first_read_starts_once_the_frame_is_drawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first read of a big store keeps the CPU busy: started before the first paint, it kept
+    the window empty for seconds. It waits for the frame."""
+    _scene()
+    drawn_at_first_read: list[int] = []
+    real = RailScreen.read
+
+    def read(self: RailScreen) -> None:
+        if not drawn_at_first_read:
+            drawn_at_first_read.append(self.query_one(RailView).drawn)
+        real(self)
+
+    monkeypatch.setattr(RailScreen, "read", read)
+
+    async def look(pilot: Any) -> None:
+        pass
+
+    _run((100, 30), look)
+    assert drawn_at_first_read and drawn_at_first_read[0] > 0
+
+
+@pytest.mark.parametrize("width", [40, 60, 80, 100, 160])
+def test_the_top_row_says_beside_its_numbers_that_dialogs_are_counted_by_rlx_pending(
+    width: int,
+) -> None:
+    """The rail starts no process, so it reads no pane: with a dialog open, rlx pending counts
+    one more than the rail does, and the rail's top row says why, at every width."""
+    ids = _scene()
+    dialog = Dialog(
+        id="dlg_1",
+        project=ids["shop"],
+        project_name="shop",
+        agent="design-coder",
+        text="Allow the test run?",
+        since=NOW,
+        kind="permission",
+    )
+    head = pending.list_local_waiting(sources=PendingSources(dialogs=lambda now: [dialog]))
+    model = RailModel()
+    model.take(read_frame(LocalRailSource(), None, None))
+
+    top = model.draw(width, 24)[0].plain
+    me = sum(s.counts.me for s in model.studios)
+    team = sum(s.counts.team for s in model.studios)
+    assert me + team + 1 == head.counts()["now"], "one dialog more in rlx pending"
+    assert f"◆{me}" in top and f"◇{team}" in top
+    assert top.rstrip().endswith("dialogs: rlx pending")
+    assert cell_len(top) == width
