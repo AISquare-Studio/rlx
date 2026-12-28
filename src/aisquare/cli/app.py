@@ -31,6 +31,7 @@ from aisquare.cli import (
     home,
     hook,
     launch,
+    pending,
     persona,
     policy,
     project,
@@ -382,6 +383,7 @@ app.command("note")(team.note)
 # What "go on rlx standby" reads as, typed as it is said: `team standby`, by its short name.
 app.command("standby", hidden=True)(team.standby)
 app.command("board")(team.board)
+app.add_typer(pending.app, name="pending")
 app.command("outcomes")(outcomes_cli.outcomes)
 launch.register(app)  # needs context_settings to forward agent args
 command_reports.register(app)  # `exec` forwards everything after -- to the command

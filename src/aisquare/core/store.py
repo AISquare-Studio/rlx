@@ -2101,6 +2101,7 @@ class ContextStore(Protocol):
     ) -> TeamEvent | None: ...
     def latest_seq(self, project_id: str) -> int: ...
     def newest_event_seq(self) -> int: ...
+    def lines_after(self, seq: int, kinds: Collection[str]) -> list[TeamEvent]: ...
     def tasks_done_after(self, seq: int) -> int: ...
     def first_event_at(self) -> datetime | None: ...
     def terminal_events(self, project_id: str) -> dict[str, TeamEvent]: ...
@@ -5843,6 +5844,19 @@ class SqliteStore:
         engine's look for tasks done starts (``services.star``). The key's own maximum."""
         row = self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM team_event").fetchone()
         return int(row[0])
+
+    def lines_after(self, seq: int, kinds: Collection[str]) -> list[TeamEvent]:
+        """Every board's events of ``kinds`` after event ``seq``, oldest first: what waits for
+        the person on this laptop is read over all boards at once (``services.pending``), and
+        a reader that keeps the newest ``seq`` it saw asks only for what came since."""
+        if not kinds:
+            return []
+        rows = self._conn.execute(
+            f"SELECT {_EVENT_COLUMNS} FROM team_event WHERE seq > ? "
+            f"AND kind IN ({', '.join('?' * len(kinds))}) ORDER BY seq",
+            (seq, *kinds),
+        ).fetchall()
+        return [_row_to_event(row) for row in rows]
 
     def tasks_done_after(self, seq: int) -> int:
         """How many tasks reached done (``task_done``) on any board after event ``seq``: a

@@ -17,6 +17,7 @@ from tests.cli_tree import leaf_invocations
 # Leaf command paths that are now real (canonical and alias forms). Keep in sync
 # as commands graduate from stub to service.
 IMPLEMENTED: set[tuple[str, ...]] = {
+    ("pending",),
     ("remember",),
     ("init",),
     ("inject",),
