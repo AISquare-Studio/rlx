@@ -391,3 +391,13 @@ def test_an_older_rlx_sign_in_over_this_one_is_never_renewed(
 
     assert signin.refreshes == 0, "it renews nothing"
     assert not signin.families[-1]["off"], "this sign-in's refresh token was not spent"
+
+
+def test_one_day_before_the_end_it_says_day_not_days(
+    runner: CliRunner, signin: IdentityProviderStub
+) -> None:
+    signin.refresh_token_lifetime = 30 * 3600
+    _login(runner, signin.url)
+    whoami = runner.invoke(app, ["whoami"])
+    assert "expires in 1 day" in whoami.output, whoami.output
+    assert "1 days" not in whoami.output
