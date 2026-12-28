@@ -42,7 +42,9 @@ class Dialogs:
 @pytest.fixture
 def dialogs(monkeypatch: pytest.MonkeyPatch) -> Iterator[Dialogs]:
     fake = Dialogs()
-    monkeypatch.setattr(pending, "live_sources", lambda: pending.PendingSources(dialogs=fake))
+    monkeypatch.setattr(
+        pending, "live_pending_sources", lambda: pending.PendingSources(dialogs=fake)
+    )
     yield fake
 
 

@@ -209,7 +209,7 @@ def _ask_name() -> None:
 
 
 @app.callback(invoke_without_command=True)
-def pending(
+def pending_list(
     ctx: typer.Context,
     every: AllOpt = False,
     notes: Annotated[
@@ -260,13 +260,13 @@ def pending(
 
 def _found(ref: str) -> pending_service.WaitingItem:
     try:
-        return pending_service.find(ref)
+        return pending_service.find_waiting(ref)
     except pending_service.NotWaiting as exc:
         fail(str(exc), error="not_waiting", ref=ref)
 
 
 @app.command("show")
-def show(ref: Ref) -> None:
+def show_one(ref: Ref) -> None:
     """Print one item whole, and where to answer it."""
     item = _found(ref)
     if get_state().json_output:
@@ -294,7 +294,7 @@ def show(ref: Ref) -> None:
 
 
 @app.command("close")
-def close(
+def close_lines(
     refs: Annotated[
         list[str] | None,
         typer.Argument(help="The numbers of the lines (as the list shows them), or their ids."),
@@ -316,18 +316,20 @@ def close(
 
 
 @app.command("mine")
-def mine(ref: Ref) -> None:
+def mine_note(ref: Ref) -> None:
     """Say that a note waits for you: it moves to NOW."""
     _a_person_writes("mine")
     try:
-        item = pending_service.mine(ref)
+        item = pending_service.take_note(ref)
     except pending_service.NotWaiting as exc:
         fail(str(exc), error="not_waiting", ref=ref)
     typer.echo(f"✓ {item.number} waits for you now: {_fit(' '.join(item.text.split()), 56)}")
 
 
 @app.command("iam")
-def iam(name: Annotated[str, typer.Argument(help="Your first name, as agents write it.")]) -> None:
+def iam_name(
+    name: Annotated[str, typer.Argument(help="Your first name, as agents write it.")],
+) -> None:
     """Keep who you are on this laptop: notes that name you wait for you."""
     _a_person_writes("iam")
     kept = pending_service.set_person(name.strip())

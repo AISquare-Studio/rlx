@@ -191,16 +191,16 @@ def test_only_explicit_link_ends_an_old_question(shop: ProjectInfo, dialogs: Fak
     gone = _line(shop, "May the old size table go?", ago=9 * DAY)
     _line(shop, "Answered in a chat: yes.", kind="note", meta={"reply_to": gone.id})
     assert {i.id for i in _read(dialogs).items} == {keep.id, gone.id}
-    pending.close(str(gone.seq), "settled in a call", now=NOW)
+    pending.close_waiting(str(gone.seq), "settled in a call", now=NOW)
     left = {i.id for i in _read(dialogs).items}
     assert left == {keep.id}
     with pytest.raises(pending.NotWaiting):
-        pending.close(str(gone.seq), now=NOW)
+        pending.close_waiting(str(gone.seq), now=NOW)
 
 
 def test_closed_old_question_keeps_reason_and_line(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
     gone = _line(shop, "Keep the paper invoice for one more month?", ago=11 * DAY)
-    closed = pending.close(gone.id, "the bank said no", now=NOW)
+    closed = pending.close_waiting(gone.id, "the bank said no", now=NOW)
     assert closed.id == gone.id
     with store_session() as store:
         assert store.get_event(gone.id) is not None, "closing is history, not deletion"
@@ -220,7 +220,7 @@ def test_closed_old_question_keeps_reason_and_line(shop: ProjectInfo, dialogs: F
 def test_the_agent_that_asked_hears_the_close(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
     asker = _agent(shop, "design-coder")
     line = _line(shop, "Choose the blue or the plain logo?", session=asker)
-    pending.close(str(line.seq), "the plain one", now=NOW)
+    pending.close_waiting(str(line.seq), "the plain one", now=NOW)
     with store_session() as store:
         mark = store.events_since(shop.id, line.seq, limit=5)[-1]
     assert (mark.to_role, mark.session_id, mark.actor) == ("design-coder", None, "user")
@@ -228,7 +228,9 @@ def test_the_agent_that_asked_hears_the_close(shop: ProjectInfo, dialogs: FakeDi
 
 def test_a_second_mark_at_once_writes_nothing(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
     line = _line(shop, "Rename the invoice page?")
-    item = pending.find(str(line.seq), sources=pending.PendingSources(dialogs=dialogs), now=NOW)
+    item = pending.find_waiting(
+        str(line.seq), sources=pending.PendingSources(dialogs=dialogs), now=NOW
+    )
     assert pending._write_mark(item, "close", "first") is True
     assert pending._write_mark(item, "close", "second") is False
     with store_session() as store:
@@ -349,9 +351,9 @@ def test_mine_moves_a_note_to_now_and_close_ends_it(
 ) -> None:
     kept = _line(shop, "The owner picks the cover image.", kind="note")
     other = _line(shop, "The owner may want the second host.", kind="note")
-    moved = pending.mine(str(kept.seq), now=NOW)
+    moved = pending.take_note(str(kept.seq), now=NOW)
     assert moved.group == "now"
-    pending.close(str(other.seq), "not for me", now=NOW)
+    pending.close_waiting(str(other.seq), "not for me", now=NOW)
     items = _by_text(_read(dialogs))
     assert items["The owner picks the cover image."].group == "now"
     assert "The owner may want the second host." not in items
@@ -362,7 +364,7 @@ def test_since_gives_what_came_and_what_ended(shop: ProjectInfo, dialogs: FakeDi
     first = _read(dialogs)
     assert first.seq >= old.seq
     new = _line(shop, "Which of the two charts goes on page one?", ago=-MINUTE)
-    pending.close(str(old.seq), now=NOW)
+    pending.close_waiting(str(old.seq), now=NOW)
     later = _read(dialogs, since=first.seq)
     assert [item.id for item in later.items] == [new.id]
     assert later.ended == (old.id,)
@@ -374,7 +376,7 @@ def test_since_gives_what_came_and_what_ended(shop: ProjectInfo, dialogs: FakeDi
 def test_since_resends_a_note_that_moved_to_now(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
     note = _line(shop, "The owner picks the cover image.", kind="note")
     first = _read(dialogs)
-    pending.mine(str(note.seq), now=NOW)
+    pending.take_note(str(note.seq), now=NOW)
     later = _read(dialogs, since=first.seq)
     assert [(item.id, item.group) for item in later.items] == [(note.id, "now")]
 
@@ -491,8 +493,8 @@ def test_a_close_reads_no_dialogs(shop: ProjectInfo) -> None:
         return []
 
     sources = pending.PendingSources(dialogs=scan)
-    assert pending.find(str(line.seq), sources=sources, now=NOW).id == line.id
-    pending.close(str(line.seq), now=NOW)
+    assert pending.find_waiting(str(line.seq), sources=sources, now=NOW).id == line.id
+    pending.close_waiting(str(line.seq), now=NOW)
     assert asked == [], "a line's number needs no scan of the panes"
 
 
@@ -524,7 +526,7 @@ def test_the_default_read_reads_no_notes_but_a_taken_one(
     plain = _read(dialogs, notes=False)
     assert [i.id for i in plain.items] == [question.id]
     assert plain.counts()["not_sure"] == 0 and plain.earlier == 0
-    pending.mine(str(taken.seq), now=NOW)
+    pending.take_note(str(taken.seq), now=NOW)
     after = _read(dialogs, notes=False)
     assert {(i.id, i.group) for i in after.items} == {(question.id, "now"), (taken.id, "now")}
 
@@ -539,13 +541,13 @@ def test_a_close_reads_one_line_not_the_list(
         raise AssertionError("a close of a number read the whole list")
 
     monkeypatch.setattr(pending, "list_local_waiting", no_list)
-    assert pending.find(str(line.seq), now=NOW).group == "older"
-    assert pending.mine(str(note.seq), now=NOW).group == "now"
-    assert pending.close(line.id, now=NOW).id == line.id
+    assert pending.find_waiting(str(line.seq), now=NOW).group == "older"
+    assert pending.take_note(str(note.seq), now=NOW).group == "now"
+    assert pending.close_waiting(line.id, now=NOW).id == line.id
     with pytest.raises(pending.NotWaiting, match="is closed already"):
-        pending.close(str(line.seq), now=NOW)
+        pending.close_waiting(str(line.seq), now=NOW)
     with pytest.raises(pending.NotWaiting):
-        pending.mine(str(note.seq), now=NOW)
+        pending.take_note(str(note.seq), now=NOW)
 
 
 def test_a_replaced_question_waits_no_more(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
@@ -558,7 +560,7 @@ def test_a_replaced_question_waits_no_more(shop: ProjectInfo, dialogs: FakeDialo
     later = _read(dialogs, since=first.seq)
     assert [i.id for i in later.items] == [new.id] and later.ended == (old.id,)
     with pytest.raises(pending.NotWaiting):
-        pending.find(str(old.seq), now=NOW)
+        pending.find_waiting(str(old.seq), now=NOW)
 
 
 def test_a_line_to_an_agent_that_replaces_a_question_ends_it(
@@ -580,7 +582,7 @@ def test_a_replace_counts_only_from_the_writer_of_the_line_it_names(
     _line(shop, "Settled, take the blue.", kind="note", session=b, meta={"replaces": asked.id})
     read = _read(dialogs)
     assert [i.id for i in read.items] == [asked.id], "another agent's copied id ends nothing"
-    assert pending.find(str(asked.seq), now=NOW).id == asked.id
+    assert pending.find_waiting(str(asked.seq), now=NOW).id == asked.id
     own = _line(shop, "Choose the blue logo?", session=a, meta={"replaces": asked.id})
     assert [i.id for i in _read(dialogs).items] == [own.id], "its writer may replace it"
     nobody = _line(shop, "Keep the old guide?")
