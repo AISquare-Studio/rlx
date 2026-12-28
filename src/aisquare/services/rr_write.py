@@ -22,16 +22,17 @@ AGENT_START_LINES = (
     "After ask, go on with other work; the answer comes to you by itself. Do not ask again; "
     "if the question changes, add --replaces <older-question-id>.",
     "A person's name in a note calls nobody: use ask, or mark it --fyi.",
-    "Use done to replace your own current result; never open a second result for the same work.",
+    "Use done for your current result: rlx adds a new line that names your earlier one. "
+    "An old row never changes.",
     "Say done only when something is true and finished; rlx links the run itself.",
     "Answer under the question with answer. Never answer a question that is for a person; "
     "a team question is for a person too unless it says agents may answer. "
     'Example: rlx rr answer --in-reply-to q7 --to-version 1 "Use the second host."; '
     "the id and version stand in the question that reached you; needs_the_person means stop.",
     "Use hand for an agent when no person is needed; nobody is asked.",
-    "Merge, release, send, pay and delete belong to the person alone; the rail marks such "
-    "a question only you. Use take-back for other settled questions, and write what was "
-    "decided and where.",
+    "Merge, release, send, pay and delete belong to the person alone: ask the person to do "
+    'it ("Please merge draft 12: it is green."). A yes on the board is no permit for you. '
+    "Use take-back for other settled questions, and write what was decided and where.",
     "Before you stop, take back or hand over every open question and read each refusal's repair.",
 )
 

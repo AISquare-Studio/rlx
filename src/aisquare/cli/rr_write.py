@@ -102,7 +102,12 @@ def register(app: typer.Typer) -> None:
         ],
         as_session: SessionRef = None,
     ) -> None:
-        """Answer under a question, at the version that was read."""
+        """Answer under a question, at the version that was read.
+
+        'Only you' means: rlx takes this only from a command that a person runs in a terminal,
+        outside an agent's session. This guards against mistakes and against honest agents.
+        It does not stop a program that runs as you on this laptop and makes a terminal of its own.
+        """
         try:
             event = rr_write.answer(
                 text,

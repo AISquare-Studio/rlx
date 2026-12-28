@@ -604,7 +604,7 @@ def test_an_agents_ok_answer_does_not_end_an_only_you_question(
     writer = _agent(shop, "answerer")
     asked = _line(
         shop,
-        "May I merge #42?",
+        "Please merge draft 12: it is green.",
         to="team",
         session=writer,
         meta={"agent_may": True, "only_you": True},

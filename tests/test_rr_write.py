@@ -150,7 +150,11 @@ def test_an_agent_may_answer_a_consenting_team_question() -> None:
 def test_agent_consent_never_overrides_only_you() -> None:
     _agent()
     question = rr_write.ask(
-        "team", "May I merge #42?", ends_with="answer", agent_may=True, session_ref=ASKER
+        "team",
+        "Please merge draft 12: it is green.",
+        ends_with="answer",
+        agent_may=True,
+        session_ref=ASKER,
     )
     assert question.meta is not None and question.meta["only_you"] is True
     _agent(ANSWERER)
@@ -169,7 +173,11 @@ def test_an_only_you_answer_from_no_terminal_needs_the_person(
 ) -> None:
     _agent()
     question = rr_write.ask(
-        "team", "May I merge #42?", ends_with="answer", agent_may=True, session_ref=ASKER
+        "team",
+        "Please merge draft 12: it is green.",
+        ends_with="answer",
+        agent_may=True,
+        session_ref=ASKER,
     )
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
@@ -184,7 +192,11 @@ def test_an_only_you_answer_with_an_agent_mark_needs_the_person(
 ) -> None:
     _agent()
     question = rr_write.ask(
-        "team", "May I merge #42?", ends_with="answer", agent_may=True, session_ref=ASKER
+        "team",
+        "Please merge draft 12: it is green.",
+        ends_with="answer",
+        agent_may=True,
+        session_ref=ASKER,
     )
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
@@ -396,6 +408,10 @@ def test_cli_parses_ask_answer_and_done(runner: CliRunner, monkeypatch: pytest.M
     group = typer.Typer()
     rr_cli.register(group)
     app.add_typer(group, name="rr")
+    answer_help = runner.invoke(app, ["rr", "answer", "--help"])
+    assert answer_help.exit_code == 0
+    assert "outside an agent's session" in answer_help.output
+    assert "terminal of its own" in answer_help.output
     asked = runner.invoke(
         app,
         [
@@ -467,6 +483,8 @@ def test_the_agent_start_pack_has_twelve_current_rules() -> None:
     assert "needs_the_person means stop" in pack
     assert "the id and version stand in the question that reached you" in pack
     assert "belong to the person alone" in pack
+    assert "Please merge draft 12: it is green." in pack
+    assert "rlx adds a new line that names your earlier one" in pack
     assert "After ask, go on with other work" in pack
     assert "the person kept by rlx pending iam" in pack
     assert "Never answer without --agent-may" not in pack
