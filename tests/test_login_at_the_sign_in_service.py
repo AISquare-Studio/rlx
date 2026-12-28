@@ -319,3 +319,47 @@ def test_logout_gives_the_token_back_where_it_was_issued(
     assert "revoked on the server" in result.output
     assert signin.revocations == [(refresh, RLX)]
     assert api.requests == []
+
+
+def test_a_sign_in_by_an_older_rlx_after_this_one_drops_the_issuer(
+    runner: CliRunner,
+    signin: IdentityProviderStub,
+    api: IdentityProviderStub,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An rlx of 0.10.6 still running signs in after this one: it replaces only the eight
+    keys it knows, so this one's issuer stays in the file beside a token it did not issue.
+    The issuer is bound to its token, so it is read only beside that token: the older
+    token reads as made at the API's own /o, and goes to no sign-in service."""
+    _local(monkeypatch, issuer=signin.issuer)
+    assert _login(runner, api.url).exit_code == 0
+    older = "aisq_" + "p" * 43
+    eight = (
+        "iam_api_url",
+        "iam_token",
+        "iam_token_expires_at",
+        "iam_scope",
+        "iam_sub",
+        "iam_email",
+        "iam_name",
+        "iam_client_id",
+    )
+    credentials.store(
+        replace=eight,
+        iam_api_url=api.url,
+        iam_token=older,
+        iam_scope="openid profile email aisquare",
+        iam_sub="sub-dev-a",
+        iam_email="dev.a@example.com",
+        iam_client_id=CLI,
+    )
+    assert "iam_issuer" in credentials.load_all(), "the older rlx left it, as it does"
+
+    session = iam.stored_session()
+
+    assert session is not None and session.token == older
+    assert session.issued_by == iam.default_issuer(api.url)
+    asked = len(signin.requests)
+    runner.invoke(app, ["logout"])
+    sent = json.dumps([[r["pairs"], r["headers"]] for r in signin.requests[asked:]])
+    assert older not in sent, "the older token goes to no sign-in service"
