@@ -26,8 +26,8 @@ The rules, each one a test (``tests/test_pending_local.py``):
   session (``first_look=True``): only that one stores when it was. Until then everything
   counts from now. The rail, ``--json`` and an agent never store it.
 - **Only an explicit link ends a line**: a mark (``close`` or ``mine``) is one more note on the
-  line's own board whose ``meta`` names the line (``reply_to``); or a newer question that
-  replaces it (its ``meta.replaces`` names the line). Nothing is deleted.
+  line's own board whose ``meta`` names the line (``reply_to``); or a newer line of the same
+  writer that replaces it (its ``meta.replaces`` names the line). Nothing is deleted.
 - **A failed read keeps the last good dialogs** (in this process's memory, never in the
   store) and says so (``stale``).
 """
@@ -322,9 +322,16 @@ def _mark(event: TeamEvent) -> tuple[str, str] | None:
 
 
 def _replaced(event: TeamEvent) -> str | None:
-    """The id of the line ``event`` replaces (its ``meta.replaces``), if any."""
+    """The id of the line ``event`` says it replaces (its ``meta.replaces``), if any."""
     ref = (event.meta or {}).get(REPLACES)
     return ref if isinstance(ref, str) and ref else None
+
+
+def _replaces(newer: TeamEvent, older: TeamEvent) -> bool:
+    """Whether ``newer`` replaces ``older``: it names it, and it has the same writer (the same
+    session; a line with no session, only one with no session). Another agent's copied id ends
+    nothing."""
+    return _replaced(newer) == older.id and newer.session_id == older.session_id
 
 
 def _first_open(store: ContextStore, now: datetime, *, first_look: bool) -> tuple[datetime, bool]:
@@ -590,8 +597,14 @@ def list_local_waiting(
             mark = _mark(line)
             if mark is not None:
                 (closed if mark[0] == "close" else mined).add(mark[1])
-        replaced = {ref for line in lines if (ref := _replaced(line)) is not None}
-        closed |= replaced  # a newer question replaces it: it waits no more
+        by_id = {line.id: line for line in lines}
+        replaced: set[str] = set()
+        for line in lines:
+            ref = _replaced(line)
+            older = None if ref is None else by_id.get(ref) or store.get_event(ref)
+            if older is not None and _replaces(line, older):
+                replaced.add(older.id)
+        closed |= replaced  # its writer replaced it: it waits no more
         candidates = [line for line in lines if _mark(line) is None]
         have = {line.id for line in candidates}
         for ref in sorted(mined - closed - have):  # a note taken: in now, read or not
@@ -666,7 +679,7 @@ def find(
         if store.get_meta(CLOSED_KEY + event.id) is not None:
             raise NotWaiting(f"{wanted} is closed already")
         newer = store.lines_after(event.seq, LINE_KINDS, meta_like=f'%"{REPLACES}"%')
-        if any(_replaced(line) == event.id for line in newer):
+        if any(_replaces(line, event) for line in newer):
             raise NotWaiting(f"{wanted} waits no more: a newer question replaces it")
         first_open, _ = _first_open(store, now, first_look=False)
         person = _names(store.get_meta(PERSON_KEY) or None)

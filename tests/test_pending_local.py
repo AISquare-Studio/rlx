@@ -571,6 +571,25 @@ def test_a_line_to_an_agent_that_replaces_a_question_ends_it(
     assert _read(dialogs).items == (), "the replacing line is an agent's, and it ends the question"
 
 
+def test_a_replace_counts_only_from_the_writer_of_the_line_it_names(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    a = _agent(shop, "design-coder")
+    b = _agent(shop, "shop-coder")
+    asked = _line(shop, "Choose the blue or the plain logo?", session=a)
+    _line(shop, "Settled, take the blue.", kind="note", session=b, meta={"replaces": asked.id})
+    read = _read(dialogs)
+    assert [i.id for i in read.items] == [asked.id], "another agent's copied id ends nothing"
+    assert pending.find(str(asked.seq), now=NOW).id == asked.id
+    own = _line(shop, "Choose the blue logo?", session=a, meta={"replaces": asked.id})
+    assert [i.id for i in _read(dialogs).items] == [own.id], "its writer may replace it"
+    nobody = _line(shop, "Keep the old guide?")
+    _line(shop, "Keep the new guide?", session=b, meta={"replaces": nobody.id})
+    assert nobody.id in {i.id for i in _read(dialogs).items}, "a session cannot replace no one's"
+    _line(shop, "Keep the newest guide?", meta={"replaces": nobody.id})
+    assert nobody.id not in {i.id for i in _read(dialogs).items}, "no session replaces no one's"
+
+
 def test_the_task_of_a_line_is_kept(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
     with store_session() as store:
         task, _ = store.upsert_task(
