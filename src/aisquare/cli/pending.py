@@ -50,7 +50,8 @@ HEADS: dict[pending_service.Group, str] = {
 """Each group's head, in the order the screen prints them."""
 
 ASK = "Who are you on this laptop? Your first name (Enter skips)"
-NOT_A_NAME = "does not look like a name: letters only, up to four words"
+NOT_A_NAME = "looks like a command, not a name"
+TOO_LONG = f"is longer than a name: up to four words and {pending_service.NAME_LETTERS} letters"
 
 
 def _pending() -> str:
@@ -71,7 +72,7 @@ def _notes_hint() -> str:
 
 
 def _no_name() -> str:
-    return f"who are you? {_pending()} iam NAME"
+    return f"your name? {_pending()} iam NAME"
 
 
 AllOpt = Annotated[bool, typer.Option("--all", help="Every item, not the 5 newest of each group.")]
@@ -251,10 +252,12 @@ def _ask_name() -> None:
         return
     for _ in range(3):
         name = " ".join(typer.prompt(ASK, default="", show_default=False).split())
-        if not name or pending_service.looks_like_a_name(name):
+        refusal = pending_service.name_refusal(name)
+        if refusal is None:
             pending_service.set_person(name)
             return
-        typer.echo(f'"{_fit(name, 60)}" {NOT_A_NAME}. Your first name, or Enter.')
+        said = NOT_A_NAME if refusal == "command" else TOO_LONG
+        typer.echo(f'"{_fit(name, 60)}" {said}. Your first name, or Enter.')
     pending_service.set_person("")  # asked enough: kept as skipped, and not asked again
 
 
@@ -387,7 +390,9 @@ def iam_name(
 ) -> None:
     """Keep who you are on this laptop: notes that name you wait for you."""
     _a_person_writes("iam")
-    if not pending_service.looks_like_a_name(name):
-        fail(f'"{_fit(" ".join(name.split()), 60)}" {NOT_A_NAME}', error="not_a_name")
+    refusal = pending_service.name_refusal(name)
+    if refusal is not None:
+        said = TOO_LONG if refusal == "long" else NOT_A_NAME
+        fail(f'"{_fit(" ".join(name.split()), 60)}" {said}', error="not_a_name")
     kept = pending_service.set_person(name.strip())
     typer.echo(f"✓ on this laptop you are {kept}" if kept else "✓ no name is kept")

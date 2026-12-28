@@ -39,7 +39,6 @@ import logging
 import re
 import sys
 import threading
-import unicodedata
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -790,49 +789,43 @@ NAME_LETTERS = 40
 NAME_WORDS = 4
 """The most words a name has."""
 
-_NAME_JOINERS = ".'\u2019-\u200c\u30fb"
-"""What may stand between two letters of one word of a name: "K.", "O'Neil", "Anne-Marie",
-the zero-width non-joiner of some Persian names, the katakana middle dot of a Japanese one."""
-
-_COMMAND_WORDS = frozenset(
+_COMMAND_FIRST_WORDS = frozenset(
     {"rlx", "rlxtry", "asq", "aisquare", "git", "sudo", "cd", "rm", "mkdir", "export",
-     "unset", "python", "uv"}
+     "unset", "python", "uv", "pending", "close", "show", "iam"}
 )  # fmt: skip
-"""A program's or the shell's command: a name that starts with one is a command line pasted
-by mistake. Only the first word counts, so "Mine", "Jo Git" and "Ana Close" are names."""
+"""A first word that makes a pasted command line: ours, git's or the shell's. Only the first
+word counts, so "Mine", "Jo Git" and "Ana Close" are names."""
+
+_COMMAND_SIGNS = frozenset("/\\~$|&;<>=`")
+"""A sign of a command line anywhere in the text: a path, a home, a variable, a pipe, a
+redirect, an assignment, a backtick."""
+
+NameRefusal = Literal["command", "long"]
+
+
+def name_refusal(text: str) -> NameRefusal | None:
+    """Why ``text`` is no name, or ``None``: it is one. The rule only refuses a pasted command
+    line, and does not judge what a name is (every script, marks, joiners, an apostrophe, a
+    hyphen, a middle dot, a digit or an underscore are taken). ``"command"``: the first word
+    is a command (:data:`_COMMAND_FIRST_WORDS`), or the text holds a sign of a command line
+    (:data:`_COMMAND_SIGNS`, or a word that starts with ``-``). ``"long"``: more than
+    :data:`NAME_WORDS` words or :data:`NAME_LETTERS` letters."""
+    words = " ".join(text.split())
+    if not words:
+        return None
+    tokens = words.split(" ")
+    if tokens[0].lower() in _COMMAND_FIRST_WORDS:
+        return "command"
+    if any(sign in words for sign in _COMMAND_SIGNS) or any(t.startswith("-") for t in tokens):
+        return "command"
+    if len(tokens) > NAME_WORDS or len(words) > NAME_LETTERS:
+        return "long"
+    return None
 
 
 def looks_like_a_name(text: str) -> bool:
-    """Whether ``text`` can be the person's name: up to :data:`NAME_WORDS` words, at most
-    :data:`NAME_LETTERS`, whose first word is not a command (:data:`_COMMAND_WORDS`: "rlx
-    pending" is no name).
-
-    A word starts with a letter and holds letters and marks (Unicode's ``L`` and ``M``
-    classes: a script that writes its vowels as marks, as Devanagari, Thai and Tamil do, or a
-    Latin name typed with a separate accent mark), with one of :data:`_NAME_JOINERS` at a
-    time between them. So a flag (``--all``), a path, ``cd ..``, a digit and ``_`` are no
-    name."""
-    words = " ".join(text.split())
-    if not words or len(words) > NAME_LETTERS:
-        return False
-    tokens = words.split(" ")
-    if len(tokens) > NAME_WORDS:
-        return False
-    for token in tokens:
-        if not unicodedata.category(token[0]).startswith("L"):
-            return False
-        joined = False
-        for letter in token:
-            if letter in _NAME_JOINERS:
-                if joined:
-                    return False
-                joined = True
-            elif unicodedata.category(letter)[0] in "LM":
-                joined = False
-            else:
-                return False
-    first = re.split(f"[{re.escape(_NAME_JOINERS)}]", tokens[0])[0]
-    return first.lower() not in _COMMAND_WORDS
+    """Whether ``text`` is a name to keep (:func:`name_refusal` finds nothing against it)."""
+    return bool(" ".join(text.split())) and name_refusal(text) is None
 
 
 def get_person() -> str | None:

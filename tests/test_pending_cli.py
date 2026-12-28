@@ -274,7 +274,7 @@ def test_iam_keeps_the_name_and_the_question_is_asked_once(
     _line(shop, "Mira must say yes to the new prices first.", kind="note")
     _line(shop, "Tomas must check the tax rule.", kind="note")
     head = _run().stdout.split("\n")[0]
-    assert "who are you? rlx pending iam NAME" in head
+    assert "your name? rlx pending iam NAME" in head
     monkeypatch.setattr(pending_cli, "_interactive", lambda: True)
     monkeypatch.setattr(pending_cli, "_in_agent_session", lambda: False)
     asked = _run("--notes", input="Mira\n")
@@ -457,60 +457,96 @@ def test_a_look_whose_dialogs_were_not_read_says_so_and_not_that_nothing_waits(
     assert _json()["dialogs_read"] is True
 
 
-def test_the_name_question_refuses_what_is_not_a_name(
+def test_the_name_question_refuses_a_command_line_and_takes_every_name(
     tmp_path: Path, dialogs: Dialogs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The rule refuses what makes a pasted command line and takes everything else: it does
+    not judge what a name is (the manager, 18:20). Made-up names."""
     shop = _project(tmp_path, "shop")
     _line(shop, "Mira must say yes to the new prices first.", kind="note")
     monkeypatch.setattr(pending_cli, "_interactive", lambda: True)
     monkeypatch.setattr(pending_cli, "_in_agent_session", lambda: False)
     asked = _run("--notes", input="rlxtry pending --all\nMira\n")
-    assert '"rlxtry pending --all" does not look like a name' in asked.stdout, asked.stdout
-    assert "letters only, up to four words" in asked.stdout
+    assert '"rlxtry pending --all" looks like a command, not a name' in asked.stdout, asked.stdout
     assert pending.get_person() == "Mira"
-    for not_a_name in (
-        "rlx pending",
-        "export RLX_HOME=~/x",
-        "42",
-        "a/b",
-        "x" * 41,
+    commands = (
+        "rlx pending close 2",
+        "pending close 2",
         "rm -rf ~/x",
         "cd ..",
-        "rlx pending close 2",
-        "docs/mira",
-        "Mira --all",
-        "tomas42",
-        "mira_s",
-        "Mira--Lou",
-        "Mira -all",
         "git status",
-        "cd ~/work",
-    ):
-        refused = _run("iam", not_a_name)
-        assert refused.exit_code != 0, not_a_name
-        assert f'"{not_a_name}" does not look like a name' in refused.output, refused.output
-        assert "letters only, up to four words" in refused.output, refused.output
+        "docs/mira",
+        "export A=1",
+        "sudo reboot",
+        "Mira -all",
+        "show 4",
+        "iam Mira",
+        "a\\b",
+        "echo $HOME",
+        "ls | head",
+        "Mira & Tomas",
+        "x; y",
+        "a > b",
+        "`id`",
+    )
+    for command in commands:
+        refused = _run("iam", command)
+        assert refused.exit_code != 0, command
+        assert f'"{command}" looks like a command, not a name' in refused.output, refused.output
+    for too_long in ("Ana Bea Cora Dora Eva", "x" * (pending.NAME_LETTERS + 1)):
+        refused = _run("iam", too_long)
+        assert refused.exit_code != 0 and "up to four words and 40 letters" in refused.output
+    assert not pending.looks_like_a_name("--notes"), "a flag never reaches iam as text"
     assert pending.get_person() == "Mira"
-    for not_a_name in ("--notes", "-all", "rlx", "sudo rm x", "python script"):
-        assert not pending.looks_like_a_name(not_a_name), not_a_name  # a flag never reaches iam
     names = (
-        "Mira K.",
-        "Anne-Marie",
-        "O'Neil",
-        "José",
-        "\u092e\u0940\u0930\u093e",  # a Devanagari name: its vowel signs are marks
-        "\u0e27\u0e34\u0e44\u0e25",  # a Thai name, with a vowel mark above
-        "\u0b95\u0bb5\u0bbf\u0ba4\u0bbe",  # a Tamil name, with vowel signs
-        "Jose\u0301",  # a Latin name typed with a separate accent mark
-        "Mine",  # a first name, though "mine" is a word of this command
+        "Mine",
         "Jo Git",
         "Ana Close",
-        "\u0645\u062d\u0645\u062f\u200c\u0631\u0636\u0627",  # a Persian name with a non-joiner
-        "\u30de\u30ea\u30fb\u30eb\u30a4",  # a Japanese name with the middle dot
+        "Ana Show",
+        "Ivo Pending",
+        "Cat",
+        "Ed",
+        "Sue",
+        "O'Neil",
+        "Jean-Luc",
+        "\u00c5sa",
+        "Gal\u00b7la",
+        "tomas42",
+        "mira_s",
+        "Mira K.",
+        "Jose\u0301",  # a Latin name typed with a separate accent mark
+        "\u092e\u0940\u0930\u093e",  # Devanagari
+        "\u0e27\u0e34\u0e44\u0e25",  # Thai
+        "\u0b95\u0bb5\u0bbf\u0ba4\u0bbe",  # Tamil
+        "\uc218\ubbfc",  # Korean
+        "\u0644\u064a\u0644\u0649",  # Arabic
+        "\u0645\u062d\u0645\u062f\u200c\u0631\u0636\u0627",  # Persian, with a non-joiner
+        "\u30de\u30ea\u30fb\u30eb\u30a4",  # Japanese, with the middle dot
     )
     for name in names:
         assert _run("iam", name).exit_code == 0, name
         assert pending.get_person() == name
+    cleared = _run("iam", "")
+    assert cleared.exit_code == 0 and "no name is kept" in cleared.output
+    assert pending.get_person() == ""
+
+
+@pytest.mark.parametrize("program", ["rlx", "asq", "aisquare", "rlxtry"])
+def test_the_head_row_fits_80_columns_with_no_name_for_every_name_of_the_program(
+    program: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.core import program as prog_module
+
+    def word() -> str:
+        return program
+
+    word.cache_clear = lambda: None  # type: ignore[attr-defined]  # the suite clears the real one
+    monkeypatch.setattr(prog_module, "word", word)
+    now = datetime(2026, 3, 4, 12, 0, tzinfo=UTC)
+    read = pending.PendingRead(items=(), ended=(), seq=1, first_open=now, person=None)
+    head = pending_cli.screen(read, now, every=False, width=80).split("\n")[0]
+    assert len(head) <= 80 and "…" not in head, head
+    assert head.endswith(f"{program} pending iam NAME"), head
 
 
 def test_the_line_under_the_counts_is_said_only_when_they_hold_no_dialog() -> None:
