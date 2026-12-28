@@ -74,9 +74,11 @@ def sign_in_with_token(api_url: str, token: str) -> iam.Session:
     if not endpoints.userinfo:
         raise iam.IamError(
             "invalid_token",
-            f"{endpoints.issuer} cannot say whose token this is, so it was not stored. "
-            f"Sign in with {prog.word()} login, or give a program its token in "
-            f"{iam.TOKEN_ENV_VAR}.",
+            f"{endpoints.issuer} cannot say whose token this is, so it was not stored."
+            + prog.shell_advice(
+                f" Sign in with {prog.word()} login, or give a program its token in "
+                f"{iam.TOKEN_ENV_VAR}."
+            ),
         )
     try:
         claims = iam.fetch_userinfo(endpoints, token)
