@@ -581,3 +581,37 @@ def test_the_shell_door_names_the_commands() -> None:
         "rlx pending close N does.",
     ):
         assert words in said
+
+
+@pytest.mark.parametrize("width", [139, 140, 160])
+def test_the_marked_row_where_the_words_column_opens(width: int) -> None:
+    """From 140 columns the words of the marked row stand in a fourth column: the mark is the
+    same there, a > and one span of reverse over the list's cell alone; the words column holds
+    the marked question's words, not a mark of its own."""
+    _scene()
+    model = RailModel()
+    model.take(read_frame(LocalRailSource(), None, None))
+
+    rows = model.draw(width, 30)
+
+    marked = [
+        row
+        for row in rows
+        if row.plain.split("│")[1:2] and row.plain.split("│")[1].startswith(" >")
+    ]
+    assert len(marked) == 1, "one marked row, its > there without colour"
+    row = marked[0]
+    cells = row.plain.split("│")
+    start = len(cells[0]) + 2  # the studio's cell and " │ "
+    end = start + len(cells[1]) - 2  # the list's cell, without its two spaces
+    reversed_ = [(s.start, s.end) for s in row.spans if "reverse" in str(s.style)]
+    assert reversed_ == [(start, end)], f"the reverse covers the list's cell alone: {reversed_}"
+    if width >= 140:
+        # The words column says by itself which row it is of: its first row starts with the
+        # marked row's own mark and first words.
+        first = rows[2].plain.split("│")[3].strip()
+        own = cells[1].strip().removeprefix(">")
+        assert first.split()[:4] == own.split()[:4], (first, own)
+        assert first.startswith("◆ Which of the two basket designs")
+    else:
+        assert all(r.plain.count("│") <= 2 for r in rows), "no words column below 140"
