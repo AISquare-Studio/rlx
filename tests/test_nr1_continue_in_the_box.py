@@ -67,6 +67,11 @@ def _waiting_coder(
     tmux.set_command(agent.pane_id, "claude")
     tmux.typed.clear()
     assert agent.session_id is not None
+    # The failure must be newer than what the spawn and the session just stamped with the real
+    # clock: on a slow runner the setup above takes longer than the fixture's step ahead, and
+    # the tick then sees no failure to wait on. So the hooks' clock is at least as far ahead
+    # of the real one here as the fixture meant it to be.
+    when[0] = max(when[0], datetime.now(UTC) + timedelta(seconds=2))
     team_service.hook_stop_failure(
         agent.session_id,
         error="server_error",
