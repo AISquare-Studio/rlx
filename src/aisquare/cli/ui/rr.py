@@ -1,0 +1,757 @@
+"""The rail: ``rlx rr``, and F3 in rlx while ``[experimental] rr`` is on.
+
+One screen in three columns: the person's studios on the left, each with what waits there (◆
+for you, ◇ for the team); the open studio's list in the middle, what waits for you on top and
+then its posts by their newest line; and the time of each row. From 140 columns a fourth column
+shows the words of the marked row; narrower, Enter shows them in the list's place.
+
+**What I read stands still.** A new line changes the numbers at once, the studios' and the top
+row's, and nothing in the list: the bar at its top counts what came in (``3 new``), and ``n``
+lets it in. Another studio with news says so with ``+``.
+
+Every row is drawn here, as text, by :meth:`RailModel.draw`: each one exactly as wide as the
+window, at every size, with the marked row's ``>`` there without colour. The screen around it
+(:class:`RailScreen`) only passes keys on and reads the source on a thread, every second; a
+read that fails keeps the rows and says since when.
+
+The rail reads, and writes nothing. It is a modal screen: under it the keys of rlx do nothing,
+so ``x``, ``R`` or ``+`` there can never stop an agent or open a page.
+"""
+
+from __future__ import annotations
+
+import re
+import textwrap
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, ClassVar, NamedTuple
+
+from rich.cells import cell_len, set_cell_size
+from rich.text import Text
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.screen import ModalScreen
+from textual.widget import Widget
+from textual.worker import Worker, WorkerState
+
+from aisquare.services.rr_source import ME, TEAM, Need, Post, Posts, RailSource, Studio
+
+READ_SECONDS = 1.0
+"""How often the rail reads its source."""
+
+MIN_WIDTH, MIN_HEIGHT = 40, 10
+WORDS_FROM = 140
+"""From this width the words of the marked row stand in a column of their own."""
+
+TIME = 5
+RULE = "─"
+KEYS = "1-9 studio · ↑↓ row · Enter its words · m t next · n new · ? keys · Esc back · q {q}"
+SHORT_KEYS = "1-9 studio · ↑↓ · Enter words · m t next · n new · ? · Esc back · q {q}"
+TINY_KEYS = "1-9 · ↑↓ · Enter · m t · n · ? · q {q}"
+
+HELP = (
+    "The rail: what waits for you, and the posts.",
+    "",
+    "1-9      open that studio",
+    "↑ ↓      move the mark; PgUp PgDn a page",
+    "Enter    the words of the marked row",
+    "m        the next question for you",
+    "t        the next question for the team",
+    "n        let the new lines in",
+    "r        read again now",
+    "Esc      back",
+    "",
+    "◆ waits for you, ◇ for the team, + news.",
+    "A new line changes the numbers at once;",
+    "the list waits for n.",
+)
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def fit(text: str, width: int) -> str:
+    """``text`` as exactly ``width`` cells: cut with ``…`` when it is longer, padded when it is
+    shorter. Control characters become spaces: a line from a board never moves the cursor."""
+    if width <= 0:
+        return ""
+    clean = _CONTROL.sub(" ", text)
+    if cell_len(clean) <= width:
+        return set_cell_size(clean, width)
+    return set_cell_size(clean, width - 1) + "…"
+
+
+def apart(left: str, right: str, width: int) -> str:
+    """``left`` and ``right`` on one row of ``width`` cells, ``right`` at its end; ``left`` is
+    cut first."""
+    room = width - cell_len(right) - 1
+    if room < 8:
+        return fit(left, width)
+    return fit(left, room) + " " + right
+
+
+def when(moment: datetime | None, now: datetime) -> str:
+    """A row's time in five cells: the hour today, the day this week, else the date."""
+    if moment is None:
+        return ""
+    local, today = moment.astimezone(), now.astimezone()
+    if local.date() == today.date():
+        return local.strftime("%H:%M")
+    if today - local < timedelta(days=6):
+        return local.strftime("%a")
+    return local.strftime("%m-%d")
+
+
+class RailFrame(NamedTuple):
+    """One read of the source, handed to the screen's thread whole."""
+
+    studios: list[Studio]
+    needs: list[Need]
+    posts: dict[str, Posts]
+    store: str
+    asked: tuple[str | None, int | None]
+    """The open studio and the position the read counted new lines after."""
+    new: int
+    """How many lines came in after that position."""
+    at: datetime
+
+
+def read_frame(source: RailSource, open_id: str | None, since: int | None) -> RailFrame:
+    """Read everything the screen shows, off its thread."""
+    studios = source.studios()
+    needs = source.needs()
+    posts = {studio.id: source.posts(studio.id) for studio in studios}
+    looked = open_id or (studios[0].id if studios else None)
+    store, new = "", 0
+    if looked is not None:
+        store = source.changes(looked, None).store
+        if since is not None:
+            new = source.changes(looked, (store, since)).lines
+    return RailFrame(studios, needs, posts, store, (open_id, since), new, datetime.now(UTC))
+
+
+@dataclass
+class _Shown:
+    """The open studio's list as it was let in."""
+
+    studio_id: str
+    needs: list[Need]
+    posts: Posts
+    seq: int
+
+
+class _Row(NamedTuple):
+    key: str | None
+    text: str
+    style: str
+    time: str
+
+
+_NO_POSTS = Posts([], 0, "", None)
+
+
+@dataclass
+class RailModel:
+    """What the rail shows, and the person's place in it. Pure: no Textual, no store."""
+
+    standalone: bool = True
+    """``rlx rr`` (``q`` quits) or F3 in rlx (``q`` goes back)."""
+    studios: list[Studio] = field(default_factory=list)
+    needs: list[Need] = field(default_factory=list)
+    posts: dict[str, Posts] = field(default_factory=dict)
+    store: str = ""
+    open_id: str | None = None
+    shown: _Shown | None = None
+    new: int = 0
+    seen: dict[str, int] = field(default_factory=dict)
+    mark: str | None = None
+    top: int = 0
+    older_open: bool = False
+    words_open: bool = False
+    help_open: bool = False
+    read_at: datetime | None = None
+    failed_at: datetime | None = None
+
+    # --- what the source said --------------------------------------------------------------
+
+    def take(self, frame: RailFrame) -> None:
+        """A read landed: the numbers change at once, the list waits behind the bar."""
+        self.studios, self.needs, self.posts = frame.studios, frame.needs, frame.posts
+        self.store, self.read_at, self.failed_at = frame.store, frame.at, None
+        for studio in frame.studios:
+            self.seen.setdefault(studio.id, studio.seq)
+        ids = [studio.id for studio in frame.studios]
+        if self.open_id not in ids:
+            self.open_id = ids[0] if ids else None
+            self.let_in()
+            return
+        if frame.asked == (self.open_id, self.since):
+            self.new = frame.new
+
+    def failed(self, at: datetime) -> None:
+        """A read failed: the rows stay, and the top row says since when."""
+        if self.failed_at is None:
+            self.failed_at = at
+
+    @property
+    def since(self) -> int | None:
+        """The position the open studio's list was let in at."""
+        return None if self.shown is None else self.shown.seq
+
+    def let_in(self) -> None:
+        """``n``: the open studio's list as it is now; the bar goes back to nothing."""
+        studio = self.studio(self.open_id)
+        if studio is None:
+            self.shown = None
+            return
+        self.shown = _Shown(
+            studio.id,
+            [n for n in self.needs if n.studio_id == studio.id],
+            self.posts.get(studio.id, _NO_POSTS),
+            studio.seq,
+        )
+        self.new = 0
+        self.seen[studio.id] = studio.seq
+        if self.mark is not None and self.mark not in self._keys():
+            self.mark = None
+
+    def studio(self, studio_id: str | None) -> Studio | None:
+        return next((s for s in self.studios if s.id == studio_id), None)
+
+    # --- the person's keys -----------------------------------------------------------------
+
+    def open_studio(self, index: int) -> bool:
+        if not 0 <= index < len(self.studios):
+            return False
+        self.open_id = self.studios[index].id
+        self.mark, self.top = None, 0
+        self.words_open = self.help_open = self.older_open = False
+        self.let_in()
+        return True
+
+    def move(self, step: int) -> None:
+        keys = self._keys()
+        if not keys:
+            return
+        if self.mark not in keys:
+            self.mark = keys[0] if step > 0 else keys[-1]
+            return
+        at = keys.index(self.mark) + step
+        self.mark = keys[max(0, min(len(keys) - 1, at))]
+
+    def next_need(self, group: str) -> bool:
+        """``m`` and ``t``: the next question for you, or for the team, after the marked one;
+        in this studio first, then in the next studio that has one."""
+        order = {studio.id: i for i, studio in enumerate(self.studios)}
+        waiting = sorted(
+            (n for n in self.needs if n.group == group and not n.older and n.studio_id in order),
+            key=lambda n: (order[n.studio_id], n.at, n.seq),
+        )
+        if not waiting:
+            return False
+        ids = [f"need:{n.comment_id}" for n in waiting]
+        if self.mark in ids:
+            target = waiting[(ids.index(self.mark) + 1) % len(waiting)]
+        else:
+            here = order.get(self.open_id or "", 0)
+            target = next((n for n in waiting if order[n.studio_id] >= here), waiting[0])
+        if target.studio_id != self.open_id:
+            self.open_id = target.studio_id
+            self.top = 0
+            self.words_open = self.older_open = False
+        if f"need:{target.comment_id}" not in self._keys():
+            self.let_in()
+        self.help_open = False
+        self.mark = f"need:{target.comment_id}"
+        return True
+
+    def enter(self, wide: bool) -> None:
+        if self.mark == "older":
+            self.older_open = not self.older_open
+        elif not wide and self.mark is not None:
+            self.words_open = not self.words_open
+
+    def back(self) -> bool:
+        """Esc: close what is open; ``False`` when nothing was, and the rail itself goes."""
+        if self.help_open or self.words_open:
+            self.help_open = self.words_open = False
+            return True
+        if self.older_open:
+            self.older_open = False
+            if self.mark is not None and self.mark not in self._keys():
+                self.mark = "older"
+            return True
+        return False
+
+    # --- the rows ----------------------------------------------------------------------------
+
+    def _mine(self) -> tuple[list[Need], list[Need], list[Need]]:
+        needs = self.shown.needs if self.shown else []
+        return (
+            [n for n in needs if n.group == ME and not n.older],
+            [n for n in needs if n.group == TEAM and not n.older],
+            [n for n in needs if n.older],
+        )
+
+    def _keys(self) -> list[str]:
+        return [row.key for row in self._list_rows(80, datetime.now(UTC)) if row.key is not None]
+
+    def _need_rows(self, need: Need, width: int, now: datetime) -> list[_Row]:
+        key = f"need:{need.comment_id}"
+        marked = key == self.mark
+        glyph = "◆" if need.group == ME else "◇"
+        post = self._post_title(need.post_id)
+        about = f"   {need.by}" + (f" · in {post}" if post else "")
+        if need.group == ME and width > 60:
+            about += " · your answer ends it"
+        rows = [
+            _Row(key, (">" if marked else " ") + glyph + " " + need.line, "", when(need.at, now)),
+            _Row(key, about, "dim", ""),
+        ]
+        if marked:
+            to = f" --to {need.by}" if need.by != "you" else ""
+            rows.append(_Row(key, f'   to answer: rlx note "…"{to}', "", ""))
+        return rows
+
+    def _post_title(self, post_id: str | None) -> str:
+        if post_id is None or self.shown is None:
+            return ""
+        return next((p.title for p in self.shown.posts.posts if p.id == post_id), "")
+
+    def _list_rows(self, width: int, now: datetime) -> list[_Row]:
+        """The open studio's list below its bar, every row of it."""
+        if self.shown is None:
+            return [_Row(None, "Reading the boards on this laptop…", "dim", "")]
+        mine, team, older = self._mine()
+        rows: list[_Row] = []
+        if mine:
+            rows.append(
+                _Row(None, apart(f"WAITS FOR YOU HERE  {len(mine)}", "m next", width), "bold", "")
+            )
+            for need in mine:
+                rows += self._need_rows(need, width, now)
+        if team:
+            rows.append(
+                _Row(None, apart(f"FOR THE TEAM HERE  {len(team)}", "t next", width), "bold", "")
+            )
+            for need in team:
+                rows += self._need_rows(need, width, now)
+        if older:
+            fold = "Enter folds them" if self.older_open else "Enter shows them"
+            rows.append(
+                _Row(
+                    "older",
+                    (">" if self.mark == "older" else " ") + f"  older: {len(older)} · {fold}",
+                    "dim",
+                    "",
+                )
+            )
+            if self.older_open:
+                for need in older:
+                    rows += self._need_rows(need, width, now)
+        if not (mine or team or older):
+            rows.append(_Row(None, "   Nothing waits for you here.", "dim", ""))
+        rows.append(_Row(None, RULE * width, "dim", RULE * TIME))
+        posts = self.shown.posts
+        for post in posts.posts:
+            rows += self._post_rows(post, now)
+        if not posts.posts:
+            rows.append(_Row(None, "   No post yet: a post is a task of this board.", "dim", ""))
+        if posts.unplaced:
+            key = "unplaced"
+            mark = ">" if self.mark == key else " "
+            rows.append(_Row(None, "", "", ""))
+            rows.append(
+                _Row(
+                    key,
+                    f"{mark}  In no post yet: {posts.unplaced} lines",
+                    "",
+                    when(posts.last_unplaced_at, now),
+                )
+            )
+            rows.append(_Row(key, f"   {posts.last_unplaced}", "dim", ""))
+        return rows
+
+    def _post_rows(self, post: Post, now: datetime) -> list[_Row]:
+        key = f"post:{post.id}"
+        mark = ">" if key == self.mark else " "
+        return [
+            _Row(key, f"{mark}  {post.title}", "", when(post.last_activity_at, now)),
+            _Row(key, f"   {post.last}" if post.last else "   no line yet", "dim", ""),
+        ]
+
+    def _words(self, now: datetime) -> list[str]:
+        """The words of the marked row, for the fourth column or for Enter."""
+        if self.help_open:
+            return list(HELP)
+        mark, shown = self.mark, self.shown
+        if mark is None or shown is None:
+            studio = self.studio(self.open_id)
+            if studio is None:
+                return []
+            return [
+                studio.name,
+                "",
+                f"◆ {studio.counts.me} for you · ◇ {studio.counts.team} for the team",
+                f"older: {studio.counts.older}",
+                "",
+                "↑ ↓ mark a row, and its words stand here.",
+            ]
+        if mark.startswith("need:"):
+            need = next((n for n in shown.needs if f"need:{n.comment_id}" == mark), None)
+            if need is None:
+                return []
+            post = self._post_title(need.post_id)
+            to = f" --to {need.by}" if need.by != "you" else ""
+            return [
+                ("◆ " if need.group == ME else "◇ ") + need.words,
+                "",
+                f"{need.by} · {when(need.at, now).strip()}" + (f" · in {post}" if post else ""),
+                "Your answer ends it." if need.group == ME else "Somebody of the team answers it.",
+                "",
+                "To answer, in the folder of the project:",
+                f'rlx note "…"{to}',
+                f"then: rlx pending close {need.seq}",
+            ]
+        if mark.startswith("post:"):
+            post_ = next((p for p in shown.posts.posts if f"post:{p.id}" == mark), None)
+            if post_ is None:
+                return []
+            return [post_.title, "", f"{post_.comments} lines", "", post_.last or "no line yet"]
+        if mark == "unplaced":
+            return [f"In no post yet: {shown.posts.unplaced} lines", "", shown.posts.last_unplaced]
+        return []
+
+    # --- the screen ------------------------------------------------------------------------
+
+    def draw(self, width: int, height: int, *, mark_style: str = "bold") -> list[Text]:
+        """Every row of the screen, each exactly ``width`` cells, ``height`` of them."""
+        now = datetime.now(UTC)
+        if width < MIN_WIDTH or height < MIN_HEIGHT:
+            said = _wrap(
+                [f"The rail needs a window of {MIN_WIDTH} by {MIN_HEIGHT} at least."], width
+            )
+            return [Text(fit(line, width)) for line in (said + [""] * height)[:height]]
+        wide = width >= WORDS_FROM
+        widths = _widths(width)
+        body = height - 4
+        studio_cells = self._studio_cells(widths[0], body)
+        list_cells, time_cells = self._list_cells(widths[1], body, now, wide)
+        columns: list[list[tuple[str, str]]] = [studio_cells, list_cells]
+        if len(widths) > 2:
+            columns.append([(fit(t, TIME), "dim") for t in time_cells])
+        if wide:
+            words = _wrap(self._words(now), widths[3])
+            columns.append([(fit(w, widths[3]), "") for w in (words + [""] * body)[:body]])
+        rows = [self._top_row(width, mark_style), self._rule(widths, "┬")]
+        for i in range(body):
+            row = Text()
+            for c, column in enumerate(columns):
+                if c:
+                    row.append(" │ ", style="dim")
+                text, style = column[i]
+                row.append(text, style=style)
+            row.highlight_regex("◆", mark_style)
+            rows.append(row)
+        rows.append(self._rule(widths, "┴"))
+        q = "quit" if self.standalone else "back"
+        keys = next(
+            (
+                k.format(q=q)
+                for k in (KEYS, SHORT_KEYS, TINY_KEYS)
+                if cell_len(k.format(q=q)) <= width
+            ),
+            TINY_KEYS.format(q=q),
+        )
+        rows.append(Text(fit(keys, width), style="dim"))
+        return rows
+
+    def _top_row(self, width: int, mark_style: str) -> Text:
+        studio = self.studio(self.open_id)
+        left = "rlx / rr" + (f" / {studio.name}" if studio else "")
+        if self.failed_at is not None:
+            since = when(self.read_at, self.failed_at) if self.read_at else "the start"
+            failed = when(self.failed_at, self.failed_at)
+            right = f"read failed at {failed}: the rows are of {since} · r"
+        elif self.read_at is None:
+            right = "reading the boards…"
+        else:
+            me = sum(n.group == ME and not n.older for n in self.needs)
+            team = sum(n.group == TEAM and not n.older for n in self.needs)
+            right = f"m ◆{me} for you    t ◇{team} for the team"
+            if cell_len(left) + cell_len(right) + 1 > width:
+                right = f"◆{me} ◇{team}"
+        row = Text(apart(left, right, width))
+        row.stylize("bold", 0, cell_len(left))
+        row.highlight_regex("◆", mark_style)
+        if self.failed_at is not None:
+            row.highlight_regex("read failed.*", "bold red")
+        return row
+
+    @staticmethod
+    def _rule(widths: Sequence[int], joint: str) -> Text:
+        last = len(widths) - 1
+        parts = [RULE * (w + (1 if i in (0, last) else 2)) for i, w in enumerate(widths)]
+        return Text(joint.join(parts), style="dim")
+
+    def _studio_cells(self, width: int, height: int) -> list[tuple[str, str]]:
+        index = next((i for i, s in enumerate(self.studios) if s.id == self.open_id), 0)
+        start = (
+            max(0, min(index - height + 1, len(self.studios) - height)) if index >= height else 0
+        )
+        cells = []
+        for i, studio in enumerate(self.studios[start : start + height], start):
+            here = studio.id == self.open_id
+            news = not here and studio.seq > self.seen.get(studio.id, studio.seq)
+            counts = studio.counts
+            marks = (
+                ("+" if news else "")
+                + (f"◆{counts.me}" if counts.me else "")
+                + (f"◇{counts.team}" if counts.team else "")
+            )
+            head = (">" if here else " ") + (str(i + 1) if i < 9 else " ") + " "
+            room = width - len(head) - (cell_len(marks) + 1 if marks else 0)
+            name = fit(studio.name, room).rstrip() if room > 0 else ""
+            line = head + name
+            cells.append(
+                (apart(line, marks, width) if marks else fit(line, width), "bold" if here else "")
+            )
+        return cells + [(fit("", width), "")] * (height - len(cells))
+
+    def _list_cells(
+        self, width: int, height: int, now: datetime, wide: bool
+    ) -> tuple[list[tuple[str, str]], list[str]]:
+        if self.new:
+            label = f" {self.new} new  n "
+            left = (width - cell_len(label)) // 2
+            bar = (RULE * left + label + RULE * (width - left - cell_len(label)), "bold")
+        else:
+            bar = (RULE * width, "dim")
+        cells, times = [bar], [RULE * TIME]
+        room = height - 1
+        if (self.words_open and not wide) or (self.help_open and not wide):
+            words = _wrap(self._words(now), width - 3)
+            for line in (words + [""] * room)[:room]:
+                cells.append((fit(("   " + line) if line else "", width), ""))
+                times.append("")
+            return cells, times
+        rows = self._list_rows(width, now)
+        marked = [i for i, row in enumerate(rows) if row.key is not None and row.key == self.mark]
+        if marked:
+            first, last = marked[0], marked[-1]
+            if first < self.top:
+                self.top = first
+            elif last >= self.top + room:
+                self.top = last - room + 1
+        self.top = max(0, min(self.top, max(0, len(rows) - room)))
+        for row in rows[self.top : self.top + room]:
+            style = (
+                "reverse"
+                if row.key is not None and row.key == self.mark and row.text.startswith(">")
+                else row.style
+            )
+            cells.append((fit(row.text, width), style))
+            times.append(row.time)
+        while len(cells) < height:
+            cells.append((fit("", width), ""))
+            times.append("")
+        return cells, times
+
+
+def _widths(width: int) -> list[int]:
+    """The columns' widths at ``width``: studios, list, time, and from :data:`WORDS_FROM` the
+    words. Each pair is apart by `` │ ``, so they add up to the window."""
+    if width >= WORDS_FROM:
+        left, words = 22, min(60, max(36, width - 116))
+        return [left, width - left - TIME - words - 9, TIME, words]
+    if width >= 60:
+        left = 17 if width < 100 else 20
+        return [left, width - left - TIME - 6, TIME]
+    return [12, width - 12 - 3]
+
+
+def _wrap(lines: Sequence[str], width: int) -> list[str]:
+    out: list[str] = []
+    for line in lines:
+        out += textwrap.wrap(line, max(8, width)) or [""]
+    return out
+
+
+# --- the Textual side ---------------------------------------------------------------------------
+
+
+class RailView(Widget):
+    """The rail's rows, drawn by its model at the size the screen gives it."""
+
+    DEFAULT_CSS = "RailView { width: 1fr; height: 1fr; }"
+
+    def __init__(self, model: RailModel) -> None:
+        super().__init__()
+        self.model = model
+
+    def lines(self) -> list[Text]:
+        from aisquare.cli.ui.theme import needs_you_style
+
+        return self.model.draw(
+            self.size.width, self.size.height, mark_style=needs_you_style(self.app)
+        )
+
+    def render(self) -> Text:
+        text = Text("\n").join(self.lines())
+        text.no_wrap = True
+        text.overflow = "crop"
+        return text
+
+
+class RailScreen(ModalScreen[None]):
+    """The rail over whatever was open: opaque, with keys of its own and none of rlx's."""
+
+    DEFAULT_CSS = "RailScreen { background: $background; }"
+    BINDINGS: ClassVar = [
+        *(Binding(str(i), f"studio({i - 1})", show=False) for i in range(1, 10)),
+        Binding("up", "move(-1)", show=False),
+        Binding("down", "move(1)", show=False),
+        Binding("pageup", "page(-1)", show=False),
+        Binding("pagedown", "page(1)", show=False),
+        Binding("enter", "enter", show=False),
+        Binding("m", "next_need('me')", show=False),
+        Binding("t", "next_need('team')", show=False),
+        Binding("n", "let_in", show=False),
+        Binding("r", "read", show=False),
+        Binding("question_mark", "help", show=False),
+        Binding("escape", "back", show=False),
+        Binding("q", "leave", show=False),
+    ]
+
+    def __init__(self, source: RailSource, model: RailModel) -> None:
+        super().__init__()
+        self.source = source
+        self.model = model
+        self._reading: Worker[RailFrame] | None = None
+
+    def compose(self) -> ComposeResult:
+        yield RailView(self.model)
+
+    def on_mount(self) -> None:
+        self.read()
+        self.set_interval(READ_SECONDS, self.read)
+
+    def read(self) -> None:
+        """Read the source on a thread, unless a read still runs."""
+        if self._reading is not None and not self._reading.is_finished:
+            return
+        open_id, since = self.model.open_id, self.model.since
+        self._reading = self.run_worker(
+            lambda: read_frame(self.source, open_id, since),
+            name="rr-read",
+            group="rr-read",
+            thread=True,
+            exit_on_error=False,
+        )
+
+    def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        if event.worker is not self._reading:
+            return
+        if event.state == WorkerState.SUCCESS and isinstance(event.worker.result, RailFrame):
+            self.model.take(event.worker.result)
+            self._redraw()
+        elif event.state == WorkerState.ERROR:
+            self.model.failed(datetime.now(UTC))
+            self._redraw()
+
+    def _redraw(self) -> None:
+        self.query_one(RailView).refresh()
+
+    @property
+    def _wide(self) -> bool:
+        return self.size.width >= WORDS_FROM
+
+    def action_studio(self, index: int) -> None:
+        if self.model.open_studio(index):
+            self._redraw()
+            self.read()
+
+    def action_move(self, step: int) -> None:
+        self.model.move(step)
+        self._redraw()
+
+    def action_page(self, step: int) -> None:
+        self.model.move(step * max(1, (self.size.height - 6) // 2))
+        self._redraw()
+
+    def action_enter(self) -> None:
+        self.model.enter(self._wide)
+        self._redraw()
+
+    def action_next_need(self, group: str) -> None:
+        if self.model.next_need(group):
+            self._redraw()
+
+    def action_let_in(self) -> None:
+        self.model.let_in()
+        self._redraw()
+        self.read()
+
+    def action_read(self) -> None:
+        self.read()
+
+    def action_help(self) -> None:
+        self.model.help_open = not self.model.help_open
+        self._redraw()
+
+    def action_back(self) -> None:
+        if self.model.back():
+            self._redraw()
+        elif not self.model.standalone:
+            self.dismiss()
+
+    def action_leave(self) -> None:
+        if self.model.standalone:
+            self.app.exit()
+        else:
+            self.dismiss()
+
+
+class RailApp(App[None]):
+    """``rlx rr``: the rail alone. It reads the store and nothing else: no fleet read, no
+    check for a release, no usage read, no Remote, no service, and no other process."""
+
+    ENABLE_COMMAND_PALETTE = False
+    TITLE = "rlx rr"
+
+    def __init__(self, source: RailSource | None = None) -> None:
+        super().__init__()
+        from aisquare.cli.ui.theme import register_themes
+
+        register_themes(self)
+        self.source: RailSource = source or _local_source()
+        self.model = RailModel(standalone=True)
+
+    def on_mount(self) -> None:
+        from aisquare.cli.ui.theme import restore_theme
+
+        restore_theme(self)
+        self.push_screen(RailScreen(self.source, self.model))
+
+
+def _local_source() -> RailSource:
+    from aisquare.services.rr_local import LocalRailSource
+
+    return LocalRailSource()
+
+
+def rail_screen(app: Any) -> RailScreen:
+    """The rail for F3 in rlx: one source and one model per app, so a second F3 opens the rail
+    where the first left it."""
+    source = getattr(app, "_rail_source", None)
+    if source is None:
+        source = app._rail_source = _local_source()
+    model = getattr(app, "_rail_model", None)
+    if model is None:
+        model = app._rail_model = RailModel(standalone=False)
+    return RailScreen(source, model)
+
+
+def run_rail() -> None:
+    """Run ``rlx rr`` until ``q``."""
+    RailApp().run()

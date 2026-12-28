@@ -47,6 +47,7 @@ from aisquare.cli import instances as instances_cli
 from aisquare.cli import metrics as metrics_cli
 from aisquare.cli import outcomes as outcomes_cli
 from aisquare.cli import power_saver as power_saver_cli
+from aisquare.cli import rr as rr_cli
 from aisquare.cli import share as share_cli
 from aisquare.cli import star as star_cli
 from aisquare.cli import tidy as tidy_cli
@@ -396,6 +397,8 @@ app.add_typer(power_saver_cli.app, name="power-saver")
 # Experimental, and off until turned on: not in the top-level --help (owner, 2026-11-17).
 # `rlx captain …` runs, and `rlx captain --help` prints, as before.
 app.add_typer(captain.app, name="captain", hidden=True)
+# The rail (0.10.7, experimental): `rlx rr` opens it, and its writers' commands live under it.
+app.add_typer(rr_cli.app, name="rr", hidden=True)
 app.command("ui")(fleet.ui)
 app.command("instances")(instances_cli.instances)
 app.command("tidy")(tidy_cli.tidy)

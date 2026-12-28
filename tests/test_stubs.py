@@ -43,6 +43,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("app-entry",),  # tests/test_app_entry.py; `open` opens the person's terminal
     ("captain", "serve"),
     ("captain",),
+    ("rr",),  # tests/test_ui_rr.py: the rail opens only in a terminal
     ("captain", "say"),
     ("captain", "chat"),
     ("captain", "voice"),

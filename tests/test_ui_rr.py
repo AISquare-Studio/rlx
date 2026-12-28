@@ -1,0 +1,329 @@
+"""The rail (``cli.ui.rr``): ``rlx rr`` alone, and F3 in rlx with ``[experimental] rr`` on.
+
+What the person sees is read off the drawn rows (``RailView.lines``), split at ``│`` as a
+terminal shows them: the studios left of the first, the list between the first and the second,
+the time after it. Made-up projects and people; each test's store is its own.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+import subprocess
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from rich.cells import cell_len
+from typer.testing import CliRunner
+
+from aisquare.cli.app import app as cli
+from aisquare.cli.ui import rr as rail
+from aisquare.cli.ui.app import FleetApp
+from aisquare.cli.ui.rr import RailApp, RailModel, RailScreen, RailView, read_frame
+from aisquare.services.rr_local import LocalRailSource
+from aisquare.services.rr_source import Changes, Need, Posts, RailSource, Studio
+from tests.rr_scenes import NOW, agent, line, project, task
+from tests.ui_workers import settle_page
+
+NAMES = ["shop", "billing", "design", "docs", "website", "reports", "ideas", "customer-portal-x"]
+LONG = "Start. " + "one two three four five six seven " * 29 + "End?"
+
+
+def _scene() -> dict[str, str]:
+    """Eight studios with questions for me and for the team, a post, and lines in no post."""
+    ids = {name: project(name) for name in NAMES}
+    shop, design = ids["shop"], ids["design"]
+    coder = agent(shop, "design-coder")
+    wish = task(shop, "A wish list")
+    line(
+        shop,
+        "Which of the two basket designs do you want?",
+        kind="question",
+        by=coder,
+        task_id=wish.id,
+        at=NOW - timedelta(minutes=50),
+    )
+    line(shop, LONG, kind="question", to="owner", by=coder, at=NOW - timedelta(minutes=40))
+    line(shop, "Who reads the price list?", kind="question", to="all", by=coder)
+    line(shop, "Two drafts are ready to look at.", by=coder, task_id=wish.id)
+    line(shop, "The night was quiet, two checks were red.", by=coder)
+    line(shop, "名前 and 🎉 and a tab\there", by=coder)
+    line(design, "May the old size table go?", kind="question", to="owner")
+    return ids
+
+
+def _cols(rows: list[str], k: int) -> list[str]:
+    return [row.split("│")[k] if row.count("│") > k else "" for row in rows]
+
+
+def _plain(app: Any) -> list[str]:
+    return [row.plain for row in app.screen.query_one(RailView).lines()]
+
+
+async def _until(pilot: Any, fact: Callable[[], bool], seconds: float = 8.0) -> None:
+    for _ in range(int(seconds / 0.05)):
+        if fact():
+            return
+        await pilot.pause(0.05)
+    assert fact(), "the fact never came"
+
+
+async def _read(pilot: Any) -> None:
+    """One read of the source, landed."""
+    screen = pilot.app.screen
+    assert isinstance(screen, RailScreen)
+    await _until(pilot, lambda: screen._reading is None or screen._reading.is_finished)
+    screen.read()
+    reading = screen._reading
+    await _until(pilot, lambda: reading is not None and reading.is_finished)
+    await pilot.pause()
+
+
+def _run(
+    size: tuple[int, int],
+    body: Callable[[Any], Awaitable[None]],
+    app: Callable[[], Any] = RailApp,
+) -> None:
+    async def run() -> None:
+        made = app()
+        async with made.run_test(size=size) as pilot:
+            if isinstance(made, FleetApp):
+                await settle_page(made)
+            else:
+                await _until(pilot, lambda: made.model.read_at is not None)
+                await pilot.pause()
+            await body(pilot)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", [(80, 24), (100, 30), (120, 30), (160, 45), (60, 16), (40, 10)])
+def test_every_row_is_as_wide_as_the_window(size: tuple[int, int]) -> None:
+    _scene()
+    model = RailModel()
+    model.take(read_frame(LocalRailSource(), None, None))
+    for _ in range(3):
+        model.next_need("me")
+        rows = model.draw(*size)
+        assert len(rows) == size[1]
+        assert [cell_len(row.plain) for row in rows] == [size[0]] * size[1]
+        assert not any("\t" in row.plain for row in rows)
+    model.enter(wide=False)
+    assert [cell_len(row.plain) for row in model.draw(*size)] == [size[0]] * size[1]
+
+
+def test_a_window_too_small_says_so() -> None:
+    rows = RailModel().draw(30, 8)
+    said = " ".join(row.plain.strip() for row in rows).strip()
+    assert said == "The rail needs a window of 40 by 10 at least."
+    assert [cell_len(row.plain) for row in rows] == [30] * 8
+
+
+class _Failing:
+    """A source that answers once, then fails every read."""
+
+    def __init__(self, real: RailSource) -> None:
+        self.real, self.calls, self.broken = real, 0, False
+
+    def _check(self) -> None:
+        if self.broken:
+            raise OSError("the store is locked")
+
+    def studios(self) -> list[Studio]:
+        self._check()
+        return self.real.studios()
+
+    def needs(self) -> list[Need]:
+        self._check()
+        return self.real.needs()
+
+    def posts(self, studio_id: str, limit: int = 200) -> Posts:
+        self._check()
+        return self.real.posts(studio_id, limit)
+
+    def changes(self, studio_id: str, since: tuple[str, int] | None) -> Changes:
+        self._check()
+        return self.real.changes(studio_id, since)
+
+
+def test_a_failed_read_keeps_the_rows_and_says_since_when() -> None:
+    _scene()
+    source = _Failing(LocalRailSource())
+
+    async def look(pilot: Any) -> None:
+        before = _plain(pilot.app)[1:]
+        source.broken = True
+        await _read(pilot)
+        rows = _plain(pilot.app)
+        assert "read failed at" in rows[0] and "the rows are of" in rows[0]
+        assert rows[1:] == before, "every row stays as it was"
+        source.broken = False
+        await _read(pilot)
+        assert "read failed" not in _plain(pilot.app)[0]
+
+    _run((100, 30), look, lambda: RailApp(source))
+
+
+def test_lines_in_no_post_are_counted_and_never_on_top() -> None:
+    _scene()
+
+    async def look(pilot: Any) -> None:
+        middle = [row.strip() for row in _cols(_plain(pilot.app), 1)]
+        post = next(i for i, row in enumerate(middle) if row.endswith("A wish list"))
+        unplaced = next(i for i, row in enumerate(middle) if row.startswith("In no post yet"))
+        assert middle[unplaced] == "In no post yet: 4 lines", "two questions and two lines"
+        assert unplaced > post, "below the posts, never above them"
+        assert middle[unplaced + 1] == "design-coder: 名前 and 🎉 and a tab here"
+
+    _run((100, 30), look)
+
+
+@pytest.mark.parametrize("size", [(100, 30), (160, 45)])
+def test_a_new_question_moves_nothing_until_n(size: tuple[int, int]) -> None:
+    ids = _scene()
+
+    async def look(pilot: Any) -> None:
+        await pilot.press("1", "m")
+        before = _plain(pilot.app)
+        line(ids["shop"], "Can the photos load later?", kind="question", to="owner")
+        line(ids["billing"], "A line in billing")
+        await _read(pilot)
+        rows = _plain(pilot.app)
+        assert _cols(rows, 1)[3:] == _cols(before, 1)[3:], "the list stands still"
+        assert "1 new" in _cols(rows, 1)[2]
+        assert "◆3 for you" in before[0] and "◆4 for you" in rows[0], "the numbers at once"
+        assert "+" in next(r for r in _cols(rows, 0) if "billing" in r)
+        assert not any("Can the photos" in row for row in rows)
+        await pilot.press("n")
+        rows = _plain(pilot.app)
+        assert any("Can the photos load later?" in row for row in _cols(rows, 1))
+        assert "new" not in _cols(rows, 1)[2]
+
+    _run(size, look)
+
+
+def test_the_marked_row_survives_a_refresh_and_a_resize() -> None:
+    _scene()
+
+    async def look(pilot: Any) -> None:
+        await pilot.press("1", "m", "m")
+        marked = [r for r in _cols(_plain(pilot.app), 1) if r.lstrip().startswith(">")]
+        assert len(marked) == 1 and "Start." in marked[0]
+        for size in ((100, 30), (160, 45), (80, 24)):
+            await _read(pilot)
+            await pilot.resize_terminal(*size)
+            await pilot.pause()
+            marked = [r for r in _cols(_plain(pilot.app), 1) if r.lstrip().startswith(">")]
+            assert len(marked) == 1 and "Start." in marked[0], size
+
+    _run((80, 24), look)
+
+
+def test_the_marked_row_shows_without_colour() -> None:
+    _scene()
+
+    async def look(pilot: Any) -> None:
+        await pilot.press("1", "down")
+        middle = _cols(_plain(pilot.app), 1)
+        marked = [row for row in middle if row.startswith(" >")]
+        assert len(marked) == 1, "the > alone says which row is marked"
+        assert "to answer: rlx note" in middle[middle.index(marked[0]) + 2]
+
+    _run((80, 24), look)
+
+
+def test_m_goes_to_the_next_question_for_you_then_to_the_next_studio() -> None:
+    _scene()
+    model = RailModel()
+    model.take(read_frame(LocalRailSource(), None, None))
+
+    seen = []
+    for _ in range(4):
+        model.next_need("me")
+        studio = model.studio(model.open_id)
+        need = next(n for n in model.needs if f"need:{n.comment_id}" == model.mark)
+        seen.append((studio.name if studio else "", need.line[:20]))
+
+    assert seen == [
+        ("shop", "Which of the two bas"),
+        ("shop", LONG[:20]),
+        ("design", "May the old size tab"),
+        ("shop", "Which of the two bas"),
+    ]
+    model.next_need("team")
+    assert model.mark is not None and "Who reads" in next(
+        n.line for n in model.needs if f"need:{n.comment_id}" == model.mark
+    )
+
+
+def test_the_rail_starts_no_check_no_usage_read_and_no_remote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``rlx rr`` runs the rail alone, not rlx: no process and no connection while it reads."""
+    _scene()
+    started: list[str] = []
+    monkeypatch.setattr("aisquare.cli.fleet.interactive_terminal", lambda: True)
+    monkeypatch.setattr(rail, "run_rail", lambda: started.append("rail"))
+    monkeypatch.setattr("aisquare.cli.ui.app.run_ui", lambda **_: started.append("rlx"))
+    assert CliRunner().invoke(cli, ["rr"]).exit_code == 0
+    assert started == ["rail"]
+
+    made: list[str] = []
+    real_popen, real_connect = subprocess.Popen.__init__, socket.socket.connect
+
+    def popen(self: Any, args: Any, *a: Any, **k: Any) -> None:
+        made.append(f"process {args!r}")
+        real_popen(self, args, *a, **k)
+
+    def connect(self: socket.socket, address: Any) -> None:
+        made.append(f"connection {address!r}")
+        real_connect(self, address)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", popen)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+
+    async def look(pilot: Any) -> None:
+        await _read(pilot)
+        await pilot.press("1", "m", "n", "r")
+        await _read(pilot)
+
+    _run((100, 30), look)
+    assert made == []
+
+
+def test_rr_without_a_terminal_says_so() -> None:
+    result = CliRunner().invoke(cli, ["rr"])
+    assert result.exit_code != 0
+    assert "the rail needs an interactive terminal" in result.output
+
+
+def test_q_ends_rlx_rr() -> None:
+    async def look(pilot: Any) -> None:
+        await pilot.press("q")
+        await pilot.pause()
+        assert not pilot.app.is_running
+
+    _scene()
+    _run((80, 24), look)
+
+
+def test_older_questions_stand_apart_and_enter_shows_them() -> None:
+    shop = project("shop")
+    line(
+        shop,
+        "Asked last week?",
+        kind="question",
+        to="owner",
+        at=datetime.now(UTC) - timedelta(days=6),
+    )
+    model = RailModel()
+    model.take(read_frame(LocalRailSource(), None, None))
+
+    rows = [row.plain for row in model.draw(100, 30)]
+    assert any("older: 1 · Enter shows them" in row for row in rows)
+    assert "◆0 for you" in rows[0]
+    model.move(1)
+    model.enter(wide=False)
+    assert any("Asked last week?" in row for row in (r.plain for r in model.draw(100, 30)))
