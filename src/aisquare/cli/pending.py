@@ -30,7 +30,7 @@ from aisquare.core.state import get_state
 from aisquare.services import pending as pending_service
 
 app = typer.Typer(
-    help="What waits for you on this laptop: questions, notes that name you, dialogs.",
+    help="What waits for you on this laptop: your questions and dialogs; --notes for notes.",
     no_args_is_help=False,
     invoke_without_command=True,
 )
@@ -48,7 +48,11 @@ HEADS: dict[pending_service.Group, str] = {
 }
 """Each group's head, in the order the screen prints them."""
 
-WAYS_OUT = "rlx pending show N · mine N: it waits for me · close N: done, or not for me"
+WAYS_OUT = "rlx pending show N · close N: done, or not for me"
+WAYS_OUT_NOTES = "rlx pending show N · mine N: it waits for me · close N: done, or not for me"
+NOTES_HINT = "Notes that name you: rlx pending --notes (older ones: --earlier)"
+"""The one row the look shows of the notes: where they are, with no number. On a real laptop
+almost none of them waits for the person, and their count is noise."""
 ASK = "Who are you on this laptop? Your first name (Enter skips)"
 NO_NAME = "who are you? rlx pending iam NAME"
 
@@ -75,6 +79,19 @@ def _in_agent_session() -> bool:
 def _a_person_looks() -> bool:
     """Only a person's look in a terminal may store the first look and ask the name."""
     return _interactive() and not _in_agent_session()
+
+
+def _a_person_writes(command: str) -> None:
+    """A write (close, mine, iam) is a person's act: from no terminal, or inside an agent's
+    session, it writes nothing and says why. No flag lets it through."""
+    if _a_person_looks():
+        return
+    where = "inside an agent's session" if _interactive() else "with no terminal"
+    fail(
+        f"nothing is written: rlx pending {command} is a person's act, and it ran {where}; "
+        "run it in a terminal",
+        error="not_a_person",
+    )
 
 
 def _width() -> int:
@@ -111,11 +128,11 @@ def _plural(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
-def _counts_row(read: pending_service.PendingRead) -> str:
+def _counts_row(read: pending_service.PendingRead, *, notes: bool) -> str:
     counts = read.counts()
+    said = f"{_plural(counts['not_sure'], 'note names', 'notes name')} you · " if notes else ""
     return (
-        f"{_plural(counts['now'], 'waits', 'wait')} for you now · "
-        f"{_plural(counts['not_sure'], 'note names', 'notes name')} you · "
+        f"{_plural(counts['now'], 'waits', 'wait')} for you now · {said}"
         f"{counts['older']} older · {len(read.items)} in all"
     )
 
@@ -124,15 +141,27 @@ def _older_head(read: pending_service.PendingRead) -> str:
     return f"OLDER: ASKED BEFORE {read.older_before.astimezone():%d %b, %H:%M}".upper()
 
 
-def screen(read: pending_service.PendingRead, now: datetime, *, every: bool, width: int) -> str:
-    """The list as a person reads it: the head, the counts, then each group, at most 23 rows."""
+def screen(
+    read: pending_service.PendingRead,
+    now: datetime,
+    *,
+    every: bool,
+    width: int,
+    notes: bool = False,
+) -> str:
+    """The list as a person reads it: the head, the counts, then NOW and OLDER, at most 23 rows;
+    with ``notes`` the notes that name the person between them."""
     who = f" · {read.person}" if read.person else f" · {NO_NAME}"
     rows = [_fit(f"What waits for you on this laptop · {now.astimezone():%H:%M}{who}", width)]
-    rows.append(_fit(_counts_row(read), width))
+    rows.append(_fit(_counts_row(read, notes=notes), width))
     if read.stale:
-        rows.append(_fit(f"Could not read the {', '.join(read.stale)} now.", width))
+        rows.append(
+            _fit(f"Could not read the {', '.join(read.stale)} in time: rlx ui shows them.", width)
+        )
     heads = {**HEADS, "older": _older_head(read)}
     for group in pending_service.GROUPS:
+        if group == "not_sure" and not notes:
+            continue
         items = [item for item in read.items if item.group == group]  # in the service's order
         shown = items if every else items[:SHOWN]
         more = len(items) - len(shown)
@@ -143,11 +172,13 @@ def screen(read: pending_service.PendingRead, now: datetime, *, every: bool, wid
             head = f"{head} · {len(items)}"
             if more:
                 head = f"{head} · {more} more: rlx pending --all"
-        if group == "not_sure":
-            rows.append("")  # one blank row, above the notes: 23 rows at most
+        if group != "now":
+            rows.append("")  # one blank row above each group after NOW: 23 rows at most
         rows.append(_fit(head, width))
         rows.extend(_row(item, now, width) for item in shown)
-    rows.append(_fit(WAYS_OUT, width))
+    if not notes:
+        rows.append(_fit(NOTES_HINT, width))
+    rows.append(_fit(WAYS_OUT_NOTES if notes else WAYS_OUT, width))
     return "\n".join(rows)
 
 
@@ -164,6 +195,9 @@ def _ask_name() -> None:
 def pending(
     ctx: typer.Context,
     every: AllOpt = False,
+    notes: Annotated[
+        bool, typer.Option("--notes", help="Also the notes of the last day that name you.")
+    ] = False,
     earlier: Annotated[
         bool,
         typer.Option(
@@ -172,14 +206,18 @@ def pending(
         ),
     ] = False,
 ) -> None:
-    """What waits for you on this laptop: questions, notes that name you, dialogs."""
+    """What waits for you on this laptop: the questions for you and the dialogs; with --notes,
+    the notes that name you."""
     if ctx.invoked_subcommand is not None:
         return
     now = datetime.now().astimezone()
     person = not _json_wanted() and _a_person_looks()
     if person:
         _ask_name()
-    read = pending_service.list_local_waiting(now=now, first_look=person, with_earlier=earlier)
+    notes = notes or earlier
+    read = pending_service.list_local_waiting(
+        now=now, first_look=person, notes=notes, with_earlier=earlier
+    )
     if _json_wanted():
         typer.echo(
             json.dumps(
@@ -190,6 +228,7 @@ def pending(
                     "first_look_kept": read.first_look_kept,
                     "older_before": read.older_before.isoformat(),
                     "counts": read.counts(),
+                    "notes_read": notes,
                     "earlier": read.earlier,
                     "seq": read.seq,
                     "stale": list(read.stale),
@@ -199,7 +238,7 @@ def pending(
             )
         )
         return
-    typer.echo(screen(read, now, every=every or earlier, width=_width()))
+    typer.echo(screen(read, now, every=every or earlier, width=_width(), notes=notes))
 
 
 def _found(ref: str) -> pending_service.WaitingItem:
@@ -250,6 +289,7 @@ def close(
     one does not wait, none is closed."""
     if not refs:
         fail("give the numbers to close: rlx pending close N [N …]", error="usage")
+    _a_person_writes("close")
     try:
         items = pending_service.close_many(refs, why)
     except pending_service.NotWaiting as exc:
@@ -261,6 +301,7 @@ def close(
 @app.command("mine")
 def mine(ref: Ref) -> None:
     """Say that a note waits for you: it moves to NOW."""
+    _a_person_writes("mine")
     try:
         item = pending_service.mine(ref)
     except pending_service.NotWaiting as exc:
@@ -271,5 +312,6 @@ def mine(ref: Ref) -> None:
 @app.command("iam")
 def iam(name: Annotated[str, typer.Argument(help="Your first name, as agents write it.")]) -> None:
     """Keep who you are on this laptop: notes that name you wait for you."""
+    _a_person_writes("iam")
     kept = pending_service.set_person(name.strip())
     typer.echo(f"✓ on this laptop you are {kept}" if kept else "✓ no name is kept")
