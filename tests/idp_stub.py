@@ -31,7 +31,7 @@ check in place of the signature (Core, section 3.1.3.7, item 6).
 
 A sign-in comes with a refresh token (RFC 6749, section 6), and each refresh gives a new
 pair and retires the refresh token it was given (rotation). The retired one, used again
-within ``reuse_grace`` seconds, gets the same new pair once more: a server's choice, so
+within ``lost_answer_grace`` seconds, gets the same new pair once more: a server's choice, so
 that an answer lost on its way costs nothing. Used later, it ends the whole sign-in, as a
 copy in a second place would. Revoking a refresh token ends its sign-in, and the access
 tokens of it too (RFC 7009, section 2.1). ``skew`` moves the server's clock, and an access
@@ -100,7 +100,7 @@ class IdentityProviderStub:
         self.refresh = refresh
         #: Seconds the server's clock is ahead of this machine's.
         self.skew = 0.0
-        self.reuse_grace = 10.0
+        self.lost_answer_grace = 60.0
         self.refresh_answer = "ok"
         self.lose_refresh_answers = 0
         #: Each sign-in, with its refresh token now and the one before, and whether it ended.
@@ -558,7 +558,7 @@ class IdentityProviderStub:
             if family["off"]:
                 break
             if given == family["before"]:
-                if self.now() - family["turned"] <= self.reuse_grace and family["last"]:
+                if self.now() - family["turned"] <= self.lost_answer_grace and family["last"]:
                     handler._send(200, family["last"])  # the same new pair, once more
                     return
                 family["off"] = True  # a copy, used late: the whole sign-in ends
