@@ -442,8 +442,11 @@ def test_a_look_whose_dialogs_were_not_read_says_so_and_not_that_nothing_waits(
     _line(shop, "Keep the old page for one more month?", ago=3 * DAY)
     dialogs.fails = True
     rows = _run().stdout.rstrip("\n").split("\n")
-    assert rows[1] == "0 wait for you now (dialogs not counted) · 1 older · 1 in all", rows[1]
+    assert rows[1] == "0 wait for you now · 1 older · 1 in all", rows[1]
+    assert rows[2] == "Dialogs not read in time, not in these counts: rlx ui shows them.", rows[2]
     assert "NOW · no question waits; the dialogs were not read" in rows
+    noted = _run("--notes").stdout.rstrip("\n").split("\n")
+    assert max(len(row) for row in noted) <= 80 and "…" not in noted[1], noted[1]
     assert not any(row.startswith("NOW · nothing waits") for row in rows)
     assert max(len(row) for row in rows) <= 80
     asked = _line(shop, "Which logo?", ago=MINUTE)

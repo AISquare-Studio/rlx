@@ -179,9 +179,8 @@ def _dialogs_read(read: pending_service.PendingRead) -> bool:
 def _counts_row(read: pending_service.PendingRead, *, notes: bool) -> str:
     counts = read.counts()
     said = f"{_plural(counts['not_sure'], 'note names', 'notes name')} you · " if notes else ""
-    unread = "" if _dialogs_read(read) else " (dialogs not counted)"
     return (
-        f"{_plural(counts['now'], 'waits', 'wait')} for you now{unread} · {said}"
+        f"{_plural(counts['now'], 'waits', 'wait')} for you now · {said}"
         f"{counts['older']} older · {len(read.items)} in all"
     )
 
@@ -206,8 +205,7 @@ def screen(
     if read.stale:
         rows.append(
             _fit(
-                f"Could not read the {', '.join(read.stale)} in time: "
-                f"{prog.words('ui')} shows them.",
+                f"Dialogs not read in time, not in these counts: {prog.words('ui')} shows them.",
                 width,
             )
         )
