@@ -5,18 +5,24 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from aisquare.core import program as prog
 from aisquare.core.orchestrator import team_project
 from aisquare.core.store import ContextStore, store_session
 from aisquare.models import TeamEvent, TeamSession
 from aisquare.services import pending
 from aisquare.services import team as team_service
 
-AGENT_START_LINES = (
+
+def _rr_word(text: str) -> str:
+    return text.replace("{prog}", prog.word())
+
+
+_AGENT_START_LINES = (
     "rr is where people read what agents do. Ask when you need a person. Use done when it is done.",
-    "Ask the person kept by rlx pending iam, or team, with one short question; another "
+    "Ask the person kept by {prog} pending iam, or team, with one short question; another "
     "name gets unknown_person. Only team may add --agent-may.",
     "Keep the question to 80 letters, aiming for 50; add no summary when it fits. "
-    'Example: rlx rr ask "Dev A" "Use the second host?" --ends-with answer.',
+    'Example: {prog} rr ask "Dev A" "Use the second host?" --ends-with answer.',
     "Say what ends each question: answer, a pull request, an issue, or a task. "
     "Give known choices with repeated --choice; the person answers with one key.",
     "After ask, go on with other work; the answer comes to you by itself. Do not ask again; "
@@ -27,7 +33,7 @@ AGENT_START_LINES = (
     "Say done only when something is true and finished; rlx links the run itself.",
     "Answer under the question with answer. Never answer a question that is for a person; "
     "a team question is for a person too unless it says agents may answer. "
-    'Example: rlx rr answer --in-reply-to q7 --to-version 1 "Use the second host."; '
+    'Example: {prog} rr answer --in-reply-to q7 --to-version 1 "Use the second host."; '
     "the id and version stand in the question that reached you; needs_the_person means stop.",
     "Use hand for an agent when no person is needed; nobody is asked.",
     "Merge, release, send, pay and delete belong to the person alone: ask the person to do "
@@ -35,6 +41,11 @@ AGENT_START_LINES = (
     "Use take-back for other settled questions, and write what was decided and where.",
     "Before you stop, take back or hand over every open question and read each refusal's repair.",
 )
+
+
+def agent_start_lines() -> tuple[str, ...]:
+    return tuple(_rr_word(line) for line in _AGENT_START_LINES)
+
 
 SIDEKICK_START_LINES = (
     "Your four acts are take back what is over, join two, move a line to its right post "
@@ -50,7 +61,7 @@ SIDEKICK_START_LINES = (
 _REPAIRS = {
     "who": "Name a person or `team`, then call `ask` again.",
     "unknown_person": (
-        "Name the person kept by `rlx pending iam`, or `team`; no other addressee is known."
+        "Name the person kept by `{prog} pending iam`, or `team`; no other addressee is known."
     ),
     "usage": "Use `--agent-may` with `team` only; a named person always answers.",
     "ends_with": (
@@ -79,7 +90,7 @@ class WriteRefused(ValueError):
 
     def __init__(self, code: str) -> None:
         self.code = code
-        self.repair = _REPAIRS[code]
+        self.repair = _rr_word(_REPAIRS[code])
         super().__init__(f"{code}: {self.repair}")
 
 

@@ -488,8 +488,8 @@ def test_cli_refusals_write_nothing(runner: CliRunner) -> None:
 
 
 def test_the_agent_start_pack_has_twelve_current_rules() -> None:
-    assert len(rr_write.AGENT_START_LINES) == 12
-    pack = "\n".join(rr_write.AGENT_START_LINES)
+    assert len(rr_write.agent_start_lines()) == 12
+    pack = "\n".join(rr_write.agent_start_lines())
     assert "--agent-may" in pack
     assert "--choice" in pack
     assert "Answer under the question" in pack
