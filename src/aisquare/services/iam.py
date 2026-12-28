@@ -261,7 +261,7 @@ class Session:
         return self.issuer or default_issuer(self.api_url)
 
     def expires_in_days(self, now: datetime | None = None) -> int | None:
-        """Whole days to :attr:`ends_at`, rounded: a sign-in made 28 days ago ends in 2."""
+        """Whole days to :attr:`ends_at`, rounded: one that ends in 47 hours ends in 2."""
         end = self.ends_at
         if end is None:
             return None

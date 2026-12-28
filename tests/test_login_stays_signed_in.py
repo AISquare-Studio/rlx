@@ -399,7 +399,5 @@ def test_one_day_before_the_end_it_says_day_not_days(
     signin.refresh_token_lifetime = 30 * 3600
     _login(runner, signin.url)
     whoami = runner.invoke(app, ["whoami"])
-    assert "expires in 1 day ·" in whoami.output or whoami.output.rstrip().endswith(
-        "expires in 1 day"
-    ), whoami.output
+    assert "expires in 1 day" in whoami.output, whoami.output
     assert "1 days" not in whoami.output

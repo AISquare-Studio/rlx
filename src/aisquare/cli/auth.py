@@ -487,7 +487,7 @@ def whoami() -> None:
     else:
         days = session.expires_in_days()
         if days is not None:
-            expiry = f"expires in {days} days"
+            expiry = f"expires in {days} day{'' if days == 1 else 's'}"
         else:
             expiry = "renews itself" if session.refresh_token else "no recorded expiry"
         who = f"{session.name} ({session.email})" if session.name and session.email else None
