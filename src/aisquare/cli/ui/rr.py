@@ -46,14 +46,15 @@ WORDS_FROM = 140
 
 TIME = 5
 RULE = "─"
-KEYS = "1-9 studio · ↑↓ row · Enter its words · m t next · n new · ? keys · Esc back · q {q}"
-SHORT_KEYS = "1-9 studio · ↑↓ · Enter words · m t next · n new · ? · Esc back · q {q}"
-TINY_KEYS = "1-9 · ↑↓ · Enter · m t · n · ? · q {q}"
+KEYS = "1-9 ←→ studio · ↑↓ row · Enter its words · m t next · n new · ? keys · Esc back · q {q}"
+SHORT_KEYS = "1-9 ←→ studio · ↑↓ · Enter · m t next · n new · ? · Esc back · q {q}"
+TINY_KEYS = "1-9 ←→ · ↑↓ · Enter · m t · n · ? · q {q}"
 
 HELP = (
     "The rail: what waits for you, and the posts.",
     "",
     "1-9      open that studio",
+    "← → Tab  the studio before or after",
     "↑ ↓      move the mark; PgUp PgDn a page",
     "Enter    the words of the marked row",
     "m        the next question for you",
@@ -65,6 +66,9 @@ HELP = (
     "◆ waits for you, ◇ for the team, + news.",
     "A new line changes the numbers at once;",
     "the list waits for n.",
+    "",
+    "An answer does not end a question yet:",
+    "rlx pending close N does.",
 )
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -88,16 +92,6 @@ def apart(left: str, right: str, width: int) -> str:
     if room < 8:
         return fit(left, width)
     return fit(left, room) + " " + right
-
-
-def ago(moment: datetime, now: datetime) -> str:
-    """How long ago, in a word: ``6m``, ``2h``, ``3d``."""
-    seconds = max(0, int((now - moment).total_seconds()))
-    if seconds < 3600:
-        return f"{max(1, seconds // 60)}m"
-    if seconds < 86400:
-        return f"{seconds // 3600}h"
-    return f"{seconds // 86400}d"
 
 
 def when(moment: datetime | None, now: datetime) -> str:
@@ -166,6 +160,10 @@ class RailModel:
 
     standalone: bool = True
     """``rlx rr`` (``q`` quits) or F3 in rlx (``q`` goes back)."""
+    start_folder: str | None = None
+    """The folder ``rlx rr`` started in: the first read opens the studio it is part of."""
+    wish: str | None = None
+    """The studio to open as soon as it is read: the project in view, for F3."""
     studios: list[Studio] = field(default_factory=list)
     needs: list[Need] = field(default_factory=list)
     posts: dict[str, Posts] = field(default_factory=dict)
@@ -191,12 +189,31 @@ class RailModel:
         for studio in frame.studios:
             self.seen.setdefault(studio.id, studio.seq)
         ids = [studio.id for studio in frame.studios]
+        if self.wish in ids:
+            self.open_id, self.wish = self.wish, None
+            self.mark, self.top = None, 0
+            self.let_in()
+            return
         if self.open_id not in ids:
-            self.open_id = ids[0] if ids else None
+            self.open_id = self._start_studio(frame.studios)
             self.let_in()
             return
         if frame.asked == (self.open_id, self.since):
             self.new = frame.new
+
+    def _start_studio(self, studios: Sequence[Studio]) -> str | None:
+        """The studio of the start folder (the deepest one it is in), else the first."""
+        if not studios:
+            return None
+        here = (self.start_folder or "").rstrip("/\\")
+        inside = [
+            s
+            for s in studios
+            if s.folder and (here == s.folder or here.startswith(s.folder.rstrip("/\\") + "/"))
+        ]
+        if inside:
+            return max(inside, key=lambda s: len(s.folder)).id
+        return studios[0].id
 
     def failed(self, at: datetime) -> None:
         """A read failed: the rows stay, and the top row says since when."""
@@ -239,6 +256,14 @@ class RailModel:
         self.let_in()
         return True
 
+    def step_studio(self, step: int) -> bool:
+        """← → Tab: the studio before or after the open one, round the ends."""
+        if not self.studios:
+            return False
+        ids = [studio.id for studio in self.studios]
+        here = ids.index(self.open_id) if self.open_id in ids else 0
+        return self.open_studio((here + step) % len(ids))
+
     def move(self, step: int) -> None:
         keys = self._keys()
         if not keys:
@@ -254,11 +279,7 @@ class RailModel:
         in this studio first, then in the next studio that has one."""
         order = {studio.id: i for i, studio in enumerate(self.studios)}
         waiting = sorted(
-            (
-                n
-                for n in self.needs
-                if n.group == group and not n.older and not n.named and n.studio_id in order
-            ),
+            (n for n in self.needs if n.group == group and not n.older and n.studio_id in order),
             key=lambda n: (order[n.studio_id], n.at, n.seq),
         )
         if not waiting:
@@ -299,16 +320,13 @@ class RailModel:
 
     # --- the rows ----------------------------------------------------------------------------
 
-    def _mine(self) -> tuple[list[Need], list[Need], list[Need], list[Need]]:
-        """What waits in the list as let in: for me, for the team, older, and the notes that
-        name me (newest first)."""
+    def _mine(self) -> tuple[list[Need], list[Need], list[Need]]:
+        """What waits in the list as let in: for me, for the team, and older."""
         needs = self.shown.needs if self.shown else []
-        asks = [n for n in needs if not n.named]
         return (
-            [n for n in asks if n.group == ME and not n.older],
-            [n for n in asks if n.group == TEAM and not n.older],
-            [n for n in asks if n.older],
-            sorted((n for n in needs if n.named), key=lambda n: (n.at, n.seq), reverse=True),
+            [n for n in needs if n.group == ME and not n.older],
+            [n for n in needs if n.group == TEAM and not n.older],
+            [n for n in needs if n.older],
         )
 
     def _keys(self) -> list[str]:
@@ -327,8 +345,8 @@ class RailModel:
             _Row(key, about, "dim", ""),
         ]
         if marked:
-            to = f" --to {need.by}" if need.by != "you" else ""
-            rows.append(_Row(key, f'   to answer: rlx note "…"{to}', "", ""))
+            rows.append(_Row(key, f"   to answer: {_answer_in(need, short=True)}", "", ""))
+            rows.append(_Row(key, f"   then: rlx pending close {need.seq}", "dim", ""))
         return rows
 
     def _post_title(self, post_id: str | None) -> str:
@@ -340,7 +358,7 @@ class RailModel:
         """The open studio's list below its bar, every row of it."""
         if self.shown is None:
             return [_Row(None, "Reading the boards on this laptop…", "dim", "")]
-        mine, team, older, named = self._mine()
+        mine, team, older = self._mine()
         rows: list[_Row] = []
         if mine:
             rows.append(
@@ -354,18 +372,6 @@ class RailModel:
             )
             for need in team:
                 rows += self._need_rows(need, width, now)
-        if named:
-            newest = named[0]
-            said = "1 note names you" if len(named) == 1 else f"{len(named)} notes name you"
-            mark = ">" if self.mark == "named" else " "
-            rows.append(
-                _Row(
-                    "named",
-                    f"{mark}? {said} · newest: {newest.by}, {ago(newest.at, now)} · rlx pending",
-                    "",
-                    when(newest.at, now),
-                )
-            )
         if older:
             fold = "Enter folds them" if self.older_open else "Enter shows them"
             rows.append(
@@ -379,7 +385,7 @@ class RailModel:
             if self.older_open:
                 for need in older:
                     rows += self._need_rows(need, width, now)
-        if not (mine or team or older or named):
+        if not (mine or team or older):
             rows.append(_Row(None, "   Nothing waits for you here.", "dim", ""))
         rows.append(_Row(None, RULE * width, "dim", RULE * TIME))
         posts = self.shown.posts
@@ -423,7 +429,7 @@ class RailModel:
                 studio.name,
                 "",
                 f"◆ {studio.counts.me} for you · ◇ {studio.counts.team} for the team",
-                f"older: {studio.counts.older} · notes that name you: {studio.counts.notes}",
+                f"older: {studio.counts.older}",
                 "",
                 "↑ ↓ mark a row, and its words stand here.",
             ]
@@ -432,16 +438,15 @@ class RailModel:
             if need is None:
                 return []
             post = self._post_title(need.post_id)
-            to = f" --to {need.by}" if need.by != "you" else ""
             return [
                 ("◆ " if need.group == ME else "◇ ") + need.words,
                 "",
                 f"{need.by} · {when(need.at, now).strip()}" + (f" · in {post}" if post else ""),
                 "Your answer ends it." if need.group == ME else "Somebody of the team answers it.",
                 "",
-                "To answer, in the folder of the project:",
-                f'rlx note "…"{to}',
-                f"then: rlx pending close {need.seq}",
+                "To answer: " + _answer_in(need),
+                "An answer does not end it yet. This does:",
+                f"rlx pending close {need.seq}",
             ]
         if mark.startswith("post:"):
             post_ = next((p for p in shown.posts.posts if f"post:{p.id}" == mark), None)
@@ -450,12 +455,6 @@ class RailModel:
             return [post_.title, "", f"{post_.comments} lines", "", post_.last or "no line yet"]
         if mark == "unplaced":
             return [f"In no post yet: {shown.posts.unplaced} lines", "", shown.posts.last_unplaced]
-        if mark == "named":
-            named = self._mine()[3]
-            out = [f"{len(named)} notes name you, newest first.", ""]
-            for note in named[:8]:
-                out += [f"{note.by} · {when(note.at, now).strip()}: {note.line}", ""]
-            return [*out, "All of them, and how to take one as yours: rlx pending"]
         return []
 
     # --- the screen ------------------------------------------------------------------------
@@ -512,14 +511,10 @@ class RailModel:
         elif self.read_at is None:
             right = "reading the boards…"
         else:
-            me = sum(n.group == ME and not n.older and not n.named for n in self.needs)
-            team = sum(n.group == TEAM and not n.older and not n.named for n in self.needs)
-            notes = sum(n.named for n in self.needs)
+            me = sum(n.group == ME and not n.older for n in self.needs)
+            team = sum(n.group == TEAM and not n.older for n in self.needs)
             right = f"m ◆{me} for you    t ◇{team} for the team"
-            wider = f"{right}    ? {notes} notes name you"
-            if notes and cell_len(left) + cell_len(wider) + 1 <= width:
-                right = wider
-            elif cell_len(left) + cell_len(right) + 1 > width:
+            if cell_len(left) + cell_len(right) + 1 > width:
                 right = f"◆{me} ◇{team}"
         row = Text(apart(left, right, width))
         row.stylize("bold", 0, cell_len(left))
@@ -598,6 +593,17 @@ class RailModel:
         return cells, times
 
 
+def _answer_in(need: Need, *, short: bool = False) -> str:
+    """Where an answer to ``need`` goes: to the asker's own name, never to a role that several
+    seats share; to a seat with no name, in its terminal. ``short`` for a row of the list."""
+    where = "" if short else ", in the folder of the project"
+    if need.to:
+        return f'rlx note "…" --to {need.to}{where}'
+    if need.by == "you":
+        return f'rlx note "…"{where}'
+    return "in its terminal" + ("" if short else ", in rlx: its seat has no name")
+
+
 def _widths(width: int) -> list[int]:
     """The columns' widths at ``width``: studios, list, time, and from :data:`WORDS_FROM` the
     words. Each pair is apart by `` │ ``, so they add up to the window."""
@@ -649,6 +655,10 @@ class RailScreen(ModalScreen[None]):
     DEFAULT_CSS = "RailScreen { background: $background; }"
     BINDINGS: ClassVar = [
         *(Binding(str(i), f"studio({i - 1})", show=False) for i in range(1, 10)),
+        Binding("right", "step_studio(1)", show=False),
+        Binding("left", "step_studio(-1)", show=False),
+        Binding("tab", "step_studio(1)", show=False),
+        Binding("shift+tab", "step_studio(-1)", show=False),
         Binding("up", "move(-1)", show=False),
         Binding("down", "move(1)", show=False),
         Binding("pageup", "page(-1)", show=False),
@@ -711,6 +721,11 @@ class RailScreen(ModalScreen[None]):
             self._redraw()
             self.read()
 
+    def action_step_studio(self, step: int) -> None:
+        if self.model.step_studio(step):
+            self._redraw()
+            self.read()
+
     def action_move(self, step: int) -> None:
         self.model.move(step)
         self._redraw()
@@ -759,13 +774,15 @@ class RailApp(App[None]):
     ENABLE_COMMAND_PALETTE = False
     TITLE = "rlx rr"
 
-    def __init__(self, source: RailSource | None = None) -> None:
+    def __init__(
+        self, source: RailSource | None = None, *, start_folder: str | None = None
+    ) -> None:
         super().__init__()
         from aisquare.cli.ui.theme import register_themes
 
         register_themes(self)
         self.source: RailSource = source or _local_source()
-        self.model = RailModel(standalone=True)
+        self.model = RailModel(standalone=True, start_folder=start_folder)
 
     def on_mount(self) -> None:
         from aisquare.cli.ui.theme import restore_theme
@@ -789,9 +806,12 @@ def rail_screen(app: Any) -> RailScreen:
     model = getattr(app, "_rail_model", None)
     if model is None:
         model = app._rail_model = RailModel(standalone=False)
+    in_view = getattr(app, "doctor_scope", None)
+    if isinstance(in_view, str) and in_view:
+        model.wish = in_view  # the project in view, as soon as it is read
     return RailScreen(source, model)
 
 
-def run_rail() -> None:
-    """Run ``rlx rr`` until ``q``."""
-    RailApp().run()
+def run_rail(start_folder: str | None = None) -> None:
+    """Run ``rlx rr`` until ``q``, open on the studio of ``start_folder``."""
+    RailApp(start_folder=start_folder).run()

@@ -7,12 +7,14 @@ the same four calls the screen makes. Made-up projects and people.
 from __future__ import annotations
 
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from aisquare.core import store as store_module
 from aisquare.core.store import store_session
+from aisquare.models import FleetAgent
 from aisquare.services.rr_local import FIRST_OPEN_KEY, OLDER_AFTER, LocalRailSource
 from aisquare.services.rr_source import ME, TEAM, Counts
 from tests.rr_scenes import NOW, agent, answer, line, project, task
@@ -39,14 +41,13 @@ def test_whom_a_question_waits_for() -> None:
 
     needs = LocalRailSource().needs()
 
-    assert [n.line for n in needs if n.named] == ["A plain line, no question"], "it names you"
-    assert [(n.line, n.group) for n in needs if not n.named] == [
+    assert [(n.line, n.group) for n in needs] == [
         ("May the old size table go?", ME),
         ("Who takes the thank-you page?", ME),
         ("Can somebody read the price list?", TEAM),
         ("Can anyone check the colours?", TEAM),
     ], "rlx pending's words: to nobody is to the person here, to an agent is the agent's"
-    assert LocalRailSource().studios()[0].counts == Counts(me=2, team=2, older=0, notes=1)
+    assert LocalRailSource().studios()[0].counts == Counts(me=2, team=2, older=0)
 
 
 def test_a_question_waits_until_a_line_answers_it_by_its_id() -> None:
@@ -164,18 +165,76 @@ def test_a_read_with_nothing_new_reads_no_board_again(monkeypatch: pytest.Monkey
     assert read == [shop], "one line came in: its board is read, and no other"
 
 
-def test_a_note_that_names_you_is_counted_apart_from_what_asks() -> None:
-    """``rlx pending``'s group ``not_sure``: a note to the owner, or one that names the owner,
-    may ask something or not. It is counted, and it is never a question for you."""
+def test_a_note_that_names_you_is_not_what_waits() -> None:
+    """A note that names the owner may ask something or not: the rail shows none of them, as
+    ``rlx pending``'s default look reads none."""
     shop = project("shop")
     coder = agent(shop, "shop-coder")
     line(shop, "The owner must tell the bank by noon.", by=coder)
-    line(shop, "The basket is green again.", by=coder)
     line(shop, "Please look at the new photos.", to="owner", by=coder)
 
-    studio = LocalRailSource().studios()[0]
+    source = LocalRailSource()
 
-    assert studio.counts == Counts(me=0, team=0, older=0, notes=2)
+    assert source.needs() == []
+    assert source.studios()[0].counts == Counts(me=0, team=0, older=0)
+
+
+def test_who_asks_is_the_seats_own_name_never_its_role() -> None:
+    """``rlx note --to`` knows a seat by its label: the rail names it so. A seat with no name is
+    "an agent", answered in its terminal, never "coder", which several seats share."""
+    shop = project("shop")
+    named = agent(shop, "design-coder")
+    nameless = agent(shop, "", role="coder")
+    line(shop, "Which basket design?", kind="question", to="owner", by=named)
+    line(shop, "May the old table go?", kind="question", to="owner", by=nameless)
+    line(shop, "Is the bank file right?", kind="question", to="owner")
+
+    asked = {n.line: (n.by, n.to) for n in LocalRailSource().needs()}
+
+    assert asked == {
+        "Which basket design?": ("design-coder", "design-coder"),
+        "May the old table go?": ("an agent", None),
+        "Is the bank file right?": ("you", None),
+    }
+
+
+def test_a_seat_of_the_fleet_is_named_by_its_fleet_label() -> None:
+    shop = project("shop")
+    session = agent(shop, "", role="coder")
+    with store_session() as store:
+        store.upsert_fleet_agent(
+            FleetAgent(
+                id="agt_pay",
+                project_id=shop,
+                label="pay-coder",
+                role="coder",
+                pane_id="%7",
+                session_id=session,
+                cwd=Path("/tmp/rr-scenes/shop"),
+                created_at=NOW,
+            )
+        )
+    line(shop, "May the old table go?", kind="question", to="owner", by=session)
+
+    (need,) = LocalRailSource().needs()
+
+    assert (need.by, need.to) == ("pay-coder", "pay-coder")
+
+
+def test_a_question_that_a_newer_line_replaces_waits_no_more() -> None:
+    """The board only grows: a question asked again in new words is a new line that names the
+    old one, and only the new one waits."""
+    shop = project("shop")
+    old = line(shop, "May the old table go?", kind="question", to="owner")
+    line(
+        shop,
+        "May the old size table go today?",
+        kind="question",
+        to="owner",
+        meta={"replaces": old.id},
+    )
+
+    assert [n.line for n in LocalRailSource().needs()] == ["May the old size table go today?"]
 
 
 def test_reading_again_and_again_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

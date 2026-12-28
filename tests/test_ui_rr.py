@@ -266,7 +266,7 @@ def test_the_rail_starts_no_check_no_usage_read_and_no_remote(
     _scene()
     started: list[str] = []
     monkeypatch.setattr("aisquare.cli.fleet.interactive_terminal", lambda: True)
-    monkeypatch.setattr(rail, "run_rail", lambda: started.append("rail"))
+    monkeypatch.setattr(rail, "run_rail", lambda *_: started.append("rail"))
     monkeypatch.setattr("aisquare.cli.ui.app.run_ui", lambda **_: started.append("rlx"))
     assert CliRunner().invoke(cli, ["rr"]).exit_code == 0
     assert started == ["rail"]
@@ -330,27 +330,56 @@ def test_older_questions_stand_apart_and_enter_shows_them() -> None:
     assert any("Asked last week?" in row for row in (r.plain for r in model.draw(100, 30)))
 
 
-def test_the_notes_that_name_you_stand_in_one_counted_row() -> None:
-    """``rlx pending``'s notes that name you: one row with the newest, never a row each and never
-    in the numbers of the questions."""
-    shop = project("shop")
-    coder = agent(shop, "shop-coder")
-    for i in range(30):
-        line(
-            shop, f"The owner must look at photo {i}.", by=coder, at=NOW - timedelta(minutes=60 - i)
-        )
-    line(shop, "May the old size table go?", kind="question", to="owner", by=coder)
-    model = RailModel()
-    model.take(read_frame(LocalRailSource(), None, None))
+def test_it_opens_on_the_studio_of_the_folder_you_start_in() -> None:
+    _scene()
 
-    rows = [row.plain for row in model.draw(100, 30)]
-    middle = [row.strip() for row in _cols(rows, 1)]
-    assert "? 30 notes name you · newest: shop-coder, 31m · rlx pending" in middle
-    assert sum("photo" in row for row in middle) == 0, "no row for each note"
-    assert "m ◆1 for you" in rows[0] and "? 30 notes name you" in rows[0]
-    assert "◆1" in _cols(rows, 0)[2] and "30" not in _cols(rows, 0)[2]
-    model.mark = "named"
-    words = [row.plain for row in model.draw(160, 45)]
-    column = " ".join(row.strip() for row in _cols(words, 3))
-    assert "30 notes name you, newest first." in column
-    assert column.index("photo 29") < column.index("photo 28"), "the newest first"
+    async def look(pilot: Any) -> None:
+        assert pilot.app.model.studio(pilot.app.model.open_id).name == "design"
+        assert _plain(pilot.app)[0].startswith("rlx / rr / design")
+
+    _run((100, 30), look, lambda: RailApp(start_folder="/tmp/rr-scenes/design/src/pages"))
+
+
+def test_a_folder_of_no_studio_opens_the_first() -> None:
+    _scene()
+
+    async def look(pilot: Any) -> None:
+        assert _plain(pilot.app)[0].startswith("rlx / rr / shop")
+
+    _run((100, 30), look, lambda: RailApp(start_folder="/tmp/rr-scenes-other/design"))
+
+
+def test_every_studio_can_be_reached() -> None:
+    """Fourteen studios and nine digits: the arrows and Tab walk them all, round the ends."""
+    names = [f"studio-{n:02d}" for n in range(1, 15)]
+    for name in names:
+        project(name)
+
+    async def look(pilot: Any) -> None:
+        seen = []
+        for _ in range(14):
+            seen.append(_plain(pilot.app)[0].split(" / ")[2].split()[0])
+            await pilot.press("right")
+        assert seen == names
+        await pilot.press("left", "left", "tab", "shift+tab", "shift+tab")
+        assert _plain(pilot.app)[0].startswith("rlx / rr / studio-12")
+        assert any(row.startswith(">") for row in _cols(_plain(pilot.app), 0)), "and in sight"
+
+    _run((80, 24), look)
+
+
+def test_a_seat_with_no_name_is_answered_in_its_terminal() -> None:
+    shop = project("shop")
+    nameless = agent(shop, "", role="coder")
+    line(shop, "May the old table go?", kind="question", to="owner", by=nameless)
+
+    async def look(pilot: Any) -> None:
+        await pilot.press("m")
+        middle = [row.strip() for row in _cols(_plain(pilot.app), 1)]
+        k = next(i for i, row in enumerate(middle) if row.startswith(">◆ May the old table"))
+        assert middle[k + 1].startswith("an agent")
+        assert middle[k + 2].startswith("to answer: in its terminal")
+        assert middle[k + 3].startswith("then: rlx pending close")
+        assert not any("--to coder" in row for row in middle)
+
+    _run((100, 30), look)

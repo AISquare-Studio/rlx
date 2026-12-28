@@ -7,9 +7,13 @@ post, and is counted apart.
 
 What waits is ``rlx pending``'s list (``services.pending.list_local_waiting``), read with
 ``since=`` from the last line it read, so the rail and ``rlx pending`` count the same: the
-questions and the notes the person took as theirs, for the person or the team, now or older; and
-the notes that name the person, counted in one row. The rail passes no reader of panes (reading
-a pane starts a process): a dialog is answered in its pane, in rlx.
+questions and the notes the person took as theirs, for the person or the team, now or older. A
+note that only names the person is not in it. The rail passes no reader of panes (reading a
+pane starts a process): a dialog is answered in its pane, in rlx. The board only grows: a line
+that a newer line replaces (``meta.replaces``) waits no more.
+
+Who asked is the seat's own name, as ``rlx note --to`` knows it (``fleet_labels_for_sessions``),
+never its role: with no name it is ``an agent``, answered in its terminal.
 
 A question waits until a line names it as the one it answers (``meta.reply_to``, also how
 ``rlx pending close`` ends one): never by age, and never because somebody wrote after it. It
@@ -74,6 +78,9 @@ KEEP = 2000
 YOU = "you"
 """Who wrote a line that no agent wrote."""
 
+NO_NAME = "an agent"
+"""Who wrote a line whose seat has no name: never its role, which several seats share."""
+
 
 def one_line(text: str) -> str:
     """``text`` on one line: every run of white space, line breaks too, as one space."""
@@ -100,6 +107,11 @@ class _Board:
     tasks: dict[str, TeamTask] = field(default_factory=dict)
     numbers: dict[int, str] = field(default_factory=dict)
     authors: dict[str, str] = field(default_factory=dict)
+    seats: dict[str, str | None] = field(default_factory=dict)
+    """Each session's own name, as ``rlx note --to`` knows it; ``None`` for none."""
+    line_session: dict[str, str | None] = field(default_factory=dict)
+    """Each line's session, by the line's id: who asked a question of the list."""
+    replaced: set[str] = field(default_factory=set)
     answered: dict[str, int] = field(default_factory=dict)
     """Each question a line answers, by its id, with the position of that line."""
     post_lines: dict[str, tuple[int, _Line]] = field(default_factory=dict)
@@ -147,15 +159,22 @@ class LocalRailSource:
             for project_id in self._order:
                 board = self._boards[project_id]
                 mine = [n for n in needs if n.studio_id == project_id]
-                asks = [n for n in mine if not n.named]
                 counts = Counts(
-                    me=sum(n.group == ME and not n.older for n in asks),
-                    team=sum(n.group == TEAM and not n.older for n in asks),
-                    older=sum(n.older for n in asks),
-                    notes=sum(n.named for n in mine),
+                    me=sum(n.group == ME and not n.older for n in mine),
+                    team=sum(n.group == TEAM and not n.older for n in mine),
+                    older=sum(n.older for n in mine),
                 )
                 newest = board.line_seqs[-1] if board.line_seqs else 0
-                out.append(Studio(project_id, _name(board.project), counts, board.last_at, newest))
+                out.append(
+                    Studio(
+                        project_id,
+                        _name(board.project),
+                        counts,
+                        board.last_at,
+                        newest,
+                        str(board.project.root),
+                    )
+                )
             return out
 
     def needs(self) -> list[Need]:
@@ -257,17 +276,23 @@ class LocalRailSource:
         unknown = {e.session_id for e in page if e.session_id and e.session_id not in board.authors}
         if not unknown:
             return
-        for session in store.board_sessions(board.project.id, unknown):
-            board.authors[session.id] = session.label or session.role
+        labels = store.fleet_labels_for_sessions(unknown)
+        own = {s.id: s.label for s in store.board_sessions(board.project.id, unknown)}
         for session_id in unknown:
-            board.authors.setdefault(session_id, session_id[-8:])
+            name = labels.get(session_id) or own.get(session_id) or None
+            board.seats[session_id] = name
+            board.authors[session_id] = name or NO_NAME
 
     def _take(self, board: _Board, event: TeamEvent) -> None:
-        reply_to = (event.meta or {}).get("reply_to")
+        meta = event.meta or {}
+        reply_to, replaces = meta.get("reply_to"), meta.get("replaces")
         if isinstance(reply_to, str) and reply_to:
             board.answered.setdefault(reply_to, event.seq)
+        if isinstance(replaces, str) and replaces:
+            board.replaced.add(replaces)
         if event.kind not in LINE_KINDS:
             return
+        board.line_session[event.id] = event.session_id
         at = event.created_at if event.created_at.tzinfo else event.created_at.replace(tzinfo=UTC)
         by = board.authors.get(event.session_id or "", YOU) if event.session_id else YOU
         line = _Line(event.seq, at, by, event.text[:KEEP])
@@ -285,8 +310,16 @@ class LocalRailSource:
         out = []
         for item in self._waiting.values():
             board = self._boards.get(item.project)
-            if board is None or item.id in board.answered or item.audience not in (ME, TEAM):
+            if (
+                board is None
+                or item.group == "not_sure"
+                or item.id in board.answered
+                or item.id in board.replaced
+                or item.audience not in (ME, TEAM)
+            ):
                 continue
+            session = board.line_session.get(item.id)
+            seat = board.seats.get(session) if session else None
             at = item.created if item.created.tzinfo else item.created.replace(tzinfo=UTC)
             out.append(
                 Need(
@@ -296,13 +329,13 @@ class LocalRailSource:
                     group=ME if item.audience == ME else TEAM,
                     line=one_line(item.text),
                     words=item.text,
-                    by=item.asker,
+                    by=(seat or NO_NAME) if session else YOU,
                     at=at,
                     ends_with=item.ends_with,
                     version=item.words_version,
                     older=item.group == "older",
                     seq=item.seq or 0,
-                    named=item.group == "not_sure",
+                    to=seat,
                 )
             )
         return sorted(out, key=lambda n: (n.at, n.seq))

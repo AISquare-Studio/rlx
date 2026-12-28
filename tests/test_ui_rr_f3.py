@@ -26,6 +26,7 @@ def test_rr_and_f3_open_the_same_rail(monkeypatch: pytest.MonkeyPatch) -> None:
     alone: list[str] = []
 
     async def look(pilot: Any) -> None:
+        await pilot.press("1")
         alone.extend(_plain(pilot.app))
 
     _run((100, 30), look)
@@ -35,6 +36,7 @@ def test_rr_and_f3_open_the_same_rail(monkeypatch: pytest.MonkeyPatch) -> None:
         await pilot.press("f3")
         await _until(pilot, lambda: isinstance(pilot.app.screen, RailScreen))
         await _until(pilot, lambda: pilot.app.screen.model.read_at is not None)
+        await pilot.press("1")
         await pilot.pause()
         assert _plain(pilot.app)[:-1] == alone[:-1], "the same rows, but the key line's q"
         assert _plain(pilot.app)[-1].rstrip().endswith("q back")
@@ -93,3 +95,20 @@ def test_app_keys_and_f1_do_nothing_in_the_rail(monkeypatch: pytest.MonkeyPatch)
         assert _plain(pilot.app) == before, "no key of rlx's acted under the rail"
 
     _run((80, 24), door, _fleet)
+
+
+def test_f3_opens_the_project_in_view(monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = _scene()
+    monkeypatch.setenv(experimental.RR_ENV, "1")
+
+    async def door(pilot: Any) -> None:
+        pilot.app.doctor_scope = ids["design"]
+        await pilot.press("f3")
+        await _until(pilot, lambda: isinstance(pilot.app.screen, RailScreen))
+        await _until(pilot, lambda: _plain(pilot.app)[0].startswith("rlx / rr / design"))
+        await pilot.press("escape")
+        pilot.app.doctor_scope = ids["docs"]
+        await pilot.press("f3")
+        await _until(pilot, lambda: _plain(pilot.app)[0].startswith("rlx / rr / docs"))
+
+    _run((100, 30), door, _fleet)

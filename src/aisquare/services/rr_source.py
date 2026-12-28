@@ -26,12 +26,11 @@ Audience = Literal["me", "team"]
 class Counts(NamedTuple):
     """How many questions wait in one studio: for me, for the team, and how many of those are
     older (asked more than a day before the waiting list was first opened; counted apart, never
-    in ``me`` or ``team``); and how many notes name the person."""
+    in ``me`` or ``team``)."""
 
     me: int
     team: int
     older: int
-    notes: int = 0
 
 
 class Studio(NamedTuple):
@@ -44,6 +43,8 @@ class Studio(NamedTuple):
     seq: int
     """The position of its newest line: a studio whose ``seq`` moved past the one last seen has
     news."""
+    folder: str = ""
+    """Its folder on this laptop: the rail opens on the studio of the folder it starts in."""
 
 
 class Need(NamedTuple):
@@ -66,9 +67,9 @@ class Need(NamedTuple):
     version: int
     older: bool
     seq: int
-    named: bool = False
-    """A note that names the person: it may ask something of them, or not (``rlx pending``'s
-    group ``not_sure``). Counted in one row, never in ``me`` or ``team``."""
+    to: str | None = None
+    """The asker's own name, as ``rlx note --to`` knows it (a seat's label); ``None`` when it
+    has none: then the answer goes in its terminal."""
 
 
 class Post(NamedTuple):

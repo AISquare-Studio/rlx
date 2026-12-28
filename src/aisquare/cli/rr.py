@@ -23,8 +23,8 @@ app = typer.Typer(
 
 @app.callback(invoke_without_command=True)
 def rr(ctx: typer.Context) -> None:
-    """Open the rail: what waits for you on this laptop, and the posts of each project. It reads
-    the boards and writes nothing; q quits."""
+    """Open the rail: what waits for you on this laptop, and the posts of each project, on the
+    project of this folder. It reads the boards and writes nothing; q quits."""
     if ctx.invoked_subcommand is not None:
         return
     from aisquare.cli.fleet import interactive_terminal, not_interactive_reason
@@ -43,6 +43,8 @@ def rr(ctx: typer.Context) -> None:
             error="not_a_tty",
             detail=reason,
         )
+    import os
+
     from aisquare.cli.ui.rr import run_rail  # lazy: textual is heavy and only the screen needs it
 
-    run_rail()
+    run_rail(os.getcwd())  # open on the studio of the folder it starts in
