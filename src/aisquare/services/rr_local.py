@@ -36,9 +36,10 @@ last, so a read every second costs one small query while nothing happens.
 from __future__ import annotations
 
 import bisect
+import contextlib
 import re
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -94,11 +95,8 @@ def one_line(text: str) -> str:
 class _Line:
     seq: int
     at: datetime
-    by: str
-    text: str
-
-    def said(self) -> str:
-        return f"{self.by}: {one_line(self.text)}"
+    said: str
+    """``by: words``, on one line, made once as the line is read."""
 
 
 @dataclass
@@ -114,6 +112,9 @@ class _Board:
     """Each session's own name, as ``rlx note --to`` knows it; ``None`` for none."""
     loaded: bool = False
     """Whether the board's lines are read: posts and lines in no post exist only then."""
+    version: int = 0
+    """Moves with each line or task read: the posts are built again only then."""
+    posts_cache: tuple[int, list[Post]] | None = None
     latest: int = 0
     """The board's newest event, of any kind: what a studio's news is measured by."""
     post_lines: dict[str, tuple[int, _Line]] = field(default_factory=dict)
@@ -149,9 +150,12 @@ class LocalRailSource:
         self._sources = PendingSources(dialogs=lambda now: [])
         """Made once and kept: ``rlx pending`` keeps the last good dialogs by it, in memory."""
         self._waiting: dict[str, WaitingItem] = {}
-        self._replaced: set[str] = set()
-        """The lines that a newer line replaces (``meta.replaces``), on every board."""
-        self._replaced_seq = 0
+        self._in_read = False
+        self._fresh = False
+        """Inside :meth:`reading`, whether the store was asked already: the calls of one read
+        ask it once."""
+        self._needs_cache: tuple[int, list[Need]] | None = None
+        self._waiting_version = 0
         self._ended: dict[str, tuple[str, int]] = {}
         """The questions ``rlx pending`` ended while the rail read: their studio and where."""
         self._waiting_seq: int | None = None
@@ -202,7 +206,7 @@ class LocalRailSource:
             return Posts(
                 _posts(board)[:limit],
                 board.unplaced,
-                board.last_unplaced.said() if board.last_unplaced else "",
+                board.last_unplaced.said if board.last_unplaced else "",
                 board.last_unplaced.at if board.last_unplaced else None,
             )
 
@@ -230,8 +234,23 @@ class LocalRailSource:
 
     # --- the reads -----------------------------------------------------------------------
 
+    @contextlib.contextmanager
+    def reading(self) -> Iterator[None]:
+        """One read of the screen: its calls ask the store once, so a read with nothing new
+        opens the store once and reads nothing more. Outside it, every call asks."""
+        with self._lock:
+            self._in_read, self._fresh = True, False
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._in_read = False
+
     def _catch_up(self) -> None:
         """Read what is new since the last read, if anything is."""
+        if self._in_read and self._fresh:
+            return
+        self._fresh = True
         if self._read_boards():
             self._read_waiting()
 
@@ -248,6 +267,7 @@ class LocalRailSource:
             if gone is not None:
                 self._ended[ended] = (gone.project, read.seq)
         self._waiting_seq = read.seq
+        self._waiting_version += 1
 
     def _read_boards(self) -> bool:
         """The boards' lines since the last read: whether any came."""
@@ -263,13 +283,6 @@ class LocalRailSource:
             newest = store.newest_event_seq()
             if newest == self._newest:
                 return False
-            for line in store.lines_after(
-                self._replaced_seq, LINE_KINDS, upto=newest, meta_like='%"replaces"%'
-            ):
-                replaces = (line.meta or {}).get("replaces")
-                if isinstance(replaces, str) and replaces:
-                    self._replaced.add(replaces)
-            self._replaced_seq = newest
             for project_id in self._order:
                 board = self._boards[project_id]
                 board.latest = store.latest_seq(project_id)
@@ -296,6 +309,7 @@ class LocalRailSource:
             self._load(board)
 
     def _load_tasks(self, store: ContextStore, board: _Board) -> None:
+        board.version += 1
         board.tasks = {task.id: task for task in store.team_tasks(board.project.id)}
         board.numbers = {t.number: t.id for t in board.tasks.values() if t.number is not None}
 
@@ -327,7 +341,8 @@ class LocalRailSource:
             return
         at = event.created_at if event.created_at.tzinfo else event.created_at.replace(tzinfo=UTC)
         by = board.authors.get(event.session_id or "", YOU) if event.session_id else YOU
-        line = _Line(event.seq, at, by, event.text[:KEEP])
+        line = _Line(event.seq, at, f"{by}: {one_line(event.text[:KEEP])}")
+        board.version += 1
         board.line_seqs.append(event.seq)
         board.last_at = at if board.last_at is None else max(board.last_at, at)
         post = board.post_of(event)
@@ -339,15 +354,15 @@ class LocalRailSource:
             board.post_lines[post] = (count + 1, line)
 
     def _needs(self) -> list[Need]:
+        """What waits, built once for each read of the list (and when a board is read: a post's
+        title)."""
+        version = self._waiting_version + sum(b.version for b in self._boards.values())
+        if self._needs_cache is not None and self._needs_cache[0] == version:
+            return self._needs_cache[1]
         out = []
         for item in self._waiting.values():
             board = self._boards.get(item.project)
-            if (
-                board is None
-                or item.group == "not_sure"
-                or item.id in self._replaced
-                or item.audience not in (ME, TEAM)
-            ):
+            if board is None or item.group == "not_sure" or item.audience not in (ME, TEAM):
                 continue
             at = item.created if item.created.tzinfo else item.created.replace(tzinfo=UTC)
             out.append(
@@ -367,7 +382,9 @@ class LocalRailSource:
                     to=None if item.asker in (NO_NAME, YOU) else item.asker,
                 )
             )
-        return sorted(out, key=lambda n: (n.at, n.seq))
+        needs = sorted(out, key=lambda n: (n.at, n.seq))
+        self._needs_cache = (version, needs)
+        return needs
 
 
 def _name(project: ProjectInfo) -> str:
@@ -402,7 +419,10 @@ def _unknown_task(board: _Board, event: TeamEvent) -> bool:
 
 
 def _posts(board: _Board) -> list[Post]:
-    """The board's posts, newest first: each task with a line, and each open task."""
+    """The board's posts, newest first: each task with a line, and each open task. Built again
+    only when the board moved (:attr:`_Board.version`)."""
+    if board.posts_cache is not None and board.posts_cache[0] == board.version:
+        return board.posts_cache[1]
     out = []
     for task in board.tasks.values():
         count, last = board.post_lines.get(task.id, (0, None))
@@ -415,9 +435,11 @@ def _posts(board: _Board) -> list[Post]:
                 id=task.id,
                 title=one_line(task.title),
                 last_activity_at=at,
-                last=last.said() if last else "",
+                last=last.said if last else "",
                 comments=count,
                 seq=last.seq if last else 0,
             )
         )
-    return sorted(out, key=lambda p: (p.last_activity_at, p.seq), reverse=True)
+    posts = sorted(out, key=lambda p: (p.last_activity_at, p.seq), reverse=True)
+    board.posts_cache = (board.version, posts)
+    return posts

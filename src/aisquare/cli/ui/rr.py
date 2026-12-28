@@ -20,6 +20,7 @@ so ``x``, ``R`` or ``+`` there can never stop an agent or open a page.
 
 from __future__ import annotations
 
+import contextlib
 import re
 import textwrap
 from collections.abc import Sequence
@@ -118,6 +119,9 @@ class RailFrame(NamedTuple):
     new: int
     """How many lines came in after that position."""
     at: datetime
+    seq: int = 0
+    """The source's newest position: a read at the same one, with as many studios read, brings
+    nothing new to draw."""
 
 
 def start_studio(
@@ -148,19 +152,34 @@ def read_frame(
     wish: str | None = None,
 ) -> RailFrame:
     """Read what the screen shows, off its thread: the open studio's posts whole (the first
-    read: the start studio's), the others' as far as the source has read them."""
+    read: the start studio's), the others' as far as the source has read them. A source that
+    can (``reading``) is asked once for the whole read."""
+    reading = getattr(source, "reading", None)
+    with reading() if callable(reading) else contextlib.nullcontext():
+        return _read_frame(source, open_id, since, folder=folder, wish=wish)
+
+
+def _read_frame(
+    source: RailSource,
+    open_id: str | None,
+    since: int | None,
+    *,
+    folder: str | None,
+    wish: str | None,
+) -> RailFrame:
     studios = source.studios()
     looked = (
         open_id if open_id is not None and wish is None else start_studio(studios, folder, wish)
     )
     needs = source.needs()
     posts = {studio.id: source.posts(studio.id, wait=studio.id == looked) for studio in studios}
-    store, new = "", 0
+    store, new, seq = "", 0, 0
     if looked is not None:
-        store = source.changes(looked, None).store
+        whole = source.changes(looked, None)
+        store, seq = whole.store, whole.seq
         if since is not None:
             new = source.changes(looked, (store, since)).lines
-    return RailFrame(studios, needs, posts, store, (open_id, since), new, datetime.now(UTC))
+    return RailFrame(studios, needs, posts, store, (open_id, since), new, datetime.now(UTC), seq)
 
 
 @dataclass
@@ -208,11 +227,25 @@ class RailModel:
     help_open: bool = False
     read_at: datetime | None = None
     failed_at: datetime | None = None
+    _digest: tuple[object, ...] = ()
 
     # --- what the source said --------------------------------------------------------------
 
-    def take(self, frame: RailFrame) -> None:
-        """A read landed: the numbers change at once, the list waits behind the bar."""
+    def take(self, frame: RailFrame) -> bool:
+        """A read landed: the numbers change at once, the list waits behind the bar. Whether
+        anything on the screen can be other than before: a read with nothing new draws
+        nothing."""
+        ready = sum(p.ready for p in frame.posts.values())
+        digest = (frame.seq, ready, frame.asked, frame.new, len(frame.studios))
+        same = digest == self._digest and self.failed_at is None and self.wish is None
+        self._digest = digest
+        if same:
+            self.read_at = frame.at
+            return False
+        self._take(frame)
+        return True
+
+    def _take(self, frame: RailFrame) -> None:
         self.studios, self.needs, self.posts = frame.studios, frame.needs, frame.posts
         self.store, self.read_at, self.failed_at = frame.store, frame.at, None
         for studio in frame.studios:
@@ -544,7 +577,10 @@ class RailModel:
             me = sum(n.group == ME and not n.older for n in self.needs)
             team = sum(n.group == TEAM and not n.older for n in self.needs)
             right = f"m ◆{me} for you    t ◇{team} for the team"
-            if cell_len(left) + cell_len(right) + 1 > width:
+            dialogs = f"{right}    dialogs: rlx pending"
+            if cell_len(left) + cell_len(dialogs) + 1 <= width:
+                right = dialogs  # the rail reads no pane: a dialog waits in rlx pending's list
+            elif cell_len(left) + cell_len(right) + 1 > width:
                 right = f"◆{me} ◇{team}"
         row = Text(apart(left, right, width))
         row.stylize("bold", 0, cell_len(left))
@@ -711,6 +747,7 @@ class RailScreen(ModalScreen[None]):
         self.source = source
         self.model = model
         self._reading: Worker[RailFrame] | None = None
+        self._drawn_minute: datetime | None = None
 
     def compose(self) -> ComposeResult:
         yield RailView(self.model)
@@ -739,8 +776,10 @@ class RailScreen(ModalScreen[None]):
         if event.worker is not self._reading:
             return
         if event.state == WorkerState.SUCCESS and isinstance(event.worker.result, RailFrame):
-            self.model.take(event.worker.result)
-            self._redraw()
+            minute = datetime.now(UTC).replace(second=0, microsecond=0)
+            if self.model.take(event.worker.result) or minute != self._drawn_minute:
+                self._drawn_minute = minute  # the times and ages on screen move with the minute
+                self._redraw()
         elif event.state == WorkerState.ERROR:
             self.model.failed(datetime.now(UTC))
             self._redraw()

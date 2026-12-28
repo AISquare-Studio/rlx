@@ -12,9 +12,12 @@ from typing import Any
 
 import pytest
 
+from aisquare.cli.ui.rr import RailModel, read_frame
 from aisquare.core import store as store_module
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent
+from aisquare.services import pending, rr_local
+from aisquare.services.pending import PendingSources
 from aisquare.services.rr_local import FIRST_OPEN_KEY, OLDER_AFTER, LocalRailSource
 from aisquare.services.rr_source import ME, TEAM, Counts
 from tests.rr_scenes import NOW, agent, answer, line, project, task
@@ -270,3 +273,67 @@ def test_reading_again_and_again_writes_nothing(monkeypatch: pytest.MonkeyPatch)
 
     changed = sorted(n for n in set(before) | set(after) if before.get(n) != after.get(n))
     assert changed == ["sqlite_sequence", "team_event"], "only the test's own lines"
+
+
+def test_the_rail_and_rlx_pending_count_the_same() -> None:
+    """One read, one count: what the rail's top row adds up is the head of ``rlx pending``, on
+    the same store (a store with no dialog, as the rail reads no pane)."""
+    shop, billing = project("shop"), project("billing")
+    coder = agent(shop, "shop-coder")
+    line(shop, "May the old size table go?", kind="question", to="owner", by=coder)
+    line(shop, "Who takes the thank-you page?", kind="question", by=coder)
+    line(shop, "Can anyone read the price list?", kind="question", to="all", by=coder)
+    line(shop, "Is the test green?", kind="question", to="shop-coder")
+    line(billing, "Asked last week?", kind="question", to="owner", at=NOW - timedelta(days=6))
+    old = line(billing, "May the bank file go out?", kind="question", to="owner")
+    line(
+        billing,
+        "May the bank file go out today?",
+        kind="question",
+        to="owner",
+        meta={"replaces": old.id},
+    )
+    closed = line(billing, "Is the invoice page done?", kind="question", to="owner")
+    answer(billing, closed)
+    line(shop, "The owner must tell the bank by noon.", by=coder)
+
+    studios = LocalRailSource().studios()
+    head = pending.list_local_waiting(sources=PendingSources(dialogs=lambda now: [])).counts()
+
+    now = sum(s.counts.me + s.counts.team for s in studios)
+    older = sum(s.counts.older for s in studios)
+    assert (now, older) == (head["now"], head["older"]) == (4, 1)
+
+
+def test_a_read_with_nothing_new_opens_the_store_once_and_builds_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The window only reads, and an idle one costs nearly nothing: a read with nothing new
+    asks the store once for its newest position, and builds no post and no question again."""
+    shop = project("shop")
+    coder = agent(shop, "shop-coder")
+    for i in range(40):
+        line(shop, f"Line {i} of the night.", by=coder, task_id=task(shop, f"Task {i}").id)
+    line(shop, "May the old size table go?", kind="question", to="owner", by=coder)
+    source = LocalRailSource()
+    model = RailModel()
+    model.take(read_frame(source, None, None))
+    model.take(read_frame(source, model.open_id, model.since))
+    opened: list[int] = []
+    built: list[str] = []
+    real_open, real_one_line = store_module.open_store, rr_local.one_line
+
+    def counted_open() -> store_module.ContextStore:
+        opened.append(1)
+        return real_open()
+
+    def counted_one_line(text: str) -> str:
+        built.append(text)
+        return real_one_line(text)
+
+    monkeypatch.setattr(store_module, "open_store", counted_open)
+    monkeypatch.setattr(rr_local, "one_line", counted_one_line)
+
+    changed = model.take(read_frame(source, model.open_id, model.since))
+
+    assert (len(opened), built, changed) == (1, [], False), "one look, nothing built, nothing drawn"

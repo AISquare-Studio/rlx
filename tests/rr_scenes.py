@@ -88,6 +88,4 @@ def line(
 
 def answer(project_id: str, question: TeamEvent, text: str = "Yes.") -> TeamEvent:
     """The line that ends ``question`` today: ``rlx pending close``'s, which names it."""
-    return line(
-        project_id, text, kind="note", meta={"pending": "close", "reply_to": question.id}
-    )
+    return line(project_id, text, kind="note", meta={"pending": "close", "reply_to": question.id})
