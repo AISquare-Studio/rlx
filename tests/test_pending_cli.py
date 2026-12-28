@@ -124,7 +124,7 @@ def _real_day(tmp_path: Path) -> dict[str, ProjectInfo]:
         name = names[i % 5]
         _line(
             projects[name],
-            f"The owner must say yes to price list {i} first.",
+            f"The owner signs price list {i}.",
             kind="note",
             session=agents[name],
             ago=(i + 2) * 7 * MINUTE,
@@ -158,7 +158,7 @@ def test_a_real_day_fits_23_rows_and_80_columns(tmp_path: Path, dialogs: Dialogs
     assert any("55 more: rlx pending --all" in row for row in rows)
     assert any("35 more: rlx pending --all" in row for row in rows)
     whole = _run("--all").stdout
-    assert all(f"price list {i} " in whole for i in range(60))
+    assert all(f"price list {i}." in whole for i in range(60))
 
 
 def test_every_row_names_its_project_and_no_word_of_ours(tmp_path: Path, dialogs: Dialogs) -> None:

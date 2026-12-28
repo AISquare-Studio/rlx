@@ -85,10 +85,8 @@ def _row(item: pending_service.WaitingItem, now: datetime, width: int) -> str:
     who = f"a dialog in {item.asker}'s terminal" if item.source.type == "dialog" else item.asker
     team = " · for the team" if item.audience == "team" else ""
     words = " ".join(item.text.split())
-    return _fit(
-        f" {item.number:<6} {item.project_name} · {who}{team} · {_age(item.created, now)} · {words}",
-        width,
-    )
+    age = _age(item.created, now)
+    return _fit(f" {item.number:<6} {item.project_name} · {who}{team} · {age} · {words}", width)
 
 
 def _plural(n: int, one: str, many: str) -> str:
