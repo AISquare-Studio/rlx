@@ -377,11 +377,19 @@ def _emit_signed_in(session: iam.Session) -> None:
         return
     who = session.email or session.sub or "you"
     stdout_console().print(f"✓ Signed in as {who} ({iam.device_name()})")
-    if session.expires_at is not None:
-        when = session.expires_at.astimezone().strftime("%b %d, %Y")
-        stdout_console().print(
-            f"  This session expires {when}. Sign out any time with {prog.word()} logout."
-        )
+    end = session.ends_at
+    if end is not None:
+        when = end.astimezone().strftime("%b %d, %Y")
+        lasts = "Your sign-in lasts until" if session.refresh_token else "This session expires"
+        stdout_console().print(f"  {lasts} {when}. Sign out any time with {prog.word()} logout.")
+    _say_if_it_ends_soon(session)
+
+
+def _say_if_it_ends_soon(session: iam.Session) -> None:
+    """The line two days before a sign-in's end (``iam.ends_soon_line``), if it is due."""
+    line = iam.ends_soon_line(session)
+    if line is not None:
+        stdout_console().print(f"  {line}", markup=False)
 
 
 # --------------------------------------------------------------------------- logout / whoami
@@ -481,6 +489,7 @@ def whoami() -> None:
         stdout_console().print(
             f"{who or session.email or session.sub} · {session.api_url} · {expiry}", markup=False
         )
+        _say_if_it_ends_soon(session)
     if lands_in is not None:
         # The workspace and studio of the project a launch here joins (#142),
         # on the line that answers "who am I here": the same sign-in, the other
@@ -530,7 +539,7 @@ def status(live: LiveFlag = False) -> None:
         "source": session.source if session else None,
         "api_url": session.api_url if session else None,
         "user": session.as_json()["user"] if session else None,
-        "expires_at": session.expires_at.isoformat() if session and session.expires_at else None,
+        "expires_at": session.ends_at.isoformat() if session and session.ends_at else None,
         "live": None,
     }
     if session is not None and live:
@@ -542,8 +551,8 @@ def status(live: LiveFlag = False) -> None:
     else:
         who = session.email or session.sub or f"token from {iam.TOKEN_ENV_VAR}"
         _say(f"✓ Signed in as {who} ({session.source}) · {session.api_url}")
-        if session.expires_at is not None:
-            _say(f"  Expires {session.expires_at.astimezone().strftime('%b %d, %Y')}")
+        if session.ends_at is not None:
+            _say(f"  Expires {session.ends_at.astimezone().strftime('%b %d, %Y')}")
         live_report = report["live"]
         if isinstance(live_report, dict):
             if live_report.get("ok"):

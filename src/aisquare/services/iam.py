@@ -19,6 +19,7 @@ auth service at module scope, and the CLI's import-cost ratchet
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -49,6 +50,19 @@ ID_TOKEN_LEEWAY_SECONDS = 300
 reads as out of date."""
 DEVICE_NAME_LIMIT = 64
 """The longest machine name the sign-in service takes, on one line."""
+SIGN_IN_DAYS = 30
+"""How long a sign-in lasts, counted from the moment the person signed in, however often its
+token is renewed (issue 657)."""
+ENDS_SOON_DAYS = 2
+"""From how many days before its end a sign-in says that it ends."""
+REFRESH_MARGIN_SECONDS = 60
+"""How long before its end an access token is renewed, so that no call goes out with one
+that ends on the way."""
+REFRESH_TRIES = 3
+"""How often a refresh is sent again at once when its answer did not arrive. The server
+turned the pair already, and the same refresh token, sent again at once, gets it."""
+REFRESH_LOCK_WAIT_S = 35.0
+"""How long one rlx waits for another that is renewing the sign-in: its tries, with time."""
 
 TOKEN_ENV_VAR = "AISQUARE_TOKEN"
 API_URL_ENV_VAR = "AISQUARE_API_URL"
@@ -71,7 +85,17 @@ KEY_EMAIL = "iam_email"
 KEY_NAME = "iam_name"
 KEY_CLIENT_ID = "iam_client_id"
 KEY_ISSUER = "iam_issuer"
+KEY_REFRESH_TOKEN = "iam_refresh_token"
+KEY_SIGNED_IN_AT = "iam_signed_in_at"
+KEY_ENVIRONMENT = "iam_environment"
+"""The API's address, the name of the environment, as a sign-in from 0.10.7 on keeps it.
+Up to 0.10.6 it was :data:`KEY_API_URL`, and an rlx of then still running reads that, with
+:data:`KEY_TOKEN`, and would send this sign-in's token to the old address. So a sign-in now
+keeps it here, and drops the old key in the same write: that rlx finds no sign-in."""
 CREDENTIAL_KEYS = (
+    KEY_ENVIRONMENT,
+    KEY_REFRESH_TOKEN,
+    KEY_SIGNED_IN_AT,
     KEY_API_URL,
     KEY_TOKEN,
     KEY_EXPIRES_AT,
@@ -209,6 +233,20 @@ class Session:
     issuer: str = ""
     """The sign-in service that issued the token, and the only one it is ever sent back to
     (:attr:`issued_by`). ``AISQUARE_TOKEN``'s is not known, and nothing here sends it back."""
+    refresh_token: str = ""
+    """What renews the access token (RFC 6749, section 6), each time for a new pair. Empty
+    for ``AISQUARE_TOKEN``, a pasted token and a sign-in from before 0.10.7."""
+    signed_in_at: datetime | None = None
+    """When the person signed in, by the ``id_token``'s ``auth_time``: the
+    :data:`SIGN_IN_DAYS` count from here, however often the token is renewed."""
+
+    @property
+    def ends_at(self) -> datetime | None:
+        """When this sign-in ends: :data:`SIGN_IN_DAYS` after :attr:`signed_in_at` for one
+        that renews itself, else when its token ends."""
+        if self.refresh_token and self.signed_in_at is not None:
+            return self.signed_in_at + timedelta(days=SIGN_IN_DAYS)
+        return self.expires_at
 
     @property
     def issued_by(self) -> str:
@@ -218,18 +256,42 @@ class Session:
         return self.issuer or default_issuer(self.api_url)
 
     def expires_in_days(self, now: datetime | None = None) -> int | None:
-        if self.expires_at is None:
+        """Whole days to :attr:`ends_at`, rounded: a sign-in made 28 days ago ends in 2."""
+        end = self.ends_at
+        if end is None:
             return None
-        current = now or datetime.now(UTC)
-        return max(0, (self.expires_at - current).days)
+        current = now or _now()
+        return max(0, round((end - current).total_seconds() / 86400))
 
     def as_json(self) -> dict[str, Any]:
+        end = self.ends_at
         return {
             "user": {"sub": self.sub, "email": self.email, "name": self.name},
             "api_url": self.api_url,
-            "expires_at": self.expires_at.isoformat() if self.expires_at else None,
+            "expires_at": end.isoformat() if end else None,
             "source": self.source,
         }
+
+
+def _now() -> datetime:
+    """This machine's clock, in one place, for the tests that move it."""
+    return datetime.now(UTC)
+
+
+def ends_soon_line(session: Session) -> str | None:
+    """The line to say when a sign-in that renews itself ends within :data:`ENDS_SOON_DAYS`.
+
+    Renewing it takes a new sign-in in the browser too: the device sign-in counts its days
+    from the browser's, so a new ``login`` alone ends on the same day.
+    """
+    days = session.expires_in_days()
+    if not session.refresh_token or days is None or days > ENDS_SOON_DAYS:
+        return None
+    when = "today" if days == 0 else f"in {days} day{'' if days == 1 else 's'}"
+    return (
+        f"Your sign-in ends {when}. To renew it: sign out of AISquare in your browser, "
+        f"then run {prog.word()} login."
+    )
 
 
 # --------------------------------------------------------------------------- URLs
@@ -719,14 +781,21 @@ def fetch_userinfo(endpoints: Endpoints, token: str) -> dict[str, Any]:
 
 
 def revoke(endpoints: Endpoints, session: Session) -> bool:
-    """RFC 7009, as the client ``session``'s token was issued to.
+    """RFC 7009, as the client ``session``'s token was issued to: its refresh token where it
+    has one, which ends the whole sign-in and its access tokens (section 2.1), else its
+    access token.
 
     ``True`` when the server answered; a network failure is ``False``, and so is a server
     that offers no revocation.
     """
     if not endpoints.revocation:
         return False
-    form = {"token": session.token, "client_id": session.client_id}
+    hint = "refresh_token" if session.refresh_token else "access_token"
+    form = {
+        "token": session.refresh_token or session.token,
+        "token_type_hint": hint,
+        "client_id": session.client_id,
+    }
     try:
         result = _http("POST", endpoints.revocation, form=form)
     except IamError:
@@ -740,7 +809,9 @@ def revoke(endpoints: Endpoints, session: Session) -> bool:
 def stored_session() -> Session | None:
     data = credentials.load_all()
     token = data.get(KEY_TOKEN)
-    api_url = data.get(KEY_API_URL)
+    # A sign-in from 0.10.7 on keeps the environment under its own key; one from before,
+    # under the old one, which is still read.
+    api_url = data.get(KEY_ENVIRONMENT) or data.get(KEY_API_URL)
     if not token or not api_url:
         return None
     return Session(
@@ -758,6 +829,8 @@ def stored_session() -> Session | None:
         # Up to 0.10.6 no issuer was recorded: such a sign-in was made at its API's /o
         # (Session.issued_by), and its token goes back there and nowhere else.
         issuer=data.get(KEY_ISSUER, ""),
+        refresh_token=data.get(KEY_REFRESH_TOKEN, ""),
+        signed_in_at=_parse_timestamp(data.get(KEY_SIGNED_IN_AT)),
     )
 
 
@@ -796,12 +869,19 @@ def store_session(
     claims: dict[str, Any],
     client_id: str,
     issuer: str = "",
+    refresh_token: str = "",
+    signed_in_at: datetime | None = None,
 ) -> Session:
-    """Store a sign-in as this file's one session. ``issuer`` is the sign-in service that
-    issued ``token``; empty for a token whose issuer is not known."""
-    expires_at = datetime.now(UTC) + timedelta(seconds=int(expires_in)) if expires_in else None
+    """Store a sign-in as this file's one session, in one write.
+
+    ``issuer`` is the sign-in service that issued ``token``, empty for a token whose issuer
+    is not known; ``refresh_token`` renews it, and ``signed_in_at`` is when the person
+    signed in. The environment's name goes under :data:`KEY_ENVIRONMENT`, and the key an rlx
+    of 0.10.6 reads goes out in the same write.
+    """
+    expires_at = _now() + timedelta(seconds=int(expires_in)) if expires_in else None
     values = {
-        KEY_API_URL: api_url,
+        KEY_ENVIRONMENT: api_url,
         KEY_TOKEN: token,
         KEY_EXPIRES_AT: expires_at.isoformat() if expires_at else "",
         KEY_SCOPE: scope,
@@ -813,6 +893,8 @@ def store_session(
         KEY_CLIENT_ID: client_id,
         # Where the token goes back to, and the only place it ever goes back to.
         KEY_ISSUER: issuer,
+        KEY_REFRESH_TOKEN: refresh_token,
+        KEY_SIGNED_IN_AT: signed_in_at.isoformat() if signed_in_at else "",
     }
     # store() merges only non-empty values. Replace this session's keys first
     # so an unknown expiry or omitted claim cannot survive from the old token —
@@ -840,6 +922,8 @@ def store_session(
         unrestricted=not restricted,
         client_id=client_id,
         issuer=issuer,
+        refresh_token=refresh_token,
+        signed_in_at=signed_in_at,
     )
 
 
@@ -912,7 +996,11 @@ def request(
     tolerate: tuple[int, ...] = (),
     timeout: float = HTTP_TIMEOUT_SECONDS,
 ) -> HttpResult:
-    """Call the AISquare API as the signed-in user. There is no refresh path.
+    """Call the AISquare API as the signed-in user, renewing the token when it must.
+
+    A token at its end is renewed before the call, and one the API refuses with a 401 is
+    renewed once and the call made again (:func:`refreshed`); only then is a 401 "the
+    session is gone". ``AISQUARE_TOKEN`` and a pasted token are never renewed.
 
     ``tolerate`` names statuses to hand back as results instead of raising:
     a 401 is normally "the session is gone", but an endpoint whose
@@ -939,17 +1027,25 @@ def request(
                 f" Run {prog.word()} login --api-url {resolved}, or unset {API_URL_ENV_VAR}."
             ),
         )
-    headers = {"Authorization": f"Bearer {session.token}"}
-    if workspace:
-        headers["X-Workspace-Id"] = workspace
-    result = _http(
-        method,
-        f"{resolved}/{path.lstrip('/')}",
-        form=form,
-        json_body=json_body,
-        headers=headers,
-        timeout=timeout,
-    )
+
+    def send(token: str) -> HttpResult:
+        headers = {"Authorization": f"Bearer {token}"}
+        if workspace:
+            headers["X-Workspace-Id"] = workspace
+        return _http(
+            method,
+            f"{resolved}/{path.lstrip('/')}",
+            form=form,
+            json_body=json_body,
+            headers=headers,
+            timeout=timeout,
+        )
+
+    session = refreshed(session)
+    result = send(session.token)
+    if result.status == 401 and 401 not in tolerate and session.refresh_token:
+        session = refreshed(session, refused=session.token)
+        result = send(session.token)
     if result.status in tolerate:
         return result
     if result.status == 401:
@@ -965,3 +1061,125 @@ def request(
             retry_after=result.retry_after(),
         )
     return result
+
+
+# --------------------------------------------------------------------------- renewing the token
+
+
+def signed_in_at(claims: dict[str, Any]) -> datetime:
+    """When the person signed in: the ``id_token``'s ``auth_time``, else now."""
+    moment = claims.get("auth_time")
+    if isinstance(moment, int | float) and not isinstance(moment, bool):
+        return datetime.fromtimestamp(moment, UTC)
+    return _now()
+
+
+def ended_line() -> str:
+    """What a sign-in that the server ended says: once, with the one command."""
+    return "Your sign-in has ended." + prog.shell_advice(f" Sign in again: {prog.word()} login.")
+
+
+def _stale(session: Session) -> bool:
+    """Whether the access token ends within :data:`REFRESH_MARGIN_SECONDS`."""
+    end = session.expires_at
+    return end is not None and end - timedelta(seconds=REFRESH_MARGIN_SECONDS) <= _now()
+
+
+def _refresh_lock_path() -> Path:
+    """A lock of its own, beside the credentials file's: a slow network must not keep a
+    process that stores a key waiting for the file's lock."""
+    return paths.credentials_path().with_name("credentials.refresh.lock")
+
+
+def refreshed(session: Session, *, refused: str | None = None) -> Session:
+    """``session`` with an access token that works: renewed when it is at its end, or when
+    it is ``refused``, the token the server just answered 401 to.
+
+    Many rlx processes share the file, and a refresh token is good for one refresh: the
+    second use of a retired one ends the whole sign-in. So the renewal takes a lock of its
+    own, reads the file again, renews only if the token there is still the old one, and
+    writes the new pair in one write. The others wait for the lock and read what it wrote.
+
+    An answer that does not arrive is asked for again at once, :data:`REFRESH_TRIES` times
+    in all, with the same refresh token. Only ``invalid_grant`` ends the sign-in, and says
+    so once (:func:`ended_line`); ``invalid_client`` is about the program, not the person
+    (RFC 6749, section 5.2), and it, a server error or no answer keeps the sign-in, and says
+    to try again. A session that cannot be renewed (``AISQUARE_TOKEN``, a pasted token, one
+    from before 0.10.7) comes back as it is.
+    """
+    from aisquare.core.locking import holding
+
+    if session.source != "file" or not session.refresh_token:
+        return session
+    if refused is None and not _stale(session):
+        return session
+    paths.ensure_home()
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(
+                holding(_refresh_lock_path(), wait_s=REFRESH_LOCK_WAIT_S, mode=0o600)
+            )
+        except TimeoutError as exc:
+            raise IamError(
+                "try_again",
+                "Another rlx is renewing your sign-in and has not finished. "
+                "Try again in a minute: you are still signed in.",
+            ) from exc
+        current = stored_session()
+        if current is None or not current.refresh_token:
+            raise IamError(
+                "not_authenticated",
+                "Not signed in." + prog.shell_advice(f" Run {prog.word()} login."),
+            )
+        if current.token != (refused or session.token) and not _stale(current):
+            return current  # another rlx renewed it meanwhile
+        return _renew(current)
+
+
+def _renew(current: Session) -> Session:
+    """One refresh of ``current``, under the lock :func:`refreshed` holds."""
+    keep = "Try again in a minute: you are still signed in." + prog.shell_advice(
+        f" If it goes on, run {prog.word()} login."
+    )
+    try:
+        endpoints = discover(current.issued_by)
+    except IamError as exc:
+        if exc.code != "unreachable":
+            raise
+        raise IamError(
+            "try_again", f"Could not reach AISquare's sign-in to renew it. {keep}"
+        ) from exc
+    form = {
+        "grant_type": "refresh_token",
+        "refresh_token": current.refresh_token,
+        "client_id": current.client_id,
+    }
+    result: HttpResult | None = None
+    for _ in range(REFRESH_TRIES):
+        try:
+            result = _http("POST", endpoints.token, form=form)
+            break
+        except IamError as exc:
+            if exc.code != "unreachable":
+                raise
+    if result is None:
+        raise IamError("try_again", f"Could not reach AISquare's sign-in to renew it. {keep}")
+    body = result.body if isinstance(result.body, dict) else {}
+    if result.status == 200 and body.get("access_token"):
+        expires_in = body.get("expires_in")
+        return store_session(
+            api_url=current.api_url,
+            token=str(body["access_token"]),
+            expires_in=int(expires_in) if expires_in else None,
+            scope=str(body.get("scope") or current.scope),
+            claims={"sub": current.sub, "email": current.email, "name": current.name},
+            client_id=current.client_id,
+            issuer=current.issuer,
+            refresh_token=str(body.get("refresh_token") or current.refresh_token),
+            signed_in_at=current.signed_in_at,
+        )
+    if result.error == "invalid_grant":
+        clear_session()
+        raise IamError("signed_out", ended_line())
+    said = result.error or f"HTTP {result.status}"
+    raise IamError("try_again", f"AISquare's sign-in did not renew it ({said}). {keep}")

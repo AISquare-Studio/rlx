@@ -360,8 +360,8 @@ def aisquare_status_text(session: iam.Session | None) -> Text:
         text.append("Signed in as ")
         text.append(session.email or session.sub or "you", style="bold")
     text.append(f" · {_host(session.api_url)}", style="dim")
-    if session.expires_at is not None:
-        text.append(f" · expires {local_time(session.expires_at):%b %d, %Y}", style="dim")
+    if session.ends_at is not None:
+        text.append(f" · expires {local_time(session.ends_at):%b %d, %Y}", style="dim")
     return text
 
 
