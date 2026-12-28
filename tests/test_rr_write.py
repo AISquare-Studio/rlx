@@ -13,9 +13,9 @@ from typer.testing import CliRunner
 from aisquare.cli import rr_write as rr_cli
 from aisquare.core.orchestrator import team_project
 from aisquare.core.state import get_state
-from aisquare.core.store import SqliteStore, store_session
+from aisquare.core.store import store_session
 from aisquare.models import TeamEvent, TeamSession
-from aisquare.services import rr_write
+from aisquare.services import pending, rr_write
 
 ASKER = "aaaa1111-0000-0000-0000-000000000000"
 ANSWERER = "bbbb2222-0000-0000-0000-000000000000"
@@ -28,6 +28,7 @@ def work_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     work = tmp_path / "repo"
     work.mkdir()
     monkeypatch.chdir(work)
+    pending.set_person("Dev A")
     return work
 
 
@@ -236,7 +237,7 @@ def test_ask_requires_an_end() -> None:
     ],
 )
 def test_the_name_rule_sees_real_name_shapes(text: str) -> None:
-    assert rr_write._names_a_person(text, ["Mira", "Mira Okafor"])
+    assert pending.names_a_person(text, "Mira, Mira Okafor", ("the user",))
 
 
 @pytest.mark.parametrize(
@@ -254,7 +255,7 @@ def test_the_name_rule_sees_real_name_shapes(text: str) -> None:
     ],
 )
 def test_the_name_rule_does_not_guess_unknown_names(text: str) -> None:
-    assert not rr_write._names_a_person(text)
+    assert pending.names_a_person(text) is None
 
 
 @pytest.mark.parametrize(
@@ -262,33 +263,30 @@ def test_the_name_rule_does_not_guess_unknown_names(text: str) -> None:
     ["Plan B is ready.", "Phase A passed its checks.", "Option B needs a second look."],
 )
 def test_the_name_rule_ignores_plan_phase_and_option_labels(text: str) -> None:
-    assert not rr_write._names_a_person(text)
+    assert pending.names_a_person(text) is None
 
 
 @pytest.mark.parametrize(
     "text", ["/tmp/Mira/report", "@Mira must act", "Mira@example.test must act"]
 )
 def test_the_name_rule_ignores_paths_handles_and_mail(text: str) -> None:
-    assert not rr_write._names_a_person(text, ["Mira"])
+    assert pending.names_a_person(text, "Mira") is None
 
 
-def test_a_note_about_a_fleet_seat_is_not_a_person(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_an_unknown_seat_is_refused_for_ask_but_is_no_person_in_a_note() -> None:
     _agent()
-    monkeypatch.setattr(
-        SqliteStore,
-        "fleet_labels_for_sessions",
-        lambda self, ids: {ASKER: "coder-pending"},
-    )
-    rr_write.ask("coder-pending", "Is this fence decided?", ends_with="answer", session_ref=ASKER)
-    event = rr_write.note("coder-pending decided the fence.", session_ref=ASKER)
+    with pytest.raises(rr_write.WriteRefused) as caught:
+        rr_write.ask("pay-coder", "Is this fence decided?", ends_with="answer", session_ref=ASKER)
+    assert caught.value.code == "unknown_person"
+    event = rr_write.note("pay-coder decided the fence.", session_ref=ASKER)
     assert event.kind == "note"
 
 
 def test_a_note_about_a_role_is_not_a_person() -> None:
     _agent()
-    rr_write.ask("manager", "Is this fence decided?", ends_with="answer", session_ref=ASKER)
+    with pytest.raises(rr_write.WriteRefused) as caught:
+        rr_write.ask("manager", "Is this fence decided?", ends_with="answer", session_ref=ASKER)
+    assert caught.value.code == "unknown_person"
     event = rr_write.note("The manager decided the fence.", session_ref=ASKER)
     assert event.kind == "note"
 
@@ -305,15 +303,24 @@ def test_a_note_naming_a_person_needs_fyi() -> None:
     assert event.meta is not None and event.meta["fyi"] is True
 
 
-def test_done_replaces_the_writers_current_result() -> None:
+def test_done_appends_a_new_current_result_and_preserves_the_old_row() -> None:
     _agent()
     first = rr_write.done("The retry page passes its checks.", session_ref=ASKER)
+    with store_session() as store:
+        original = store.get_event(first.id)
     second = rr_write.done("The old guide is live.", session_ref=ASKER)
-    assert second.id == first.id
-    assert second.seq == first.seq
+    assert second.id != first.id
+    assert second.seq > first.seq
     assert second.text == "The old guide is live."
-    assert second.meta is not None and second.meta["run_id"] == ASKER
-    assert [event for event in _events() if event.kind == "result"] == [second]
+    assert second.meta is not None
+    assert second.meta["run_id"] == ASKER
+    assert second.meta["rr_done"] is True
+    assert second.meta["replaces"] == first.id
+    with store_session() as store:
+        later = store.events_since(team_project(Path.cwd()).id, first.seq, limit=10)
+        assert [event.id for event in later] == [second.id]
+        assert store.get_event(first.id) == original
+    assert [event for event in _events() if event.kind == "result"] == [first, second]
 
 
 def test_a_persons_done_does_not_replace_an_agents_result() -> None:
@@ -403,7 +410,7 @@ def test_the_agent_start_pack_has_twelve_current_rules() -> None:
     assert "the id and version stand in the question that reached you" in pack
     assert "belong to the person alone" in pack
     assert "After ask, go on with other work" in pack
-    assert "the person named in your start pack" in pack
+    assert "the person kept by rlx pending iam" in pack
     assert "Never answer without --agent-may" not in pack
     assert "what was decided and where" in pack
     assert len(rr_write.SIDEKICK_START_LINES) == 6

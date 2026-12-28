@@ -3,20 +3,18 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
-from datetime import UTC, datetime
 from pathlib import Path
 
-from aisquare.core import harness
 from aisquare.core.orchestrator import team_project
 from aisquare.core.store import ContextStore, store_session
 from aisquare.models import TeamEvent, TeamSession
+from aisquare.services import pending
 from aisquare.services import team as team_service
 
 AGENT_START_LINES = (
     "rr is where people read what agents do. Ask when you need a person. Use done when it is done.",
-    "Ask the person named in your start pack, another person by name, or team with one "
-    "short question. Only team may add --agent-may; with a person's name it is refused.",
+    "Ask the person kept by rlx pending iam, or team, with one short question; another "
+    "name gets unknown_person. Only team may add --agent-may.",
     "Keep the question to 80 letters, aiming for 50; add no summary when it fits. "
     'Example: rlx rr ask "Dev A" "Use the second host?" --ends-with answer.',
     "Say what ends each question: answer, a pull request, an issue, or a task. "
@@ -50,6 +48,9 @@ SIDEKICK_START_LINES = (
 
 _REPAIRS = {
     "who": "Name a person or `team`, then call `ask` again.",
+    "unknown_person": (
+        "Name the person kept by `rlx pending iam`, or `team`; no other addressee is known."
+    ),
     "usage": "Use `--agent-may` with `team` only; a named person always answers.",
     "ends_with": (
         "Say what ends the question: `--ends-with answer`, a pull request, an issue, or a task."
@@ -70,19 +71,6 @@ _REPAIRS = {
     ),
 }
 _ONLY_YOU = re.compile(r"\b(?:merge|release|send|pay|delete)\b", re.IGNORECASE)
-
-
-def _names_a_person(text: str, known_people: Iterable[str] = ()) -> bool:
-    """Temporary local form of the shared pending name rule."""
-
-    def mentioned(name: str) -> bool:
-        escaped = re.escape(name.strip())
-        return (
-            bool(escaped)
-            and re.search(rf"(?<![\w@./-]){escaped}(?![\w@./-])", text, re.IGNORECASE) is not None
-        )
-
-    return any(mentioned(name) for name in (*known_people, "the owner", "the user"))
 
 
 class WriteRefused(ValueError):
@@ -145,6 +133,9 @@ def ask(
         raise WriteRefused("usage")
     if ends_with is None or not ends_with.strip():
         raise WriteRefused("ends_with")
+    named = pending.names_a_person(audience, pending.get_person())
+    if audience.lower() != "team" and (named is None or named == "the owner"):
+        raise WriteRefused("unknown_person")
     short = _short_line(text, summary)
     meta: dict[str, object] = {
         "rr": 1,
@@ -235,29 +226,7 @@ def note(
     cwd: Path | None = None,
 ) -> TeamEvent:
     """Write information, returning a named-person note once for its repair."""
-    with store_session() as store:
-        writer = _writer(store, session_ref)
-        project_id = _board_id(writer, cwd)
-        seats = set(harness.ROLE_PROFILES) | {"all", "everyone", "manager", "team"}
-        sessions = store.team_sessions(project_id)
-        for session in sessions:
-            seats.update(
-                name.lower()
-                for name in (session.role, session.label, harness.base_role(session.role))
-                if name
-            )
-        seats.update(
-            label.lower()
-            for label in store.fleet_labels_for_sessions(
-                [session.id for session in sessions]
-            ).values()
-        )
-        known = {
-            event.to_role
-            for event in store.filtered_events(project_id, kind="question", limit=100_000)
-            if event.to_role is not None and event.to_role.lower() not in seats
-        }
-    if not fyi and _names_a_person(text, known):
+    if not fyi and pending.names_a_person(text, pending.get_person(), ("the user",)):
         raise WriteRefused("names_a_person")
     return team_service.add_note(
         text, session_ref=session_ref, kind="note", cwd=cwd, meta={"rr": 1, "fyi": fyi}
@@ -285,20 +254,7 @@ def done(text: str, *, session_ref: str | None = None, cwd: Path | None = None) 
             ),
             None,
         )
-        if current is not None:
-            meta = {**(current.meta or {}), "run_id": session_id or "local"}
-            if not store.fold_team_event(
-                current.seq, text=short, created_at=datetime.now(tz=UTC), meta=meta
-            ):
-                raise WriteRefused("which_question")
-            stored = store.get_event(current.id)
-            if stored is None:
-                raise WriteRefused("which_question")
-            return stored
-    return team_service.add_note(
-        short,
-        session_ref=session_ref,
-        kind="result",
-        cwd=cwd,
-        meta={"rr": 1, "rr_done": True, "run_id": session_id or "local"},
-    )
+    meta: dict[str, object] = {"rr": 1, "rr_done": True, "run_id": session_id or "local"}
+    if current is not None:
+        meta["replaces"] = current.id
+    return team_service.add_note(short, session_ref=session_ref, kind="result", cwd=cwd, meta=meta)
