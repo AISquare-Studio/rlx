@@ -241,7 +241,7 @@ def _names(person: str | None) -> list[str]:
 
 def _names_the_person(text: str, names: Collection[str]) -> bool:
     """Whether ``text`` names the person: "the owner", or a kept name as a word. A name inside
-    a path, a folder, a handle or a mail address (``/home/mira``, ``@mira``, ``mira.k@…``,
+    a path, a folder, a handle or a mail address (``docs/mira/``, ``@mira``, ``mira.k@…``,
     ``mira-laptop``) is no name: a login is often a first name."""
     if _THE_OWNER.search(text):
         return True

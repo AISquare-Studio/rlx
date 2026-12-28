@@ -263,7 +263,7 @@ def test_note_naming_the_person_is_not_sure_and_another_persons_is_not_listed(
     _line(shop, "Tomas must check the tax rule.", kind="note", session=asker)
     _line(shop, "A plain line.", kind="note", session=asker)
     _line(shop, "The owner must sign the form.", kind="note", to="manager", session=asker)
-    _line(shop, "Logs are in /home/mira/work and @mira and mira.k@example.com.", kind="note")
+    _line(shop, "Logs are in docs/mira/work and @mira and mira.k@example.com.", kind="note")
     _line(shop, "Miranda wrote the guide.", kind="note")
     _line(shop, "MIRA decides the colour.", kind="note")
     _line(shop, "This waits for Mira's word.", kind="note")
@@ -278,7 +278,7 @@ def test_note_naming_the_person_is_not_sure_and_another_persons_is_not_listed(
     assert "Tomas must check the tax rule." not in after
     assert "A plain line." not in after
     assert "The owner must sign the form." not in after, "a note to a seat is between agents"
-    assert "Logs are in /home/mira/work and @mira and mira.k@example.com." not in after
+    assert "Logs are in docs/mira/work and @mira and mira.k@example.com." not in after
     assert "Miranda wrote the guide." not in after
     assert after["MIRA decides the colour."].group == "not_sure"
     assert after["This waits for Mira's word."].group == "not_sure"
