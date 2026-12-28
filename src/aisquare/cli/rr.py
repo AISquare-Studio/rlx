@@ -66,20 +66,28 @@ def shell_ways() -> Ways:
 
     class ShellWays(Ways):
         dialogs = f"dialogs: {word} pending"
-        help_close = ("An answer does not end a question yet:", f"{word} pending close N does.")
+        help_close = (
+            "Your answer does not close a question:",
+            f"{word} pending close N does.",
+        )
 
-        def answer(self, need: Need, *, short: bool = False) -> str:
-            where = "" if short else ", in the folder of the project"
+        def answer_row(self, need: Need) -> str:
             if need.to:
-                return f'{word} note "…" --to {need.to}{where}'
+                return f'to answer: {word} note "…" --to {need.to}'
             if need.by == "you":
-                return f'{word} note "…"{where}'
-            return "in its terminal" + ("" if short else ", in rlx: its seat has no name")
+                return "asked by you: the team answers" if need.group == "team" else "asked by you"
+            return "to answer: in the asker's pane, in rlx"
 
-        def close(self, need: Need) -> str:
-            return f"{word} pending close {need.seq}"
+        def close_row(self, need: Need) -> str:
+            return f"then: {word} pending close {need.seq}"
 
         def ends(self, need: Need) -> tuple[str, ...]:
-            return ("An answer does not end it yet. This does:", self.close(need))
+            where = (
+                (f'To answer: {word} note "…" --to {need.to}, in the folder of the project',)
+                if need.to
+                else ()
+            )
+            close = f"{word} pending close {need.seq}"
+            return (*where, "Your answer does not close it. This does:", close)
 
     return ShellWays()

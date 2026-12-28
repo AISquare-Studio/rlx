@@ -78,28 +78,40 @@ HELP = (
 class Ways:
     """Where an answer goes and what ends a question, as the rail says it. These words are the
     F3 door's, inside rlx: they name a place and never a command to type, as nothing in the app
-    does (R13). ``rlx rr``, started from a shell, hands in its own (``cli.rr``), which name the
-    commands."""
+    does (R13): the asker's pane, and a shell for the close. ``rlx rr``, started from a shell,
+    hands in its own (``cli.rr``), which name the commands."""
 
     dialogs = "dialogs: in their panes"
     """Beside every number on top: the rail reads no pane, so a dialog that waits in an agent's
-    terminal is in none of its numbers."""
+    pane is in none of its numbers."""
 
-    help_close: tuple[str, ...] = ("An answer does not end a question yet:", "closing it does.")
+    help_close: tuple[str, ...] = (
+        "Your answer does not close a question:",
+        "you close it, from a shell, by its number.",
+    )
 
-    def answer(self, need: Need, *, short: bool = False) -> str:
-        """Where an answer to ``need`` goes: in the asker's terminal, never a role."""
+    def answer_row(self, need: Need) -> str:
+        """The row under a marked question: where its answer goes, or, for his own question,
+        who answers it."""
         if need.by == "you":
-            return "where you asked it" if short else "where you asked it, on its board"
-        return "in its terminal" if short else f"in the terminal of {need.by}, in rlx"
+            return "asked by you: the team answers" if need.group == TEAM else "asked by you"
+        return f"to answer: in {_pane_of(need)}"
 
-    def close(self, need: Need) -> str:
-        """What ends ``need`` today, as a row under it says."""
-        return "close it where it waits"
+    def close_row(self, need: Need) -> str:
+        """The row after it: what ends the question today."""
+        return f"then: close {need.seq}, from a shell"
 
     def ends(self, need: Need) -> tuple[str, ...]:
-        """The words column's last lines: what an answer does, and what ends the question."""
-        return ("An answer does not end it yet.", "Close it where it waits.")
+        """The words column's last lines: where to answer, and what ends the question."""
+        where = (
+            () if need.by == "you" else (f"To answer: type it in {_pane_of(need)}, here in rlx.",)
+        )
+        return (*where, "Your answer does not close it.", f"Close {need.seq} from a shell.")
+
+
+def _pane_of(need: Need) -> str:
+    """The asker's pane, by the seat's own name; the asker's, when the seat has none."""
+    return f"{need.by}'s pane" if need.to else "the asker's pane"
 
 
 PLACES = Ways()
@@ -441,8 +453,8 @@ class RailModel:
             _Row(key, about, "dim", ""),
         ]
         if marked:
-            rows.append(_Row(key, f"   to answer: {self.ways.answer(need, short=True)}", "", ""))
-            rows.append(_Row(key, f"   then: {self.ways.close(need)}", "dim", ""))
+            rows.append(_Row(key, f"   {self.ways.answer_row(need)}", "", ""))
+            rows.append(_Row(key, f"   {self.ways.close_row(need)}", "dim", ""))
         return rows
 
     def _post_title(self, post_id: str | None) -> str:
@@ -543,7 +555,6 @@ class RailModel:
                 f"{need.by} · {when(need.at, now).strip()}" + (f" · in {post}" if post else ""),
                 "Your answer ends it." if need.group == ME else "Somebody of the team answers it.",
                 "",
-                "To answer: " + self.ways.answer(need),
                 *self.ways.ends(need),
             ]
         if mark.startswith("post:"):

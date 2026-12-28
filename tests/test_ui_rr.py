@@ -235,7 +235,7 @@ def test_the_marked_row_shows_without_colour() -> None:
         middle = _cols(_plain(pilot.app), 1)
         marked = [row for row in middle if row.startswith(" >")]
         assert len(marked) == 1, "the > alone says which row is marked"
-        assert "to answer: in its terminal" in middle[middle.index(marked[0]) + 2]
+        assert "to answer: in design-coder's pane" in middle[middle.index(marked[0]) + 2]
 
     _run((80, 24), look)
 
@@ -388,8 +388,8 @@ def test_a_seat_with_no_name_is_answered_in_its_terminal() -> None:
         middle = [row.strip() for row in _cols(_plain(pilot.app), 1)]
         k = next(i for i, row in enumerate(middle) if row.startswith(">◆ May the old table"))
         assert middle[k + 1].startswith("an agent")
-        assert middle[k + 2].startswith("to answer: in its terminal")
-        assert middle[k + 3].startswith("then: close it where it waits")
+        assert middle[k + 2].startswith("to answer: in the asker's pane")
+        assert re.match(r"then: close \d+, from a shell", middle[k + 3])
         assert not any("--to coder" in row for row in middle)
 
     _run((100, 30), look)
@@ -552,12 +552,17 @@ def test_the_f3_door_names_no_command() -> None:
 
     assert [row for row in rows if COMMAND.search(row)] == []
     said = " ".join(rows)
+    assert "to answer: in design-coder's pane" in said
+    assert re.search(r"then: close \d+, from a shell", said)
+    assert re.search(r"Close \d+ from a shell\.", said)
     for words in (
-        "to answer: in its terminal",
-        "then: close it where it waits",
+        "To answer: type it in design-coder's pane, here in rlx.",
+        "Your answer does not close it.",
         "dialogs: in their panes",
+        "you close it, from a shell, by its number.",
     ):
         assert words in said
+    assert "terminal" not in said, "one word for one thing: pane"
 
 
 def test_the_shell_door_names_the_commands() -> None:
