@@ -8,6 +8,7 @@ the time after it. Made-up projects and people; each test's store is its own.
 from __future__ import annotations
 
 import asyncio
+import re
 import socket
 import subprocess
 import time
@@ -20,9 +21,10 @@ from rich.cells import cell_len
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app as cli
+from aisquare.cli.rr import shell_ways
 from aisquare.cli.ui import rr as rail
 from aisquare.cli.ui.app import FleetApp
-from aisquare.cli.ui.rr import RailApp, RailModel, RailScreen, RailView, read_frame
+from aisquare.cli.ui.rr import PLACES, RailApp, RailModel, RailScreen, RailView, read_frame
 from aisquare.services import pending
 from aisquare.services.pending import Dialog, PendingSources
 from aisquare.services.rr_local import LocalRailSource
@@ -233,7 +235,7 @@ def test_the_marked_row_shows_without_colour() -> None:
         middle = _cols(_plain(pilot.app), 1)
         marked = [row for row in middle if row.startswith(" >")]
         assert len(marked) == 1, "the > alone says which row is marked"
-        assert "to answer: rlx note" in middle[middle.index(marked[0]) + 2]
+        assert "to answer: in its terminal" in middle[middle.index(marked[0]) + 2]
 
     _run((80, 24), look)
 
@@ -285,7 +287,9 @@ def test_the_rail_starts_no_check_no_usage_read_and_no_remote(
         real_popen(self, args, *a, **k)
 
     def connect(self: socket.socket, address: Any) -> None:
-        made.append(f"connection {address!r}")
+        # asyncio's own pair of loopback sockets, how its loop wakes on Windows, is no network
+        if not (isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1")):
+            made.append(f"connection {address!r}")
         real_connect(self, address)
 
     monkeypatch.setattr(subprocess.Popen, "__init__", popen)
@@ -385,7 +389,7 @@ def test_a_seat_with_no_name_is_answered_in_its_terminal() -> None:
         k = next(i for i, row in enumerate(middle) if row.startswith(">◆ May the old table"))
         assert middle[k + 1].startswith("an agent")
         assert middle[k + 2].startswith("to answer: in its terminal")
-        assert middle[k + 3].startswith("then: rlx pending close")
+        assert middle[k + 3].startswith("then: close it where it waits")
         assert not any("--to coder" in row for row in middle)
 
     _run((100, 30), look)
@@ -488,8 +492,11 @@ def test_the_first_read_starts_once_the_frame_is_drawn(monkeypatch: pytest.Monke
 
 
 @pytest.mark.parametrize("width", [40, 60, 80, 100, 160])
-def test_the_top_row_says_beside_its_numbers_that_dialogs_are_counted_by_rlx_pending(
-    width: int,
+@pytest.mark.parametrize(
+    ("door", "said"), [("f3", "dialogs: in their panes"), ("shell", "dialogs: rlx pending")]
+)
+def test_the_top_row_says_beside_its_numbers_that_dialogs_are_counted_apart(
+    width: int, door: str, said: str
 ) -> None:
     """The rail starts no process, so it reads no pane: with a dialog open, rlx pending counts
     one more than the rail does, and the rail's top row says why, at every width."""
@@ -504,7 +511,7 @@ def test_the_top_row_says_beside_its_numbers_that_dialogs_are_counted_by_rlx_pen
         kind="permission",
     )
     head = pending.list_local_waiting(sources=PendingSources(dialogs=lambda now: [dialog]))
-    model = RailModel()
+    model = RailModel(ways=shell_ways() if door == "shell" else PLACES)
     model.take(read_frame(LocalRailSource(), None, None))
 
     top = model.draw(width, 24)[0].plain
@@ -512,5 +519,60 @@ def test_the_top_row_says_beside_its_numbers_that_dialogs_are_counted_by_rlx_pen
     team = sum(s.counts.team for s in model.studios)
     assert me + team + 1 == head.counts()["now"], "one dialog more in rlx pending"
     assert f"◆{me}" in top and f"◇{team}" in top
-    assert top.rstrip().endswith("dialogs: rlx pending")
+    assert top.rstrip().endswith(said)
     assert cell_len(top) == width
+
+
+COMMAND = re.compile(r"\brlx (note|pending|rr)\b")
+"""A command to type, as the rail could say it."""
+
+
+def _every_row(model: RailModel) -> list[str]:
+    """Every row the rail can show of the scene: the list with a question marked, its words
+    (narrow and wide), and the help."""
+    rows: list[str] = []
+    model.next_need("me")
+    for size in ((100, 30), (160, 45)):
+        rows += [row.plain for row in model.draw(*size)]
+    model.enter(wide=False)
+    rows += [row.plain for row in model.draw(100, 30)]
+    model.words_open, model.help_open = False, True
+    rows += [row.plain for row in model.draw(100, 30)]
+    return rows
+
+
+def test_the_f3_door_names_no_command() -> None:
+    """Inside rlx the app never points its person to the command line (R13): the rail says
+    where an answer goes and what ends a question, as places."""
+    _scene()
+    model = RailModel(standalone=False)
+    model.take(read_frame(LocalRailSource(), None, None))
+
+    rows = _every_row(model)
+
+    assert [row for row in rows if COMMAND.search(row)] == []
+    said = " ".join(rows)
+    for words in (
+        "to answer: in its terminal",
+        "then: close it where it waits",
+        "dialogs: in their panes",
+    ):
+        assert words in said
+
+
+def test_the_shell_door_names_the_commands() -> None:
+    """``rlx rr`` is started from a shell, and the person is at one when they leave it: there
+    the rail names the commands, with the word rlx prints its commands by."""
+    _scene()
+    model = RailModel(ways=shell_ways())
+    model.take(read_frame(LocalRailSource(), None, None))
+
+    said = " ".join(_every_row(model))
+
+    for words in (
+        'to answer: rlx note "…" --to design-coder',
+        "then: rlx pending close ",
+        "dialogs: rlx pending",
+        "rlx pending close N does.",
+    ):
+        assert words in said
