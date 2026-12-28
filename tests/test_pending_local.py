@@ -588,7 +588,9 @@ def test_an_ok_answer_ends_its_question_and_since_reports_it(
     assert _read(dialogs).items == ()
     assert _read(dialogs, since=asked.seq).ended == (asked.id,)
     with pytest.raises(pending.NotWaiting, match="answered already"):
-        pending.find_waiting(str(asked.seq), sources=pending.PendingSources(dialogs=dialogs), now=NOW)
+        pending.find_waiting(
+            str(asked.seq), sources=pending.PendingSources(dialogs=dialogs), now=NOW
+        )
 
 
 @pytest.mark.parametrize("status", ["question_changed", "stopped"])
