@@ -281,3 +281,34 @@ def test_the_refresh_token_never_shows(runner: CliRunner, signin: IdentityProvid
     ]
     assert refresh and all(refresh not in text for text in shown)
     assert json.loads(login.stdout)["expires_at"], "login --json says when the sign-in ends"
+
+
+def test_an_older_rlx_sign_in_over_this_one_is_never_renewed(
+    runner: CliRunner, signin: IdentityProviderStub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An rlx of 0.10.6 still running signs in after this one, and replaces only the keys it
+    knows: this one's refresh token, its moment of sign-in and its environment's key stay
+    beside a token they were not written for. None of them is read beside it, so the older
+    token is never renewed with this one's refresh token, which would end this sign-in."""
+    _login(runner, signin.url)
+    older = "aisq_" + "p" * 43
+    credentials.store(
+        replace=("iam_api_url", "iam_token", "iam_token_expires_at", "iam_scope", "iam_sub",
+                 "iam_email", "iam_name", "iam_client_id"),
+        iam_api_url=signin.url,
+        iam_token=older,
+        iam_scope="openid profile email aisquare",
+        iam_sub="sub-dev-a",
+        iam_client_id="aisquare-cli",
+    )  # fmt: skip
+    session = iam.stored_session()
+    assert session is not None and session.token == older
+    assert session.refresh_token == "" and session.signed_in_at is None
+    _later(monkeypatch, signin, 2 * HOUR)
+
+    with pytest.raises(iam.IamError) as caught:
+        iam.request(PING, api_url=signin.url)
+
+    assert caught.value.code == "session_expired"
+    assert signin.refreshes == 0
+    assert not signin.families[-1]["off"], "this sign-in's refresh token was not spent"
