@@ -2857,6 +2857,7 @@ def add_note(
     board_id: str | None = None,
     project_id: str | None = None,
     meta: dict[str, object] | None = None,
+    actor: str | None = None,
 ) -> TeamEvent:
     """Put a note/decision/question/result on the team pipe.
 
@@ -2867,7 +2868,8 @@ def add_note(
     given. Everything else that can pick a board can pick another one, so with either the
     session still says who filed the note, and no longer where; ``_board_of`` as in
     :func:`set_signal`. ``meta`` adds caller-owned details to the event without changing
-    the delivery stamp.
+    the delivery stamp. ``actor`` records who caused the event when it was not the session's
+    own act.
     """
     _require_enabled()
     _DELIVERY.set(None)
@@ -2901,6 +2903,7 @@ def add_note(
             session_id=writer,
             task_id=task_id,
             to_role=to_role,
+            actor=actor,
             meta={**(meta or {}), **(_manager_stamp(store, kind, writer, to_role, manager) or {})}
             or None,
         )

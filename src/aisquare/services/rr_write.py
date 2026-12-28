@@ -194,6 +194,7 @@ def answer(
     """Answer the named question version, preserving late and repeated words safely."""
     if not text.strip():
         raise WriteRefused("which_question")
+    person = pending.a_person_runs_this()
     with store_session() as store:
         writer = _writer(store, session_ref)
         project_id = _board_id(writer, cwd)
@@ -204,7 +205,7 @@ def answer(
             and question_meta.get("agent_may") is True
             and question_meta.get("only_you") is not True
         )
-        if not pending.a_person_runs_this() and not agent_may:
+        if not person and not agent_may:
             raise WriteRefused("needs_the_person")
         session_id = writer.id if writer is not None else None
         previous = _answers(store, project_id, question.id)
@@ -235,6 +236,7 @@ def answer(
         to_role=question.session_id,
         kind="answer",
         cwd=cwd,
+        actor=None if person else "agent",
         meta={
             "rr": 1,
             "reply_to": question.id,

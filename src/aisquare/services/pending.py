@@ -341,7 +341,7 @@ def _answers(newer: TeamEvent, older: TeamEvent) -> bool:
     meta = newer.meta or {}
     if newer.kind != "answer" or meta.get("reply_to") != older.id or meta.get("status") != "ok":
         return False
-    if newer.session_id is None:
+    if newer.session_id is None and newer.actor != "agent":
         return True
     older_meta = older.meta or {}
     return older_meta.get("agent_may") is True and older_meta.get("only_you") is not True
@@ -422,9 +422,11 @@ class _Names:
         if wanted:
             self._seats.update(self._store.fleet_labels_for_sessions(wanted))
 
-    def asker(self, session_id: str | None) -> str:
+    def asker(self, session_id: str | None, actor: str | None = None) -> str:
         """Who asked, by the name ``rlx note --to`` takes: the seat's label; else the session's
         own label or role; :data:`NO_AGENT` for a line no session wrote."""
+        if actor == "agent":
+            return NO_NAME
         if not session_id:
             return NO_AGENT
         if session_id not in self._sessions:
@@ -476,7 +478,7 @@ def _item(
         kind=event.kind,
         text=event.text,
         summary=_summary(event.text),
-        asker=names.asker(event.session_id),
+        asker=names.asker(event.session_id, event.actor),
         task_id=event.task_id,
         created=event.created_at,
         replaces=_replaced(event),

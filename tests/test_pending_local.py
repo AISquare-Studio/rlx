@@ -60,6 +60,7 @@ def _line(
     ago: timedelta = 5 * MINUTE,
     session: str | None = None,
     meta: dict[str, object] | None = None,
+    actor: str | None = None,
 ) -> TeamEvent:
     with store_session() as store:
         return store.add_team_event(
@@ -72,6 +73,7 @@ def _line(
                 to_role=to,
                 created_at=NOW - ago,
                 meta=meta,
+                actor=actor,
             )
         )
 
@@ -617,6 +619,30 @@ def test_an_agents_ok_answer_does_not_end_an_only_you_question(
         meta={"reply_to": asked.id, "status": "ok"},
     )
     assert [item.id for item in _read(dialogs).items] == [asked.id]
+
+
+def test_a_no_session_agent_mark_does_not_close_only_you(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    asked = _line(
+        shop,
+        "Please merge draft 12: it is green.",
+        to="team",
+        meta={"agent_may": True, "only_you": True},
+    )
+    _line(
+        shop,
+        "Merge it.",
+        kind="answer",
+        actor="agent",
+        meta={"reply_to": asked.id, "status": "ok"},
+    )
+    assert [item.id for item in _read(dialogs).items] == [asked.id]
+
+
+def test_a_no_session_agent_mark_is_named_an_agent(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
+    _line(shop, "Why is the retry red?", to="team", actor="agent")
+    assert _read(dialogs).items[0].asker == "an agent"
 
 
 def test_a_replace_counts_only_from_the_writer_of_the_line_it_names(

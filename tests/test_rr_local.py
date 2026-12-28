@@ -53,6 +53,12 @@ def test_whom_a_question_waits_for() -> None:
     assert LocalRailSource().studios()[0].counts == Counts(me=2, team=2, older=0)
 
 
+def test_an_agent_mark_is_never_shown_as_you() -> None:
+    shop = project("shop")
+    line(shop, "Why is the retry red?", kind="question", to="team", actor="agent")
+    assert LocalRailSource().needs()[0].by == pending.NO_NAME
+
+
 def test_a_question_waits_until_rlx_pending_ends_it() -> None:
     """One rule, in rlx pending's list: its close ends a question. A note after it ends none,
     and so does a chat line that only names it (``reply_to`` with no close), as in that list."""

@@ -69,6 +69,7 @@ def line(
     task_id: str | None = None,
     at: datetime | None = None,
     meta: dict[str, object] | None = None,
+    actor: str | None = None,
 ) -> TeamEvent:
     """One line on ``project_id``'s board, as the store keeps it."""
     event = TeamEvent(
@@ -81,6 +82,7 @@ def line(
         to_role=to,
         created_at=at or NOW,
         meta=meta,
+        actor=actor,
     )
     with store_session() as store:
         return store.add_team_event(event)

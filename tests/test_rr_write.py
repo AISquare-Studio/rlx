@@ -207,6 +207,20 @@ def test_an_only_you_answer_with_an_agent_mark_needs_the_person(
     assert _events() == [question]
 
 
+def test_a_consenting_agents_answer_is_marked_as_the_agents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pending, "in_a_terminal", lambda: True)
+    monkeypatch.setattr(pending, "in_agent_session", lambda: True)
+    _agent()
+    question = rr_write.ask(
+        "team", "Why is the retry red?", ends_with="answer", agent_may=True, session_ref=ASKER
+    )
+    answer = rr_write.answer(in_reply_to=question.id, to_version=1, text="The old cache is stale.")
+    assert answer.session_id is None
+    assert answer.actor == "agent"
+
+
 def test_a_person_answers_without_agent_consent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pending, "in_a_terminal", lambda: True)
     monkeypatch.setattr(pending, "in_agent_session", lambda: False)
