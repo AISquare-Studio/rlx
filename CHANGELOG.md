@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`rlx pending`: what waits for you on this laptop, on one screen.** The questions on every
+  board that are yours (to nobody, to the owner, to the team, or to your name), the notes that
+  name you, and the dialogs agents hold open in their terminals. The counts come first; each
+  group shows its 5 newest, and `rlx pending --all` the rest. Each row starts with the line's
+  number and its project. `rlx pending show N` prints one whole and where to answer it;
+  `mine N` says a note waits for you; `close N` says it does not, or that a question is
+  settled. Nothing ends by age, and nothing is deleted: a close is one more line on its board.
+  `rlx pending iam NAME` keeps who you are on this laptop, which the list asks once. No
+  sign-in, no service, no network. `--json` prints the whole list.
+
 ## [0.10.6] - 2026-12-25
 
 **After upgrading, restart your agents once** (`Q` in the sidebar, then *Restart agents*): one
