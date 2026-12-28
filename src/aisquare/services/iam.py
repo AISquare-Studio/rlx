@@ -846,8 +846,64 @@ def env_session(api_url: str | None = None) -> Session | None:
 
 
 def current_session(api_url: str | None = None) -> Session | None:
-    """The environment token wins, read-only; otherwise the file."""
-    return env_session(api_url) or stored_session()
+    """The environment token wins, read-only; otherwise the file.
+
+    A stored sign-in from before the move (:func:`from_before_the_move`) is no session to
+    use: it raises ``sign_in_moved``, with the one line to say (:func:`moved_line`), so no
+    command sends its token to the old address.
+    """
+    session = env_session(api_url) or stored_session()
+    if session is not None and from_before_the_move(session):
+        raise IamError("sign_in_moved", moved_line())
+    return session
+
+
+def from_before_the_move(session: Session) -> bool:
+    """Whether ``session`` is a sign-in stored before its environment's sign-in moved.
+
+    Told apart by what is stored, never by asking anybody: it was made at its API's own
+    ``/o`` (no issuer was recorded, :attr:`Session.issued_by`), and the environment's
+    sign-in now has an address of its own (:func:`sign_in_for`). A sign-in made with
+    ``AISQUARE_ISSUER`` records that issuer, so it is never taken for one.
+    """
+    if session.source != "file" or session.issuer:
+        return False
+    try:
+        now_at = sign_in_for(session.api_url).issuer
+    except IamError:
+        return False  # an address that is refused is said where it is used, not here
+    return now_at.rstrip("/") != default_issuer(session.api_url).rstrip("/")
+
+
+def give_back_from_before_the_move(session: Session) -> str:
+    """Give a sign-in from before the move back to the address that issued it (RFC 7009), as
+    the program it was issued to: ``"given back"`` when that address took it, ``"refused"``
+    when it answered without taking it (a refusal, or a redirect, which is not followed), and
+    ``"no answer"`` when nothing came back.
+
+    It is the one call that goes to the old address, so it asks no discovery document first:
+    it goes to the revocation path that the API's own ``/o`` served before the move, the one
+    0.10.6 fell back to. No redirect is followed: the token goes there and nowhere else.
+    """
+    form = {
+        "token": session.token,
+        "token_type_hint": "access_token",
+        "client_id": session.client_id,
+    }
+    try:
+        result = _http(
+            "POST", f"{session.issued_by}/revoke_token/", form=form, follow_redirects=False
+        )
+    except IamError:
+        return "no answer"
+    return "given back" if 200 <= result.status < 300 else "refused"
+
+
+def moved_line() -> str:
+    """What a sign-in from before the move says, from every command."""
+    return "AISquare's sign-in has moved." + prog.shell_advice(
+        f" Sign in once more: {prog.word()} login"
+    )
 
 
 def signed_in_quietly() -> Session | None:

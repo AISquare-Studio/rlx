@@ -422,7 +422,8 @@ def logout() -> None:
         return
     # Before the session is revoked: revoking a minted key needs the Bearer.
     keys = destinations.forget_minted_keys(session)
-    revoked = auth_service.sign_out(session).revoked
+    signed_out = auth_service.sign_out(session)
+    revoked = signed_out.revoked
     if get_state().json_output:
         typer.echo(
             json.dumps(
@@ -442,7 +443,9 @@ def logout() -> None:
         # Kept owed, not forgotten: the next sign-in's `use` or `doctor --live` tries again.
         retry = destinations.shell_revoke_retry()
         _say(f"⚠ {destinations.describe_owed(keys.revocations.owed)} — {retry}")
-    if revoked:
+    if signed_out.from_before_the_move:
+        _say(_given_back_line(session, signed_out.old_address))
+    elif revoked:
         _say("✓ Signed out. The session was revoked on the server.")
     else:
         _say(
@@ -451,6 +454,24 @@ def logout() -> None:
         )
     if env_set:
         _say(f"⚠ {iam.TOKEN_ENV_VAR} is still set in this shell.")
+
+
+def _given_back_line(session: iam.Session, did: str) -> str:
+    """What the logout of a sign-in from before the move did, in the words that are true:
+    given back, refused by an address that answered, or no answer at all."""
+    host = _host(session.api_url)
+    if did == "given back":
+        return f"✓ Signed out. Your sign-in from before the move was given back to {host}."
+    ends = (
+        f"It ends by itself on {session.expires_at.astimezone().strftime('%b %d, %Y')}."
+        if session.expires_at is not None
+        else "It ends there by itself."
+    )
+    what = "did not take it back" if did == "refused" else "did not answer"
+    return (
+        f"✓ Signed out on this machine. {host} {what}, so this sign-in could not be "
+        f"ended at the server. {ends}"
+    )
 
 
 def whoami() -> None:
