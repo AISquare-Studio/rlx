@@ -36,6 +36,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import threading
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -320,6 +321,23 @@ def _first_open(store: ContextStore, now: datetime, *, first_look: bool) -> tupl
         return now, False
 
 
+NO_NAME = "an agent"
+"""Who asked, when the seat has no name: never the role word, which names many seats."""
+
+
+def asker_name(store: ContextStore, session_id: str | None) -> str | None:
+    """The name ``rlx note --to`` reaches this session's seat by: its fleet row's label, else
+    the session's own label. ``None``: no session, or a seat with no name (then the way to
+    answer is its terminal). The one rule for the list and the rail."""
+    if not session_id:
+        return None
+    label = store.fleet_labels_for_sessions((session_id,)).get(session_id)
+    if label:
+        return label
+    session = store.get_session(session_id)
+    return session.label if session is not None and session.label else None
+
+
 class _Names:
     """Who asked, and the project's name, each read once per read."""
 
@@ -351,10 +369,8 @@ class _Names:
             return NO_AGENT
         if session_id not in self._sessions:
             self.know((session_id,))
-            session = None if session_id in self._seats else self._store.get_session(session_id)
-            self._sessions[session_id] = self._seats.get(session_id) or (
-                (session.label or session.role) if session is not None else session_id[:8]
-            )
+            name = self._seats.get(session_id) or asker_name(self._store, session_id)
+            self._sessions[session_id] = name or NO_NAME
         return self._sessions[session_id]
 
 
@@ -411,16 +427,37 @@ _LAST_DIALOGS: dict[int, list[Dialog]] = {}
 reads; a short command has none and says that it could not read them."""
 
 
-def _dialogs(sources: PendingSources, now: datetime) -> tuple[list[Dialog], bool]:
-    """The open dialogs, or when the read fails the last good ones and ``True`` (stale)."""
-    key = id(sources.dialogs)
-    try:
-        found = list(sources.dialogs(now))
-    except Exception as exc:  # a failed read keeps the last good list; it never empties it
-        log.warning("pending: the dialogs could not be read: %s", exc)
-        return list(_LAST_DIALOGS.get(key, [])), True
-    _LAST_DIALOGS[key] = found
-    return found, False
+DIALOG_WAIT = 1.0
+"""How long a look waits for the dialogs, in seconds, beside its read of the boards. A scan
+that takes longer (many live agents) leaves the last good dialogs, marked as stale."""
+
+
+class _DialogRead:
+    """The dialogs, read in a thread of their own while the boards are read."""
+
+    def __init__(self, sources: PendingSources, now: datetime) -> None:
+        self._key = id(sources.dialogs)
+        self._found: list[Dialog] | None = None
+        self._thread = threading.Thread(
+            target=self._run, args=(sources, now), name="pending-dialogs", daemon=True
+        )
+        self._thread.start()
+
+    def _run(self, sources: PendingSources, now: datetime) -> None:
+        try:
+            found = list(sources.dialogs(now))
+        except Exception as exc:  # a failed read keeps the last good list; it never empties it
+            log.warning("pending: the dialogs could not be read: %s", exc)
+            return
+        _LAST_DIALOGS[self._key] = found
+        self._found = found
+
+    def result(self, wait: float) -> tuple[list[Dialog], bool]:
+        """The dialogs, and whether they are stale (the last good ones, or none)."""
+        self._thread.join(wait)
+        if self._found is not None:
+            return self._found, False
+        return list(_LAST_DIALOGS.get(self._key, [])), True
 
 
 def dialog_number(dialog_id: str) -> str:
@@ -509,6 +546,7 @@ def list_local_waiting(
     in ``not_sure`` instead of counting them."""
     now = now or datetime.now(UTC)
     sources = sources or live_sources()
+    dialog_read = _DialogRead(sources, now)
     with store_session() as store:
         first_open, kept_look = _first_open(store, now, first_look=first_look)
         kept = store.get_meta(PERSON_KEY)
@@ -547,7 +585,7 @@ def list_local_waiting(
                     items.append(replace(item, group="not_sure"))
             else:
                 items.append(item)
-    dialogs, stale = _dialogs(sources, now)
+    dialogs, stale = dialog_read.result(DIALOG_WAIT)
     items.extend(_dialog_items(dialogs))
     ended = tuple(sorted(closed)) if since else ()
     seq = max(newest, since or 0)
@@ -563,6 +601,10 @@ def list_local_waiting(
     )
 
 
+def _no_dialogs(now: datetime) -> Sequence[Dialog]:
+    return ()
+
+
 class NotWaiting(LookupError):
     """The number names nothing that waits, or a line that is closed already: a sentence."""
 
@@ -573,6 +615,8 @@ def find(
     """The waiting item ``ref`` names: its number (``seq``), its ``evt_…`` id (or the start of
     it), or ``d1`` for a dialog. :class:`NotWaiting` with a sentence otherwise."""
     wanted = ref.strip().lstrip("#")
+    if not wanted.startswith("d"):
+        sources = PendingSources(dialogs=_no_dialogs)  # a line's number: no scan of the panes
     read = list_local_waiting(sources=sources, now=now)
     exact = [item for item in read.items if wanted in (item.number, item.id)]
     if exact:
@@ -594,9 +638,12 @@ def _why_not_waiting(wanted: str, ref: str) -> str:
             event = store.get_event_by_seq(int(wanted))
         elif wanted.startswith("evt_"):
             event = store.get_event(wanted)
+        closed = event is not None and store.get_meta(CLOSED_KEY + event.id) is not None
     if event is None:
         return f"nothing waits for you as {ref}: see the numbers in rlx pending"
-    return f"{ref} does not wait for you (it is closed, or it is not a question for you)"
+    if closed:
+        return f"{wanted} is closed already"
+    return f"{ref} does not wait for you (it is not a question for you)"
 
 
 def _write_mark(item: WaitingItem, kind: str, text: str, why: str = "") -> bool:
@@ -614,7 +661,7 @@ def _write_mark(item: WaitingItem, kind: str, text: str, why: str = "") -> bool:
         if kind == "close" and not store.set_meta_once(CLOSED_KEY + item.id, why or "-"):
             return False
         event = store.get_event(item.id)
-        to = _Names(store).asker(event.session_id) if event and event.session_id else None
+        to = asker_name(store, event.session_id) if event else None
         team._emit(store, item.project, "note", text, to_role=to, actor="user", meta=meta)
     return True
 
@@ -623,7 +670,10 @@ def close(ref: str, reason: str = "", *, now: datetime | None = None) -> Waiting
     """End the waiting line ``ref`` by hand: one mark on its own board, which names it and
     keeps ``reason``. The line stays; nothing is deleted. A dialog is not closed here: it
     ends when it is answered in its agent's terminal."""
-    item = find(ref, now=now)
+    return _close(find(ref, now=now), ref, reason, now=now)
+
+
+def _close(item: WaitingItem, ref: str, reason: str, *, now: datetime | None) -> WaitingItem:
     if item.source.type == "dialog":
         raise NotWaiting(
             f"{item.number} is a dialog in {item.asker}'s terminal: answer it there (rlx ui)"
@@ -632,7 +682,7 @@ def close(ref: str, reason: str = "", *, now: datetime | None = None) -> Waiting
     if reason:
         text = f"{text} Why: {reason}"
     if not _write_mark(item, "close", text, reason):
-        raise NotWaiting(f"{item.number} is closed already")
+        raise NotWaiting(f"{ref.strip().lstrip('#')} is closed already")
     return replace(item, stopped={"why": reason, "at": (now or datetime.now(UTC)).isoformat()})
 
 
@@ -654,20 +704,13 @@ def close_many(
 ) -> list[WaitingItem]:
     """Close several lines at once. Every number is checked first: if one does not wait, none
     is closed (:class:`NotWaiting` names it)."""
-    items = [find(ref, now=now) for ref in refs]
-    for item in items:
+    items = [(find(ref, now=now), ref) for ref in refs]
+    for item, _ in items:
         if item.source.type == "dialog":
             raise NotWaiting(
                 f"{item.number} is a dialog in {item.asker}'s terminal: answer it there (rlx ui)"
             )
-    return [close(item.id, reason, now=now) for item in items]
-
-
-def close_older(reason: str = "", *, now: datetime | None = None) -> list[WaitingItem]:
-    """Close every question in ``older`` at once: the person's own act, so nothing ends by
-    age still holds. Each gets its mark; nothing is deleted."""
-    read = list_local_waiting(now=now)
-    return [close(item.id, reason, now=now) for item in read.items if item.group == "older"]
+    return [_close(item, ref, reason, now=now) for item, ref in items]
 
 
 def get_person() -> str | None:

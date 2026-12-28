@@ -287,7 +287,7 @@ def test_an_agent_and_json_leave_the_store_settings_as_they_were(
     assert pending.FIRST_OPEN_KEY in settings(), "a person's first look is the one write"
 
 
-def test_close_several_numbers_and_the_older_group(tmp_path: Path, dialogs: Dialogs) -> None:
+def test_close_several_numbers(tmp_path: Path, dialogs: Dialogs) -> None:
     shop = _project(tmp_path, "shop")
     a = _line(shop, "Asked today?", ago=MINUTE)
     b = _line(shop, "Asked a minute later?", ago=MINUTE / 2)
@@ -296,10 +296,11 @@ def test_close_several_numbers_and_the_older_group(tmp_path: Path, dialogs: Dial
     refused = _run("close", str(a.seq), "999999")
     assert refused.exit_code != 0 and len(_json()["items"]) == 5, "one wrong number closes none"
     assert _run("close", str(a.seq), str(b.seq)).exit_code == 0
-    older = _run("close", "--older")
-    assert older.exit_code == 0 and "3 older questions no longer wait" in older.stdout
-    assert _json()["items"] == []
+    assert len(_json()["items"]) == 3
+    again = _run("close", str(a.seq))
+    assert again.exit_code != 0 and f"{a.seq} is closed already" in again.output
     assert _run("close").exit_code != 0
+    assert _run("close", "--older").exit_code != 0, "a bulk close waits for the owner's pick"
 
 
 def test_json_is_version_1_with_every_item_whole(tmp_path: Path, dialogs: Dialogs) -> None:

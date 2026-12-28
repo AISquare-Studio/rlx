@@ -245,15 +245,6 @@ def test_close_many_closes_none_when_one_does_not_wait(
     assert _read(dialogs).items == ()
 
 
-def test_close_older_closes_only_the_older_group(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
-    _line(shop, "Asked today?", ago=MINUTE)
-    for i in range(3):
-        _line(shop, f"Asked {i + 2} days ago?", ago=(i + 2) * DAY)
-    closed = pending.close_older(now=NOW)
-    assert len(closed) == 3
-    assert [i.text for i in _read(dialogs).items] == ["Asked today?"]
-
-
 def test_note_naming_the_person_is_not_sure_and_another_persons_is_not_listed(
     shop: ProjectInfo, dialogs: FakeDialogs
 ) -> None:
@@ -461,6 +452,62 @@ def test_a_team_question_is_the_teams(shop: ProjectInfo, dialogs: FakeDialogs) -
     _line(shop, "Who takes the release notes?", to="team")
     item = _by_text(_read(dialogs))["Who takes the release notes?"]
     assert (item.audience, item.group) == ("team", "now")
+
+
+def test_a_slow_dialog_scan_leaves_the_last_good_ones_and_says_so(
+    shop: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    dialog = pending.Dialog("need-9", shop.id, "shop", "web-coder", "Run the build?", NOW, "plan")
+    slow = {"wait": 0.0}
+
+    def scan(now: datetime) -> Sequence[pending.Dialog]:
+        time.sleep(slow["wait"])
+        return [dialog]
+
+    sources = pending.PendingSources(dialogs=scan)
+    first = pending.list_local_waiting(sources=sources, now=NOW)
+    assert first.stale == () and [i.text for i in first.items] == ["Run the build?"]
+    monkeypatch.setattr(pending, "DIALOG_WAIT", 0.05)
+    slow["wait"] = 1.0
+    started = time.monotonic()
+    late = pending.list_local_waiting(sources=sources, now=NOW)
+    assert time.monotonic() - started < 0.8, "a look does not wait for a slow scan"
+    assert late.stale == ("dialogs",) and [i.text for i in late.items] == ["Run the build?"]
+
+
+def test_a_close_reads_no_dialogs(shop: ProjectInfo) -> None:
+    line = _line(shop, "Rename the invoice page?")
+    asked: list[datetime] = []
+
+    def scan(now: datetime) -> Sequence[pending.Dialog]:
+        asked.append(now)
+        return []
+
+    sources = pending.PendingSources(dialogs=scan)
+    assert pending.find(str(line.seq), sources=sources, now=NOW).id == line.id
+    pending.close(str(line.seq), now=NOW)
+    assert asked == [], "a line's number needs no scan of the panes"
+
+
+def test_the_asker_is_the_seats_name_never_the_role_word(shop: ProjectInfo) -> None:
+    named = _agent(shop, "design-coder")
+    unnamed = "ses-no-label"
+    with store_session() as store:
+        store.upsert_session(
+            TeamSession(
+                id=unnamed, project_id=shop.id, role="coder", started_at=NOW, last_seen_at=NOW
+            )
+        )
+        assert pending.asker_name(store, named) == "design-coder"
+        assert pending.asker_name(store, unnamed) is None
+        assert pending.asker_name(store, None) is None
+    _line(shop, "Which logo?", session=unnamed)
+    _line(shop, "Which font?", session=named)
+    items = _by_text(_read(FakeDialogs()))
+    assert items["Which logo?"].asker == "an agent"
+    assert items["Which font?"].asker == "design-coder"
 
 
 def test_the_task_of_a_line_is_kept(shop: ProjectInfo, dialogs: FakeDialogs) -> None:

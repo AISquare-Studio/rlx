@@ -6,7 +6,7 @@ prints, so a real day fits 23 rows of 80 letters. Each row starts with the numbe
 (the line's own number on its board, or ``d1`` for a dialog), then its project.
 
 ``show N`` prints one whole, and where to answer it; ``mine N`` says a note waits for you;
-``close N [N …]`` says it is done or not for you (``--older``: every older question at once);
+``close N [N …]`` says it is done or not for you;
 ``iam NAME`` keeps who you are on this laptop. ``--json`` (here or global) prints the whole
 list, every item whole.
 
@@ -227,7 +227,10 @@ def show(ref: Ref) -> None:
     if item.source.type == "dialog":
         typer.echo(f"Answer in {item.asker}'s terminal: rlx ui")
         return
-    typer.echo(f'To answer: rlx note "…" --to {item.asker}')
+    if item.asker in (pending_service.NO_NAME, pending_service.NO_AGENT):
+        typer.echo("To answer: in its agent's terminal: rlx ui")
+    else:
+        typer.echo(f'To answer: rlx note "…" --to {item.asker}')
     typer.echo(f"Answered there already? rlx pending close {item.number}")
     if item.group == "not_sure":
         typer.echo(f"It waits for you: rlx pending mine {item.number}")
@@ -240,29 +243,16 @@ def close(
         typer.Argument(help="The numbers of the lines (as the list shows them), or their ids."),
     ] = None,
     why: Annotated[str, typer.Option("--why", help="Why it no longer waits; kept with it.")] = "",
-    older: Annotated[
-        bool, typer.Option("--older", help="Every question in OLDER at once; says how many.")
-    ] = False,
 ) -> None:
     """Say that lines no longer wait for you: done, or not for you. Each stays on its board,
     with one more line that says so; nothing is deleted. Every number is checked first: if
     one does not wait, none is closed."""
-    if older == bool(refs):
-        fail("give the numbers to close, or --older", error="usage")
-    if older and _in_agent_session():
-        fail("only a person closes every older question at once", error="not_a_person")
+    if not refs:
+        fail("give the numbers to close: rlx pending close N [N …]", error="usage")
     try:
-        items = (
-            pending_service.close_older(why)
-            if older
-            else pending_service.close_many(refs or [], why)
-        )
+        items = pending_service.close_many(refs, why)
     except pending_service.NotWaiting as exc:
-        fail(str(exc), error="not_waiting", ref=" ".join(refs or []))
-    if older:
-        count = _plural(len(items), "older question", "older questions")
-        typer.echo(f"✓ {count} no longer wait; nothing is deleted")
-        return
+        fail(str(exc), error="not_waiting", ref=" ".join(refs))
     for item in items:
         typer.echo(f"✓ {item.number} no longer waits: {_fit(' '.join(item.text.split()), 60)}")
 
