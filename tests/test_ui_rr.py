@@ -79,7 +79,7 @@ async def _read(pilot: Any) -> None:
     screen = pilot.app.screen
     assert isinstance(screen, RailScreen)
     await _until(pilot, lambda: screen._reading is None or screen._reading.is_finished)
-    screen.read()
+    screen.read_source()
     reading = screen._reading
     await _until(pilot, lambda: reading is not None and reading.is_finished)
     await pilot.pause()
@@ -471,14 +471,14 @@ def test_the_first_read_starts_once_the_frame_is_drawn(monkeypatch: pytest.Monke
     the window empty for seconds. It waits for the frame."""
     _scene()
     drawn_at_first_read: list[int] = []
-    real = RailScreen.read
+    real = RailScreen.read_source
 
     def read(self: RailScreen) -> None:
         if not drawn_at_first_read:
             drawn_at_first_read.append(self.query_one(RailView).drawn)
         real(self)
 
-    monkeypatch.setattr(RailScreen, "read", read)
+    monkeypatch.setattr(RailScreen, "read_source", read)
 
     async def look(pilot: Any) -> None:
         pass

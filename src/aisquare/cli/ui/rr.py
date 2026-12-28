@@ -159,10 +159,10 @@ def read_frame(
     can (``reading``) is asked once for the whole read."""
     reading = getattr(source, "reading", None)
     with reading() if callable(reading) else contextlib.nullcontext():
-        return _read_frame(source, open_id, since, folder=folder, wish=wish)
+        return _read_rail_frame(source, open_id, since, folder=folder, wish=wish)
 
 
-def _read_frame(
+def _read_rail_frame(
     source: RailSource,
     open_id: str | None,
     since: int | None,
@@ -762,10 +762,10 @@ class RailScreen(ModalScreen[None]):
     def on_mount(self) -> None:
         # The frame first, with "reading" where the lists come; the first read starts once it
         # is on the screen, so the window is never empty while a store is read.
-        self.call_after_refresh(self.read)
-        self.set_interval(READ_SECONDS, self.read)
+        self.call_after_refresh(self.read_source)
+        self.set_interval(READ_SECONDS, self.read_source)
 
-    def read(self) -> None:
+    def read_source(self) -> None:
         """Read the source on a thread, unless a read still runs."""
         if self._reading is not None and not self._reading.is_finished:
             return
@@ -786,13 +786,14 @@ class RailScreen(ModalScreen[None]):
             minute = datetime.now(UTC).replace(second=0, microsecond=0)
             if self.model.take(event.worker.result) or minute != self._drawn_minute:
                 self._drawn_minute = minute  # the times and ages on screen move with the minute
-                self._redraw()
+                self._draw_rows_again()
         elif event.state == WorkerState.ERROR:
             self.model.failed(datetime.now(UTC))
-            self._redraw()
+            self._draw_rows_again()
 
-    def _redraw(self) -> None:
-        self.query_one(RailView).refresh()
+    def _draw_rows_again(self) -> None:
+        view = self.query_one(RailView)
+        view.refresh()
 
     @property
     def _wide(self) -> bool:
@@ -800,45 +801,45 @@ class RailScreen(ModalScreen[None]):
 
     def action_studio(self, index: int) -> None:
         if self.model.open_studio(index):
-            self._redraw()
-            self.read()
+            self._draw_rows_again()
+            self.read_source()
 
     def action_step_studio(self, step: int) -> None:
         if self.model.step_studio(step):
-            self._redraw()
-            self.read()
+            self._draw_rows_again()
+            self.read_source()
 
     def action_move(self, step: int) -> None:
         self.model.move(step)
-        self._redraw()
+        self._draw_rows_again()
 
     def action_page(self, step: int) -> None:
         self.model.move(step * max(1, (self.size.height - 6) // 2))
-        self._redraw()
+        self._draw_rows_again()
 
     def action_enter(self) -> None:
         self.model.enter(self._wide)
-        self._redraw()
+        self._draw_rows_again()
 
     def action_next_need(self, group: str) -> None:
         if self.model.next_need(group):
-            self._redraw()
+            self._draw_rows_again()
 
     def action_let_in(self) -> None:
         self.model.let_in()
-        self._redraw()
-        self.read()
+        self._draw_rows_again()
+        self.read_source()
 
     def action_read(self) -> None:
-        self.read()
+        self.read_source()
 
     def action_help(self) -> None:
         self.model.help_open = not self.model.help_open
-        self._redraw()
+        self._draw_rows_again()
 
     def action_back(self) -> None:
         if self.model.back():
-            self._redraw()
+            self._draw_rows_again()
         elif not self.model.standalone:
             self.dismiss()
 
