@@ -70,6 +70,7 @@ ALLOWED: dict[str, str] = {
     "core/injection.py::_within": "agent: the saved entries an agent's session start shows",
     "core/injection.py::_within.rest": "agent: the saved entries an agent's session start shows",
     "services/rr_write.py::<module>": "agent: rr's start pack and writer refusals",
+    "services/rr_write.py::_rr_word": "agent: rr's start pack and writer refusals",
     "services/claude_accounts.py::_stop_or_reap": (
         "data: returns the refusal's stop and reap commands, which remove wraps in shell_advice"
     ),
