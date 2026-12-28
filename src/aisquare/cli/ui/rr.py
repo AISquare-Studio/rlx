@@ -446,8 +446,6 @@ class RailModel:
         glyph = "◆" if need.group == ME else "◇"
         post = self._post_title(need.post_id)
         about = f"   {need.by}" + (f" · in {post}" if post else "")
-        if need.group == ME and width > 60:
-            about += " · your answer ends it"
         rows = [
             _Row(key, (">" if marked else " ") + glyph + " " + need.line, "", when(need.at, now)),
             _Row(key, about, "dim", ""),
@@ -553,7 +551,9 @@ class RailModel:
                 ("◆ " if need.group == ME else "◇ ") + need.words,
                 "",
                 f"{need.by} · {when(need.at, now).strip()}" + (f" · in {post}" if post else ""),
-                "Your answer ends it." if need.group == ME else "Somebody of the team answers it.",
+                "It waits for your answer."
+                if need.group == ME
+                else "It waits for the team's answer.",
                 "",
                 *self.ways.ends(need),
             ]
