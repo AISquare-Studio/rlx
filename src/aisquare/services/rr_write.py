@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -12,25 +13,37 @@ from aisquare.models import TeamEvent, TeamSession
 from aisquare.services import team as team_service
 
 AGENT_START_LINES = (
-    "rr is where people read what agents do. Keep your one line true. "
-    "Ask when you need a person. Say done when it is done.",
-    "ask a person by name, or the team, with one short question. "
-    "Only a team question may add --agent-may; a named person always needs a person.",
+    "rr is where people read what agents do. Ask when you need a person. Use done when it is done.",
+    "Ask the person named in your start pack, another person by name, or team with one "
+    "short question. Only team may add --agent-may; with a person's name it is refused.",
     "Keep the question to 80 letters, aiming for 50; add no summary when it fits. "
     'Example: rlx rr ask "Dev A" "Use the second host?" --ends-with answer.',
     "Say what ends each question: answer, a pull request, an issue, or a task. "
     "Give known choices with repeated --choice; the person answers with one key.",
-    "When asking again, add --replaces <older-question-id> and keep one live question.",
+    "After ask, go on with other work; the answer comes to you by itself. Do not ask again; "
+    "if the question changes, add --replaces <older-question-id>.",
     "A person's name in a note calls nobody: use ask, or mark it --fyi.",
-    "Change your own line; never open a second post for the same work.",
+    "Use done to replace your own current result; never open a second result for the same work.",
     "Say done only when something is true and finished; rlx links the run itself.",
-    "Answer under its question with answer. Never answer without --agent-may; "
-    "a team question also needs it.",
+    "Answer under the question with answer. Never answer a question that is for a person; "
+    "a team question is for a person too unless it says agents may answer. "
+    'Example: rlx rr answer --in-reply-to q7 --to-version 1 "Use the second host."; '
+    "person_only means stop.",
     "Use hand for an agent when no person is needed; nobody is asked.",
-    "Use take-back for what is settled, and write what was decided and where. "
-    "An only you question ends with the person's answer or its named pull request.",
-    "Merge, release, send, pay, and delete belong to the person alone. Before you stop, "
-    "take back or hand over every open question and read each refusal's repair.",
+    "Merge, release, send, pay, and delete are only you: the person alone answers or ends "
+    "them. Use take-back for other settled questions, and write what was decided and where.",
+    "Before you stop, take back or hand over every open question and read each refusal's repair.",
+)
+
+SIDEKICK_START_LINES = (
+    "Your four acts are take back what is over, join two, move a line to its right post "
+    "and write a missing short line.",
+    "Every act says why and has an undo.",
+    "Never answer for the person, touch only you, or alter another writer's words, "
+    "placement or answerer.",
+    "Each morning report how many you took back and joined, and what still waits.",
+    "Preserve the question, evidence and correction links so the person can check you.",
+    "Do not change the person's consent, identity or studio access.",
 )
 
 _REPAIRS = {
@@ -55,7 +68,26 @@ _REPAIRS = {
     ),
 }
 _ONLY_YOU = re.compile(r"\b(?:merge|release|send|pay|delete)\b", re.IGNORECASE)
-_PERSON_NAME = re.compile(r"\b[A-Z][a-z]+ [A-Z]\b")
+_NAME_WITH_ACTION = re.compile(
+    r"^\s*(?!Plan\b|Phase\b|Option\b)"
+    r"[A-Z][a-z]+(?:\s+(?:[A-Z]|[A-Z][a-z]+))?\s+"
+    r"(?:must|should|needs|may|will|would|can|could|decides|waits)\b"
+)
+
+
+def _names_a_person(text: str, known_people: Iterable[str] = ()) -> bool:
+    """Temporary local form of the shared pending name rule."""
+
+    def mentioned(name: str) -> bool:
+        escaped = re.escape(name.strip())
+        return (
+            bool(escaped)
+            and re.search(rf"(?<![\w@./-]){escaped}(?![\w@./-])", text, re.IGNORECASE) is not None
+        )
+
+    if any(mentioned(name) for name in (*known_people, "the owner", "the user")):
+        return True
+    return _NAME_WITH_ACTION.search(text) is not None
 
 
 class WriteRefused(ValueError):
@@ -208,7 +240,16 @@ def note(
     cwd: Path | None = None,
 ) -> TeamEvent:
     """Write information, returning a named-person note once for its repair."""
-    if _PERSON_NAME.search(text) and not fyi:
+    with store_session() as store:
+        writer = _writer(store, session_ref)
+        project_id = _board_id(writer, cwd)
+        known = {
+            event.to_role
+            for event in store.filtered_events(project_id, kind="question", limit=100_000)
+            if event.to_role is not None
+            and event.to_role.lower() not in {"all", "everyone", "team"}
+        }
+    if not fyi and _names_a_person(text, known):
         raise WriteRefused("names_a_person")
     return team_service.add_note(
         text, session_ref=session_ref, kind="note", cwd=cwd, meta={"rr": 1, "fyi": fyi}

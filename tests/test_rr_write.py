@@ -226,6 +226,34 @@ def test_ask_requires_an_end() -> None:
     assert _events() == []
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Mira must tell the bank by noon.",
+        "Mira Okafor must tell the bank by noon.",
+        "The owner must tell the bank by noon.",
+        "the user should tell the bank by noon.",
+    ],
+)
+def test_the_name_rule_sees_real_name_shapes(text: str) -> None:
+    assert rr_write._names_a_person(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Plan B is ready.", "Phase A passed its checks.", "Option B needs a second look."],
+)
+def test_the_name_rule_ignores_plan_phase_and_option_labels(text: str) -> None:
+    assert not rr_write._names_a_person(text)
+
+
+@pytest.mark.parametrize(
+    "text", ["/tmp/Mira/report", "@Mira must act", "Mira@example.test must act"]
+)
+def test_the_name_rule_ignores_paths_handles_and_mail(text: str) -> None:
+    assert not rr_write._names_a_person(text, ["Mira"])
+
+
 def test_a_note_naming_a_person_needs_fyi() -> None:
     _agent()
     with pytest.raises(rr_write.WriteRefused) as caught:
@@ -330,5 +358,12 @@ def test_the_agent_start_pack_has_twelve_current_rules() -> None:
     pack = "\n".join(rr_write.AGENT_START_LINES)
     assert "--agent-may" in pack
     assert "--choice" in pack
-    assert "Answer under its question" in pack
+    assert "Answer under the question" in pack
+    assert "--in-reply-to q7 --to-version 1" in pack
+    assert "person_only means stop" in pack
+    assert "After ask, go on with other work" in pack
+    assert "the person named in your start pack" in pack
+    assert "Never answer without --agent-may" not in pack
     assert "what was decided and where" in pack
+    assert len(rr_write.SIDEKICK_START_LINES) == 6
+    assert "Never answer for the person" in rr_write.SIDEKICK_START_LINES[2]
