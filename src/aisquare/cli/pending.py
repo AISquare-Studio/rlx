@@ -25,6 +25,7 @@ from typing import Annotated
 import typer
 
 from aisquare.cli.common import fail
+from aisquare.core import program as prog
 from aisquare.core.state import get_state
 from aisquare.services import pending as pending_service
 
@@ -47,13 +48,29 @@ HEADS: dict[pending_service.Group, str] = {
 }
 """Each group's head, in the order the screen prints them."""
 
-WAYS_OUT = "rlx pending show N · close N: done, or not for me"
-WAYS_OUT_NOTES = "rlx pending show N · mine N: it waits for me · close N: done, or not for me"
-NOTES_HINT = "Notes that name you: rlx pending --notes (older ones: --earlier)"
-"""The one row the look shows of the notes: where they are, with no number. On a real laptop
-almost none of them waits for the person, and their count is noise."""
 ASK = "Who are you on this laptop? Your first name (Enter skips)"
-NO_NAME = "who are you? rlx pending iam NAME"
+
+
+def _pending() -> str:
+    """The command as this install spells it (``prog.words``): ``rlx pending``."""
+    return prog.words("pending")
+
+
+def _ways_out(notes: bool) -> str:
+    """The last row: what to type next."""
+    mine = " · mine N: it waits for me" if notes else ""
+    return f"{_pending()} show N{mine} · close N: done, or not for me"
+
+
+def _notes_hint() -> str:
+    """The one row the look shows of the notes: where they are, with no number. On a real
+    laptop almost none of them waits for the person, and their count is noise."""
+    return f"Notes that name you: {_pending()} --notes (older ones: --earlier)"
+
+
+def _no_name() -> str:
+    return f"who are you? {_pending()} iam NAME"
+
 
 AllOpt = Annotated[bool, typer.Option("--all", help="Every item, not the 5 newest of each group.")]
 Ref = Annotated[
@@ -84,7 +101,7 @@ def _a_person_writes(command: str) -> None:
         return
     where = "inside an agent's session" if _interactive() else "with no terminal"
     fail(
-        f"nothing is written: rlx pending {command} is a person's act, and it ran {where}; "
+        f"nothing is written: {_pending()} {command} is a person's act, and it ran {where}; "
         "run it in a terminal",
         error="not_a_person",
     )
@@ -147,12 +164,16 @@ def screen(
 ) -> str:
     """The list as a person reads it: the head, the counts, then NOW and OLDER, at most 23 rows;
     with ``notes`` the notes that name the person between them."""
-    who = f" · {read.person}" if read.person else f" · {NO_NAME}"
+    who = f" · {read.person}" if read.person else f" · {_no_name()}"
     rows = [_fit(f"What waits for you on this laptop · {now.astimezone():%H:%M}{who}", width)]
     rows.append(_fit(_counts_row(read, notes=notes), width))
     if read.stale:
         rows.append(
-            _fit(f"Could not read the {', '.join(read.stale)} in time: rlx ui shows them.", width)
+            _fit(
+                f"Could not read the {', '.join(read.stale)} in time: "
+                f"{prog.words('ui')} shows them.",
+                width,
+            )
         )
     heads = {**HEADS, "older": _older_head(read)}
     for group in pending_service.GROUPS:
@@ -167,14 +188,14 @@ def screen(
         else:
             head = f"{head} · {len(items)}"
             if more:
-                head = f"{head} · {more} more: rlx pending --all"
+                head = f"{head} · {more} more: {_pending()} --all"
         if group != "now":
             rows.append("")  # one blank row above each group after NOW: 23 rows at most
         rows.append(_fit(head, width))
         rows.extend(_row(item, now, width) for item in shown)
     if not notes:
-        rows.append(_fit(NOTES_HINT, width))
-    rows.append(_fit(WAYS_OUT_NOTES if notes else WAYS_OUT, width))
+        rows.append(_fit(_notes_hint(), width))
+    rows.append(_fit(_ways_out(notes), width))
     return "\n".join(rows)
 
 
@@ -261,15 +282,15 @@ def show(ref: Ref) -> None:
     typer.echo(item.text)
     typer.echo("")
     if item.source.type == "dialog":
-        typer.echo(f"Answer in {item.asker}'s terminal: rlx ui")
+        typer.echo(f"Answer in {item.asker}'s terminal: {prog.words('ui')}")
         return
     if item.asker in (pending_service.NO_NAME, pending_service.NO_AGENT):
-        typer.echo("To answer: in its agent's terminal: rlx ui")
+        typer.echo(f"To answer: in its agent's terminal: {prog.words('ui')}")
     else:
-        typer.echo(f'To answer: rlx note "…" --to {item.asker}')
-    typer.echo(f"Answered there already? rlx pending close {item.number}")
+        typer.echo(f'To answer: {prog.words("note")} "…" --to {item.asker}')
+    typer.echo(f"Answered there already? {_pending()} close {item.number}")
     if item.group == "not_sure":
-        typer.echo(f"It waits for you: rlx pending mine {item.number}")
+        typer.echo(f"It waits for you: {_pending()} mine {item.number}")
 
 
 @app.command("close")
@@ -284,7 +305,7 @@ def close(
     with one more line that says so; nothing is deleted. Every number is checked first: if
     one does not wait, none is closed."""
     if not refs:
-        fail("give the numbers to close: rlx pending close N [N …]", error="usage")
+        fail(f"give the numbers to close: {_pending()} close N [N …]", error="usage")
     _a_person_writes("close")
     try:
         items = pending_service.close_many(refs, why)
