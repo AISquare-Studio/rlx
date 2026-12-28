@@ -239,12 +239,19 @@ def note(
         writer = _writer(store, session_ref)
         project_id = _board_id(writer, cwd)
         seats = set(harness.ROLE_PROFILES) | {"all", "everyone", "manager", "team"}
-        for session in store.team_sessions(project_id):
+        sessions = store.team_sessions(project_id)
+        for session in sessions:
             seats.update(
                 name.lower()
                 for name in (session.role, session.label, harness.base_role(session.role))
                 if name
             )
+        seats.update(
+            label.lower()
+            for label in store.fleet_labels_for_sessions(
+                [session.id for session in sessions]
+            ).values()
+        )
         known = {
             event.to_role
             for event in store.filtered_events(project_id, kind="question", limit=100_000)

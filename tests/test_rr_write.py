@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 from aisquare.cli import rr_write as rr_cli
 from aisquare.core.orchestrator import team_project
 from aisquare.core.state import get_state
-from aisquare.core.store import store_session
+from aisquare.core.store import SqliteStore, store_session
 from aisquare.models import TeamEvent, TeamSession
 from aisquare.services import rr_write
 
@@ -270,6 +270,20 @@ def test_the_name_rule_ignores_plan_phase_and_option_labels(text: str) -> None:
 )
 def test_the_name_rule_ignores_paths_handles_and_mail(text: str) -> None:
     assert not rr_write._names_a_person(text, ["Mira"])
+
+
+def test_a_note_about_a_fleet_seat_is_not_a_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _agent()
+    monkeypatch.setattr(
+        SqliteStore,
+        "fleet_labels_for_sessions",
+        lambda self, ids: {ASKER: "coder-pending"},
+    )
+    rr_write.ask("coder-pending", "Is this fence decided?", ends_with="answer", session_ref=ASKER)
+    event = rr_write.note("coder-pending decided the fence.", session_ref=ASKER)
+    assert event.kind == "note"
 
 
 def test_a_note_about_a_role_is_not_a_person() -> None:
