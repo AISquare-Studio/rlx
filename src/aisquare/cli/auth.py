@@ -444,7 +444,7 @@ def logout() -> None:
         retry = destinations.shell_revoke_retry()
         _say(f"⚠ {destinations.describe_owed(keys.revocations.owed)} — {retry}")
     if signed_out.from_before_the_move:
-        _say(_given_back_line(session, given_back=revoked))
+        _say(_given_back_line(session, signed_out.old_address))
     elif revoked:
         _say("✓ Signed out. The session was revoked on the server.")
     else:
@@ -456,18 +456,20 @@ def logout() -> None:
         _say(f"⚠ {iam.TOKEN_ENV_VAR} is still set in this shell.")
 
 
-def _given_back_line(session: iam.Session, *, given_back: bool) -> str:
-    """What the logout of a sign-in from before the move did, in the words that are true."""
+def _given_back_line(session: iam.Session, did: str) -> str:
+    """What the logout of a sign-in from before the move did, in the words that are true:
+    given back, refused by an address that answered, or no answer at all."""
     host = _host(session.api_url)
-    if given_back:
+    if did == "given back":
         return f"✓ Signed out. Your sign-in from before the move was given back to {host}."
     ends = (
         f"It ends by itself on {session.expires_at.astimezone().strftime('%b %d, %Y')}."
         if session.expires_at is not None
         else "It ends there by itself."
     )
+    what = "did not take it back" if did == "refused" else "did not answer"
     return (
-        f"✓ Signed out on this machine. {host} did not answer, so this sign-in could not be "
+        f"✓ Signed out on this machine. {host} {what}, so this sign-in could not be "
         f"ended at the server. {ends}"
     )
 

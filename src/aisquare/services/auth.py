@@ -121,6 +121,9 @@ class SignedOut(NamedTuple):
     from_before_the_move: bool = False
     """The sign-in was made before the move: it was given back to the old address (when
     ``revoked``) or not, and forgotten either way."""
+    old_address: str = ""
+    """For a sign-in from before the move, what its old address did:
+    ``iam.give_back_from_before_the_move``'s answer."""
 
 
 def sign_out(session: iam.Session) -> SignedOut:
@@ -131,9 +134,12 @@ def sign_out(session: iam.Session) -> SignedOut:
     (``iam.from_before_the_move``) is given back to the address that issued it, in the one
     call that goes there, and forgotten whether that address answers or not."""
     if iam.from_before_the_move(session):
-        given_back = iam.give_back_from_before_the_move(session)
+        did = iam.give_back_from_before_the_move(session)
         return SignedOut(
-            revoked=given_back, restricted=iam.clear_session(), from_before_the_move=True
+            revoked=did == "given back",
+            restricted=iam.clear_session(),
+            from_before_the_move=True,
+            old_address=did,
         )
     try:
         with iam.renewal_lock():

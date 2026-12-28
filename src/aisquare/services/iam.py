@@ -875,9 +875,11 @@ def from_before_the_move(session: Session) -> bool:
     return now_at.rstrip("/") != default_issuer(session.api_url).rstrip("/")
 
 
-def give_back_from_before_the_move(session: Session) -> bool:
+def give_back_from_before_the_move(session: Session) -> str:
     """Give a sign-in from before the move back to the address that issued it (RFC 7009), as
-    the program it was issued to: ``True`` when that address took it.
+    the program it was issued to: ``"given back"`` when that address took it, ``"refused"``
+    when it answered without taking it (a refusal, or a redirect, which is not followed), and
+    ``"no answer"`` when nothing came back.
 
     It is the one call that goes to the old address, so it asks no discovery document first:
     it goes to the revocation path that the API's own ``/o`` served before the move, the one
@@ -893,8 +895,8 @@ def give_back_from_before_the_move(session: Session) -> bool:
             "POST", f"{session.issued_by}/revoke_token/", form=form, follow_redirects=False
         )
     except IamError:
-        return False
-    return 200 <= result.status < 300
+        return "no answer"
+    return "given back" if 200 <= result.status < 300 else "refused"
 
 
 def moved_line() -> str:
