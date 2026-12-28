@@ -420,7 +420,8 @@ def logout() -> None:
         return
     # Before the session is revoked: revoking a minted key needs the Bearer.
     keys = destinations.forget_minted_keys(session)
-    revoked = auth_service.sign_out(session).revoked
+    signed_out = auth_service.sign_out(session)
+    revoked = signed_out.revoked
     if get_state().json_output:
         typer.echo(
             json.dumps(
@@ -442,6 +443,8 @@ def logout() -> None:
         _say(f"⚠ {destinations.describe_owed(keys.revocations.owed)} — {retry}")
     if revoked:
         _say("✓ Signed out. The session was revoked on the server.")
+    elif signed_out.from_before_the_move:
+        _say("✓ Signed out on this machine. Your sign-in from before the move was sent nowhere.")
     else:
         _say(
             "✓ Signed out on this machine. Couldn't reach the server. "

@@ -116,11 +116,16 @@ class SignedOut(NamedTuple):
 
     revoked: bool
     restricted: bool
+    from_before_the_move: bool = False
+    """The sign-in was made before the move: nothing was sent anywhere, it was forgotten."""
 
 
 def sign_out(session: iam.Session) -> SignedOut:
     """Revoke at the sign-in service that issued it (as the session's own client) when it can
-    be reached, then forget."""
+    be reached, then forget. A sign-in from before the move is only forgotten: its token
+    goes to nobody (``iam.from_before_the_move``)."""
+    if iam.from_before_the_move(session):
+        return SignedOut(revoked=False, restricted=iam.clear_session(), from_before_the_move=True)
     revoked = False
     try:
         endpoints = iam.discover(session.issued_by)

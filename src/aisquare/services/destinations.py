@@ -904,6 +904,9 @@ def forget_minted_keys(session: iam.Session) -> MintedKeysForgotten:
     detached: list[str] = []
     with contextlib.suppress(Exception), store_session() as store:
         detached = detach_minted_keys(store)
+    if iam.from_before_the_move(session):
+        # Its token goes to nobody, so the keys stay owed, for a later sign-in to revoke.
+        return MintedKeysForgotten(detached=len(detached), revocations=Revocations())
     try:
         revocations = revoke_owed(session)
     except Exception:

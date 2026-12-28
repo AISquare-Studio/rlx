@@ -842,8 +842,40 @@ def env_session(api_url: str | None = None) -> Session | None:
 
 
 def current_session(api_url: str | None = None) -> Session | None:
-    """The environment token wins, read-only; otherwise the file."""
-    return env_session(api_url) or stored_session()
+    """The environment token wins, read-only; otherwise the file.
+
+    A stored sign-in from before the move (:func:`from_before_the_move`) is no session to
+    use: it raises ``sign_in_moved``, with the one line to say (:func:`moved_line`), so no
+    command sends its token to the old address.
+    """
+    session = env_session(api_url) or stored_session()
+    if session is not None and from_before_the_move(session):
+        raise IamError("sign_in_moved", moved_line())
+    return session
+
+
+def from_before_the_move(session: Session) -> bool:
+    """Whether ``session`` is a sign-in stored before its environment's sign-in moved.
+
+    Told apart by what is stored, never by asking anybody: it was made at its API's own
+    ``/o`` (no issuer was recorded, :attr:`Session.issued_by`), and the environment's
+    sign-in now has an address of its own (:func:`sign_in_for`). A sign-in made with
+    ``AISQUARE_ISSUER`` records that issuer, so it is never taken for one.
+    """
+    if session.source != "file" or session.issuer:
+        return False
+    try:
+        now_at = sign_in_for(session.api_url).issuer
+    except IamError:
+        return False  # an address that is refused is said where it is used, not here
+    return now_at.rstrip("/") != default_issuer(session.api_url).rstrip("/")
+
+
+def moved_line() -> str:
+    """What a sign-in from before the move says, from every command."""
+    return "AISquare's sign-in has moved." + prog.shell_advice(
+        f" Sign in once more: {prog.word()} login"
+    )
 
 
 def signed_in_quietly() -> Session | None:
