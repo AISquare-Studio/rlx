@@ -19,6 +19,14 @@ class Environment:
     records it (the public ``:9443`` listener in front of the proxy's 9090);
     ``None`` where none is recorded, in which case the target keeps whatever
     proxy it has and ``explainability doctor --live`` says so.
+
+    ``issuer`` is the sign-in service's address, its OpenID issuer, which is on a host of its
+    own; ``None`` where none is recorded, in which case the API is its own sign-in service, at
+    ``{api_url}/o``, as every one was before the sign-in moved. ``services`` are the
+    ``resource`` values a sign-in asks a token for (RFC 8707), one for each service rlx calls
+    with it, and ``scopes`` the scopes it asks for beyond ``openid profile email``. A service
+    goes into the list only once the sign-in service serves it there: one it does not serve
+    stops every sign-in (``invalid_target``).
     """
 
     name: str
@@ -26,6 +34,9 @@ class Environment:
     gateway_url: str
     proxy_url: str | None
     dashboard_url: str
+    issuer: str | None = None
+    services: tuple[str, ...] = ()
+    scopes: tuple[str, ...] = ()
 
 
 #: Measured 2026-09-13 from AISquare-Explainability-SDK ``docs/DEPLOYMENT.md``

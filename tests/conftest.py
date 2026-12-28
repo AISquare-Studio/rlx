@@ -407,6 +407,8 @@ AMBIENT_ENV_VARS = (
     "AISQUARE_RUN_TRACE_ID",
     # A sign-in token in the operator's shell would make every test run as them.
     "AISQUARE_TOKEN",
+    # And a sign-in address there would send every test's sign-in to it.
+    "AISQUARE_ISSUER",
     # What `core.browser.open_url` launches. Its `is_headless` also reads CI,
     # DISPLAY and WAYLAND_DISPLAY, and those stay out on purpose: it answers
     # "headless" whenever stdout is not a terminal, and under CliRunner or

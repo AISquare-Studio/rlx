@@ -17,6 +17,18 @@ is a server from before that: it answers an rlx start with HTTP 401
 Ahead of the client check it may answer 429 ``too_many_requests`` with ``Retry-After`` (the
 per-IP device-start limit) or 503 ``temporarily_unavailable`` (the OAuth kill switch).
 
+What a sign-in server by the open standards answers, and nothing that a private service
+adds: its issuer is :attr:`IdentityProviderStub.issuer`, ``{url}/o`` (OpenID Connect
+Discovery 1.0, section 4); the answer to a grant that asked for ``openid`` carries an
+``id_token`` that says who signed in, made out to the client that asked (OpenID Connect
+Core 1.0, section 3.1.3.7), so no second call is needed to know who it is; a ``resource``
+it does not serve is ``invalid_target`` (RFC 8707, section 2); and the userinfo endpoint is
+only "recommended" (Discovery, section 3), so ``userinfo=False`` is a server without one.
+Each request keeps every form pair it sent in ``pairs``, because ``resource`` may come more
+than once; ``form`` keeps the first value of each name. The ``id_token`` is not signed for
+real: a client that has it straight from the token endpoint over TLS may take the TLS
+check in place of the signature (Core, section 3.1.3.7, item 6).
+
 Same pattern as ``tests/test_explainability_ops._gateway``: a real HTTP
 server on an ephemeral port, so the code under test exercises its actual
 ``urllib`` path rather than a mock of it.
@@ -24,11 +36,13 @@ server on an ephemeral port, so the code under test exercises its actual
 
 from __future__ import annotations
 
+import base64
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlparse
 
 USER_CODE = "WDJB-MJHT"
 DEVICE_CODE = "dev-code-" + "x" * 21
@@ -55,8 +69,22 @@ class IdentityProviderStub:
         start_error: str = "temporarily_unavailable",
         unknown_client_status: int = 401,
         start_retry_after: int | None = None,
+        userinfo: bool = True,
+        id_token: bool = True,
+        audiences: tuple[str, ...] | None = None,
     ) -> None:
         self.token_script = list(token_script or ["pending", "token"])
+        #: Whether discovery names a userinfo endpoint, and the endpoint answers.
+        self.userinfo = userinfo
+        #: Whether a token answer to a grant that asked for ``openid`` carries an ``id_token``.
+        self.id_token = id_token
+        #: Claims laid over the ``id_token``'s own: ``{"aud": "another-program"}``, say.
+        self.id_token_overrides: dict[str, Any] = {}
+        #: The ``resource`` values a start may name (RFC 8707); ``None``: any.
+        self.audiences = audiences
+        #: The scope and the ``resource`` values each device code was started with.
+        self.asked_scope: dict[str, str] = {}
+        self.asked_resources: dict[str, list[str]] = {}
         self.discovery = discovery
         self.discovery_overrides = dict(discovery_overrides or {})
         self.verification_uri = verification_uri
@@ -121,6 +149,7 @@ class IdentityProviderStub:
                 form = {k: v[0] for k, v in parse_qs(raw).items()}
                 content_type = self.headers.get("Content-Type") or ""
                 body = json.loads(raw) if raw and "json" in content_type else None
+                pairs = parse_qsl(raw) if "form" in content_type else []
                 parsed = urlparse(self.path)
                 record = {
                     "method": self.command,
@@ -128,6 +157,7 @@ class IdentityProviderStub:
                     "query": {k: v[0] for k, v in parse_qs(parsed.query).items()},
                     "headers": {k.lower(): v for k, v in self.headers.items()},
                     "form": form,
+                    "pairs": pairs,
                     "json": body,
                 }
                 stub.requests.append(record)
@@ -172,7 +202,7 @@ class IdentityProviderStub:
                 handler._send(404, {"detail": "Not found."})
                 return
             document = {
-                "issuer": f"{self.url}/o",
+                "issuer": self.issuer,
                 "device_authorization_endpoint": f"{self.url}/o/device-authorization/",
                 "token_endpoint": f"{self.url}/o/token/",
                 "userinfo_endpoint": f"{self.url}/o/userinfo/",
@@ -181,6 +211,8 @@ class IdentityProviderStub:
                 "grant_types_supported": ["urn:ietf:params:oauth:grant-type:device_code"],
                 "scopes_supported": ["openid", "profile", "email", "aisquare"],
             }
+            if not self.userinfo:
+                del document["userinfo_endpoint"]
             document.update(self.discovery_overrides)
             handler._send(200, document)
             return
@@ -207,7 +239,19 @@ class IdentityProviderStub:
                     {"error": "invalid_client", "error_description": "Unknown client_id."},
                 )
                 return
+            resources = [value for name, value in record["pairs"] if name == "resource"]
+            if self.audiences is not None and any(r not in self.audiences for r in resources):
+                handler._send(
+                    400,
+                    {
+                        "error": "invalid_target",
+                        "error_description": "A resource asked for is not served here.",
+                    },
+                )
+                return
             self.started_by[DEVICE_CODE] = client
+            self.asked_scope[DEVICE_CODE] = record["form"].get("scope", "")
+            self.asked_resources[DEVICE_CODE] = resources
             page = self.verification_uri or f"{self.frontend}{PAGES[client]}"
             handler._send(
                 200,
@@ -224,7 +268,7 @@ class IdentityProviderStub:
         if path == "/o/token/":
             self._token(handler, record)
             return
-        if path == "/o/userinfo/":
+        if path == "/o/userinfo/" and self.userinfo:
             bearer = record["headers"].get("authorization", "").removeprefix("Bearer ").strip()
             if bearer in self.issued and bearer not in self.revoked:
                 handler._send(200, self.claims)
@@ -418,15 +462,16 @@ class IdentityProviderStub:
             handler._send(503, {"error": "temporarily_unavailable"})
         elif step == "token":
             token = self.issue(client)
-            handler._send(
-                200,
-                {
-                    "access_token": token,
-                    "token_type": "Bearer",
-                    "expires_in": self.token_lifetime,
-                    "scope": "openid profile email aisquare",
-                },
-            )
+            scope = self.asked_scope.get(code, "") or "openid profile email aisquare"
+            answer: dict[str, Any] = {
+                "access_token": token,
+                "token_type": "Bearer",
+                "expires_in": self.token_lifetime,
+                "scope": scope,
+            }
+            if self.id_token and "openid" in scope.split():
+                answer["id_token"] = self.make_id_token(client)
+            handler._send(200, answer)
         else:  # pragma: no cover - a typo in a test script
             handler._send(500, {"error": f"unknown script step {step}"})
 
@@ -436,6 +481,38 @@ class IdentityProviderStub:
         self.issued.append(token)
         self.issued_to[token] = client_id
         return token
+
+    @property
+    def issuer(self) -> str:
+        """The sign-in server's issuer: the prefix of its discovery document's address."""
+        return f"{self.url}/o"
+
+    def make_id_token(self, client_id: str) -> str:
+        """An ``id_token`` as the token endpoint gives it to ``client_id``: who signed in,
+        for that client, from this issuer, valid an hour; ``id_token_overrides`` on top."""
+
+        def part(value: dict[str, Any]) -> str:
+            raw = json.dumps(value).encode("utf-8")
+            return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+        now = int(time.time())
+        claims: dict[str, Any] = {
+            **self.claims,
+            "iss": self.issuer,
+            "aud": client_id,
+            "iat": now,
+            "exp": now + 3600,
+            "auth_time": now,
+        }
+        claims.update(self.id_token_overrides)
+        return ".".join((part({"alg": "RS256", "typ": "JWT"}), part(claims), "c2lnbmF0dXJl"))
+
+    def resources(self) -> list[str]:
+        """The ``resource`` values of the last device start, in the order they were sent."""
+        starts = [r for r in self.requests if r["path"] == "/o/device-authorization/"]
+        return (
+            [value for name, value in starts[-1]["pairs"] if name == "resource"] if starts else []
+        )
 
     # ---- introspection for assertions ---------------------------------------
 
