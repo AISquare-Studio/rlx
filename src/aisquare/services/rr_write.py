@@ -219,12 +219,14 @@ def answer(
         if not person and not agent_may:
             raise WriteRefused("needs_the_person")
         session_id = writer.id if writer is not None else None
+        actor = None if person else "agent"
         previous = _answers(store, project_id, question.id)
-        duplicate = next(
+        duplicate = next(  # the same writer's same words: by session and by kind of writer
             (
                 event
                 for event in previous
                 if event.session_id == session_id
+                and event.actor == actor
                 and event.text == text
                 and event.meta is not None
                 and event.meta.get("to_version") == to_version
@@ -247,7 +249,7 @@ def answer(
         to_role=question.session_id,
         kind="answer",
         cwd=cwd,
-        actor=None if person else "agent",
+        actor=actor,
         meta={
             "rr": 1,
             "reply_to": question.id,

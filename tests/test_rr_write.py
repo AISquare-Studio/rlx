@@ -221,6 +221,58 @@ def test_a_consenting_agents_answer_is_marked_as_the_agents(
     assert answer.actor == "agent"
 
 
+def _team_question_agents_may_answer() -> TeamEvent:
+    _agent()
+    return rr_write.ask(
+        "team", "Which size?", ends_with="answer", agent_may=True, session_ref=ASKER
+    )
+
+
+def _answer_as(
+    monkeypatch: pytest.MonkeyPatch, question: TeamEvent, *, person: bool, text: str
+) -> TeamEvent:
+    """Answer with no rlx session, as the person in a terminal or as an agent with its mark."""
+    monkeypatch.setattr(pending, "in_a_terminal", lambda: True)
+    monkeypatch.setattr(pending, "in_agent_session", lambda: not person)
+    return rr_write.answer(in_reply_to=question.id, to_version=1, text=text)
+
+
+def _stored_answers() -> list[TeamEvent]:
+    return sorted((event for event in _events() if event.kind == "answer"), key=lambda e: e.seq)
+
+
+def test_the_persons_answer_is_not_swallowed_by_an_agents_with_the_same_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    question = _team_question_agents_may_answer()
+    agents = _answer_as(monkeypatch, question, person=False, text="Large")
+    persons = _answer_as(monkeypatch, question, person=True, text="Large")
+    assert persons.id != agents.id
+    assert persons.session_id is None
+    assert persons.actor is None
+    assert agents.actor == "agent"
+    assert len(_stored_answers()) == 2
+
+
+def test_the_persons_same_words_twice_stay_one_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    question = _team_question_agents_may_answer()
+    _answer_as(monkeypatch, question, person=False, text="Large")
+    first = _answer_as(monkeypatch, question, person=True, text="Large")
+    again = _answer_as(monkeypatch, question, person=True, text="Large")
+    assert again.id == first.id
+    assert first.actor is None
+    assert first.meta is not None and first.meta["status"] == "already"
+    assert [event.actor for event in _stored_answers()] == ["agent", None]
+
+
+def test_the_same_agents_words_twice_stay_one_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    question = _team_question_agents_may_answer()
+    first = _answer_as(monkeypatch, question, person=False, text="Large")
+    again = _answer_as(monkeypatch, question, person=False, text="Large")
+    assert again.id == first.id
+    assert [event.actor for event in _stored_answers()] == ["agent"]
+
+
 def test_a_person_answers_without_agent_consent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pending, "in_a_terminal", lambda: True)
     monkeypatch.setattr(pending, "in_agent_session", lambda: False)
