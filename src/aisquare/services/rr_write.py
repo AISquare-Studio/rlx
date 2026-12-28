@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from aisquare.core import harness
 from aisquare.core.orchestrator import team_project
 from aisquare.core.store import ContextStore, store_session
 from aisquare.models import TeamEvent, TeamSession
@@ -28,10 +29,11 @@ AGENT_START_LINES = (
     "Answer under the question with answer. Never answer a question that is for a person; "
     "a team question is for a person too unless it says agents may answer. "
     'Example: rlx rr answer --in-reply-to q7 --to-version 1 "Use the second host."; '
-    "person_only means stop.",
+    "the id and version stand in the question that reached you; person_only means stop.",
     "Use hand for an agent when no person is needed; nobody is asked.",
-    "Merge, release, send, pay, and delete are only you: the person alone answers or ends "
-    "them. Use take-back for other settled questions, and write what was decided and where.",
+    "Merge, release, send, pay and delete belong to the person alone; the rail marks such "
+    "a question only you. Use take-back for other settled questions, and write what was "
+    "decided and where.",
     "Before you stop, take back or hand over every open question and read each refusal's repair.",
 )
 
@@ -68,11 +70,6 @@ _REPAIRS = {
     ),
 }
 _ONLY_YOU = re.compile(r"\b(?:merge|release|send|pay|delete)\b", re.IGNORECASE)
-_NAME_WITH_ACTION = re.compile(
-    r"^\s*(?!Plan\b|Phase\b|Option\b)"
-    r"[A-Z][a-z]+(?:\s+(?:[A-Z]|[A-Z][a-z]+))?\s+"
-    r"(?:must|should|needs|may|will|would|can|could|decides|waits)\b"
-)
 
 
 def _names_a_person(text: str, known_people: Iterable[str] = ()) -> bool:
@@ -85,9 +82,7 @@ def _names_a_person(text: str, known_people: Iterable[str] = ()) -> bool:
             and re.search(rf"(?<![\w@./-]){escaped}(?![\w@./-])", text, re.IGNORECASE) is not None
         )
 
-    if any(mentioned(name) for name in (*known_people, "the owner", "the user")):
-        return True
-    return _NAME_WITH_ACTION.search(text) is not None
+    return any(mentioned(name) for name in (*known_people, "the owner", "the user"))
 
 
 class WriteRefused(ValueError):
@@ -243,11 +238,17 @@ def note(
     with store_session() as store:
         writer = _writer(store, session_ref)
         project_id = _board_id(writer, cwd)
+        seats = set(harness.ROLE_PROFILES) | {"all", "everyone", "manager", "team"}
+        for session in store.team_sessions(project_id):
+            seats.update(
+                name.lower()
+                for name in (session.role, session.label, harness.base_role(session.role))
+                if name
+            )
         known = {
             event.to_role
             for event in store.filtered_events(project_id, kind="question", limit=100_000)
-            if event.to_role is not None
-            and event.to_role.lower() not in {"all", "everyone", "team"}
+            if event.to_role is not None and event.to_role.lower() not in seats
         }
     if not fyi and _names_a_person(text, known):
         raise WriteRefused("names_a_person")
