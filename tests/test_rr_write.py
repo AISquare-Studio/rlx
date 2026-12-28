@@ -236,7 +236,25 @@ def test_ask_requires_an_end() -> None:
     ],
 )
 def test_the_name_rule_sees_real_name_shapes(text: str) -> None:
-    assert rr_write._names_a_person(text)
+    assert rr_write._names_a_person(text, ["Mira", "Mira Okafor"])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Mira must tell the bank by noon.",
+        "Please note: Mira must tell the bank.",
+        "This must be fixed before the release.",
+        "It should work now.",
+        "We will wait for the checks.",
+        "Tests should pass on the branch.",
+        "Docker must run for this check.",
+        "Step B must run first.",
+        "Version B should win.",
+    ],
+)
+def test_the_name_rule_does_not_guess_unknown_names(text: str) -> None:
+    assert not rr_write._names_a_person(text)
 
 
 @pytest.mark.parametrize(
@@ -254,13 +272,20 @@ def test_the_name_rule_ignores_paths_handles_and_mail(text: str) -> None:
     assert not rr_write._names_a_person(text, ["Mira"])
 
 
-def test_a_note_naming_a_person_needs_fyi() -> None:
+def test_a_note_about_a_role_is_not_a_person() -> None:
     _agent()
+    rr_write.ask("manager", "Is this fence decided?", ends_with="answer", session_ref=ASKER)
+    event = rr_write.note("The manager decided the fence.", session_ref=ASKER)
+    assert event.kind == "note"
+
+
+def test_a_note_naming_a_person_needs_fyi() -> None:
+    question = _question()
     with pytest.raises(rr_write.WriteRefused) as caught:
         rr_write.note("Dev A may like the new guide.", session_ref=ASKER)
     assert caught.value.code == "names_a_person"
     assert "--fyi" in caught.value.repair
-    assert _events() == []
+    assert _events() == [question]
     event = rr_write.note("Dev A may like the new guide.", fyi=True, session_ref=ASKER)
     assert event.kind == "note"
     assert event.meta is not None and event.meta["fyi"] is True
@@ -336,7 +361,7 @@ def test_cli_parses_ask_answer_and_done(runner: CliRunner) -> None:
 
 
 def test_cli_refusals_write_nothing(runner: CliRunner) -> None:
-    _agent()
+    question = _question()
     app = typer.Typer()
     group = typer.Typer()
     rr_cli.register(group)
@@ -350,7 +375,7 @@ def test_cli_refusals_write_nothing(runner: CliRunner) -> None:
     named = runner.invoke(app, ["rr", "note", "Dev A may like the new guide."])
     assert named.exit_code != 0
     assert "--fyi" in named.output
-    assert _events() == []
+    assert _events() == [question]
 
 
 def test_the_agent_start_pack_has_twelve_current_rules() -> None:
@@ -361,6 +386,8 @@ def test_the_agent_start_pack_has_twelve_current_rules() -> None:
     assert "Answer under the question" in pack
     assert "--in-reply-to q7 --to-version 1" in pack
     assert "person_only means stop" in pack
+    assert "the id and version stand in the question that reached you" in pack
+    assert "belong to the person alone" in pack
     assert "After ask, go on with other work" in pack
     assert "the person named in your start pack" in pack
     assert "Never answer without --agent-may" not in pack
