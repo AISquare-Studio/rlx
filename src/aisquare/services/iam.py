@@ -817,7 +817,7 @@ def stored_session() -> Session | None:
     bound = bool(token) and data.get(KEY_TOKEN_PRINT) == _token_print(token or "")
     # A sign-in from 0.10.7 on keeps the environment under its own key; one from before,
     # under the old one, which is still read.
-    api_url = data.get(KEY_ENVIRONMENT) or data.get(KEY_API_URL)
+    api_url = (data.get(KEY_ENVIRONMENT) if bound else None) or data.get(KEY_API_URL)
     if not token or not api_url:
         return None
     return Session(
@@ -837,8 +837,8 @@ def stored_session() -> Session | None:
         # from 0.10.7 on, beside another token than the one they were written with, are an
         # older rlx's sign-in over this one's: not read.
         issuer=data.get(KEY_ISSUER, "") if bound else "",
-        refresh_token=data.get(KEY_REFRESH_TOKEN, ""),
-        signed_in_at=_parse_timestamp(data.get(KEY_SIGNED_IN_AT)),
+        refresh_token=data.get(KEY_REFRESH_TOKEN, "") if bound else "",
+        signed_in_at=_parse_timestamp(data.get(KEY_SIGNED_IN_AT)) if bound else None,
     )
 
 
