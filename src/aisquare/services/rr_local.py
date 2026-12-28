@@ -8,10 +8,12 @@ post, and is counted apart.
 A question waits until a line names it as the one it answers (``meta.reply_to``, also how
 ``rlx pending close`` ends one): never by age, and never because somebody wrote after it. It
 waits for the person (:data:`~aisquare.services.rr_source.ME`) when it is addressed to
-nobody, the owner, a user or a human, as ``rlx pending`` reads it; for the team
-(:data:`~aisquare.services.rr_source.TEAM`) when it is addressed to all, everyone or the team; a
-question to an agent waits for that agent, and the rail does not show it. A question asked more than :data:`OLDER_AFTER` before the rail was first
-opened on this laptop is older: it still waits, and is counted apart.
+nobody or to the person (the owner, a user, a human), for the team
+(:data:`~aisquare.services.rr_source.TEAM`) when it is addressed to all, everyone or the team:
+the words of ``rlx pending`` (``services.pending.OWNER_ROLES``, ``TEAM_ROLES``). A question to
+an agent waits for that agent, and the rail does not show it. A question asked more than
+:data:`OLDER_AFTER` before the waiting list was first opened on this laptop is older: it still
+waits, and is counted apart.
 
 Nothing here writes. The first read takes every line of every board once; each read after it
 asks the store for the newest position first, and reads only the lines after the one it read
@@ -25,10 +27,11 @@ import re
 import threading
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from aisquare.core.store import ContextStore, store_session, task_numbers_named
 from aisquare.models import ProjectInfo, TeamEvent, TeamTask
+from aisquare.services import pending
 from aisquare.services.rr_source import (
     ME,
     TEAM,
@@ -45,18 +48,19 @@ STORE = "local"
 """The name of this source in a position (``Changes.store``): a position read from another
 source is never read as one of this store's."""
 
-OLDER_AFTER = timedelta(hours=24)
-"""A question asked longer than this before the first open is older."""
+OLDER_AFTER = pending.OLDER_AFTER
+"""A question asked longer than this before the first open is older: ``rlx pending``'s rule."""
 
-FIRST_OPEN_KEY = "pending_first_seen_at"
+FIRST_OPEN_KEY = pending.FIRST_OPEN_KEY
 """Where the laptop keeps when its waiting list was first read (written once, by
-``rlx pending``). Until it is there, the first open is when this source was made."""
+``rlx pending``). Until it is there, the first open is when this source was made: the rail
+writes nothing."""
 
 LINE_KINDS: frozenset[str] = frozenset({"note", "decision", "question", "result"})
 """The lines a person reads: what ``rlx note`` writes. A task's own events are not lines."""
 
-ME_WORDS: frozenset[str] = frozenset({"", "owner", "user", "human"})
-TEAM_WORDS: frozenset[str] = frozenset({"all", "everyone", "team"})
+ME_WORDS: frozenset[str] = frozenset({"", *pending.OWNER_ROLES})
+TEAM_WORDS: frozenset[str] = frozenset(pending.TEAM_ROLES)
 
 PAGE = 1000
 """Lines read in one go from one board."""

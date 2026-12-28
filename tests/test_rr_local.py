@@ -34,6 +34,7 @@ def test_whom_a_question_waits_for() -> None:
     line(shop, "Who takes the thank-you page?", kind="question")
     line(shop, "Can somebody read the price list?", kind="question", to="everyone")
     line(shop, "Is the test of the basket green?", kind="question", to="shop-coder")
+    line(shop, "Can anyone check the colours?", kind="question", to="anyone")
     line(shop, "A plain line, no question", to="owner")
 
     needs = LocalRailSource().needs()
@@ -42,8 +43,9 @@ def test_whom_a_question_waits_for() -> None:
         ("May the old size table go?", ME),
         ("Who takes the thank-you page?", ME),
         ("Can somebody read the price list?", TEAM),
-    ], "to nobody is to the person here; to an agent waits for that agent; a note is none"
-    assert LocalRailSource().studios()[0].counts == Counts(me=2, team=1, older=0)
+        ("Can anyone check the colours?", TEAM),
+    ], "rlx pending's words: to nobody is to the person here, to an agent is the agent's"
+    assert LocalRailSource().studios()[0].counts == Counts(me=2, team=2, older=0)
 
 
 def test_a_question_waits_until_a_line_answers_it_by_its_id() -> None:
