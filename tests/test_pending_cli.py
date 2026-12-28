@@ -345,15 +345,14 @@ def test_pending_needs_no_sign_in_daemon_model_or_network(
 
     real_popen = subprocess.Popen
 
-    class Popen(real_popen):  # type: ignore[type-arg,misc]
-        def __init__(self, args: Any, *rest: Any, **kw: Any) -> None:
-            first = str(args[0] if isinstance(args, (list, tuple)) else args)
-            if Path(first).name in {"claude", "codex", "kimi", "curl"}:
-                asked.append(f"program {first}")
-            super().__init__(args, *rest, **kw)
+    def popen(args: Any, *rest: Any, **kw: Any) -> subprocess.Popen[Any]:
+        first = str(args[0] if isinstance(args, (list, tuple)) else args)
+        if Path(first).name in {"claude", "codex", "kimi", "curl"}:
+            asked.append(f"program {first}")
+        return real_popen(args, *rest, **kw)
 
     monkeypatch.setattr(socket.socket, "connect", connect)
-    monkeypatch.setattr(subprocess, "Popen", Popen)
+    monkeypatch.setattr(subprocess, "Popen", popen)
     out = _run()
     assert out.exit_code == 0, out.output
     assert "May the old guide go?" in out.stdout
