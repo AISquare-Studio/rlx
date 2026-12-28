@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Annotated
 
@@ -76,6 +77,34 @@ AllOpt = Annotated[bool, typer.Option("--all", help="Every item, not the 5 newes
 Ref = Annotated[
     str, typer.Argument(help="The number of the line (as the list shows it), or its id.")
 ]
+
+
+def _live_pane_sources() -> pending_service.PendingSources:
+    """The dialogs of the live fleet, through the phone's needs scan (its dialogs only). The
+    only place that builds them: a person's command reads the panes; the reader by itself,
+    the rail and every other caller read none."""
+
+    def scan_the_panes_for_dialogs(now: datetime) -> Sequence[pending_service.Dialog]:
+        from aisquare.services import remote_needs
+
+        found = remote_needs.scan_needs_you(
+            remote_needs.live_needs_sources(), now=now, dismissed=()
+        )
+        return [
+            pending_service.Dialog(
+                id=item.id,
+                project=item.project_id,
+                project_name=item.project_name,
+                agent=item.agent or "an agent",
+                text=item.excerpt or item.reason,
+                since=item.since,
+                kind=item.kind,
+            )
+            for item in found
+            if item.kind in pending_service.DIALOG_KINDS
+        ]
+
+    return pending_service.PendingSources(dialogs=scan_the_panes_for_dialogs)
 
 
 def _interactive() -> bool:
@@ -233,7 +262,11 @@ def pending_list(
         _ask_name()
     notes = notes or earlier
     read = pending_service.list_local_waiting(
-        now=now, first_look=person, notes=notes, with_earlier=earlier
+        sources=_live_pane_sources(),
+        now=now,
+        first_look=person,
+        notes=notes,
+        with_earlier=earlier,
     )
     if _json_wanted():
         typer.echo(
@@ -260,7 +293,7 @@ def pending_list(
 
 def _found(ref: str) -> pending_service.WaitingItem:
     try:
-        return pending_service.find_waiting(ref)
+        return pending_service.find_waiting(ref, sources=_live_pane_sources())
     except pending_service.NotWaiting as exc:
         fail(str(exc), error="not_waiting", ref=ref)
 
@@ -308,7 +341,7 @@ def close_lines(
         fail(f"give the numbers to close: {_pending()} close N [N …]", error="usage")
     _a_person_writes("close")
     try:
-        items = pending_service.close_many(refs, why)
+        items = pending_service.close_many(refs, why, sources=_live_pane_sources())
     except pending_service.NotWaiting as exc:
         fail(str(exc), error="not_waiting", ref=" ".join(refs))
     for item in items:
@@ -320,7 +353,7 @@ def mine_note(ref: Ref) -> None:
     """Say that a note waits for you: it moves to NOW."""
     _a_person_writes("mine")
     try:
-        item = pending_service.take_note(ref)
+        item = pending_service.take_note(ref, sources=_live_pane_sources())
     except pending_service.NotWaiting as exc:
         fail(str(exc), error="not_waiting", ref=ref)
     typer.echo(f"✓ {item.number} waits for you now: {_fit(' '.join(item.text.split()), 56)}")

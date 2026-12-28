@@ -622,6 +622,25 @@ def test_a_person_runs_this_is_a_terminal_with_no_agents_mark(
     assert pending.in_agent_session() is True, "rlx's own sign of an agent"
 
 
+def test_the_reader_by_itself_reads_no_pane(
+    shop: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.services import remote_needs
+
+    def no_scan(*args: object, **kw: object) -> list[object]:
+        raise AssertionError("the reader scanned the panes by itself")
+
+    monkeypatch.setattr(remote_needs, "scan_needs_you", no_scan)
+    monkeypatch.setattr(remote_needs, "live_needs_sources", no_scan)
+    line = _line(shop, "Which logo?")
+    read = pending.list_local_waiting(now=NOW)
+    assert [i.id for i in read.items] == [line.id] and read.stale == ()
+    assert pending.find_waiting(str(line.seq), now=NOW).id == line.id
+    with pytest.raises(pending.NotWaiting):
+        pending.find_waiting("d0a1b", now=NOW)
+    assert not hasattr(pending, "live_pending_sources"), "only the command builds the live ones"
+
+
 def test_the_task_of_a_line_is_kept(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
     with store_session() as store:
         task, _ = store.upsert_task(
