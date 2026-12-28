@@ -132,7 +132,7 @@ def commit_sign_in(
         client_id=client_id,
         issuer=endpoints.issuer,
         refresh_token=str(token_response.get("refresh_token") or ""),
-        signed_in_at=iam.signed_in_at(claims),
+        sign_in_ends_at=iam.sign_in_end(token_response),
     )
     if (
         previous is not None

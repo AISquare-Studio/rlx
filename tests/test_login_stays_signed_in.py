@@ -1,9 +1,10 @@
 """Staying signed in: the refresh token (public issue 657).
 
-The access token lives an hour; the sign-in lives up to 30 days from the moment the person
-signed in, and each refresh gives a new pair and retires the refresh token it used (RFC
-6749, section 6). So rlx keeps the refresh token, refreshes once when the access token is
-at its end or the server says it is not valid, and stores the new pair in one write. Many
+The access token lives an hour; the sign-in lives until the sign-in service ends it, and each
+refresh gives a new pair and retires the refresh token it used (RFC 6749, section 6). When
+it ends is the service's to say, in its token answer; rlx guesses no end. So rlx keeps the
+refresh token, refreshes once when the access token is at its end or the server says it is
+not valid, and stores the new pair in one write. Many
 rlx processes share one file: one refreshes, and the others read what it wrote. Only
 ``invalid_grant`` ends a sign-in; ``invalid_client`` is about the program, not about you
 (RFC 6749, section 5.2). People and words are made up.
@@ -219,7 +220,7 @@ def test_an_environment_token_is_never_refreshed(
     assert signin.refreshes == 0
 
 
-# --------------------------------------------------------------------- the 30 days
+# --------------------------------------------------------------------- the end of a sign-in
 
 
 def test_the_end_shown_comes_from_the_token_answer(
@@ -340,6 +341,7 @@ def test_an_older_rlx_beside_it_finds_no_sign_in(
 
 
 def test_the_refresh_token_never_shows(runner: CliRunner, signin: IdentityProviderStub) -> None:
+    signin.refresh_token_lifetime = 20 * 86400
     login = _login(runner, signin.url, json_mode=True)
     refresh = signin.refresh_token()
     shown = [

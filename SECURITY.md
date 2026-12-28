@@ -40,8 +40,8 @@ setting it comes from.
   `rlx serve`) and the Explainability keys (`explainability-key`,
   `projects/<id>/explainability-key`) are restricted to your user. rlx
   warns when it cannot restrict them. After `rlx login`, `credentials` holds
-  the sign-in's refresh token too, which renews it for up to 30 days;
-  `rlx logout` gives it back to the sign-in service.
+  the sign-in's refresh token too, which renews it until the sign-in service
+  ends it; `rlx logout` gives it back to the sign-in service.
 - `claude-accounts/<n>/` is one per account added with `rlx accounts add`.
   Claude Code keeps that account's sign-in there on Linux and Windows
   (`.credentials.json`), and in the Keychain on macOS. `rlx accounts remove`
