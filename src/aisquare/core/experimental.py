@@ -56,6 +56,7 @@ from aisquare.core.places import EXPERIMENTAL_IN_SETTINGS
 CAPTAIN_ENV = "AISQUARE_EXPERIMENTAL_CAPTAIN"
 REMOTE_ENV = "AISQUARE_EXPERIMENTAL_REMOTE"
 KIMI_ENV = "AISQUARE_EXPERIMENTAL_KIMI"
+RR_ENV = "AISQUARE_EXPERIMENTAL_RR"
 
 
 class ExperimentalAgentOff(ValueError):
@@ -134,6 +135,23 @@ def captain_environment() -> dict[str, str]:
     """
     value = os.environ.get(CAPTAIN_ENV)
     return {} if value is None else {CAPTAIN_ENV: value}
+
+
+# --- The rail ---------------------------------------------------------------------------------
+
+
+def rr_enabled() -> bool:
+    """Whether F3 in rlx opens the rail: the variable when set, else ``[experimental] rr``. A
+    config that cannot be read opts into nothing. ``rlx rr`` asks nothing of it.
+
+    Read once, as rlx starts: the switch has no box in Settings, so it changes with a restart."""
+    override = os.environ.get(RR_ENV, "").strip().lower()
+    if override:
+        return override in _ON_VALUES
+    try:
+        return load_config(copy=False).experimental.rr  # a read, never a change
+    except Exception:  # an unreadable config is no opt-in
+        return False
 
 
 # --- Native Kimi Code CLI ----------------------------------------------------------------------
