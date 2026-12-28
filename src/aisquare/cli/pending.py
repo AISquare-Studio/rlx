@@ -10,15 +10,18 @@ prints, so a real day fits 23 rows of 80 letters. Each row starts with the numbe
 ``iam NAME`` keeps who you are on this laptop. ``--json`` (here or global) prints the whole
 list, every item whole.
 
-A look writes nothing, except a person's first look: in a terminal, not inside an agent's
-session, not ``--json``. Only that one stores when the first look was (from it, OLDER counts)
-and asks "Who are you on this laptop?", once.
+A look writes nothing to the store, except a person's first look: in a terminal, not inside
+an agent's session, not ``--json``. Only that one stores when the first look was (from it,
+OLDER counts) and asks "Who are you on this laptop?", once. Its dialogs are a fleet read like
+any other: in a home whose agents have no census yet (one from before the census, or a copy
+of the store), the first fleet read takes it, and a look can be that read.
 """
 
 from __future__ import annotations
 
 import json
 import shutil
+import unicodedata
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Annotated
@@ -51,6 +54,7 @@ HEADS: dict[pending_service.Group, str] = {
 
 ASK = "Who are you on this laptop? Your first name (Enter skips)"
 NOT_A_NAME = "looks like a command, not a name"
+A_NUMBER = "is a number, not a name"
 TOO_LONG = f"is longer than a name: up to four words and {pending_service.NAME_LETTERS} letters"
 
 
@@ -158,6 +162,19 @@ def _age(created: datetime, now: datetime) -> str:
     return f"{seconds // 86400}d"
 
 
+def _shown(text: str) -> str:
+    """``text`` as it may be printed back to the person: a control character (a pasted
+    terminal escape) is shown as ``\\x1b``, never sent to the terminal."""
+    return "".join(
+        f"\\x{ord(letter):02x}" if unicodedata.category(letter) == "Cc" else letter
+        for letter in text
+    )
+
+
+def _refused(refusal: pending_service.NameRefusal) -> str:
+    return {"command": NOT_A_NAME, "number": A_NUMBER, "long": TOO_LONG}[refusal]
+
+
 def _fit(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1].rstrip() + "…"
 
@@ -256,8 +273,7 @@ def _ask_name() -> None:
         if refusal is None:
             pending_service.set_person(name)
             return
-        said = NOT_A_NAME if refusal == "command" else TOO_LONG
-        typer.echo(f'"{_fit(name, 60)}" {said}. Your first name, or Enter.')
+        typer.echo(f'"{_fit(_shown(name), 60)}" {_refused(refusal)}. Your first name, or Enter.')
     pending_service.set_person("")  # asked enough: kept as skipped, and not asked again
 
 
@@ -392,7 +408,8 @@ def iam_name(
     _a_person_writes("iam")
     refusal = pending_service.name_refusal(name)
     if refusal is not None:
-        said = TOO_LONG if refusal == "long" else NOT_A_NAME
-        fail(f'"{_fit(" ".join(name.split()), 60)}" {said}', error="not_a_name")
+        fail(
+            f'"{_fit(_shown(" ".join(name.split())), 60)}" {_refused(refusal)}', error="not_a_name"
+        )
     kept = pending_service.set_person(name.strip())
     typer.echo(f"✓ on this laptop you are {kept}" if kept else "✓ no name is kept")

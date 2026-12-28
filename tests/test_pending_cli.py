@@ -466,8 +466,9 @@ def test_the_name_question_refuses_a_command_line_and_takes_every_name(
     _line(shop, "Mira must say yes to the new prices first.", kind="note")
     monkeypatch.setattr(pending_cli, "_interactive", lambda: True)
     monkeypatch.setattr(pending_cli, "_in_agent_session", lambda: False)
-    asked = _run("--notes", input="rlxtry pending --all\nMira\n")
+    asked = _run("--notes", input="rlxtry pending --all\n2\nMira\n")
     assert '"rlxtry pending --all" looks like a command, not a name' in asked.stdout, asked.stdout
+    assert '"2" is a number, not a name. Your first name, or Enter.' in asked.stdout, asked.stdout
     assert pending.get_person() == "Mira"
     commands = (
         "rlx pending close 2",
@@ -493,6 +494,17 @@ def test_the_name_question_refuses_a_command_line_and_takes_every_name(
         refused = _run("iam", command)
         assert refused.exit_code != 0, command
         assert f'"{command}" looks like a command, not a name' in refused.output, refused.output
+    for pasted, shown in (("\x1b[31mMira", "\\x1b[31mMira"), ("Mira\x07", "Mira\\x07")):
+        refused = _run("iam", pasted)
+        assert refused.exit_code != 0, shown
+        assert f'"{shown}" looks like a command, not a name' in refused.output, refused.output
+        assert "\x1b" not in refused.output and "\x07" not in refused.output, (
+            "nothing raw reaches his terminal"
+        )
+    for number in ("2", "43117", "12 34"):
+        refused = _run("iam", number)
+        assert refused.exit_code != 0, number
+        assert f'"{number}" is a number, not a name' in refused.output, refused.output
     for too_long in ("Ana Bea Cora Dora Eva", "x" * (pending.NAME_LETTERS + 1)):
         refused = _run("iam", too_long)
         assert refused.exit_code != 0 and "up to four words and 40 letters" in refused.output
@@ -513,6 +525,8 @@ def test_the_name_question_refuses_a_command_line_and_takes_every_name(
         "Gal\u00b7la",
         "tomas42",
         "mira_s",
+        "zed_42",
+        "Ana 2",
         "Mira K.",
         "Jose\u0301",  # a Latin name typed with a separate accent mark
         "\u092e\u0940\u0930\u093e",  # Devanagari

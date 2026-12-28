@@ -22,9 +22,12 @@ The rules, each one a test (``tests/test_pending_local.py``):
   (:attr:`PendingRead.earlier`); those that ask something stand first in the group.
 - **Nothing ends by age.** A question asked more than :data:`OLDER_AFTER` before the first
   look (:data:`FIRST_OPEN_KEY`) stands in ``older``; it waits there until it is closed.
-- **A look writes nothing**, except a person's first look in a terminal, outside an agent's
-  session (``first_look=True``): only that one stores when it was. Until then everything
-  counts from now. The rail, ``--json`` and an agent never store it.
+- **A look writes nothing to the store**, except a person's first look in a terminal, outside
+  an agent's session (``first_look=True``): only that one stores when it was. Until then
+  everything counts from now. The rail, ``--json`` and an agent never store it. The dialogs
+  are a fleet read like any other: in a home whose agents have no census yet (one from before
+  the census, or a copy of the store), the first fleet read takes it
+  (``core.launch_seal.take_census``), and a look can be that read.
 - **Only an explicit link ends a line**: a mark (``close`` or ``mine``) is one more note on the
   line's own board whose ``meta`` names the line (``reply_to``); or a newer line of the same
   writer that replaces it (its ``meta.replaces`` names the line). Nothing is deleted.
@@ -39,6 +42,7 @@ import logging
 import re
 import sys
 import threading
+import unicodedata
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -800,16 +804,20 @@ _COMMAND_SIGNS = frozenset("/\\~$|&;<>=`")
 """A sign of a command line anywhere in the text: a path, a home, a variable, a pipe, a
 redirect, an assignment, a backtick."""
 
-NameRefusal = Literal["command", "long"]
+NameRefusal = Literal["command", "number", "long"]
 
 
 def name_refusal(text: str) -> NameRefusal | None:
     """Why ``text`` is no name, or ``None``: it is one. The rule only refuses a pasted command
     line, and does not judge what a name is (every script, marks, joiners, an apostrophe, a
     hyphen, a middle dot, a digit or an underscore are taken). ``"command"``: the first word
-    is a command (:data:`_COMMAND_FIRST_WORDS`), or the text holds a sign of a command line
-    (:data:`_COMMAND_SIGNS`, or a word that starts with ``-``). ``"long"``: more than
-    :data:`NAME_WORDS` words or :data:`NAME_LETTERS` letters."""
+    is a command (:data:`_COMMAND_FIRST_WORDS`), the text holds a sign of a command line
+    (:data:`_COMMAND_SIGNS`, or a word that starts with ``-``), or a control character (a
+    terminal's escape sequence pasted with it). ``"number"``: digits only (``2`` typed at the
+    question is a row's number). ``"long"``: more than :data:`NAME_WORDS` words or
+    :data:`NAME_LETTERS` letters."""
+    if any(unicodedata.category(letter) == "Cc" and letter not in "\t\n\r" for letter in text):
+        return "command"
     words = " ".join(text.split())
     if not words:
         return None
@@ -818,6 +826,8 @@ def name_refusal(text: str) -> NameRefusal | None:
         return "command"
     if any(sign in words for sign in _COMMAND_SIGNS) or any(t.startswith("-") for t in tokens):
         return "command"
+    if words.replace(" ", "").isdecimal():
+        return "number"
     if len(tokens) > NAME_WORDS or len(words) > NAME_LETTERS:
         return "long"
     return None
