@@ -37,12 +37,14 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import sys
 import threading
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from aisquare.core import program as prog
 from aisquare.core.store import AmbiguousIdError, ContextStore, store_session
 from aisquare.models import TeamEvent
 
@@ -346,6 +348,28 @@ def _first_open(store: ContextStore, now: datetime, *, first_look: bool) -> tupl
         return now, False
 
 
+def in_a_terminal() -> bool:
+    """Whether this process reads from a terminal and writes to one (stdin and stdout): output
+    sent to a file or a pipe is no terminal."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def in_agent_session() -> bool:
+    """Whether an agent runs this process (its pane is a terminal too): rlx's own sign of it,
+    ``prompt_origin.origin_sender``: the fleet's variable, each agent's mark in the processes
+    it starts (Claude Code's ``CLAUDECODE``, Codex's ``CODEX_THREAD_ID``), rlx's launch marks."""
+    from aisquare.core import prompt_origin
+
+    return prompt_origin.origin_sender() != prompt_origin.HUMAN
+
+
+def a_person_runs_this() -> bool:
+    """Whether a person runs this command: a terminal both ways, and no agent's mark. The one
+    rule for every write that only a person may make: ``rlx pending close``, ``mine`` and
+    ``iam``, and an answer that only a person may give."""
+    return in_a_terminal() and not in_agent_session()
+
+
 NO_NAME = "an agent"
 """Who asked, when the seat has no name: never the role word, which names many seats."""
 
@@ -645,6 +669,16 @@ def list_local_waiting(
     )
 
 
+def _see_the_numbers() -> str:
+    """The way to the numbers, for a shell; in the app, nothing (``prog.shell_advice``)."""
+    return prog.shell_advice(f": see the numbers in {prog.word()} pending")
+
+
+def _in_the_app() -> str:
+    """Where a dialog is answered, for a shell; in the app, nothing: it is on the screen."""
+    return prog.shell_advice(f" ({prog.word()} ui)")
+
+
 class NotWaiting(LookupError):
     """The number names nothing that waits, or a line that is closed already: a sentence."""
 
@@ -662,7 +696,7 @@ def find(
         for item in read.items:
             if item.number == wanted:
                 return item
-        raise NotWaiting(f"no dialog waits as {ref}: see the numbers in rlx pending")
+        raise NotWaiting(f"no dialog waits as {ref}" + _see_the_numbers())
     with store_session() as store:
         try:
             event = (
@@ -675,7 +709,7 @@ def find(
         except AmbiguousIdError:
             raise NotWaiting(f"{ref} names more than one line: give more of the id") from None
         if event is None or _mark(event) is not None:
-            raise NotWaiting(f"nothing waits for you as {ref}: see the numbers in rlx pending")
+            raise NotWaiting(f"nothing waits for you as {ref}" + _see_the_numbers())
         if store.get_meta(CLOSED_KEY + event.id) is not None:
             raise NotWaiting(f"{wanted} is closed already")
         newer = store.lines_after(event.seq, LINE_KINDS, meta_like=f'%"{REPLACES}"%')
@@ -724,9 +758,9 @@ def close(ref: str, reason: str = "", *, now: datetime | None = None) -> Waiting
 def _close(item: WaitingItem, ref: str, reason: str, *, now: datetime | None) -> WaitingItem:
     if item.source.type == "dialog":
         raise NotWaiting(
-            f"{item.number} is a dialog in {item.asker}'s terminal: answer it there (rlx ui)"
+            f"{item.number} is a dialog in {item.asker}'s terminal: answer it there" + _in_the_app()
         )
-    text = f"rlx pending: #{item.seq} no longer waits, closed by hand."
+    text = f"Closed by hand on this laptop: #{item.seq} no longer waits."
     if reason:
         text = f"{text} Why: {reason}"
     if not _write_mark(item, "close", text, reason):
@@ -741,7 +775,7 @@ def mine(ref: str, *, now: datetime | None = None) -> WaitingItem:
     if item.group != "not_sure":
         raise NotWaiting(f"{item.number} waits for you already")
     if not _write_mark(
-        item, "mine", f"rlx pending: #{item.seq} waits for the person on this laptop."
+        item, "mine", f"Taken by the person on this laptop: #{item.seq} waits for them."
     ):
         raise NotWaiting(f"{item.number} is closed already")
     return replace(item, group="now")
@@ -756,7 +790,8 @@ def close_many(
     for item, _ in items:
         if item.source.type == "dialog":
             raise NotWaiting(
-                f"{item.number} is a dialog in {item.asker}'s terminal: answer it there (rlx ui)"
+                f"{item.number} is a dialog in {item.asker}'s terminal: answer it there"
+                + _in_the_app()
             )
     return [_close(item, ref, reason, now=now) for item, ref in items]
 
