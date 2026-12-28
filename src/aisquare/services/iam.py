@@ -288,9 +288,8 @@ def ends_soon_line(session: Session) -> str | None:
     if not session.refresh_token or days is None or days > ENDS_SOON_DAYS:
         return None
     when = "today" if days == 0 else f"in {days} day{'' if days == 1 else 's'}"
-    return (
-        f"Your sign-in ends {when}. To renew it: sign out of AISquare in your browser, "
-        f"then run {prog.word()} login."
+    return f"Your sign-in ends {when}." + prog.shell_advice(
+        f" To renew it: sign out of AISquare in your browser, then run {prog.word()} login."
     )
 
 
