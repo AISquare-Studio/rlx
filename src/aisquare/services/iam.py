@@ -71,6 +71,10 @@ KEY_EMAIL = "iam_email"
 KEY_NAME = "iam_name"
 KEY_CLIENT_ID = "iam_client_id"
 KEY_ISSUER = "iam_issuer"
+KEY_TOKEN_PRINT = "iam_token_print"
+"""A print of the token the keys from 0.10.7 on were written with (:func:`_token_print`). An
+rlx of 0.10.6 that signs in after this one replaces only the keys it knows, and would leave
+:data:`KEY_ISSUER` beside a token it did not issue; read beside another token, it is not read."""
 CREDENTIAL_KEYS = (
     KEY_API_URL,
     KEY_TOKEN,
@@ -81,6 +85,7 @@ CREDENTIAL_KEYS = (
     KEY_NAME,
     KEY_CLIENT_ID,
     KEY_ISSUER,
+    KEY_TOKEN_PRINT,
 )
 
 
@@ -756,8 +761,10 @@ def stored_session() -> Session | None:
         # the key is read as theirs, which is what it was before this line read it.
         client_id=data.get(KEY_CLIENT_ID) or FALLBACK_CLIENT_ID,
         # Up to 0.10.6 no issuer was recorded: such a sign-in was made at its API's /o
-        # (Session.issued_by), and its token goes back there and nowhere else.
-        issuer=data.get(KEY_ISSUER, ""),
+        # (Session.issued_by), and its token goes back there and nowhere else. An issuer
+        # beside another token than the one it was written with is an older rlx's sign-in
+        # over this one's: not read.
+        issuer=data.get(KEY_ISSUER, "") if data.get(KEY_TOKEN_PRINT) == _token_print(token) else "",
     )
 
 
@@ -813,6 +820,7 @@ def store_session(
         KEY_CLIENT_ID: client_id,
         # Where the token goes back to, and the only place it ever goes back to.
         KEY_ISSUER: issuer,
+        KEY_TOKEN_PRINT: _token_print(token),
     }
     # store() merges only non-empty values. Replace this session's keys first
     # so an unknown expiry or omitted claim cannot survive from the old token —
@@ -841,6 +849,14 @@ def store_session(
         client_id=client_id,
         issuer=issuer,
     )
+
+
+def _token_print(token: str) -> str:
+    """The first 16 hex signs of the token's SHA-256: enough to tell two tokens apart, and
+    nothing to sign in with."""
+    import hashlib
+
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
 
 
 def unrestricted_warning(*, signed_out: bool = False) -> str:
