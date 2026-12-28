@@ -46,3 +46,8 @@ def rr(ctx: typer.Context) -> None:
     from aisquare.cli.ui.rr import run_rail  # lazy: textual is heavy and only the screen needs it
 
     run_rail()
+
+
+from aisquare.cli import rr_write  # noqa: E402
+
+rr_write.register(app)
