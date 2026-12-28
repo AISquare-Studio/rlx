@@ -72,6 +72,9 @@ HELP = (
     "rlx pending close N does.",
 )
 
+DIALOGS = "dialogs: rlx pending"
+"""Beside every number on top: the rail reads no pane, so a dialog is counted by rlx pending."""
+
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
@@ -576,12 +579,16 @@ class RailModel:
         else:
             me = sum(n.group == ME and not n.older for n in self.needs)
             team = sum(n.group == TEAM and not n.older for n in self.needs)
-            right = f"m ◆{me} for you    t ◇{team} for the team"
-            dialogs = f"{right}    dialogs: rlx pending"
-            if cell_len(left) + cell_len(dialogs) + 1 <= width:
-                right = dialogs  # the rail reads no pane: a dialog waits in rlx pending's list
-            elif cell_len(left) + cell_len(right) + 1 > width:
-                right = f"◆{me} ◇{team}"
+            # The rail reads no pane (it starts no process), so a dialog that waits in an agent's
+            # terminal is in rlx pending's numbers alone: every form of the numbers says so.
+            forms = (
+                f"m ◆{me} for you    t ◇{team} for the team    {DIALOGS}",
+                f"m ◆{me} for you · t ◇{team} for the team · {DIALOGS}",
+                f"◆{me} for you · ◇{team} for the team · {DIALOGS}",
+                f"◆{me} ◇{team} · {DIALOGS}",
+            )
+            room = width - min(cell_len(left), 16) - 1
+            right = next((f for f in forms if cell_len(f) <= room), forms[-1])
         row = Text(apart(left, right, width))
         row.stylize("bold", 0, cell_len(left))
         row.highlight_regex("◆", mark_style)

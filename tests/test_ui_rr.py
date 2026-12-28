@@ -23,6 +23,8 @@ from aisquare.cli.app import app as cli
 from aisquare.cli.ui import rr as rail
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.rr import RailApp, RailModel, RailScreen, RailView, read_frame
+from aisquare.services import pending
+from aisquare.services.pending import Dialog, PendingSources
 from aisquare.services.rr_local import LocalRailSource
 from aisquare.services.rr_source import Changes, Need, Posts, RailSource, Studio
 from tests.rr_scenes import NOW, agent, line, project, task
@@ -483,3 +485,32 @@ def test_the_first_read_starts_once_the_frame_is_drawn(monkeypatch: pytest.Monke
 
     _run((100, 30), look)
     assert drawn_at_first_read and drawn_at_first_read[0] > 0
+
+
+@pytest.mark.parametrize("width", [40, 60, 80, 100, 160])
+def test_the_top_row_says_beside_its_numbers_that_dialogs_are_counted_by_rlx_pending(
+    width: int,
+) -> None:
+    """The rail starts no process, so it reads no pane: with a dialog open, rlx pending counts
+    one more than the rail does, and the rail's top row says why, at every width."""
+    ids = _scene()
+    dialog = Dialog(
+        id="dlg_1",
+        project=ids["shop"],
+        project_name="shop",
+        agent="design-coder",
+        text="Allow the test run?",
+        since=NOW,
+        kind="permission",
+    )
+    head = pending.list_local_waiting(sources=PendingSources(dialogs=lambda now: [dialog]))
+    model = RailModel()
+    model.take(read_frame(LocalRailSource(), None, None))
+
+    top = model.draw(width, 24)[0].plain
+    me = sum(s.counts.me for s in model.studios)
+    team = sum(s.counts.team for s in model.studios)
+    assert me + team + 1 == head.counts()["now"], "one dialog more in rlx pending"
+    assert f"◆{me}" in top and f"◇{team}" in top
+    assert top.rstrip().endswith("dialogs: rlx pending")
+    assert cell_len(top) == width
