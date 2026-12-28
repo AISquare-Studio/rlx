@@ -2101,7 +2101,17 @@ class ContextStore(Protocol):
     ) -> TeamEvent | None: ...
     def latest_seq(self, project_id: str) -> int: ...
     def newest_event_seq(self) -> int: ...
-    def lines_after(self, seq: int, kinds: Collection[str]) -> list[TeamEvent]: ...
+    def lines_after(
+        self,
+        seq: int,
+        kinds: Collection[str],
+        *,
+        upto: int | None = None,
+        to_roles: Collection[str] | None = None,
+        nobody: bool = True,
+        contains: Collection[str] = (),
+        meta_like: str | None = None,
+    ) -> list[TeamEvent]: ...
     def tasks_done_after(self, seq: int) -> int: ...
     def first_event_at(self) -> datetime | None: ...
     def terminal_events(self, project_id: str) -> dict[str, TeamEvent]: ...
@@ -2657,6 +2667,11 @@ def _row_to_brief(row: sqlite3.Row) -> BriefRow:
         id=str(row["id"]), number=int(row["number"]), revision=int(row["revision"]),
         data=str(row["data"]),
     )  # fmt: skip
+
+
+def _like_escape(text: str) -> str:
+    """``text`` as a literal inside a ``LIKE … ESCAPE '\\'`` pattern."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _row_to_event(row: sqlite3.Row) -> TeamEvent:
@@ -5845,16 +5860,46 @@ class SqliteStore:
         row = self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM team_event").fetchone()
         return int(row[0])
 
-    def lines_after(self, seq: int, kinds: Collection[str]) -> list[TeamEvent]:
-        """Every board's events of ``kinds`` after event ``seq``, oldest first: what waits for
-        the person on this laptop is read over all boards at once (``services.pending``), and
-        a reader that keeps the newest ``seq`` it saw asks only for what came since."""
+    def lines_after(
+        self,
+        seq: int,
+        kinds: Collection[str],
+        *,
+        upto: int | None = None,
+        to_roles: Collection[str] | None = None,
+        nobody: bool = True,
+        contains: Collection[str] = (),
+        meta_like: str | None = None,
+    ) -> list[TeamEvent]:
+        """Every board's events of ``kinds`` after event ``seq`` (and at most ``upto``), oldest
+        first: what waits for the person on this laptop is read over all boards at once
+        (``services.pending``), and a reader that keeps the newest ``seq`` it saw asks only for
+        what came since. The filters run in the query, so a store of 40,000 lines hands back
+        only the few that can wait for the person: ``to_roles``, addressed to one of these (any
+        case), or to nobody unless ``nobody`` is false; ``contains``, text with one of these
+        words (any ASCII case); ``meta_like``, details that match this ``LIKE`` pattern."""
         if not kinds:
             return []
+        clauses = ["seq > ?", f"kind IN ({', '.join('?' * len(kinds))})"]
+        params: list[object] = [seq, *kinds]
+        if upto is not None:
+            clauses.append("seq <= ?")
+            params.append(upto)
+        if to_roles is not None:
+            roles = sorted({role.strip().lower() for role in to_roles})
+            named = f"lower(trim(to_role)) IN ({', '.join('?' * len(roles))})" if roles else "0"
+            clauses.append(f"(to_role IS NULL OR {named})" if nobody else named)
+            params.extend(roles)
+        if contains:
+            words = sorted(set(contains))
+            clauses.append("(" + " OR ".join("text LIKE ? ESCAPE '\\'" for _ in words) + ")")
+            params.extend(f"%{_like_escape(word)}%" for word in words)
+        if meta_like is not None:
+            clauses.append("meta LIKE ?")
+            params.append(meta_like)
         rows = self._conn.execute(
-            f"SELECT {_EVENT_COLUMNS} FROM team_event WHERE seq > ? "
-            f"AND kind IN ({', '.join('?' * len(kinds))}) ORDER BY seq",
-            (seq, *kinds),
+            f"SELECT {_EVENT_COLUMNS} FROM team_event WHERE {' AND '.join(clauses)} ORDER BY seq",
+            tuple(params),
         ).fetchall()
         return [_row_to_event(row) for row in rows]
 

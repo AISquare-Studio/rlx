@@ -284,6 +284,40 @@ def test_note_naming_the_person_is_not_sure_and_another_persons_is_not_listed(
     assert after["This waits for Mira's word."].group == "not_sure"
 
 
+def test_a_note_to_the_owner_waits_even_when_its_words_name_nobody(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    _line(shop, "The cover is ready for a look.", kind="note", to="owner")
+    _line(shop, "The cover is ready for review.", kind="note", to="coder-2")
+    items = _by_text(_read(dialogs))
+    assert items["The cover is ready for a look."].group == "not_sure"
+    assert "The cover is ready for review." not in items
+
+
+def test_names_a_person_with_names_of_real_shape() -> None:
+    people = ("Dev A", "Dev B", "Mira")
+    said = {
+        "Mira must tell the bank by noon.": "Mira",
+        "MIRA decides.": "Mira",
+        "This waits for Mira's word.": "Mira",
+        "Dev B must sign the form.": "Dev B",
+        "dev a, may I merge?": "Dev A",
+        "The owner picks the cover.": "the owner",
+        "Miranda wrote the guide.": None,
+        "Plan B is ready.": None,
+        "Phase A passed.": None,
+        "Logs are in docs/mira/work.": None,
+        "Ask @mira on the chat.": None,
+        "Write to mira.k@example.com.": None,
+        "The mira-laptop is slow.": None,
+        "A plain line.": None,
+    }
+    for text, name in said.items():
+        assert pending.names_a_person(text, people=people) == name, text
+    assert pending.names_a_person("Tomas must check.", "Tomas") == "Tomas"
+    assert pending.names_a_person("Mira K. signs.", "Mira K., Mira") == "Mira K."
+
+
 def test_notes_that_ask_stand_first_in_their_group(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
     _line(shop, "The owner must pick a cover.", kind="note", ago=3 * MINUTE * 10)
     _line(shop, "The owner was told about the build.", kind="note", ago=MINUTE)

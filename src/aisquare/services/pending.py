@@ -239,16 +239,34 @@ def _names(person: str | None) -> list[str]:
     return [part.strip() for part in (person or "").split(",") if len(part.strip()) >= 2]
 
 
-def _names_the_person(text: str, names: Collection[str]) -> bool:
-    """Whether ``text`` names the person: "the owner", or a kept name as a word. A name inside
-    a path, a folder, a handle or a mail address (``docs/mira/``, ``@mira``, ``mira.k@…``,
-    ``mira-laptop``) is no name: a login is often a first name."""
+def _as_a_word(name: str) -> re.Pattern[str]:
+    """``name`` as a word of a sentence: any case, not inside a longer word, a path, a folder,
+    a handle or a mail address (``docs/mira/``, ``@mira``, ``mira.k@…``, ``mira-laptop``):
+    a login is often a first name."""
+    return re.compile(rf"(?<![\w/\\@.\-]){re.escape(name)}(?![\w/\\@\-]|\.\w)", re.IGNORECASE)
+
+
+def names_a_person(
+    text: str, person: str | None = None, people: Collection[str] = ()
+) -> str | None:
+    """Whom ``text`` names: ``"the owner"``; the person's kept name ``person`` (each part
+    after a comma: "Mira, Mira K."); or one of the known ``people``. ``None``: nobody.
+
+    The one rule for every part of rlx that asks "does this name a person?" (the list, the
+    rail, the writer's "must this person act?"). A name counts as a word of the sentence,
+    in any case: "Mira" never matches "Miranda", and "MIRA" and "Mira's" match. A name
+    inside a path, a folder, a handle or a mail address is no name. Only names that are
+    given count, so "Plan B is ready" names nobody however its words look."""
     if _THE_OWNER.search(text):
-        return True
-    return any(
-        re.search(rf"(?<![\w/\\@.\-]){re.escape(name)}(?![\w/\\@\-]|\.\w)", text, re.IGNORECASE)
-        for name in names
-    )
+        return "the owner"
+    for name in (*_names(person), *(p.strip() for p in people if len(p.strip()) >= 2)):
+        if _as_a_word(name).search(text):
+            return name
+    return None
+
+
+def _names_the_person(text: str, names: Collection[str]) -> bool:
+    return names_a_person(text, ", ".join(names)) is not None
 
 
 _ASKS = re.compile(
@@ -314,16 +332,27 @@ class _Names:
             for project in store.list_projects(all=True, include_forgotten=True)
         }
         self._sessions: dict[str, str] = {}
+        self._seats: dict[str, str] = {}
 
     def project(self, project_id: str) -> str:
         return self.projects.get(project_id) or project_id
 
+    def know(self, session_ids: Collection[str]) -> None:
+        """Read the seats' names of these sessions at once: what ``rlx note --to`` knows them
+        by (their fleet row's label, as the board names them)."""
+        wanted = {sid for sid in session_ids if sid and sid not in self._seats}
+        if wanted:
+            self._seats.update(self._store.fleet_labels_for_sessions(wanted))
+
     def asker(self, session_id: str | None) -> str:
+        """Who asked, by the name ``rlx note --to`` takes: the seat's label; else the session's
+        own label or role; :data:`NO_AGENT` for a line no session wrote."""
         if not session_id:
             return NO_AGENT
         if session_id not in self._sessions:
-            session = self._store.get_session(session_id)
-            self._sessions[session_id] = (
+            self.know((session_id,))
+            session = None if session_id in self._seats else self._store.get_session(session_id)
+            self._sessions[session_id] = self._seats.get(session_id) or (
                 (session.label or session.role) if session is not None else session_id[:8]
             )
         return self._sessions[session_id]
@@ -439,6 +468,28 @@ def _ordered(items: Sequence[WaitingItem]) -> tuple[WaitingItem, ...]:
     )
 
 
+def _candidate_lines(
+    store: ContextStore, since: int, upto: int, names: Collection[str]
+) -> list[TeamEvent]:
+    """The lines after ``since`` that can wait for the person, cut in the store's query so that
+    a store of 40,000 lines between agents is not read whole: the questions to nobody, the
+    person or the team; the notes to nobody or the person that hold "the owner" or a kept
+    name; the marks of this list. :func:`_item` still decides each one."""
+    to_me = (*OWNER_ROLES, *names)
+    found = {
+        line.seq: line
+        for line in (
+            *store.lines_after(since, QUESTION_KINDS, upto=upto, to_roles=(*to_me, *TEAM_ROLES)),
+            *store.lines_after(
+                since, NOTE_KINDS, upto=upto, to_roles=to_me, contains=("the owner", *names)
+            ),
+            *store.lines_after(since, NOTE_KINDS, upto=upto, to_roles=to_me, nobody=False),
+            *store.lines_after(since, ("note",), upto=upto, meta_like=f'%"{MARK}"%'),
+        )
+    }
+    return [found[seq] for seq in sorted(found)]
+
+
 def list_local_waiting(
     person: str | None = None,
     *,
@@ -463,7 +514,8 @@ def list_local_waiting(
         kept = store.get_meta(PERSON_KEY)
         name = person if person is not None else (kept or None)
         names_of_person = _names(name)
-        lines = store.lines_after(since or 0, LINE_KINDS)
+        newest = store.newest_event_seq()
+        lines = _candidate_lines(store, since or 0, newest, names_of_person)
         closed: set[str] = set()
         mined: set[str] = set()
         for line in lines:
@@ -478,6 +530,7 @@ def list_local_waiting(
                 if event is not None:
                     candidates.append(event)
         names = _Names(store)
+        names.know({line.session_id for line in candidates if line.session_id})
         items: list[WaitingItem] = []
         earlier = 0
         for line in candidates:
@@ -497,7 +550,7 @@ def list_local_waiting(
     dialogs, stale = _dialogs(sources, now)
     items.extend(_dialog_items(dialogs))
     ended = tuple(sorted(closed)) if since else ()
-    seq = max((line.seq for line in lines), default=since or 0)
+    seq = max(newest, since or 0)
     return PendingRead(
         items=_ordered(items),
         ended=ended,
@@ -561,8 +614,7 @@ def _write_mark(item: WaitingItem, kind: str, text: str, why: str = "") -> bool:
         if kind == "close" and not store.set_meta_once(CLOSED_KEY + item.id, why or "-"):
             return False
         event = store.get_event(item.id)
-        session = store.get_session(event.session_id) if event and event.session_id else None
-        to = (session.label or session.role) if session is not None else None
+        to = _Names(store).asker(event.session_id) if event and event.session_id else None
         team._emit(store, item.project, "note", text, to_role=to, actor="user", meta=meta)
     return True
 
