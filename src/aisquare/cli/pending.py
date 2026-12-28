@@ -50,6 +50,7 @@ HEADS: dict[pending_service.Group, str] = {
 """Each group's head, in the order the screen prints them."""
 
 ASK = "Who are you on this laptop? Your first name (Enter skips)"
+NOT_A_NAME = "does not look like a name: letters only, up to four words"
 
 
 def _pending() -> str:
@@ -246,7 +247,7 @@ def _ask_name() -> None:
         if not name or pending_service.looks_like_a_name(name):
             pending_service.set_person(name)
             return
-        typer.echo(f"That does not look like a name: {_fit(name, 40)}. Your first name, or Enter.")
+        typer.echo(f'"{_fit(name, 60)}" {NOT_A_NAME}. Your first name, or Enter.')
     pending_service.set_person("")  # asked enough: kept as skipped, and not asked again
 
 
@@ -380,10 +381,6 @@ def iam_name(
     """Keep who you are on this laptop: notes that name you wait for you."""
     _a_person_writes("iam")
     if not pending_service.looks_like_a_name(name):
-        fail(
-            f"{_fit(' '.join(name.split()), 40)} does not look like a name: give your first "
-            "name, as agents write it",
-            error="not_a_name",
-        )
+        fail(f'"{_fit(" ".join(name.split()), 60)}" {NOT_A_NAME}', error="not_a_name")
     kept = pending_service.set_person(name.strip())
     typer.echo(f"✓ on this laptop you are {kept}" if kept else "✓ no name is kept")

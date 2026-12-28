@@ -39,6 +39,7 @@ import logging
 import re
 import sys
 import threading
+import unicodedata
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -786,8 +787,11 @@ def close_many(
 NAME_LETTERS = 40
 """The longest name kept, in letters."""
 
-_A_NAME = re.compile(r"[^\W\d_]+(?:[ .'\-]+[^\W\d_]+){0,3}\.?")
-"""Up to four words of letters, joined by spaces, periods, apostrophes or hyphens."""
+NAME_WORDS = 4
+"""The most words a name has."""
+
+_NAME_JOINERS = ".'\u2019-"
+"""What may stand between two letters of one word of a name: "K.", "O'Neil", "Anne-Marie"."""
 
 _NOT_NAMES = frozenset(
     {"rlx", "rlxtry", "asq", "aisquare", "relax", "pending", "git", "export", "unset", "cd",
@@ -797,12 +801,35 @@ _NOT_NAMES = frozenset(
 
 
 def looks_like_a_name(text: str) -> bool:
-    """Whether ``text`` can be the person's name: up to four words of letters, at most
-    :data:`NAME_LETTERS`, none of them a word of a command line ("rlx pending" is no name)."""
+    """Whether ``text`` can be the person's name: up to :data:`NAME_WORDS` words, at most
+    :data:`NAME_LETTERS`, none of them a word of a command line ("rlx pending" is no name).
+
+    A word starts with a letter and holds letters and marks (Unicode's ``L`` and ``M``
+    classes: a script that writes its vowels as marks, as Devanagari, Thai and Tamil do, or a
+    Latin name typed with a separate accent mark), with one of :data:`_NAME_JOINERS` at a
+    time between them. So a flag (``--all``), a path, ``cd ..``, a digit and ``_`` are no
+    name."""
     words = " ".join(text.split())
-    if not words or len(words) > NAME_LETTERS or not _A_NAME.fullmatch(words):
+    if not words or len(words) > NAME_LETTERS:
         return False
-    return not any(part.lower() in _NOT_NAMES for part in re.split(r"[ .'\-]+", words))
+    tokens = words.split(" ")
+    if len(tokens) > NAME_WORDS:
+        return False
+    for token in tokens:
+        if not unicodedata.category(token[0]).startswith("L"):
+            return False
+        joined = False
+        for letter in token:
+            if letter in _NAME_JOINERS:
+                if joined:
+                    return False
+                joined = True
+            elif unicodedata.category(letter)[0] in "LM":
+                joined = False
+            else:
+                return False
+    parts = re.split(f"[ {re.escape(_NAME_JOINERS)}]+", words)
+    return not any(part.lower() in _NOT_NAMES for part in parts if part)
 
 
 def get_person() -> str | None:

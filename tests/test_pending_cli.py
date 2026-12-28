@@ -465,12 +465,40 @@ def test_the_name_question_refuses_what_is_not_a_name(
     monkeypatch.setattr(pending_cli, "_interactive", lambda: True)
     monkeypatch.setattr(pending_cli, "_in_agent_session", lambda: False)
     asked = _run("--notes", input="rlxtry pending --all\nMira\n")
-    assert "does not look like a name" in asked.stdout
+    assert '"rlxtry pending --all" does not look like a name' in asked.stdout, asked.stdout
+    assert "letters only, up to four words" in asked.stdout
     assert pending.get_person() == "Mira"
-    for not_a_name in ("rlx pending", "export RLX_HOME=~/x", "42", "a/b", "x" * 41):
+    for not_a_name in (
+        "rlx pending",
+        "export RLX_HOME=~/x",
+        "42",
+        "a/b",
+        "x" * 41,
+        "rm -rf ~/x",
+        "cd ..",
+        "rlx pending close 2",
+        "docs/mira",
+        "Mira --all",
+        "tomas42",
+        "mira_s",
+        "Mira--Lou",
+        "Mira -all",
+    ):
         refused = _run("iam", not_a_name)
-        assert refused.exit_code != 0 and "does not look like a name" in refused.output, not_a_name
+        assert refused.exit_code != 0, not_a_name
+        assert f'"{not_a_name}" does not look like a name' in refused.output, refused.output
+        assert "letters only, up to four words" in refused.output, refused.output
     assert pending.get_person() == "Mira"
-    for name in ("Mira K.", "Anne-Marie", "O'Neil", "José"):
+    names = (
+        "Mira K.",
+        "Anne-Marie",
+        "O'Neil",
+        "José",
+        "\u092e\u0940\u0930\u093e",  # a Devanagari name: its vowel signs are marks
+        "\u0e27\u0e34\u0e44\u0e25",  # a Thai name, with a vowel mark above
+        "\u0b95\u0bb5\u0bbf\u0ba4\u0bbe",  # a Tamil name, with vowel signs
+        "Jose\u0301",  # a Latin name typed with a separate accent mark
+    )
+    for name in names:
         assert _run("iam", name).exit_code == 0, name
         assert pending.get_person() == name
