@@ -92,6 +92,11 @@ KEY_ENVIRONMENT = "iam_environment"
 Up to 0.10.6 it was :data:`KEY_API_URL`, and an rlx of then still running reads that, with
 :data:`KEY_TOKEN`, and would send this sign-in's token to the old address. So a sign-in now
 keeps it here, and drops the old key in the same write: that rlx finds no sign-in."""
+KEY_TOKEN_PRINT = "iam_token_print"
+"""A print of the token the keys from 0.10.7 on were written with (:func:`_token_print`):
+the issuer, the refresh token, the moment of the sign-in and the environment's new key. An
+rlx of 0.10.6 that signs in after this one replaces only the keys it knows, and would leave
+these beside a token they were not written for; read beside another token, none is read."""
 CREDENTIAL_KEYS = (
     KEY_ENVIRONMENT,
     KEY_REFRESH_TOKEN,
@@ -105,6 +110,7 @@ CREDENTIAL_KEYS = (
     KEY_NAME,
     KEY_CLIENT_ID,
     KEY_ISSUER,
+    KEY_TOKEN_PRINT,
 )
 
 
@@ -808,6 +814,7 @@ def revoke(endpoints: Endpoints, session: Session) -> bool:
 def stored_session() -> Session | None:
     data = credentials.load_all()
     token = data.get(KEY_TOKEN)
+    bound = bool(token) and data.get(KEY_TOKEN_PRINT) == _token_print(token or "")
     # A sign-in from 0.10.7 on keeps the environment under its own key; one from before,
     # under the old one, which is still read.
     api_url = data.get(KEY_ENVIRONMENT) or data.get(KEY_API_URL)
@@ -826,8 +833,10 @@ def stored_session() -> Session | None:
         # the key is read as theirs, which is what it was before this line read it.
         client_id=data.get(KEY_CLIENT_ID) or FALLBACK_CLIENT_ID,
         # Up to 0.10.6 no issuer was recorded: such a sign-in was made at its API's /o
-        # (Session.issued_by), and its token goes back there and nowhere else.
-        issuer=data.get(KEY_ISSUER, ""),
+        # (Session.issued_by), and its token goes back there and nowhere else. The keys
+        # from 0.10.7 on, beside another token than the one they were written with, are an
+        # older rlx's sign-in over this one's: not read.
+        issuer=data.get(KEY_ISSUER, "") if bound else "",
         refresh_token=data.get(KEY_REFRESH_TOKEN, ""),
         signed_in_at=_parse_timestamp(data.get(KEY_SIGNED_IN_AT)),
     )
@@ -894,6 +903,7 @@ def store_session(
         KEY_ISSUER: issuer,
         KEY_REFRESH_TOKEN: refresh_token,
         KEY_SIGNED_IN_AT: signed_in_at.isoformat() if signed_in_at else "",
+        KEY_TOKEN_PRINT: _token_print(token),
     }
     # store() merges only non-empty values. Replace this session's keys first
     # so an unknown expiry or omitted claim cannot survive from the old token —
@@ -924,6 +934,14 @@ def store_session(
         refresh_token=refresh_token,
         signed_in_at=signed_in_at,
     )
+
+
+def _token_print(token: str) -> str:
+    """The first 16 hex signs of the token's SHA-256: enough to tell two tokens apart, and
+    nothing to sign in with."""
+    import hashlib
+
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
 
 
 def unrestricted_warning(*, signed_out: bool = False) -> str:
