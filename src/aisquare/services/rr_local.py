@@ -5,6 +5,12 @@ ones first. A post is a task of its board, with the lines that belong to it: a l
 or one that names this task and no other (``#12``, ``task 12``). Every other line stands in no
 post, and is counted apart.
 
+What waits is ``rlx pending``'s list (``services.pending.list_local_waiting``), read with
+``since=`` from the last line it read, so the rail and ``rlx pending`` count the same: the
+questions and the notes the person took as theirs, for the person or the team, now or older; and
+the notes that name the person, counted in one row. The rail passes no reader of panes (reading
+a pane starts a process): a dialog is answered in its pane, in rlx.
+
 A question waits until a line names it as the one it answers (``meta.reply_to``, also how
 ``rlx pending close`` ends one): never by age, and never because somebody wrote after it. It
 waits for the person (:data:`~aisquare.services.rr_source.ME`) when it is addressed to
@@ -32,10 +38,10 @@ from datetime import UTC, datetime
 from aisquare.core.store import ContextStore, store_session, task_numbers_named
 from aisquare.models import ProjectInfo, TeamEvent, TeamTask
 from aisquare.services import pending
+from aisquare.services.pending import PendingSources, WaitingItem
 from aisquare.services.rr_source import (
     ME,
     TEAM,
-    Audience,
     Changes,
     Counts,
     Need,
@@ -59,9 +65,6 @@ writes nothing."""
 LINE_KINDS: frozenset[str] = frozenset({"note", "decision", "question", "result"})
 """The lines a person reads: what ``rlx note`` writes. A task's own events are not lines."""
 
-ME_WORDS: frozenset[str] = frozenset({"", *pending.OWNER_ROLES})
-TEAM_WORDS: frozenset[str] = frozenset(pending.TEAM_ROLES)
-
 PAGE = 1000
 """Lines read in one go from one board."""
 
@@ -70,16 +73,6 @@ KEEP = 2000
 
 YOU = "you"
 """Who wrote a line that no agent wrote."""
-
-
-def audience(to_role: str | None) -> Audience | None:
-    """Whom a question to ``to_role`` waits for: me, the team, or ``None`` (an agent)."""
-    named = (to_role or "").strip().lower()
-    if named in ME_WORDS:
-        return ME
-    if named in TEAM_WORDS:
-        return TEAM
-    return None
 
 
 def one_line(text: str) -> str:
@@ -107,7 +100,6 @@ class _Board:
     tasks: dict[str, TeamTask] = field(default_factory=dict)
     numbers: dict[int, str] = field(default_factory=dict)
     authors: dict[str, str] = field(default_factory=dict)
-    questions: dict[str, TeamEvent] = field(default_factory=dict)
     answered: dict[str, int] = field(default_factory=dict)
     """Each question a line answers, by its id, with the position of that line."""
     post_lines: dict[str, tuple[int, _Line]] = field(default_factory=dict)
@@ -118,9 +110,14 @@ class _Board:
 
     def post_of(self, event: TeamEvent) -> str | None:
         """The task ``event`` belongs to: its own, or the one task its words name."""
-        if event.task_id and event.task_id in self.tasks:
-            return event.task_id
-        named = {self.numbers[n] for n in task_numbers_named(event.text) if n in self.numbers}
+        return self.post_of_words(event.task_id, event.text)
+
+    def post_of_words(self, task_id: str | None, text: str) -> str | None:
+        """The task of a line with ``task_id`` and ``text``: its own, or the one task its
+        words name."""
+        if task_id and task_id in self.tasks:
+            return task_id
+        named = {self.numbers[n] for n in task_numbers_named(text) if n in self.numbers}
         return next(iter(named)) if len(named) == 1 else None
 
 
@@ -130,13 +127,15 @@ class LocalRailSource:
     One per screen. Its calls may come from different worker threads, one after another; a
     lock keeps two from reading at once."""
 
-    def __init__(self, *, now: datetime | None = None) -> None:
-        self._made_at = now or datetime.now(UTC)
+    def __init__(self) -> None:
         self._boards: dict[str, _Board] = {}
         self._order: list[str] = []
         self._newest = -1
-        self._first_open = self._made_at
         self._lock = threading.Lock()
+        self._sources = PendingSources(dialogs=lambda now: [])
+        """Made once and kept: ``rlx pending`` keeps the last good dialogs by it, in memory."""
+        self._waiting: dict[str, WaitingItem] = {}
+        self._waiting_seq: int | None = None
 
     # --- the four calls ------------------------------------------------------------------
 
@@ -148,10 +147,12 @@ class LocalRailSource:
             for project_id in self._order:
                 board = self._boards[project_id]
                 mine = [n for n in needs if n.studio_id == project_id]
+                asks = [n for n in mine if not n.named]
                 counts = Counts(
-                    me=sum(n.group == ME and not n.older for n in mine),
-                    team=sum(n.group == TEAM and not n.older for n in mine),
-                    older=sum(n.older for n in mine),
+                    me=sum(n.group == ME and not n.older for n in asks),
+                    team=sum(n.group == TEAM and not n.older for n in asks),
+                    older=sum(n.older for n in asks),
+                    notes=sum(n.named for n in mine),
                 )
                 newest = board.line_seqs[-1] if board.line_seqs else 0
                 out.append(Studio(project_id, _name(board.project), counts, board.last_at, newest))
@@ -191,7 +192,7 @@ class LocalRailSource:
                 lines,
                 [p for p in _posts(board) if p.seq > seq],
                 [n for n in self._needs() if n.studio_id == studio_id and n.seq > seq],
-                [q for q, at in board.answered.items() if at > seq and q in board.questions],
+                [q for q, at in board.answered.items() if at > seq and q in self._waiting],
                 board.unplaced,
             )
 
@@ -199,8 +200,24 @@ class LocalRailSource:
 
     def _catch_up(self) -> None:
         """Read what is new since the last read, if anything is."""
+        if self._read_boards():
+            self._read_waiting()
+
+    def _read_waiting(self) -> None:
+        """``rlx pending``'s list, from the last line it read: it writes nothing."""
+        read = pending.list_local_waiting(sources=self._sources, since=self._waiting_seq)
+        if self._waiting_seq is None:
+            self._waiting = {}
+        for item in read.items:
+            if item.source.type == "board":
+                self._waiting[item.id] = item
+        for ended in read.ended:
+            self._waiting.pop(ended, None)
+        self._waiting_seq = read.seq
+
+    def _read_boards(self) -> bool:
+        """The boards' lines since the last read: whether any came."""
         with store_session() as store:
-            self._read_first_open(store)
             projects = _studio_order(store.list_projects())
             self._order = [p.id for p in projects]
             for project in projects:
@@ -212,20 +229,11 @@ class LocalRailSource:
                     board.project = project
             newest = store.newest_event_seq()
             if newest == self._newest:
-                return
+                return False
             for project_id in self._order:
                 self._read_board(store, self._boards[project_id])
             self._newest = newest
-
-    def _read_first_open(self, store: ContextStore) -> None:
-        raw = store.get_meta(FIRST_OPEN_KEY)
-        try:
-            found = datetime.fromisoformat(raw) if raw else None
-        except ValueError:
-            found = None
-        if found is not None and found.tzinfo is None:
-            found = found.replace(tzinfo=UTC)
-        self._first_open = found or self._made_at
+            return True
 
     def _load_tasks(self, store: ContextStore, board: _Board) -> None:
         board.tasks = {task.id: task for task in store.team_tasks(board.project.id)}
@@ -265,8 +273,6 @@ class LocalRailSource:
         line = _Line(event.seq, at, by, event.text[:KEEP])
         board.line_seqs.append(event.seq)
         board.last_at = at if board.last_at is None else max(board.last_at, at)
-        if event.kind == "question":
-            board.questions[event.id] = event
         post = board.post_of(event)
         if post is None:
             board.unplaced += 1
@@ -276,39 +282,29 @@ class LocalRailSource:
             board.post_lines[post] = (count + 1, line)
 
     def _needs(self) -> list[Need]:
-        older_before = self._first_open - OLDER_AFTER
         out = []
-        for project_id in self._order:
-            board = self._boards[project_id]
-            for question in board.questions.values():
-                if question.id in board.answered:
-                    continue
-                group = audience(question.to_role)
-                if group is None:
-                    continue
-                at = question.created_at
-                at = at if at.tzinfo else at.replace(tzinfo=UTC)
-                by = (
-                    board.authors.get(question.session_id or "", YOU)
-                    if question.session_id
-                    else YOU
+        for item in self._waiting.values():
+            board = self._boards.get(item.project)
+            if board is None or item.id in board.answered or item.audience not in (ME, TEAM):
+                continue
+            at = item.created if item.created.tzinfo else item.created.replace(tzinfo=UTC)
+            out.append(
+                Need(
+                    comment_id=item.id,
+                    studio_id=item.project,
+                    post_id=board.post_of_words(item.task_id, item.text),
+                    group=ME if item.audience == ME else TEAM,
+                    line=one_line(item.text),
+                    words=item.text,
+                    by=item.asker,
+                    at=at,
+                    ends_with=item.ends_with,
+                    version=item.words_version,
+                    older=item.group == "older",
+                    seq=item.seq or 0,
+                    named=item.group == "not_sure",
                 )
-                out.append(
-                    Need(
-                        comment_id=question.id,
-                        studio_id=project_id,
-                        post_id=board.post_of(question),
-                        group=group,
-                        line=one_line(question.text),
-                        words=question.text,
-                        by=by,
-                        at=at,
-                        ends_with="answer",
-                        version=1,
-                        older=at < older_before,
-                        seq=question.seq,
-                    )
-                )
+            )
         return sorted(out, key=lambda n: (n.at, n.seq))
 
 

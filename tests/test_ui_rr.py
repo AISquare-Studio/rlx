@@ -55,7 +55,8 @@ def _scene() -> dict[str, str]:
 
 
 def _cols(rows: list[str], k: int) -> list[str]:
-    return [row.split("│")[k] if row.count("│") > k else "" for row in rows]
+    parts = [row.split("│") for row in rows]
+    return [part[k] if len(part) > max(k, 1) else "" for part in parts]  # no │: no column
 
 
 def _plain(app: Any) -> list[str]:
@@ -327,3 +328,29 @@ def test_older_questions_stand_apart_and_enter_shows_them() -> None:
     model.move(1)
     model.enter(wide=False)
     assert any("Asked last week?" in row for row in (r.plain for r in model.draw(100, 30)))
+
+
+def test_the_notes_that_name_you_stand_in_one_counted_row() -> None:
+    """``rlx pending``'s notes that name you: one row with the newest, never a row each and never
+    in the numbers of the questions."""
+    shop = project("shop")
+    coder = agent(shop, "shop-coder")
+    for i in range(30):
+        line(
+            shop, f"The owner must look at photo {i}.", by=coder, at=NOW - timedelta(minutes=60 - i)
+        )
+    line(shop, "May the old size table go?", kind="question", to="owner", by=coder)
+    model = RailModel()
+    model.take(read_frame(LocalRailSource(), None, None))
+
+    rows = [row.plain for row in model.draw(100, 30)]
+    middle = [row.strip() for row in _cols(rows, 1)]
+    assert "? 30 notes name you · newest: shop-coder, 31m · rlx pending" in middle
+    assert sum("photo" in row for row in middle) == 0, "no row for each note"
+    assert "m ◆1 for you" in rows[0] and "? 30 notes name you" in rows[0]
+    assert "◆1" in _cols(rows, 0)[2] and "30" not in _cols(rows, 0)[2]
+    model.mark = "named"
+    words = [row.plain for row in model.draw(160, 45)]
+    column = " ".join(row.strip() for row in _cols(words, 3))
+    assert "30 notes name you, newest first." in column
+    assert column.index("photo 29") < column.index("photo 28"), "the newest first"

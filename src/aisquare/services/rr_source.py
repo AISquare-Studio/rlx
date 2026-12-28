@@ -25,12 +25,13 @@ Audience = Literal["me", "team"]
 
 class Counts(NamedTuple):
     """How many questions wait in one studio: for me, for the team, and how many of those are
-    older (asked more than a day before the rail was first opened; counted apart, never in
-    ``me`` or ``team``)."""
+    older (asked more than a day before the waiting list was first opened; counted apart, never
+    in ``me`` or ``team``); and how many notes name the person."""
 
     me: int
     team: int
     older: int
+    notes: int = 0
 
 
 class Studio(NamedTuple):
@@ -65,6 +66,9 @@ class Need(NamedTuple):
     version: int
     older: bool
     seq: int
+    named: bool = False
+    """A note that names the person: it may ask something of them, or not (``rlx pending``'s
+    group ``not_sure``). Counted in one row, never in ``me`` or ``team``."""
 
 
 class Post(NamedTuple):

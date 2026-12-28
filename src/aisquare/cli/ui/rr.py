@@ -90,6 +90,16 @@ def apart(left: str, right: str, width: int) -> str:
     return fit(left, room) + " " + right
 
 
+def ago(moment: datetime, now: datetime) -> str:
+    """How long ago, in a word: ``6m``, ``2h``, ``3d``."""
+    seconds = max(0, int((now - moment).total_seconds()))
+    if seconds < 3600:
+        return f"{max(1, seconds // 60)}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h"
+    return f"{seconds // 86400}d"
+
+
 def when(moment: datetime | None, now: datetime) -> str:
     """A row's time in five cells: the hour today, the day this week, else the date."""
     if moment is None:
@@ -244,7 +254,11 @@ class RailModel:
         in this studio first, then in the next studio that has one."""
         order = {studio.id: i for i, studio in enumerate(self.studios)}
         waiting = sorted(
-            (n for n in self.needs if n.group == group and not n.older and n.studio_id in order),
+            (
+                n
+                for n in self.needs
+                if n.group == group and not n.older and not n.named and n.studio_id in order
+            ),
             key=lambda n: (order[n.studio_id], n.at, n.seq),
         )
         if not waiting:
@@ -285,12 +299,16 @@ class RailModel:
 
     # --- the rows ----------------------------------------------------------------------------
 
-    def _mine(self) -> tuple[list[Need], list[Need], list[Need]]:
+    def _mine(self) -> tuple[list[Need], list[Need], list[Need], list[Need]]:
+        """What waits in the list as let in: for me, for the team, older, and the notes that
+        name me (newest first)."""
         needs = self.shown.needs if self.shown else []
+        asks = [n for n in needs if not n.named]
         return (
-            [n for n in needs if n.group == ME and not n.older],
-            [n for n in needs if n.group == TEAM and not n.older],
-            [n for n in needs if n.older],
+            [n for n in asks if n.group == ME and not n.older],
+            [n for n in asks if n.group == TEAM and not n.older],
+            [n for n in asks if n.older],
+            sorted((n for n in needs if n.named), key=lambda n: (n.at, n.seq), reverse=True),
         )
 
     def _keys(self) -> list[str]:
@@ -322,7 +340,7 @@ class RailModel:
         """The open studio's list below its bar, every row of it."""
         if self.shown is None:
             return [_Row(None, "Reading the boards on this laptop…", "dim", "")]
-        mine, team, older = self._mine()
+        mine, team, older, named = self._mine()
         rows: list[_Row] = []
         if mine:
             rows.append(
@@ -336,6 +354,18 @@ class RailModel:
             )
             for need in team:
                 rows += self._need_rows(need, width, now)
+        if named:
+            newest = named[0]
+            said = "1 note names you" if len(named) == 1 else f"{len(named)} notes name you"
+            mark = ">" if self.mark == "named" else " "
+            rows.append(
+                _Row(
+                    "named",
+                    f"{mark}? {said} · newest: {newest.by}, {ago(newest.at, now)} · rlx pending",
+                    "",
+                    when(newest.at, now),
+                )
+            )
         if older:
             fold = "Enter folds them" if self.older_open else "Enter shows them"
             rows.append(
@@ -349,7 +379,7 @@ class RailModel:
             if self.older_open:
                 for need in older:
                     rows += self._need_rows(need, width, now)
-        if not (mine or team or older):
+        if not (mine or team or older or named):
             rows.append(_Row(None, "   Nothing waits for you here.", "dim", ""))
         rows.append(_Row(None, RULE * width, "dim", RULE * TIME))
         posts = self.shown.posts
@@ -393,7 +423,7 @@ class RailModel:
                 studio.name,
                 "",
                 f"◆ {studio.counts.me} for you · ◇ {studio.counts.team} for the team",
-                f"older: {studio.counts.older}",
+                f"older: {studio.counts.older} · notes that name you: {studio.counts.notes}",
                 "",
                 "↑ ↓ mark a row, and its words stand here.",
             ]
@@ -420,6 +450,12 @@ class RailModel:
             return [post_.title, "", f"{post_.comments} lines", "", post_.last or "no line yet"]
         if mark == "unplaced":
             return [f"In no post yet: {shown.posts.unplaced} lines", "", shown.posts.last_unplaced]
+        if mark == "named":
+            named = self._mine()[3]
+            out = [f"{len(named)} notes name you, newest first.", ""]
+            for note in named[:8]:
+                out += [f"{note.by} · {when(note.at, now).strip()}: {note.line}", ""]
+            return [*out, "All of them, and how to take one as yours: rlx pending"]
         return []
 
     # --- the screen ------------------------------------------------------------------------
@@ -476,10 +512,14 @@ class RailModel:
         elif self.read_at is None:
             right = "reading the boards…"
         else:
-            me = sum(n.group == ME and not n.older for n in self.needs)
-            team = sum(n.group == TEAM and not n.older for n in self.needs)
+            me = sum(n.group == ME and not n.older and not n.named for n in self.needs)
+            team = sum(n.group == TEAM and not n.older and not n.named for n in self.needs)
+            notes = sum(n.named for n in self.needs)
             right = f"m ◆{me} for you    t ◇{team} for the team"
-            if cell_len(left) + cell_len(right) + 1 > width:
+            wider = f"{right}    ? {notes} notes name you"
+            if notes and cell_len(left) + cell_len(wider) + 1 <= width:
+                right = wider
+            elif cell_len(left) + cell_len(right) + 1 > width:
                 right = f"◆{me} ◇{team}"
         row = Text(apart(left, right, width))
         row.stylize("bold", 0, cell_len(left))

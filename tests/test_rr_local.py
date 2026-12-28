@@ -39,13 +39,14 @@ def test_whom_a_question_waits_for() -> None:
 
     needs = LocalRailSource().needs()
 
-    assert [(n.line, n.group) for n in needs] == [
+    assert [n.line for n in needs if n.named] == ["A plain line, no question"], "it names you"
+    assert [(n.line, n.group) for n in needs if not n.named] == [
         ("May the old size table go?", ME),
         ("Who takes the thank-you page?", ME),
         ("Can somebody read the price list?", TEAM),
         ("Can anyone check the colours?", TEAM),
     ], "rlx pending's words: to nobody is to the person here, to an agent is the agent's"
-    assert LocalRailSource().studios()[0].counts == Counts(me=2, team=2, older=0)
+    assert LocalRailSource().studios()[0].counts == Counts(me=2, team=2, older=0, notes=1)
 
 
 def test_a_question_waits_until_a_line_answers_it_by_its_id() -> None:
@@ -70,10 +71,10 @@ def test_a_question_of_the_last_day_is_not_older() -> None:
     line(shop, "Asked this morning?", kind="question", to="owner", at=NOW - timedelta(hours=5))
     line(shop, "Asked last week?", kind="question", to="owner", at=NOW - timedelta(days=6))
 
-    needs = {n.line: n.older for n in LocalRailSource(now=NOW).needs()}
+    needs = {n.line: n.older for n in LocalRailSource().needs()}
 
     assert needs == {"Asked this morning?": False, "Asked last week?": True}
-    assert LocalRailSource(now=NOW).studios()[0].counts == Counts(me=1, team=0, older=1)
+    assert LocalRailSource().studios()[0].counts == Counts(me=1, team=0, older=1)
 
 
 def test_the_first_open_that_the_laptop_kept_decides_what_is_older() -> None:
@@ -86,7 +87,7 @@ def test_the_first_open_that_the_laptop_kept_decides_what_is_older() -> None:
     line(shop, "Asked nine days ago?", kind="question", to="owner", at=NOW - timedelta(days=9))
     line(shop, "Asked twelve days ago?", kind="question", to="owner", at=first - OLDER_AFTER * 2)
 
-    needs = {n.line: n.older for n in LocalRailSource(now=NOW).needs()}
+    needs = {n.line: n.older for n in LocalRailSource().needs()}
 
     assert needs == {"Asked nine days ago?": False, "Asked twelve days ago?": True}
 
@@ -161,3 +162,49 @@ def test_a_read_with_nothing_new_reads_no_board_again(monkeypatch: pytest.Monkey
     line(shop, "A new line here")
     source.studios()
     assert read == [shop], "one line came in: its board is read, and no other"
+
+
+def test_a_note_that_names_you_is_counted_apart_from_what_asks() -> None:
+    """``rlx pending``'s group ``not_sure``: a note to the owner, or one that names the owner,
+    may ask something or not. It is counted, and it is never a question for you."""
+    shop = project("shop")
+    coder = agent(shop, "shop-coder")
+    line(shop, "The owner must tell the bank by noon.", by=coder)
+    line(shop, "The basket is green again.", by=coder)
+    line(shop, "Please look at the new photos.", to="owner", by=coder)
+
+    studio = LocalRailSource().studios()[0]
+
+    assert studio.counts == Counts(me=0, team=0, older=0, notes=2)
+
+
+def test_reading_again_and_again_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The window only reads: a minute of reads from the first one on, with new lines between
+    them, leaves every table of the store as it was but the lines themselves."""
+    shop = project("shop")
+    line(shop, "May the old size table go?", kind="question", to="owner")
+    source = LocalRailSource()
+
+    def tables() -> dict[str, list[str]]:
+        with store_session() as store:
+            conn = store._conn  # type: ignore[attr-defined]
+            names = [
+                r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            ]
+            return {
+                n: sorted(repr(tuple(row)) for row in conn.execute(f'SELECT * FROM "{n}"'))
+                for n in names
+            }
+
+    before = tables()
+    for i in range(60):
+        if i % 10 == 0:
+            line(shop, f"A new line {i}")
+        source.studios()
+        source.needs()
+        source.posts(shop)
+        source.changes(shop, ("local", 1))
+    after = tables()
+
+    changed = sorted(n for n in set(before) | set(after) if before.get(n) != after.get(n))
+    assert changed == ["sqlite_sequence", "team_event"], "only the test's own lines"
