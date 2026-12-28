@@ -1,0 +1,161 @@
+"""The rail's reads from this laptop's store (``services.rr_local``): studios, what waits, posts.
+
+Each test writes a small board into its own store (``tests/rr_scenes.py``) and reads it through
+the same four calls the screen makes. Made-up projects and people.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+from aisquare.core import store as store_module
+from aisquare.core.store import store_session
+from aisquare.services.rr_local import FIRST_OPEN_KEY, OLDER_AFTER, LocalRailSource
+from aisquare.services.rr_source import ME, TEAM, Counts
+from tests.rr_scenes import NOW, agent, answer, line, project, task
+
+
+def test_studios_stand_in_the_order_they_were_added_pinned_ones_first() -> None:
+    project("shop")
+    project("billing")
+    project("design", pinned=NOW)
+
+    names = [studio.name for studio in LocalRailSource().studios()]
+
+    assert names == ["design", "shop", "billing"]
+
+
+def test_whom_a_question_waits_for() -> None:
+    shop = project("shop")
+    line(shop, "May the old size table go?", kind="question", to="owner")
+    line(shop, "Who takes the thank-you page?", kind="question")
+    line(shop, "Can somebody read the price list?", kind="question", to="everyone")
+    line(shop, "Is the test of the basket green?", kind="question", to="shop-coder")
+    line(shop, "A plain line, no question", to="owner")
+
+    needs = LocalRailSource().needs()
+
+    assert [(n.line, n.group) for n in needs] == [
+        ("May the old size table go?", ME),
+        ("Who takes the thank-you page?", ME),
+        ("Can somebody read the price list?", TEAM),
+    ], "to nobody is to the person here; to an agent waits for that agent; a note is none"
+    assert LocalRailSource().studios()[0].counts == Counts(me=2, team=1, older=0)
+
+
+def test_a_question_waits_until_a_line_answers_it_by_its_id() -> None:
+    shop = project("shop")
+    coder = agent(shop, "design-coder")
+    asked = line(shop, "Which basket design do you want?", kind="question", to="owner", by=coder)
+    other = line(shop, "May the old size table go?", kind="question", to="owner", by=coder)
+    line(shop, "The second one, please.", to="design-coder")  # names no question: ends none
+    source = LocalRailSource()
+    assert [n.comment_id for n in source.needs()] == [asked.id, other.id]
+
+    answer(shop, asked, "The second one.")
+
+    assert [n.comment_id for n in source.needs()] == [other.id]
+    assert source.changes(shop, ("local", other.seq)).removed == [asked.id]
+
+
+def test_a_question_of_the_last_day_is_not_older() -> None:
+    """Older is asked more than a day before the first open: a question of this morning stands
+    with the new ones on day one, and one of last week is older. Neither ends by age."""
+    shop = project("shop")
+    line(shop, "Asked this morning?", kind="question", to="owner", at=NOW - timedelta(hours=5))
+    line(shop, "Asked last week?", kind="question", to="owner", at=NOW - timedelta(days=6))
+
+    needs = {n.line: n.older for n in LocalRailSource(now=NOW).needs()}
+
+    assert needs == {"Asked this morning?": False, "Asked last week?": True}
+    assert LocalRailSource(now=NOW).studios()[0].counts == Counts(me=1, team=0, older=1)
+
+
+def test_the_first_open_that_the_laptop_kept_decides_what_is_older() -> None:
+    """``rlx pending`` keeps when the list was first read: a question after it is never older,
+    however long the rail stays closed."""
+    shop = project("shop")
+    first = NOW - timedelta(days=10)
+    with store_session() as store:
+        store.set_meta(FIRST_OPEN_KEY, first.isoformat())
+    line(shop, "Asked nine days ago?", kind="question", to="owner", at=NOW - timedelta(days=9))
+    line(shop, "Asked twelve days ago?", kind="question", to="owner", at=first - OLDER_AFTER * 2)
+
+    needs = {n.line: n.older for n in LocalRailSource(now=NOW).needs()}
+
+    assert needs == {"Asked nine days ago?": False, "Asked twelve days ago?": True}
+
+
+def test_a_post_is_a_task_with_the_lines_of_it_and_those_that_name_it_alone() -> None:
+    shop = project("shop")
+    coder = agent(shop, "shop-coder")
+    basket = task(shop, "The basket forgets its items")
+    wish = task(shop, "A wish list")
+    line(shop, "Found it, the session ends too early.", by=coder, task_id=basket.id)
+    line(shop, f"#{wish.number} has two drafts now.", by=coder)
+    line(shop, f"#{wish.number} and #{basket.number} wait for the same fix.", by=coder)
+    line(shop, "The night was quiet.", by=coder)
+
+    posts = LocalRailSource().posts(shop)
+
+    by_title = {p.title: (p.comments, p.last) for p in posts.posts}
+    assert by_title == {
+        "A wish list": (1, f"shop-coder: #{wish.number} has two drafts now."),
+        "The basket forgets its items": (1, "shop-coder: Found it, the session ends too early."),
+    }
+    assert posts.unplaced == 2, "a line that names two posts, and one that names none"
+    assert posts.last_unplaced == "shop-coder: The night was quiet."
+    assert posts.posts[0].title == "A wish list", "newest first"
+
+
+def test_a_line_of_the_person_is_yours() -> None:
+    shop = project("shop")
+    line(shop, "Please keep the old colours.\nThe new ones are too light.")
+
+    posts = LocalRailSource().posts(shop)
+
+    assert posts.last_unplaced == "you: Please keep the old colours. The new ones are too light."
+
+
+def test_a_read_after_the_first_counts_only_what_came_in_after_a_position() -> None:
+    shop = project("shop")
+    billing = project("billing")
+    first = line(shop, "A first line")
+    source = LocalRailSource()
+    assert source.changes(shop, None).snapshot is True
+    seen = source.changes(shop, None).seq
+
+    line(shop, "A new line here")
+    line(billing, "One in billing")
+    line(shop, "And one more?", kind="question", to="owner")
+
+    changes = source.changes(shop, ("local", seen))
+    assert (changes.snapshot, changes.lines) == (False, 2)
+    assert [n.line for n in changes.needs] == ["And one more?"]
+    assert source.changes(shop, ("another store", first.seq)).snapshot is True
+    studios = {s.name: s.seq for s in source.studios()}
+    assert studios["billing"] > seen and studios["shop"] > seen
+
+
+def test_a_read_with_nothing_new_reads_no_board_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    shop = project("shop")
+    line(shop, "A first line")
+    source = LocalRailSource()
+    source.studios()
+    real = store_module.SqliteStore.events_since
+    read: list[str] = []
+
+    def counted(self: store_module.SqliteStore, *args: Any, **kwargs: Any) -> Any:
+        read.append(args[0])
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(store_module.SqliteStore, "events_since", counted)
+    source.studios()
+    assert read == [], "nothing moved, so no board is read again"
+
+    line(shop, "A new line here")
+    source.studios()
+    assert read == [shop], "one line came in: its board is read, and no other"

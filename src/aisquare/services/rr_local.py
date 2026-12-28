@@ -1,0 +1,361 @@
+"""The rail's four calls (``services.rr_source``), answered from this laptop's store.
+
+A studio is a project the person added (``project list``), in the order they added it, pinned
+ones first. A post is a task of its board, with the lines that belong to it: a line of the task,
+or one that names this task and no other (``#12``, ``task 12``). Every other line stands in no
+post, and is counted apart.
+
+A question waits until a line names it as the one it answers (``meta.reply_to``, also how
+``rlx pending close`` ends one): never by age, and never because somebody wrote after it. It
+waits for the person (:data:`~aisquare.services.rr_source.ME`) when it is addressed to
+nobody, the owner, a user or a human, as ``rlx pending`` reads it; for the team
+(:data:`~aisquare.services.rr_source.TEAM`) when it is addressed to all, everyone or the team; a
+question to an agent waits for that agent, and the rail does not show it. A question asked more than :data:`OLDER_AFTER` before the rail was first
+opened on this laptop is older: it still waits, and is counted apart.
+
+Nothing here writes. The first read takes every line of every board once; each read after it
+asks the store for the newest position first, and reads only the lines after the one it read
+last, so a read every second costs one small query while nothing happens.
+"""
+
+from __future__ import annotations
+
+import bisect
+import re
+import threading
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+
+from aisquare.core.store import ContextStore, store_session, task_numbers_named
+from aisquare.models import ProjectInfo, TeamEvent, TeamTask
+from aisquare.services.rr_source import (
+    ME,
+    TEAM,
+    Audience,
+    Changes,
+    Counts,
+    Need,
+    Post,
+    Posts,
+    Studio,
+)
+
+STORE = "local"
+"""The name of this source in a position (``Changes.store``): a position read from another
+source is never read as one of this store's."""
+
+OLDER_AFTER = timedelta(hours=24)
+"""A question asked longer than this before the first open is older."""
+
+FIRST_OPEN_KEY = "pending_first_seen_at"
+"""Where the laptop keeps when its waiting list was first read (written once, by
+``rlx pending``). Until it is there, the first open is when this source was made."""
+
+LINE_KINDS: frozenset[str] = frozenset({"note", "decision", "question", "result"})
+"""The lines a person reads: what ``rlx note`` writes. A task's own events are not lines."""
+
+ME_WORDS: frozenset[str] = frozenset({"", "owner", "user", "human"})
+TEAM_WORDS: frozenset[str] = frozenset({"all", "everyone", "team"})
+
+PAGE = 1000
+"""Lines read in one go from one board."""
+
+KEEP = 2000
+"""Letters of a line kept for the screen: the last line of a post, and of the lines in no post."""
+
+YOU = "you"
+"""Who wrote a line that no agent wrote."""
+
+
+def audience(to_role: str | None) -> Audience | None:
+    """Whom a question to ``to_role`` waits for: me, the team, or ``None`` (an agent)."""
+    named = (to_role or "").strip().lower()
+    if named in ME_WORDS:
+        return ME
+    if named in TEAM_WORDS:
+        return TEAM
+    return None
+
+
+def one_line(text: str) -> str:
+    """``text`` on one line: every run of white space, line breaks too, as one space."""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+@dataclass
+class _Line:
+    seq: int
+    at: datetime
+    by: str
+    text: str
+
+    def said(self) -> str:
+        return f"{self.by}: {one_line(self.text)}"
+
+
+@dataclass
+class _Board:
+    """What the reads so far found on one board."""
+
+    project: ProjectInfo
+    cursor: int = 0
+    tasks: dict[str, TeamTask] = field(default_factory=dict)
+    numbers: dict[int, str] = field(default_factory=dict)
+    authors: dict[str, str] = field(default_factory=dict)
+    questions: dict[str, TeamEvent] = field(default_factory=dict)
+    answered: dict[str, int] = field(default_factory=dict)
+    """Each question a line answers, by its id, with the position of that line."""
+    post_lines: dict[str, tuple[int, _Line]] = field(default_factory=dict)
+    unplaced: int = 0
+    last_unplaced: _Line | None = None
+    line_seqs: list[int] = field(default_factory=list)
+    last_at: datetime | None = None
+
+    def post_of(self, event: TeamEvent) -> str | None:
+        """The task ``event`` belongs to: its own, or the one task its words name."""
+        if event.task_id and event.task_id in self.tasks:
+            return event.task_id
+        named = {self.numbers[n] for n in task_numbers_named(event.text) if n in self.numbers}
+        return next(iter(named)) if len(named) == 1 else None
+
+
+class LocalRailSource:
+    """:class:`~aisquare.services.rr_source.RailSource` over this laptop's store.
+
+    One per screen. Its calls may come from different worker threads, one after another; a
+    lock keeps two from reading at once."""
+
+    def __init__(self, *, now: datetime | None = None) -> None:
+        self._made_at = now or datetime.now(UTC)
+        self._boards: dict[str, _Board] = {}
+        self._order: list[str] = []
+        self._newest = -1
+        self._first_open = self._made_at
+        self._lock = threading.Lock()
+
+    # --- the four calls ------------------------------------------------------------------
+
+    def studios(self) -> list[Studio]:
+        with self._lock:
+            self._catch_up()
+            needs = self._needs()
+            out = []
+            for project_id in self._order:
+                board = self._boards[project_id]
+                mine = [n for n in needs if n.studio_id == project_id]
+                counts = Counts(
+                    me=sum(n.group == ME and not n.older for n in mine),
+                    team=sum(n.group == TEAM and not n.older for n in mine),
+                    older=sum(n.older for n in mine),
+                )
+                newest = board.line_seqs[-1] if board.line_seqs else 0
+                out.append(Studio(project_id, _name(board.project), counts, board.last_at, newest))
+            return out
+
+    def needs(self) -> list[Need]:
+        with self._lock:
+            self._catch_up()
+            return self._needs()
+
+    def posts(self, studio_id: str, limit: int = 200) -> Posts:
+        with self._lock:
+            self._catch_up()
+            board = self._boards.get(studio_id)
+            if board is None:
+                return Posts([], 0, "", None)
+            return Posts(
+                _posts(board)[:limit],
+                board.unplaced,
+                board.last_unplaced.said() if board.last_unplaced else "",
+                board.last_unplaced.at if board.last_unplaced else None,
+            )
+
+    def changes(self, studio_id: str, since: tuple[str, int] | None) -> Changes:
+        with self._lock:
+            self._catch_up()
+            board = self._boards.get(studio_id)
+            if board is None:
+                return Changes(STORE, self._newest, True, 0, [], [], [], 0)
+            snapshot = since is None or since[0] != STORE
+            seq = 0 if snapshot or since is None else since[1]
+            lines = len(board.line_seqs) - bisect.bisect_right(board.line_seqs, seq)
+            return Changes(
+                STORE,
+                self._newest,
+                snapshot,
+                lines,
+                [p for p in _posts(board) if p.seq > seq],
+                [n for n in self._needs() if n.studio_id == studio_id and n.seq > seq],
+                [q for q, at in board.answered.items() if at > seq and q in board.questions],
+                board.unplaced,
+            )
+
+    # --- the reads -----------------------------------------------------------------------
+
+    def _catch_up(self) -> None:
+        """Read what is new since the last read, if anything is."""
+        with store_session() as store:
+            self._read_first_open(store)
+            projects = _studio_order(store.list_projects())
+            self._order = [p.id for p in projects]
+            for project in projects:
+                board = self._boards.get(project.id)
+                if board is None:
+                    self._boards[project.id] = _Board(project)
+                    self._load_tasks(store, self._boards[project.id])
+                else:
+                    board.project = project
+            newest = store.newest_event_seq()
+            if newest == self._newest:
+                return
+            for project_id in self._order:
+                self._read_board(store, self._boards[project_id])
+            self._newest = newest
+
+    def _read_first_open(self, store: ContextStore) -> None:
+        raw = store.get_meta(FIRST_OPEN_KEY)
+        try:
+            found = datetime.fromisoformat(raw) if raw else None
+        except ValueError:
+            found = None
+        if found is not None and found.tzinfo is None:
+            found = found.replace(tzinfo=UTC)
+        self._first_open = found or self._made_at
+
+    def _load_tasks(self, store: ContextStore, board: _Board) -> None:
+        board.tasks = {task.id: task for task in store.team_tasks(board.project.id)}
+        board.numbers = {t.number: t.id for t in board.tasks.values() if t.number is not None}
+
+    def _read_board(self, store: ContextStore, board: _Board) -> None:
+        while True:
+            page = store.events_since(board.project.id, board.cursor, limit=PAGE)
+            if not page:
+                return
+            self._learn_authors(store, board, page)
+            if any(e.kind.startswith("task_") or _unknown_task(board, e) for e in page):
+                self._load_tasks(store, board)
+            for event in page:
+                self._take(board, event)
+                board.cursor = max(board.cursor, event.seq)
+            if len(page) < PAGE:
+                return
+
+    def _learn_authors(self, store: ContextStore, board: _Board, page: Iterable[TeamEvent]) -> None:
+        unknown = {e.session_id for e in page if e.session_id and e.session_id not in board.authors}
+        if not unknown:
+            return
+        for session in store.board_sessions(board.project.id, unknown):
+            board.authors[session.id] = session.label or session.role
+        for session_id in unknown:
+            board.authors.setdefault(session_id, session_id[-8:])
+
+    def _take(self, board: _Board, event: TeamEvent) -> None:
+        reply_to = (event.meta or {}).get("reply_to")
+        if isinstance(reply_to, str) and reply_to:
+            board.answered.setdefault(reply_to, event.seq)
+        if event.kind not in LINE_KINDS:
+            return
+        at = event.created_at if event.created_at.tzinfo else event.created_at.replace(tzinfo=UTC)
+        by = board.authors.get(event.session_id or "", YOU) if event.session_id else YOU
+        line = _Line(event.seq, at, by, event.text[:KEEP])
+        board.line_seqs.append(event.seq)
+        board.last_at = at if board.last_at is None else max(board.last_at, at)
+        if event.kind == "question":
+            board.questions[event.id] = event
+        post = board.post_of(event)
+        if post is None:
+            board.unplaced += 1
+            board.last_unplaced = line
+        else:
+            count, _last = board.post_lines.get(post, (0, line))
+            board.post_lines[post] = (count + 1, line)
+
+    def _needs(self) -> list[Need]:
+        older_before = self._first_open - OLDER_AFTER
+        out = []
+        for project_id in self._order:
+            board = self._boards[project_id]
+            for question in board.questions.values():
+                if question.id in board.answered:
+                    continue
+                group = audience(question.to_role)
+                if group is None:
+                    continue
+                at = question.created_at
+                at = at if at.tzinfo else at.replace(tzinfo=UTC)
+                by = (
+                    board.authors.get(question.session_id or "", YOU)
+                    if question.session_id
+                    else YOU
+                )
+                out.append(
+                    Need(
+                        comment_id=question.id,
+                        studio_id=project_id,
+                        post_id=board.post_of(question),
+                        group=group,
+                        line=one_line(question.text),
+                        words=question.text,
+                        by=by,
+                        at=at,
+                        ends_with="answer",
+                        version=1,
+                        older=at < older_before,
+                        seq=question.seq,
+                    )
+                )
+        return sorted(out, key=lambda n: (n.at, n.seq))
+
+
+def _name(project: ProjectInfo) -> str:
+    return project.nickname or project.root.name or project.id
+
+
+def _studio_order(projects: list[ProjectInfo]) -> list[ProjectInfo]:
+    """Pinned studios first, in pin order; then the others in the order they were added."""
+    far = datetime.max.replace(tzinfo=UTC)
+
+    def key(project: ProjectInfo) -> tuple[bool, datetime, datetime, str]:
+        return (
+            project.pinned_at is None,
+            _aware(project.pinned_at) or far,
+            _aware(project.onboarded_at) or far,
+            _name(project),
+        )
+
+    return sorted(projects, key=key)
+
+
+def _aware(moment: datetime | None) -> datetime | None:
+    if moment is None:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def _unknown_task(board: _Board, event: TeamEvent) -> bool:
+    if event.task_id and event.task_id not in board.tasks:
+        return True
+    return any(n not in board.numbers for n in task_numbers_named(event.text))
+
+
+def _posts(board: _Board) -> list[Post]:
+    """The board's posts, newest first: each task with a line, and each open task."""
+    out = []
+    for task in board.tasks.values():
+        count, last = board.post_lines.get(task.id, (0, None))
+        if count == 0 and task.status not in ("todo", "doing", "review", "blocked"):
+            continue
+        updated = _aware(task.updated_at) or task.updated_at
+        at = max(updated, last.at) if last else updated
+        out.append(
+            Post(
+                id=task.id,
+                title=one_line(task.title),
+                last_activity_at=at,
+                last=last.said() if last else "",
+                comments=count,
+                seq=last.seq if last else 0,
+            )
+        )
+    return sorted(out, key=lambda p: (p.last_activity_at, p.seq), reverse=True)
