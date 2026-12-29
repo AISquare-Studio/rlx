@@ -88,6 +88,15 @@ nobody at it: the 0.5 s look was 120 of its wakeups a minute, most of its idle c
 #1717). A quit request to it (``rlx service stop``, a TUI's version gate) waits at most this
 long to begin, and ``stop_service`` waits 15 s for the whole."""
 
+UNREAD_QUIT_SECONDS = 20.0
+"""How long a quit request that cannot be read is kept for the next look: the longest that any
+asker waits for this asq to quit (the TUI's gate 15 s, a window's quit for a home's move 20 s,
+``stop_service`` 15 s). Past it nobody waits for that request: it is removed as before, and
+never delivered (:meth:`Registration._look_for_quit`)."""
+
+_clock: Callable[[], float] = time.monotonic
+"""The beat thread's clock for :data:`UNREAD_QUIT_SECONDS`."""
+
 QUIT_CHANNEL = 1
 """The quit-request channel this release reads (``<id>.quit``). A record without one is an
 asq that cannot be asked to quit (:attr:`Instance.channel`)."""
@@ -607,8 +616,15 @@ def _ended_here(instance: Instance) -> bool:
 
 
 def _read_request(path: Path) -> QuitRequest | None:
+    """The request at ``path``, or ``None`` where it was read and is no request (a body that is
+    no JSON, or lacks a key). A read that fails raises its ``OSError``: the file is kept for
+    the next look (:meth:`Registration._look_for_quit`)."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return None
+    try:
+        data = json.loads(text)
         kind = data.get("kind")
         return QuitRequest(
             version=str(data["version"]),
@@ -616,7 +632,7 @@ def _read_request(path: Path) -> QuitRequest | None:
             host=str(data["host"]),
             pid=int(data["pid"]),
         )
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
 
 
@@ -639,6 +655,7 @@ class Registration:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._deliver: Deliver | None = None
+        self._unread_since: float | None = None
         self._others: list[Instance] = []
         self._others_read_ns = 0
 
@@ -744,11 +761,38 @@ class Registration:
                 return
 
     def _look_for_quit(self) -> None:
+        """Remove a quit request and hand it to the app.
+
+        A request whose read fails (on Windows, a file being renamed into place refuses to be
+        opened for a moment) is kept for the next look, as :func:`roll` keeps a record whose
+        read failed: the failures it means are brief. Past :data:`UNREAD_QUIT_SECONDS` of such
+        failures nobody waits for it: it is removed as before, said once, and never delivered.
+        """
         deliver = self._deliver
         path = _quit(self._instance.id)
-        if deliver is None or not path.exists():
+        if deliver is None:
+            return  # a request waits for one
+        if not path.exists():
+            self._unread_since = None
             return
-        request = _read_request(path)
+        try:
+            request = _read_request(path)
+        except FileNotFoundError:
+            self._unread_since = None
+            return
+        except OSError:
+            now = _clock()
+            if self._unread_since is None:
+                self._unread_since = now
+            if now - self._unread_since < UNREAD_QUIT_SECONDS:
+                return  # kept for the next look
+            _log.debug(
+                "a quit request could not be read for %g s: removed, not delivered",
+                UNREAD_QUIT_SECONDS,
+                exc_info=True,
+            )
+            request = None
+        self._unread_since = None
         path.unlink(missing_ok=True)
         if request is not None and not self._closed:
             deliver(request)
