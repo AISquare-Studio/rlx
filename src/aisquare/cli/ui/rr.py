@@ -228,8 +228,8 @@ def _read_rail_frame(
     looked = (
         open_id if open_id is not None and wish is None else start_studio(studios, folder, wish)
     )
-    needs = source.needs()
     posts = {studio.id: source.posts(studio.id, wait=studio.id == looked) for studio in studios}
+    needs = source.needs()  # after the posts: the start studio's board is read, its posts known
     store, new, ended, seq = "", 0, 0, 0
     removed: tuple[str, ...] = ()
     if looked is not None:
@@ -327,6 +327,9 @@ class RailModel:
             posts = self.posts.get(self.shown.studio_id)
             if posts is not None and posts.ready:
                 self.shown.posts = posts  # nothing was there to read: the posts come in now
+                # and its questions with them: the same ones, now with their post, no news
+                fresh = {need.comment_id: need for need in self.needs}
+                self.shown.needs = [fresh.get(n.comment_id, n) for n in self.shown.needs]
                 self._mark_first()
         if frame.asked == (self.open_id, self.since):
             # What ended counts only while his list still shows it: after the key, a question

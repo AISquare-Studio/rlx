@@ -702,3 +702,38 @@ def test_a_question_from_an_agent_with_no_session_points_at_no_pane(door: str) -
         assert any(re.fullmatch(rf"to answer: {prog.word()} pending show \d+", r) for r in middle)
     else:
         assert "to answer: from a shell" in middle
+
+
+def test_the_first_screen_says_which_post_a_question_is_of() -> None:
+    """The first read reads the start studio's posts before it builds what waits: a question of
+    a post names its post on the first screen, not only after the key."""
+    shop = project("shop")
+    tobin = agent(shop, "tobin-coder")
+    wish = task(shop, "A wish list")
+    line(
+        shop, "Which host takes the build?", kind="question", to="owner", by=tobin, task_id=wish.id
+    )
+    model = RailModel()
+    model.take(read_frame(LocalRailSource(), None, None))
+
+    middle = [row.strip() for row in _cols([r.plain for r in model.draw(80, 30)], 1)]
+
+    assert any(row.startswith("tobin-coder · in A wish list") for row in middle), middle[:8]
+
+
+def test_a_studio_opened_before_its_board_is_read_names_its_questions_posts_when_it_fills_in() -> (
+    None
+):
+    """A studio opened before its board is read: when its posts come in, its questions say
+    which post they are of, too: the same questions, now with their post, and no news."""
+    _scene()
+    source = LocalRailSource()
+    model = RailModel(start_folder="/tmp/rr-scenes/design")
+    model.take(read_frame(source, None, None, folder=model.start_folder))
+    model.open_studio(0)  # shop: not read yet
+
+    model.take(read_frame(source, model.open_id, model.since))
+
+    middle = [row.strip() for row in _cols([r.plain for r in model.draw(100, 30)], 1)]
+    assert "design-coder · in A wish list" in middle
+    assert _bar(model) == "", "no news: the same questions"
