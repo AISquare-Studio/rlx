@@ -78,6 +78,8 @@ def shell_ways() -> Ways:
                 return f'to answer: {word} note "…" --to {need.to}'
             if need.by == "you":
                 return "asked by you: the team answers" if need.group == "team" else "asked by you"
+            if not need.pane:  # no session wrote it: this prints the line to answer with
+                return f"to answer: {word} pending show {need.seq}"
             return "to answer: in the asker's pane, in rlx"
 
         def close_row(self, need: Need) -> str:
