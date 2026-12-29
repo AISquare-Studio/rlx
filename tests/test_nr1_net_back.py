@@ -43,6 +43,7 @@ from aisquare.services import delivery, diagnostics, needs, net_back, service_ho
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from aisquare.services.delivery import TellResult
+from tests.one_clock import one_clock
 from tests.test_ui_shell import seed
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "aisquare"
@@ -430,13 +431,10 @@ def board(tmp_path: Path) -> Iterator[str]:
 
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
-    """One clock for the tick and the hooks (``net_back._now``, ``team._now``), moved by the
-    test: ``clock[0]``. It starts two seconds ahead of the store's own, so a failure the hooks
-    write is newer than its session's last hook, as the fleet's rule reads it."""
-    now = [datetime.now(UTC) + timedelta(seconds=2)]
-    monkeypatch.setattr(net_back, "_now", lambda: now[0])
-    monkeypatch.setattr(team_service, "_now", lambda: now[0])
-    return now
+    """One clock for the store, the tick and the hooks (:func:`tests.one_clock.one_clock`),
+    moved by the test: ``clock[0]``. It starts ahead of the real one, past the stamps
+    ``_agent`` writes itself (minutes back)."""
+    return one_clock(monkeypatch, datetime.now(UTC) + timedelta(seconds=2))
 
 
 def _agent(
