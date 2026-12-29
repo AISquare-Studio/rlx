@@ -30,16 +30,19 @@ from tests.usage_stats_support import request, write
 runner = CliRunner()
 NOW = datetime(2026, 10, 30, 12, 0, tzinfo=UTC)
 
-#: Two agents and two strangers. ``%1``'s claude (500) runs an MCP server (501) and a shell
-#: (502) running pytest (503); ``%2``'s claude (600) runs alone.
+#: Two agents and two strangers. ``%1``'s claude (5000001) runs an MCP server (5010001) and a
+#: shell (5020001) running pytest (5030001); ``%2``'s claude (6000001) runs alone. Every made-up
+#: process id here is odd and above 4,194,304 (Linux's largest pid_max): no real process has one
+#: on any platform (a Windows id is a multiple of 4), so none is ever this worker's own, which a
+#: sample leaves out with everything under it (``os.getpid()``).
 PS = """\
-    1     0   4.0  20000  2-00:00:00
-  500     1  12.5 512000     1:02:03
-  501   500   1.5  80000       05:09
-  502   500   0.0   4000       04:00
-  503   502  85.0 300000       00:40
-  600     1   2.0 400000       30:00
-  900     1   3.0  10000       10:00
+      1       0   4.0  20000  2-00:00:00
+5000001       1  12.5 512000     1:02:03
+5010001 5000001   1.5  80000       05:09
+5020001 5000001   0.0   4000       04:00
+5030001 5020001  85.0 300000       00:40
+6000001       1   2.0 400000       30:00
+9000001       1   3.0  10000       10:00
 """
 
 
@@ -151,7 +154,7 @@ def test_each_agent_is_its_panes_tree_summed_from_one_ps_and_one_tmux_listing(
 ) -> None:
     _agent(project, "coder-1", "%1", slot=1)
     _agent(project, "manager", "%2", role="manager")
-    server, ps = ListedPanes({"%1": 500, "%2": 600, "%7": 900}), Ps()
+    server, ps = ListedPanes({"%1": 5000001, "%2": 6000001, "%7": 9000001}), Ps()
 
     report = _sample(server, ps)
 
@@ -160,7 +163,7 @@ def test_each_agent_is_its_panes_tree_summed_from_one_ps_and_one_tmux_listing(
     coder = rows["coder-1"]
     assert (coder.state, coder.pid, coder.cpu, coder.rss_kb, coder.processes, coder.uptime) == (
         "running",
-        500,
+        5000001,
         99.0,
         896_000,
         4,
@@ -190,10 +193,10 @@ def test_a_child_that_exits_between_two_samples_is_gone_from_the_next(
     project: ProjectInfo,
 ) -> None:
     _agent(project, "coder-1", "%1")
-    server = ListedPanes({"%1": 500})
+    server = ListedPanes({"%1": 5000001})
 
     first = _by_label(_sample(server, Ps()))["coder-1"]
-    without_pytest = PS.replace("  503   502  85.0 300000       00:40\n", "")
+    without_pytest = PS.replace("5030001 5020001  85.0 300000       00:40\n", "")
     second = _by_label(_sample(server, Ps(without_pytest)))["coder-1"]
 
     assert (first.processes, first.cpu) == (4, 99.0)
@@ -208,14 +211,14 @@ def test_a_child_that_exits_between_two_samples_is_gone_from_the_next(
 def test_a_child_whose_parent_exited_before_the_read_hangs_under_init_not_the_agent(
     project: ProjectInfo,
 ) -> None:
-    """The shell (502) exited between ``ps`` lines being produced: its pytest was reparented
+    """The shell (5020001) exited between ``ps`` lines being produced: its pytest was reparented
     to launchd, and the one snapshot says so — the agent is not charged for it."""
     _agent(project, "coder-1", "%1")
-    orphaned = PS.replace("  502   500   0.0   4000       04:00\n", "").replace(
-        "  503   502", "  503     1"
+    orphaned = PS.replace("5020001 5000001   0.0   4000       04:00\n", "").replace(
+        "5030001 5020001", "5030001       1"
     )
 
-    coder = _by_label(_sample(ListedPanes({"%1": 500}), Ps(orphaned)))["coder-1"]
+    coder = _by_label(_sample(ListedPanes({"%1": 5000001}), Ps(orphaned)))["coder-1"]
 
     assert (coder.processes, coder.cpu) == (2, 14.0)
 
@@ -225,9 +228,9 @@ def test_an_agent_whose_process_exited_between_the_tmux_read_and_ps_reads_exited
 ) -> None:
     _agent(project, "coder-1", "%1")
 
-    coder = _by_label(_sample(ListedPanes({"%1": 777}), Ps()))["coder-1"]
+    coder = _by_label(_sample(ListedPanes({"%1": 7770001}), Ps()))["coder-1"]
 
-    assert (coder.state, coder.pid, coder.cpu, coder.processes) == ("exited", 777, None, 0)
+    assert (coder.state, coder.pid, coder.cpu, coder.processes) == ("exited", 7770001, None, 0)
 
 
 def test_an_agent_whose_pane_is_gone_is_listed_gone_and_adds_nothing(
@@ -236,7 +239,7 @@ def test_an_agent_whose_pane_is_gone_is_listed_gone_and_adds_nothing(
     _agent(project, "coder-1", "%1")
     _agent(project, "coder-2", "%9")
 
-    report = _sample(ListedPanes({"%1": 500}), Ps())
+    report = _sample(ListedPanes({"%1": 5000001}), Ps())
 
     gone = _by_label(report)["coder-2"]
     assert (gone.state, gone.pid, gone.cpu, gone.rss_kb, gone.processes) == (
@@ -284,7 +287,7 @@ def test_with_ps_unreadable_every_agent_is_unknown_and_the_report_says_so(
 ) -> None:
     _agent(project, "coder-1", "%1")
 
-    report = _sample(ListedPanes({"%1": 500}), Ps(None))
+    report = _sample(ListedPanes({"%1": 5000001}), Ps(None))
 
     assert _by_label(report)["coder-1"].state == "unknown"
     assert not report.ps_read
@@ -296,9 +299,9 @@ def test_the_samplers_own_process_is_not_charged_to_the_agent_it_runs_under(
     """An agent's shell runs ``fleet top``: the aisquare (this process) and its ps are left out."""
     _agent(project, "coder-1", "%1")
     me = os.getpid()
-    mine = PS + f"{me:>5}   502  60.0 90000       00:01\n{me + 1:>5} {me:>5}   5.0  1000  00:00\n"
+    mine = PS + f"{me:>7} 5020001  60.0 90000       00:01\n{me + 1:>7} {me:>7}   5.0  1000  00:00\n"
 
-    coder = _by_label(_sample(ListedPanes({"%1": 500}), Ps(mine)))["coder-1"]
+    coder = _by_label(_sample(ListedPanes({"%1": 5000001}), Ps(mine)))["coder-1"]
 
     assert (coder.processes, coder.cpu) == (4, 99.0)
 
@@ -312,7 +315,7 @@ def test_only_live_rows_of_the_projects_asked_for_are_read(
     _agent(project, "coder-1", "%1")
     _agent(project, "coder-old", "%3", ended=True)
     _agent(other, "elsewhere", "%2")
-    server = ListedPanes({"%1": 500, "%2": 600})
+    server = ListedPanes({"%1": 5000001, "%2": 6000001})
 
     everyone = {a.label for a in _sample(server, Ps()).agents}
     mine = {a.label for a in _sample(server, Ps(), {project.id}).agents}
@@ -370,14 +373,14 @@ def test_a_live_row_left_from_an_earlier_server_is_gone_not_charged_with_its_pan
         created=NOW - timedelta(hours=1) + timedelta(minutes=1),
         server_started=NOW - timedelta(hours=1),
     )
-    server = ListedPanes({"%1": 500}, started=NOW - timedelta(hours=1))
+    server = ListedPanes({"%1": 5000001}, started=NOW - timedelta(hours=1))
 
     report = _sample(server, Ps())
 
     rows = _by_label(report)
     stale, fresh = rows["stale-coder"], rows["fresh-coder"]
     assert (stale.state, stale.pid, stale.cpu, stale.processes) == ("gone", None, None, 0)
-    assert (fresh.state, fresh.pid, fresh.cpu, fresh.processes) == ("running", 500, 99.0, 4)
+    assert (fresh.state, fresh.pid, fresh.cpu, fresh.processes) == ("running", 5000001, 99.0, 4)
     totals = report.totals()
     assert (totals.running, totals.cpu, totals.rss_kb, totals.processes) == (1, 99.0, 896_000, 4)
     assert server.asked == 1, "the server's start came in the same list-panes"
@@ -392,7 +395,7 @@ def test_a_row_that_recorded_no_server_start_is_judged_by_when_it_was_written(
     _agent(project, "new-row", "%2", created=NOW)
 
     rows = _by_label(
-        _sample(ListedPanes({"%1": 500, "%2": 600}, started=NOW - timedelta(hours=1)), Ps())
+        _sample(ListedPanes({"%1": 5000001, "%2": 6000001}, started=NOW - timedelta(hours=1)), Ps())
     )
 
     assert (rows["old-row"].state, rows["new-row"].state) == ("gone", "running")
@@ -403,7 +406,7 @@ def test_a_tmux_that_does_not_say_when_it_started_leaves_the_pane_id_to_decide(
 ) -> None:
     _agent(project, "old-row", "%1", created=NOW - timedelta(days=3))
 
-    coder = _by_label(_sample(ListedPanes({"%1": 500}, started=None), Ps()))["old-row"]
+    coder = _by_label(_sample(ListedPanes({"%1": 5000001}, started=None), Ps()))["old-row"]
 
     assert (coder.state, coder.processes) == ("running", 4)
 
@@ -457,7 +460,7 @@ def test_spend_starts_from_the_recorded_row_and_adds_only_what_the_transcript_ga
     write(path, request(NOW + timedelta(minutes=1), "msg_2", cwd=project.root))
     _agent(project, "coder-1", "%1", session="ses-a")
 
-    coder = _by_label(_sample(ListedPanes({"%1": 500}), Ps()))["coder-1"]
+    coder = _by_label(_sample(ListedPanes({"%1": 5000001}), Ps()))["coder-1"]
 
     assert coder.tokens == 1_000_000 + 10 + 100 + 1000 + 20
     assert coder.cost_usd is not None and coder.cost_usd > 5 and coder.priced
@@ -475,7 +478,7 @@ def test_a_session_no_hook_recorded_is_read_from_its_first_line_then_only_its_ne
     _session(project, "ses-b", path)
     _agent(project, "coder-1", "%1", session="ses-b")
     _agent(project, "fresh", "%2")  # no session yet: no spend
-    server, spend = ListedPanes({"%1": 500, "%2": 600}), fleet_top.SpendReader()
+    server, spend = ListedPanes({"%1": 5000001, "%2": 6000001}), fleet_top.SpendReader()
 
     first = _by_label(_sample(server, Ps(), spend=spend))
     write(path, request(NOW + timedelta(minutes=1), "msg_3", cwd=project.root))
@@ -496,12 +499,12 @@ def test_a_spend_reader_forgets_a_session_whose_agent_ended(
     _session(project, "ses-c", path)
     row = _agent(project, "coder-1", "%1", session="ses-c")
     spend = fleet_top.SpendReader()
-    _sample(ListedPanes({"%1": 500}), Ps(), spend=spend)
+    _sample(ListedPanes({"%1": 5000001}), Ps(), spend=spend)
     assert "ses-c" in spend._seen
     with store_session() as store:
         store.upsert_fleet_agent(row.model_copy(update={"ended_at": NOW}))
 
-    _sample(ListedPanes({"%1": 500}), Ps(), spend=spend)
+    _sample(ListedPanes({"%1": 5000001}), Ps(), spend=spend)
 
     assert spend._seen == {}
 
@@ -550,7 +553,7 @@ def test_each_sort_puts_the_heaviest_first_and_an_agent_with_no_figure_last() ->
 @pytest.fixture
 def faked(monkeypatch: pytest.MonkeyPatch) -> ListedPanes:
     """``fleet top``'s own sample, over the fake ps and a fake server."""
-    server = ListedPanes({"%1": 500, "%2": 600})
+    server = ListedPanes({"%1": 5000001, "%2": 6000001})
     real = fleet_top.sample
 
     def sample(project_ids: Any = None, **kwargs: Any) -> fleet_top.TopReport:
@@ -621,7 +624,7 @@ def test_fleet_top_json_is_one_object_with_every_agent_and_the_totals(
     first = payload["agents"][0]
     assert {k: first[k] for k in ("state", "pid", "cpu_percent", "rss_kb", "processes")} == {
         "state": "running",
-        "pid": 500,
+        "pid": 5000001,
         "cpu_percent": 99.0,
         "rss_kb": 896_000,
         "processes": 4,
