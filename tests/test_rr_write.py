@@ -321,9 +321,10 @@ def test_the_rails_words_say_what_rr_answer_does(
         assert shown.exit_code == 0, shown.output
         assert f"rlx rr answer --in-reply-to {question.id} --to-version 1 " in shown.stdout
     else:
-        assert "A reply in a pane does not close it" in said
-        assert "An answer kept under it does" in said
+        assert "A reply in a pane does not close it." in said
         assert f"Close {need.seq} from a shell." in said
+        assert "You close it from a shell, by its number." in said
+        assert "An answer kept under it" not in said, "no way to keep one at F3 in this draft"
 
     team_service.add_note("Use the second host.", kind="note", to_role="design-coder")
     assert _rail_need(question) is not None, "a note leaves the question waiting"
@@ -877,3 +878,113 @@ def test_the_agent_start_pack_has_twelve_current_rules() -> None:
     assert "what was decided and where" in pack
     assert len(rr_write.SIDEKICK_START_LINES) == 6
     assert "Never answer for the person" in rr_write.SIDEKICK_START_LINES[2]
+
+
+def _a_question_on_the_rail() -> TeamEvent:
+    """A seated agent asks the kept person, on the project of this folder, which the person
+    added: one question that waits on the rail."""
+    _agent()
+    with store_session() as store:
+        store.onboard_project(team_project(Path.cwd()), explicit=True)
+    return rr_write.ask("Dev A", "Use the second host?", ends_with="answer", session_ref=ASKER)
+
+
+def _end_from_outside(monkeypatch: pytest.MonkeyPatch, question: TeamEvent, how: str) -> None:
+    """The person ends the question in another terminal: an allowed answer, or a close by its
+    number. Nothing else is written."""
+    _as(monkeypatch, person=True)
+    if how == "answer":
+        rr_write.answer(in_reply_to=question.id, to_version=1, text="Use the second host.")
+    else:
+        pending.close_waiting(str(question.seq))
+
+
+@pytest.mark.parametrize("how", ["answer", "close"])
+@pytest.mark.parametrize("door", ["f3", "shell"])
+def test_the_rails_bar_says_at_its_next_read_that_a_question_ended(
+    monkeypatch: pytest.MonkeyPatch, door: str, how: str
+) -> None:
+    """An open rail, in rlx (F3) or at the shell (rlx rr): a question waits; the person ends it
+    from another terminal. At the next read the numbers change at once and the bar says that
+    something came; the list waits for n, as the rail's rule is; after n the question is gone
+    and the bar is quiet."""
+    from typing import Any
+
+    from aisquare.cli.rr import shell_ways
+    from aisquare.cli.ui.rr import RailApp, RailScreen
+    from aisquare.core import experimental
+    from tests.test_ui_rr import _cols, _plain, _read, _run, _until
+    from tests.test_ui_rr_f3 import _fleet
+
+    question = _a_question_on_the_rail()
+    monkeypatch.setenv(experimental.RR_ENV, "1")
+
+    async def look(pilot: Any) -> None:
+        if door == "f3":
+            await pilot.press("f3")
+            await _until(pilot, lambda: isinstance(pilot.app.screen, RailScreen))
+            await _until(pilot, lambda: pilot.app.screen.model.read_at is not None)
+        await pilot.pause()
+        before = _plain(pilot.app)
+        assert "◆1 for you" in before[0]
+        assert any("Use the second host?" in row for row in _cols(before, 1))
+        _end_from_outside(monkeypatch, question, how)
+        await _read(pilot)
+        rows = _plain(pilot.app)
+        assert "◆0 for you" in rows[0], "the numbers at once"
+        bar = " 1 ended  n " if how == "answer" else " 1 new · 1 ended  n "
+        assert bar in _cols(rows, 1)[2], "the bar says what came and what ended"
+        assert any("Use the second host?" in row for row in _cols(rows, 1)), "it waits for n"
+        await pilot.press("n")
+        await pilot.pause()
+        rows = _plain(pilot.app)
+        assert not any("Use the second host?" in row for row in _cols(rows, 1)[:6])
+        assert any("Nothing waits for you here." in row for row in _cols(rows, 1))
+        assert "new" not in _cols(rows, 1)[2] and "ended" not in _cols(rows, 1)[2], "quiet"
+
+    if door == "f3":
+        _run((100, 30), look, _fleet)
+    else:
+        _run((100, 30), look, lambda: RailApp(ways=shell_ways()))
+
+
+def test_a_close_by_number_is_news_by_the_rule_not_by_its_note_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from aisquare.cli.ui.rr import read_frame
+    from aisquare.services.rr_local import LocalRailSource
+
+    question = _a_question_on_the_rail()
+    source = LocalRailSource()
+    studio = source.studios()[0].id
+    whole = source.changes(studio, None)
+    _end_from_outside(monkeypatch, question, "close")
+    news = source.changes(studio, (whole.store, whole.seq))
+    assert question.id in news.removed
+    frame = read_frame(source, studio, whole.seq)
+    assert (frame.new, frame.ended) == (news.lines, 1), "what ended is counted by the rule"
+
+
+def test_the_bar_is_quiet_after_n_when_another_studio_moved_in_the_same_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What ended is news for its own studio up to that studio's position, not up to the
+    newest line of any studio: else the bar would say '1 new' after n, for ever."""
+    from aisquare.cli.ui.rr import RailModel, read_frame
+    from aisquare.services.rr_local import LocalRailSource
+    from tests.rr_scenes import line, project
+
+    question = _a_question_on_the_rail()
+    billing = project("billing")
+    source = LocalRailSource()
+    model = RailModel()
+    model.take(read_frame(source, None, None, folder=str(Path.cwd())))
+    shop = model.open_id
+    assert shop == question.project_id
+    _end_from_outside(monkeypatch, question, "answer")
+    line(billing, "A line in billing")
+    model.take(read_frame(source, model.open_id, model.since))
+    assert (model.new, model.ended) == (0, 1), "the bar says that one ended"
+    model.let_in()
+    model.take(read_frame(source, model.open_id, model.since))
+    assert (model.new, model.ended) == (0, 0), "after n the bar is quiet"

@@ -558,9 +558,8 @@ def test_the_f3_door_names_no_command() -> None:
     for words in (
         "To answer: type it in design-coder's pane, here in rlx.",
         "A reply in a pane does not close it.",
-        "An answer kept under it does.",
         "dialogs: in their panes",
-        "you close it, from a shell, by its number.",
+        "You close it from a shell, by its number.",
     ):
         assert words in said
     assert "terminal" not in said, "one word for one thing: pane"

@@ -264,8 +264,9 @@ class LocalRailSource:
                 self._waiting[item.id] = item
         for ended in read.ended:
             gone = self._waiting.pop(ended, None)
-            if gone is not None:
-                self._ended[ended] = (gone.project, read.seq)
+            if gone is not None:  # news up to its own studio's position, not any studio's
+                board = self._boards.get(gone.project)
+                self._ended[ended] = (gone.project, board.latest if board else read.seq)
         self._waiting_seq = read.seq
         self._waiting_version += 1
 
