@@ -441,6 +441,31 @@ def test_the_same_open_question_is_stored_once() -> None:
     assert _events() == [first]
 
 
+@pytest.mark.parametrize("ended_by", ["a replacement", "a close by number", "an answer"])
+def test_a_question_that_waits_no_more_is_asked_again(
+    monkeypatch: pytest.MonkeyPatch, ended_by: str
+) -> None:
+    """The same asker's same words are one question only while the first still waits, by rlx
+    pending's one rule: a question that a replacement, a close or an answer ended is no
+    duplicate, and asking it again asks it again."""
+    first = _question()
+    if ended_by == "a replacement":
+        rr_write.ask(
+            "Dev A", "Use the third host?", ends_with="answer", replaces=first.id, session_ref=ASKER
+        )
+    else:
+        _as(monkeypatch, person=True)
+        if ended_by == "a close by number":
+            pending.close_waiting(str(first.seq))
+        else:
+            rr_write.answer(in_reply_to=first.id, to_version=1, text="Use it.")
+    assert not _waits(first)
+    _as(monkeypatch, person=False)  # the same asker, of the same kind, asks the same words
+    again = rr_write.ask("Dev A", "Use the second host?", ends_with="answer", session_ref=ASKER)
+    assert again.id != first.id, "asked again, not handed back as a duplicate"
+    assert _waits(again)
+
+
 def test_ask_requires_an_end() -> None:
     _agent()
     with pytest.raises(rr_write.WriteRefused) as caught:
@@ -554,16 +579,18 @@ def test_a_persons_done_does_not_replace_an_agents_result() -> None:
     assert person_result.session_id is None
 
 
-def test_cli_not_added_is_one_repair_and_exit_two(
+def test_cli_not_added_is_one_repair_and_leaves_with_one_as_rlx_note_does(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A refusal of the writer's own leaves with 1, as rlx note and rlx pending do; 2 is
+    click's own, for a command line that its parser refused (the whole-tree sweep reads it so)."""
     monkeypatch.setattr(project_service, "capture_on", lambda: False)
     app = typer.Typer()
     group = typer.Typer()
     rr_cli.register(group)
     app.add_typer(group, name="rr")
     result = runner.invoke(app, ["rr", "done", "The guide is live."])
-    assert result.exit_code == 2
+    assert result.exit_code == 1
     assert "project onboard" in result.output
     assert "Traceback" not in result.output
 
@@ -842,6 +869,51 @@ def test_pending_show_names_an_agents_terminal_only_where_an_agent_asked(
     assert "To answer: in its agent's terminal" in shown.stdout
 
 
+_REFUSED_INPUT = {
+    "ask": ["rr", "ask", "Nobody Known", "Use the second host?", "--ends-with", "answer"],
+    "answer": ["rr", "answer", " ", "--in-reply-to", "evt_none", "--to-version", "1"],
+    "note": ["rr", "note", "Dev A may like the new guide."],
+    "done": ["rr", "done", "One line that is longer than eighty letters " + "and longer " * 5],
+}
+"""The writer's own refusal of each command, before any board is read."""
+
+_IN_A_FOLDER_NOT_ADDED = {
+    "ask": ["rr", "ask", "team", "Use the second host?", "--ends-with", "answer"],
+    "answer": ["rr", "answer", "Use it.", "--in-reply-to", "evt_none", "--to-version", "1"],
+    "note": ["rr", "note", "The yard is swept."],
+    "done": ["rr", "done", "The guide is live."],
+}
+"""A write that is right, in a folder that rlx has not added."""
+
+
+@pytest.mark.parametrize("command", ["ask", "answer", "note", "done"])
+@pytest.mark.parametrize("refused", ["input", "folder"])
+def test_every_refusal_of_the_writer_leaves_with_one(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, command: str, refused: str
+) -> None:
+    """Each of the eight places where the writer refuses leaves with 1, as rlx note and rlx
+    pending do; 2 is the parser's alone, and the whole-tree sweep reads it so."""
+    argv = list((_REFUSED_INPUT if refused == "input" else _IN_A_FOLDER_NOT_ADDED)[command])
+    if command == "answer" and refused == "folder":  # an answer reaches the write only for a
+        _agent()  # real question that it may answer; the folder is refused at the write
+        asked = rr_write.ask(
+            "team", "Use the second host?", ends_with="answer", agent_may=True, session_ref=ASKER
+        )
+        argv[argv.index("evt_none")] = asked.id
+    before = _events()
+    monkeypatch.setattr(project_service, "capture_on", lambda: False)
+    app = typer.Typer()
+    group = typer.Typer()
+    rr_cli.register(group)
+    app.add_typer(group, name="rr")
+    result = runner.invoke(app, argv)
+    assert result.exit_code == 1, result.output
+    assert "Traceback" not in result.output
+    if refused == "folder":
+        assert "project onboard" in result.output
+    assert _events() == before, "nothing is written"
+
+
 def test_cli_refusals_write_nothing(runner: CliRunner) -> None:
     question = _question()
     app = typer.Typer()
@@ -849,14 +921,16 @@ def test_cli_refusals_write_nothing(runner: CliRunner) -> None:
     rr_cli.register(group)
     app.add_typer(group, name="rr")
     missing_who = runner.invoke(app, ["rr", "ask", "May #42 go out?", "--ends-with", "answer"])
-    assert missing_who.exit_code != 0
+    assert missing_who.exit_code == 1, "the writer's refusal, as rlx note's"
     assert "Name a person or `team`" in missing_who.output
     missing_end = runner.invoke(app, ["rr", "ask", "Dev A", "May #42 go out?"])
-    assert missing_end.exit_code != 0
+    assert missing_end.exit_code == 1
     assert "--ends-with" in missing_end.output
     named = runner.invoke(app, ["rr", "note", "Dev A may like the new guide."])
-    assert named.exit_code != 0
+    assert named.exit_code == 1
     assert "--fyi" in named.output
+    unparsed = runner.invoke(app, ["rr", "answer", "Use it.", "--in-reply-to", question.id])
+    assert unparsed.exit_code == 2, "click's own: its parser refused the line"
     assert _events() == [question]
 
 

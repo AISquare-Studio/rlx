@@ -123,9 +123,9 @@ def register(app: typer.Typer) -> None:
                 session_ref=as_session,
             )
         except rr_write.WriteRefused as exc:
-            fail(str(exc), error=exc.code, exit_code=2)
+            fail(str(exc), error=exc.code)
         except project_service.NotAdded as exc:
-            fail(str(exc), error="not_added", exit_code=2)
+            fail(str(exc), error="not_added")
         _said(event)
 
     @app.command("answer")
@@ -151,9 +151,9 @@ def register(app: typer.Typer) -> None:
                 session_ref=as_session,
             )
         except rr_write.WriteRefused as exc:
-            fail(str(exc), error=exc.code, exit_code=2)
+            fail(str(exc), error=exc.code)
         except project_service.NotAdded as exc:
-            fail(str(exc), error="not_added", exit_code=2)
+            fail(str(exc), error="not_added")
         _said(event)
 
     @app.command("note")
@@ -168,9 +168,9 @@ def register(app: typer.Typer) -> None:
         try:
             event = rr_write.note(text, fyi=fyi, session_ref=as_session)
         except rr_write.WriteRefused as exc:
-            fail(str(exc), error=exc.code, exit_code=2)
+            fail(str(exc), error=exc.code)
         except project_service.NotAdded as exc:
-            fail(str(exc), error="not_added", exit_code=2)
+            fail(str(exc), error="not_added")
         _said(event)
 
     @app.command("done")
@@ -182,7 +182,7 @@ def register(app: typer.Typer) -> None:
         try:
             event = rr_write.done(text, session_ref=as_session)
         except rr_write.WriteRefused as exc:
-            fail(str(exc), error=exc.code, exit_code=2)
+            fail(str(exc), error=exc.code)
         except project_service.NotAdded as exc:
-            fail(str(exc), error="not_added", exit_code=2)
+            fail(str(exc), error="not_added")
         _said(event)

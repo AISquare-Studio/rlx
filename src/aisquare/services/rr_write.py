@@ -120,6 +120,16 @@ def _writer_kind() -> str | None:
     return None if pending.a_person_runs_this() else _AGENT
 
 
+def _still_waits(question: TeamEvent) -> bool:
+    """Whether ``question`` still waits, by rlx pending's one rule (:func:`pending.find_waiting`):
+    an answer, a close by number or a newer question that replaced it ended it."""
+    try:
+        pending.find_waiting(str(question.seq))
+    except pending.NotWaiting:
+        return False
+    return True
+
+
 def _same_writer(event: TeamEvent, session_id: str | None, kind: str | None) -> bool:
     """Whether ``event`` is this writer's own line: the same session and the same kind of
     writer, so that an agent with no session never takes the person's line for its own."""
@@ -188,23 +198,17 @@ def ask(
         project_id = _board_id(writer, cwd)
         session_id = writer.id if writer is not None else None
         questions = store.filtered_events(project_id, kind="question", limit=100_000)
-        answers = store.filtered_events(project_id, kind="answer", limit=100_000)
-        answered = {
-            answer.meta["reply_to"]
-            for answer in answers
-            if answer.meta is not None
-            and answer.meta.get("status") == "ok"
-            and answer.meta.get("reply_to") is not None
-        }
-        for question in questions:
-            if (
-                question.text == text
-                and question.to_role == audience
-                and _same_writer(question, session_id, kind)
-                and question.id not in answered
-                and not (question.meta or {}).get("over")
-            ):
-                return question
+        same = [
+            question
+            for question in questions
+            if question.text == text
+            and question.to_role == audience
+            and _same_writer(question, session_id, kind)
+            and not (question.meta or {}).get("over")
+        ]
+    for question in same:  # the same question only while it still waits, by pending's rule
+        if _still_waits(question):
+            return question
     return team_service.add_note(
         text,
         session_ref=session_ref,
