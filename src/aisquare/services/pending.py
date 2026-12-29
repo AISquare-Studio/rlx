@@ -368,9 +368,42 @@ def in_agent_session() -> bool:
 
 def a_person_runs_this() -> bool:
     """Whether a person runs this command: a terminal both ways, and no agent's mark. The one
-    rule for every write that only a person may make: ``rlx pending close``, ``mine`` and
-    ``iam``, and an answer that only a person may give."""
+    rule for every act that only a person may do: ``rlx pending close``, ``mine`` and
+    ``iam``, and an answer that only a person may give. Who WROTE a line is
+    :func:`a_persons_line`'s, which asks less."""
     return in_a_terminal() and not in_agent_session()
+
+
+def reads_a_terminal() -> bool:
+    """Whether this command reads its input from a terminal (stdin): the one seam for the
+    input side of who wrote a line (:func:`a_persons_line`). The strict test of an act reads
+    the terminal on its own (:func:`in_a_terminal`)."""
+    try:
+        return sys.stdin is not None and sys.stdin.isatty()
+    except (AttributeError, ValueError):  # a closed or detached stdin
+        return False
+
+
+def a_persons_line() -> bool:
+    """Whether a line that this command writes is the person's (the owner's pick): its command
+    reads from a terminal and carries no agent's mark, whatever happens to its output. The
+    kind of writer of a line only; the acts keep :func:`a_person_runs_this`."""
+    return reads_a_terminal() and not in_agent_session()
+
+
+KEPT_AS_AN_AGENTS = (
+    "kept as an agent's line: the input of this command came from a pipe, a file or a "
+    "script, not from a terminal. To keep a line as yours, run the command with nothing sent "
+    "into it."
+)
+"""What the person reads on the error stream when a write is kept as an agent's line only
+because its command read from no terminal (:func:`no_terminal_made_it_an_agents`)."""
+
+
+def no_terminal_made_it_an_agents() -> bool:
+    """Whether a line that this command writes is an agent's only because of its input side:
+    no terminal there, and no agent's mark (a mark is the agent's own, and says nothing)."""
+    return not reads_a_terminal() and not in_agent_session()
 
 
 NO_NAME = "an agent"

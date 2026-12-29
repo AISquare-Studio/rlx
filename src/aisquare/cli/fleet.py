@@ -28,7 +28,7 @@ import typer
 from rich.console import Console
 from rich.text import Text
 
-from aisquare.cli.common import USAGE_ERROR, fail, refuse_conflicting_scope
+from aisquare.cli.common import USAGE_ERROR, fail, refuse_conflicting_scope, say_kept_as_an_agents
 from aisquare.cli.native_args import NativeForwardingCommand, PassthroughCommand
 from aisquare.core import harness
 from aisquare.core import program as prog
@@ -785,15 +785,17 @@ def tell(
     as_session: SessionRef = None,
 ) -> None:
     """Type a message into a waiting agent; a busy one gets it as a board note."""
-    from aisquare.services import pending  # the one test for the mark, read here only
+    from aisquare.services import pending  # the one test of who wrote it, read here only
 
     target = _project(project)
     try:
         result = fleet_service.tell(
-            target, label, text, sender=as_session, agent_mark=pending.in_agent_session()
+            target, label, text, sender=as_session, agent_mark=not pending.a_persons_line()
         )
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
+    if result.typed == "no":  # filed as a board note: a line that someone wrote
+        say_kept_as_an_agents()
     if get_state().json_output:
         # `typed` tells "may still arrive" (`maybe`) from "not typed" (`no`), which `delivered`
         # alone reads the same: a caller retrying on `false` typed it twice (review of #259,

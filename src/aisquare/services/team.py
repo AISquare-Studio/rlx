@@ -2870,9 +2870,10 @@ def add_note(
     session still says who filed the note, and no longer where; ``_board_of`` as in
     :func:`set_signal`. ``meta`` adds caller-owned details to the event without changing
     the delivery stamp. ``actor`` records who caused the event when it was not the session's
-    own act. ``agent_mark``: the command that the writer typed carries an agent's mark
-    (``pending.in_agent_session``); with it and no session, the line is the agent's
-    (``actor="agent"``), never read as the person's. A seated line stays as it is.
+    own act. ``agent_mark``: the command that the writer typed is not the person's
+    (``not pending.a_persons_line()``: an agent's mark, or no terminal on its input); with it
+    and no session, the line is the agent's (``actor="agent"``), never read as the person's.
+    A seated line stays as it is.
     """
     _require_enabled()
     _DELIVERY.set(None)

@@ -13551,9 +13551,10 @@ def tell(
 ) -> TellResult:
     """Type ``text`` into a WAITING agent; otherwise file it as a board note to it.
 
-    ``agent_mark``: the command that the writer typed carries an agent's mark
-    (``pending.in_agent_session``); only ``fleet tell``'s command line sets it, so that a
-    board note it files with no session is the agent's (``team.add_note``). The phone, rlx ui
+    ``agent_mark``: the command that the writer typed is not the person's
+    (``not pending.a_persons_line()``: an agent's mark, or no terminal on its input); only
+    ``fleet tell``'s command line sets it, so that a board note it files with no session is
+    the agent's (``team.add_note``). The phone, rlx ui
     and the captain call this too, from processes whose mark is not the writer's: they leave it.
 
     Typing into a working agent would interleave with its turn; into one that

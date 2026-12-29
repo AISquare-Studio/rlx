@@ -1362,6 +1362,18 @@ def expected_config_write_errors() -> Iterator[None]:
         )
 
 
+def say_kept_as_an_agents() -> None:
+    """On the error stream, when a line that this command wrote is kept as an agent's only
+    because the command read its input from no terminal and carries no agent's mark: the
+    person sees why, beside the receipt (``pending.KEPT_AS_AN_AGENTS``). ``--quiet`` takes it
+    away; stdout, and ``--json`` there, stay as they are."""
+    from aisquare.services import pending  # lazy: most commands write no line
+
+    if get_state().quiet or not pending.no_terminal_made_it_an_agents():
+        return
+    stderr_console().print(pending.KEPT_AS_AN_AGENTS, markup=False, highlight=False)
+
+
 def fail(
     message: str,
     *,
