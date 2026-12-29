@@ -12845,6 +12845,7 @@ def _parked_rows(store: ContextStore, agents: Sequence[FleetAgent]) -> dict[str,
 def _statuses(
     listing: _Listing,
     *,
+    read_only: bool = False,
     live_only: bool = True,
     config: FleetSettings | None = None,
     tick: _Tick | None = None,
@@ -12885,7 +12886,7 @@ def _statuses(
     views = _observe_sockets(placements, running, tick=tick)
     ended = {
         row.id: resolve_place(row, records[row.id], config)  # the store's row again (r6, 8)
-        for row in _end_dead_rows(placements, views, best_effort=True)
+        for row in (() if read_only else _end_dead_rows(placements, views, best_effort=True))
     }
     if ended:
         placements = [ended.get(placement.row.id, placement) for placement in placements]
@@ -12907,9 +12908,10 @@ def _statuses(
     # where its hooks register it. Its state, its limit and the task it claimed are that
     # session's; without it such a row read as having none (#14, tester #1306).
     sessions = {**{sid: s for sid, s in by_id.items() if s is not None}, **sessions}
-    sessions = _record_failed_turns(
-        [placement.agent for placement in placements], sessions, reached, records
-    )
+    if not read_only:
+        sessions = _record_failed_turns(
+            [placement.agent for placement in placements], sessions, reached, records
+        )
     statuses = [
         _status(
             placement,
@@ -12951,9 +12953,10 @@ def _statuses(
     statuses = _with_session_failures(statuses, listing, now, only_needed=needed)
     statuses = _with_revives(statuses, listing, now)
     statuses = _with_suspended(statuses, placements, views)
-    return _with_first_prompts(
-        _with_trust_prompts(statuses, placements, by_id), current, config, placements
-    )
+    statuses = _with_trust_prompts(statuses, placements, by_id)
+    if read_only:
+        return statuses
+    return _with_first_prompts(statuses, current, config, placements)
 
 
 def _with_revives(
@@ -13152,7 +13155,7 @@ def read_listings(
     return Listings(listings, live)
 
 
-def list_agents_many(listings: Listings) -> ManyAgents:
+def list_agents_many(listings: Listings, *, read_only: bool = False) -> ManyAgents:
     """:func:`list_agents` for every project :func:`read_listings` read, with tmux asked once
     per server for all of them (:class:`_Tick`) instead of twice per project.
 
@@ -13166,7 +13169,7 @@ def list_agents_many(listings: Listings) -> ManyAgents:
     errors: dict[str, Exception] = {}
     for project_id, listing in listings.listings.items():
         try:
-            agents[project_id] = _statuses(listing, config=config, tick=tick)
+            agents[project_id] = _statuses(listing, config=config, tick=tick, read_only=read_only)
         except Exception as exc:  # one project's failure is that project's: said, not raised
             errors[project_id] = exc
     return ManyAgents(agents, errors)

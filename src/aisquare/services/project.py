@@ -5,13 +5,13 @@ from __future__ import annotations
 import os
 import shutil
 import stat
-from collections.abc import Callable, Collection, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-from aisquare.core import paths
+from aisquare.core import locking, paths
 from aisquare.core import program as prog
 from aisquare.core.config import ProjectsSettings, load_config
 from aisquare.core.entries import new_entry
@@ -458,6 +458,14 @@ def forget(ref: str, *, purge: bool = False) -> ProjectForgetReport:
     return forget_project(resolve(ref), purge=purge)
 
 
+@contextmanager
+def glance_target() -> Iterator[Path]:
+    directory = paths.run_dir()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with locking.holding(directory / "glance.lock", wait_s=5, mode=0o600):
+        yield directory / "glance.json"
+
+
 def forget_project(project: ProjectInfo, *, purge: bool = False) -> ProjectForgetReport:
     """:func:`forget` of a project its caller resolved: the remote's ``project/remove``
     reads its ``ref`` without the server's working directory, which :func:`resolve` would
@@ -470,11 +478,12 @@ def forget_project(project: ProjectInfo, *, purge: bool = False) -> ProjectForge
     came back on it with nothing to say why (review of #259, round 32, 3/9). Not added,
     with ``[projects] capture`` off, the board refuses every write of theirs. Both
     refusals are :func:`_busy`'s, which :func:`prune` asks too."""
-    with store_session() as store:
+    with glance_target() as target, store_session() as store:
         busy = _busy(store, project)
         if busy is not None:
             raise busy
         was_pinned = pinned_project_id() == project.id
+        target.unlink(missing_ok=True)
         removed = store.purge_project(project.id) if purge else {}
         if not purge:
             store.forget_project(project.id)
@@ -842,7 +851,7 @@ def prune(
     dropped: list[str] = []
     kept: list[PruneCandidate] = []
     ran: dict[str, PruneCandidate] = {}
-    with store_session() as store:
+    with glance_target() as target, store_session() as store:
         pinned_id = pinned_project_id()
         rootless: set[str] = set()
         why = _why_stale(
@@ -883,6 +892,8 @@ def prune(
             if held.held:
                 kept.append(held)
                 continue
+            if not dropped:
+                target.unlink(missing_ok=True)
             if purge:
                 store.purge_project(project_id)
             else:

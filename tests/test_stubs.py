@@ -75,6 +75,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     *(
         ("fleet", command)
         for command in (
+            "glance",
             "spawn",
             "ls",
             "status",

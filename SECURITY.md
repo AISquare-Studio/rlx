@@ -28,6 +28,8 @@ setting it comes from.
 
 **Stored** under `~/.aisquare/`, or `$AISQUARE_HOME` if set:
 
+- `fleet glance --write` replaces `run/glance.json` with an owner-only snapshot of project names, tasks, agent progress, waiting items and recorded usage. Forgetting or pruning a project clears the snapshot.
+
 - `context.db` holds your memory entries, the board, and every prompt you
   submit, verbatim. Claude Code's `UserPromptSubmit` hook captures them.
   It also holds the board's work briefs (`rlx brief`): their text, and for

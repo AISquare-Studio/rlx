@@ -517,6 +517,21 @@ def manager_policy(
         )
 
 
+@app.command("glance")
+def glance(
+    write: Annotated[
+        bool, typer.Option("--write", help="Replace the local glance snapshot.")
+    ] = False,
+) -> None:
+    """Show tasks, agents, waiting items and recorded usage across projects as JSON."""
+    from aisquare.services import glance as view
+
+    try:
+        typer.echo(view.document(write=write))
+    except OSError as exc:
+        fail(str(exc), error="glance_failed")
+
+
 @app.command("ls")
 def ls(
     project: ProjectRef = None,
