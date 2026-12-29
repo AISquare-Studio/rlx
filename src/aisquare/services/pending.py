@@ -312,7 +312,7 @@ def _replaces(newer: TeamEvent, older: TeamEvent) -> bool:
     return _replaced(newer) == older.id and newer.session_id == older.session_id
 
 
-def _answers(newer: TeamEvent, older: TeamEvent) -> bool:
+def ends_its_question(newer: TeamEvent, older: TeamEvent) -> bool:
     """Whether an allowed answer ends its question: status ok, and its writer may answer it."""
     meta = newer.meta or {}
     if newer.kind != "answer" or meta.get("reply_to") != older.id or meta.get("status") != "ok":
@@ -626,7 +626,7 @@ def list_local_waiting(
             older = by_id.get(answer_ref) if isinstance(answer_ref, str) else None
             if older is None and isinstance(answer_ref, str):
                 older = store.get_event(answer_ref)
-            if older is not None and _answers(line, older):
+            if older is not None and ends_its_question(line, older):
                 answered.add(older.id)
         closed |= answered
         candidates = [line for line in lines if _mark(line) is None]
@@ -716,7 +716,7 @@ def find_waiting(
         if any(_replaces(line, event) for line in newer):
             raise NotWaiting(f"{wanted} waits no more: a newer question replaces it")
         answers = store.lines_after(event.seq, ("answer",), meta_like='%"reply_to"%')
-        if any(_answers(line, event) for line in answers):
+        if any(ends_its_question(line, event) for line in answers):
             raise NotWaiting(f"{wanted} is answered already")
         first_open, _ = _first_open(store, now, first_look=False)
         person = _names(store.get_meta(PERSON_KEY) or None)

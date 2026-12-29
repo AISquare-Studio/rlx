@@ -20,20 +20,43 @@ SessionRef = Annotated[
 ]
 
 
+_FIRST_WORDS = 60
+"""How much of a line a receipt shows, as ``rlx pending`` shows a line it closed."""
+
+_ANSWER_TAILS = {
+    "already": "it had an answer already",
+    "question_changed": "the question changed after you read it: it still waits",
+    "stopped": "the question is over",
+}
+
+
+def _first_words(text: str) -> str:
+    words = " ".join(text.split())
+    return words if len(words) <= _FIRST_WORDS else words[: _FIRST_WORDS - 1].rstrip() + "…"
+
+
 def _said(event: TeamEvent) -> None:
+    """What happened, in words first, and the id after it; ``--json`` prints the event."""
     if get_state().json_output:
         typer.echo(json.dumps(event.model_dump(mode="json")))
         return
+    meta = event.meta or {}
     if event.kind == "question":
-        version = (event.meta or {}).get("version", 1)
-        message = f"question {event.id} · version {version} · for {event.to_role}"
+        to = "the team" if (event.to_role or "").lower() == "team" else event.to_role
+        said = (
+            f"question kept for {to}: {_first_words(event.text)} · version {meta.get('version', 1)}"
+        )
     elif event.kind == "answer":
-        message = f"answer {event.id} · question {(event.meta or {}).get('reply_to')}"
+        question, ends = rr_write.answered_question(event)
+        under = _first_words(question.text) if question is not None else meta.get("reply_to")
+        status = str(meta.get("status", ""))
+        tail = "it waits no more" if ends else _ANSWER_TAILS.get(status, "it still waits")
+        said = f"answer kept under: {under} · {tail}"
     elif event.kind == "result":
-        message = f"done {event.id} · {event.text}"
+        said = f"done kept: {_first_words(event.text)}"
     else:
-        message = f"{event.kind} {event.id} · {event.text}"
-    stdout_console().print(message, markup=False, highlight=False)
+        said = f"{event.kind} kept: {_first_words(event.text)}"
+    stdout_console().print(f"✓ {said} · {event.id}", markup=False, highlight=False)
 
 
 def register(app: typer.Typer) -> None:

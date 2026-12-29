@@ -259,6 +259,19 @@ def answer(
     )
 
 
+def answered_question(answer_event: TeamEvent) -> tuple[TeamEvent | None, bool]:
+    """The question an answer is kept under, and whether the answer ends it: by the one rule
+    that rlx pending and the rail read it with (:func:`pending.ends_its_question`)."""
+    ref = (answer_event.meta or {}).get("reply_to")
+    if not isinstance(ref, str):
+        return None, False
+    with store_session() as store:
+        question = store.find_event_by_id(ref)
+    if question is None:
+        return None, False
+    return question, pending.ends_its_question(answer_event, question)
+
+
 def note(
     text: str,
     *,

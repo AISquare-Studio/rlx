@@ -521,6 +521,56 @@ def test_cli_parses_ask_answer_and_done(runner: CliRunner, monkeypatch: pytest.M
     assert json.loads(noted.output)["meta"]["fyi"] is True
 
 
+def _words_then_id(said: str, words: str, event_id: str) -> None:
+    """One line: what happened in words, the first words of the line it names, the id after."""
+    assert said.count("\n") == 1, said
+    assert said.startswith(f"✓ {words}"), said
+    assert said.index(words) < said.index(event_id), said
+
+
+def test_a_persons_screens_say_what_happened_in_words_first(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pending, "in_a_terminal", lambda: True)
+    monkeypatch.setattr(pending, "in_agent_session", lambda: False)
+    _agent()
+    get_state().json_output = False
+    app = typer.Typer()
+    group = typer.Typer()
+    rr_cli.register(group)
+    app.add_typer(group, name="rr")
+
+    asked = runner.invoke(
+        app, ["rr", "ask", "Dev A", "Use the second host?", "--ends-with", "answer", "--as", ASKER]
+    )
+    assert asked.exit_code == 0, asked.output
+    question = next(event for event in _events() if event.kind == "question")
+    _words_then_id(asked.output, "question kept for Dev A: Use the second host?", question.id)
+    assert "version 1" in asked.output
+
+    answer_words = ["rr", "answer", "--in-reply-to", question.id, "--to-version", "1"]
+    answered = runner.invoke(app, [*answer_words, "Use the second host."])
+    assert answered.exit_code == 0, answered.output
+    first = next(event for event in _events() if event.kind == "answer")
+    _words_then_id(answered.output, "answer kept under: Use the second host?", first.id)
+    assert "it waits no more" in answered.output
+
+    again = runner.invoke(app, [*answer_words, "Use the first host."])
+    assert again.exit_code == 0, again.output
+    assert "it had an answer already" in again.output
+    assert "it waits no more" not in again.output
+
+    done = runner.invoke(app, ["rr", "done", "The second host passed its checks.", "--as", ASKER])
+    assert done.exit_code == 0, done.output
+    result = next(event for event in _events() if event.kind == "result")
+    _words_then_id(done.output, "done kept: The second host passed its checks.", result.id)
+
+    noted = runner.invoke(app, ["rr", "note", "Dev A may like the new guide.", "--fyi"])
+    assert noted.exit_code == 0, noted.output
+    note = next(event for event in _events() if (event.meta or {}).get("fyi"))
+    _words_then_id(noted.output, "note kept: Dev A may like the new guide.", note.id)
+
+
 def test_cli_refusals_write_nothing(runner: CliRunner) -> None:
     question = _question()
     app = typer.Typer()
