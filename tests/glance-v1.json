@@ -1,0 +1,8 @@
+{
+  "schema": 1, "at": 1800000000, "writer": "fleet glance",
+  "projects": [{"project":"prj_demo","name":"calm-heron","active":true}],
+  "tasks": [{"project":"prj_demo","number":65,"title":"Fleet glance","title_say":"Fleet glance","status":"doing","stage":"build","holder":{"label":"builder"},"status_since":1799999800}],
+  "agents": [{"project":"prj_demo","label":"builder","role":"coder","state":"working","state_since":1799999900,"task":{"number":65,"since":1799999800},"stage":"build","now":{"text":"Reading history","say":"Reading history"},"last_note":{"text":"Reading history","at":1799999950},"account":1,"usage_left_pct":75,"resets_at":1800000900}],
+  "todo": [{"project":"prj_demo","id":"example","kind":"review","group":"not_sure","who":"builder","what":"Ready for your review","since":1799999990,"task":65}],
+  "usage": {"percent_left":75,"week_percent_left":90,"accounts":[{"account":1,"percent_left":75,"limited":false,"resets_at":1800000900}]}
+}

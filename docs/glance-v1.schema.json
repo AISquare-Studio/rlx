@@ -1,0 +1,365 @@
+{
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "at": {
+      "type": "number"
+    },
+    "writer": {
+      "type": "string"
+    },
+    "projects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "project",
+          "name",
+          "active"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "number": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "title_say": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "stage": {
+            "enum": [
+              null,
+              "plan",
+              "challenge",
+              "build",
+              "test",
+              "review",
+              "fix"
+            ]
+          },
+          "holder": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "additionalProperties": false
+          },
+          "status_since": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "number",
+          "title",
+          "title_say",
+          "status",
+          "stage",
+          "holder",
+          "status_since"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "state_since": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "task": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "number": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "since": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "number",
+              "since"
+            ],
+            "additionalProperties": false
+          },
+          "stage": {
+            "enum": [
+              null,
+              "plan",
+              "challenge",
+              "build",
+              "test",
+              "review",
+              "fix"
+            ]
+          },
+          "now": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "say": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "say"
+            ],
+            "additionalProperties": false
+          },
+          "last_note": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "at": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "account": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "usage_left_pct": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "resets_at": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "label",
+          "role",
+          "state",
+          "state_since",
+          "task",
+          "stage",
+          "now",
+          "last_note",
+          "account",
+          "usage_left_pct",
+          "resets_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "todo": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string"
+          },
+          "who": {
+            "type": "string"
+          },
+          "what": {
+            "type": "string"
+          },
+          "since": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "task": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "id",
+          "kind",
+          "group",
+          "who",
+          "what",
+          "since",
+          "task"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "percent_left": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "week_percent_left": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "account": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "percent_left": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "limited": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "resets_at": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "account",
+              "percent_left",
+              "limited",
+              "resets_at"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "percent_left",
+        "week_percent_left",
+        "accounts"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schema",
+    "at",
+    "writer",
+    "projects",
+    "tasks",
+    "agents",
+    "todo",
+    "usage"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}
