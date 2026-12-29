@@ -203,7 +203,7 @@ _BUSY_ONCE_STAND_IN = r"""
 import pathlib, sys, threading
 from dataclasses import replace
 from aisquare.core import instances
-instances.attached_kind = lambda env=None: "native"
+instances.attached_kind = lambda env=None: sys.argv[2]  # its first beat keeps the kind it has
 instances.POLL_SECONDS = instances.SERVICE_POLL_SECONDS = 0.02
 _read, _refused = pathlib.Path.read_text, []
 def _busy(self, *args, **kwargs):
