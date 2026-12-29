@@ -60,6 +60,7 @@ def _line(
     ago: timedelta = 5 * MINUTE,
     session: str | None = None,
     meta: dict[str, object] | None = None,
+    actor: str | None = None,
 ) -> TeamEvent:
     with store_session() as store:
         return store.add_team_event(
@@ -72,6 +73,7 @@ def _line(
                 to_role=to,
                 created_at=NOW - ago,
                 meta=meta,
+                actor=actor,
             )
         )
 
@@ -571,6 +573,80 @@ def test_a_line_to_an_agent_that_replaces_a_question_ends_it(
         shop, "Settled: the size table goes.", kind="note", to="coder-2", meta={"replaces": old.id}
     )
     assert _read(dialogs).items == (), "the replacing line is an agent's, and it ends the question"
+
+
+def test_an_ok_answer_ends_its_question_and_since_reports_it(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    asked = _line(shop, "Use the second host?", to="owner")
+    _line(
+        shop,
+        "Use the second host.",
+        kind="answer",
+        meta={"reply_to": asked.id, "status": "ok"},
+    )
+    assert _read(dialogs).items == ()
+    assert _read(dialogs, since=asked.seq).ended == (asked.id,)
+    with pytest.raises(pending.NotWaiting, match="answered already"):
+        pending.find_waiting(
+            str(asked.seq), sources=pending.PendingSources(dialogs=dialogs), now=NOW
+        )
+
+
+@pytest.mark.parametrize("status", ["question_changed", "stopped"])
+def test_a_stale_or_stopped_answer_does_not_end_its_question(
+    shop: ProjectInfo, dialogs: FakeDialogs, status: str
+) -> None:
+    asked = _line(shop, "Use the second host?", to="owner")
+    _line(
+        shop, "Use the second host.", kind="answer", meta={"reply_to": asked.id, "status": status}
+    )
+    assert [item.id for item in _read(dialogs).items] == [asked.id]
+
+
+def test_an_agents_ok_answer_does_not_end_an_only_you_question(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    writer = _agent(shop, "answerer")
+    asked = _line(
+        shop,
+        "Please merge draft 12: it is green.",
+        to="team",
+        session=writer,
+        meta={"agent_may": True, "only_you": True},
+    )
+    _line(
+        shop,
+        "Merge it.",
+        kind="answer",
+        session=writer,
+        meta={"reply_to": asked.id, "status": "ok"},
+    )
+    assert [item.id for item in _read(dialogs).items] == [asked.id]
+
+
+def test_a_no_session_agent_mark_does_not_close_only_you(
+    shop: ProjectInfo, dialogs: FakeDialogs
+) -> None:
+    asked = _line(
+        shop,
+        "Please merge draft 12: it is green.",
+        to="team",
+        meta={"agent_may": True, "only_you": True},
+    )
+    _line(
+        shop,
+        "Merge it.",
+        kind="answer",
+        actor="agent",
+        meta={"reply_to": asked.id, "status": "ok"},
+    )
+    assert [item.id for item in _read(dialogs).items] == [asked.id]
+
+
+def test_a_no_session_agent_mark_is_named_an_agent(shop: ProjectInfo, dialogs: FakeDialogs) -> None:
+    _line(shop, "Why is the retry red?", to="team", actor="agent")
+    assert _read(dialogs).items[0].asker == "an agent"
 
 
 def test_a_replace_counts_only_from_the_writer_of_the_line_it_names(

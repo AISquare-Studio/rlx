@@ -317,10 +317,15 @@ def show_one(ref: Ref) -> None:
     if item.source.type == "dialog":
         typer.echo(f"Answer in {item.asker}'s terminal: {prog.words('ui')}")
         return
-    if item.asker in (pending_service.NO_NAME, pending_service.NO_AGENT):
+    if item.asker == pending_service.NO_AGENT:
+        pass  # the person's own question: no agent is behind it, so no agent's terminal
+    elif item.asker == pending_service.NO_NAME:
         typer.echo(f"To answer: in its agent's terminal: {prog.words('ui')}")
     else:
         typer.echo(f'To answer: {prog.words("note")} "…" --to {item.asker}')
+    if item.kind == "question":
+        answer = ("rr", "answer", "--in-reply-to", item.id, "--to-version", str(item.words_version))
+        typer.echo(f'To answer and end it: {prog.words(*answer)} "…"')
     typer.echo(f"Answered there already? {_pending()} close {item.number}")
     if item.group == "not_sure":
         typer.echo(f"It waits for you: {_pending()} mine {item.number}")

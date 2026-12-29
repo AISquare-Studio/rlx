@@ -67,8 +67,10 @@ def shell_ways() -> Ways:
     class ShellWays(Ways):
         dialogs = f"dialogs: {word} pending"
         help_close = (
-            "Your answer does not close a question:",
-            f"{word} pending close N does.",
+            "A note does not close a question;",
+            f"an answer with {word} rr answer does",
+            f"(the whole line: {word} pending show N),",
+            f"and {word} pending close N does.",
         )
 
         def answer_row(self, need: Need) -> str:
@@ -88,6 +90,17 @@ def shell_ways() -> Ways:
                 else ()
             )
             close = f"{word} pending close {need.seq}"
-            return (*where, "Your answer does not close it. This does:", close)
+            return (
+                *where,
+                "A note does not close it.",
+                f"An answer with {word} rr answer does:",
+                f"{word} pending show {need.seq} prints it whole.",
+                f"Or close it: {close}",
+            )
 
     return ShellWays()
+
+
+from aisquare.cli import rr_write  # noqa: E402
+
+rr_write.register(app)

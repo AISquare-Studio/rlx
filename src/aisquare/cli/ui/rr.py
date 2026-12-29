@@ -6,8 +6,8 @@ then its posts by their newest line; and the time of each row. From 140 columns 
 shows the words of the marked row; narrower, Enter shows them in the list's place.
 
 **What I read stands still.** A new line changes the numbers at once, the studios' and the top
-row's, and nothing in the list: the bar at its top counts what came in (``3 new``), and ``n``
-lets it in. Another studio with news says so with ``+``.
+row's, and nothing in the list: the bar at its top counts what came in and what ended
+(``3 new · 1 ended``), and ``n`` lets it in. Another studio with news says so with ``+``.
 
 Every row is drawn here, as text, by :meth:`RailModel.draw`: each one exactly as wide as the
 window, at every size, with the marked row's ``>`` there without colour. The screen around it
@@ -64,7 +64,7 @@ HELP = (
     "Enter    the words of the marked row",
     "m        the next question for you",
     "t        the next question for the team",
-    "n        let the new lines in",
+    "n        let the new lines in, take out what ended",
     "r        read again now",
     "Esc      back",
     "",
@@ -86,8 +86,8 @@ class Ways:
     pane is in none of its numbers."""
 
     help_close: tuple[str, ...] = (
-        "Your answer does not close a question:",
-        "you close it, from a shell, by its number.",
+        "A reply in a pane does not close a question.",
+        "You close it from a shell, by its number.",
     )
 
     def answer_row(self, need: Need) -> str:
@@ -106,7 +106,7 @@ class Ways:
         where = (
             () if need.by == "you" else (f"To answer: type it in {_pane_of(need)}, here in rlx.",)
         )
-        return (*where, "Your answer does not close it.", f"Close {need.seq} from a shell.")
+        return (*where, "A reply in a pane does not close it.", f"Close {need.seq} from a shell.")
 
 
 def _pane_of(need: Need) -> str:
@@ -166,6 +166,9 @@ class RailFrame(NamedTuple):
     seq: int = 0
     """The source's newest position: a read at the same one, with as many studios read, brings
     nothing new to draw."""
+    ended: int = 0
+    """How many of the open studio's questions ended after that position: what left, which the
+    bar counts apart from what came in."""
 
 
 def start_studio(
@@ -219,13 +222,15 @@ def _read_rail_frame(
     )
     needs = source.needs()
     posts = {studio.id: source.posts(studio.id, wait=studio.id == looked) for studio in studios}
-    store, new, seq = "", 0, 0
+    store, new, ended, seq = "", 0, 0, 0
     if looked is not None:
         whole = source.changes(looked, None)
         store, seq = whole.store, whole.seq
         if since is not None:
-            new = source.changes(looked, (store, since)).lines
-    return RailFrame(studios, needs, posts, store, (open_id, since), new, datetime.now(UTC), seq)
+            changed = source.changes(looked, (store, since))
+            new, ended = changed.lines, len(changed.removed)
+    at = datetime.now(UTC)
+    return RailFrame(studios, needs, posts, store, (open_id, since), new, at, seq, ended)
 
 
 @dataclass
@@ -267,6 +272,7 @@ class RailModel:
     open_id: str | None = None
     shown: _Shown | None = None
     new: int = 0
+    ended: int = 0
     seen: dict[str, int] = field(default_factory=dict)
     mark: str | None = None
     top: int = 0
@@ -314,7 +320,7 @@ class RailModel:
                 self.shown.posts = posts  # nothing was there to read: the posts come in now
                 self._mark_first()
         if frame.asked == (self.open_id, self.since):
-            self.new = frame.new
+            self.new, self.ended = frame.new, frame.ended
 
     def failed(self, at: datetime) -> None:
         """A read failed: the rows stay, and the top row says since when."""
@@ -338,7 +344,7 @@ class RailModel:
             self.posts.get(studio.id, _NO_POSTS),
             studio.seq,
         )
-        self.new = 0
+        self.new = self.ended = 0
         self.seen[studio.id] = studio.seq
         if self.mark is not None and self.mark not in self._keys():
             self.mark = None
@@ -676,8 +682,9 @@ class RailModel:
     def _list_cells(
         self, width: int, height: int, now: datetime, wide: bool
     ) -> tuple[list[tuple[str, str]], list[str]]:
-        if self.new:
-            label = f" {self.new} new  n "
+        if self.new or self.ended:
+            said = [f"{self.new} new"] * bool(self.new) + [f"{self.ended} ended"] * bool(self.ended)
+            label = fit(f" {' · '.join(said)}  n ", width)
             left = (width - cell_len(label)) // 2
             bar = (RULE * left + label + RULE * (width - left - cell_len(label)), "bold")
         else:

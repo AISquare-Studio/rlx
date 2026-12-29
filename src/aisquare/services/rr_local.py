@@ -264,8 +264,9 @@ class LocalRailSource:
                 self._waiting[item.id] = item
         for ended in read.ended:
             gone = self._waiting.pop(ended, None)
-            if gone is not None:
-                self._ended[ended] = (gone.project, read.seq)
+            if gone is not None:  # news up to its own studio's position, not any studio's
+                board = self._boards.get(gone.project)
+                self._ended[ended] = (gone.project, board.latest if board else read.seq)
         self._waiting_seq = read.seq
         self._waiting_version += 1
 
@@ -340,7 +341,13 @@ class LocalRailSource:
         if event.kind not in LINE_KINDS:
             return
         at = event.created_at if event.created_at.tzinfo else event.created_at.replace(tzinfo=UTC)
-        by = board.authors.get(event.session_id or "", YOU) if event.session_id else YOU
+        by = (  # a session's seat first; with none, the agent's mark, else the person
+            board.authors.get(event.session_id, YOU)
+            if event.session_id
+            else NO_NAME
+            if event.actor == "agent"
+            else YOU
+        )
         line = _Line(event.seq, at, f"{by}: {one_line(event.text[:KEEP])}")
         board.version += 1
         board.line_seqs.append(event.seq)

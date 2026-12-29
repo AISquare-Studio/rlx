@@ -307,9 +307,36 @@ def _replaced(event: TeamEvent) -> str | None:
 
 def _replaces(newer: TeamEvent, older: TeamEvent) -> bool:
     """Whether ``newer`` replaces ``older``: it names it, and it has the same writer (the same
-    session; a line with no session, only one with no session). Another agent's copied id ends
+    session; a line with no session, only one with no session and the same kind of writer: an
+    agent's line with no session never replaces the person's). Another agent's copied id ends
     nothing."""
-    return _replaced(newer) == older.id and newer.session_id == older.session_id
+    if _replaced(newer) != older.id or newer.session_id != older.session_id:
+        return False
+    return newer.session_id is not None or (newer.actor == "agent") == (older.actor == "agent")
+
+
+def newest_replacement(store: ContextStore, event: TeamEvent) -> TeamEvent | None:
+    """What waits in ``event``'s place: the newest line that replaces it by :func:`_replaces`,
+    to the end of a chain of replaces. ``None`` when nothing replaces it."""
+    newest = None
+    current = event
+    while True:
+        newer = store.lines_after(current.seq, LINE_KINDS, meta_like=f'%"{REPLACES}"%')
+        found = [line for line in newer if _replaces(line, current)]
+        if not found:
+            return newest
+        current = newest = max(found, key=lambda line: line.seq)
+
+
+def ends_its_question(newer: TeamEvent, older: TeamEvent) -> bool:
+    """Whether an allowed answer ends its question: status ok, and its writer may answer it."""
+    meta = newer.meta or {}
+    if newer.kind != "answer" or meta.get("reply_to") != older.id or meta.get("status") != "ok":
+        return False
+    if newer.session_id is None and newer.actor != "agent":
+        return True
+    older_meta = older.meta or {}
+    return older_meta.get("agent_may") is True and older_meta.get("only_you") is not True
 
 
 def _first_open(store: ContextStore, now: datetime, *, first_look: bool) -> tuple[datetime, bool]:
@@ -387,11 +414,12 @@ class _Names:
         if wanted:
             self._seats.update(self._store.fleet_labels_for_sessions(wanted))
 
-    def asker(self, session_id: str | None) -> str:
+    def asker(self, session_id: str | None, actor: str | None = None) -> str:
         """Who asked, by the name ``rlx note --to`` takes: the seat's label; else the session's
-        own label or role; :data:`NO_AGENT` for a line no session wrote."""
+        own label or role; for a line no session wrote, :data:`NO_NAME` when an agent wrote it
+        (its ``actor``), else :data:`NO_AGENT`, the person."""
         if not session_id:
-            return NO_AGENT
+            return NO_NAME if actor == "agent" else NO_AGENT
         if session_id not in self._sessions:
             self.know((session_id,))
             name = self._seats.get(session_id) or asker_name(self._store, session_id)
@@ -441,11 +469,18 @@ def _item(
         kind=event.kind,
         text=event.text,
         summary=_summary(event.text),
-        asker=names.asker(event.session_id),
+        asker=names.asker(event.session_id, event.actor),
         task_id=event.task_id,
         created=event.created_at,
         replaces=_replaced(event),
+        words_version=_words_version(event),
     )
+
+
+def _words_version(event: TeamEvent) -> int:
+    """The version of the question's words that an answer names (``rr answer --to-version``)."""
+    version = (event.meta or {}).get("version", 1)
+    return version if isinstance(version, int) and not isinstance(version, bool) else 1
 
 
 _LAST_DIALOGS: dict[int, list[Dialog]] = {}
@@ -545,6 +580,7 @@ def _candidate_lines(
         store.lines_after(since, QUESTION_KINDS, upto=upto, to_roles=(*to_me, *TEAM_ROLES)),
         store.lines_after(since, ("note",), upto=upto, meta_like=f'%"{MARK}"%'),
         store.lines_after(since, LINE_KINDS, upto=upto, meta_like=f'%"{REPLACES}"%'),
+        store.lines_after(since, ("answer",), upto=upto, meta_like='%"reply_to"%'),
     ]
     if notes:
         reads.append(
@@ -604,6 +640,17 @@ def list_local_waiting(
             if older is not None and _replaces(line, older):
                 replaced.add(older.id)
         closed |= replaced  # its writer replaced it: it waits no more
+        answered: set[str] = set()
+        for line in lines:
+            if line.kind != "answer":
+                continue
+            answer_ref = (line.meta or {}).get("reply_to")
+            older = by_id.get(answer_ref) if isinstance(answer_ref, str) else None
+            if older is None and isinstance(answer_ref, str):
+                older = store.get_event(answer_ref)
+            if older is not None and ends_its_question(line, older):
+                answered.add(older.id)
+        closed |= answered
         candidates = [line for line in lines if _mark(line) is None]
         have = {line.id for line in candidates}
         for ref in sorted(mined - closed - have):  # a note taken: in now, read or not
@@ -649,6 +696,12 @@ def _see_the_numbers() -> str:
     return prog.shell_advice(f": see the numbers in {prog.word()} pending")
 
 
+def _see_the_newer(newest: TeamEvent) -> str:
+    """The way to the line that waits in a replaced one's place, for a shell; in the app,
+    nothing (``prog.shell_advice``)."""
+    return prog.shell_advice(f": {prog.word()} pending show {newest.seq}")
+
+
 def _in_the_app() -> str:
     """Where a dialog is answered, for a shell; in the app, nothing: it is on the screen."""
     return prog.shell_advice(f" ({prog.word()} ui)")
@@ -687,9 +740,14 @@ def find_waiting(
             raise NotWaiting(f"nothing waits for you as {ref}" + _see_the_numbers())
         if store.get_meta(CLOSED_KEY + event.id) is not None:
             raise NotWaiting(f"{wanted} is closed already")
-        newer = store.lines_after(event.seq, LINE_KINDS, meta_like=f'%"{REPLACES}"%')
-        if any(_replaces(line, event) for line in newer):
-            raise NotWaiting(f"{wanted} waits no more: a newer question replaces it")
+        newest = newest_replacement(store, event)
+        if newest is not None:
+            raise NotWaiting(
+                f"{wanted} waits no more: a newer question replaces it" + _see_the_newer(newest)
+            )
+        answers = store.lines_after(event.seq, ("answer",), meta_like='%"reply_to"%')
+        if any(ends_its_question(line, event) for line in answers):
+            raise NotWaiting(f"{wanted} is answered already")
         first_open, _ = _first_open(store, now, first_look=False)
         person = _names(store.get_meta(PERSON_KEY) or None)
         mined = store.get_meta(MINE_KEY + event.id) is not None

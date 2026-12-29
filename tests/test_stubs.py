@@ -44,6 +44,10 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("app-entry",),  # tests/test_app_entry.py; `open` opens the person's terminal
     ("captain", "serve"),
     ("captain",),
+    ("rr", "ask"),  # tests/test_rr_write.py
+    ("rr", "answer"),  # tests/test_rr_write.py
+    ("rr", "done"),  # tests/test_rr_write.py
+    ("rr", "note"),  # tests/test_rr_write.py
     ("captain", "say"),
     ("captain", "chat"),
     ("captain", "voice"),

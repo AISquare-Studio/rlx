@@ -557,9 +557,9 @@ def test_the_f3_door_names_no_command() -> None:
     assert re.search(r"Close \d+ from a shell\.", said)
     for words in (
         "To answer: type it in design-coder's pane, here in rlx.",
-        "Your answer does not close it.",
+        "A reply in a pane does not close it.",
         "dialogs: in their panes",
-        "you close it, from a shell, by its number.",
+        "You close it from a shell, by its number.",
     ):
         assert words in said
     assert "terminal" not in said, "one word for one thing: pane"
