@@ -34,8 +34,11 @@ OUR_WORDS = ("baton", "words v1", "ends: answer", "pane dialog", "existing note"
 class Dialogs:
     def __init__(self) -> None:
         self.open: list[pending.Dialog] = []
+        self.fails = False
 
     def __call__(self, now: datetime) -> Sequence[pending.Dialog]:
+        if self.fails:
+            raise RuntimeError("the panes did not answer in time")
         return list(self.open)
 
 
@@ -271,7 +274,7 @@ def test_iam_keeps_the_name_and_the_question_is_asked_once(
     _line(shop, "Mira must say yes to the new prices first.", kind="note")
     _line(shop, "Tomas must check the tax rule.", kind="note")
     head = _run().stdout.split("\n")[0]
-    assert "who are you? rlx pending iam NAME" in head
+    assert "your name? rlx pending iam NAME" in head
     monkeypatch.setattr(pending_cli, "_interactive", lambda: True)
     monkeypatch.setattr(pending_cli, "_in_agent_session", lambda: False)
     asked = _run("--notes", input="Mira\n")
@@ -366,7 +369,12 @@ def test_a_write_from_no_terminal_or_an_agent_writes_nothing(
         ):
             out = _run(*args)
             assert out.exit_code != 0, (where, args)
-            assert "run it in a terminal" in out.output, (where, args)
+            said = (
+                "the person runs it in a terminal of their own"
+                if where == "an agent's terminal"
+                else "run it in a terminal"
+            )
+            assert said in out.output, (where, args, out.output)
             assert store_state() == before, (where, args)
 
 
@@ -425,3 +433,166 @@ def test_pending_needs_no_sign_in_daemon_model_or_network(
     assert out.exit_code == 0, out.output
     assert "May the old guide go?" in out.stdout
     assert asked == []
+
+
+def test_a_look_whose_dialogs_were_not_read_says_so_and_not_that_nothing_waits(
+    tmp_path: Path, dialogs: Dialogs
+) -> None:
+    shop = _project(tmp_path, "shop")
+    _line(shop, "Keep the old page for one more month?", ago=3 * DAY)
+    dialogs.fails = True
+    rows = _run().stdout.rstrip("\n").split("\n")
+    assert rows[1] == "0 wait for you now · 1 older · 1 in all", rows[1]
+    assert rows[2] == "Dialogs not read in time, not in these counts: rlx ui shows them.", rows[2]
+    assert "NOW · no question waits; the dialogs were not read" in rows
+    noted = _run("--notes").stdout.rstrip("\n").split("\n")
+    assert max(len(row) for row in noted) <= 80 and "…" not in noted[1], noted[1]
+    assert not any(row.startswith("NOW · nothing waits") for row in rows)
+    assert max(len(row) for row in rows) <= 80
+    asked = _line(shop, "Which logo?", ago=MINUTE)
+    rows = _run().stdout.split("\n")
+    assert "NOW · 1 · the dialogs were not read" in rows
+    assert _json()["dialogs_read"] is False and asked.id in {i["id"] for i in _json()["items"]}
+    dialogs.fails = False
+    assert _json()["dialogs_read"] is True
+
+
+def test_the_name_question_refuses_a_command_line_and_takes_every_name(
+    tmp_path: Path, dialogs: Dialogs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule refuses what makes a pasted command line and takes everything else: it does
+    not judge what a name is (the manager, 18:20). Made-up names."""
+    shop = _project(tmp_path, "shop")
+    _line(shop, "Mira must say yes to the new prices first.", kind="note")
+    monkeypatch.setattr(pending_cli, "_interactive", lambda: True)
+    monkeypatch.setattr(pending_cli, "_in_agent_session", lambda: False)
+    asked = _run("--notes", input="rlxtry pending --all\n2\nMira\n")
+    assert '"rlxtry pending --all" looks like a command, not a name' in asked.stdout, asked.stdout
+    assert '"2" is a number, not a name. Your first name, or Enter.' in asked.stdout, asked.stdout
+    assert pending.get_person() == "Mira"
+    commands = (
+        "rlx pending close 2",
+        "pending close 2",
+        "rm -rf ~/x",
+        "cd ..",
+        "git status",
+        "docs/mira",
+        "export A=1",
+        "sudo reboot",
+        "Mira -all",
+        "show 4",
+        "iam Mira",
+        "a\\b",
+        "echo $HOME",
+        "ls | head",
+        "Mira & Tomas",
+        "x; y",
+        "a > b",
+        "`id`",
+    )
+    for command in commands:
+        refused = _run("iam", command)
+        assert refused.exit_code != 0, command
+        assert f'"{command}" looks like a command, not a name' in refused.output, refused.output
+    for pasted, shown in (("\x1b[31mMira", "\\x1b[31mMira"), ("Mira\x07", "Mira\\x07")):
+        refused = _run("iam", pasted)
+        assert refused.exit_code != 0, shown
+        assert f'"{shown}" looks like a command, not a name' in refused.output, refused.output
+        assert "\x1b" not in refused.output and "\x07" not in refused.output, (
+            "nothing raw reaches his terminal"
+        )
+    for number in ("2", "43117", "12 34"):
+        refused = _run("iam", number)
+        assert refused.exit_code != 0, number
+        assert f'"{number}" is a number, not a name' in refused.output, refused.output
+    for too_long in ("Ana Bea Cora Dora Eva", "x" * (pending.NAME_LETTERS + 1)):
+        refused = _run("iam", too_long)
+        assert refused.exit_code != 0 and "up to four words and 40 letters" in refused.output
+    assert not pending.looks_like_a_name("--notes"), "a flag never reaches iam as text"
+    assert pending.get_person() == "Mira"
+    names = (
+        "Mine",
+        "Jo Git",
+        "Ana Close",
+        "Ana Show",
+        "Ivo Pending",
+        "Cat",
+        "Ed",
+        "Sue",
+        "O'Neil",
+        "Jean-Luc",
+        "\u00c5sa",
+        "Gal\u00b7la",
+        "tomas42",
+        "mira_s",
+        "zed_42",
+        "Ana 2",
+        "Mira K.",
+        "Jose\u0301",  # a Latin name typed with a separate accent mark
+        "\u092e\u0940\u0930\u093e",  # Devanagari
+        "\u0e27\u0e34\u0e44\u0e25",  # Thai
+        "\u0b95\u0bb5\u0bbf\u0ba4\u0bbe",  # Tamil
+        "\uc218\ubbfc",  # Korean
+        "\u0644\u064a\u0644\u0649",  # Arabic
+        "\u0645\u062d\u0645\u062f\u200c\u0631\u0636\u0627",  # Persian, with a non-joiner
+        "\u30de\u30ea\u30fb\u30eb\u30a4",  # Japanese, with the middle dot
+    )
+    for name in names:
+        assert _run("iam", name).exit_code == 0, name
+        assert pending.get_person() == name
+    cleared = _run("iam", "")
+    assert cleared.exit_code == 0 and "no name is kept" in cleared.output
+    assert pending.get_person() == ""
+
+
+@pytest.mark.parametrize("program", ["rlx", "asq", "aisquare", "rlxtry"])
+def test_the_head_row_fits_80_columns_with_no_name_for_every_name_of_the_program(
+    program: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.core import program as prog_module
+
+    def word() -> str:
+        return program
+
+    word.cache_clear = lambda: None  # type: ignore[attr-defined]  # the suite clears the real one
+    monkeypatch.setattr(prog_module, "word", word)
+    now = datetime(2026, 3, 4, 12, 0, tzinfo=UTC)
+    read = pending.PendingRead(items=(), ended=(), seq=1, first_open=now, person=None)
+    head = pending_cli.screen(read, now, every=False, width=80).split("\n")[0]
+    assert len(head) <= 80 and "…" not in head, head
+    assert head.endswith(f"{program} pending iam NAME"), head
+
+
+def test_the_line_under_the_counts_is_said_only_when_they_hold_no_dialog() -> None:
+    """A long-lived caller keeps the last good dialogs and counts them: there the line 'not in
+    these counts' would be false, so it stands only when no dialog is counted."""
+    from aisquare.services import pending as service
+
+    now = datetime(2026, 3, 4, 12, 0, tzinfo=UTC)
+    kept = service.WaitingItem(
+        id="need-1",
+        seq=None,
+        source=service.Source("dialog", "need-1"),
+        project="prj",
+        project_name="shop",
+        group="now",
+        audience="me",
+        kind="permission",
+        text="Allow the test retry?",
+        summary="Allow the test retry?",
+        asker="pay-coder",
+        task_id=None,
+        created=now,
+        detail={"number": "d3f2a"},
+    )
+
+    def read(items: tuple[service.WaitingItem, ...]) -> service.PendingRead:
+        return service.PendingRead(
+            items=items, ended=(), seq=1, first_open=now, person="Mira", stale=("dialogs",)
+        )
+
+    none_counted = pending_cli.screen(read(()), now, every=False, width=80)
+    assert "not in these counts" in none_counted
+    kept_counted = pending_cli.screen(read((kept,)), now, every=False, width=80)
+    assert "not in these counts" not in kept_counted and "not read" not in kept_counted
+    assert "the last ones read well" in kept_counted

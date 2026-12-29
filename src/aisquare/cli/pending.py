@@ -10,15 +10,18 @@ prints, so a real day fits 23 rows of 80 letters. Each row starts with the numbe
 ``iam NAME`` keeps who you are on this laptop. ``--json`` (here or global) prints the whole
 list, every item whole.
 
-A look writes nothing, except a person's first look: in a terminal, not inside an agent's
-session, not ``--json``. Only that one stores when the first look was (from it, OLDER counts)
-and asks "Who are you on this laptop?", once.
+A look writes nothing to the store, except a person's first look: in a terminal, not inside
+an agent's session, not ``--json``. Only that one stores when the first look was (from it,
+OLDER counts) and asks "Who are you on this laptop?", once. Its dialogs are a fleet read like
+any other: in a home whose agents have no census yet (one from before the census, or a copy
+of the store), the first fleet read takes it, and a look can be that read.
 """
 
 from __future__ import annotations
 
 import json
 import shutil
+import unicodedata
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Annotated
@@ -50,6 +53,9 @@ HEADS: dict[pending_service.Group, str] = {
 """Each group's head, in the order the screen prints them."""
 
 ASK = "Who are you on this laptop? Your first name (Enter skips)"
+NOT_A_NAME = "looks like a command, not a name"
+A_NUMBER = "is a number, not a name"
+TOO_LONG = f"is longer than a name: up to four words and {pending_service.NAME_LETTERS} letters"
 
 
 def _pending() -> str:
@@ -70,7 +76,7 @@ def _notes_hint() -> str:
 
 
 def _no_name() -> str:
-    return f"who are you? {_pending()} iam NAME"
+    return f"your name? {_pending()} iam NAME"
 
 
 AllOpt = Annotated[bool, typer.Option("--all", help="Every item, not the 5 newest of each group.")]
@@ -128,10 +134,12 @@ def _a_person_writes(command: str) -> None:
     session, it writes nothing and says why. No flag lets it through."""
     if _a_person_looks():
         return
-    where = "inside an agent's session" if _interactive() else "with no terminal"
+    if _interactive():
+        said = "it ran inside an agent's session; the person runs it in a terminal of their own"
+    else:
+        said = "it ran with no terminal; run it in a terminal"
     fail(
-        f"nothing is written: {_pending()} {command} is a person's act, and it ran {where}; "
-        "run it in a terminal",
+        f"nothing is written: {_pending()} {command} is a person's act, and {said}",
         error="not_a_person",
     )
 
@@ -154,6 +162,19 @@ def _age(created: datetime, now: datetime) -> str:
     return f"{seconds // 86400}d"
 
 
+def _shown(text: str) -> str:
+    """``text`` as it may be printed back to the person: a control character (a pasted
+    terminal escape) is shown as ``\\x1b``, never sent to the terminal."""
+    return "".join(
+        f"\\x{ord(letter):02x}" if unicodedata.category(letter) == "Cc" else letter
+        for letter in text
+    )
+
+
+def _refused(refusal: pending_service.NameRefusal) -> str:
+    return {"command": NOT_A_NAME, "number": A_NUMBER, "long": TOO_LONG}[refusal]
+
+
 def _fit(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1].rstrip() + "…"
 
@@ -168,6 +189,17 @@ def _row(item: pending_service.WaitingItem, now: datetime, width: int) -> str:
 
 def _plural(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
+
+
+def _dialogs_read(read: pending_service.PendingRead) -> bool:
+    return "dialogs" not in read.stale
+
+
+def _no_dialog_counted(read: pending_service.PendingRead) -> bool:
+    """The dialogs were not read, and the counts hold none: a short command has no earlier
+    good read. A long-lived caller keeps the last good dialogs and counts them, and for it
+    the words say so instead (a test holds both)."""
+    return not _dialogs_read(read) and not any(i.source.type == "dialog" for i in read.items)
 
 
 def _counts_row(read: pending_service.PendingRead, *, notes: bool) -> str:
@@ -197,13 +229,12 @@ def screen(
     rows = [_fit(f"What waits for you on this laptop · {now.astimezone():%H:%M}{who}", width)]
     rows.append(_fit(_counts_row(read, notes=notes), width))
     if read.stale:
-        rows.append(
-            _fit(
-                f"Could not read the {', '.join(read.stale)} in time: "
-                f"{prog.words('ui')} shows them.",
-                width,
-            )
+        said = (
+            f"Dialogs not read in time, not in these counts: {prog.words('ui')} shows them."
+            if _no_dialog_counted(read)
+            else f"The dialogs are the last ones read well: {prog.words('ui')} shows them now."
         )
+        rows.append(_fit(said, width))
     heads = {**HEADS, "older": _older_head(read)}
     for group in pending_service.GROUPS:
         if group == "not_sure" and not notes:
@@ -212,10 +243,13 @@ def screen(
         shown = items if every else items[:SHOWN]
         more = len(items) - len(shown)
         head = heads[group]
-        if not items:
+        unread = group == "now" and _no_dialog_counted(read)
+        if not items and unread:
+            head = "NOW · no question waits; the dialogs were not read"
+        elif not items:
             head = f"{head.split(':')[0]} · nothing waits"
         else:
-            head = f"{head} · {len(items)}"
+            head = f"{head} · {len(items)}" + (" · the dialogs were not read" if unread else "")
             if more:
                 head = f"{head} · {more} more: {_pending()} --all"
         if group != "now":
@@ -233,8 +267,14 @@ def _ask_name() -> None:
     again. Never an agent, whose pane is a terminal too."""
     if pending_service.get_person() is not None or not _a_person_looks():
         return
-    name = typer.prompt(ASK, default="", show_default=False)
-    pending_service.set_person(name.strip())
+    for _ in range(3):
+        name = " ".join(typer.prompt(ASK, default="", show_default=False).split())
+        refusal = pending_service.name_refusal(name)
+        if refusal is None:
+            pending_service.set_person(name)
+            return
+        typer.echo(f'"{_fit(_shown(name), 60)}" {_refused(refusal)}. Your first name, or Enter.')
+    pending_service.set_person("")  # asked enough: kept as skipped, and not asked again
 
 
 @app.callback(invoke_without_command=True)
@@ -282,6 +322,7 @@ def pending_list(
                     "earlier": read.earlier,
                     "seq": read.seq,
                     "stale": list(read.stale),
+                    "dialogs_read": _dialogs_read(read),
                     "items": [item.as_json() for item in read.items],
                 },
                 ensure_ascii=False,
@@ -365,5 +406,10 @@ def iam_name(
 ) -> None:
     """Keep who you are on this laptop: notes that name you wait for you."""
     _a_person_writes("iam")
+    refusal = pending_service.name_refusal(name)
+    if refusal is not None:
+        fail(
+            f'"{_fit(_shown(" ".join(name.split())), 60)}" {_refused(refusal)}', error="not_a_name"
+        )
     kept = pending_service.set_person(name.strip())
     typer.echo(f"✓ on this laptop you are {kept}" if kept else "✓ no name is kept")
