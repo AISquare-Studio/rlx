@@ -6,6 +6,7 @@ own keys, and none of rlx's under it. Made-up projects and people.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -111,5 +112,28 @@ def test_f3_opens_the_project_in_view(monkeypatch: pytest.MonkeyPatch) -> None:
         await pilot.press("f3")
         await _until(pilot, lambda: _plain(pilot.app)[0].startswith("rlx / rr / docs"))
         assert pilot.app.screen.model.open_id == ids["docs"], "the second door, the second view"
+
+    _run((100, 30), door, _fleet)
+
+
+def test_f3_shows_places_under_a_marked_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the real door: F3 in rlx, a question marked, and the rows under it name the
+    asker's pane and the close from a shell, never a command to type (R13)."""
+    _scene()
+    monkeypatch.setenv(experimental.RR_ENV, "1")
+
+    async def door(pilot: Any) -> None:
+        await pilot.press("f3")
+        await _until(pilot, lambda: isinstance(pilot.app.screen, RailScreen))
+        await _until(pilot, lambda: pilot.app.screen.model.read_at is not None)
+        await pilot.press("1")
+        await pilot.pause()
+        rows = _plain(pilot.app)
+        middle = [row.split("│")[1].strip() if row.count("│") > 1 else "" for row in rows]
+        k = next(i for i, row in enumerate(middle) if row.startswith(">◆ Which of the two"))
+        assert middle[k + 1].startswith("design-coder")
+        assert middle[k + 2] == "to answer: in design-coder's pane"
+        assert re.fullmatch(r"then: close \d+, from a shell", middle[k + 3])
+        assert not [row for row in rows if re.search(r"\brlx (note|pending|rr)\b", row)]
 
     _run((100, 30), door, _fleet)

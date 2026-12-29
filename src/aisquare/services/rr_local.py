@@ -157,6 +157,7 @@ class LocalRailSource:
         self._needs_cache: tuple[int, list[Need]] | None = None
         self._waiting_version = 0
         self._ended: dict[str, tuple[str, int]] = {}
+        self._in_a_session: dict[str, bool] = {}
         """The questions ``rlx pending`` ended while the rail read: their studio and where."""
         self._waiting_seq: int | None = None
 
@@ -254,6 +255,15 @@ class LocalRailSource:
         if self._read_boards():
             self._read_waiting()
 
+    def _written_in_a_session(self, line_id: str) -> bool:
+        """Whether a session wrote the line of an asker with no name (a seat with no label has a
+        terminal; a line with no session has none): one look in the store for each such line."""
+        if line_id not in self._in_a_session:
+            with store_session() as store:
+                event = store.get_event(line_id)
+            self._in_a_session[line_id] = event is not None and event.session_id is not None
+        return self._in_a_session[line_id]
+
     def _read_waiting(self) -> None:
         """``rlx pending``'s list, from the last line it read: it writes nothing."""
         read = pending.list_local_waiting(sources=self._sources, since=self._waiting_seq)
@@ -264,9 +274,8 @@ class LocalRailSource:
                 self._waiting[item.id] = item
         for ended in read.ended:
             gone = self._waiting.pop(ended, None)
-            if gone is not None:  # news up to its own studio's position, not any studio's
-                board = self._boards.get(gone.project)
-                self._ended[ended] = (gone.project, board.latest if board else read.seq)
+            if gone is not None:  # where it ended: its own board's position, not any board's
+                self._ended[ended] = (gone.project, _newest_of_its_board(gone.project))
         self._waiting_seq = read.seq
         self._waiting_version += 1
 
@@ -387,6 +396,7 @@ class LocalRailSource:
                     older=item.group == "older",
                     seq=item.seq or 0,
                     to=None if item.asker in (NO_NAME, YOU) else item.asker,
+                    pane=item.asker != NO_NAME or self._written_in_a_session(item.id),
                 )
             )
         needs = sorted(out, key=lambda n: (n.at, n.seq))
@@ -423,6 +433,15 @@ def _unknown_task(board: _Board, event: TeamEvent) -> bool:
     if event.task_id and event.task_id not in board.tasks:
         return True
     return any(n not in board.numbers for n in task_numbers_named(event.text))
+
+
+def _newest_of_its_board(project_id: str) -> int:
+    """The newest line of a question's board, looked up right after rlx pending's read found
+    that the question ended: at or after the line that ended it, even one written after the
+    boards were read, so a bar can still say that it ended. rlx pending's rule says WHETHER it
+    ended; this says only WHERE. One look in the store for each question that ended."""
+    with store_session() as store:
+        return store.latest_seq(project_id)
 
 
 def _posts(board: _Board) -> list[Post]:

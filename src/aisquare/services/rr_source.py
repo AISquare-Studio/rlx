@@ -70,6 +70,10 @@ class Need(NamedTuple):
     to: str | None = None
     """The asker's own name, as ``rlx note --to`` knows it (a seat's label); ``None`` when it
     has none: then the answer goes in its terminal."""
+    pane: bool = True
+    """Whether the asker has a pane or a terminal at all: ``False`` for a question that no
+    session wrote (an agent's mark with no session), which rlx knows no place of: it is
+    answered from a shell."""
 
 
 class Post(NamedTuple):

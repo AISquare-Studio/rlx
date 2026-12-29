@@ -343,3 +343,114 @@ def test_a_read_with_nothing_new_opens_the_store_once_and_builds_nothing(
     changed = model.take(read_frame(source, model.open_id, model.since))
 
     assert (len(opened), built, changed) == (1, [], False), "one look, nothing built, nothing drawn"
+
+
+# --- an ending written between the rail's two reads of the store -----------------------------
+
+
+def _between_the_two_reads(monkeypatch: pytest.MonkeyPatch, write: Any) -> None:
+    """The rail's next read as a busy store gives it: the boards are read, then ``write`` lands,
+    then rlx pending's list is read. Once: the read after it is as always."""
+    real = pending.list_local_waiting
+
+    def read(*args: Any, **kwargs: Any) -> pending.PendingRead:
+        monkeypatch.setattr(pending, "list_local_waiting", real)
+        write()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pending, "list_local_waiting", read)
+
+
+def _persons_answer(shop: str, asked: Any) -> None:
+    line(shop, "The second one.", kind="answer", meta={"reply_to": asked.id, "status": "ok"})
+
+
+@pytest.mark.parametrize("ending", ["a close", "the person's answer"])
+def test_an_ending_written_between_the_two_reads_is_counted_as_ended(
+    ending: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A line in another studio makes the read; the line that ends the question lands after the
+    boards are read and before rlx pending's list is. It still counts as what ended after the
+    position the screen let in: the bar can say so."""
+    shop, billing = project("shop"), project("billing")
+    coder = agent(shop, "design-coder")
+    asked = line(shop, "Which basket design do you want?", kind="question", to="owner", by=coder)
+    source = LocalRailSource()
+    assert [n.comment_id for n in source.needs()] == [asked.id]
+    let_in = {s.id: s.seq for s in source.studios()}[shop]
+
+    line(billing, "A line in another studio.")
+    if ending == "a close":
+        _between_the_two_reads(monkeypatch, lambda: answer(shop, asked, "The second one."))
+    else:
+        _between_the_two_reads(monkeypatch, lambda: _persons_answer(shop, asked))
+
+    assert source.needs() == []
+    assert source.changes(shop, ("local", let_in)).removed == [asked.id]
+
+
+@pytest.mark.parametrize("between", ["the agent's answer", "the person's answer"])
+def test_an_answer_the_rule_does_not_allow_ends_nothing_and_the_allowed_one_ends_it_once(
+    between: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent's answer to the person's question names it first and ends nothing (rlx pending's
+    rule); the person's answer after it ends it, once. Each of the two lands between the
+    rail's two reads in turn, with the key pressed between the two answers."""
+    shop, billing = project("shop"), project("billing")
+    coder = agent(shop, "design-coder")
+    asked = line(shop, "Which basket design do you want?", kind="question", to="owner", by=coder)
+    source = LocalRailSource()
+    source.needs()
+    let_in = {s.id: s.seq for s in source.studios()}[shop]
+
+    def agents() -> None:
+        meta: dict[str, object] = {"reply_to": asked.id, "status": "ok"}
+        line(shop, "Take the first one.", kind="answer", by=coder, meta=meta)
+
+    if between == "the agent's answer":
+        line(billing, "A line in another studio.")
+        _between_the_two_reads(monkeypatch, agents)
+    else:
+        agents()
+    assert [n.comment_id for n in source.needs()] == [asked.id], "not ended by the agent"
+    assert source.changes(shop, ("local", let_in)).removed == []
+    let_in = {s.id: s.seq for s in source.studios()}[shop]  # he lets it in: the key
+
+    if between == "the person's answer":
+        line(billing, "One more line in another studio.")
+        _between_the_two_reads(monkeypatch, lambda: _persons_answer(shop, asked))
+    else:
+        _persons_answer(shop, asked)
+    assert source.needs() == []
+    assert source.changes(shop, ("local", let_in)).removed == [asked.id], "ended once"
+
+
+def test_where_a_question_ended_is_looked_up_once_for_each_question_that_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cost of knowing where an ending stands: one look in the store for each question that
+    ended, and none for a read in which nothing ended."""
+    shop = project("shop")
+    coder = agent(shop, "design-coder")
+    first = line(shop, "Which basket design do you want?", kind="question", to="owner", by=coder)
+    second = line(shop, "May the old size table go?", kind="question", to="owner", by=coder)
+    source = LocalRailSource()
+    source.needs()
+    looks: list[str] = []
+    real = rr_local._newest_of_its_board
+
+    def where(project_id: str) -> int:
+        looks.append(project_id)
+        return real(project_id)
+
+    monkeypatch.setattr(rr_local, "_newest_of_its_board", where)
+    for n in range(3):
+        line(shop, f"A line that ends nothing, {n}.")
+        source.needs()
+    assert looks == []
+
+    answer(shop, first)
+    answer(shop, second)
+    source.needs()
+    source.needs()
+    assert looks == [shop, shop]

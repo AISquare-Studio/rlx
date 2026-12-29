@@ -25,6 +25,7 @@ from aisquare.cli.rr import shell_ways
 from aisquare.cli.ui import rr as rail
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.rr import PLACES, RailApp, RailModel, RailScreen, RailView, read_frame
+from aisquare.core import program as prog
 from aisquare.services import pending
 from aisquare.services.pending import Dialog, PendingSources
 from aisquare.services.rr_local import LocalRailSource
@@ -581,3 +582,158 @@ def test_the_shell_door_names_the_commands() -> None:
         "rlx pending close N does.",
     ):
         assert words in said
+
+
+@pytest.mark.parametrize("width", [139, 140, 160])
+def test_the_marked_row_where_the_words_column_opens(width: int) -> None:
+    """From 140 columns the words of the marked row stand in a fourth column: the mark is the
+    same there, a > and one span of reverse over the list's cell alone; the words column holds
+    the marked question's words, not a mark of its own."""
+    _scene()
+    model = RailModel()
+    model.take(read_frame(LocalRailSource(), None, None))
+
+    rows = model.draw(width, 30)
+
+    marked = [
+        row
+        for row in rows
+        if row.plain.split("│")[1:2] and row.plain.split("│")[1].startswith(" >")
+    ]
+    assert len(marked) == 1, "one marked row, its > there without colour"
+    row = marked[0]
+    cells = row.plain.split("│")
+    start = len(cells[0]) + 2  # the studio's cell and " │ "
+    end = start + len(cells[1]) - 2  # the list's cell, without its two spaces
+    reversed_ = [(s.start, s.end) for s in row.spans if "reverse" in str(s.style)]
+    assert reversed_ == [(start, end)], f"the reverse covers the list's cell alone: {reversed_}"
+    if width >= 140:
+        # The words column says by itself which row it is of: its first row starts with the
+        # marked row's own mark and first words.
+        first = rows[2].plain.split("│")[3].strip()
+        own = cells[1].strip().removeprefix(">")
+        assert first.split()[:4] == own.split()[:4], (first, own)
+        assert first.startswith("◆ Which of the two basket designs")
+    else:
+        assert all(r.plain.count("│") <= 2 for r in rows), "no words column below 140"
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_a_count_of_lines_says_line_for_one_and_lines_for_more(count: int) -> None:
+    """'1 line', '2 lines', wherever the rail counts lines: the list's row of lines in no post,
+    its words, and a post's words."""
+    shop = project("shop")
+    coder = agent(shop, "shop-coder")
+    wish = task(shop, "A wish list")
+    for n in range(count):
+        line(shop, f"A line in no post, {n}.", by=coder)
+        line(shop, f"A line of the post, {n}.", by=coder, task_id=wish.id)
+    said = "1 line" if count == 1 else f"{count} lines"
+    model = RailModel()
+    model.take(read_frame(LocalRailSource(), None, None))
+
+    middle = [row.strip() for row in _cols([r.plain for r in model.draw(100, 30)], 1)]
+    model.mark = "unplaced"
+    unplaced_words = _cols([r.plain for r in model.draw(160, 45)], 3)[2].strip()
+    model.mark = next(key for key in model._keys() if key.startswith("post:"))
+    post_words = [row.strip() for row in _cols([r.plain for r in model.draw(160, 45)], 3)]
+
+    assert f"In no post yet: {said}" in middle
+    assert unplaced_words == f"In no post yet: {said}"
+    assert post_words[2:5] == ["A wish list", "", said]
+
+
+def _bar(model: RailModel) -> str:
+    """The bar at the top of the list, without its rule: '' when it says nothing."""
+    return _cols([r.plain for r in model.draw(100, 30)], 1)[2].strip("─ ")
+
+
+def test_an_ending_between_the_two_reads_is_cued_and_the_key_takes_it_for_good(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The close lands after the boards are read and before rlx pending's list is: the bar says
+    that one ended; after the key the list no longer holds it, and the bar counts it no more,
+    though the store's position of the ending is past the one the key let in. (The close's own
+    line came after the boards were read, so the read after the key brings it as a new one.)"""
+    shop, billing = project("shop"), project("billing")
+    coder = agent(shop, "design-coder")
+    asked = line(shop, "Which basket design do you want?", kind="question", to="owner", by=coder)
+    source = LocalRailSource()
+    model = RailModel()
+    model.take(read_frame(source, None, None))
+    opened = model.studio(model.open_id)
+    assert opened is not None and opened.name == "shop"
+    line(billing, "A line in another studio.")
+    real = pending.list_local_waiting
+
+    def read(*args: Any, **kwargs: Any) -> pending.PendingRead:
+        monkeypatch.setattr(pending, "list_local_waiting", real)
+        line(shop, "The second one.", kind="note", meta={"pending": "close", "reply_to": asked.id})
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pending, "list_local_waiting", read)
+
+    model.take(read_frame(source, model.open_id, model.since))
+    assert _bar(model) == "1 ended  n"
+    model.let_in()
+    model.take(read_frame(source, model.open_id, model.since))
+    assert "ended" not in _bar(model), _bar(model)
+    assert model.shown is not None and asked.id not in {n.comment_id for n in model.shown.needs}
+
+
+@pytest.mark.parametrize("door", ["app", "shell"])
+def test_a_question_from_an_agent_with_no_session_points_at_no_pane(door: str) -> None:
+    """rlx knows no pane of an agent with no session, so no row at either door points at one.
+    At the shell the row names the command that prints the line to answer with; inside the
+    app, which names no command, it says a shell."""
+    shop = project("shop")
+    line(shop, "Why is the retry red?", kind="question", to="owner", actor="agent")
+    model = RailModel(ways=shell_ways() if door == "shell" else PLACES)
+    model.take(read_frame(LocalRailSource(), None, None))
+    model.next_need("me")
+
+    rows = [r.plain for r in model.draw(160, 45)]
+    middle = [row.strip() for row in _cols(rows, 1)]
+    said = "\n".join(rows)
+
+    assert any(row.endswith("an agent") for row in middle), "the asker, by no seat's name"
+    assert "asker's pane" not in said and "in rlx" not in said
+    if door == "shell":
+        assert any(re.fullmatch(rf"to answer: {prog.word()} pending show \d+", r) for r in middle)
+    else:
+        assert "to answer: from a shell" in middle
+
+
+def test_the_first_screen_says_which_post_a_question_is_of() -> None:
+    """The first read reads the start studio's posts before it builds what waits: a question of
+    a post names its post on the first screen, not only after the key."""
+    shop = project("shop")
+    tobin = agent(shop, "tobin-coder")
+    wish = task(shop, "A wish list")
+    line(
+        shop, "Which host takes the build?", kind="question", to="owner", by=tobin, task_id=wish.id
+    )
+    model = RailModel()
+    model.take(read_frame(LocalRailSource(), None, None))
+
+    middle = [row.strip() for row in _cols([r.plain for r in model.draw(80, 30)], 1)]
+
+    assert any(row.startswith("tobin-coder · in A wish list") for row in middle), middle[:8]
+
+
+def test_a_studio_opened_before_its_board_is_read_names_its_questions_posts_when_it_fills_in() -> (
+    None
+):
+    """A studio opened before its board is read: when its posts come in, its questions say
+    which post they are of, too: the same questions, now with their post, and no news."""
+    _scene()
+    source = LocalRailSource()
+    model = RailModel(start_folder="/tmp/rr-scenes/design")
+    model.take(read_frame(source, None, None, folder=model.start_folder))
+    model.open_studio(0)  # shop: not read yet
+
+    model.take(read_frame(source, model.open_id, model.since))
+
+    middle = [row.strip() for row in _cols([r.plain for r in model.draw(100, 30)], 1)]
+    assert "design-coder · in A wish list" in middle
+    assert _bar(model) == "", "no news: the same questions"

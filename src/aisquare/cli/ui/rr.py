@@ -78,8 +78,9 @@ HELP = (
 class Ways:
     """Where an answer goes and what ends a question, as the rail says it. These words are the
     F3 door's, inside rlx: they name a place and never a command to type, as nothing in the app
-    does (R13): the asker's pane, and a shell for the close. ``rlx rr``, started from a shell,
-    hands in its own (``cli.rr``), which name the commands."""
+    does (R13): the asker's pane, or a shell when no session wrote the question, and a shell
+    for the close. ``rlx rr``, started from a shell, hands in its own (``cli.rr``), which
+    name the commands."""
 
     dialogs = "dialogs: in their panes"
     """Beside every number on top: the rail reads no pane, so a dialog that waits in an agent's
@@ -95,6 +96,8 @@ class Ways:
         who answers it."""
         if need.by == "you":
             return "asked by you: the team answers" if need.group == TEAM else "asked by you"
+        if not need.pane:  # no session wrote it: rlx knows no pane of its asker
+            return "to answer: from a shell"
         return f"to answer: in {_pane_of(need)}"
 
     def close_row(self, need: Need) -> str:
@@ -103,9 +106,12 @@ class Ways:
 
     def ends(self, need: Need) -> tuple[str, ...]:
         """The words column's last lines: where to answer, and what ends the question."""
-        where = (
-            () if need.by == "you" else (f"To answer: type it in {_pane_of(need)}, here in rlx.",)
-        )
+        if need.by == "you":
+            where: tuple[str, ...] = ()
+        elif need.pane:
+            where = (f"To answer: type it in {_pane_of(need)}, here in rlx.",)
+        else:  # no session wrote it: rlx knows no pane of its asker
+            where = ("Its asker has no pane here.", "To answer: from a shell.")
         return (*where, "A reply in a pane does not close it.", f"Close {need.seq} from a shell.")
 
 
@@ -169,6 +175,8 @@ class RailFrame(NamedTuple):
     ended: int = 0
     """How many of the open studio's questions ended after that position: what left, which the
     bar counts apart from what came in."""
+    removed: tuple[str, ...] = ()
+    """The same questions, by id: the bar counts only those its list still shows."""
 
 
 def start_studio(
@@ -220,17 +228,18 @@ def _read_rail_frame(
     looked = (
         open_id if open_id is not None and wish is None else start_studio(studios, folder, wish)
     )
-    needs = source.needs()
     posts = {studio.id: source.posts(studio.id, wait=studio.id == looked) for studio in studios}
+    needs = source.needs()  # after the posts: the start studio's board is read, its posts known
     store, new, ended, seq = "", 0, 0, 0
+    removed: tuple[str, ...] = ()
     if looked is not None:
         whole = source.changes(looked, None)
         store, seq = whole.store, whole.seq
         if since is not None:
             changed = source.changes(looked, (store, since))
-            new, ended = changed.lines, len(changed.removed)
+            new, ended, removed = changed.lines, len(changed.removed), tuple(changed.removed)
     at = datetime.now(UTC)
-    return RailFrame(studios, needs, posts, store, (open_id, since), new, at, seq, ended)
+    return RailFrame(studios, needs, posts, store, (open_id, since), new, at, seq, ended, removed)
 
 
 @dataclass
@@ -318,9 +327,15 @@ class RailModel:
             posts = self.posts.get(self.shown.studio_id)
             if posts is not None and posts.ready:
                 self.shown.posts = posts  # nothing was there to read: the posts come in now
+                # and its questions with them: the same ones, now with their post, no news
+                fresh = {need.comment_id: need for need in self.needs}
+                self.shown.needs = [fresh.get(n.comment_id, n) for n in self.shown.needs]
                 self._mark_first()
         if frame.asked == (self.open_id, self.since):
-            self.new, self.ended = frame.new, frame.ended
+            # What ended counts only while his list still shows it: after the key, a question
+            # whose ending stands past the position the key let in is not counted again.
+            shown = {need.comment_id for need in self.shown.needs} if self.shown else set()
+            self.new, self.ended = frame.new, sum(q in shown for q in frame.removed)
 
     def failed(self, at: datetime) -> None:
         """A read failed: the rows stay, and the top row says since when."""
@@ -515,7 +530,7 @@ class RailModel:
             rows.append(
                 _Row(
                     key,
-                    f"{mark}  In no post yet: {posts.unplaced} lines",
+                    f"{mark}  In no post yet: {_lines_said(posts.unplaced)}",
                     "",
                     when(posts.last_unplaced_at, now),
                 )
@@ -567,9 +582,11 @@ class RailModel:
             post_ = next((p for p in shown.posts.posts if f"post:{p.id}" == mark), None)
             if post_ is None:
                 return []
-            return [post_.title, "", f"{post_.comments} lines", "", post_.last or "no line yet"]
+            words = [post_.title, "", _lines_said(post_.comments), ""]
+            return [*words, post_.last or "no line yet"]
         if mark == "unplaced":
-            return [f"In no post yet: {shown.posts.unplaced} lines", "", shown.posts.last_unplaced]
+            unplaced = _lines_said(shown.posts.unplaced)
+            return [f"In no post yet: {unplaced}", "", shown.posts.last_unplaced]
         return []
 
     # --- the screen ------------------------------------------------------------------------
@@ -730,6 +747,11 @@ def _widths(width: int) -> list[int]:
         left = 17 if width < 100 else 20
         return [left, width - left - TIME - 6, TIME]
     return [12, width - 12 - 3]
+
+
+def _lines_said(count: int) -> str:
+    """A count of lines in words: ``1 line``, ``2 lines``."""
+    return "1 line" if count == 1 else f"{count} lines"
 
 
 def _wrap(lines: Sequence[str], width: int) -> list[str]:
