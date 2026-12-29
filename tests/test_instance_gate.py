@@ -159,7 +159,9 @@ def test_the_heartbeat_rides_a_thread_of_its_own_and_says_how_tmux_attached(
     assert thread.daemon
 
     registration.deregister()
-    time.sleep(0.2)
+    # deregister waits for the thread at most 2 s; a loaded runner can hold it past that (in a
+    # read of the other records), so the test waits for the thread itself, not for a time.
+    thread.join(5)
     assert not thread.is_alive() and _files() == [instances.GATE_LOCK], "no beat after the quit"
 
 

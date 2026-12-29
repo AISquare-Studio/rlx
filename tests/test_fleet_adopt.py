@@ -51,6 +51,14 @@ CODEX_NATIVE = "/opt/codex/vendor/aarch64-apple-darwin/codex/codex"
 """The image of Codex's native binary, below its npm wrapper (``node …/bin/codex``)."""
 
 
+def _pid(n: int) -> int:
+    """The made-up process id that a listing here calls ``n``: odd and above 4,194,304 (Linux's
+    largest pid_max), so no real process has it on any platform (a Windows id is a multiple of
+    4), and none is ever this worker's own, which adopt leaves out with the line of its parents
+    (``os.getpid()``). The ``n`` stays readable in each test."""
+    return 90_000_001 + 10 * n
+
+
 @pytest.fixture(autouse=True)
 def no_processes(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int, str]]:
     """No real `ps`: the processes a test says are running (pid, parent, args), none else."""
@@ -183,12 +191,12 @@ def test_a_conversation_a_live_claude_holds_is_refused(
     with pytest.raises(adopt_service.AdoptRefused) as by_registry:
         adopt_service.adopt(SESSION)
     registry.unlink()
-    no_processes.append((4242, 1, f"claude --resume {SESSION}"))
+    no_processes.append((_pid(4242), 1, f"claude --resume {SESSION}"))
     with pytest.raises(adopt_service.AdoptRefused) as by_args:
         adopt_service.adopt(SESSION)
 
     assert by_registry.value.code == "held" and str(os.getpid()) in str(by_registry.value)
-    assert by_args.value.code == "held" and "4242" in str(by_args.value)
+    assert by_args.value.code == "held" and str(_pid(4242)) in str(by_args.value)
     assert tmux.spawned == []
     # A registry entry whose process is gone holds nothing.
     no_processes.clear()
@@ -204,20 +212,23 @@ def test_the_adopting_command_and_its_own_shell_and_claude_hold_nothing(tmp_path
     me = os.getpid()
     transcript = tmp_path / f"{SESSION}.jsonl"
     above = [
-        (me, 500, f"python -m aisquare fleet adopt {SESSION}"),
+        (me, _pid(500), f"python -m aisquare fleet adopt {SESSION}"),
         (
-            500,
-            400,
+            _pid(500),
+            _pid(400),
             "zsh -c source ~/.claude/shell-snapshots/s.sh && "
             f"eval 'aisquare fleet adopt {SESSION}'",
         ),
-        (400, 1, "/usr/local/bin/claude --session-id 99999999-aaaa"),
-        (900, 1, f"grep {SESSION} claude.log"),  # names the id, is no claude given it
+        (_pid(400), 1, "/usr/local/bin/claude --session-id 99999999-aaaa"),
+        (_pid(900), 1, f"grep {SESSION} claude.log"),  # names the id, is no claude given it
     ]
     assert adopt_service.holder(SESSION, transcript, [], processes=above) is None
-    elsewhere = [*above, (901, 1, f"/usr/local/bin/claude --resume={transcript}")]
-    assert adopt_service.holder(SESSION, transcript, [], processes=elsewhere) == 901
-    an_ancestor = [(me, 400, "aisquare fleet adopt"), (400, 1, f"claude --resume {SESSION}")]
+    elsewhere = [*above, (_pid(901), 1, f"/usr/local/bin/claude --resume={transcript}")]
+    assert adopt_service.holder(SESSION, transcript, [], processes=elsewhere) == _pid(901)
+    an_ancestor = [
+        (me, _pid(400), "aisquare fleet adopt"),
+        (_pid(400), 1, f"claude --resume {SESSION}"),
+    ]
     assert adopt_service.holder(SESSION, transcript, [], processes=an_ancestor) is None
 
 
@@ -318,12 +329,12 @@ def test_a_hand_started_codex_thread_adopts_into_a_codex_row_that_resumes_it(
     directory. The row is on the board id its hooks will bring, so no second session appears."""
     slot = core.create_account("codex")
     rollout = _rollout(slot, THREAD, project.root)
-    no_processes.append((5150, 1, f"node /usr/local/bin/codex resume {THREAD}"))
-    no_processes.append((5151, 5150, f"{CODEX_NATIVE} resume {THREAD}"))
+    no_processes.append((_pid(5150), 1, f"node /usr/local/bin/codex resume {THREAD}"))
+    no_processes.append((_pid(5151), _pid(5150), f"{CODEX_NATIVE} resume {THREAD}"))
 
     with pytest.raises(adopt_service.AdoptRefused) as held:
         adopt_service.adopt(THREAD)
-    assert held.value.code == "held" and "pid 5150" in str(held.value)
+    assert held.value.code == "held" and f"pid {_pid(5150)}" in str(held.value)
     assert "Codex" in str(held.value) and tmux.spawned == []
 
     no_processes.clear()
@@ -363,12 +374,12 @@ def test_a_codex_started_fresh_holds_the_rollout_it_has_open(
     cannot be read says nothing."""
     slot = core.create_account("codex")
     rollout = _rollout(slot, THREAD, project.root)
-    no_processes.append((6000, 1, "/bin/zsh"))
-    no_processes.append((6001, 6000, "node /usr/local/bin/codex"))
-    no_processes.append((6002, 6001, CODEX_NATIVE))
-    no_processes.append((6003, 6000, "/usr/local/bin/claude --resume elsewhere"))
+    no_processes.append((_pid(6000), 1, "/bin/zsh"))
+    no_processes.append((_pid(6001), _pid(6000), "node /usr/local/bin/codex"))
+    no_processes.append((_pid(6002), _pid(6001), CODEX_NATIVE))
+    no_processes.append((_pid(6003), _pid(6000), "/usr/local/bin/claude --resume elsewhere"))
     asked: list[list[int]] = []
-    holds = {6002: frozenset({os.path.realpath(rollout)})}
+    holds = {_pid(6002): frozenset({os.path.realpath(rollout)})}
 
     def open_files(pids: list[int]) -> frozenset[str] | None:
         asked.append(sorted(pids))
@@ -378,11 +389,11 @@ def test_a_codex_started_fresh_holds_the_rollout_it_has_open(
 
     with pytest.raises(adopt_service.AdoptRefused) as held:
         adopt_service.adopt(THREAD)
-    assert held.value.code == "held" and "pid 6002" in str(held.value)
-    assert asked[0] == [6001, 6002], "Codex's processes alone"
+    assert held.value.code == "held" and f"pid {_pid(6002)}" in str(held.value)
+    assert asked[0] == [_pid(6001), _pid(6002)], "Codex's processes alone"
 
     [listed] = adopt_service.recent()
-    assert listed.held_by == 6002 and not adoptable(listed)
+    assert listed.held_by == _pid(6002) and not adoptable(listed)
 
     monkeypatch.setattr(process_table, "open_files", lambda pids: None)
     assert adopt_service.adopt(THREAD).agent.agent == "codex"
@@ -490,9 +501,9 @@ def codex_daemon(
     (``lsof`` in seq 4382), the ``pid-update-loop`` (13100) none."""
     slot = core.create_account("codex")
     rollout = _rollout(slot, THREAD, project.root)
-    no_processes.append((13090, 1, CODEX_DAEMON))
-    no_processes.append((13100, 1, CODEX_DAEMON_LOOP))
-    holds = {13090: frozenset({os.path.realpath(rollout)})}
+    no_processes.append((_pid(13090), 1, CODEX_DAEMON))
+    no_processes.append((_pid(13100), 1, CODEX_DAEMON_LOOP))
+    holds = {_pid(13090): frozenset({os.path.realpath(rollout)})}
 
     def open_files(pids: list[int]) -> frozenset[str] | None:
         return frozenset().union(*(holds.get(pid, frozenset()) for pid in pids))
@@ -520,8 +531,8 @@ def test_codexs_daemon_holding_a_thread_after_its_tui_quit_is_named_and_says_how
     and says it is Codex's background app-server, that it lets go by itself and how to stop
     it. The ``pid-update-loop``, which holds nothing and was named before, never is."""
     processes, _holds = codex_daemon
-    said = _refused(13090)
-    assert "13100" not in said
+    said = _refused(_pid(13090))
+    assert str(_pid(13100)) not in said
     assert "Codex's background app-server" in said and "lets go of it by itself" in said
     [listed] = adopt_service.recent()
     stop = f"`rlx accounts run {listed.slot} app-server daemon stop`"
@@ -529,7 +540,7 @@ def test_codexs_daemon_holding_a_thread_after_its_tui_quit_is_named_and_says_how
     assert "quit it first" not in said
 
     processes.reverse()  # the loop listed first: the one that holds the rollout is named
-    _refused(13090)
+    _refused(_pid(13090))
 
 
 def test_codexs_daemon_holds_a_thread_while_a_codex_tui_runs_which_is_named(
@@ -539,14 +550,14 @@ def test_codexs_daemon_holds_a_thread_while_a_codex_tui_runs_which_is_named(
     below it), the TUI is named, the process to quit, before the daemon; so too with a TUI
     on another thread, which the table cannot tell apart. Once it quit, the daemon is."""
     processes, _holds = codex_daemon
-    processes.append((7001, 1, "/bin/zsh"))
-    processes.append((7002, 7001, "node /usr/local/bin/codex"))
-    processes.append((7003, 7002, CODEX_NATIVE))
+    processes.append((_pid(7001), 1, "/bin/zsh"))
+    processes.append((_pid(7002), _pid(7001), "node /usr/local/bin/codex"))
+    processes.append((_pid(7003), _pid(7002), CODEX_NATIVE))
 
-    assert "quit it first" in _refused(7002), "the TUI, not the daemon"
+    assert "quit it first" in _refused(_pid(7002)), "the TUI, not the daemon"
 
     del processes[2:]  # the TUI quit: the daemon alone has the rollout open
-    _refused(13090)
+    _refused(_pid(13090))
 
 
 def test_a_process_that_only_mentions_codex_is_never_named_for_its_daemon(
@@ -557,13 +568,15 @@ def test_a_process_that_only_mentions_codex_is_never_named_for_its_daemon(
     tmux server for a Codex spawn. A client is told by what it runs: with neither run by
     Codex, the daemon holding the rollout is named, never they."""
     processes, _holds = codex_daemon
-    processes.append((392, 1, ZSH_NAMING_CODEX))
-    processes.append((8000, 1, TMUX_NAMING_CODEX))
-    processes.append((8001, 1, TMUX_RUNNING_CODEX))
-    processes.append((8002, 1, TMUX_STARTING_CODEX))
+    processes.append((_pid(392), 1, ZSH_NAMING_CODEX))
+    processes.append((_pid(8000), 1, TMUX_NAMING_CODEX))
+    processes.append((_pid(8001), 1, TMUX_RUNNING_CODEX))
+    processes.append((_pid(8002), 1, TMUX_STARTING_CODEX))
 
-    said = _refused(13090)
-    assert not {"392", "8000", "8001", "8002"} & set(re.findall(r"\d+", said))
+    said = _refused(_pid(13090))
+    assert not {str(_pid(392)), str(_pid(8000)), str(_pid(8001)), str(_pid(8002))} & set(
+        re.findall(r"\d+", said)
+    )
 
 
 def _says_the_daemon(said: str) -> None:
@@ -583,14 +596,18 @@ def test_a_codex_that_runs_embedded_is_never_named_as_its_daemons_client(
     agent, "quit it first", and a human who obeyed quit a working agent for nothing. One that
     runs embedded is no client of the daemon's: the daemon is named, with its note and stop."""
     processes, _holds = codex_daemon
-    processes.append((7101, 1, f"node /usr/local/bin/codex {CODEX_EMBEDDED_ARGS}"))
-    processes.append((7102, 7101, f"{CODEX_NATIVE} {CODEX_EMBEDDED_ARGS}"))
-    processes.append((7103, 1, f"{CODEX_NATIVE} exec --json"))  # its prompt on stdin
+    processes.append((_pid(7101), 1, f"node /usr/local/bin/codex {CODEX_EMBEDDED_ARGS}"))
+    processes.append((_pid(7102), _pid(7101), f"{CODEX_NATIVE} {CODEX_EMBEDDED_ARGS}"))
+    processes.append((_pid(7103), 1, f"{CODEX_NATIVE} exec --json"))  # its prompt on stdin
 
-    _says_the_daemon(_refused(13090))
+    _says_the_daemon(_refused(_pid(13090)))
 
-    processes.append((7001, 1, "node /usr/local/bin/codex"))  # a TUI on the daemon: its client
-    assert "quit it first" in _refused(7001), "a plain TUI is still named, embedded ones listed"
+    processes.append(
+        (_pid(7001), 1, "node /usr/local/bin/codex")
+    )  # a TUI on the daemon: its client
+    assert "quit it first" in _refused(_pid(7001)), (
+        "a plain TUI is still named, embedded ones listed"
+    )
 
 
 def test_a_codex_that_runs_embedded_and_holds_the_thread_itself_is_named(
@@ -599,14 +616,14 @@ def test_a_codex_that_runs_embedded_and_holds_the_thread_itself_is_named(
     """An embedded Codex that does hold the thread (``lsof`` says so) is its holder, the one to
     quit, the daemon holding it too or not."""
     processes, holds = codex_daemon
-    processes.append((7101, 1, f"node /usr/local/bin/codex {CODEX_EMBEDDED_ARGS}"))
-    processes.append((7102, 7101, f"{CODEX_NATIVE} {CODEX_EMBEDDED_ARGS}"))
-    holds[7102] = holds[13090]
+    processes.append((_pid(7101), 1, f"node /usr/local/bin/codex {CODEX_EMBEDDED_ARGS}"))
+    processes.append((_pid(7102), _pid(7101), f"{CODEX_NATIVE} {CODEX_EMBEDDED_ARGS}"))
+    holds[_pid(7102)] = holds[_pid(13090)]
 
-    assert "quit it first" in _refused(7102)
+    assert "quit it first" in _refused(_pid(7102))
 
-    del holds[13090]
-    assert "quit it first" in _refused(7102)
+    del holds[_pid(13090)]
+    assert "quit it first" in _refused(_pid(7102))
 
 
 def test_a_fleet_agents_codex_is_never_named_as_its_daemons_client(
@@ -620,14 +637,14 @@ def test_a_fleet_agents_codex_is_never_named_as_its_daemons_client(
     row = fleet_service.spawn(
         project, "coder", agent="codex", account=str(fleet.slot), worktree=False
     ).agent
-    tmux.pids[row.pane_id] = 7201
-    processes.append((7201, 1, "node /usr/local/bin/codex --approve-for-me"))
-    processes.append((7202, 7201, f"{CODEX_NATIVE} --approve-for-me"))
+    tmux.pids[row.pane_id] = _pid(7201)
+    processes.append((_pid(7201), 1, "node /usr/local/bin/codex --approve-for-me"))
+    processes.append((_pid(7202), _pid(7201), f"{CODEX_NATIVE} --approve-for-me"))
 
-    _says_the_daemon(_refused(13090))
+    _says_the_daemon(_refused(_pid(13090)))
 
-    processes.append((7001, 1, "node /usr/local/bin/codex"))  # the human's own TUI
-    assert "quit it first" in _refused(7001)
+    processes.append((_pid(7001), 1, "node /usr/local/bin/codex"))  # the human's own TUI
+    assert "quit it first" in _refused(_pid(7001))
 
 
 def _codex(pid: int, words: str, *, shim: bool = False) -> tuple[int, int, str]:
@@ -644,16 +661,16 @@ def test_a_codex_that_runs_no_thread_of_the_daemons_is_never_named_as_its_client
     these runs a thread of the daemon's (measured: none connected to its socket): the daemon
     is named, with its note and stop, whether the socket says so or cannot say."""
     processes, _holds = codex_daemon
-    others = [_codex(9100 + at, words) for at, words in enumerate(NO_CLIENTS)]
+    others = [_codex(_pid(9100 + at), words) for at, words in enumerate(NO_CLIENTS)]
     processes.extend(others)
     pids = {str(pid) for pid, _parent, _args in others}
 
-    said = _refused(13090)  # the socket cannot say: told by their words
+    said = _refused(_pid(13090))  # the socket cannot say: told by their words
     _says_the_daemon(said)
     assert not pids & set(re.findall(r"\d+", said))
 
-    daemon_sockets[13090] = set()  # it says: none connected
-    said = _refused(13090)
+    daemon_sockets[_pid(13090)] = set()  # it says: none connected
+    said = _refused(_pid(13090))
     _says_the_daemon(said)
     assert not pids & set(re.findall(r"\d+", said))
 
@@ -667,10 +684,10 @@ def test_a_codex_subcommand_its_help_hides_is_never_named_as_its_daemons_client(
     to say adopt named it as the daemon's client, "quit it first" (pid 9100). None is a TUI
     (``execpolicy check`` is past its own subcommand): the daemon is named, note and stop."""
     processes, _holds = codex_daemon
-    processes.append(_codex(9100, words))
-    said = _refused(13090)
+    processes.append(_codex(_pid(9100), words))
+    said = _refused(_pid(13090))
     _says_the_daemon(said)
-    assert "9100" not in said
+    assert str(_pid(9100)) not in said
 
 
 @pytest.mark.parametrize(
@@ -694,8 +711,8 @@ def test_a_codex_that_can_be_the_daemons_client_is_named_before_it(
     a TUI given ``--remote`` (measured connected with a ``-c``, tester-50-51: the MANAGER
     DECISION, #51's reopen) and one whose prompt follows ``--`` (``-c`` its prompt's)."""
     processes, _holds = codex_daemon
-    processes.append(_codex(7001, words))
-    assert "quit it first" in _refused(7001)
+    processes.append(_codex(_pid(7001), words))
+    assert "quit it first" in _refused(_pid(7001))
 
 
 @pytest.mark.parametrize("shim", [False, True], ids=["native", "npm"])
@@ -708,8 +725,8 @@ def test_a_prompt_is_never_read_for_codexs_options(
     daemon under it and its printed stop broke the human's open TUI. The reading ends at the
     prompt: the TUI is named, a possible client, the lesser harm (the MANAGER DECISION)."""
     processes, _holds = codex_daemon
-    processes.append(_codex(7401, prompt, shim=shim))
-    assert "quit it first" in _refused(7401)
+    processes.append(_codex(_pid(7401), prompt, shim=shim))
+    assert "quit it first" in _refused(_pid(7401))
 
 
 @pytest.mark.parametrize("words", [*NO_CLIENTS, *HIDDEN_COMMANDS])
@@ -719,13 +736,13 @@ def test_a_codex_that_is_no_client_and_holds_the_thread_itself_is_named(
     """One that is never the daemon's client but holds the thread (``lsof`` says so) is its
     holder, the one to quit, the daemon holding it too or not."""
     processes, holds = codex_daemon
-    processes.append(_codex(9100, words))
-    holds[9100] = holds[13090]
+    processes.append(_codex(_pid(9100), words))
+    holds[_pid(9100)] = holds[_pid(13090)]
 
-    assert "quit it first" in _refused(9100)
+    assert "quit it first" in _refused(_pid(9100))
 
-    del holds[13090]
-    assert "quit it first" in _refused(9100)
+    del holds[_pid(13090)]
+    assert "quit it first" in _refused(_pid(9100))
 
 
 def test_a_daemons_client_is_the_codex_connected_to_its_socket_when_that_can_be_told(
@@ -741,27 +758,27 @@ def test_a_daemons_client_is_the_codex_connected_to_its_socket_when_that_can_be_
     its words say, and one whose words say it can be a client but is not connected (a TUI on
     another home's daemon, an ``exec``) is not; a fleet agent's, connected or not, never."""
     processes, _holds = codex_daemon
-    processes.append(_codex(7001, "", shim=True))  # a TUI on another home's daemon
-    processes.append((7002, 7001, CODEX_NATIVE))
-    processes.append(_codex(7003, "exec say hi"))
-    processes.append(_codex(7101, "review the diff with -c and -p", shim=True))
-    processes.append((7102, 7101, f"{CODEX_NATIVE} review the diff with -c and -p"))
-    daemon_sockets[13090] = {7102}
+    processes.append(_codex(_pid(7001), "", shim=True))  # a TUI on another home's daemon
+    processes.append((_pid(7002), _pid(7001), CODEX_NATIVE))
+    processes.append(_codex(_pid(7003), "exec say hi"))
+    processes.append(_codex(_pid(7101), "review the diff with -c and -p", shim=True))
+    processes.append((_pid(7102), _pid(7101), f"{CODEX_NATIVE} review the diff with -c and -p"))
+    daemon_sockets[_pid(13090)] = {_pid(7102)}
 
-    assert "quit it first" in _refused(7102)
+    assert "quit it first" in _refused(_pid(7102))
 
-    daemon_sockets[13090] = set()
-    _says_the_daemon(_refused(13090))
+    daemon_sockets[_pid(13090)] = set()
+    _says_the_daemon(_refused(_pid(13090)))
 
     fleet = core.create_account("codex")
     row = fleet_service.spawn(
         project, "coder", agent="codex", account=str(fleet.slot), worktree=False
     ).agent
-    tmux.pids[row.pane_id] = 7201
-    processes.append((7201, 1, "node /usr/local/bin/codex --approve-for-me"))
-    processes.append((7202, 7201, f"{CODEX_NATIVE} --approve-for-me"))
-    daemon_sockets[13090] = {7202}
-    _says_the_daemon(_refused(13090))
+    tmux.pids[row.pane_id] = _pid(7201)
+    processes.append((_pid(7201), 1, "node /usr/local/bin/codex --approve-for-me"))
+    processes.append((_pid(7202), _pid(7201), f"{CODEX_NATIVE} --approve-for-me"))
+    daemon_sockets[_pid(13090)] = {_pid(7202)}
+    _says_the_daemon(_refused(_pid(13090)))
 
 
 @pytest.mark.parametrize(
@@ -786,13 +803,13 @@ def test_a_codex_connected_to_its_daemon_is_named_whatever_its_words_say(
     processes, _holds = codex_daemon
     reader = get_adapter("codex").transcript_reader
     assert reader is not None and reader.held_open([CODEX_NATIVE, *words.split()]) == read
-    processes.append(_codex(7601, words))
-    daemon_sockets[13090] = {7601}
+    processes.append(_codex(_pid(7601), words))
+    daemon_sockets[_pid(13090)] = {_pid(7601)}
 
-    assert "quit it first" in _refused(7601)
+    assert "quit it first" in _refused(_pid(7601))
 
-    del daemon_sockets[13090]
-    _says_the_daemon(_refused(13090))
+    del daemon_sockets[_pid(13090)]
+    _says_the_daemon(_refused(_pid(13090)))
 
 
 def test_the_daemons_own_processes_are_never_named_as_its_clients(
@@ -805,12 +822,14 @@ def test_the_daemons_own_processes_are_never_named_as_its_clients(
     the socket says of them: the daemon is, with its note and stop."""
     processes, _holds = codex_daemon
     other = "/home/dev/.aisquare/codex-accounts/5/packages/app-server-daemon/releases/0.164.0"
-    processes.append((7061, 1, f"{other}/bin/codex app-server --listen unix:// --managed-daemon"))
-    daemon_sockets[13090] = {13100, 7061}
+    processes.append(
+        (_pid(7061), 1, f"{other}/bin/codex app-server --listen unix:// --managed-daemon")
+    )
+    daemon_sockets[_pid(13090)] = {_pid(13100), _pid(7061)}
 
-    said = _refused(13090)
+    said = _refused(_pid(13090))
     _says_the_daemon(said)
-    assert not {"13100", "7061"} & set(re.findall(r"\d+", said))
+    assert not {str(_pid(13100)), str(_pid(7061))} & set(re.findall(r"\d+", said))
 
 
 @pytest.mark.parametrize(
@@ -833,12 +852,12 @@ def test_a_tui_whose_prompt_is_app_server_daemon_then_a_prompts_words_is_never_t
     which read as the daemon where the socket cannot say, the limit
     (:func:`test_a_codex_connected_to_its_daemon_is_named_whatever_its_words_say`)."""
     processes, _holds = codex_daemon
-    processes.append(_codex(7005, words))
+    processes.append(_codex(_pid(7005), words))
 
-    assert "quit it first" in _refused(7005)
+    assert "quit it first" in _refused(_pid(7005))
 
-    daemon_sockets[13090] = {7005}
-    assert "quit it first" in _refused(7005)
+    daemon_sockets[_pid(13090)] = {_pid(7005)}
+    assert "quit it first" in _refused(_pid(7005))
 
 
 @pytest.mark.parametrize(
@@ -855,13 +874,13 @@ def test_adopt_run_from_the_shell_of_a_codex_whose_prompt_names_the_daemon_names
     prompt (the managed daemon never runs with ``-c``): named, "quit it first", never with
     the daemon's note or stop."""
     processes, holds = codex_daemon
-    holds[7300] = holds.pop(13090)
+    holds[_pid(7300)] = holds.pop(_pid(13090))
     me = os.getpid()
-    processes.append(_codex(7300, f"-c model=gpt-5.5 {prompt}"))
-    processes.append((8800, 7300, "/bin/zsh -c aisquare fleet adopt"))
-    processes.append((me, 8800, f"python -m aisquare fleet adopt {THREAD}"))
+    processes.append(_codex(_pid(7300), f"-c model=gpt-5.5 {prompt}"))
+    processes.append((_pid(8800), _pid(7300), "/bin/zsh -c aisquare fleet adopt"))
+    processes.append((me, _pid(8800), f"python -m aisquare fleet adopt {THREAD}"))
 
-    said = _refused(7300)
+    said = _refused(_pid(7300))
     assert "quit it first" in said and "Codex's background app-server" not in said
 
 
@@ -876,16 +895,16 @@ def test_adopt_run_from_a_shell_the_daemon_runs_still_counts_the_daemon(
     named, with its note and stop; with the TUI that started it connected, that TUI."""
     processes, _holds = codex_daemon
     me = os.getpid()
-    processes.append((8800, 13090, "/bin/zsh -c aisquare fleet adopt"))
-    processes.append((me, 8800, f"python -m aisquare fleet adopt {THREAD}"))
+    processes.append((_pid(8800), _pid(13090), "/bin/zsh -c aisquare fleet adopt"))
+    processes.append((me, _pid(8800), f"python -m aisquare fleet adopt {THREAD}"))
 
-    _says_the_daemon(_refused(13090))
+    _says_the_daemon(_refused(_pid(13090)))
 
-    processes[0] = (13090, 7001, CODEX_DAEMON)  # the TUI that started it, still running
-    processes.append((7000, 1, "node /usr/local/bin/codex"))
-    processes.append((7001, 7000, CODEX_NATIVE))
-    daemon_sockets[13090] = {7001}
-    assert "quit it first" in _refused(7001)
+    processes[0] = (_pid(13090), _pid(7001), CODEX_DAEMON)  # the TUI that started it, still running
+    processes.append((_pid(7000), 1, "node /usr/local/bin/codex"))
+    processes.append((_pid(7001), _pid(7000), CODEX_NATIVE))
+    daemon_sockets[_pid(13090)] = {_pid(7001)}
+    assert "quit it first" in _refused(_pid(7001))
 
 
 def test_adopt_run_from_a_codex_tuis_own_shell_names_that_tui(
@@ -899,11 +918,11 @@ def test_adopt_run_from_a_codex_tuis_own_shell_names_that_tui(
     it first", where adopt once dropped it and named the daemon, with its stop."""
     processes, _holds = codex_daemon
     me = os.getpid()
-    processes.append((7001, 1, CODEX_NATIVE))
-    processes.append((8800, 7001, "/bin/zsh -c aisquare fleet adopt"))
-    processes.append((me, 8800, f"python -m aisquare fleet adopt {THREAD}"))
+    processes.append((_pid(7001), 1, CODEX_NATIVE))
+    processes.append((_pid(8800), _pid(7001), "/bin/zsh -c aisquare fleet adopt"))
+    processes.append((me, _pid(8800), f"python -m aisquare fleet adopt {THREAD}"))
 
-    assert "quit it first" in _refused(7001)
+    assert "quit it first" in _refused(_pid(7001))
 
 
 @pytest.mark.parametrize("words", ["-c model=gpt-5.5", "exec adopt this thread"])
@@ -917,13 +936,13 @@ def test_adopt_run_from_an_embedded_codexs_own_shell_names_that_codex(
     run from that shell took it, a second writer beside the first. That Codex is never
     adopt's own: refused, naming it, "quit it first", the daemon holding nothing."""
     processes, holds = codex_daemon
-    holds[7001] = holds.pop(13090)
+    holds[_pid(7001)] = holds.pop(_pid(13090))
     me = os.getpid()
-    processes.append((7001, 1, f"{CODEX_NATIVE} {words}"))
-    processes.append((8800, 7001, "/bin/zsh -c aisquare fleet adopt"))
-    processes.append((me, 8800, f"python -m aisquare fleet adopt {THREAD}"))
+    processes.append((_pid(7001), 1, f"{CODEX_NATIVE} {words}"))
+    processes.append((_pid(8800), _pid(7001), "/bin/zsh -c aisquare fleet adopt"))
+    processes.append((me, _pid(8800), f"python -m aisquare fleet adopt {THREAD}"))
 
-    assert "quit it first" in _refused(7001)
+    assert "quit it first" in _refused(_pid(7001))
 
 
 @pytest.mark.parametrize("words", ["", "-c model=gpt-5.5"])
@@ -936,11 +955,11 @@ def test_adopt_run_from_a_codexs_own_shell_takes_a_thread_no_process_holds(
     thread, and a thread no process holds is adoptable from under it."""
     processes, holds = codex_daemon
     holds.clear()  # the daemon let go
-    holds[7001] = frozenset({"/home/dev/.codex/sessions/rollout-of-its-own.jsonl"})
+    holds[_pid(7001)] = frozenset({"/home/dev/.codex/sessions/rollout-of-its-own.jsonl"})
     me = os.getpid()
-    processes.append((7001, 1, f"{CODEX_NATIVE} {words}".strip()))
-    processes.append((8800, 7001, "/bin/zsh -c aisquare fleet adopt"))
-    processes.append((me, 8800, f"python -m aisquare fleet adopt {THREAD}"))
+    processes.append((_pid(7001), 1, f"{CODEX_NATIVE} {words}".strip()))
+    processes.append((_pid(8800), _pid(7001), "/bin/zsh -c aisquare fleet adopt"))
+    processes.append((me, _pid(8800), f"python -m aisquare fleet adopt {THREAD}"))
 
     [listed] = adopt_service.recent()
     assert listed.held_by is None and adoptable(listed)
@@ -958,19 +977,21 @@ def test_a_codex_tui_of_another_home_is_never_named_as_this_daemons_client(
     another thread: a process table names none (stated in the CHANGELOG)."""
     processes, _holds = codex_daemon
     home = "/home/dev/.aisquare/codex-accounts/5/packages/app-server-daemon/releases/0.164.0"
-    processes.append((7061, 1, f"{home}/bin/codex app-server --listen unix:// --managed-daemon"))
-    processes.append((7062, 1, f"{home}/bin/codex app-server daemon pid-update-loop"))
-    processes.append((6921, 1, "node /usr/local/bin/codex"))
-    processes.append((6923, 6921, CODEX_NATIVE))
-    daemon_sockets[13090] = set()
-    daemon_sockets[7061] = {6923}
+    processes.append(
+        (_pid(7061), 1, f"{home}/bin/codex app-server --listen unix:// --managed-daemon")
+    )
+    processes.append((_pid(7062), 1, f"{home}/bin/codex app-server daemon pid-update-loop"))
+    processes.append((_pid(6921), 1, "node /usr/local/bin/codex"))
+    processes.append((_pid(6923), _pid(6921), CODEX_NATIVE))
+    daemon_sockets[_pid(13090)] = set()
+    daemon_sockets[_pid(7061)] = {_pid(6923)}
 
-    _says_the_daemon(_refused(13090))
+    _says_the_daemon(_refused(_pid(13090)))
 
-    processes.append((7001, 1, "node /usr/local/bin/codex"))  # a TUI of this home's
-    processes.append((7002, 7001, CODEX_NATIVE))
-    daemon_sockets[13090] = {7002}
-    assert "quit it first" in _refused(7002)
+    processes.append((_pid(7001), 1, "node /usr/local/bin/codex"))  # a TUI of this home's
+    processes.append((_pid(7002), _pid(7001), CODEX_NATIVE))
+    daemon_sockets[_pid(13090)] = {_pid(7002)}
+    assert "quit it first" in _refused(_pid(7002))
 
 
 def test_codexs_daemon_that_holds_no_rollout_leaves_the_thread_adoptable(
@@ -984,7 +1005,7 @@ def test_codexs_daemon_that_holds_no_rollout_leaves_the_thread_adoptable(
     [listed] = adopt_service.recent()
     assert listed.held_by is None and adoptable(listed)
 
-    holds[13100] = holds.get(13090, frozenset())  # nothing, as lsof says of it
+    holds[_pid(13100)] = holds.get(_pid(13090), frozenset())  # nothing, as lsof says of it
     del processes[0]  # stopped: its pid-update-loop alone
     [listed] = adopt_service.recent()
     assert listed.held_by is None and adoptable(listed)
@@ -1263,7 +1284,7 @@ ADOPT_ROWS_0_9_2 = {
     "free": "3f9a1c2e  account 3  /w/repo  5m ago\n  fix the login bug",
     "held": (
         "3f9a1c2e  account 3  /w/repo  5m ago\n  fix the login bug\n"
-        "  a claude still runs it (pid 4242)"
+        f"  a claude still runs it (pid {_pid(4242)})"
     ),
     "no-project": "3f9a1c2e  account 3  —  5m ago\n  its directory is no onboarded project",
 }
@@ -1288,7 +1309,7 @@ def _conversation(**fields: Any) -> AdoptableConversation:
     ("case", "fields"),
     [
         ("free", {}),
-        ("held", {"held_by": 4242}),
+        ("held", {"held_by": _pid(4242)}),
         ("no-project", {"project_id": None, "cwd": None, "first_prompt": None}),
     ],
 )
@@ -1381,7 +1402,7 @@ def test_the_list_is_newest_first_limited_and_leaves_out_what_the_fleet_owns(
     _transcript(plain, "00000000-0000-0000-0000-00000000000b", project.root, "the newest", age=20)
     _transcript(second, "00000000-0000-0000-0000-00000000000c", "/nowhere", "x" * 200, age=30)
     _transcript(plain, "00000000-0000-0000-0000-00000000000d", project.root, "oldest", age=40)
-    no_processes.append((77, 1, "claude --resume 00000000-0000-0000-0000-00000000000c"))
+    no_processes.append((_pid(77), 1, "claude --resume 00000000-0000-0000-0000-00000000000c"))
 
     listed = adopt_service.recent(limit=2)
 
@@ -1389,7 +1410,7 @@ def test_the_list_is_newest_first_limited_and_leaves_out_what_the_fleet_owns(
     newest, held = listed
     assert newest.first_prompt == "the newest", "the first thing typed, not a command or meta"
     assert (newest.slot, newest.project_id) == (plain.slot, project.id)
-    assert held.held_by == 77 and held.project_id is None
+    assert held.held_by == _pid(77) and held.project_id is None
     assert held.first_prompt is not None and len(held.first_prompt) == adopt_service.PROMPT_CHARS
 
 

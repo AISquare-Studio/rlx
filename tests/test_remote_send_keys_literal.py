@@ -32,7 +32,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from aisquare.core.tmux import CHECK_SOCKET_SUFFIX, TmuxError, TmuxServer
+from aisquare.core.tmux import CHECK_SOCKET_SUFFIX, Capture, TmuxError, TmuxServer
 from aisquare.services.remote_server import RequestError, _literal, _optional_ref
 
 requires_tmux = pytest.mark.skipif(
@@ -167,6 +167,19 @@ def pane() -> Iterator[tuple[TmuxServer, str]]:
                 TmuxServer(socket).socket_path().unlink()
 
 
+def _once_the_sentinel_shows(server: TmuxServer, pane_id: str, *, within: float = 5.0) -> Capture:
+    """The pane's capture once the sentinel ``|`` shows on its first line (or ``within``
+    seconds have passed): what was sent comes back through tmux and the pane's terminal,
+    which a loaded runner can hold past any fixed pause. The sentinel is sent last, so once it
+    shows, all that came before it has landed."""
+    deadline = time.monotonic() + within
+    while True:
+        shot = server.capture(pane_id)
+        if "|" in shot.lines[0] or time.monotonic() > deadline:
+            return shot
+        time.sleep(0.02)
+
+
 def _delivered(server: TmuxServer, pane_id: str, *writes: str) -> str:
     """What the pane shows after these writes, with a sentinel pinning the tail."""
     server.send_keys(pane_id, "C-u")
@@ -175,8 +188,7 @@ def _delivered(server: TmuxServer, pane_id: str, *writes: str) -> str:
         server.send_literal(pane_id, text)
         time.sleep(0.10)
     server.send_literal(pane_id, "|")
-    time.sleep(0.25)
-    return server.capture(pane_id).lines[0].rstrip()
+    return _once_the_sentinel_shows(server, pane_id).lines[0].rstrip()
 
 
 @requires_tmux
@@ -234,11 +246,10 @@ def test_a_tab_is_delivered_as_the_tab_byte(pane: tuple[TmuxServer, str]) -> Non
     sent = next(call for call in calls if call and call[0] == "send-keys")
     assert list(sent[sent.index("-H") + 1 :]) == ["09"]
     server.send_literal(pane_id, "|")  # a sentinel, so the moved-to column is visible
-    time.sleep(0.25)
     # The CURSOR, not the cells: tmux 3.6+ keeps a tab in the grid and captures it as
     # "\t" ("Preserve tabs for copying and capture-pane"); older ones paint spaces.
     # Either way the tab moved the cursor to the next stop and the sentinel followed.
-    assert server.capture(pane_id).facts.cursor_x == 9, "it moved the cursor"
+    assert _once_the_sentinel_shows(server, pane_id).facts.cursor_x == 9, "it moved the cursor"
 
 
 @requires_tmux
