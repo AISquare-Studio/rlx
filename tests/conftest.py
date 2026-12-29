@@ -1046,6 +1046,20 @@ def no_look_at_the_machines_processes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def a_terminal_on_the_input_side(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Who wrote a line reads the command's INPUT side (``pending.a_persons_line``): a test
+    stands for the person typing, as the suite strips the agents' marks, but the test runner's
+    stdin is no terminal. So the one seam for the input side reads a terminal by default; a
+    test that means "no terminal" sets it. ONLY that seam: the strict test of an act (a
+    terminal both ways, ``pending.a_person_runs_this``) gets no default, and an act stays
+    refused under the runner unless a test says otherwise (guarded in
+    tests/test_who_wrote_by_its_input.py)."""
+    from aisquare.services import pending
+
+    monkeypatch.setattr(pending, "reads_a_terminal", lambda: True)
+
+
+@pytest.fixture(autouse=True)
 def no_tidy_of_the_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """``rlx tidy`` (``services.tidy``, #58) never reads this machine's per-user temp directory
     nor its process table under the suite: the system temp it would free stale locks in is a

@@ -7,7 +7,7 @@ from typing import Annotated
 
 import typer
 
-from aisquare.cli.common import fail
+from aisquare.cli.common import fail, say_kept_as_an_agents
 from aisquare.core import program as prog
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
@@ -38,6 +38,7 @@ def _first_words(text: str) -> str:
 
 def _said(event: TeamEvent) -> None:
     """What happened, in words first, and the id after it; ``--json`` prints the event."""
+    say_kept_as_an_agents()
     if get_state().json_output:
         typer.echo(json.dumps(event.model_dump(mode="json")))
         return

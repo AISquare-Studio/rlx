@@ -114,10 +114,11 @@ when neither has an rlx session."""
 
 def _writer_kind() -> str | None:
     """The kind of writer of EVERY rr write, as its line's ``actor`` keeps it: ``None`` for the
-    person (a terminal both ways and no agent's mark: :func:`pending.a_person_runs_this`),
-    :data:`_AGENT` for anything else. The mark decides the kind; the session, when there is one,
-    says which agent. 'Me posting shows up as me, my agent posting shows up as the agent'."""
-    return None if pending.a_person_runs_this() else _AGENT
+    person (its command reads from a terminal and carries no agent's mark, whatever happens to
+    its output: :func:`pending.a_persons_line`), :data:`_AGENT` for anything else. The session,
+    when there is one, says which agent. 'Me posting shows up as me, my agent posting shows up
+    as the agent'. The act of answering what only a person may answer keeps the strict test."""
+    return None if pending.a_persons_line() else _AGENT
 
 
 def _still_waits(question: TeamEvent) -> bool:
@@ -242,7 +243,7 @@ def answer(
             and question_meta.get("agent_may") is True
             and question_meta.get("only_you") is not True
         )
-        if kind is not None and not agent_may:
+        if not agent_may and not pending.a_person_runs_this():  # an act: the strict test
             raise WriteRefused("needs_the_person")
         session_id = writer.id if writer is not None else None
         previous = _answers(store, project_id, question.id)

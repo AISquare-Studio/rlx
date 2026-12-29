@@ -18,7 +18,13 @@ from typing import Annotated, Any, NoReturn
 import typer
 
 from aisquare.cli import board_names
-from aisquare.cli.common import expected_config_write_errors, fail, local_time, parse_since
+from aisquare.cli.common import (
+    expected_config_write_errors,
+    fail,
+    local_time,
+    parse_since,
+    say_kept_as_an_agents,
+)
 from aisquare.core import claude_accounts as claude_accounts_core
 from aisquare.core import harness, orchestrator, selfcli
 from aisquare.core import program as prog
@@ -1738,9 +1744,16 @@ def note(
     ] = "note",
 ) -> None:
     """Share a note with the team (it reaches every session automatically)."""
+    from aisquare.services import pending as pending_service  # the one test of who wrote it
+
     try:
         event = team_service.add_note(
-            text, session_ref=as_session, task_ref=task, to_role=to, kind=kind
+            text,
+            session_ref=as_session,
+            task_ref=task,
+            to_role=to,
+            kind=kind,
+            agent_mark=not pending_service.a_persons_line(),
         )
     except ValueError as exc:
         fail(str(exc), error="invalid_task", ref=task)
@@ -1751,11 +1764,13 @@ def note(
     if get_state().json_output:
         payload = event.as_envelope().model_dump(mode="json")
         payload.update(delivery_fields(delivery))
+        payload["writer"] = "agent" if event.session_id or event.actor == "agent" else "person"
         typer.echo(json.dumps(payload))
     else:
         stdout_console().print(
             f"✓ shared ({event.kind}): {event.text}{receipt_suffix(delivery)}", markup=False
         )
+    say_kept_as_an_agents()
     if to is not None:
         wake_the_addressed(event.seq)
 

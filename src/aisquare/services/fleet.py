@@ -13547,8 +13547,15 @@ def tell(
     sender: str | None = None,
     agent_id: str | None = None,
     note: bool = True,
+    agent_mark: bool = False,
 ) -> TellResult:
     """Type ``text`` into a WAITING agent; otherwise file it as a board note to it.
+
+    ``agent_mark``: the command that the writer typed is not the person's
+    (``not pending.a_persons_line()``: an agent's mark, or no terminal on its input); only
+    ``fleet tell``'s command line sets it, so that a board note it files with no session is
+    the agent's (``team.add_note``). The phone, rlx ui
+    and the captain call this too, from processes whose mark is not the writer's: they leave it.
 
     Typing into a working agent would interleave with its turn; into one that
     needs the human, it could answer a permission prompt. So anything but
@@ -13651,7 +13658,9 @@ def tell(
         """``why``, and the board note filed in the message's place, when there is one."""
         if not note:
             return why
-        return f"{why} — {_file_note(project, label, text, sender, agent=to)}"
+        return (
+            f"{why} — {_file_note(project, label, text, sender, agent=to, agent_mark=agent_mark)}"
+        )
 
     with store_session() as store:
         # Its record read once (r6, 11).
@@ -13774,7 +13783,7 @@ def tell(
             if not note:
                 return TellResult("no", why)
             try:
-                how = _file_note(project, label, text, sender, agent=agent)
+                how = _file_note(project, label, text, sender, agent=agent, agent_mark=agent_mark)
             except FleetError as exc:
                 raise FleetError(f"not typed: {why}; {exc}") from exc
             return TellResult("no", f"{why} — {how}")
@@ -13835,7 +13844,7 @@ def tell(
                 late = told.late(label, then=" at its prompt, unsent", again="type into it")
                 return TellResult("maybe", late)
             try:
-                how = _file_note(project, label, text, sender, agent=agent)
+                how = _file_note(project, label, text, sender, agent=agent, agent_mark=agent_mark)
             except Exception as exc:
                 late = told.late(label, then=" at its prompt, unsent", again="type into it")
                 return TellResult("maybe", f"{late}. It was not filed as a board note: {exc}")
@@ -14145,6 +14154,7 @@ def _file_note(
     sender: str | None,
     *,
     agent: FleetAgent | None = None,
+    agent_mark: bool = False,
 ) -> str:
     """File ``text`` as a board note to ``label`` on the board its agent reads, as its spawn
     recorded (:func:`_board_of_row`), whoever tells it and from wherever. ``agent`` is the
@@ -14163,7 +14173,12 @@ def _file_note(
             board = _note_board(store, project, label)
     try:
         event = team.add_note(
-            text, session_ref=sender, to_role=label, cwd=project.root, board_id=board
+            text,
+            session_ref=sender,
+            to_role=label,
+            cwd=project.root,
+            board_id=board,
+            agent_mark=agent_mark,
         )
     except (team.TeamDisabledError, project_service.NotAdded) as exc:
         # NotAdded: with no row to name it, the board the note resolves to
