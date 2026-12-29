@@ -1738,9 +1738,16 @@ def note(
     ] = "note",
 ) -> None:
     """Share a note with the team (it reaches every session automatically)."""
+    from aisquare.services import pending as pending_service  # the one test for the mark
+
     try:
         event = team_service.add_note(
-            text, session_ref=as_session, task_ref=task, to_role=to, kind=kind
+            text,
+            session_ref=as_session,
+            task_ref=task,
+            to_role=to,
+            kind=kind,
+            agent_mark=pending_service.in_agent_session(),
         )
     except ValueError as exc:
         fail(str(exc), error="invalid_task", ref=task)
@@ -1751,6 +1758,7 @@ def note(
     if get_state().json_output:
         payload = event.as_envelope().model_dump(mode="json")
         payload.update(delivery_fields(delivery))
+        payload["writer"] = "agent" if event.session_id or event.actor == "agent" else "person"
         typer.echo(json.dumps(payload))
     else:
         stdout_console().print(

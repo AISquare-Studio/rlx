@@ -2858,6 +2858,7 @@ def add_note(
     project_id: str | None = None,
     meta: dict[str, object] | None = None,
     actor: str | None = None,
+    agent_mark: bool = False,
 ) -> TeamEvent:
     """Put a note/decision/question/result on the team pipe.
 
@@ -2869,7 +2870,9 @@ def add_note(
     session still says who filed the note, and no longer where; ``_board_of`` as in
     :func:`set_signal`. ``meta`` adds caller-owned details to the event without changing
     the delivery stamp. ``actor`` records who caused the event when it was not the session's
-    own act.
+    own act. ``agent_mark``: the command that the writer typed carries an agent's mark
+    (``pending.in_agent_session``); with it and no session, the line is the agent's
+    (``actor="agent"``), never read as the person's. A seated line stays as it is.
     """
     _require_enabled()
     _DELIVERY.set(None)
@@ -2893,6 +2896,8 @@ def add_note(
                 _out_of_board(f"--task {task_ref}: that task belongs to another project's board")
             task_id = task.id
         writer = session.id if session else None
+        if agent_mark and writer is None and actor is None:
+            actor = "agent"  # an agent's line with no session: never read as the person's
         wakes = kind in ("result", "question") or _addressed_to_manager(to_role)
         manager = _nudge_target(store, writer, board.id, cwd) if wakes else board.id
         event = _emit(

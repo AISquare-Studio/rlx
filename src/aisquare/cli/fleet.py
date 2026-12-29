@@ -785,9 +785,13 @@ def tell(
     as_session: SessionRef = None,
 ) -> None:
     """Type a message into a waiting agent; a busy one gets it as a board note."""
+    from aisquare.services import pending  # the one test for the mark, read here only
+
     target = _project(project)
     try:
-        result = fleet_service.tell(target, label, text, sender=as_session)
+        result = fleet_service.tell(
+            target, label, text, sender=as_session, agent_mark=pending.in_agent_session()
+        )
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     if get_state().json_output:
