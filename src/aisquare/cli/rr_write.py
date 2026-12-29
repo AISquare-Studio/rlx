@@ -8,6 +8,7 @@ from typing import Annotated
 import typer
 
 from aisquare.cli.common import fail
+from aisquare.core import program as prog
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
 from aisquare.models import TeamEvent
@@ -47,10 +48,21 @@ def _said(event: TeamEvent) -> None:
             f"question kept for {to}: {_first_words(event.text)} · version {meta.get('version', 1)}"
         )
     elif event.kind == "answer":
-        question, ends = rr_write.answered_question(event)
-        under = _first_words(question.text) if question is not None else meta.get("reply_to")
+        did = rr_write.answer_receipt(event)
+        under = _first_words(did.question.text) if did.question else meta.get("reply_to")
         status = str(meta.get("status", ""))
-        tail = "it waits no more" if ends else _ANSWER_TAILS.get(status, "it still waits")
+        if did.newer is not None:
+            newer = _first_words(did.newer.text)
+            show = prog.words("pending", "show", str(did.newer.seq))
+            tail = (
+                f"a newer question replaced it, and that one still waits: {newer} · {show}"
+                if did.newer_waits
+                else f"a newer question replaced it: {newer}"
+            )
+        elif did.ends:
+            tail = "it waits no more"
+        else:
+            tail = _ANSWER_TAILS.get(status, "it still waits")
         said = f"answer kept under: {under} · {tail}"
     elif event.kind == "result":
         said = f"done kept: {_first_words(event.text)}"

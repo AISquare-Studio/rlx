@@ -312,6 +312,19 @@ def _replaces(newer: TeamEvent, older: TeamEvent) -> bool:
     return _replaced(newer) == older.id and newer.session_id == older.session_id
 
 
+def newest_replacement(store: ContextStore, event: TeamEvent) -> TeamEvent | None:
+    """What waits in ``event``'s place: the newest line that replaces it by :func:`_replaces`,
+    to the end of a chain of replaces. ``None`` when nothing replaces it."""
+    newest = None
+    current = event
+    while True:
+        newer = store.lines_after(current.seq, LINE_KINDS, meta_like=f'%"{REPLACES}"%')
+        found = [line for line in newer if _replaces(line, current)]
+        if not found:
+            return newest
+        current = newest = max(found, key=lambda line: line.seq)
+
+
 def ends_its_question(newer: TeamEvent, older: TeamEvent) -> bool:
     """Whether an allowed answer ends its question: status ok, and its writer may answer it."""
     meta = newer.meta or {}
@@ -681,6 +694,12 @@ def _see_the_numbers() -> str:
     return prog.shell_advice(f": see the numbers in {prog.word()} pending")
 
 
+def _see_the_newer(newest: TeamEvent) -> str:
+    """The way to the line that waits in a replaced one's place, for a shell; in the app,
+    nothing (``prog.shell_advice``)."""
+    return prog.shell_advice(f": {prog.word()} pending show {newest.seq}")
+
+
 def _in_the_app() -> str:
     """Where a dialog is answered, for a shell; in the app, nothing: it is on the screen."""
     return prog.shell_advice(f" ({prog.word()} ui)")
@@ -719,9 +738,11 @@ def find_waiting(
             raise NotWaiting(f"nothing waits for you as {ref}" + _see_the_numbers())
         if store.get_meta(CLOSED_KEY + event.id) is not None:
             raise NotWaiting(f"{wanted} is closed already")
-        newer = store.lines_after(event.seq, LINE_KINDS, meta_like=f'%"{REPLACES}"%')
-        if any(_replaces(line, event) for line in newer):
-            raise NotWaiting(f"{wanted} waits no more: a newer question replaces it")
+        newest = newest_replacement(store, event)
+        if newest is not None:
+            raise NotWaiting(
+                f"{wanted} waits no more: a newer question replaces it" + _see_the_newer(newest)
+            )
         answers = store.lines_after(event.seq, ("answer",), meta_like='%"reply_to"%')
         if any(ends_its_question(line, event) for line in answers):
             raise NotWaiting(f"{wanted} is answered already")

@@ -673,6 +673,90 @@ def test_a_persons_screens_say_what_happened_in_words_first(
     _words_then_id(noted.output, "note kept: Dev A may like the new guide.", note.id)
 
 
+def _a_person_at_the_shell(monkeypatch: pytest.MonkeyPatch) -> typer.Typer:
+    """The whole app, run by a person in a terminal, with no pane to read."""
+    from aisquare.cli import pending as pending_cli
+    from aisquare.cli.app import app as cli
+
+    monkeypatch.setattr(pending, "in_a_terminal", lambda: True)
+    monkeypatch.setattr(pending, "in_agent_session", lambda: False)
+    monkeypatch.setattr(
+        pending_cli, "_live_pane_sources", lambda: pending.PendingSources(dialogs=lambda n: [])
+    )
+    get_state().json_output = False
+    return cli
+
+
+def _waits(question: TeamEvent) -> bool:
+    try:
+        pending.find_waiting(str(question.seq))
+    except pending.NotWaiting:
+        return False
+    return True
+
+
+def test_an_answer_to_a_replaced_question_says_the_newer_one_still_waits(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.core import program as prog
+
+    cli = _a_person_at_the_shell(monkeypatch)
+    old = _question()
+    new = rr_write.ask(
+        "Dev A", "Use the third host?", ends_with="answer", replaces=old.id, session_ref=ASKER
+    )
+    to_old = ["rr", "answer", "--in-reply-to", old.id, "--to-version", "1", "Use it."]
+    answered = runner.invoke(cli, to_old)
+    assert answered.exit_code == 0, answered.output
+    assert "it waits no more" not in answered.output
+    assert (
+        "answer kept under: Use the second host? · a newer question replaced it, and that one "
+        f"still waits: Use the third host? · {prog.word()} pending show {new.seq} · "
+    ) in answered.output
+    stored = next(event for event in _events() if event.kind == "answer")
+    assert stored.meta is not None and stored.meta["status"] == "question_changed"
+    assert _waits(new), "the newer question still waits"
+
+    to_new = ["rr", "answer", "--in-reply-to", new.id, "--to-version", "1", "Use the third."]
+    answered = runner.invoke(cli, to_new)
+    assert answered.exit_code == 0, answered.output
+    assert "it waits no more" in answered.output
+    assert not _waits(new)
+
+
+def test_an_answer_to_a_question_that_nothing_replaced_ends_it(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli = _a_person_at_the_shell(monkeypatch)
+    question = _question()
+    to_it = ["rr", "answer", "--in-reply-to", question.id, "--to-version", "1", "Use it."]
+    answered = runner.invoke(cli, to_it)
+    assert answered.exit_code == 0, answered.output
+    assert "answer kept under: Use the second host? · it waits no more · " in answered.output
+    assert "replaced" not in answered.output
+    assert not _waits(question)
+
+
+def test_pending_show_of_a_replaced_question_points_at_the_newer_one(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.core import program as prog
+
+    cli = _a_person_at_the_shell(monkeypatch)
+    old = _question()
+    middle = rr_write.ask(
+        "Dev A", "Use the third host?", ends_with="answer", replaces=old.id, session_ref=ASKER
+    )
+    new = rr_write.ask(
+        "Dev A", "Use the fourth host?", ends_with="answer", replaces=middle.id, session_ref=ASKER
+    )
+    shown = runner.invoke(cli, ["pending", "show", str(old.seq)])
+    assert shown.exit_code != 0
+    assert f"--in-reply-to {old.id}" not in shown.output, "no way to a question that is gone"
+    assert f"{prog.word()} pending show {new.seq}" in shown.output, "the newest one, not the middle"
+    assert f"pending show {middle.seq}" not in shown.output
+
+
 def test_cli_refusals_write_nothing(runner: CliRunner) -> None:
     question = _question()
     app = typer.Typer()

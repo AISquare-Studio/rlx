@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 from aisquare.core import program as prog
 from aisquare.core.orchestrator import team_project
@@ -239,6 +240,8 @@ def answer(
         status = "ok" if version == to_version else "question_changed"
         if status == "ok" and question_meta.get("over"):
             status = "stopped"
+        elif status == "ok" and pending.newest_replacement(store, question) is not None:
+            status = "question_changed"  # a newer question replaced it: that one waits
         elif status == "ok" and any(
             event.meta and event.meta.get("status") == "ok" for event in previous
         ):
@@ -259,17 +262,37 @@ def answer(
     )
 
 
-def answered_question(answer_event: TeamEvent) -> tuple[TeamEvent | None, bool]:
-    """The question an answer is kept under, and whether the answer ends it: by the one rule
-    that rlx pending and the rail read it with (:func:`pending.ends_its_question`)."""
+class AnswerReceipt(NamedTuple):
+    """What an answer did, for the person's screen: read by the rules that rlx pending and the
+    rail read it with."""
+
+    question: TeamEvent | None
+    """The question it is kept under."""
+    ends: bool
+    """Whether it ends that question (:func:`pending.ends_its_question`)."""
+    newer: TeamEvent | None = None
+    """What waits in the question's place when a newer one replaced it
+    (:func:`pending.newest_replacement`)."""
+    newer_waits: bool = False
+
+
+def answer_receipt(answer_event: TeamEvent) -> AnswerReceipt:
+    """What ``answer_event`` did: the question, whether it ends it, and what replaced it."""
     ref = (answer_event.meta or {}).get("reply_to")
     if not isinstance(ref, str):
-        return None, False
+        return AnswerReceipt(None, False)
     with store_session() as store:
         question = store.find_event_by_id(ref)
+        newer = pending.newest_replacement(store, question) if question is not None else None
     if question is None:
-        return None, False
-    return question, pending.ends_its_question(answer_event, question)
+        return AnswerReceipt(None, False)
+    if newer is None:
+        return AnswerReceipt(question, pending.ends_its_question(answer_event, question))
+    try:
+        pending.find_waiting(str(newer.seq))
+    except pending.NotWaiting:
+        return AnswerReceipt(question, False, newer, False)
+    return AnswerReceipt(question, False, newer, True)
 
 
 def note(
