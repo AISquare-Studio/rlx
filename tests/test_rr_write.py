@@ -869,6 +869,51 @@ def test_pending_show_names_an_agents_terminal_only_where_an_agent_asked(
     assert "To answer: in its agent's terminal" in shown.stdout
 
 
+_REFUSED_INPUT = {
+    "ask": ["rr", "ask", "Nobody Known", "Use the second host?", "--ends-with", "answer"],
+    "answer": ["rr", "answer", " ", "--in-reply-to", "evt_none", "--to-version", "1"],
+    "note": ["rr", "note", "Dev A may like the new guide."],
+    "done": ["rr", "done", "One line that is longer than eighty letters " + "and longer " * 5],
+}
+"""The writer's own refusal of each command, before any board is read."""
+
+_IN_A_FOLDER_NOT_ADDED = {
+    "ask": ["rr", "ask", "team", "Use the second host?", "--ends-with", "answer"],
+    "answer": ["rr", "answer", "Use it.", "--in-reply-to", "evt_none", "--to-version", "1"],
+    "note": ["rr", "note", "The yard is swept."],
+    "done": ["rr", "done", "The guide is live."],
+}
+"""A write that is right, in a folder that rlx has not added."""
+
+
+@pytest.mark.parametrize("command", ["ask", "answer", "note", "done"])
+@pytest.mark.parametrize("refused", ["input", "folder"])
+def test_every_refusal_of_the_writer_leaves_with_one(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, command: str, refused: str
+) -> None:
+    """Each of the eight places where the writer refuses leaves with 1, as rlx note and rlx
+    pending do; 2 is the parser's alone, and the whole-tree sweep reads it so."""
+    argv = list((_REFUSED_INPUT if refused == "input" else _IN_A_FOLDER_NOT_ADDED)[command])
+    if command == "answer" and refused == "folder":  # an answer reaches the write only for a
+        _agent()  # real question that it may answer; the folder is refused at the write
+        asked = rr_write.ask(
+            "team", "Use the second host?", ends_with="answer", agent_may=True, session_ref=ASKER
+        )
+        argv[argv.index("evt_none")] = asked.id
+    before = _events()
+    monkeypatch.setattr(project_service, "capture_on", lambda: False)
+    app = typer.Typer()
+    group = typer.Typer()
+    rr_cli.register(group)
+    app.add_typer(group, name="rr")
+    result = runner.invoke(app, argv)
+    assert result.exit_code == 1, result.output
+    assert "Traceback" not in result.output
+    if refused == "folder":
+        assert "project onboard" in result.output
+    assert _events() == before, "nothing is written"
+
+
 def test_cli_refusals_write_nothing(runner: CliRunner) -> None:
     question = _question()
     app = typer.Typer()
