@@ -153,7 +153,7 @@ def _ps() -> str | None:
         done = subprocess.run(
             argv,
             executable=found,
-            close_fds=spawn_close_fds([found or argv[0]]),  # no fork on macOS
+            close_fds=spawn_close_fds([found or argv[0]]),
             capture_output=True,
             text=True,
             errors="replace",
@@ -236,7 +236,7 @@ def _environment(process: _Process) -> dict[str, str] | None:
         done = subprocess.run(
             argv,
             executable=ps,
-            close_fds=spawn_close_fds([ps or argv[0]]),  # no fork on macOS
+            close_fds=spawn_close_fds([ps or argv[0]]),
             capture_output=True,
             text=True,
             errors="replace",

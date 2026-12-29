@@ -302,7 +302,7 @@ def _inspect_ps(pid: int) -> ProcInfo | None:
         text=True,
         timeout=5,
         env={**os.environ, "LC_ALL": "C", "LANG": "C", "TZ": "UTC"},
-        close_fds=spawn_close_fds(argv),  # asked of each agent as asq draws: no fork on macOS
+        close_fds=spawn_close_fds(argv),
     )
     if result.returncode != 0:
         return None

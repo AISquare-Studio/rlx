@@ -466,7 +466,7 @@ def git_common_root(start: Path) -> Path | None:
         result = subprocess.run(
             argv,
             executable=found,
-            close_fds=spawn_close_fds([found or argv[0]]),  # asked as asq draws: no fork on macOS
+            close_fds=spawn_close_fds([found or argv[0]]),
             stdin=subprocess.DEVNULL,  # an MCP server's stdin is its protocol pipe: not git's
             capture_output=True,
             text=True,

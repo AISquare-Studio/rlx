@@ -129,7 +129,7 @@ def _run(argv: list[str]) -> str | None:
             timeout=5,
             check=False,
             env={**spawn.untraced_env(), "LC_ALL": "C"},
-            close_fds=spawn.spawn_close_fds(argv),  # read while asq draws: no fork on macOS
+            close_fds=spawn.spawn_close_fds(argv),
         )
     except (OSError, subprocess.SubprocessError):
         return None

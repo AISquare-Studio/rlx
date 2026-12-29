@@ -221,7 +221,7 @@ def _ask(argv: list[str]) -> str | None:
         done = subprocess.run(
             argv,
             executable=found,
-            close_fds=spawn_close_fds([found or argv[0]]),  # no fork on macOS
+            close_fds=spawn_close_fds([found or argv[0]]),
             capture_output=True,
             text=True,
             timeout=ASK_TIMEOUT,

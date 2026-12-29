@@ -9,12 +9,6 @@ on that fd, and every tmux question put a line over the fleet view's panes.
 no ``cwd``, ``preexec_fn``, ``pass_fds`` or new session) is its ``posix_spawn`` path: one
 system call, no handler. A tmux command that may start the fleet's server keeps ``fork``
 (``core.tmux._close_fds``): the server outlives asq and would keep its inheritable fds.
-
-Seven more seams asq runs as it opens, as its pages are read and once a minute for each agent
-forked for a bare name (``git``, ``ps``), a ``cwd`` or ``close_fds``. ``core.spawn``'s
-``spawn_executable`` gives a bare name its path. What still forks: a control client's start,
-what a person asks for (a clone, a sign-in), and some of what asq starts by itself, such as the
-start-up Doctor's ``ps`` and ``launchctl`` and the usage sweep's ``git``.
 """
 
 from __future__ import annotations
@@ -114,7 +108,7 @@ def test_a_bare_name_is_run_by_its_path_on_a_mac_alone(
     monkeypatch.setattr("shutil.which", {"git": "/usr/bin/git"}.get)
     monkeypatch.setattr(sys, "platform", "darwin")
     assert spawn.spawn_executable("git") == "/usr/bin/git"
-    assert spawn.spawn_executable("no-such-tool") is None  # subprocess looks, and says so
+    assert spawn.spawn_executable("no-such-tool") is None
     for platform in ("linux", "win32", "freebsd14"):
         monkeypatch.setattr(sys, "platform", platform)
         assert spawn.spawn_executable("git") is None
@@ -320,9 +314,7 @@ def test_on_a_mac_a_tmux_question_puts_no_malloc_line_on_fd_2(tmp_path: Path) ->
 
 @mac_only
 def test_on_a_mac_the_seams_around_a_tick_put_no_malloc_line_on_fd_2(tmp_path: Path) -> None:
-    """The git and ``ps`` reads asq makes beside its tick, for real, each with its answer: 39 of
-    the 40 lines a run of the UI with three agents printed before (the other is the tmux control
-    client's start, which needs a session of its own)."""
+    """The git and ``ps`` reads asq makes beside its tick, for real, each with its answer."""
     root = tmp_path / "project"
     root.mkdir()
     who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
