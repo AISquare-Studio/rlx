@@ -988,3 +988,29 @@ def test_the_bar_is_quiet_after_n_when_another_studio_moved_in_the_same_read(
     model.let_in()
     model.take(read_frame(source, model.open_id, model.since))
     assert (model.new, model.ended) == (0, 0), "after n the bar is quiet"
+
+
+def test_an_answer_the_rule_does_not_allow_ends_nothing_on_the_rail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An agent's answer to the person's question: the writer refuses it, and a line of that
+    kind stored any other way ends nothing: the rail counts no 'ended', the question waits."""
+    from aisquare.cli.ui.rr import RailModel, read_frame
+    from aisquare.services.rr_local import LocalRailSource
+    from tests.rr_scenes import line
+
+    question = _a_question_on_the_rail()
+    source = LocalRailSource()
+    model = RailModel()
+    model.take(read_frame(source, None, None, folder=str(Path.cwd())))
+    _agent(ANSWERER)
+    _as(monkeypatch, person=False)
+    with pytest.raises(rr_write.WriteRefused) as caught:
+        rr_write.answer(in_reply_to=question.id, to_version=1, text="Use it.", session_ref=ANSWERER)
+    assert caught.value.code == "needs_the_person"
+    meta = {"rr": 1, "reply_to": question.id, "to_version": 1, "status": "ok"}
+    line(question.project_id, "Use it.", kind="answer", by=ANSWERER, meta=meta, actor="agent")
+    model.take(read_frame(source, model.open_id, model.since))
+    assert (model.new, model.ended) == (0, 0), "nothing ended, and an answer is no line"
+    assert any(need.seq == question.seq for need in model.needs), "the question still waits"
+    assert _waits(question)
