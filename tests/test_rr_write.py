@@ -441,6 +441,31 @@ def test_the_same_open_question_is_stored_once() -> None:
     assert _events() == [first]
 
 
+@pytest.mark.parametrize("ended_by", ["a replacement", "a close by number", "an answer"])
+def test_a_question_that_waits_no_more_is_asked_again(
+    monkeypatch: pytest.MonkeyPatch, ended_by: str
+) -> None:
+    """The same asker's same words are one question only while the first still waits, by rlx
+    pending's one rule: a question that a replacement, a close or an answer ended is no
+    duplicate, and asking it again asks it again."""
+    first = _question()
+    if ended_by == "a replacement":
+        rr_write.ask(
+            "Dev A", "Use the third host?", ends_with="answer", replaces=first.id, session_ref=ASKER
+        )
+    else:
+        _as(monkeypatch, person=True)
+        if ended_by == "a close by number":
+            pending.close_waiting(str(first.seq))
+        else:
+            rr_write.answer(in_reply_to=first.id, to_version=1, text="Use it.")
+    assert not _waits(first)
+    _as(monkeypatch, person=False)  # the same asker, of the same kind, asks the same words
+    again = rr_write.ask("Dev A", "Use the second host?", ends_with="answer", session_ref=ASKER)
+    assert again.id != first.id, "asked again, not handed back as a duplicate"
+    assert _waits(again)
+
+
 def test_ask_requires_an_end() -> None:
     _agent()
     with pytest.raises(rr_write.WriteRefused) as caught:
