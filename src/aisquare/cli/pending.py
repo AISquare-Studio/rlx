@@ -317,7 +317,9 @@ def show_one(ref: Ref) -> None:
     if item.source.type == "dialog":
         typer.echo(f"Answer in {item.asker}'s terminal: {prog.words('ui')}")
         return
-    if item.asker in (pending_service.NO_NAME, pending_service.NO_AGENT):
+    if item.asker == pending_service.NO_AGENT:
+        pass  # the person's own question: no agent is behind it, so no agent's terminal
+    elif item.asker == pending_service.NO_NAME:
         typer.echo(f"To answer: in its agent's terminal: {prog.words('ui')}")
     else:
         typer.echo(f'To answer: {prog.words("note")} "…" --to {item.asker}')

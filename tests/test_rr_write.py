@@ -757,6 +757,90 @@ def test_pending_show_of_a_replaced_question_points_at_the_newer_one(
     assert f"pending show {middle.seq}" not in shown.output
 
 
+def _as(monkeypatch: pytest.MonkeyPatch, *, person: bool) -> None:
+    """A terminal both ways: the person's, or an agent's (its mark) with no rlx session."""
+    monkeypatch.setattr(pending, "in_a_terminal", lambda: True)
+    monkeypatch.setattr(pending, "in_agent_session", lambda: not person)
+
+
+def test_every_rr_write_with_an_agents_mark_and_no_session_is_the_agents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One rule for every write: 'me posting shows up as me, my agent posting shows up as the
+    agent'. The rail and rlx pending say an agent asked, never 'you'."""
+    _agent()
+    with store_session() as store:
+        store.onboard_project(team_project(Path.cwd()), explicit=True)
+    _as(monkeypatch, person=False)
+    asked = rr_write.ask("team", "Why is the retry red?", ends_with="answer")
+    result = rr_write.done("The retry host is back.")
+    noted = rr_write.note("The old cache is gone.")
+    assert [asked.actor, result.actor, noted.actor] == ["agent", "agent", "agent"]
+    assert [asked.session_id, result.session_id, noted.session_id] == [None, None, None]
+    assert pending.find_waiting(str(asked.seq)).asker == pending.NO_NAME
+    need = _rail_need(asked)
+    assert need is not None and need.by == pending.NO_NAME
+
+
+def test_an_agents_lines_with_no_session_are_never_the_persons_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _agent()
+    _as(monkeypatch, person=True)
+    theirs = rr_write.ask("team", "Why is the retry red?", ends_with="answer")
+    their_result = rr_write.done("The retry host is back.")
+    assert theirs.actor is None and their_result.actor is None
+
+    _as(monkeypatch, person=False)
+    same_words = rr_write.ask("team", "Why is the retry red?", ends_with="answer")
+    assert same_words.id != theirs.id, "the agent's question is its own, not the person's"
+    rr_write.ask("team", "Why is the build red?", ends_with="answer", replaces=theirs.id)
+    assert _waits(theirs), "an agent's line does not replace the person's question"
+    agents_result = rr_write.done("The retry host is down again.")
+    assert (agents_result.meta or {}).get("replaces") != their_result.id
+
+
+def test_an_agent_with_a_seat_keeps_its_name_with_its_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    project = team_project(Path.cwd())
+    now = datetime.now(tz=UTC)
+    with store_session() as store:
+        store.onboard_project(project, explicit=True)
+        store.upsert_session(
+            TeamSession(
+                id=ASKER,
+                project_id=project.id,
+                label="design-coder",
+                started_at=now,
+                last_seen_at=now,
+            )
+        )
+    _as(monkeypatch, person=False)
+    asked = rr_write.ask("Dev A", "Use the second host?", ends_with="answer", session_ref=ASKER)
+    assert asked.actor == "agent" and asked.session_id == ASKER
+    assert pending.find_waiting(str(asked.seq)).asker == "design-coder"
+    need = _rail_need(asked)
+    assert need is not None and need.by == "design-coder" and need.to == "design-coder"
+
+
+def test_pending_show_names_an_agents_terminal_only_where_an_agent_asked(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli = _a_person_at_the_shell(monkeypatch)
+    _agent()
+    own = rr_write.ask("team", "Why is the retry red?", ends_with="answer")
+    shown = runner.invoke(cli, ["pending", "show", str(own.seq)])
+    assert shown.exit_code == 0, shown.output
+    assert "agent's terminal" not in shown.stdout, "no agent is behind the person's own question"
+    assert "To answer and end it: " in shown.stdout
+
+    _as(monkeypatch, person=False)
+    agents = rr_write.ask("team", "Why is the build red?", ends_with="answer")
+    _as(monkeypatch, person=True)
+    shown = runner.invoke(cli, ["pending", "show", str(agents.seq)])
+    assert shown.exit_code == 0, shown.output
+    assert "To answer: in its agent's terminal" in shown.stdout
+
+
 def test_cli_refusals_write_nothing(runner: CliRunner) -> None:
     question = _question()
     app = typer.Typer()

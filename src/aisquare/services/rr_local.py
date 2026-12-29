@@ -340,11 +340,11 @@ class LocalRailSource:
         if event.kind not in LINE_KINDS:
             return
         at = event.created_at if event.created_at.tzinfo else event.created_at.replace(tzinfo=UTC)
-        by = (
-            NO_NAME
-            if event.actor == "agent"
-            else board.authors.get(event.session_id or "", YOU)
+        by = (  # a session's seat first; with none, the agent's mark, else the person
+            board.authors.get(event.session_id, YOU)
             if event.session_id
+            else NO_NAME
+            if event.actor == "agent"
             else YOU
         )
         line = _Line(event.seq, at, f"{by}: {one_line(event.text[:KEEP])}")

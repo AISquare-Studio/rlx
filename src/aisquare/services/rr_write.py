@@ -107,6 +107,25 @@ def _writer(store: ContextStore, session_ref: str | None) -> TeamSession | None:
     return team_service._resolve_session(store, session_ref)
 
 
+_AGENT = "agent"
+"""The ``actor`` of a line that an agent wrote: what tells it apart from the person's own line
+when neither has an rlx session."""
+
+
+def _writer_kind() -> str | None:
+    """The kind of writer of EVERY rr write, as its line's ``actor`` keeps it: ``None`` for the
+    person (a terminal both ways and no agent's mark: :func:`pending.a_person_runs_this`),
+    :data:`_AGENT` for anything else. The mark decides the kind; the session, when there is one,
+    says which agent. 'Me posting shows up as me, my agent posting shows up as the agent'."""
+    return None if pending.a_person_runs_this() else _AGENT
+
+
+def _same_writer(event: TeamEvent, session_id: str | None, kind: str | None) -> bool:
+    """Whether ``event`` is this writer's own line: the same session and the same kind of
+    writer, so that an agent with no session never takes the person's line for its own."""
+    return event.session_id == session_id and event.actor == kind
+
+
 def _board_id(session: TeamSession | None, cwd: Path | None) -> str:
     return session.project_id if session is not None else team_project(cwd).id
 
@@ -163,6 +182,7 @@ def ask(
         meta["replaces"] = replaces
     if _ONLY_YOU.search(short):
         meta.update({"only_you": True, "a_person": True})
+    kind = _writer_kind()
     with store_session() as store:
         writer = _writer(store, session_ref)
         project_id = _board_id(writer, cwd)
@@ -180,7 +200,7 @@ def ask(
             if (
                 question.text == text
                 and question.to_role == audience
-                and question.session_id == session_id
+                and _same_writer(question, session_id, kind)
                 and question.id not in answered
                 and not (question.meta or {}).get("over")
             ):
@@ -191,6 +211,7 @@ def ask(
         to_role=audience,
         kind="question",
         cwd=cwd,
+        actor=kind,
         meta=meta,
     )
 
@@ -206,7 +227,7 @@ def answer(
     """Answer the named question version, preserving late and repeated words safely."""
     if not text.strip():
         raise WriteRefused("which_question")
-    person = pending.a_person_runs_this()
+    kind = _writer_kind()
     with store_session() as store:
         writer = _writer(store, session_ref)
         project_id = _board_id(writer, cwd)
@@ -217,17 +238,15 @@ def answer(
             and question_meta.get("agent_may") is True
             and question_meta.get("only_you") is not True
         )
-        if not person and not agent_may:
+        if kind is not None and not agent_may:
             raise WriteRefused("needs_the_person")
         session_id = writer.id if writer is not None else None
-        actor = None if person else "agent"
         previous = _answers(store, project_id, question.id)
         duplicate = next(  # the same writer's same words: by session and by kind of writer
             (
                 event
                 for event in previous
-                if event.session_id == session_id
-                and event.actor == actor
+                if _same_writer(event, session_id, kind)
                 and event.text == text
                 and event.meta is not None
                 and event.meta.get("to_version") == to_version
@@ -252,7 +271,7 @@ def answer(
         to_role=question.session_id,
         kind="answer",
         cwd=cwd,
-        actor=actor,
+        actor=kind,
         meta={
             "rr": 1,
             "reply_to": question.id,
@@ -306,13 +325,19 @@ def note(
     if not fyi and pending.names_a_person(text, pending.get_person(), ("the user",)):
         raise WriteRefused("names_a_person")
     return team_service.add_note(
-        text, session_ref=session_ref, kind="note", cwd=cwd, meta={"rr": 1, "fyi": fyi}
+        text,
+        session_ref=session_ref,
+        kind="note",
+        cwd=cwd,
+        actor=_writer_kind(),
+        meta={"rr": 1, "fyi": fyi},
     )
 
 
 def done(text: str, *, session_ref: str | None = None, cwd: Path | None = None) -> TeamEvent:
     """Keep the writer's one current result, with its run attached."""
     short = _short_line(text, None)
+    kind = _writer_kind()
     with store_session() as store:
         writer = _writer(store, session_ref)
         project_id = _board_id(writer, cwd)
@@ -327,11 +352,13 @@ def done(text: str, *, session_ref: str | None = None, cwd: Path | None = None) 
                 )
                 if event.meta is not None
                 and event.meta.get("rr_done") is True
-                and (session_id is not None or event.session_id is None)
+                and _same_writer(event, session_id, kind)
             ),
             None,
         )
     meta: dict[str, object] = {"rr": 1, "rr_done": True, "run_id": session_id or "local"}
     if current is not None:
         meta["replaces"] = current.id
-    return team_service.add_note(short, session_ref=session_ref, kind="result", cwd=cwd, meta=meta)
+    return team_service.add_note(
+        short, session_ref=session_ref, kind="result", cwd=cwd, actor=kind, meta=meta
+    )

@@ -307,9 +307,12 @@ def _replaced(event: TeamEvent) -> str | None:
 
 def _replaces(newer: TeamEvent, older: TeamEvent) -> bool:
     """Whether ``newer`` replaces ``older``: it names it, and it has the same writer (the same
-    session; a line with no session, only one with no session). Another agent's copied id ends
+    session; a line with no session, only one with no session and the same kind of writer: an
+    agent's line with no session never replaces the person's). Another agent's copied id ends
     nothing."""
-    return _replaced(newer) == older.id and newer.session_id == older.session_id
+    if _replaced(newer) != older.id or newer.session_id != older.session_id:
+        return False
+    return newer.session_id is not None or (newer.actor == "agent") == (older.actor == "agent")
 
 
 def newest_replacement(store: ContextStore, event: TeamEvent) -> TeamEvent | None:
@@ -413,11 +416,10 @@ class _Names:
 
     def asker(self, session_id: str | None, actor: str | None = None) -> str:
         """Who asked, by the name ``rlx note --to`` takes: the seat's label; else the session's
-        own label or role; :data:`NO_AGENT` for a line no session wrote."""
-        if actor == "agent":
-            return NO_NAME
+        own label or role; for a line no session wrote, :data:`NO_NAME` when an agent wrote it
+        (its ``actor``), else :data:`NO_AGENT`, the person."""
         if not session_id:
-            return NO_AGENT
+            return NO_NAME if actor == "agent" else NO_AGENT
         if session_id not in self._sessions:
             self.know((session_id,))
             name = self._seats.get(session_id) or asker_name(self._store, session_id)
