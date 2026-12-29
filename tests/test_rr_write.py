@@ -554,16 +554,18 @@ def test_a_persons_done_does_not_replace_an_agents_result() -> None:
     assert person_result.session_id is None
 
 
-def test_cli_not_added_is_one_repair_and_exit_two(
+def test_cli_not_added_is_one_repair_and_leaves_with_one_as_rlx_note_does(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A refusal of the writer's own leaves with 1, as rlx note and rlx pending do; 2 is
+    click's own, for a command line that its parser refused (the whole-tree sweep reads it so)."""
     monkeypatch.setattr(project_service, "capture_on", lambda: False)
     app = typer.Typer()
     group = typer.Typer()
     rr_cli.register(group)
     app.add_typer(group, name="rr")
     result = runner.invoke(app, ["rr", "done", "The guide is live."])
-    assert result.exit_code == 2
+    assert result.exit_code == 1
     assert "project onboard" in result.output
     assert "Traceback" not in result.output
 
@@ -849,14 +851,16 @@ def test_cli_refusals_write_nothing(runner: CliRunner) -> None:
     rr_cli.register(group)
     app.add_typer(group, name="rr")
     missing_who = runner.invoke(app, ["rr", "ask", "May #42 go out?", "--ends-with", "answer"])
-    assert missing_who.exit_code != 0
+    assert missing_who.exit_code == 1, "the writer's refusal, as rlx note's"
     assert "Name a person or `team`" in missing_who.output
     missing_end = runner.invoke(app, ["rr", "ask", "Dev A", "May #42 go out?"])
-    assert missing_end.exit_code != 0
+    assert missing_end.exit_code == 1
     assert "--ends-with" in missing_end.output
     named = runner.invoke(app, ["rr", "note", "Dev A may like the new guide."])
-    assert named.exit_code != 0
+    assert named.exit_code == 1
     assert "--fyi" in named.output
+    unparsed = runner.invoke(app, ["rr", "answer", "Use it.", "--in-reply-to", question.id])
+    assert unparsed.exit_code == 2, "click's own: its parser refused the line"
     assert _events() == [question]
 
 
