@@ -458,7 +458,14 @@ def _item(
         task_id=event.task_id,
         created=event.created_at,
         replaces=_replaced(event),
+        words_version=_words_version(event),
     )
+
+
+def _words_version(event: TeamEvent) -> int:
+    """The version of the question's words that an answer names (``rr answer --to-version``)."""
+    version = (event.meta or {}).get("version", 1)
+    return version if isinstance(version, int) and not isinstance(version, bool) else 1
 
 
 _LAST_DIALOGS: dict[int, list[Dialog]] = {}

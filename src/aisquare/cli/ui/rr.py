@@ -86,8 +86,9 @@ class Ways:
     pane is in none of its numbers."""
 
     help_close: tuple[str, ...] = (
-        "Your answer does not close a question:",
-        "you close it, from a shell, by its number.",
+        "A reply in a pane does not close a question.",
+        "An answer kept under it does.",
+        "Or you close it, from a shell, by its number.",
     )
 
     def answer_row(self, need: Need) -> str:
@@ -106,7 +107,12 @@ class Ways:
         where = (
             () if need.by == "you" else (f"To answer: type it in {_pane_of(need)}, here in rlx.",)
         )
-        return (*where, "Your answer does not close it.", f"Close {need.seq} from a shell.")
+        return (
+            *where,
+            "A reply in a pane does not close it.",
+            "An answer kept under it does.",
+            f"Close {need.seq} from a shell.",
+        )
 
 
 def _pane_of(need: Need) -> str:

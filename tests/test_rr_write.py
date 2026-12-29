@@ -18,6 +18,7 @@ from aisquare.core.store import store_session
 from aisquare.models import TeamEvent, TeamSession
 from aisquare.services import pending, rr_write
 from aisquare.services import project as project_service
+from aisquare.services.rr_source import Need
 
 ASKER = "aaaa1111-0000-0000-0000-000000000000"
 ANSWERER = "bbbb2222-0000-0000-0000-000000000000"
@@ -271,6 +272,107 @@ def test_the_same_agents_words_twice_stay_one_answer(monkeypatch: pytest.MonkeyP
     again = _answer_as(monkeypatch, question, person=False, text="Large")
     assert again.id == first.id
     assert [event.actor for event in _stored_answers()] == ["agent"]
+
+
+def _rail_need(question: TeamEvent) -> Need | None:
+    from aisquare.services.rr_local import LocalRailSource
+
+    return next((n for n in LocalRailSource().needs() if n.seq == question.seq), None)
+
+
+@pytest.mark.parametrize("asker", ["an agent", "the person"])
+@pytest.mark.parametrize("door", ["shell", "f3"])
+def test_the_rails_words_say_what_rr_answer_does(
+    monkeypatch: pytest.MonkeyPatch, door: str, asker: str
+) -> None:
+    """The rail says which answer ends a question, and the writer's commands do what it says: a
+    note to the asker leaves it waiting; an answer kept with rr answer ends it; close N too."""
+    from aisquare.cli.rr import shell_ways
+    from aisquare.cli.ui.rr import PLACES
+    from aisquare.services import team as team_service
+
+    monkeypatch.setattr(pending, "in_a_terminal", lambda: True)
+    monkeypatch.setattr(pending, "in_agent_session", lambda: False)
+    _agent()
+    with store_session() as store:  # the rail shows the projects that the person added
+        store.onboard_project(team_project(Path.cwd()), explicit=True)
+    if asker == "an agent":
+        question = _question()
+    else:
+        question = rr_write.ask("team", "Why is the retry red?", ends_with="answer")
+    need = _rail_need(question)
+    assert need is not None
+    ways = shell_ways() if door == "shell" else PLACES
+    said = " ".join((*ways.ends(need), *ways.help_close))
+    assert "Your answer does not close" not in said
+    if door == "shell":
+        assert "A note does not close it" in said
+        assert "rlx rr answer" in said
+        assert f"rlx pending show {need.seq} prints it whole." in said
+        assert f"rlx pending close {need.seq}" in said
+        from aisquare.cli import pending as pending_cli
+        from aisquare.cli.app import app as cli
+
+        monkeypatch.setattr(
+            pending_cli, "_live_pane_sources", lambda: pending.PendingSources(dialogs=lambda n: [])
+        )
+        get_state().json_output = False
+        shown = CliRunner().invoke(cli, ["pending", "show", str(need.seq)])
+        assert shown.exit_code == 0, shown.output
+        assert f"rlx rr answer --in-reply-to {question.id} --to-version 1 " in shown.stdout
+    else:
+        assert "A reply in a pane does not close it" in said
+        assert "An answer kept under it does" in said
+        assert f"Close {need.seq} from a shell." in said
+
+    team_service.add_note("Use the second host.", kind="note", to_role="design-coder")
+    assert _rail_need(question) is not None, "a note leaves the question waiting"
+    rr_write.answer(in_reply_to=question.id, to_version=1, text="Use the second host.")
+    assert _rail_need(question) is None, "an answer kept with rr answer ends it"
+
+
+def test_pending_show_prints_the_whole_answer_line_that_ends_the_question(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sentence that names a command is true only when its reader can run it: ``pending show
+    N`` prints the whole ``rr answer`` line, the question's id and version in it, and that line,
+    copied with words in place of '…', ends the question."""
+    import shlex
+
+    from aisquare.cli import pending as pending_cli
+    from aisquare.cli.app import app as cli
+    from aisquare.core import program as prog
+
+    monkeypatch.setattr(pending, "in_a_terminal", lambda: True)
+    monkeypatch.setattr(pending, "in_agent_session", lambda: False)
+    monkeypatch.setattr(
+        pending_cli, "_live_pane_sources", lambda: pending.PendingSources(dialogs=lambda now: [])
+    )
+    get_state().json_output = False
+    question = _question()
+    with store_session() as store:  # its words were changed once: the answer names version 2
+        assert question.meta is not None
+        assert store.fold_team_event(
+            question.seq,
+            text=question.text,
+            created_at=question.created_at,
+            meta={**question.meta, "version": 2},
+        )
+
+    shown = runner.invoke(cli, ["pending", "show", str(question.seq)], env={"COLUMNS": "80"})
+    assert shown.exit_code == 0, shown.output
+    line = next(row for row in shown.stdout.splitlines() if " rr answer " in row)
+    command = line.split(": ", 1)[1]
+    assert command == (f'{prog.word()} rr answer --in-reply-to {question.id} --to-version 2 "…"'), (
+        "whole on one line, so it is copied whole"
+    )
+
+    argv = shlex.split(command.replace("…", "Use the second host."))
+    answered = runner.invoke(cli, argv[1:])
+    assert answered.exit_code == 0, answered.output
+    assert "it waits no more" in answered.output
+    again = runner.invoke(cli, ["pending", "show", str(question.seq)])
+    assert again.exit_code != 0, "the question waits no more"
 
 
 def test_a_person_answers_without_agent_consent(monkeypatch: pytest.MonkeyPatch) -> None:
