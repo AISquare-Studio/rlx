@@ -80,7 +80,7 @@ def started(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     slot and its window are scripted, and its poll is never due."""
     agents: list[str] = []
 
-    def begin(slot: int | str | None, *, agent: str = CLAUDE) -> ClaudeAccount:
+    def begin(slot: int | str | None, *, agent: str = CLAUDE, **_: Any) -> ClaudeAccount:
         assert slot is None, "an add is a fresh slot's"
         agents.append(agent)
         return ClaudeAccount(

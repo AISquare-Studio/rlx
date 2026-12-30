@@ -88,6 +88,7 @@ from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.geometry import Region
 from textual.message import Message
 from textual.timer import Timer
 from textual.widget import Widget
@@ -118,6 +119,7 @@ from aisquare.models import (
     ClaudeInstall,
     ClaudeUsage,
     ProjectInfo,
+    SignIn,
     StatuslineSession,
     UsageCause,
     UsageTrend,
@@ -1062,8 +1064,9 @@ def account_cells(
     problem = accounts_service.usage_problem(status, usage) is not None
     spend = usage.spend if usage is not None and usage.available else None
     if status.identity is not None and not problem and spend is not None:
-        # Paid per token (an Ergo slot): its dollars, an estimate, where a plan's windows go.
-        cells[SESSION_WINDOW] = spend_cell(spend.today_said, f"{SPEND_MARK} estimate")
+        # Paid per token: its dollars, where a plan's windows go.
+        under = NO_LIMIT if spend.counted else f"{SPEND_MARK} estimate"
+        cells[SESSION_WINDOW] = spend_cell(spend.today_said, under)
         cells["week"] = Text("—", style="dim")
         cells[MONTH_WINDOW] = spend_cell(spend.month_said, "this month")
     elif status.identity is not None and not problem:
@@ -1123,6 +1126,9 @@ SPEND_MARK = "≈"
 """What a pay-per-token row's session cell says under its dollars: ``≈ estimate``, its
 transcripts priced at the list price, never the provider's bill (the cell's tooltip says how,
 :func:`spend_tooltip`)."""
+
+NO_LIMIT = "no limit to show"
+"""What it says there where the agent counted the dollars itself (``UsageSpend.counted``)."""
 
 
 def spend_cell(figure: str, under: str) -> Text:
@@ -1270,14 +1276,14 @@ def _sign_in_opens(agent: str) -> str:
     return f"{core.agent_label(agent)} opens below{asks}"
 
 
-def _sign_in_prompt(agent: str) -> str:
+def _sign_in_prompt(account: ClaudeAccount) -> str:
     """The sign-in pane's header, after "Logging in to …": the agent's sign-in command and
-    what the human does in it (``AgentAccounts.sign_in_steps``: Codex's device code)."""
+    what the human does in it (``core.sign_in_of``: Codex's device code, a provider's key)."""
+    agent = account.agent
     accounts = core.kind(agent)
-    if accounts.sign_in_args():
-        return (
-            f" — {core.agent_label(agent)}'s sign-in runs in this pane: {accounts.sign_in_steps}."
-        )
+    own = core.sign_in_of(account)
+    if own.args:
+        return f" — {core.agent_label(agent)}'s sign-in runs in this pane: {own.steps}."
     if accounts.relogin:
         return f" — type {accounts.relogin} if {core.agent_label(agent)} does not prompt you."
     return f" — sign in to {core.agent_label(agent)} in this pane."
@@ -1302,6 +1308,10 @@ def install_words(agent: str, found: ClaudeInstall | None) -> tuple[bool, str]:
     its section's title said it before #106."""
     if found is None or not found.installed:
         return False, f"not installed · {install_hint(agent)}"
+    if found.too_old is not None:  # as a sign-in there is refused
+        adapter = get_adapter(agent)
+        least = adapter.capabilities.least_version
+        return False, f"{found.version} is too old, rlx drives {least} · {adapter.install_page}"
     return True, " · ".join(part for part in (found.version, found.binary) if part)
 
 
@@ -1586,6 +1596,40 @@ class AccountsTable(Vertical):
         self.set_class(narrow, "-narrow")
         for row in self.query(AccountRow):
             row.relayout()
+
+
+class OwnHome(Horizontal):
+    """The line under the table for a home of the person's own that rlx starts no agent on
+    (``AccountsOverview.own``: their own opencode), and the button that makes an account for
+    agents beside it."""
+
+    DEFAULT_CSS = """
+    OwnHome { height: 2; margin: 1 0; }
+    OwnHome Static { width: auto; margin: 0 1 0 0; }
+    OwnHome .own-home-mark { display: none; }
+    OwnHome.-marked .own-home-mark { display: block; }
+    OwnHome .own-home-name { margin: 0 3 0 0; }
+    """
+
+    def __init__(self, account: ClaudeAccount) -> None:
+        super().__init__(id=f"own-home-{account.agent}")
+        self.account = account
+
+    def compose(self) -> ComposeResult:
+        yield Static(classes="own-home-mark")
+        said = Text(core.kind(self.account.agent).plain_label, style="cyan")
+        said.append("\nnot used for agents", style="dim")
+        yield Static(said, classes="own-home-name")
+        add = Button("Make an rlx account", classes="own-home-add", compact=True)
+        add.tooltip = "an account of its own for agents; yours stays as it is"
+        yield add
+
+    def on_mount(self) -> None:
+        self.watch(self.app, "theme", self._paint_mark)
+
+    def _paint_mark(self) -> None:
+        mark = agent_mark(self.account.agent, self.app.current_theme.dark)
+        self.query_one(".own-home-mark", Static).update(mark)
 
 
 class AccountsHeader(Horizontal):
@@ -2037,10 +2081,11 @@ class AccountRow(Vertical, can_focus=True):
 
     @property
     def _provider_short(self) -> str:
-        """``Kimi``, ``Ergo``: the row's provider in a word (Kimi's for a slot with none, as
-        the words were before there were two)."""
+        """``Kimi``, ``Ergo``: the row's provider in a word, or its agent."""
         provider = self.status.provider
-        return provider.short if provider is not None else "Kimi"
+        if provider is not None:
+            return provider.short
+        return core.agent_noun(self.status.account.agent)
 
     @property
     def toggle_label(self) -> str:
@@ -2137,6 +2182,7 @@ class AccountsView(SavesAsYouGo, Vertical):
     DEFAULT_CSS = """
     AccountsView { padding: 1 2; }
     AccountsView #accounts-body { height: 1fr; scrollbar-gutter: stable; }
+    AccountsView #own-homes { height: auto; }
     AccountsView .section-title { height: auto; margin-top: 1; }
     AccountsView #aisquare-status { height: auto; margin-top: 1; }
     AccountsView #aisquare-code { height: auto; margin-top: 1; }
@@ -2278,6 +2324,7 @@ class AccountsView(SavesAsYouGo, Vertical):
             with AccountsTable(id="accounts-table"):
                 yield AccountsHeader(id="accounts-header")
                 yield Vertical(id="account-rows")
+            yield Vertical(id="own-homes")
             yield Static("", id="machine-sessions")
             with Horizontal(classes="actions", id="sessions-actions"):
                 yield Button("Adopt a conversation…", id="sessions-adopt", compact=True)
@@ -2482,7 +2529,19 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._paint_rows(
             self.query_one("#account-rows", Vertical), self._in_order(overview.accounts)
         )
+        self._paint_own(overview.own, marked=marks_shown(overview.accounts))
         self._paint_fleet_summary(overview)
+
+    def _paint_own(self, homes: Sequence[ClaudeAccount], *, marked: bool) -> None:
+        """A line for each home of the person's own that no agent is started on."""
+        holder = self.query_one("#own-homes", Vertical)
+        lines = {line.account.agent: line for line in holder.query(OwnHome)}
+        for account in homes:
+            if (line := lines.pop(account.agent, None)) is None:
+                holder.mount(line := OwnHome(account))
+            line.set_class(marked, "-marked")
+        for gone in lines.values():
+            gone.remove()
 
     def _in_order(self, statuses: Sequence[ClaudeAccountStatus]) -> list[ClaudeAccountStatus]:
         """``statuses`` as the table lists them: in the priority order they come in, or while
@@ -3026,7 +3085,7 @@ class AccountsView(SavesAsYouGo, Vertical):
     def _add_own_kind(self, event: Button.Pressed) -> None:
         """*+ Add … account*: an account of the kind the button names (:meth:`_own_kind`)."""
         event.stop()
-        self.add_account(self._own_kind().kind)
+        self.add_account(self._own_kind().kind, near=event.button.region)
 
     @on(Button.Pressed, "#accounts-add-kinds")
     def _add_account_kinds(self, event: Button.Pressed) -> None:
@@ -3035,22 +3094,31 @@ class AccountsView(SavesAsYouGo, Vertical):
         event.stop()
         from aisquare.cli.ui.account_menus import AddAccountMenu
 
+        near = event.button.region
+
         # A name no other function has, as ``row_menu_closed`` below.
         def add_menu_closed(kind: str | None) -> None:
-            if kind is None or not self.add_account(kind):
+            if kind is None or not self.add_account(kind, near=near):
                 return
             self._add_kind = kind
             _remember_add_kind(kind)
             self._paint_add()
 
         kinds = account_kinds(self.overview, chosen=self._add_kind)
-        self.app.push_screen(AddAccountMenu(event.button.region, kinds), add_menu_closed)
+        self.app.push_screen(AddAccountMenu(near, kinds), add_menu_closed)
 
-    def add_account(self, kind: str) -> bool:
+    @on(Button.Pressed, ".own-home-add")
+    def _add_beside_own(self, event: Button.Pressed) -> None:
+        """*Make an rlx account*, beside a home of the person's own (:class:`OwnHome`)."""
+        event.stop()
+        if isinstance(line := event.button.parent, OwnHome):
+            self.add_account(line.account.agent, near=event.button.region)
+
+    def add_account(self, kind: str, *, near: Region) -> bool:
         """Add an account of ``kind`` (an agent's id, or one of ``account_menus.KEY_KINDS``):
-        its sign-in below, or its provider's box; whether either opened. One whose agent is not
-        installed says how to install it, and makes nothing, as a sign-in refused while another
-        is open does."""
+        its sign-in below, its provider's box, or first, under ``near``, which of its ways to
+        sign in; whether any opened. One whose agent is not installed says how to install it, and
+        makes nothing, as a sign-in refused while another is open does."""
         from aisquare.cli.ui.account_menus import ERGO, KEY_KINDS
         from aisquare.core.agent_adapters import claude_provider
 
@@ -3067,9 +3135,43 @@ class AccountsView(SavesAsYouGo, Vertical):
         if kind in KEY_KINDS:
             self.open_key_box(ERGO_NAME if kind == ERGO else claude_provider.KIMI)
             return True
+        if ways := core.kind(kind).sign_ins:
+            return not self._sign_in_is_open() and self._ask_how(kind, ways, near)
         before = self.login
         self.begin_claude_sign_in(None, agent=kind)  # a fresh slot of that agent's
         return self.login is not None and self.login is not before
+
+    def begin_new_account(self, agent: str | None) -> None:
+        """A new account of ``agent`` (Claude Code's for ``None``) asked for elsewhere, the
+        picker or Welcome: its sign-in, or first which of its ways, once this page is drawn."""
+        ways = core.kind(agent).sign_ins if agent is not None else ()
+        if agent is None or not ways:
+            self.begin_claude_sign_in(None, agent=agent)
+        elif not self._sign_in_is_open():
+            self.call_after_refresh(lambda: self._ask_how(agent, ways, self.region))
+
+    def _ask_how(self, agent: str, ways: Sequence[SignIn], near: Region) -> bool:
+        """The menu of ``ways`` to sign a new account of ``agent`` in, under ``near``: the one
+        chosen opens below."""
+        from aisquare.cli.ui.account_menus import SignInMenu
+
+        # A name no other function has, as ``row_menu_closed`` below.
+        def sign_in_menu_closed(way: str | None) -> None:
+            if way is not None:
+                self.begin_claude_sign_in(None, agent=agent, sign_in=way)
+            else:
+                self.post_message(SignInAbandoned())
+
+        self.app.push_screen(SignInMenu(near, ways), sign_in_menu_closed)
+        return True
+
+    def _sign_in_is_open(self) -> bool:
+        """Whether a sign-in is open below already, which the page then says."""
+        opening = self.login.account if self.login is not None else self._login_opening
+        if opening is None:
+            return False
+        self._notice(f"a sign-in for {self._name_of(opening)} is already open below", "warn")
+        return True
 
     def open_kimi(self, replacing: int | None = None) -> None:
         """The Kimi box (``ui.kimi_dialog``): a Claude Code account on a Kimi Code subscription,
@@ -3172,13 +3274,10 @@ class AccountsView(SavesAsYouGo, Vertical):
             disabling = not held
             outcome = "disabled — never picked automatically" if disabling else "enabled"
             if not disabling:
-                from aisquare.core.agent_adapters import claude_kimi, claude_provided
+                from aisquare.core.agent_adapters import claude_provided
 
-                if core.needs_opt_in(row.status.account):
-                    # As `accounts enable` says: a provider-backed slot's note, else a Kimi
-                    # Code CLI one's.
-                    note = claude_provided.enabled_note(row.status.account)
-                    outcome += f" — {note or claude_kimi.ENABLED_NOTE}"
+                if core.needs_opt_in(row.status.account):  # as `accounts enable` says
+                    outcome += f" — {claude_provided.enabled_note(row.status.account)}"
             self.arrange_accounts(
                 lambda: accounts_service.set_disabled(ref, disabling),
                 done=f"✓ slot {ref} {outcome}",
@@ -3389,13 +3488,16 @@ class AccountsView(SavesAsYouGo, Vertical):
                 row.close_rename()
         self.post_message(AccountsChanged())
 
-    def begin_claude_sign_in(self, slot: int | str | None, *, agent: str | None = None) -> None:
+    def begin_claude_sign_in(
+        self, slot: int | str | None, *, agent: str | None = None, sign_in: str | None = None
+    ) -> None:
         """Open Claude Code on ``slot`` (a fresh slot when ``None``; ``codex:5`` names one of two
         agents' accounts in one number) in a pane, watched.
 
         ``agent`` is whose fresh slot ``None`` makes, Claude Code's when ``None``: ``codex``
         opens ``codex login --device-auth`` in a new Codex slot. An existing slot is its own
-        agent's, whatever is passed.
+        agent's, whatever is passed. ``sign_in`` names a fresh slot's way to sign in, of an
+        agent with several (``AgentAccounts.sign_ins``).
 
         *Add* and *Log in* both come here. A slot still holding a login — an
         expired or rejected token, a Codex ``auth.json`` ``codex login`` replaces — is
@@ -3406,12 +3508,12 @@ class AccountsView(SavesAsYouGo, Vertical):
         refresh the token at once, which is the new login), off the UI thread
         (:data:`LOGIN_OPEN_WORKER`): on macOS it is a Keychain read.
         """
-        opening = self.login.account if self.login is not None else self._login_opening
-        if opening is not None:
-            self._notice(f"a sign-in for {self._name_of(opening)} is already open below", "warn")
+        if self._sign_in_is_open():
             return
         try:
-            account = accounts_service.begin_sign_in(slot, agent=agent or core.AGENT)
+            account = accounts_service.begin_sign_in(
+                slot, agent=agent or core.AGENT, sign_in=sign_in
+            )
         except accounts_service.AccountsError as exc:
             self._notice(f"✗ {exc}", "error")
             self.post_message(SignInAbandoned())
@@ -3466,7 +3568,7 @@ class AccountsView(SavesAsYouGo, Vertical):
         self.login = _ClaudeLogin(account, window.pane_id, server, fresh, since)
         header = Text()
         header.append(f"Logging in to {self._name_of(account)}", style="bold")
-        prompt = _sign_in_prompt(account.agent)
+        prompt = _sign_in_prompt(account)
         header.append(
             f"{prompt} This pane closes by itself once the login is recorded; "
             f"{self.escape_key.upper()} hands focus back to the sidebar.",
@@ -3570,15 +3672,12 @@ class AccountsView(SavesAsYouGo, Vertical):
         row = self.row_for(account)
         if row is not None:
             row.show(row.status, None, trend=row.trend)
+        then = " — wiring its hooks…" if core.takes_hooks(account.agent) else ""
         if login.fresh:
             name = core.kind(account.agent).noun
-            self._notice(
-                f"✓ Added {name} account {account.slot}: {email} — wiring its hooks…", "ok"
-            )
+            self._notice(f"✓ Added {name} account {account.slot}: {email}{then}", "ok")
         else:
-            self._notice(
-                f"✓ {self._name_of(account)} signed in as {email} — wiring its hooks…", "ok"
-            )
+            self._notice(f"✓ {self._name_of(account)} signed in as {email}{then}", "ok")
         self.run_worker(
             lambda: _complete_landed(account),
             name=COMPLETE_WORKER,
@@ -3592,8 +3691,10 @@ class AccountsView(SavesAsYouGo, Vertical):
             status = worker.result
             name = self._name_of(status.account)  # the record handed back carries no alias
             who = status.identity.email if status.identity else name
-            hooks = "hooks installed" if status.hooks_installed else "hooks NOT installed"
-            self._notice(f"✓ {name}: {who} · {hooks}", "ok" if status.hooks_installed else "warn")
+            hooks = " · hooks installed" if status.hooks_installed else " · hooks NOT installed"
+            if not core.takes_hooks(status.account.agent):
+                hooks = ""
+            self._notice(f"✓ {name}: {who}{hooks}", "ok" if status.hooks_installed else "warn")
             if status.detail:
                 self._notice(status.detail, "warn")
             self.post_message(SignInLanded(status.account.slot, self._ref_of(status.account)))

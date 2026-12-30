@@ -195,7 +195,7 @@ def test_the_accounts_pages_words_for_a_claude_sign_in_are_byte_identical_to_bef
     assert accounts_view._sign_in_opens(CLAUDE) == (
         "Claude Code opens below; type /login if it does not ask"
     )
-    assert accounts_view._sign_in_prompt(CLAUDE) == (
+    assert accounts_view._sign_in_prompt(core.default_account()) == (
         " — type /login if Claude Code does not prompt you."
     )
     assert service._log_in(CLAUDE) == (

@@ -125,9 +125,10 @@ def test_kimi_code_and_amazon_ergo_are_beta_by_the_agents_own_mark() -> None:
         assert claude_provider.provider_stage_mark(each.name) == MARK
     assert claude_provider.provider_stage_mark(None) == ""  # an Anthropic slot's
     assert claude_provider.provider_stage_mark("no-such-provider") == ""
-    # The agents stay stable but native Kimi Code (rc/kimi-cli), experimental, switch or not.
+    # The agents stay stable but native Kimi Code and opencode, experimental, switch or not.
     marks = {adapter.id: stage_mark(adapter) for adapter in registered()}
-    assert marks == {"claude-code": "", "codex": "", "kimi": " (experimental)"}
+    behind = " (experimental)"
+    assert marks == {"claude-code": "", "codex": "", "kimi": behind, "opencode": behind}
 
 
 def test_the_add_menu_marks_kimi_and_ergo_beta_dim_after_the_name() -> None:
