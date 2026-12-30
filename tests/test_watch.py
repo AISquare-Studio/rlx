@@ -1569,6 +1569,7 @@ def test_board_w_opens_with_the_tasks_focused(runner: CliRunner, work_dir: Path)
         "agent_exited",
         "agent_paused",
         "agent_renamed",
+        "wrapped_up",
         "restarted",
         "switched",
         "limited",

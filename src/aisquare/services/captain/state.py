@@ -524,9 +524,14 @@ def ask_pending(key: str, at: float, *, ttl: float) -> None:
     state_file.modify_state(_PENDING, change)
 
 
-def clear_pending() -> None:
-    """Close every pending confirmation question (an owner line that is no yes, 14404)."""
-    state_file.modify_state(_PENDING, lambda current: {})
+def clear_pending(*, but: str | None = None) -> None:
+    """Close every pending confirmation question (an owner line that is no yes, 14404); ``but``
+    those whose key begins so, which the line answers."""
+
+    def change(current: object) -> object:
+        return {k: v for k, v in _pending(current).items() if but and k.startswith(but)}
+
+    state_file.modify_state(_PENDING, change)
 
 
 def answer_pending(key: str, now: float, *, ttl: float) -> bool:

@@ -1757,9 +1757,10 @@ def note(
 ) -> None:
     """Share a note with the team (it reaches every session automatically)."""
     try:
-        event = team_service.add_note(
-            text, session_ref=as_session, task_ref=task, to_role=to, kind=kind
-        )
+        with team_service.words_at_a_shell(as_session, text):
+            event = team_service.add_note(
+                text, session_ref=as_session, task_ref=task, to_role=to, kind=kind
+            )
     except ValueError as exc:
         fail(str(exc), error="invalid_task", ref=task)
     except STORE_ERRORS as exc:

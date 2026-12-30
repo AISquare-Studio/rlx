@@ -4052,6 +4052,7 @@ def live_writes(*, clock: Callable[[], float] = time.monotonic) -> Writes:
         the one the Board tab shows (:func:`_remote_note_board`). A ``task`` number is read
         on the board the note goes to (:func:`_remote_task`).
         """
+        from aisquare.core import prompt_origin
         from aisquare.services import team as team_service
         from aisquare.services.remote_needs import NEEDS_ID_MAX
 
@@ -4084,21 +4085,22 @@ def live_writes(*, clock: Callable[[], float] = time.monotonic) -> Writes:
                     # rows is resolved in its root as `asq note` there does, which refuses
                     # a board nobody added.
                     board = _remote_note_board(target, to)
-                event = team_service.add_note(
-                    text,
-                    session_ref=session,
-                    task_ref=(
-                        None
-                        if task is None
-                        else _remote_task(
-                            task, reach, session=session, project=project, board=board
-                        ).id
-                    ),
-                    to_role=to,
-                    kind=kind,
-                    cwd=target.root,
-                    board_id=board,
+                about = (
+                    None
+                    if task is None
+                    else _remote_task(task, reach, session=session, project=project, board=board).id
                 )
+                # The person's who holds the phone; posted as a session, that session's.
+                with prompt_origin.persons_words(None if session is not None else text):
+                    event = team_service.add_note(
+                        text,
+                        session_ref=session,
+                        task_ref=about,
+                        to_role=to,
+                        kind=kind,
+                        cwd=target.root,
+                        board_id=board,
+                    )
         except ValueError as exc:  # a task of another project's board, as ``asq note`` says
             if task is None or type(exc) is not ValueError:
                 raise  # not the board's refusal: a write that failed

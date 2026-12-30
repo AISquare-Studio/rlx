@@ -118,6 +118,8 @@ def test_what_a_person_gave_it_is_what_it_reads(
     one: FleetAgent, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fleet_service.add_manager(project, "docs", "the guide", brief=LONG)
-    assert managers.given(project, "docs") == ("docs", managers.Part("the guide", LONG.strip()))
+    name, part = managers.given(project, "docs")
+    assert part is not None and (name, part.work) == ("docs", "the guide")
+    assert part.brief.endswith(LONG.strip())
     code, said = _run(project, monkeypatch, "--json", "fleet", "brief", "docs")
-    assert code == 0 and json.loads(said)["brief"] == LONG.strip()
+    assert code == 0 and json.loads(said)["brief"] == part.brief

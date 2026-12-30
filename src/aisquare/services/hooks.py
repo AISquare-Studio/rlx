@@ -454,6 +454,7 @@ def turn_stopped(
     # Last, and it swallows its own errors too: auto-mode refusals in the
     # transcript's tail put the row in attention with one board line (#150).
     auto_mode.record_refusals(session_id)
+    _arm_wrap_up(session_id, last_message, decision)
     if decision is None:
         _arm_auto_stop(session_id)
         from aisquare.core.agent_adapters import recorded_adapter
@@ -525,6 +526,48 @@ def _arm_auto_stop(session_id: str) -> None:
         from aisquare.services import autostop
 
         autostop.arm(session_id, detach=_detach)
+
+
+def _arm_wrap_up(
+    session_id: str, last_message: str | None, decision: team_service.StopDecision | None
+) -> None:
+    """A Stop of a manager that wraps up, or of an agent of its (MM1): ``wrap_up.arm`` notes how
+    the turn ended, and starts the worker that ends the manager when nothing is left; not where
+    news keeps the turn going (``decision``), whose question it notes all the same. Never costs a
+    Stop: any other agent's asks its row and its manager's board, and loads nothing."""
+    with contextlib.suppress(Exception):
+        with store_session() as store:
+            row = store.fleet_agent_for_session(session_id)
+            if row is None or row.manager is None:
+                return  # of a project that never had several managers
+            boards = store.manager_boards(row.project_id)
+            if not any(one.name == row.manager and one.wrapping_since for one in boards):
+                return
+        from aisquare.services import wrap_up
+
+        wrap_up.arm(
+            session_id,
+            last_message=last_message,
+            detach=_detach,
+            ended=decision is None,
+            heard=decision.since if decision is not None else None,
+        )
+
+
+def start_wrap_up_check(session_id: str) -> None:
+    """Start the worker that looks whether ``session_id``'s manager has wrapped up, for one
+    whose own Stop started none (``fleet.tend_managers``), or that ends one which runs its own
+    Stop now (``fleet.stop_manager``)."""
+    from aisquare.services import wrap_up
+
+    _detach(wrap_up.worker(session_id))
+
+
+def wrap_up_check(session_id: str) -> str:
+    """The worker of a manager that wraps up (``rlx hook wrap-up``): see ``wrap_up.check``."""
+    from aisquare.services import wrap_up
+
+    return wrap_up.check(session_id)
 
 
 def auto_stop(session_id: str, *, after: float, token: str) -> str:

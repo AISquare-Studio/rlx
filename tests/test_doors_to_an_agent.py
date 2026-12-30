@@ -1,5 +1,6 @@
-"""Every way a prompt reaches an agent, and whose word it is (MM1): only a person's own words let a
-manager do what a person decides (``services.managers.asked_by_a_person``).
+"""Every way a prompt or a note reaches an agent, and whose word it is (MM1): only a person's own
+words let a manager do what a person decides (``services.managers.asked_by_a_person``), and answer
+what it asked its person (``services.wrap_up``).
 
 Two tables. :data:`RLX_TYPES`: each place in rlx that puts words before an agent. :data:`ITS_OWN`:
 for each agent program, each way a prompt comes that rlx had no part in, with what its transcript
@@ -36,7 +37,7 @@ nothing marks it, and the agent's transcript says it was typed."""
 PASSES = "as its caller says"
 """A step on the way: whose the text is was said before it, or it is nobody's."""
 RLXS = "nobody's"
-"""rlx's own words, whoever pressed or ran what."""
+"""rlx's own words, whoever pressed or ran what, or an agent's."""
 ON_A_TASK = "nobody's: it stands on the board"
 """The words that go with a task as it is moved. Who reads it is woken by a line of rlx's own, and
 finds them on the board: they are no answer, and let no one do what a person decides."""
@@ -53,12 +54,19 @@ RLX_TYPES: dict[str, Door] = {
     "cli/fleet.py::tell": Door(AT_A_SHELL, "`fleet tell`"),
     "cli/captain.py::say": Door(AT_A_SHELL, '`rlx captain "…"`'),
     "cli/captain.py::chat": Door(AT_A_SHELL, "a line of `captain chat`"),
+    "cli/team.py::note": Door(AT_A_SHELL, "`note`"),
+    "services/remote_server.py::live_writes.write_note": Door(
+        PERSONS, "the phone's note; under a session's name, that session's"
+    ),
     "cli/ui/spawn.py::_spawned": Door(PERSONS, "the Spawn form's prompt and arguments"),
     "cli/ui/spawn.py::hand_off": Door(PERSONS, "the form's prompt for a fork or a take-over"),
     "cli/ui/views/captain.py::_send_line": Door(PERSONS, "the captain's line in the app"),
     "services/captain/voice.py::deliver_to_captain": Door(PERSONS, "what the owner says aloud"),
     "services/remote_actions.py::_human_tell": Door(PERSONS, "the phone's tell"),
     "services/remote_actions.py::action_paste": Door(PERSONS, "the phone's tell, typed now"),
+    "services/remote_actions.py::action_tell_auto": Door(
+        PERSONS, "the phone's tell, filed: a dialog may be open"
+    ),
     "services/captain/actions.py::_passed_on": Door(
         PERSONS, "what the captain hands on in a turn that the owner wrote; in any other, its own"
     ),
@@ -69,13 +77,24 @@ RLX_TYPES: dict[str, Door] = {
     "services/remote_server.py::live_writes.write_send_keys": Door(KEYS, "the phone's keys"),
     "services/remote_actions.py::action_press_escape": Door(KEYS, "the phone's Escape"),
     # rlx's own words
-    "services/fleet.py::_nudge_one": Door(RLXS, "the wake"),
+    "services/fleet.py::_wake_at_its_prompt": Door(RLXS, "the wake"),
+    "services/fleet.py::send_left_wake": Door(RLXS, "the wake, its Enter alone"),
     "services/fleet.py::_delivered_line": Door(RLXS, "`/compact`, and the line after it"),
     "services/quiet_compact.py::check": Door(RLXS, "`/compact`, and the line after it"),
     "services/net_back.py::continue_agent": Door(RLXS, "the line after a lost network"),
     "services/fleet.py::_stop_row": Door(RLXS, "the agent's exit command"),
     "services/tmux_panes.py::adopt": Door(RLXS, "the agent's exit command"),
     "services/fleet.py::attach_persona": Door(RLXS, "a persona's briefing"),
+    "services/fleet.py::wrap_up": Door(RLXS, "what a manager told to wrap up does"),
+    "services/fleet.py::carry_on": Door(RLXS, "that it carries on"),
+    "services/wrap_up.py::say_it_was_not_stopped": Door(RLXS, "that it was not stopped"),
+    "services/fleet.py::_tell_the_split": Door(RLXS, "the question for a part of its work"),
+    "services/fleet.py::_codename_changed": Door(RLXS, "a new name"),
+    "services/power_saver.py::_note_to_manager": Door(RLXS, "what the power saver did"),
+    "services/explainability_ops.py::put_back_project_key": Door(RLXS, "a key put back"),
+    "services/captain/actions.py::_audit": Door(RLXS, "what the captain did"),
+    "services/captain/actions.py::_note": Door(RLXS, "the captain's own, to nobody by name"),
+    "services/mcp_server.py::note_add.run": Door(RLXS, "an agent's note"),
     "cli/ui/app.py::FleetApp.on_doctor_view_ask_manager.ask": Door(
         RLXS, "a finding of the doctor's, which they pressed Ask manager for"
     ),
@@ -99,6 +118,11 @@ RLX_TYPES: dict[str, Door] = {
     "services/fleet.py::spawn": Door(PASSES, "an agent's first message"),
     "services/fleet.py::hand_off": Door(PASSES, "the one line a resumed fork starts with"),
     "services/fleet.py::tell": Door(PASSES, "a tell"),
+    "services/fleet.py::_file_note": Door(PASSES, "a tell that is filed: its agent is busy"),
+    "services/fleet.py::tell.noted": Door(PASSES, "the same"),
+    "services/fleet.py::_tell_a_parked_agent.filed": Door(PASSES, "the same: it was not woken"),
+    "services/fleet.py::_type_at_its_start": Door(PASSES, "a first prompt that was not typed"),
+    "services/managers.py::note_came": Door(PASSES, "what a note may answer"),
     "services/fleet.py::_queue_message": Door(PASSES, "a tell to an agent with a queue"),
     "services/fleet.py::_typed_prompt": Door(PASSES, "a first message that is typed"),
     "services/fleet.py::type_then_enter": Door(PASSES, "delivery's own, with the fleet's pause"),
@@ -123,12 +147,14 @@ TYPES = frozenset(
     {
         "paste", "send_literal", "type_line", "deliver_typed", "type_then_enter",
         "_queue_message", "queue_args", "write_prompt_file", "mark_origin", "_passed_on",
-        "send_keys", "send_bytes",
+        "add_note", "_file_note", "send_keys", "send_bytes",
         "finish_task", "review_task", "reopen_task", "block_task",
     }
 )  # fmt: skip
-"""What puts words before an agent, or says of them that rlx did; the keys that answer a dialog; and
-what is written with a task that is moved, which its agent or its manager reads."""
+"""What puts words before an agent, at its prompt or on its board, or says of them that rlx did;
+the keys that answer a dialog; and what is written with a task that is moved, which its agent or its
+manager reads. A line of rlx's that is written without ``team.add_note`` answers nothing:
+``note_came`` is not asked."""
 TELLS = frozenset({"fleet.tell", "fleet_service.tell"})
 SAYS_THEIRS = frozenset({"persons_words", "words_at_a_shell", "_words_of"})
 ASKS = frozenset({"are_persons", "now_part_of"})

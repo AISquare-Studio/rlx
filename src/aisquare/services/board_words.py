@@ -81,6 +81,7 @@ AUTHORED_KINDS: frozenset[str] = frozenset(
         "focus",
         "persona_attached",
         "captain_action",
+        "wrapped_up",
         "attention",
         "notice",
         "turn_failed",
@@ -94,7 +95,8 @@ AUTHORED_KINDS: frozenset[str] = frozenset(
 )
 """The kinds whose text is an author's, shown whole as asq always showed them: an agent's or a
 person's note, a task's title and why it moved, a session's focus, a persona's note, the
-captain's audit (which asq's board leaves out), an agent's own words (a notification, an API
+captain's audit (which asq's board leaves out), what a manager that has wrapped up finished,
+by a task's title, an agent's own words (a notification, an API
 error), a signal an agent set, and a brief's requirements, links and evidence as their authors
 wrote them (``store.add_signal_events``, ``store.add_brief``, ``store.save_brief``).
 ``tests/test_remote_board_words.py`` holds these four sets to every kind rlx's code writes."""
@@ -169,6 +171,8 @@ IN_RLX: tuple[tuple[re.Pattern[str], str], ...] = (
     # The names of two subcommands said in prose: `hook hand-over` and `fleet auto-stop`.
     (re.compile(r"\bhand-over\b"), "handover"),
     (re.compile(r"\bstopped by auto-stop\b"), "stopped automatically"),
+    # services.wrap_up's stop of a manager that has finished, and of its agents.
+    (re.compile(r"\bstopped by wrap-up \(([^()]*)\)"), r"stopped: \1"),
 )
 """Each shell clause a stored line of rlx's can hold, and how asq and the phone say it: as the
 builder's own app words say it where it has them (``prog.shell_advice``' ``app=``), else where
@@ -226,17 +230,18 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "explainability post-root", "explainability register", "explainability reset",
     "explainability ship", "explainability status", "explainability studios", "explainability use",
     "explainability workspaces", "fleet adopt", "fleet attach", "fleet brief", "fleet capacity",
-    "fleet gate",
+    "fleet conversation", "fleet gate",
     "fleet ls", "fleet manager-policy", "fleet pause", "fleet peek", "fleet reap",
     "fleet relabel",
     "fleet rename", "fleet restart", "fleet resume", "fleet shutdown", "fleet spawn",
-    "fleet status", "fleet stop", "fleet switch", "fleet tell", "fleet top", "gate enroll",
+    "fleet status", "fleet stop", "fleet switch", "fleet tell", "fleet top", "fleet wrap-up",
+    "gate enroll",
     "gate lock", "gate status", "gate unlock", "group add", "group cap", "group create",
     "group delete", "group list", "group move", "group parent", "group remove", "group rename",
     "group route", "hook auto-stop", "hook before-limit", "hook codex", "hook compact-check",
     "hook event", "hook hand-over", "hook held", "hook kimi-asks", "hook notification",
     "hook session-end", "hook session-start", "hook stop", "hook stop-failure",
-    "hook user-prompt-submit", "key clear", "key set",
+    "hook user-prompt-submit", "hook wrap-up", "key clear", "key set",
     "key show", "metrics backfill", "metrics ledger", "metrics list", "metrics memory",
     "metrics ping",
     "metrics ship", "metrics show", "metrics stats", "metrics tokens", "persona attach",
@@ -272,7 +277,7 @@ HYPHENATED_COMMANDS = (
     "install-page", "kimi-asks", "manager-policy", "move-home", "post-root", "power-saver",
     "read-env-file", "refresh-hooks",
     "regenerate-password", "reset-id", "session-end", "session-start", "stop-failure",
-    "user-prompt-submit",
+    "user-prompt-submit", "wrap-up",
 )  # fmt: skip
 """Every hyphenated name in rlx's CLI (``regenerate-password``, ``read-env-file``): a word no
 prose has, a command wherever it stands. A test holds this to the CLI."""

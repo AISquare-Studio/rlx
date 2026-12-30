@@ -41,7 +41,7 @@ from aisquare.core import harness, orchestrator, prompt_origin
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.agent_adapters.transcripts import Prompted
-from aisquare.core.store import PROMPTS, AmbiguousIdError, ContextStore, store_session
+from aisquare.core.store import ANSWERED, PROMPTS, AmbiguousIdError, ContextStore, store_session
 from aisquare.models import (
     PROJECT_BOARD,
     FleetAgent,
@@ -59,6 +59,7 @@ _log = logging.getLogger(__name__)
 __all__ = [
     "A_PERSONS",
     "EVERY_MANAGER",
+    "OPEN",
     "PROJECT_BOARD",
     "Address",
     "NotYours",
@@ -75,12 +76,15 @@ __all__ = [
     "for_some",
     "for_these",
     "given",
+    "has_open_task",
     "in_the_open",
     "name_of",
     "name_refusal",
     "names_a_manager",
     "no_ones",
     "not_its_task",
+    "open_tasks",
+    "open_tasks_in",
     "own_agents",
     "owner_of_event",
     "part_of",
@@ -95,6 +99,7 @@ __all__ = [
     "seat_of",
     "settle",
     "several",
+    "split_link",
     "started_for",
     "takes",
     "unheard",
@@ -117,7 +122,8 @@ board (:func:`addressed`)."""
 _IN_HAND: Final[frozenset[TaskStatus]] = frozenset({"doing", "review"})
 """A task someone is working on or checking."""
 
-_OPEN: Final[frozenset[TaskStatus]] = frozenset({"todo", "doing", "review", "blocked"})
+OPEN: Final[frozenset[TaskStatus]] = frozenset({"todo", "doing", "review", "blocked"})
+"""Every task that is not closed."""
 
 _NOTES: Final = frozenset({"note", "decision", "question", "result"})
 
@@ -148,17 +154,50 @@ class Part(NamedTuple):
     """In one line, as every list of managers shows it."""
     brief: str
     """The whole of it, as the manager is told it."""
+    split_from: str | None = None
+    """The manager it is split off, by name: it is told what its brief leaves out by a link to
+    that one's conversation, and that one is told what is no longer its."""
+    waits: bool = False
+    """Nobody has written what it needs to know: the manager it is split off is asked to."""
 
 
-def part_of(brief: str) -> Part | None:
-    """The :class:`Part` a brief gives: its first line, shortened, is the one line shown.
-    ``None`` for one with no word in it."""
-    lines = [line.strip(" \t#*-") for line in brief.splitlines()]
-    first = next((line for line in lines if line), "")
-    if not first:
+def part_of(work: str, brief: str | None = None, split_from: str | None = None) -> Part | None:
+    """The :class:`Part` a person gives a manager they add: ``work``, whose first line,
+    shortened, is the one line shown, and ``brief``, what else it needs to know. ``None`` for
+    ``work`` with no word in it. Split off ``split_from`` with nothing said but that one line,
+    it waits for that manager to tell it the rest."""
+    lines = [line.strip(" \t#*-") for line in work.splitlines()]
+    said = [line for line in lines if line]
+    if not said:
         return None
-    work = first if len(first) <= WORK_LENGTH else first[: WORK_LENGTH - 1].rstrip() + "…"
-    return Part(work, brief.strip())
+    first = said[0]
+    shown = first if len(first) <= WORK_LENGTH else first[: WORK_LENGTH - 1].rstrip() + "…"
+    more = (brief or "").strip()
+    return Part(
+        shown,
+        f"{work.strip()}\n\n{more}" if more else work.strip(),
+        split_from,
+        waits=split_from is not None and not more and len(said) == 1,
+    )
+
+
+def split_link(project: ProjectInfo, board: ManagerBoard) -> str | None:
+    """How the manager of ``board`` reads the conversation it was split off, as it was then
+    (MM0, 9); ``None`` where it was split off none, or none was on record."""
+    if board.split_from is None or board.split_session is None:
+        return None
+    from aisquare.services import project as project_service  # lazy: both import this module
+    from aisquare.services import team
+
+    until = ("--before", str(board.split_end)) if board.split_end is not None else ()
+    command = project_service.fleet_command(
+        "conversation", project, team.short_id(board.split_session), *until
+    )
+    return (
+        f"{board.split_from}'s conversation up to the split, for what your part does not say: "
+        f"`{command}`. It is long, and each page says how to read the one before it: read only "
+        "what you need"
+    )
 
 
 def name_refusal(name: str) -> str | None:
@@ -194,7 +233,8 @@ by the agent itself; or any ``other``'s. ``others``: that one and those since ar
 
 PROMPTS_KEPT: Final = 24
 """How many of a session's newest prompts are kept (:data:`~aisquare.core.store.PROMPTS`). Once
-that many have come since a person may have written, only what they wrote last is."""
+that many have come since a person may have written, only what they wrote last is, for what it
+answers (:func:`person_wrote_since`)."""
 _TURNS_READ = 50
 """How many of its newest turns are read for whose the one is that runs."""
 _CAPTAIN: Final = "captain"
@@ -272,8 +312,11 @@ def prompt_came(
 
 def _matters(store: ContextStore, row: FleetAgent) -> bool:
     """Whether something may come of who writes to ``row``: its project has several managers, or
-    it is the captain, which hands on what its owner writes, and whose turns are not recorded."""
-    return row.role == _CAPTAIN or row.project_id in store.projects_with_several_managers()
+    the last of them, which wraps up; or it is the captain, which hands on what its owner writes,
+    and whose turns are not recorded."""
+    boards = store.manager_boards(row.project_id)
+    wraps_up = any(board.wrapping_since is not None for board in boards)
+    return row.role == _CAPTAIN or len(boards) > 1 or wraps_up
 
 
 def _length(store: ContextStore, session_id: str, transcript: str | None) -> int | None:
@@ -350,6 +393,110 @@ def _who_typed(session: TeamSession | None, came: Came, *, wait: bool = False) -
         _sleep(_LOOK_AGAIN)
         found = reader.who_typed(file, came.at, came.size)
     return found
+
+
+def person_wrote_since(store: ContextStore, session_id: str | None, since: datetime) -> bool:
+    """Whether the agent of ``session_id`` has read since ``since`` what a person wrote at its
+    prompt, as far as is sure: at one of rlx's doors, or by its transcript's word
+    (:func:`_who_typed`). One sent before that and read after it counts, and one that still waits
+    does not yet."""
+    session = store.get_session(session_id) if session_id is not None else None
+    if session is None:
+        return False
+    for came in reversed(_prompts(store, session.id)):
+        if came.whose not in ("person", "typed"):
+            continue
+        found = _who_typed(session, came)
+        if found.is_unread:
+            continue
+        if (found.read_at or came.at) > since:
+            if came.whose == "person" or found.by_a_person:
+                return True
+        elif found.read_at is not None:
+            return False  # what was sent before it was read before it
+    return False
+
+
+def told_since(store: ContextStore, session_id: str | None, since: datetime) -> bool:
+    """Whether the agent of ``session_id`` has read since ``since`` what another agent told it (a
+    ``fleet tell``). A tell that a person's press had rlx write is recorded as theirs, and is
+    none."""
+    session = store.get_session(session_id) if session_id is not None else None
+    if session is None:
+        return False
+    tell = prompt_origin.compose_origin(prompt_origin.AGENT, prompt_origin.TELL)
+    for turn in store.turn_metrics(session_id=session.id, limit=_TURNS_READ):
+        if turn.origin != tell:
+            continue
+        found = _who_typed(session, Came(turn.started_at, "other"))
+        if not found.is_unread:  # the newest that it has read
+            return (found.read_at or turn.started_at) > since
+    return False
+
+
+def may_have_taken_back(store: ContextStore, session_id: str, said: datetime) -> bool:
+    """Whether a person has sent ``session_id`` a message since the one they sent at ``said``,
+    read or not, whatever it says; also where it cannot be told that a prompt is not theirs."""
+    session = store.get_session(session_id)
+    return any(
+        came.whose == "person"
+        or session is None
+        or _who_typed(session, came, wait=True).by_a_person is not False
+        for came in reversed(_prompts(store, session_id))
+        if came.at > said and came.whose in ("person", "typed")
+    )
+
+
+class Noted(NamedTuple):
+    """A note that may answer a question (:func:`note_came`)."""
+
+    at: datetime
+    seq: int
+
+
+def note_came(store: ContextStore, event: TeamEvent) -> bool:
+    """The post ``event`` was just written: keep it for each manager and each agent it names, of a
+    project that has, or had, several, whose question its writer can answer: a person
+    (``core.prompt_origin.are_persons``), or an agent's own manager. rlx's own notes name no
+    session either, whatever person's press they follow, and answer nothing. Whether it names
+    one. A note to a role, or to nobody, names none."""
+    names = store.manager_names(event.project_id) if event.to_role else []
+    if not names:
+        return False
+    to, theirs = _word(event.to_role), prompt_origin.are_persons(event.text)
+    mine = None if theirs else name_of(acting(store, event.session_id))
+    if not theirs and mine is None:
+        return False
+    told: list[str] = []
+    if theirs and to in _EVERY_SPELLING:
+        told = store.manager_names(event.project_id, open_only=True)
+    elif theirs and to in {name.lower() for name in names}:
+        told = [name for name in names if name.lower() == to]
+    else:
+        for project_id in store.manager_projects(event.project_id):
+            row = _called(store, project_id, to)
+            if row is not None and (theirs or (row.manager == mine and not row.is_manager)):
+                told.append(row.label)
+    for name in told:
+        noted = f"{event.created_at.isoformat()} {event.seq}"
+        store.set_meta(ANSWERED.format(event.project_id, name), noted)
+    return bool(told)
+
+
+def noted(store: ContextStore, board_id: str, name: str | None) -> Noted | None:
+    """The newest note of those :func:`note_came` kept for ``name`` on that board."""
+    at, _, seq = (store.get_meta(ANSWERED.format(board_id, name)) or "").partition(" ")
+    try:
+        return Noted(datetime.fromisoformat(at), int(seq))
+    except ValueError:
+        return None
+
+
+def noted_since(store: ContextStore, board_id: str, name: str | None, since: datetime) -> bool:
+    """Whether someone who can answer ``name`` has written it a note on that board since
+    ``since`` (:func:`note_came`)."""
+    last = noted(store, board_id, name)
+    return last is not None and last.at > since
 
 
 def in_a_persons_turn(store: ContextStore, session_id: str) -> bool:
@@ -546,10 +693,17 @@ def refuse_whole_project(
     """Refuse (:class:`NotYours`) what one of several managers, or its agent, would do to every
     agent of its project (``project_ids``; ``None`` for every project), the others' too. Not
     where a manager's person asked it to (:func:`asked_by_a_person`)."""
-    row = one_of_several(store, session_id)
+    several = store.projects_with_several_managers()
+    row = acting(store, session_id) if several else None
     if row is None or asked_by_a_person(store, session_id):
         return
-    if project_ids is not None and row.project_id not in set(project_ids):
+    touched = [one for one in several if project_ids is None or one in set(project_ids)]
+    if touched and (row.project_id not in touched or not row.manager):
+        raise NotYours(
+            f"{doing} every agent of a project with several managers is a person's to do, and "
+            f"{row.label} is none of its managers' agents"
+        )
+    if row.project_id not in touched:
         return
     others = [one.name for one in store.manager_boards(row.project_id) if one.name != row.manager]
     if others:
@@ -651,6 +805,13 @@ def by_name(
     return None
 
 
+def as_named(store: ContextStore, board_id: str, to_role: str | None) -> str | None:
+    """``to_role``, in the letters of the one of several managers it names in others."""
+    to = _word(to_role)
+    names = (board.name for board in store.board_managers(board_id))
+    return next((name for name in names if name.lower() == to), to_role)
+
+
 _SOMEONE_ELSE: Final = frozenset(
     {"all", "captain", "everyone", "human", "owner", "parent", "person", "user"}
 )
@@ -720,13 +881,15 @@ def for_these(names: Iterable[str]) -> dict[str, object]:
 def at_work(store: ContextStore, project_id: str) -> list[str]:
     """The project's managers that have work: a live agent of their own, or a task being done or
     checked on their board. All of them when none has, so a line for them is lost on nobody; and
-    not one that was stopped, while another is there to read it."""
+    not one that was stopped, or takes on nothing new because it wraps up, while another is
+    there to read it."""
     from aisquare.services import fleet  # lazy: fleet imports this module
 
     opened = store.manager_boards(project_id)
     heads = store.fleet_label_heads(project_id)
     stopped = {name_of(row) for row in heads if row.is_manager and fleet.stopped_for_good(row)}
-    there = [board for board in opened if board.name not in stopped] or opened
+    up = [board for board in opened if board.name not in stopped] or opened
+    there = [board for board in up if board.wrapping_since is None] or up
     busy = {row.manager for row in heads if not row.is_manager and row.ended_at is None}
     names = [
         board.name
@@ -777,7 +940,7 @@ def waiting_on(store: ContextStore, task: TeamTask, event: TeamEvent) -> dict[st
     told = set(map(str, only)) if isinstance(only, list) else {event.manager or ""}
     told.add(name_of(_row_of(store, event.session_id)) or "")
     found: dict[str, list[TeamTask]] = {}
-    for other in store.team_tasks_in(task.project_id, _OPEN):
+    for other in store.team_tasks_in(task.project_id, OPEN):
         if task.id in other.needs and other.manager in opened - told:
             found.setdefault(other.manager or "", []).append(other)
     return found
@@ -813,7 +976,7 @@ def started_for(store: ContextStore, task: TeamTask, agent: FleetAgent) -> TeamT
 def in_the_open(store: ContextStore, task: TeamTask) -> TeamTask:
     """``task``, put where a manager reads it, when it is open again on a board that is closed:
     on the project board; with one manager left, on nobody's, as all of its project is."""
-    if task.manager in (None, PROJECT_BOARD) or task.status not in _OPEN:
+    if task.manager in (None, PROJECT_BOARD) or task.status not in OPEN:
         return task
     named = {board.name for board in store.board_managers(task.project_id)}
     if task.manager in named:
@@ -836,7 +999,7 @@ def _put_in_the_open(store: ContextStore, opened: Sequence[ManagerBoard]) -> Non
     closed = _closed_names(store, board_id)
     if not closed:
         return
-    left = [task for task in store.team_tasks_in(board_id, _OPEN) if task.manager in closed]
+    left = [task for task in store.team_tasks_in(board_id, OPEN) if task.manager in closed]
     if not left:
         return
     from aisquare.services import fleet, team  # lazy: both import this module
@@ -874,7 +1037,7 @@ def settle(store: ContextStore, project_id: str, now: datetime) -> list[str]:
         return []
     _put_in_the_open(store, opened)
     heads = store.fleet_label_heads(project_id)
-    down = {row.label for row in heads if row.is_manager and fleet.stopped_for_good(row)}
+    down = {row.label for row in heads if row.is_manager and _is_gone(store, row, now)}
     kept = {
         row.manager
         for row in heads
@@ -884,11 +1047,59 @@ def settle(store: ContextStore, project_id: str, now: datetime) -> list[str]:
     for board in opened:
         if board.name not in down or board.name in kept or len(opened) - len(closed) < 2:
             continue
-        if store.has_team_task_in(board.board_id, _OPEN, managers=(board.name,)):
+        if has_open_task(store, board):
             continue
         if store.close_manager_board(project_id, board.name, now):
             closed.append(board.name)
     return closed
+
+
+def _is_gone(store: ContextStore, row: FleetAgent, now: datetime) -> bool:
+    """Whether a stop ended the manager ``row``, as the board says it (``agent_exited``), and not
+    a restart or a move to another account: those end it too, say nothing until it runs again,
+    and what is said when that failed is no stop of a person's. One no line tells of, some
+    minutes on, is one a person stopped after it had ended."""
+    from aisquare.services import fleet  # lazy: fleet imports this module
+
+    if not fleet.stopped_for_good(row) or row.ended_at is None:
+        return False
+    if row.session_id is None:
+        return True
+    session = store.get_session(row.session_id)
+    said = store.newest_session_event(
+        session.project_id if session is not None else row.project_id,
+        row.session_id,
+        "agent_exited",
+        since=row.ended_at,
+    )
+    if said is None:
+        return now - row.ended_at > fleet.HANDOVER_GRACE
+    return not (said.meta or {}).get("why")
+
+
+def has_open_task(store: ContextStore, board: ManagerBoard) -> bool:
+    """Whether a task on ``board`` is open."""
+    return store.has_team_task_in(board.board_id, OPEN, managers=(board.name,))
+
+
+def open_tasks_in(store: ContextStore, project_id: str) -> dict[str, int]:
+    """:func:`open_tasks`, through a store the caller holds open."""
+    opened = store.manager_boards(project_id)
+    if not opened:
+        return {}
+    found = {board.name: 0 for board in opened} | {PROJECT_BOARD: 0}
+    for task in store.team_tasks_in(opened[0].board_id, OPEN):
+        if task.manager in found:
+            found[task.manager] += 1
+    return found
+
+
+def open_tasks(project: ProjectInfo) -> dict[str, int]:
+    """How many open tasks (:data:`OPEN`) each of the project's managers has on its board, by its
+    name, and the board they share (:data:`PROJECT_BOARD`) has; empty in a project with one
+    manager."""
+    with store_session() as store:
+        return open_tasks_in(store, project.id)
 
 
 def given(project: ProjectInfo, name: str | None = None) -> tuple[str, Part | None]:
