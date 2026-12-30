@@ -424,10 +424,12 @@ class _OutOfTime(Exception):
 
 class _Reading(set[str]):
     """What :func:`findings` has found of a command so far, and what its reading has left to
-    spend (:data:`_WORK`, :data:`READ_SECONDS`), shared with any reading made inside it."""
+    spend (:data:`_WORK`, :data:`READ_SECONDS`), shared with any reading made inside it, as is
+    ``ran``, the words of each simple command read."""
 
     def __init__(self, within: _Reading | None = None) -> None:
         super().__init__()
+        self.ran: list[list[str]] = within.ran if within is not None else []
         self._left: list[float] = (
             within._left if within is not None else [_WORK, time.monotonic() + READ_SECONDS]
         )
@@ -439,17 +441,19 @@ class _Reading(set[str]):
             raise _OutOfTime
 
 
-def findings(command: str) -> tuple[str, ...]:
+def findings(command: str, ran: list[list[str]] | None = None) -> tuple[str, ...]:
     """What of :data:`FORCE`, :data:`DELETE`, :data:`MERGE`, :data:`REPO_DELETE` and
     :data:`BRANCH_MERGE` (or :data:`UNREAD`, :data:`UNREAD_URL`, :data:`TOO_LONG`) ``command``
     would do, each once, in that order; ``()`` for none. A command longer than
     :data:`MAX_COMMAND`, or one whose reading runs past :data:`_WORK` or :data:`READ_SECONDS`,
     is :data:`TOO_LONG`, and one nested deeper than Python's stack takes is :data:`UNREAD`: it
     fails closed rather than run out of time or raise, as a hook that fails or times out is let
-    through."""
+    through. ``ran`` is given the words of each simple command it read, for another agent's
+    check to ask more of them (``opencode_asks``)."""
     if len(command) > MAX_COMMAND:
         return (TOO_LONG,)  # before any regular expression: too long to be sure of in time
     found = _Reading()
+    found.ran = found.ran if ran is None else ran
     try:
         _scan(command, found, 0)
     except RecursionError:
@@ -1051,6 +1055,7 @@ def _command(
     words, xargs = _unwrapped(words)
     if not words:
         return
+    found.ran.append(words)
     name = _program(words[0])
     rest = words[1:]
     rough = _rough(source)
