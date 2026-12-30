@@ -94,8 +94,10 @@ from aisquare.core.agent_adapters.types import (
     AgentAdapter,
     AgentScreen,
     ForkArgs,
+    ModeNow,
     NativeChoice,
     PermissionIntent,
+    RunningSession,
     fleet_extra_args,
     option_values,
     screen_of,
@@ -367,9 +369,15 @@ class AlreadyBack(FleetError):
         self.live = live
 
 
+class BeingHandedOver(FleetError):
+    """A restart or a switch of an agent another hand-over is moving (:func:`_in_hand_over`).
+    Nothing was done, and it passes by itself."""
+
+
 class RevivesHeld(FleetError):
     """A revive's start (``spawned_by`` :data:`revive.ACTOR <aisquare.services.revive.ACTOR>`)
-    while revives are held (``revive.held_now``): a shutdown or rlx's quit is taking the agents
+    while revives are held (``revive.held_now``), or the start of a replacement on the one model
+    for every agent (``one_model.SPAWNER``): a shutdown or rlx's quit is taking the agents
     down. Nothing was started; ``why`` is the hold's."""
 
     def __init__(self, why: str) -> None:
@@ -6693,7 +6701,7 @@ def _in_hand_over(project: ProjectInfo, verb: str, label: str) -> FleetError:
     (:func:`_handed_over`) — the automatic path's own brake, for the commands. It names
     the grace, since a hand-over interrupted on its way holds the row until that lapses."""
     minutes = int(HANDOVER_GRACE.total_seconds() // 60)
-    return FleetError(
+    return BeingHandedOver(
         f"cannot {verb} {label!r}: a hand-over is already moving it and starts the "
         "replacement itself — nothing was done ("
         + prog.shell_advice(
@@ -7108,7 +7116,6 @@ def spawn(
         effort=effort,
         typed=selected.adapter.native_choice(extra) if spec is None else NativeChoice(),
         a_person=lambda: _a_person_asks(spawned_by),
-        spawned_by=spawned_by,
     )
     notes.extend(one.notes)
     models = _model_choice(
@@ -7257,8 +7264,10 @@ def spawn(
             # the model rlx starts it on in place of its own default, as its spawn did.
             replays_default = "model" not in recorded
         if model_resolution is not None and one.shared is not None:
-            model_resolution = _over_the_slot(model_resolution, one.shared)
-            replays_default = replays_default and one.shared.model is None
+            model_resolution = _over_the_slot(selected.adapter, model_resolution, one.shared)
+            # (Put back on what it was started with, where nothing named a model: on it again.)
+            puts_back_none = one.shared.exact and not one.shared.model
+            replays_default = puts_back_none or (replays_default and one.shared.model is None)
         # Arguments that name a model are the caller's: a caller who chose the model chose
         # the effort too, and the ladder adds neither (#129 b).
         model_args = (
@@ -7586,7 +7595,7 @@ def spawn(
             decided = one_model.Shared("", effort_too, one.shared.said)
         models = _shared_choice(selected.adapter, models, decided)
         if model_resolution is not None:
-            model_resolution = _over_the_slot(model_resolution, decided)
+            model_resolution = _over_the_slot(selected.adapter, model_resolution, decided)
             try:
                 if arguments.model is None:
                     model_args = agent_launch.resolved_model_args(
@@ -8156,12 +8165,14 @@ def spawn(
         renamed = _stored_codename(project.id)
         if renamed is not None and renamed != codename:
             codename, tmux_session = renamed, session_name(renamed)
-        if spawned_by == revive.ACTOR:
-            # A revive asks once more as its window is about to open (PK1): a quit or a
-            # shutdown that began since its look read the hold is taking the agents down, and
-            # this one would start under it. Its record was written first, so a quit that
-            # began after this read waits for its row (`starts_under_way`); refused, it goes.
-            hold_why = revive.held_now(_now())
+        if spawned_by in (revive.ACTOR, one_model.SPAWNER):
+            # A revive, and a switch to the one model for every agent, asks once more as its
+            # window is about to open (PK1): a quit or a shutdown that began since its look read
+            # the hold is taking the agents down, and this one would start under it. Its record
+            # was written first, so a quit that began after this read waits for its row
+            # (`starts_under_way`); refused, it goes.
+            revived = spawned_by == revive.ACTOR
+            hold_why = revive.held_now(_now()) if revived else revive.going_down(_now())
             if hold_why is not None:
                 launch_seal.withdraw(agent_id)
                 if prompt_file is not None:
@@ -8379,7 +8390,7 @@ def spawn(
         # Under the record's lock, beside what the agent's hook adds (review r9, 13).
         launch_seal.relabel(agent_id, stored.label)
     with contextlib.suppress(Exception):  # the agent runs all the same
-        one_model.launched(stored, back=brings_back, named=one.named)
+        one_model.launched(stored, back=brings_back, named=one.named, put_back=one.put_back)
     if picks and spec is None and one.shared is None and _the_owners_spawn(spawned_by):
         # The next spawn's pick, once this agent is up: a spawn refused on its way chose nothing.
         # Under the one model for every agent, one named here is this agent's alone.
@@ -15191,7 +15202,8 @@ def _shared_choice(
     decided: dict[str, str] = {}
     if shared.model is not None:
         # A name only an account can read (the first of its own list) is no model yet.
-        named = models.asked(shared.model, None) if models is not None and shared.model else ""
+        asks = models is not None and bool(shared.model) and not shared.exact
+        named = models.asked(shared.model, None) if asks and models is not None else shared.model
         decided["model"] = named or ""
     if shared.effort is not None:
         decided["effort"] = shared.effort
@@ -15210,12 +15222,16 @@ def _shared_choice(
 
 
 def _over_the_slot(
-    resolution: harness.ModelResolution, shared: one_model.Shared
+    kind: AgentAdapter, resolution: harness.ModelResolution, shared: one_model.Shared
 ) -> harness.ModelResolution:
     """``resolution``, what the model slot of an agent that keeps its own models is given, with
-    what the one model for every agent decides."""
+    what the one model for every agent decides. One put back on no named model (``exact``) is
+    started on what rlx starts ``kind`` on where nothing names one (``default_model``)."""
     update: dict[str, str] = {}
-    if shared.model is not None:
+    default = kind.default_model() if shared.exact and shared.model == "" else None
+    if default is not None:
+        update |= {"model": default, "source": "default"}
+    elif shared.model is not None:
         update |= {"model": shared.model, "source": "shared"}
     if shared.effort is not None:
         update |= {"effort": shared.effort, "effort_source": "shared"}
@@ -15415,6 +15431,33 @@ def _own_replay(
     )
     picked = model_memory.Pick(model, effort)
     return _ModelChoice(role_args, extra, model_memory.Pick(), runs, picked, why=why)
+
+
+def started_on(agent: FleetAgent, session: TeamSession | None) -> model_memory.Pick:
+    """The model and the effort ``agent`` was started on, each ``None`` where nothing named one,
+    or what a ``/model`` or ``/effort`` in its window has named since: what the one model for
+    every agent puts back on it (UM1). As they were named: a name that means the latest stays
+    that name, with its context window, and the account's own default stays no model at all,
+    where a restart (:func:`_moved`) starts the exact one its session reported."""
+    record = _read_record(agent)
+    spec = agent.launch_spec if isinstance(record, str) else record.spec
+    kind = recorded_adapter(agent.agent)
+    if spec is None or kind is None:
+        return model_memory.Pick()
+    role = agent.role
+    captain = experimental.captain_role(role)
+    args = [
+        *harness.binding_args(role),
+        *([] if captain else _replayed_args(role, spec, settings())),
+    ]
+    named = kind.native_choice(args)
+    began = {"model": named.model or spec.model, "effort": named.effort or spec.effort}
+    ran = _running(agent, session) if kind.capabilities.model_ladders else None
+    for name in began:
+        now = getattr(ran.now, name) if ran is not None else None
+        if ran is not None and now is not None and now != getattr(ran.launched, name):
+            began[name] = now  # a command in its window; "" is the account's default again
+    return model_memory.Pick(began["model"] or None, began["effort"] or None)
 
 
 def _replay_slot(adapter: AgentAdapter, spec: LaunchSpec, pick: model_memory.Pick) -> list[str]:
@@ -23296,8 +23339,13 @@ class BesideAQuit(FleetError):
         super().__init__(quit_words.ALREADY_WORKING)
 
 
+PASSES_BY_ITSELF = (BeingHandedOver, BesideAQuit, ExitHeld, FleetUnavailable, RevivesHeld)
+"""What a restart is refused with that is over soon, by itself or once a person sends the words
+in the agent's box: no fault of the agent, nor of what it was to start on."""
+
+
 @contextlib.contextmanager
-def _beside_no_quit() -> Iterator[None]:
+def beside_no_quit() -> Iterator[None]:
     """Keep rlx's own stop, restart and return of every agent (``services.quit_choices``) off for
     the block, whichever process asks for one, and refuse the block (:class:`BesideAQuit`) while
     one runs: a *Resume agents* pressed, or ``fleet resume`` typed, during a *Restart agents*
@@ -23342,7 +23390,7 @@ def quit_under_way() -> bool:
     return False
 
 
-@_beside_no_quit()
+@beside_no_quit()
 def bulk(
     action: BulkAction,
     *,
@@ -25553,6 +25601,45 @@ def quiet_prompt_refusal(
         )
     except (TmuxError, OSError) as exc:
         return f"tmux would not show its pane ({exc})"
+
+
+def mode_now(agent: FleetAgent, session: TeamSession, home: Path) -> ModeNow:
+    """What a restart of ``agent`` does to the permission mode it is in (``AgentScreen.
+    mode_now``), read off its pane and its session under ``home``. A pane that cannot be read
+    loses it. Never raises."""
+    asks = screen_of(recorded_adapter(agent.agent)).mode_now
+    if asks is None:
+        return ModeNow()
+    record = _read_record(agent)
+    spec = agent.launch_spec if isinstance(record, str) else record.spec
+    placement = resolve_place(agent)
+    if not isinstance(placement, Placed):
+        return ModeNow(lost=f"its pane is not placed ({placement.why})")
+    try:
+        lines = placement.pane.captured()
+    except (TmuxError, OSError) as exc:
+        return ModeNow(lost=f"tmux would not show its pane ({exc})")
+    runs = RunningSession(
+        launched=tuple(spec.command) if spec is not None else (),
+        permission_mode=spec.permission_mode if spec is not None else None,
+        home=home,
+        session_id=session.id,
+        transcript=Path(session.transcript_path) if session.transcript_path else None,
+        since=agent.created_at,
+    )
+    return asks(lines, runs)
+
+
+def still_there(agent: FleetAgent) -> bool:
+    """Whether ``agent``'s process runs in the pane its launch record places."""
+    placement = resolve_place(agent)
+    return isinstance(placement, Placed) and _pane_alive(placement.pane)
+
+
+def never_came_back(stopped: FleetAgent) -> None:
+    """Say that ``stopped``, ended by a restart that was cut off, has no replacement: its claims
+    go back, and its exit is under NEEDS YOU (:func:`_abandon_handover`)."""
+    _abandon_handover(stopped)
 
 
 def box_text_of(agent: FleetAgent) -> str | None:

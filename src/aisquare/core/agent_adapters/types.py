@@ -615,6 +615,36 @@ class AgentCapabilities:
 
 
 @dataclass(frozen=True)
+class ModeNow:
+    """What a restart does to the permission mode of a session (:attr:`AgentScreen.mode_now`).
+    Neither: it comes back in the mode it is in, or nothing says which that is."""
+
+    lost: str | None = None
+    """Why it would not come back in its mode, in plain words: it is in a plan mode, or a person
+    changed its mode since its window was started."""
+    passes: str | None = None
+    """The mode it has run in since its window was started, where that is not the one it was
+    asked for: Claude Code starts one asked for ``auto`` in another where the account has no
+    ``auto``. A restart that passes it changes nothing."""
+
+
+@dataclass(frozen=True)
+class RunningSession:
+    """A session that runs, for :attr:`AgentScreen.mode_now`: what its window was started with
+    and where it writes."""
+
+    launched: Sequence[str]
+    """Its window's whole command."""
+    permission_mode: str | None
+    """The mode the spawn recorded (``LaunchSpec.permission_mode``)."""
+    home: Path
+    session_id: str
+    transcript: Path | None
+    since: datetime
+    """When its window was started: its transcript may hold older turns."""
+
+
+@dataclass(frozen=True)
 class AgentScreen:
     """How the agent's screen is read (its visible rows, as ``capture-pane -p`` gives them):
     the one optional reader of :attr:`AgentAdapter.screen`, each of its parts optional too.
@@ -809,6 +839,11 @@ class AgentScreen:
     its transcript's search row, whose keys read as a dialog's, and its input box cut short by a
     pane of 11 rows or fewer, a draft's own words read as one. ``None``: nothing named is
     doubted."""
+
+    mode_now: Callable[[Sequence[str], RunningSession], ModeNow] | None = None
+    """The permission mode the session is in, against the one a restart would start it in, read
+    off this screen and the session's own records (UM1: ``services.one_model``). ``None`` for an
+    agent that has no modes to lose."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else
@@ -1935,6 +1970,12 @@ class AgentModelList(Protocol):
 
     def meets(self, name: str, runs: str, home: Path | None) -> bool:
         """Whether a session that reports ``runs`` is on ``name``."""
+        ...
+
+    def whole(self, name: str, given: str | None) -> bool:
+        """Whether a launch given the model ``given`` asked for the part of ``name`` that no
+        session reports: Claude Code's 1M window (``opus[1m]``), which its replies leave out.
+        ``True`` for a ``name`` with no such part."""
         ...
 
     def refused(self, error: str | None, message: str | None) -> bool:

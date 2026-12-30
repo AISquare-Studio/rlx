@@ -1124,12 +1124,13 @@ def test_a_kimi_agent_that_waits_is_switched_to_the_one_model_with_its_conversat
         one_model.read_rows([AGENT])
         before = len(kit.turns())
 
-        def switched() -> bool:
+        def switched() -> FleetAgent | None:
             one_model.switch_ready()
-            return kit.row(first.label).id != first.id
+            with store_session() as store:  # none runs, between its stop and its start
+                running = [row for row in store.live_fleet_agents() if row.label == first.label]
+            return next((row for row in running if row.id != first.id), None)
 
-        kit.until(switched, 60, "the switch", pane)
-        back = kit.row(first.label)
+        back = kit.until(switched, 60, "the switch", pane)
         assert back.session_id == sid
         kit.until(lambda: len(kit.turns()) > before, 120, "its first turn after", back.pane_id)
         turn = kit.turns()[-1]

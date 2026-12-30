@@ -49,6 +49,8 @@ def test_claude_offers_the_latest_of_each_family_then_the_exact_versions() -> No
         "Haiku 5.5",
     ]
     assert CLAUDE.start.model == "opus" and CLAUDE.start.effort == "high"
+    assert CLAUDE.asked("opus", None) == "opus", "Claude Code itself knows which is the latest"
+    assert CLAUDE.can_ask("opus", Path("nowhere"))
 
 
 @pytest.mark.parametrize(
@@ -62,12 +64,42 @@ def test_claude_offers_the_latest_of_each_family_then_the_exact_versions() -> No
         ("claude-opus-5-6", "claude-opus-5-5", False),
         ("claude-haiku-5-5", "claude-haiku-5-5-20260901", True),
         ("claude-opus-5-6", "opus", False),
+        ("opusplan", "claude-sonnet-5-6", True),
+        ("opusplan", "claude-haiku-5-5", False),
     ],
 )
 def test_a_session_is_on_a_claude_choice_by_family_or_by_version(
     name: str, runs: str, met: bool
 ) -> None:
     assert CLAUDE.meets(name, runs, None) is met
+
+
+@pytest.mark.parametrize(
+    ("name", "given", "whole"),
+    [
+        ("opus[1m]", "opus[1m]", True),
+        ("opus[1m]", "claude-opus-5-6[1M]", True),
+        ("opus[1m]", "opus", False),
+        ("opus[1m]", None, False),
+        ("opus", "opus[1m]", True),
+        ("opus", None, True),
+    ],
+)
+def test_a_larger_window_is_told_by_what_was_asked_for(
+    name: str, given: str | None, whole: bool
+) -> None:
+    """No reply names it (``claude-opus-5-6`` with the window or without)."""
+    assert CLAUDE.whole(name, given) is whole
+    assert CODEX.whole(name, given) and KIMI.whole(name, given), "no other has such a name"
+
+
+def test_a_claude_model_of_no_known_family_is_named_as_it_is() -> None:
+    """A gateway's own name, typed under *Another model…*: met by itself, newer than none."""
+    assert CLAUDE.shown("my-gateway-model") == "my-gateway-model"
+    assert CLAUDE.shown("opus-latest") == "opus-latest", "of a family, and no version"
+    assert CLAUDE.meets("my-gateway-model", "my-gateway-model", None)
+    assert not CLAUDE.meets("my-gateway-model", "claude-opus-5-6", None)
+    assert not CLAUDE.later("my-gateway-model", "my-gateway-model")
 
 
 def test_only_a_newer_one_of_the_same_claude_family_is_later() -> None:

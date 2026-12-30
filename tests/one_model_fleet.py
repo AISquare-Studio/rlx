@@ -44,6 +44,8 @@ class Fleet:
     monkeypatch: pytest.MonkeyPatch
     workers: list[list[str]] = field(default_factory=list)
     ahead: timedelta = timedelta(0)
+    mode: str = "acceptEdits"
+    """The permission mode Claude Code records with a prompt: what :data:`INPUT_BOX` shows."""
 
     # --- the setting and the clock
 
@@ -119,7 +121,14 @@ class Fleet:
         """A prompt taken: the agent is in a turn."""
         self.hook("session-start", agent, source="startup")
         self.hook("user-prompt-submit", agent, prompt=prompt)
-        self.write(agent, {"type": "user", "message": {"role": "user", "content": prompt}})
+        self.write(
+            agent,
+            {
+                "type": "user",
+                "permissionMode": self.mode,
+                "message": {"role": "user", "content": prompt},
+            },
+        )
 
     def reply(self, agent: FleetAgent, model: str, text: str = "Done.") -> None:
         content = [{"type": "text", "text": text}]
@@ -182,6 +191,10 @@ def fleet_of(tmux: FakeTmux, project: ProjectInfo, monkeypatch: pytest.MonkeyPat
     """A :class:`Fleet` of ``project``, its panes drawing an idle, empty input box."""
     tmux.draws_box = True
     _comes_up_as_claude(tmux, monkeypatch)
+    comes_up = tmux.pane_facts
+    monkeypatch.setattr(  # a pane that is gone has none, as tmux answers
+        tmux, "pane_facts", lambda pane: comes_up(pane) if pane in tmux.facts else None
+    )
     fleet = Fleet(project, tmux, monkeypatch)
     monkeypatch.setattr(hooks_service, "_detach", lambda argv: fleet.workers.append(list(argv)))
     monkeypatch.setattr(one_model, "_sleep", lambda seconds: None)

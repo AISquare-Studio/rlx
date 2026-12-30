@@ -163,6 +163,40 @@ def latest_model(
     return latest
 
 
+def latest_mode(path: Path, *, tail_bytes: int = _TAIL_BYTES) -> str | None:
+    """The permission mode the transcript names last (``permissionMode``, on each prompt and on
+    a record of its own), as ``--permission-mode`` spells it; ``None`` where its tail names
+    none."""
+    found: str | None = None
+    for entry in tail_entries(path, tail_bytes):
+        found = _mode_of(entry) or found
+    return found
+
+
+def first_mode(path: Path, since: datetime) -> str | None:
+    """The permission mode of the first prompt stamped ``since`` or later: what a window
+    started then began in, by its own reading."""
+    try:
+        with path.open("rb") as handle:
+            for line in handle:
+                if b'"permissionMode"' not in line:
+                    continue
+                for entry in _entries([line]):
+                    at, mode = _written_at(entry), _mode_of(entry)
+                    if mode is not None and at is not None and at >= since:
+                        return mode
+    except OSError:
+        return None
+    return None
+
+
+def _mode_of(entry: dict[str, Any]) -> str | None:
+    mode = entry.get("permissionMode")
+    if not isinstance(mode, str) or not mode or entry.get("isSidechain") is True:
+        return None
+    return mode
+
+
 # --- the owner's /model and /effort, as Claude Code records them (#16) ------------------
 #
 # What Claude Code 2.1.310 and 2.1.311 write (``tests/fixtures/claude_code/

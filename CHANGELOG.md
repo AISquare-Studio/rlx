@@ -28,11 +28,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   others follow after their next turn. A model you name for one agent, in the Spawn dialog,
   with `--model` or with `/model` in its window, stays until you change the choice; one an
   agent names for another is passed over, and that agent is told, unless you asked for it. The
-  line under the tick says how many agents run it, how many are still to switch, and which will
-  not and why: where an account's plan lacks the model, its other agents stay as they are. A
-  Claude Code account on Kimi or Amazon Ergo keeps its own model. Untick it and no running
-  agent changes: from then on each role uses its own model again, which rlx kept. An older rlx
-  ignores the setting and keeps it in your file.
+  line under the tick says how many agents run it, how many are still to switch, and which
+  will not and why: where an account's plan lacks the model, its first agent goes back to
+  exactly what it was started with, and its others stay as they are. Only you change the
+  choice: an agent that tries is refused. A Claude Code account on Kimi or Amazon Ergo keeps
+  its own model. Untick it and no running agent changes: from then on each role uses its own
+  model again, which rlx kept. An older rlx ignores the setting and keeps it in your file.
 
 ## [0.10.6] - 2026-12-30
 

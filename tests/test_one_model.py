@@ -26,7 +26,10 @@ from tests import captain_screens
 from tests import test_fleet_service as fleet_suite
 from tests.captain_screens import INPUT_BOX
 from tests.one_model_fleet import FABLE, OLD_OPUS, OPUS, SONNET, Fleet, fleet_of
-from tests.test_fleet_service import FakeTmux, _command, _events
+from tests.test_fleet_service import FakeTmux, _command, _events, _flag
+from tests.test_managers_fleet import _open_docs
+
+HAIKU = "claude-haiku-5-5"
 
 tmux = fleet_suite.tmux
 clock = fleet_suite.clock
@@ -128,8 +131,20 @@ def _words_unsent(fleet: Fleet, agent: FleetAgent) -> None:
     fleet.tmux.screens[agent.pane_id or ""] = _box("half a thought")
 
 
-def _a_question_open(fleet: Fleet, agent: FleetAgent) -> None:
-    fleet.turn(agent.label, SONNET, "Shall I delete the branch?")
+def _asked(text: str) -> Callable[[Fleet, FleetAgent], None]:
+    def moment(fleet: Fleet, agent: FleetAgent) -> None:
+        fleet.turn(agent.label, SONNET, text)
+
+    return moment
+
+
+QUESTIONS = {
+    "alone": "Shall I delete the branch?",
+    "with a list of answers": "Shall I delete the branch?\n\n1. Yes, both copies\n2. Not yet",
+    "with a word after it": "Shall I delete the branch? Or only the copy here?\n\nTell me which.",
+    "in bold": "The tests pass.\n\n**Shall I delete the branch?**",
+    "and it says it waits": "Shall I delete the branch? I will wait for your answer.",
+}
 
 
 def _a_message_queued(fleet: Fleet, agent: FleetAgent) -> None:
@@ -161,7 +176,15 @@ def _its_fleet_paused(fleet: Fleet, agent: FleetAgent) -> None:
 
 
 def _rlx_is_quitting(fleet: Fleet, agent: FleetAgent) -> None:
-    fleet.monkeypatch.setattr(revive, "held_now", lambda now=None: "rlx is quitting")
+    fleet.monkeypatch.setattr(revive, "going_down", lambda now=None: "rlx is quitting")
+
+
+def _in_plan_mode(fleet: Fleet, agent: FleetAgent) -> None:
+    fleet.tmux.screens[agent.pane_id or ""] = [*INPUT_BOX[:3], "  ⏸ plan mode on (shift+tab)"]
+
+
+def _in_another_mode_since(fleet: Fleet, agent: FleetAgent) -> None:
+    fleet.tmux.screens[agent.pane_id or ""] = [*INPUT_BOX[:3], "  ⏸ manual mode on · ? for help"]
 
 
 def _it_has_finished(fleet: Fleet, agent: FleetAgent) -> None:
@@ -173,7 +196,9 @@ def _it_has_finished(fleet: Fleet, agent: FleetAgent) -> None:
     [
         _in_a_turn,
         _words_unsent,
-        _a_question_open,
+        *(pytest.param(_asked(text), id=f"a question {how}") for how, text in QUESTIONS.items()),
+        _in_plan_mode,
+        _in_another_mode_since,
         _a_message_queued,
         _work_in_the_background,
         _a_menu_on_screen,
@@ -190,12 +215,80 @@ def test_no_agent_is_switched_at_a_bad_moment(
     assert fleet.work() == 0
     assert fleet.row(agent.label).id == agent.id
     assert _events(fleet.project, "agent_exited") == []
-    assert "1 agent switches when its turn ends." in fleet.line(), "it is still to come"
+    to_come = "1 agent switches when its turn ends."
+    ends = "1 agent is about to stop and does not switch."
+    assert fleet.line() == (ends if moment is _it_has_finished else to_come)
 
 
 def test_the_same_agent_is_switched_when_none_of_that_holds(fleet: Fleet) -> None:
     agent = _due(fleet)
     assert fleet.work() == 1 and fleet.row(agent.label).id != agent.id
+
+
+def test_an_answered_question_holds_no_agent(fleet: Fleet) -> None:
+    agent = _due(fleet)
+    fleet.turn(agent.label, SONNET, QUESTIONS["with a list of answers"])
+    assert fleet.work() == 0
+    fleet.turn(agent.label, SONNET, "Deleted. See https://example.com/?branch=1 for the log.")
+    assert fleet.work() == 1
+
+
+def test_an_agent_is_switched_only_once_its_first_turn_has_ended(fleet: Fleet) -> None:
+    """One that has not replied yet asks nothing, and is left alone all the same."""
+    label = fleet.spawn(model="sonnet", effort="low").label
+    first = fleet.row(label)
+    fleet.hook("session-start", first, source="startup")
+    fleet.tick("opus", "high")
+    fleet.later()
+    assert fleet.session(label).state == "waiting"
+    assert one_model.switch_waiting() is False and fleet.work() == 0
+    fleet.begin(first)
+    assert fleet.work() == 0
+    fleet.hook("stop", first)  # it ended with no words of its own
+    assert fleet.work() == 1 and fleet.row(label).id != first.id
+
+
+@pytest.mark.parametrize("which", ["the manager", "its agent"])
+def test_a_manager_that_wraps_up_keeps_its_agents_and_itself(fleet: Fleet, which: str) -> None:
+    fleet.spawn("manager")
+    _open_docs(fleet.project)
+    docs = fleet.spawn("manager", label="docs", manager="docs", model="sonnet", effort="low")
+    writer = fleet.spawn(spawned_by=docs.session_id or "")
+    row = docs if which == "the manager" else writer
+    assert row.manager == "docs"
+    fleet.turn(row.label, SONNET)
+    fleet.tick("opus", "high")
+    fleet.later()
+    with store_session() as store:
+        store.set_manager_wrapping(fleet.project.id, "docs", fleet.now())
+    assert one_model.switch_waiting() is False and fleet.work() == 0
+    assert fleet.row(row.label).id == row.id
+    with store_session() as store:
+        store.set_manager_wrapping(fleet.project.id, "docs", None)
+    assert fleet.work() == 1 and fleet.row(row.label).id != row.id
+
+
+def test_agents_are_switched_with_the_revival_of_killed_agents_turned_off(fleet: Fleet) -> None:
+    """``[fleet] revive_killed`` is about an agent that something else killed."""
+    agent = _due(fleet)
+    config = load_config()
+    config.fleet.revive_killed = False
+    save_config(config)
+    assert fleet.work() == 1 and fleet.row(agent.label).id != agent.id
+
+
+def test_a_mode_claude_code_chose_itself_is_the_one_it_comes_back_in(fleet: Fleet) -> None:
+    """Asked for ``auto``, Claude Code runs another where the account has no ``auto``: that is
+    no change of a person's, and the restart passes what the agent runs."""
+    agent = _due(fleet)
+    before = agent.launch_spec
+    assert before is not None and before.permission_mode == "auto"
+    fleet.tmux.screens[agent.pane_id or ""] = [*INPUT_BOX[:3], "  ⏸ manual mode on · ? for help"]
+    fleet.mode = "manual"
+    fleet.transcript(agent).unlink()
+    fleet.turn(agent.label, SONNET)
+    assert fleet.work() == 1
+    assert _flag(_command(fleet.tmux), "--permission-mode") == "manual"
 
 
 def test_a_prompt_typed_while_it_is_being_switched_stops_the_switch(fleet: Fleet) -> None:
@@ -319,6 +412,16 @@ def test_a_model_an_agent_names_for_another_is_passed_over_and_said(fleet: Fleet
     )
     assert fleet.launched() == ("opus", "high")
     assert any("the model haiku is not used" in note for note in receipt.notes), receipt.notes
+    receipt = fleet_service.spawn(
+        fleet.project,
+        "coder",
+        worktree=False,
+        model="haiku",
+        effort="low",
+        spawned_by=manager.session_id or "",
+    )
+    both = "the model haiku and the effort low are not used"
+    assert any(both in note for note in receipt.notes), receipt.notes
     fleet.later()
     assert "you chose it" not in fleet.line()
 
@@ -425,12 +528,99 @@ def test_an_account_that_runs_another_model_is_named_and_its_agents_left(fleet: 
     assert fleet.launched() == ("fable", "high")
     fleet.turn(first, SONNET)  # Claude Code took it, and quietly ran another
     assert fleet.work() == 1, "the one it was tried with goes back"
-    assert fleet.launched() == (OPUS, "high")
+    assert fleet.launched() == ("opus", "high"), "the latest it had, never today's version of it"
     fleet.turn(first, OPUS)
     assert fleet.work() == 0
     others = [label for label in labels if label != first]
     assert all(fleet.row(label).id == before[label] for label in others)
     assert fleet.line() == "plain claude cannot use Fable: its 3 agents stay on Opus 5.6."
+
+
+@pytest.mark.parametrize(
+    ("model", "effort"),
+    [("opus", "high"), ("sonnet[1m]", "low"), ("opus", None), (OLD_OPUS, "max"), (None, None)],
+)
+def test_an_agent_is_put_back_on_exactly_what_it_was_started_with(
+    fleet: Fleet, model: str | None, effort: str | None
+) -> None:
+    """The latest stays the latest, a larger window stays, and nothing named stays nothing: an
+    exact version never takes the place of any of them."""
+    label = fleet.spawn(model=model, effort=effort).label
+    fleet.turn(label, OPUS)
+    fleet.tick("fable", "high")
+    fleet.later()
+    assert fleet.work() == 1 and fleet.launched() == ("fable", "high")
+    fleet.turn(label, SONNET)
+    assert fleet.work() == 1
+    assert fleet.launched() == (model, effort)
+    fleet_service.restart(fleet.project, label)
+    assert fleet.launched()[1] == effort, "and it stays so"
+    assert fleet.work() == 0
+
+
+def test_a_restart_by_hand_puts_it_back_the_same_way(fleet: Fleet) -> None:
+    """Between the turn that says its account cannot, and the worker."""
+    label = fleet.spawn(model="opus", effort=None).label
+    fleet.turn(label, OPUS)
+    fleet.tick("fable", "high")
+    fleet.later()
+    fleet.work()
+    fleet.turn(label, SONNET)
+    fleet_service.restart(fleet.project, label)
+    assert fleet.launched() == ("opus", None)
+    fleet.turn(label, OPUS)
+    assert fleet.work() == 0, "it is back already"
+
+
+def test_a_model_from_its_window_is_what_it_is_put_back_on(fleet: Fleet) -> None:
+    label = fleet.spawn(model="opus", effort="high").label
+    agent = fleet.turn(label, OPUS)
+    fleet.model_command(agent, "sonnet[1m]", "Sonnet 5.6 (1M context)")
+    fleet.turn(label, SONNET)
+    fleet.later(30)
+    fleet.tick("fable", "high")
+    fleet.later()
+    assert fleet.work() == 1
+    fleet.turn(label, SONNET)
+    assert fleet.work() == 1 and fleet.launched() == ("sonnet[1m]", "high")
+
+
+def test_what_it_ran_before_an_earlier_choice_is_not_put_back(fleet: Fleet) -> None:
+    """An account that cannot run the new choice leaves each agent on what it runs now."""
+    labels = [fleet.spawn(model="sonnet", effort="low").label for _ in range(2)]
+    for label in labels:
+        fleet.turn(label, SONNET)
+    fleet.tick("opus", "high")
+    fleet.later()
+    for label in labels:
+        fleet.work()
+        fleet.turn(label, OPUS)
+    fleet.tick("fable", "high")
+    fleet.later()
+    before = {label: fleet.row(label).id for label in labels}
+    assert fleet.work() == 1
+    first = next(label for label in labels if fleet.row(label).id != before[label])
+    fleet.turn(first, SONNET)
+    assert fleet.work() == 1 and fleet.launched() == ("opus", "high")
+    other = next(label for label in labels if label != first)
+    assert fleet.row(other).id == before[other], "it never left Opus"
+
+
+def test_a_choice_with_the_larger_window_is_met_only_by_an_agent_asked_for_it(fleet: Fleet) -> None:
+    """No session reports the window: a reply names the model alone."""
+    labels = [fleet.spawn(model=name, effort="high").label for name in ("opus", "opus[1m]")]
+    before = {}
+    for label in labels:
+        before[label] = fleet.turn(label, OPUS).id
+    fleet.tick("opus[1m]", "high")
+    fleet.later()
+    assert fleet.work() == 1 and fleet.launched() == ("opus[1m]", "high")
+    assert fleet.row(labels[0]).id != before[labels[0]]
+    fleet.turn(labels[0], OPUS)
+    assert fleet.work() == 0 and fleet.row(labels[1]).id == before[labels[1]]
+    fleet.tick("opus", "high")
+    fleet.later()
+    assert fleet.work() == 0, "Opus with a larger window is Opus"
 
 
 def test_a_new_agent_on_an_account_without_the_model_starts_on_its_default(fleet: Fleet) -> None:
@@ -457,8 +647,196 @@ def test_a_model_that_does_not_exist_puts_the_first_agent_back(fleet: Fleet) -> 
     said = "There's an issue with the selected model (claude-opus-9-9). It may not exist"
     fleet.hook("stop-failure", agent, error="unknown", last_assistant_message=said)
     assert fleet.workers, "the failed turn starts the worker"
-    assert fleet.work() == 1 and fleet.launched() == (SONNET, "low")
+    assert fleet.work() == 1 and fleet.launched() == ("sonnet", "low")
     fleet.turn(label, SONNET)
+    assert fleet.work() == 0
+
+
+def _looks_while_it_is_replaced(fleet: Fleet) -> list[str]:
+    """What the page says in the moment an agent is being stopped for its switch: it looks every
+    few seconds, as does the end of any agent's turn."""
+    said: list[str] = []
+    restart = fleet_service.restart
+
+    def slowly(*args: Any, after_mark: Any, **kwargs: Any) -> Any:
+        def marked() -> None:
+            after_mark()
+            for row in _live(fleet):
+                one_model.turn_ended(row.session_id or "", stopped=False)
+            said.append(fleet.line())
+
+        return restart(*args, after_mark=marked, **kwargs)
+
+    fleet.monkeypatch.setattr(fleet_service, "restart", slowly)
+    return said
+
+
+def _live(fleet: Fleet) -> list[FleetAgent]:
+    with store_session() as store:
+        return [row for row in store.live_fleet_agents() if row.project_id == fleet.project.id]
+
+
+def _agents_on(fleet: Fleet, model: str, effort: str, reads: str, count: int) -> list[str]:
+    labels = [fleet.spawn(model=model, effort=effort).label for _ in range(count)]
+    for label in labels:
+        fleet.turn(label, reads)
+    return labels
+
+
+def test_what_an_agent_wrote_before_its_switch_says_nothing_of_its_account(fleet: Fleet) -> None:
+    """Its last reply is by the old model: read as the trial's, the account seemed to lack the
+    model it has, and all its agents were left off the choice."""
+    first, other = _agents_on(fleet, "opus", "high", OPUS, 2)
+    fleet.tick("sonnet", "high")
+    fleet.later()
+    said = _looks_while_it_is_replaced(fleet)
+    assert fleet.work() == 1 and fleet.launched() == ("sonnet", "high")
+    assert said == ["2 agents switch when their turn ends."], "nor is it a failure, or done"
+    assert "cannot use" not in fleet.line()
+    fleet.turn(first, SONNET)
+    assert fleet.work() == 1 and fleet.launched() == ("sonnet", "high")
+    fleet.turn(other, SONNET)
+    assert fleet.line() == "2 agents run Sonnet 5.6 at high effort."
+
+
+def test_agents_never_tried_stay_where_an_earlier_choice_left_them(fleet: Fleet) -> None:
+    labels = _agents_on(fleet, "opus", "high", OPUS, 2)
+    fleet.tick("sonnet", "high")
+    fleet.later()
+    for label in labels:
+        assert fleet.work() == 1
+        fleet.turn(label, SONNET)
+    fleet.tick("fable", "high")
+    fleet.later()
+    first, other = labels
+    before = fleet.row(other).id
+    assert fleet.work() == 1
+    fleet.turn(first, HAIKU)  # the plan lacks Fable
+    assert fleet.work() == 1 and fleet.launched() == ("sonnet", "high"), "back, as it was"
+    fleet.turn(first, SONNET)
+    assert fleet.work() == 0 and fleet.row(other).id == before
+    assert "its 2 agents stay on Sonnet 5.6" in fleet.line()
+
+
+def test_any_agent_that_ran_the_model_says_that_its_account_can(fleet: Fleet) -> None:
+    """The first agent works for an hour; one a person started since has already ended a turn."""
+    _agents_on(fleet, "sonnet", "low", SONNET, 2)
+    fleet.tick("opus", "high")
+    fleet.later()
+    assert fleet.work() == 1 and fleet.work() == 0, "the first is tried alone"
+    fleet.turn(fleet.spawn().label, OPUS)
+    assert fleet.work() == 1
+
+
+# --- one that does not start ---------------------------------------------------------------------
+
+
+def _exits(fleet: Fleet, label: str, status: int | None, by: str = "died") -> FleetAgent:
+    row = fleet.row(label)
+    with store_session() as store:
+        ended = store.end_fleet_agent_if_live(row.id, exit_status=status, ended_by=by)  # type: ignore[arg-type]
+    assert ended is not None
+    return ended
+
+
+def test_one_that_stops_as_it_starts_is_named_and_the_others_left(fleet: Fleet) -> None:
+    """The next one would stop as well, and so each of the account's agents in turn."""
+    labels = _agents_on(fleet, "sonnet", "low", SONNET, 3)
+    fleet.tick("opus", "high")
+    fleet.later()
+    assert fleet.work() == 1
+    first = labels[0]
+    _exits(fleet, first, 1)
+    fleet.later(3600)
+    assert fleet.work() == 0 and one_model.switch_waiting() is False
+    assert fleet.line() == (
+        f"{first} could not switch: it stopped with an error (exit 1) as it was started again. "
+        f"2 agents on plain claude stay as they are until {first} runs."
+    )
+    fleet_service.restart(fleet.project, first)
+    fleet.turn(first, OPUS)
+    assert fleet.line() == (
+        "1 agent runs Opus 5.6 at high effort. 2 more switch when their turn ends."
+    )
+    assert fleet.work() == 2, "the account has the model"
+
+
+def test_one_that_cannot_be_started_again_is_named_and_the_others_left(fleet: Fleet) -> None:
+    """Stopped for its switch, and rlx cannot start it: no reason to stop the next one."""
+    first, other = _agents_on(fleet, "sonnet", "low", SONNET, 2)
+    fleet.tick("opus", "high")
+    fleet.later()
+
+    def refuses(*args: Any, **kwargs: Any) -> Any:
+        raise fleet_service.FleetError("no space left on the disk")
+
+    with fleet.monkeypatch.context() as patched:
+        patched.setattr(fleet_service, "_respawn", refuses)
+        assert fleet.work() == 0
+    assert [row.label for row in _live(fleet)] == [other]
+    fleet.later(60)
+    assert fleet.work() == 0, "nor on the next look"
+    said = fleet.line()
+    assert said.startswith(f"{first} could not switch: ") and "no space left" in said
+    assert said.endswith(f"1 agent on plain claude stays as it is until {first} runs.")
+    [event] = _events(fleet.project, "agent_exited")
+    assert first in event and fleet_service.HANDOVER_FAILED in event, "it is under NEEDS YOU"
+    fleet_service.restart(fleet.project, first)
+    fleet.turn(first, OPUS)
+    assert fleet.work() == 1 and "could not switch" not in fleet.line()
+
+
+def test_one_that_ran_on_and_was_stopped_later_is_not_named(fleet: Fleet) -> None:
+    label, _ = _agents_on(fleet, "sonnet", "low", SONNET, 2)
+    fleet.tick("opus", "high")
+    fleet.later()
+
+    def refuses(*args: Any, **kwargs: Any) -> Any:
+        raise fleet_service.FleetError("its window would not close")
+
+    with fleet.monkeypatch.context() as patched:
+        patched.setattr(fleet_service, "restart", refuses)
+        fleet.work()
+    assert f"{label} could not switch" in fleet.line()
+    _exits(fleet, label, None, "stopped")
+    assert label not in fleet.line()
+
+
+@pytest.mark.parametrize(("status", "by"), [(1, "stopped"), (0, "died"), (None, "stopped")])
+def test_one_that_somebody_stopped_holds_nobody(fleet: Fleet, status: int | None, by: str) -> None:
+    first, other = _agents_on(fleet, "sonnet", "low", SONNET, 2)
+    fleet.tick("opus", "high")
+    fleet.later()
+    assert fleet.work() == 1
+    _exits(fleet, first, status, by)
+    assert fleet.line() == "1 agent switches when its turn ends."
+    before = fleet.row(other).id
+    assert fleet.work() == 1 and fleet.row(other).id != before
+
+
+def test_one_that_stops_after_a_turn_on_the_choice_is_no_failed_switch(fleet: Fleet) -> None:
+    label, _ = _agents_on(fleet, "sonnet", "low", SONNET, 2)
+    fleet.tick("opus", "high")
+    fleet.later()
+    assert fleet.work() == 1
+    fleet.turn(label, OPUS)
+    _exits(fleet, label, 1)
+    assert "could not switch" not in fleet.line() and fleet.work() == 1
+
+
+def test_agents_about_to_stop_are_not_counted_as_still_to_switch(fleet: Fleet) -> None:
+    labels = _agents_on(fleet, "sonnet", "low", SONNET, 2)
+    fleet.tick("opus", "high")
+    fleet.later()
+    ending = {fleet.row(labels[0]).id}
+    fleet.monkeypatch.setattr(
+        hooks_service, "_auto_stop_has_it", lambda store, row, session: row.id in ending
+    )
+    assert fleet.line() == (
+        "1 agent switches when its turn ends. 1 agent is about to stop and does not switch."
+    )
+    ending |= {fleet.row(labels[1]).id}
+    assert fleet.line() == "2 agents are about to stop and do not switch."
     assert fleet.work() == 0
 
 
@@ -471,6 +849,7 @@ def test_a_switch_that_fails_is_tried_once_and_said(fleet: Fleet) -> None:
 
     def refuses(project: ProjectInfo, label: str, **kwargs: Any) -> Any:
         asked.append(label)
+        kwargs["after_mark"]()
         raise fleet_service.FleetError("its window would not close")
 
     with fleet.monkeypatch.context() as patched:
@@ -482,6 +861,7 @@ def test_a_switch_that_fails_is_tried_once_and_said(fleet: Fleet) -> None:
     assert asked == [agent.label]
     said = "could not switch: its window would not close."
     assert said in fleet.line()
+    assert "cannot use" not in fleet.line(), "it never ran there: nothing is known of its account"
     notes = [text for text in _events(fleet.project, "note") if "not switched to" in text]
     assert len(notes) == 1
 

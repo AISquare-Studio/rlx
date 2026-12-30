@@ -20,10 +20,18 @@ Whether a launch is on another provider's account is ``services.account_provider
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Final
 
-from aisquare.core.agent_adapters.types import option_occurrences
+from aisquare.core import transcripts
+from aisquare.core.agent_adapters import claude_screen
+from aisquare.core.agent_adapters.types import (
+    ModeNow,
+    RunningSession,
+    option_occurrences,
+    option_values,
+)
 
 SERVER_CHECKED_MODE: Final = "auto"
 """The permission mode whose actions are judged on Anthropic's own server."""
@@ -50,3 +58,57 @@ def off_server_checks(argv: Sequence[str]) -> tuple[list[str], bool]:
             out[found.value_index] = found.prefix + STAND_IN_MODE
             changed = True
     return out, changed
+
+
+_SHOWN = re.compile(
+    r"[\u23f5\u23f8]\ufe0e?\s+(auto mode|plan mode|manual mode|accept edits|bypass permissions"
+    r"|don.?t ask)\b[^\u00b7]*?\bon\b",
+    re.IGNORECASE,
+)
+"""The mode Claude Code names in the row under its input box (``⏵⏵ auto mode on``,
+``⏸ plan mode on``)."""
+_NAMED: Final = {
+    "auto mode": "auto",
+    "plan mode": "plan",
+    "manual mode": "manual",
+    "accept edits": "acceptEdits",
+    "bypass permissions": "bypassPermissions",
+}
+_PLAN: Final = "plan"
+
+
+def mode_showing(rows: Sequence[str]) -> str | None:
+    """The mode the footer under Claude Code's input box names, as :data:`MODE_OPTION` spells
+    it; ``None`` with no box drawn, or a footer that names none."""
+    for row in claude_screen.under_the_box(rows):
+        found = _SHOWN.search(row)
+        if found is not None:
+            return _NAMED.get(found.group(1).lower(), "dontAsk")
+    return None
+
+
+def _spelled(mode: str) -> str:
+    """``mode`` in one spelling: ``default`` is the older name of ``manual``."""
+    return "manual" if mode == "default" else mode
+
+
+def mode_now(rows: Sequence[str], session: RunningSession) -> ModeNow:
+    """Claude Code's ``AgentScreen.mode_now``. What the screen shows counts first: a change with
+    shift+tab reaches the transcript with the next prompt. What its window began in is what its
+    first prompt says, not the option it was started with: one asked for ``auto`` shows
+    ``manual mode on`` where the account has no ``auto`` (measured, 2.1.358)."""
+    file = session.transcript
+    shown = mode_showing(rows) or (transcripts.latest_mode(file) if file is not None else None)
+    if shown is None:
+        return ModeNow()
+    if shown == _PLAN:
+        return ModeNow(lost="it is in plan mode")
+    named = option_values(session.launched, MODE_OPTION)
+    asked = session.permission_mode or (named[-1] if named else None)
+    began = transcripts.first_mode(file, session.since) if file is not None else None
+    began = began or asked
+    if began and _spelled(began) != _spelled(shown):
+        return ModeNow(lost="its permission mode was changed in its window")
+    if asked and _spelled(asked) != _spelled(shown):
+        return ModeNow(passes=_spelled(shown))
+    return ModeNow()

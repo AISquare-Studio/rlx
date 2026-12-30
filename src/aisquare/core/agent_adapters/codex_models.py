@@ -130,6 +130,9 @@ class CodexModels:
         asked = self.asked(name, home)
         return asked is None or self._canonical(asked) == self._canonical(runs)
 
+    def whole(self, name: str, given: str | None) -> bool:
+        return True
+
     def refused(self, error: str | None, message: str | None) -> bool:
         return _REFUSED.search(message or "") is not None
 

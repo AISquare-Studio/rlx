@@ -809,6 +809,9 @@ class GeminiShapedModels:
     def meets(self, name: str, runs: str, home: Path | None) -> bool:
         return name == runs
 
+    def whole(self, name: str, given: str | None) -> bool:
+        return True
+
     def refused(self, error: str | None, message: str | None) -> bool:
         return error == "NOT_FOUND"
 

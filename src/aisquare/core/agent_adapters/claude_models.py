@@ -82,6 +82,10 @@ class ClaudeModels:
             return True
         return pricing.canonical_model(asked) == pricing.canonical_model(_name(runs))
 
+    def whole(self, name: str, given: str | None) -> bool:
+        window = _SUFFIX.search(name.strip().lower())
+        return window is None or (given or "").strip().lower().endswith(window.group())
+
     def refused(self, error: str | None, message: str | None) -> bool:
         return error == "model_not_found" or _REFUSED.search(message or "") is not None
 

@@ -29,7 +29,8 @@ from typer.testing import CliRunner, Result
 
 from aisquare.cli.app import app
 from aisquare.core import agents
-from aisquare.core.agent_adapters import claude_screen, get_adapter
+from aisquare.core.agent_adapters import claude_modes, claude_screen, get_adapter
+from aisquare.core.store import store_session
 from aisquare.services import fleet, one_model, settings, team
 from tests.test_claude_native import (  # noqa: F401 - `native` and `native_options` are fixtures
     AGENT,
@@ -356,6 +357,17 @@ def test_real_claude_code_is_told_a_word_wider_than_its_input_box(
     assert told_text in native.heard("/notes.md now").said
 
 
+def _mode(native: Native, pane: str) -> str | None:  # noqa: F811
+    return claude_modes.mode_showing(native.rows(pane))
+
+
+def _cycled(native: Native, pane: str) -> str | None:  # noqa: F811
+    """The mode after one more shift+tab."""
+    native.srv.send_keys(pane, "BTab")
+    time.sleep(0.5)
+    return _mode(native, pane)
+
+
 @options()
 def test_real_claude_code_that_waits_is_switched_to_the_latest_opus_with_its_conversation(
     native: Native,  # noqa: F811
@@ -369,17 +381,33 @@ def test_real_claude_code_that_waits_is_switched_to_the_latest_opus_with_its_con
     [row] = one_model.read_rows([AGENT])
     assert row.line == "1 agent switches when its turn ends."
     assert one_model.switch_ready() == 0, "a click can still be undone"
-    assert native.row(first.label).id == first.id
 
-    def switched() -> bool:
+    # A person puts it in plan mode, which no restart brings back: it is left alone until they
+    # take it out again. What it is in then, it was started in: asked for auto, this account's
+    # Claude Code runs another.
+    pane = first.pane_id or ""
+    began = _mode(native, pane)
+    native.until(lambda: _cycled(native, pane) == "plan", 30, "plan mode", pane)
+
+    def put_off() -> Any:
+        assert one_model.switch_ready() == 0
+        with store_session() as store:
+            return one_model._agent(store, first).put_off
+
+    native.until(put_off, 30, "left alone in plan mode", pane)
+    assert [row.id for row in native.listed()] == [first.id]
+    native.until(lambda: _cycled(native, pane) == began, 30, "its own mode again", pane)
+
+    def switched() -> Any:
         one_model.switch_ready()  # else its own idle notice's worker was first
-        return bool(native.row(first.label).id != first.id)
+        running = [row for row in native.listed() if row.label == first.label]  # none, between
+        return next((row for row in running if row.id != first.id), None)
 
-    native.until(switched, 60, "the switch", first.pane_id)
-    back = native.row(first.label)
+    back = native.until(switched, 90, "the switch", first.pane_id)
     assert back.session_id == first.session_id
     args = " ".join(native.agent_argv(back.pane_id))
     assert "--model opus" in args and "--effort high" in args, args
+    native.until(lambda: _mode(native, back.pane_id or "") == began, 30, "its mode", back.pane_id)
     turn = native.heard("the one model chosen for every agent")
     assert turn.model.startswith("claude-opus-"), turn.model
     assert "before the switch" in turn.everything, "the same conversation"

@@ -21,6 +21,7 @@ from aisquare.cli.ui.one_model_block import ANOTHER, ModelField, OneModelBlock, 
 from aisquare.cli.ui.spawn import SpawnDialog
 from aisquare.cli.ui.views.accounts import AccountsView
 from aisquare.core.config import load_config
+from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
 from aisquare.core.paths import config_path
 from aisquare.models import AccountsOverview, ClaudeAccountStatus, ProjectInfo
 from aisquare.services import model_memory, one_model
@@ -245,6 +246,25 @@ def test_a_file_that_cannot_be_written_leaves_the_row_as_it_was(
         await settle(app)
         assert box.value is False and view.changes == []
         assert any("read-only file system" in note.message for note in app._notifications)
+
+    _on_the_page(ONE, body)
+
+
+def test_a_click_in_an_rlx_opened_in_an_agents_shell_changes_nothing(
+    no_network: dict[str, Any],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The choice is the person's: the row goes back, and says why."""
+    monkeypatch.setenv(FLEET_AGENT_ENV_VAR, "agt_an_agent")
+
+    async def body(pilot: Pilot[None], view: AccountsView, block: OneModelBlock) -> None:
+        app = view.app
+        assert isinstance(app, FleetApp)
+        await pilot.click(_row(block).query_one(Checkbox))
+        await settle(app)
+        assert _row(block).query_one(Checkbox).value is False and _held() is None
+        [said] = [each.message for each in app._notifications]
+        assert "the one model for every agent is the owner's switch" in said
 
     _on_the_page(ONE, body)
 

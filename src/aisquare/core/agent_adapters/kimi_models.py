@@ -72,6 +72,9 @@ class KimiModels:
     def meets(self, name: str, runs: str, home: Path | None) -> bool:
         return _tail(name) == _tail(runs)
 
+    def whole(self, name: str, given: str | None) -> bool:
+        return True
+
     def refused(self, error: str | None, message: str | None) -> bool:
         return "is not configured in config.toml" in (message or "")
 

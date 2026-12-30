@@ -12,9 +12,9 @@ from typing import Any
 import pytest
 
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core.agent_adapters import register, unregister
+from aisquare.core.agent_adapters import recorded_adapter, register, unregister
 from aisquare.core.store import store_session
-from aisquare.models import ClaudeAccount, ProjectInfo
+from aisquare.models import ClaudeAccount, FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import one_model
 from tests import test_fleet_service as fleet_suite
@@ -123,7 +123,66 @@ def test_each_agent_has_its_own_tick(fleet: Fleet, codex_on_path: Path) -> None:
     assert "gpt-6.3-astra" in _to_the_agent(fleet)
 
 
+def _put_back(fleet: Fleet, row: FleetAgent) -> str:
+    """``row``'s agent, switched and then found on an account without the model: what its
+    replacement is started with."""
+    kind = recorded_adapter(row.agent)
+    assert kind is not None
+    began = fleet_service.started_on(row, None)
+    with store_session() as store:
+        held = one_model.standing(store, kind, now=fleet.now())
+        key = one_model._key(held.since, "", None, None)
+        was = one_model._Was(began.model, began.effort)
+        one_model._keep(store, row, one_model._Agent(row.id, tried=key, was=was))
+        slot = row.account_slot if row.account_slot is not None else one_model._plain(kind)
+        cannot = one_model._Account(key, can=False, label=row.label, row=row.id)
+        one_model._keep_account(store, kind, slot, cannot)
+    fleet_service.restart(fleet.project, row.label, fresh=True)
+    return _to_the_agent(fleet)
+
+
+@pytest.mark.parametrize("model", ["gpt-6.2-sol", None])
+@pytest.mark.parametrize("effort", ["low", None])
+def test_a_codex_agent_is_put_back_on_what_it_was_started_with_and_no_more(
+    fleet: Fleet,
+    codex_on_path: Path,  # noqa: F811
+    model: str | None,
+    effort: str | None,
+) -> None:
+    """One started with no effort is given none: the choice's is not left on it."""
+    account = _codex("gpt-6.3-astra", "gpt-6.2-sol")
+    row = fleet.spawn(agent="codex", account=str(account.slot), model=model, effort=effort)
+    began = _to_the_agent(fleet)
+    assert ("gpt-6.2-sol" in began, "model_reasoning_effort" in began) == (
+        model is not None,
+        effort is not None,
+    )
+    fleet.tick("gpt-6.3-astra", "high", agent="codex")
+    fleet.later()
+    given = _put_back(fleet, row)
+    assert ("gpt-6.2-sol" in given, "model_reasoning_effort" in given) == (
+        model is not None,
+        effort is not None,
+    ), given
+    assert "gpt-6.3-astra" not in given and "high" not in given
+
+
 # --- Kimi Code -----------------------------------------------------------------------------------
+
+
+def test_a_kimi_agent_is_put_back_on_the_model_it_was_started_on(
+    fleet: Fleet,
+    kimi_on_path: Path,  # noqa: F811
+) -> None:
+    account = _account(K31, K28)
+    row = fleet.spawn(agent="kimi", account=str(account.slot))
+    assert _models(_command(fleet.tmux)) == [K31], "rlx's own default for it"
+    fleet.tick(K28, None, agent="kimi")
+    fleet.later()
+    _put_back(fleet, row)
+    assert _models(_command(fleet.tmux)) == [K31]
+    back = fleet.row(row.label).launch_spec
+    assert back is not None and back.model is None, "nobody's pick, as before"
 
 
 def test_kimi_code_starts_on_the_chosen_model_and_is_given_no_effort(
@@ -194,7 +253,7 @@ def test_an_agent_with_a_list_joins_with_its_adapter_alone(fleet: Fleet, later_a
     fleet.later()
     agent = fleet.spawn(agent=later_agent.id)
     assert flash in " ".join(_command(fleet.tmux))
-    assert _state(agent.label) == "on"
+    assert _state(agent.label) == "started", "and no reply has said so yet"
     fleet.tick(pro, None, agent=later_agent.id)
     assert _state(agent.label) == "due"
     (later_agent.config_dir(Path.home(), {})).mkdir(parents=True, exist_ok=True)
@@ -231,5 +290,5 @@ def test_an_account_of_its_own_is_told_from_the_others(
     assert fleet.work() == 1
     assert fleet.line() == (
         "1 agent runs Fable 5.2 at high effort. account 2 cannot use Fable: its agent stays on "
-        "Opus 5.6."
+        "Opus."
     )

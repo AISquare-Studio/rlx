@@ -113,6 +113,21 @@ def idle_on_screen(rows: Sequence[str]) -> bool:
     )
 
 
+_PLAN = re.compile(r"(?:(?:Never Ask|Ask When Needed) )?(?:plan|计划模式)(?: .*)?")
+
+
+def in_plan_mode(rows: Sequence[str]) -> bool:
+    """Whether its footer names Plan mode: in the first part of its first row, after its
+    permission mode's name (``Never Ask plan  K3.1 Pro  /work/repo``; read in its source,
+    ``footer.ts``, not measured)."""
+    lines = _lines(rows)
+    box = _input_box(lines)
+    if box is None:
+        return False
+    first = next((row.strip() for row in lines[box[1] + 1 :] if row.strip()), "")
+    return _PLAN.fullmatch(re.split(r" {2,}", first)[0]) is not None
+
+
 def composer_text(rows: Sequence[str]) -> str | None:
     """What sits in Kimi Code's input box on ``rows``, its visible screen, as typed
     (``AgentScreen.composer_on_screen``): the rows inside its prompt's box, the ``>`` of the
