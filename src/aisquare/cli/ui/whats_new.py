@@ -206,7 +206,7 @@ def problems(notes: Notes) -> list[str]:
     notes that can ship."""
     found = []
     if _RELEASE.fullmatch(notes.version) is None:
-        found.append(f"{notes.version!r} is not a release's version, such as 0.10.7")
+        found.append(f"{notes.version!r} is not a release's version, such as 1.2.3")
     if cell_len(notes.title) > TITLE_AT_MOST:
         found.append(f"the title is {cell_len(notes.title)} long: {TITLE_AT_MOST} at most")
     if len(notes.highlights) > whats_new.MOST_HIGHLIGHTS:

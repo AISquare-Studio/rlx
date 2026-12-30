@@ -6,6 +6,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`rlx watch` rests when there is nothing to do.** While rlx's folders stay over their size limit
+  because agents still use what is in them, the watcher counted them all again every few minutes,
+  and that took up to a third of a CPU core all day. It still frees what it may every hour. But a
+  count that took ten minutes is now taken again after about three hours, and files that Tidy has
+  read once are not read again until they change. It is taken sooner when the folders first go over
+  the limit, when you set a lower one, or when enough room was made to bring them under; but not
+  twice in those hours where it found nothing new. So mostly only when they grow while they are over
+  the limit already does something come later: the manager can be asked again up to about three
+  hours later than before, and what may be freed by then goes at the hourly pass, not within ten
+  minutes. The watcher also asks tmux once a look, not once for each agent. Whom it wakes, and what
+  it never frees, are as before.
+- **Tidy frees the scratch folders of Claude Code sessions that are over again.** Claude Code now
+  names each by a number, where it used the session's id, so Tidy could not tell whose one was and
+  kept them all. It works the number out from the sessions it knows and goes by the same rules as
+  before: tagged caches and clean worktrees go, a folder goes whole after seven quiet days, and a
+  repository or work that is nowhere else stays. A session has to be over for a day first, and its
+  agent with it: while the agent goes on in another session, or could be restarted, the folder
+  stays. A number that fits no session, or two, stays. The first time, Tidy frees nothing: it writes
+  a list of what would go and why, says so on the board, and starts a day later. `rlx tidy
+  --dry-run` shows the same list at any time.
+- **A merged task's agents leave the list by themselves.** Its coder, reviewer and tester used to
+  stay as *done* until you asked your manager to clear them. Now the manager closes a merged task
+  with `rlx task done <id> --merged`, and those that have finished go at once, one that still runs
+  when it has. One that another open task needs stays, and so does a worktree with work found
+  nowhere else; the board names both the agents and that work. In the list a finished agent says
+  what it waits for, *done · #12 in review*, or that its task is closed.
+
+## [0.10.7] - YYYY-MM-DD
+
 ### Added
 
 - **A project can have several managers.** Each has its own part of the work, its own board and its
@@ -46,6 +77,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   speak with it. Only the names change: how agents work, what they write and what commands print
   stay as they are. `rlx config set ui.names family` does the same. See [What you call your
   agents](docs/names.md).
+- **Run every agent on one model and effort, with one tick.** On the Accounts page, tick
+  *One model for every agent* and pick a model and an effort; with accounts of several
+  coding agents, Claude Code, Codex and Kimi Code each have their own tick and list. It is
+  off until you tick it. New agents then start on your choice in every project, and agents
+  already running, managers and Bossman included, are restarted onto it with their
+  conversation, one at a time, each once its turn has ended and it waits at an empty prompt,
+  asked you nothing and has no work running. Nothing switches for the first 10 seconds, so a
+  wrong click is undone with `Ctrl+Z`. Each comes back with the permission it had. When a newer
+  Opus comes out, your running agents move to it at the end of a turn, once. A model you name
+  for one agent, in the Spawn dialog, with `--model` or with Claude Code's `/model` in its
+  window, stays until you change the choice; one an agent names for another is passed over, and
+  that agent is told, unless you asked for it. The line under the tick says how many agents run
+  it, how many are still to switch, and which wait or will not and why: where an account's plan
+  lacks the model, its first agent goes back to exactly what it was started with, its others
+  stay as they are, and *Try again* has that account asked once more. No choice restarts an
+  agent more than once each way. Only you change the choice: an agent that tries is refused. A
+  Claude Code account on Kimi or Amazon Ergo keeps its own model. Untick it and no running
+  agent changes, but for one still on its way back from a model its account lacks: new agents
+  use their role's own model again, which rlx kept. An older rlx ignores the setting and keeps
+  it in your file.
 - **What's new, shown once after an update.** The first time rlx opens after an update, a small
   dialog shows the few things worth knowing about the release, with a link to each one's place in
   the app. Beside them a tiny rlx acts each one out: it plays once and rests, and does not move
@@ -80,22 +131,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A folder shares a repository's folder trust only as one of its worktrees.** rlx now goes by
   the repository's own list of them. A copied worktree, or one you moved by hand, counts as a
   project of its own until you run `git worktree repair`.
-- **A merged task's agents leave the list by themselves.** Its coder, reviewer and tester used to
-  stay as *done* until you asked your manager to clear them. Now the manager closes a merged task
-  with `rlx task done <id> --merged`, and those that have finished go at once, one that still runs
-  when it has. One that another open task needs stays, and so does a worktree with work found
-  nowhere else; the board names both the agents and that work. In the list a finished agent says
-  what it waits for, *done · #12 in review*, or that its task is closed.
-- **`rlx watch` rests when there is nothing to do.** While rlx's folders stay over their size limit
-  because agents still use what is in them, the watcher counted them all again every few minutes,
-  and that took up to a third of a CPU core all day. It still frees what it may every hour. But a
-  count that took ten minutes is now taken again after about three hours, and files that Tidy has
-  read once are not read again until they change. It is taken sooner when the folders first go over
-  the limit, when you set a lower one, or when enough room was made to bring them under; but not
-  twice in those hours where it found nothing new. So mostly only when they grow while they are over the limit already does something come later: the
-  manager can be asked again up to about three hours later than before, and what may be freed by
-  then goes at the hourly pass, not within ten minutes. The watcher also asks tmux once a look, not
-  once for each agent. Whom it wakes, and what it never frees, are as before.
+- **A restart that rlx refuses leaves the agent running** in more cases: the captain, when its agent
+  can no longer be kept to its own tools, and any agent, when the account cannot run the model you
+  name or rlx cannot write the launch record. It was stopped first and refused then.
 
 ### For contributors
 
@@ -8735,7 +8773,8 @@ First release — a portable memory layer for coding agents.
 - **Diagnostics & config** — `status`, `doctor` (dependency + setup health with
   fixes), the `config` group, and `log` (captured prompt history).
 
-[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.6...HEAD
+[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.7...HEAD
+[0.10.7]: https://github.com/AISquare-Studio/rlx/compare/v0.10.6...v0.10.7
 [0.10.6]: https://github.com/AISquare-Studio/rlx/compare/v0.10.5...v0.10.6
 [0.10.5]: https://github.com/AISquare-Studio/rlx/compare/v0.10.4...v0.10.5
 [0.10.4]: https://github.com/AISquare-Studio/rlx/compare/v0.10.3...v0.10.4

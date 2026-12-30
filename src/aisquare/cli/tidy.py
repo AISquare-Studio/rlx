@@ -42,6 +42,7 @@ def plan_json(plan: tidy_service.Plan) -> dict[str, Any]:
         "dry_run": True,
         "bytes": plan.bytes,
         "paths": [_item(item) for item in plan.items],
+        "whose": {str(path): said for path, said in plan.whose.items()},
         "kept": [_kept(kept) for kept in plan.kept],
         "counts": plan.counts(),
         "branches": [{"repo": str(repo), "branch": branch} for repo, branch in plan.branches],
@@ -84,6 +85,12 @@ def _print_reasons(title: str, rows: list[tuple[str, str, str]]) -> None:
     for rule, where, why in rows:
         console.print(f"  {rule}  {where}", markup=False)
         console.print(f"      {why}", markup=False)
+
+
+def _path_said(plan: tidy_service.Plan, path: Path) -> str:
+    """``path``, with whose it is where only a number names it (DK1)."""
+    whose = plan.of(path)
+    return paths.shown(path) + (f"  ({whose})" if whose is not None else "")
 
 
 def _print_kept(kept: list[tidy_service.Kept]) -> None:
@@ -130,7 +137,7 @@ def tidy(
             markup=False,
         )
         if plan.items:
-            rows = [(i.rule, size(i.bytes), paths.shown(i.path)) for i in plan.items]
+            rows = [(i.rule, size(i.bytes), _path_said(plan, i.path)) for i in plan.items]
             console.print(_paths_table(rows, ("RULE", "SIZE", "PATH")), markup=False)
         for repo, branch in plan.branches:
             console.print(f"branch {branch} in {paths.shown(repo)} would go", markup=False)

@@ -40,6 +40,7 @@ from aisquare.core.config import (
     AppConfig,
     ExplainabilitySettings,
     Key,
+    OneModelSettings,
     PowerSaverSettings,
     UiSettings,
     defaults_a_whole_file_reader_lacks,
@@ -166,10 +167,11 @@ def initialize(
     # And power saver's switch and limits from a fleet agent's environment: they are the
     # owner's, as `rlx power-saver` and `config set` refuse them there (PS1).
     power_saver: PowerSaverSettings | None = None
-    power_saver_keys: list[Key] = []  # each the person's, at the default too (CF1)
+    # And the one model for every agent, theirs the same way (UM1).
+    shared: dict[str, OneModelSettings] | None = None
     # And what the person calls their roles, for the same reason (NT1).
     called: UiSettings | None = None
-    names_keys: list[Key] = []
+    owners_keys: list[Key] = []  # each the person's, at the default too (CF1)
     if reinit and paths.config_path().exists():
         try:
             loaded = load_config()
@@ -178,12 +180,19 @@ def initialize(
             remote = loaded.experimental.remote
             from aisquare.services import settings as settings_service
 
-            if settings_service.reset_keeps_power_saver():
-                power_saver_keys = settings_service.power_saver_held(settings_service.held_keys())
-                if power_saver_keys:  # kept, and said, only when the file held some of it
+            if settings_service.reset_keeps_the_owners():
+                held = settings_service.held_keys()
+                savers, models, names = (
+                    settings_service.power_saver_held(held),
+                    settings_service.one_model_held(held),
+                    settings_service.role_names_held(held),
+                )
+                owners_keys = [*savers, *models, *names]
+                if savers:  # kept, and said, only when the file held some of it
                     power_saver = loaded.power_saver
-                names_keys = settings_service.role_names_held(settings_service.held_keys())
-                if names_keys:
+                if models:
+                    shared = loaded.agents.one_model
+                if names:
                     called = loaded.ui
         except Exception as exc:
             # Read from its text: the reset of a broken file must not lose an off (#33).
@@ -206,6 +215,8 @@ def initialize(
         fresh.experimental.remote = remote
         if power_saver is not None:
             fresh.power_saver = power_saver
+        if shared is not None:
+            fresh.agents.one_model = shared
         if called is not None:
             fresh.ui.names, fresh.ui.own_names = called.names, called.own_names
         # A start over: what the file held is not kept at the default (CF1's save keeps a
@@ -214,7 +225,7 @@ def initialize(
             fresh,
             discard_unreadable=unreadable is not None,
             keep_held=False,
-            chosen=[*power_saver_keys, *names_keys],
+            chosen=owners_keys,
         )
 
     project: ProjectInfo | None = None
@@ -239,6 +250,10 @@ def initialize(
         from aisquare.services.settings import POWER_SAVER_KEPT
 
         notes.append(POWER_SAVER_KEPT)
+    if shared is not None:
+        from aisquare.services.settings import ONE_MODEL_KEPT
+
+        notes.append(ONE_MODEL_KEPT)
     if called is not None:
         from aisquare.services.settings import NAMES_KEPT
 

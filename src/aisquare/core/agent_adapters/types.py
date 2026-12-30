@@ -615,6 +615,20 @@ class AgentCapabilities:
 
 
 @dataclass(frozen=True)
+class RunningSession:
+    """A session that runs, for :attr:`AgentScreen.mode_now`: what its window was started with
+    and where it writes."""
+
+    launched: Sequence[str]
+    """Its window's whole command."""
+    home: Path
+    session_id: str
+    transcript: Path | None
+    since: datetime
+    """When its window was started: its transcript may hold older turns."""
+
+
+@dataclass(frozen=True)
 class AgentScreen:
     """How the agent's screen is read (its visible rows, as ``capture-pane -p`` gives them):
     the one optional reader of :attr:`AgentAdapter.screen`, each of its parts optional too.
@@ -812,6 +826,12 @@ class AgentScreen:
     its transcript's search row, whose keys read as a dialog's, and its input box cut short by a
     pane of 11 rows or fewer, a draft's own words read as one. ``None``: nothing named is
     doubted."""
+
+    mode_now: Callable[[Sequence[str], RunningSession], str | None] | None = None
+    """Why a restart would not bring the session back in the permission mode it is in now, in
+    plain words: it is in a plan mode, or a person changed its mode in its window; ``None`` where
+    it would, or nothing says. Read off this screen and the session's own records (UM1:
+    ``services.one_model``). ``None`` for an agent that has no modes to lose."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else
@@ -1893,6 +1913,83 @@ class TelemetryReader(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class ModelOffer:
+    """One model an agent's list offers as the one choice for every agent (UM1)."""
+
+    name: str
+    """What the choice keeps, and what :meth:`AgentModelList.asked` is asked of: a model's id,
+    or a name whose model changes (Claude Code's ``opus``)."""
+    label: str
+    """How the page names it: ``Opus (latest)``, ``GPT-6.3-Astra``."""
+    efforts: tuple[str, ...] = ()
+    """The efforts it takes, lowest first; empty for an agent rlx gives no effort."""
+
+
+class AgentModelList(Protocol):
+    """The models the Accounts page offers for every agent of one kind, and how a session's own
+    reading is told to be one of them (UM1, ``services.one_model``). Read off the account's
+    own folder or Claude Code's own names; never a request, never a login. ``homes`` are the
+    config dirs of the accounts signed in, ``home`` the one a session runs under."""
+
+    @property
+    def start(self) -> NativeChoice:
+        """The model and effort the page shows before anyone has chosen."""
+        ...
+
+    def offers(self, homes: Sequence[Path]) -> tuple[ModelOffer, ...]:
+        """The list, in the order it is shown; empty where no account keeps one yet."""
+        ...
+
+    def efforts(self, name: str, homes: Sequence[Path]) -> tuple[str, ...]:
+        """The efforts ``name`` takes, a model typed by hand included; empty for an agent rlx
+        gives no effort."""
+        ...
+
+    def asked(self, name: str, home: Path | None) -> str | None:
+        """The model a launch under ``home`` is given for ``name``; ``None`` to give it none,
+        where the agent then starts on it by itself."""
+        ...
+
+    def can_ask(self, name: str, home: Path) -> bool:
+        """Whether an account may be given ``name``: ``False`` only where its own list says it
+        has no such model."""
+        ...
+
+    def meets(self, name: str, runs: str, home: Path | None) -> bool:
+        """Whether a session that reports ``runs`` is on ``name``."""
+        ...
+
+    def wrote(self, transcript: Path, since: datetime) -> str | None:
+        """The model that wrote the session's newest reply since ``since``, by the agent's own
+        record of it, which :meth:`meets` then reads; ``None`` where none did, or the record
+        does not say. Never what a session was asked for, or what its hooks say at a start:
+        Kimi Code's name its home's default there, whatever the session runs. Never raises."""
+        ...
+
+    def whole(self, name: str, given: str | None) -> bool:
+        """Whether a launch given the model ``given`` asked for the part of ``name`` that no
+        session reports: Claude Code's 1M window (``opus[1m]``), which its replies leave out.
+        ``True`` for a ``name`` with no such part."""
+        ...
+
+    def refused(self, error: str | None, message: str | None) -> bool:
+        """Whether a turn that failed with ``error`` and ``message`` failed because the account
+        may not run its model, or there is none of that name; ``False`` for any other failure."""
+        ...
+
+    def later(self, model: str, than: str) -> bool:
+        """Whether ``model`` is a newer one than ``than``, by the version in their names, where
+        one choice may mean both: what a choice whose model changes has come to mean. ``False``
+        for an agent with no such choice."""
+        ...
+
+    def shown(self, model: str, homes: Sequence[Path] = ()) -> str:
+        """How a person reads ``model``, a session's reading or a choice's name (``Opus
+        5.6``)."""
+        ...
+
+
 class AgentAdapter(Protocol):
     """One terminal agent, in the terms the shared services ask in.
 
@@ -2028,6 +2125,14 @@ class AgentAdapter(Protocol):
         """The reader of the agent's session transcript, for Remote's needs-you cards and
         Transcript tab; ``None`` for an agent whose transcript AISquare cannot read (its
         rows then have no card a transcript decides, and an empty page)."""
+        ...
+
+    @property
+    def model_list(self) -> AgentModelList | None:
+        """The models one choice may give every agent of its kind (:class:`AgentModelList`),
+        which the Accounts page's *One model for every agent* offers; ``None`` for an agent
+        that takes no part in it: the page has no row for it, and its agents run what they
+        ran."""
         ...
 
     @property

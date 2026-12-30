@@ -7,7 +7,7 @@ import json
 import os
 import re
 import stat
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -626,16 +626,13 @@ def emit_config_overrides(overrides: Mapping[str, Any]) -> None:
         typer.echo("# no overrides: every setting is at its system default")
 
 
-def emit_config_reset(
-    config: Path,
-    backup: Path | None,
-    *,
-    power_saver_kept: bool = False,
-    names_kept: bool = False,
-) -> None:
+def emit_config_reset(config: Path, backup: Path | None, *, kept: Sequence[str] = ()) -> None:
     """Report ``config reset``: where the user's file went, or that there was nothing to reset;
-    and, from a fleet agent's environment, that ``[power_saver]`` (PS1) and what the person calls
-    their roles (NT1) stayed as they were."""
+    and, from a fleet agent's environment, what stayed as it was (``settings.kept_by_a_reset``:
+    ``[power_saver]``, PS1, ``[agents.one_model]``, UM1, and what the person calls their roles,
+    NT1)."""
+    from aisquare.services.settings import NAMES_KEPT, ONE_MODEL_KEPT, POWER_SAVER_KEPT
+
     if get_state().json_output:
         payload: dict[str, Any] = {
             "config": str(config),
@@ -644,9 +641,11 @@ def emit_config_reset(
         }
         if backup is not None:
             payload["backup"] = str(backup)
-        if power_saver_kept:
+        if POWER_SAVER_KEPT in kept:
             payload["power_saver_kept"] = True
-        if names_kept:
+        if ONE_MODEL_KEPT in kept:
+            payload["one_model_kept"] = True
+        if NAMES_KEPT in kept:
             payload["names_kept"] = True
         typer.echo(json.dumps(payload))
     elif backup is None:
@@ -658,14 +657,8 @@ def emit_config_reset(
         stdout_console().print(
             f"✓ every setting is back at its system default; your file is kept as {backup}"
         )
-        if power_saver_kept:
-            from aisquare.services.settings import POWER_SAVER_KEPT
-
-            stdout_console().print(f"note: {POWER_SAVER_KEPT}")
-        if names_kept:
-            from aisquare.services.settings import NAMES_KEPT
-
-            stdout_console().print(f"note: {NAMES_KEPT}")
+        for said in kept:
+            stdout_console().print(f"note: {said}")
 
 
 def emit_config_value(key: str, value: str) -> None:

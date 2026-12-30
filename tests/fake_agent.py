@@ -45,6 +45,7 @@ from aisquare.core.agent_adapters.types import (
     AgentEvent,
     AgentHookTrust,
     AgentMark,
+    AgentModelList,
     AgentScreen,
     AgentTranscript,
     AnswerKey,
@@ -675,6 +676,8 @@ class FakeAgentAdapter:
     home_mode = None  # a flag puts it in a mode that asks
     telemetry_reader: TelemetryReader | None = None
     transcript_reader: AgentTranscript | None = FakeTranscript()
+    #: It takes no part in the one model for every agent (UM1): its roles' models stay its own.
+    model_list: AgentModelList | None = None
     price_table: PriceTable | None = PRICES
     screen: AgentScreen | None = AgentScreen(
         dialog_on_screen=dialog_on_screen,

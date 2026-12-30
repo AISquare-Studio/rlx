@@ -80,7 +80,7 @@ from aisquare.services import project as project_service
 from aisquare.services import team as team_service
 
 if TYPE_CHECKING:
-    from aisquare.core.agent_adapters.types import AgentTranscript
+    from aisquare.core.agent_adapters.types import AgentAdapter, AgentTranscript
 
 
 def record_trace_join(session_id: str | None) -> str | None:
@@ -398,6 +398,15 @@ def session_ended(
         )
 
 
+def _answered_by(owner: AgentAdapter, transcript: Path) -> str | None:
+    """The model of the turn that just ended, off the session's own record, for an agent whose
+    ``Stop`` names none: its start named its home's default, whatever it runs (Kimi Code 2.9.0).
+    Less the provider it is listed under."""
+    models = owner.model_list
+    wrote = models.wrote(transcript, datetime.min.replace(tzinfo=UTC)) if models else None
+    return wrote.rpartition("/")[2] if wrote else None
+
+
 def turn_stopped(
     cwd: Path | None,
     *,
@@ -434,6 +443,8 @@ def turn_stopped(
     # nothing; another agent's Stop reports them (Codex's rollout), recorded as reported.
     owner = recorded_adapter(agent)
     reported = owner is not None and not owner.capabilities.model_ladders
+    if owner is not None and reported and model is None and transcript_path:
+        model = _answered_by(owner, Path(transcript_path))
     try:
         decision = team_service.hook_stop(
             session_id,
@@ -478,6 +489,7 @@ def turn_stopped(
                     detach=_detach,
                 )
         # The turn is over: a decision keeps it going, and mid-turn is no place to move it.
+        check_one_model(session_id, stopped=True)
         check_before_limit(session_id, transcript_path=transcript_path)
     return decision
 
@@ -577,6 +589,45 @@ def wrap_up_check(session_id: str) -> str:
     return wrap_up.check(session_id)
 
 
+def check_one_model(session_id: str, *, stopped: bool = False) -> None:
+    """The one model for every agent at a safe point (UM1), a turn's end or the idle notice:
+    what the agent really runs is read, and the worker started when some agent is to be
+    switched (``one_model.turn_ended``); ``stopped`` at a turn's end. An extra on the turn end,
+    never part of it."""
+    try:
+        from aisquare.services import one_model
+
+        if one_model.turn_ended(session_id, stopped=stopped):
+            start_one_model()
+    except Exception as exc:  # the turn ended all the same; a later one asks again
+        sys.stderr.write(
+            f"rlx: the one model for every agent was not looked at ({type(exc).__name__}: {exc}) "
+            f"— the agent stays on the model it runs; run: {prog.word()} doctor\n"
+        )
+
+
+def start_one_model() -> None:
+    """Start the worker that switches agents to the one model (``rlx hook one-model``)."""
+    _detach(selfcli.argv_for(["--quiet", "hook", "one-model"]))
+
+
+def one_model_worker() -> int:
+    """The worker itself: see ``one_model.switch_ready``."""
+    from aisquare.services import one_model
+
+    return one_model.switch_ready()
+
+
+def _one_model_refused(session_id: str, error: str | None, message: str | None) -> None:
+    """A failed turn of the first agent an account runs the one model with: put back on what it
+    ran where it failed for its model (``one_model.turn_failed``). Never raises."""
+    with contextlib.suppress(Exception):
+        from aisquare.services import one_model
+
+        if one_model.turn_failed(session_id, error=error, message=message):
+            start_one_model()
+
+
 def auto_stop(session_id: str, *, after: float, token: str) -> str:
     """The auto-stop's worker (``aisquare hook auto-stop``): see :func:`autostop.check`."""
     from aisquare.services import autostop
@@ -607,6 +658,7 @@ def needs_attention(
             session_id, cwd, message, notification_type=notification_type
         )
         if team_service.is_idle_notice(notification_type, message):
+            check_one_model(session_id)
             check_before_limit(session_id, transcript_path=transcript_path)
 
 
@@ -705,6 +757,7 @@ def turn_failed(
     # hand-over: the first worker is at work, or has already moved the agent.
     if plan is not None and failure is not None and failure.limited and not failure.already_limited:
         _hand_over_if_configured(failure, plan)
+    _one_model_refused(session_id, error, message)
 
 
 def _provider_notice(

@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from aisquare.core import config as core_config
 from aisquare.core import paths, role_names
 from aisquare.core import program as prog
+from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.config import (
     DONT_ASK_STOP,
     ICON_STYLES,
@@ -19,6 +20,7 @@ from aisquare.core.config import (
     AccountsSettings,
     AppConfig,
     Key,
+    OneModelSettings,
     OwnNames,
     PowerSaverSettings,
     RoleLaunchProfile,
@@ -87,7 +89,7 @@ def reset_settings() -> Path | None:
         unreadable = False
     except Exception:  # what reset_config is the repair of
         unreadable = True
-    backup = core_config.reset_config(by_an_agent=reset_keeps_power_saver())
+    backup = core_config.reset_config(by_an_agent=reset_keeps_the_owners())
     if backup is not None and unreadable:
         from aisquare.services import service_login
 
@@ -102,32 +104,11 @@ POWER_SAVER_KEPT = (
 """What a reset or ``init --reinit`` from an agent's environment says it left alone."""
 
 
-def reset_keeps_power_saver() -> bool:
-    """Whether a reset here leaves ``[power_saver]`` as it is: run from a fleet agent's
-    environment, where the switch and its limits are not this process's to change
-    (``fleet.from_the_owner``), as ``rlx power-saver`` and ``config set`` refuse them (PS1)."""
-    from aisquare.services import fleet as fleet_service
-
-    return not fleet_service.from_the_owner()
-
-
-def power_saver_kept_by_a_reset() -> bool:
-    """Whether a reset here keeps ``[power_saver]``: from an agent's environment
-    (:func:`reset_keeps_power_saver`), with the file holding a key of it, one at the default's
-    own value included (CF1: the person's). One that will not read keeps nothing: power saver
-    reads as off there already."""
-    if not reset_keeps_power_saver():
-        return False
-    try:
-        return bool(power_saver_held(core_config.held_keys()))
-    except Exception:  # unreadable: what a reset repairs, power saver off
-        return False
-
-
-def power_saver_held(held: Collection[Key] | None) -> list[Key]:
-    """The ``[power_saver]`` keys of ``held`` (:func:`held_keys`): what an agent's reset or
-    ``init --reinit`` keeps as the person's."""
-    return sorted(key for key in held or () if key[:1] == ("power_saver",))
+ONE_MODEL_KEPT = (
+    "[agents.one_model] is kept as it was: one model for every agent is the owner's switch, and "
+    "this ran from a fleet agent's environment"
+)
+"""The same, of the one model for every agent (UM1)."""
 
 
 NAMES_KEPT = (
@@ -137,14 +118,47 @@ NAMES_KEPT = (
 """:data:`POWER_SAVER_KEPT`, for the names a person calls their agents by (NT1)."""
 
 
-def role_names_kept_by_a_reset() -> bool:
-    """:func:`power_saver_kept_by_a_reset`, for the names (NT1)."""
-    if not reset_keeps_power_saver():
-        return False
+def reset_keeps_the_owners() -> bool:
+    """Whether a reset here leaves ``[power_saver]``, ``[agents.one_model]`` and what the roles are
+    called as they are: run from a fleet agent's environment, where they are not this process's to
+    change (``fleet.from_the_owner``), as ``rlx power-saver`` and ``config set`` refuse them (PS1,
+    UM1, NT1)."""
+    from aisquare.services import fleet as fleet_service
+
+    return not fleet_service.from_the_owner()
+
+
+def kept_by_a_reset() -> tuple[str, ...]:
+    """What a reset here says it keeps (:data:`POWER_SAVER_KEPT`, :data:`ONE_MODEL_KEPT`,
+    :data:`NAMES_KEPT`): from an agent's environment (:func:`reset_keeps_the_owners`), what the
+    file holds a key of, one at the default's own value included (CF1: the person's). One that
+    will not read keeps nothing: all three read as their defaults there already."""
+    if not reset_keeps_the_owners():
+        return ()
     try:
-        return bool(role_names_held(core_config.held_keys()))
-    except Exception:  # unreadable: what a reset repairs, the plain names
-        return False
+        held = core_config.held_keys()
+    except Exception:  # unreadable: what a reset repairs, all at their defaults
+        return ()
+    return tuple(
+        said
+        for said, keys in (
+            (POWER_SAVER_KEPT, power_saver_held(held)),
+            (ONE_MODEL_KEPT, one_model_held(held)),
+            (NAMES_KEPT, role_names_held(held)),
+        )
+        if keys
+    )
+
+
+def power_saver_held(held: Collection[Key] | None) -> list[Key]:
+    """The ``[power_saver]`` keys of ``held`` (:func:`held_keys`): what an agent's reset or
+    ``init --reinit`` keeps as the person's."""
+    return sorted(key for key in held or () if key[:1] == ("power_saver",))
+
+
+def one_model_held(held: Collection[Key] | None) -> list[Key]:
+    """The ``[agents.one_model]`` keys of ``held``, kept the same way (UM1)."""
+    return sorted(key for key in held or () if key[:2] == ONE_MODEL)
 
 
 def role_names_held(held: Collection[Key] | None) -> list[Key]:
@@ -265,6 +279,42 @@ def set_auto_usage(on: bool, *, unset: Collection[Key] = ()) -> AccountsSettings
     return config.accounts
 
 
+def set_one_model(
+    agent: str,
+    *,
+    on: bool,
+    model: str,
+    effort: str | None,
+    unset: Collection[Key] = (),
+) -> OneModelSettings:
+    """One model and effort for every agent of one kind (``[agents.one_model.<agent>]``, UM1),
+    set on the Accounts page: saved alone, and as the file now holds it. ``effort`` ``None`` is
+    the model's own default. The roles' own models stay as they are: off, they apply again.
+    ``ValueError`` for a name that is no model's; :class:`NotTheOwners` from a fleet agent's
+    environment; ``unset``, and what else it raises, as :func:`set_display_choice`."""
+    from aisquare.services.one_model import clean_name
+
+    _owners_one_model()
+    config = load_config()
+    held = OneModelSettings(on=on, model=clean_name(model), effort=effort)
+    config.agents.one_model[agent] = held
+    at = ("agents", "one_model", agent)
+    gone = [(*at, "effort")] if effort is None else []
+    chosen = [(*at, "on"), (*at, "model"), *([(*at, "effort")] if effort is not None else [])]
+    save_config(config, chosen=[key for key in chosen if key not in unset], unset=[*unset, *gone])
+    return held
+
+
+def try_one_model_again(agent: str, slot: int) -> None:
+    """*Try again* on the Accounts page: have ``slot``'s account of ``agent``, which could not run
+    the one model for every agent, asked for it once more (``one_model.try_again``). A choice of
+    the person's as the tick is: :class:`NotTheOwners` from a fleet agent's environment."""
+    from aisquare.services.one_model import try_again
+
+    _owners_one_model()
+    try_again(agent, slot)
+
+
 def set_icon_style(style: str, *, unset: Collection[Key] = ()) -> UiSettings:
     """Display's *Icons* (``[ui] icons``, IC1), saved alone as it is chosen, as a Display switch
     is (:func:`set_display_choice`), even the default's own set, and ``[ui]`` as the file now
@@ -359,7 +409,8 @@ def power_saver_setting() -> PowerSaverSettings | None:
 class NotTheOwners(Exception):
     """A change to power saver asked for from a fleet agent's environment (PS1): its switch and
     its limits are the owner's, as ending a pause is (``fleet._paused_by_the_owner``); or to the
-    kill guard's switch (``fleet.kill_guard``), which no agent turns off. Nothing
+    kill guard's switch (``fleet.kill_guard``), which no agent turns off; or to the one model for
+    every agent (UM1). Nothing
     was written; the message says whom to ask and how they do it: at a shell, an agent's, the
     command the owner runs; in asq (an asq started from an agent's shell), rlx's own places,
     never a command (R13, ``program.shell_advice``)."""
@@ -388,6 +439,23 @@ def _owners_alone(
             f"their {how}; nothing was changed",
             f"{whose}, and this rlx runs in an agent's session, so nothing was changed: {how}",
         )
+    )
+
+
+ONE_MODEL: Key = ("agents", "one_model")
+"""Where the one model for every agent is kept, a table for each kind of agent (UM1)."""
+
+
+def _owners_one_model() -> None:
+    """The one model for every agent is the person's to choose: it decides what every agent
+    runs, the one that asks among them, over what each role is set to."""
+    _owners_alone(
+        "chooses it",
+        prog.shell_advice(
+            "tick and lists on the Accounts page of rlx choose it",
+            f"the Accounts page, {OUTSIDE_AN_AGENT}, chooses it",
+        ),
+        whose="the one model for every agent is the owner's switch",
     )
 
 
@@ -508,7 +576,20 @@ def anything_to_reset() -> bool:
 
 def get_value(key: str) -> str:
     """Return one configuration value as a string. Raises ``KeyError`` if unknown."""
-    return _format(_navigate(list_values().model_dump(mode="json"), key))
+    return _format(_navigate(_with_its_choice(list_values().model_dump(mode="json"), key), key))
+
+
+def _with_its_choice(data: dict[str, Any], key: str) -> dict[str, Any]:
+    """``data`` with the one model for every agent (UM1) as it is until somebody chooses one,
+    where ``key`` is of an agent that takes part in it and the file says nothing of it yet: off,
+    and so a setting that ``config get`` and ``config set`` know."""
+    path = key_path(key)
+    if path[:2] == ONE_MODEL and len(path) > 2:
+        kind = recorded_adapter(path[2])
+        if kind is not None and kind.id == path[2] and kind.model_list is not None:
+            held = data["agents"]["one_model"]
+            held.setdefault(kind.id, OneModelSettings().model_dump(mode="json"))
+    return data
 
 
 def set_value(key: str, value: str) -> str:
@@ -517,13 +598,14 @@ def set_value(key: str, value: str) -> str:
     default does not move it (CF1).
 
     Raises ``KeyError`` for an unknown key and ``ValueError`` for an invalid value; a
-    ``power_saver`` key, ``fleet.kill_guard`` and a name of the roles (:func:`_is_a_role_name`)
-    raise :class:`NotTheOwners` from a fleet agent's environment (PS1). A name that cannot be one is
-    refused as the form refuses it: kept, it would read back and never show.
+    ``power_saver`` key, ``fleet.kill_guard``, ``agents.one_model`` and a name of the roles
+    (:func:`_is_a_role_name`) raise :class:`NotTheOwners` from a fleet agent's environment (PS1,
+    UM1, NT1). A name that cannot be one is refused as the form refuses it: kept, it would read
+    back and never show.
     """
     _owners_key(key)
     config = load_config()
-    data = config.model_dump(mode="json")
+    data = _with_its_choice(config.model_dump(mode="json"), key)
     _assign(data, key, value)
     _own_name_holds(config, key_path(key), value)
     _stop_set_in_step(data, key)
@@ -556,8 +638,8 @@ agent's environment, which keeps power saver's, puts this one back on."""
 
 def _owners_key(key: str) -> None:
     """``config set`` or ``config unset`` of a ``power_saver`` key (PS1), of the kill guard's
-    switch, or of what the roles are called (NT1): the owner's alone, refused before anything is
-    read or written."""
+    switch, of the one model for every agent (UM1) or of what the roles are called (NT1): the
+    owner's alone, refused before anything is read or written."""
     if _is_a_role_name(key_path(key)):
         _owners_names()
     if key == KILL_GUARD:
@@ -577,6 +659,8 @@ def _owners_key(key: str) -> None:
                 f"Power saver, {OUTSIDE_AN_AGENT}, does it",
             ),
         )
+    if key_path(key)[:2] == ONE_MODEL:
+        _owners_one_model()
 
 
 def unset_value(key: str) -> str:
@@ -596,17 +680,17 @@ def unset_value(key: str) -> str:
     table (``fleet.roles.coder.worktree``): every save writes those tables whole for older
     builds, so the key would stay in the file at today's value, not follow the default
     (review of CF1). Raises, having written nothing, on an unreadable file, and
-    :class:`NotTheOwners` for a ``power_saver`` key, ``fleet.kill_guard`` or a name of the roles
-    from a fleet agent's environment (PS1)."""
+    :class:`NotTheOwners` for a ``power_saver`` key, ``fleet.kill_guard``, ``agents.one_model`` or
+    a name of the roles from a fleet agent's environment (PS1, UM1, NT1)."""
     _owners_key(key)
-    defaults = AppConfig().model_dump(mode="json")
+    defaults = _with_its_choice(AppConfig().model_dump(mode="json"), key)
     _navigate(defaults, key)
     if written_whole_for_old_builds(key_path(key)):
         raise ValueError(
             f"{key} is in a role's table, which every save writes whole: it cannot be unset; "
             f"`config set {key} <value>` sets it"
         )
-    data = load_config().model_dump(mode="json")
+    data = _with_its_choice(load_config().model_dump(mode="json"), key)
     _navigate(data, key)
     keys: tuple[str, ...] = (key,)
     if key == "ui.dont_ask":
@@ -634,8 +718,9 @@ def reads_the_default(key: str) -> bool:
     """Whether ``key`` reads as its system default now, as loaded (``experimental.remote``
     undecided, before ``list_values`` resolves it): what ``config unset`` checks before it
     says the key follows the default. ``KeyError`` for a key that is not a setting."""
-    defaults = AppConfig().model_dump(mode="json")
-    return bool(_navigate(load_config().model_dump(mode="json"), key) == _navigate(defaults, key))
+    defaults = _with_its_choice(AppConfig().model_dump(mode="json"), key)
+    now = _with_its_choice(load_config().model_dump(mode="json"), key)
+    return bool(_navigate(now, key) == _navigate(defaults, key))
 
 
 TURNED_OFF = {

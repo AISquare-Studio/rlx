@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from aisquare.core import harness, prompt_origin
+from aisquare.core import harness, launch_seal, prompt_origin
+from aisquare.core.agent_adapters import claude_provided
 from aisquare.core.store import TOLD, SqliteStore, store_session
 from aisquare.models import BOSSMAN, FleetAgent, ProjectInfo
 from aisquare.services import autostop, bossman, delivery, managers, remote_needs
@@ -749,6 +750,45 @@ def test_its_start_names_the_managers_and_what_each_works_on(pair: Pair, boss: F
     assert "  - manager: " in pack and "  - docs: " in pack
     assert "coder-1" in pack and "the routes" in pack
     assert len(pack) < team_service.START_CAP
+
+
+@pytest.mark.parametrize("command", ["restart", "restart --fresh", "switch --to 1"])
+def test_with_one_manager_left_it_is_refused_before_it_is_stopped(
+    command: str, pair: Pair, boss: FleetAgent
+) -> None:
+    """It was stopped first, in the middle of a turn too, and refused then."""
+    _close_docs(pair)
+    pair.tmux.typed.clear()
+    pair.tmux.killed.clear()
+    verb, *options = command.split()
+    code, said = _as(pair, "a person", "fleet", verb, BOSSMAN, *options)
+    assert code != 0 and f"cannot {verb} 'bossman': " in said, said
+    assert "has one manager" in said and "nothing was stopped" in said, said
+    row = pair.now()[BOSSMAN]
+    assert row.id == boss.id and row.ended_at is None and not bossman.is_resting(row)
+    assert _typed(pair, BOSSMAN) == [] and pair.tmux.killed == []
+
+
+def test_an_agent_that_restarts_it_is_refused_before_it_is_stopped(
+    pair: Pair, boss: FleetAgent
+) -> None:
+    with pytest.raises(fleet_service.FleetError, match="not by an agent — nothing was stopped"):
+        fleet_service.restart(pair.project, BOSSMAN, spawned_by=pair.docs.session_id or "")
+    assert pair.now()[BOSSMAN].id == boss.id and pair.now()[BOSSMAN].ended_at is None
+
+
+@pytest.mark.parametrize("why", ["the model", "the record"])
+def test_a_manager_is_refused_before_it_is_stopped(
+    why: str, pair: Pair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused = f"no manager starts, for {why}"
+    if why == "the model":
+        monkeypatch.setattr(claude_provided, "refusal", lambda account, models: refused)
+    else:
+        monkeypatch.setattr(launch_seal, "writable", lambda: refused)
+    with pytest.raises(fleet_service.FleetError, match=refused):
+        fleet_service.restart(pair.project, "docs", model="opus" if why == "the model" else None)
+    assert pair.now()["docs"].id == pair.docs.id and pair.now()["docs"].ended_at is None
 
 
 def test_restarted_at_rest_it_is_typed_nothing(
