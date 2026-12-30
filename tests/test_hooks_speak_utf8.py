@@ -58,6 +58,7 @@ _ARGS: dict[str, list[str]] = {
     "auto-stop": ["sid", "--after", "0", "--token", "t"],
     "compact-check": ["sid", "--cursor", "0", "--token", "t"],
     "wrap-up": ["sid"],
+    "one-model": [],
     "held": ["--agent", "claude-code", "--command", "rlx share draft", "--file", "draft.json"],
     "kimi-asks": [],
 }
@@ -73,6 +74,7 @@ _DETACHED = {
     "auto-stop": "auto_stop",
     "compact-check": "compact_check",
     "wrap-up": "wrap_up_check",
+    "one-model": "one_model_worker",
 }
 
 

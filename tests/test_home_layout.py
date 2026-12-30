@@ -44,6 +44,7 @@ OLD_NAMES = frozenset(
         "usage-share.lock",
         "active-ping.lock",
         "quit-choices.lock",
+        "one-model.lock",
     }
 )
 ALLOWED = {

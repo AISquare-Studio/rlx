@@ -359,6 +359,33 @@ def test_a_kimi_model_never_runs_on_an_anthropic_account_whichever_rung_names_it
         accounts_service.choose(flag, role="coder", project=project, model=KIMI_MODEL)
 
 
+@pytest.mark.parametrize("runs", ["work", "codex-a"])
+def test_a_restart_onto_a_kimi_model_is_refused_before_the_agent_is_stopped(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    codex_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    runs: str,
+) -> None:
+    """An agent on an Anthropic or a Codex account: it was stopped first, and its replacement
+    refused then."""
+    on = _home(monkeypatch)[runs]
+    tmux.draws_box = tmux.box_at_once = True
+    agent = fleet_service.spawn(project, "coder", worktree=False, account=str(on.slot)).agent
+    before, typed = len(tmux.spawned), list(tmux.typed)
+
+    with pytest.raises(FleetError) as refused:
+        fleet_service.restart(project, agent.label, model=KIMI_MODEL)
+
+    said = str(refused.value)
+    assert said.startswith(f"cannot restart {agent.label!r}: slot {on.slot} is not a Kimi "), said
+    assert said.endswith(" — nothing was stopped"), said
+    assert len(tmux.spawned) == before and tmux.killed == [] and tmux.typed == typed
+    with store_session() as store:
+        assert [row.id for row in store.live_fleet_agents()] == [agent.id]
+
+
 @pytest.mark.parametrize("rung", ["flag", "codex account", "project default"])
 def test_a_kimi_model_never_runs_on_codex_whichever_rung_names_it(
     tmux: FakeTmux,  # noqa: F811

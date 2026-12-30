@@ -11,6 +11,8 @@ config dir of its own, a throwaway tmux server, no account, network or model spe
 - ``fleet pause`` and ``fleet resume``: the agent exits through its own ``/exit`` (its
   ``SessionEnd``), and comes back under its label resuming the same conversation.
 - ``fleet restart`` of a running agent: the same, one agent.
+- one model for every agent (UM1): an agent that waits is restarted onto ``opus`` with its
+  conversation, and what that name means is what its Claude Code then asks for.
 - ``fleet stop`` and ``fleet reap``: the agent exits, its row ends ``stopped``, and nothing
   live is left.
 """
@@ -20,6 +22,7 @@ from __future__ import annotations
 import json
 import shlex
 import time
+from itertools import pairwise
 from typing import Any
 
 import pytest
@@ -27,9 +30,9 @@ from typer.testing import CliRunner, Result
 
 from aisquare.cli.app import app
 from aisquare.core import agents
-from aisquare.core.agent_adapters import claude_screen, get_adapter
+from aisquare.core.agent_adapters import claude_modes, claude_screen, get_adapter
 from aisquare.core.store import store_session
-from aisquare.services import fleet, team
+from aisquare.services import fleet, one_model, settings, team
 from tests.test_claude_native import (  # noqa: F401 - `native` and `native_options` are fixtures
     AGENT,
     Native,
@@ -353,6 +356,91 @@ def test_real_claude_code_is_told_a_word_wider_than_its_input_box(
     told = asq_json(native, "fleet", "tell", row.label, told_text)
     assert told["typed"] == "yes", told
     assert told_text in native.heard("/notes.md now").said
+
+
+def _mode(native: Native, pane: str) -> str | None:  # noqa: F811
+    return claude_modes.mode_showing(native.rows(pane))
+
+
+def _cycled(native: Native, pane: str) -> str | None:  # noqa: F811
+    """The mode after one more shift+tab."""
+    native.srv.send_keys(pane, "BTab")
+    time.sleep(0.5)
+    return _mode(native, pane)
+
+
+def _started_on(native: Native, pane: str) -> dict[str, str]:  # noqa: F811
+    """The options that the pane's Claude Code was started with, by its command line. A window's
+    row is written before rlx's launch in it has become the agent's own process."""
+
+    def words() -> list[str] | None:
+        try:
+            return native.agent_argv(pane)
+        except AssertionError:
+            return None
+
+    found = native.until(words, 30, "its process", pane)
+    return dict(pairwise(found))
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-4-5", "claude-sonnet-4-6"])
+@options()
+def test_real_claude_code_that_waits_is_switched_to_the_latest_opus_with_its_conversation(
+    native: Native,  # noqa: F811
+    model: str,
+) -> None:
+    """One model for every agent (UM1). Which Opus ``opus`` is, the Claude Code that starts
+    says: rlx passes the name, and reads the version off what the agent then runs.
+
+    Its start line asks for the permission mode that its first one asked for. What Claude Code
+    makes of ``auto`` is the model's, not rlx's: Sonnet 4.5 has none and shows ``manual`` in its
+    place, Sonnet 4.6 and Opus show it (measured, 2.1.358)."""
+    first = native.spawn(prompt="before the switch", model=model).agent
+    assert native.heard("before the switch").model == model
+    native.until(lambda: native.state(first.session_id) == "waiting", 30, "idle", first.pane_id)
+    asked = _started_on(native, first.pane_id or "")
+    settings.set_one_model(AGENT, on=True, model="opus", effort="high")
+    [row] = one_model.read_rows([AGENT])
+    assert row.line == "1 agent switches when its turn ends."
+    assert one_model.switch_ready() == 0, "a click can still be undone"
+
+    # A person puts it in plan mode, which no restart brings back: it is left alone until they
+    # take it out again. What it is in then, it was started in.
+    pane = first.pane_id or ""
+    began = _mode(native, pane)
+    native.until(lambda: _cycled(native, pane) == "plan", 30, "plan mode", pane)
+
+    def put_off() -> Any:
+        assert one_model.switch_ready() == 0
+        with store_session() as store:
+            return one_model._agent(store, first).put_off
+
+    native.until(put_off, 30, "left alone in plan mode", pane)
+    assert [row.id for row in native.listed()] == [first.id]
+    native.until(lambda: _cycled(native, pane) == began, 30, "its own mode again", pane)
+
+    def switched() -> Any:
+        one_model.switch_ready()  # else its own idle notice's worker was first
+        running = [row for row in native.listed() if row.label == first.label]  # none, between
+        return next((row for row in running if row.id != first.id), None)
+
+    back = native.until(switched, 90, "the switch", first.pane_id)
+    assert back.session_id == first.session_id
+    given = _started_on(native, back.pane_id or "")
+    assert (given["--model"], given["--effort"]) == ("opus", "high"), given
+    assert given["--permission-mode"] == asked["--permission-mode"] == "auto"
+    native.until(lambda: _mode(native, back.pane_id or "") == "auto", 30, "its mode", back.pane_id)
+    turn = native.heard("the one model chosen for every agent")
+    assert turn.model.startswith("claude-opus-"), turn.model
+    assert "before the switch" in turn.everything, "the same conversation"
+    native.until(lambda: native.state(back.session_id) == "waiting", 30, "idle", back.pane_id)
+
+    def said() -> bool:
+        [now] = one_model.read_rows([AGENT])
+        return now.line.startswith("1 agent runs Opus ") and "at high effort" in now.line
+
+    native.until(said, 30, "the line under the tick", back.pane_id)
+    assert one_model.switch_ready() == 0, "once"
 
 
 @options()

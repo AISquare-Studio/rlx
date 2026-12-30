@@ -41,7 +41,7 @@ from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgent, ProjectInfo, TeamSession
-from aisquare.services import fleet, remote_actions, team
+from aisquare.services import fleet, one_model, remote_actions, settings, team
 from aisquare.services.agent_events import _TURN_ENDED
 from aisquare.services.remote_server import RequestError
 from tests import kimi_hook_tap
@@ -1087,4 +1087,63 @@ def test_a_reviewer_on_its_defaults_runs_unattended_on_k31_pro_and_writes_no_fil
             60,
             "its SessionEnd",
             pane,
+        )
+
+
+def test_a_kimi_agent_that_waits_is_switched_to_the_one_model_with_its_conversation(
+    stub: Stub, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One model for every agent (UM1): rlx offers the models of the home's own settings, and
+    Kimi Code resumes a session on another of them (``--model`` beside ``-S``)."""
+    other = "kimi-code/k3.2-flash"
+    with kimi_kit(stub, monkeypatch) as kit:
+        config = kit.home / "config.toml"
+        listed = "".join(
+            f'\n[models."{name}"]\nprovider = "native-fixture"\nmodel = "{model}"\n'
+            f'display_name = "{shown}"\nmax_context_size = 262144\n'
+            'capabilities = ["image_in", "thinking"]\n'
+            for name, model, shown in (
+                (kimi.DEFAULT_MODEL, "k3.1-pro", "K3.1 Pro"),
+                (other, "k3.2-flash", "K3.2 Flash"),
+            )
+        )
+        config.write_text(config.read_text(encoding="utf-8") + listed, encoding="utf-8")
+        models = _adapter().model_list
+        offered = {offer.name: offer.label for offer in models.offers([kit.home])}
+        assert offered[other] == "K3.2 Flash" and kimi.DEFAULT_MODEL in offered
+
+        task, _ = team.add_task("native fixture task: say hello", role="coder")
+        first = fleet.spawn(kit.project, "coder", agent=AGENT, task_id=task.id).agent
+        pane = first.pane_id
+        kit.until(lambda: kit.row(first.label).first_prompt == "acked", 120, "kickoff", pane)
+        sid = kit.until(lambda: kit.row(first.label).session_id, 120, "its session id", pane)
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the kickoff", pane)
+        assert {turn.model for turn in kit.turns()} == {"k3.1-pro"}
+
+        settings.set_one_model(AGENT, on=True, model=other, effort=None)
+        one_model.read_rows([AGENT])
+        before = len(kit.turns())
+
+        def switched() -> FleetAgent | None:
+            one_model.switch_ready()
+            with store_session() as store:  # none runs, between its stop and its start
+                running = [row for row in store.live_fleet_agents() if row.label == first.label]
+            return next((row for row in running if row.id != first.id), None)
+
+        back = kit.until(switched, 60, "the switch", pane)
+        assert back.session_id == sid
+        kit.until(lambda: len(kit.turns()) > before, 120, "its first turn after", back.pane_id)
+        turn = kit.turns()[-1]
+        assert turn.model == "k3.2-flash"
+        assert task.title in turn.everything, "the same conversation"
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after it", back.pane_id)
+        said = [row.line for row in one_model.read_rows([AGENT]) if row.agent == AGENT]
+        assert said and said[0].startswith("1 agent runs "), said
+        assert one_model.switch_ready() == 0, "once: its journal says that it runs the choice"
+        fleet.stop(kit.project, back.label)
+        kit.until(
+            lambda: (s := kit.session(sid)) is not None and s.ended_at is not None,
+            60,
+            "its SessionEnd",
+            back.pane_id,
         )

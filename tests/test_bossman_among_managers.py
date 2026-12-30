@@ -17,6 +17,7 @@ from aisquare.cli.ui.managers import running_of
 from aisquare.cli.ui.sidebar import AgentSelected
 from aisquare.cli.ui.views.bossman import BossmanView
 from aisquare.core import personas
+from aisquare.core.harness import role_cycle
 from aisquare.core.store import SCHEMA_VERSION, SqliteStore, _migrate, _run_step, store_session
 from aisquare.models import BOSSMAN, FleetAgent, TeamEvent
 from aisquare.services import bossman, managers, remote_actions
@@ -533,6 +534,28 @@ def test_the_line_has_room_for_what_is_asked_beside_it(
     assert code == 0, said
     [line] = [one for one in _heard(pair.docs, pair, "a wake").splitlines() if says in one]
     assert f"{says} A person tells you to wrap up" in line and "team show" in line
+
+
+def test_a_condition_of_an_earlier_turn_is_passed_on_with_quote_as_well(
+    pair: Pair, boss: FleetAgent
+) -> None:
+    """Bossman asked back, and a later message answers it: rlx hands on that one alone, and
+    Bossman's instructions say what it does with the one before."""
+    cycle = "\n".join(role_cycle(BOSSMAN, "abcd1234", fleet=lambda verb: f"rlx fleet {verb}"))
+    assert (
+        'A condition your person said in an earlier message, as a "not before Tuesday", is not '
+        "handed on with a later one: pass it on with `--quote` as well, and first."
+    ) in cycle
+    _submits(boss, FIRST)
+    _stops(boss)
+    _submits(boss, "Yes, the docs manager.")
+    code, said = _as(pair, BOSSMAN, "fleet", "tell", "docs", "--quote", "not before the tests pass")
+    assert code == 0, said
+    [told] = _typed(pair, "docs")
+    assert FIRST in told and "Your person, through bossman (" in told, "with when they said it"
+    code, said = _as(pair, BOSSMAN, "fleet", "wrap-up", "docs")
+    assert code == 0, said
+    assert not any(EARLIER in event.text or FIRST in event.text for event in _posted(pair, "docs"))
 
 
 def test_a_message_that_comes_between_is_handed_on_twice_and_not_never(

@@ -891,8 +891,9 @@ def _carry_snapshot_ignore(data: dict[str, Any]) -> None:
 def _model_settings(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], str]]:
     """Every place a parsed config file names a model, as ``(where, table, key)``: a role's
     ``[fleet.roles.<role>]`` ``extra_args`` and each list of its ``agent_args``, a
-    ``[team.profiles.<role>]`` ``args``, and an ``[agents.models.<agent>]`` ``model``, its
-    roles' too. An argument list is ``table[key]``, as a model is; only what is there."""
+    ``[team.profiles.<role>]`` ``args``, an ``[agents.models.<agent>]`` ``model``, its roles'
+    too, and an ``[agents.one_model.<agent>]`` one. An argument list is ``table[key]``, as a
+    model is; only what is there."""
 
     def tables(parent: Any, *keys: str) -> Iterator[tuple[str, dict[str, Any]]]:
         found = parent
@@ -914,6 +915,8 @@ def _model_settings(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any],
         yield f"agents.models.{agent}.model", table, "model"
         for role, seat in tables(table, "roles"):
             yield f"agents.models.{agent}.roles.{role}.model", seat, "model"
+    for agent, table in tables(data, "agents", "one_model"):
+        yield f"agents.one_model.{agent}.model", table, "model"
 
 
 def _current_value(value: Any) -> Any:
@@ -1163,10 +1166,25 @@ class AgentModelSettings(AgentModelDefault):
     roles: dict[str, AgentModelDefault] = Field(default_factory=dict)
 
 
+class OneModelSettings(AgentModelDefault):
+    """One model and effort for every agent of one kind (``[agents.one_model.<agent>]``, UM1),
+    the tick on the Accounts page: ``on``, every fleet agent of it runs ``model`` at ``effort``
+    in every project, managers and the captain included (``services.one_model``); off, each role
+    uses its own. ``model`` is a name the agent's list offers (``AgentAdapter.model_list``) or
+    any other it takes, ``None`` the one that list starts on; ``effort`` ``None`` is the
+    model's default."""
+
+    on: bool = False
+
+
 class AgentSettings(BaseModel):
+    """``models`` are each agent's own model and effort, by role too; ``one_model`` the one
+    choice for every agent of a kind, over them while it is on."""
+
     mcp: bool = False
     default: str | None = None
     models: dict[str, AgentModelSettings] = Field(default_factory=dict)
+    one_model: dict[str, OneModelSettings] = Field(default_factory=dict)
 
 
 class WatchSource(BaseModel):
@@ -2615,10 +2633,10 @@ def reset_config(path: Path | None = None, *, by_an_agent: bool = False) -> Path
     the next ``rlx init`` would add back an item they had turned off (the manager's decision
     on #33). And ``[experimental] remote`` once decided, for the same reason: undecided again,
     a home where Remote was set up would read as on, an off undone behind the person's back
-    (#46). And, ``by_an_agent``, ``[power_saver]`` and what the person calls their roles (``[ui]
-    names``, NT1) as the file holds them: a reset run from a fleet agent's environment leaves the
-    owner's switch, limits and names alone, as ``rlx power-saver`` and ``config set`` refuse them
-    there (PS1). The new file holds those and ``config_version`` alone.
+    (#46). And, ``by_an_agent``, what is the person's alone, as the file holds it: a reset run
+    from a fleet agent's environment leaves ``[power_saver]`` (PS1), ``[agents.one_model]`` (UM1)
+    and what the person calls their roles (``[ui] names``, NT1) alone, as ``rlx power-saver`` and
+    ``config set`` refuse them there. The new file holds those and ``config_version`` alone.
     """
     target = path or paths.config_path()
     written = Path(os.path.realpath(target))
@@ -2654,12 +2672,13 @@ class _KeptExperimental(BaseModel):
 class _KeptByAReset(BaseModel):
     """What a reset leaves in ``config.toml``: its version, ``[service]``,
     ``[experimental] remote`` and, from an agent's environment, ``[power_saver]`` and
-    :data:`OWNERS_NAMES`, each only when the file held it."""
+    ``[agents.one_model]`` and :data:`OWNERS_NAMES`, each only when the file held it."""
 
     config_version: int = CONFIG_VERSION
     service: ServiceSettings | None = None
     experimental: _KeptExperimental | None = None
     power_saver: dict[str, Any] | None = None
+    agents: dict[str, Any] | None = None
     ui: dict[str, Any] | None = None
 
 
@@ -2673,14 +2692,15 @@ def _kept_by_a_reset(written: Path, *, by_an_agent: bool = False) -> _KeptByARes
     ``start_at_login`` and its ``[experimental] remote``, when it holds them, read from its
     text when the file does not parse (:func:`salvaged_start_at_login`,
     :func:`salvaged_remote`): the reset rlx recommends for a broken file must not lose an off
-    (tester of #33, round 2). ``by_an_agent``, its ``[power_saver]`` table and its
-    :data:`OWNERS_NAMES` as it holds them, when it parses (one that does not reads as power saver
-    off, and plain names, already). ``None`` when it holds none of them."""
+    (tester of #33, round 2). ``by_an_agent``, its ``[power_saver]`` and ``[agents.one_model]``
+    tables and its :data:`OWNERS_NAMES` as it holds them, when it parses (one that does not reads
+    as both off, and plain names, already). ``None`` when it holds none of them."""
     try:
         raw = despite_windows_contention(written.read_bytes)
     except OSError:
         return None
     saver: dict[str, Any] | None = None
+    one_model: dict[str, Any] | None = None
     names: dict[str, Any] = {}
     try:
         data = _parse_toml(raw)
@@ -2692,15 +2712,21 @@ def _kept_by_a_reset(written: Path, *, by_an_agent: bool = False) -> _KeptByARes
         table = data.get("power_saver")
         if by_an_agent and isinstance(table, dict) and table:
             saver = table
+        agents = data.get("agents")
+        shared = agents.get("one_model") if isinstance(agents, dict) else None
+        if by_an_agent and isinstance(shared, dict) and shared:
+            one_model = {"one_model": shared}
         shown = data.get("ui")
         if by_an_agent and isinstance(shown, dict):
             names = {key: shown[key] for key in OWNERS_NAMES if key in shown}
-    if login is None and remote is None and saver is None and not names:
+    kept = (login, remote, saver, one_model, names or None)
+    if all(one is None for one in kept):
         return None
     return _KeptByAReset(
         service=None if login is None else ServiceSettings(start_at_login=login),
         experimental=None if remote is None else _KeptExperimental(remote=remote),
         power_saver=saver,
+        agents=one_model,
         ui=names or None,
     )
 

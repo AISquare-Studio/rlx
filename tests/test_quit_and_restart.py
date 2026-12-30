@@ -945,7 +945,7 @@ def test_no_action_on_many_runs_beside_the_stop_of_every_agent(
     with store_session() as store:
         assert [row.model_dump() for row in store.live_fleet_agents()] == before
     assert tmux.typed == typed
-    with fleet_service._beside_no_quit():
+    with fleet_service.beside_no_quit():
         if sys.platform != "win32":  # no shared lock there, nor any agent to stop
             with pytest.raises(quit_choices.AlreadyWorking):
                 quit_choices.stop_agents()

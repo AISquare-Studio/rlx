@@ -577,34 +577,49 @@ def _redate_team_meta(connection: sqlite3.Connection) -> None:
         )
 
 
-#: The triggers v52 makes, by the table each is on, ``IF NOT EXISTS``: whose a new agent or
-#: task is, where its writer named no manager and the project has several (MM1).
-#:
-#: An agent: that of the row whose session it goes on with (a restart, a switch, a resume),
-#: else that of the manager or agent that started it, else that of the newest row of its label.
-#: A manager's is itself. A task: that of the manager or agent that added it; a person's is on
-#: the project board. One added by an agent nothing says the manager of stays nobody's.
-_OWNER_TRIGGERS = {
-    "fleet_agent": """
-CREATE TRIGGER IF NOT EXISTS fleet_agent_manager AFTER INSERT ON fleet_agent
+def _newest_with(row: str, column: str, value: str) -> str:
+    """SQL: the manager of the newest other agent of ``row``'s project whose ``column`` is
+    ``row``'s ``value``."""
+    return f"""(SELECT its.manager FROM fleet_agent AS its
+        WHERE its.project_id = {row}.project_id AND its.id <> {row}.id
+        AND its.manager IS NOT NULL AND its.{column} = {row}.{value}
+        ORDER BY its.created_at DESC LIMIT 1)"""
+
+
+def _by_short_id(row: str) -> str:
+    """SQL: the manager that ``row``'s ``spawned_by`` means as the start of a session id, which
+    is what an agent is told to go by and what rlx up to 0.10.6 wrote as given. NULL where the
+    sessions of the project that start so are not all one manager's: it could mean another's."""
+    return f"""(SELECT CASE WHEN COUNT(*) = COUNT(most) AND MIN(least) = MAX(most)
+            THEN MAX(most) END
+        FROM (SELECT MIN(its.manager) AS least, MAX(its.manager) AS most FROM fleet_agent AS its
+            WHERE its.project_id = {row}.project_id AND its.id <> {row}.id
+            AND substr(its.session_id, 1, length({row}.spawned_by)) = {row}.spawned_by
+            GROUP BY its.session_id))"""
+
+
+#: Whose a new agent is, where its writer named no manager and the project has several (MM1):
+#: that of the row whose session it goes on with (a restart, a switch, a resume), else that of
+#: the manager or agent that started it, by its session's id or the start of it, else that of the
+#: newest row of its label. A manager's is itself. v55 makes it (:func:`_own_by_short_ids`).
+_AGENT_OWNER_TRIGGER = f"""
+CREATE TRIGGER IF NOT EXISTS fleet_agent_owner AFTER INSERT ON fleet_agent
 WHEN NEW.manager IS NULL AND (SELECT COUNT(*) FROM manager_board
     WHERE project_id = NEW.project_id AND closed_at IS NULL) > 1
 BEGIN
  UPDATE fleet_agent SET manager = COALESCE(
-    (SELECT manager FROM fleet_agent WHERE project_id = NEW.project_id AND id <> NEW.id
-        AND manager IS NOT NULL AND session_id = NEW.session_id
-        ORDER BY created_at DESC LIMIT 1),
+    {_newest_with("NEW", "session_id", "session_id")},
     CASE WHEN NEW.role = 'manager' THEN NEW.label END,
-    (SELECT manager FROM fleet_agent WHERE project_id = NEW.project_id AND id <> NEW.id
-        AND manager IS NOT NULL AND session_id = NEW.spawned_by
-        ORDER BY created_at DESC LIMIT 1),
-    (SELECT manager FROM fleet_agent WHERE project_id = NEW.project_id AND id <> NEW.id
-        AND manager IS NOT NULL AND label = NEW.label
-        ORDER BY created_at DESC LIMIT 1))
+    {_newest_with("NEW", "session_id", "spawned_by")},
+    {_by_short_id("NEW")},
+    {_newest_with("NEW", "label", "label")})
  WHERE id = NEW.id;
 END;
-""",
-    "team_task": """
+"""
+
+#: Whose a new task is, likewise: that of the manager or agent that added it; a person's is on
+#: the project board. One added by an agent nothing says the manager of stays nobody's.
+_TASK_OWNER_TRIGGER = """
 CREATE TRIGGER IF NOT EXISTS team_task_manager AFTER INSERT ON team_task
 WHEN NEW.manager IS NULL AND (SELECT COUNT(*) FROM manager_board
     WHERE board_id = NEW.project_id AND closed_at IS NULL) > 1
@@ -617,21 +632,20 @@ BEGIN
     ELSE '@project' END
  WHERE id = NEW.id;
 END;
-""",
-}
+"""
 
 
 def _own_new_rows(connection: sqlite3.Connection) -> None:
-    """v51 → v52 (MM1): :data:`_OWNER_TRIGGERS`, each where its table is, as
-    :func:`_date_team_meta_writes` makes its own."""
-    for table, trigger in _OWNER_TRIGGERS.items():
-        if _has_table(connection, table):
-            for statement in _statements(trigger):
-                connection.execute(statement)
+    """v51 → v52 (MM1): :data:`_TASK_OWNER_TRIGGER` where its table is, as
+    :func:`_date_team_meta_writes` makes its own. A store in use got v52 on 2026-12-24 with one
+    for the agents too, ``fleet_agent_manager``: v55 has taken its place."""
+    if _has_table(connection, "team_task"):
+        for statement in _statements(_TASK_OWNER_TRIGGER):
+            connection.execute(statement)
 
 
 #: Bossman talks to every manager and is nobody's agent (BM1), whoever writes its row and
-#: whatever :data:`_OWNER_TRIGGERS` found in it: what gives it a manager is undone at once.
+#: whatever :data:`_AGENT_OWNER_TRIGGER` found in it: what gives it a manager is undone at once.
 _BOSSMAN_TRIGGER = f"""
 CREATE TRIGGER IF NOT EXISTS fleet_agent_bossman AFTER UPDATE OF manager ON fleet_agent
 WHEN NEW.role = '{BOSSMAN}' AND NEW.manager IS NOT NULL
@@ -652,6 +666,34 @@ def _bossman_is_nobodys(connection: sqlite3.Connection) -> None:
         )
 
 
+def _own_by_short_ids(connection: sqlite3.Connection) -> None:
+    """v54 → v55 (MM2): :data:`_AGENT_OWNER_TRIGGER` in the place of ``fleet_agent_manager``,
+    which knew whole ids alone, and each agent that one left with nobody given to its manager:
+    the one whose session it goes on with, else the one that started it. Again until none is
+    found, as such an agent may have started others. An agent of a manager whose board is closed
+    stays with nobody, as it was left. A name of its own, so that a store which another line
+    stamped v55 is seen to lack it (:func:`_steps_missing`)."""
+    if not _has_table(connection, "fleet_agent"):
+        return
+    connection.execute("DROP TRIGGER IF EXISTS fleet_agent_manager")
+    for statement in _statements(_AGENT_OWNER_TRIGGER):
+        connection.execute(statement)
+    whose = f"""COALESCE(
+    {_newest_with("fleet_agent", "session_id", "session_id")},
+    {_newest_with("fleet_agent", "session_id", "spawned_by")},
+    {_by_short_id("fleet_agent")})"""
+    given = 1
+    while given:
+        given = connection.execute(
+            f"UPDATE fleet_agent SET manager = {whose} WHERE manager IS NULL "
+            "AND role NOT IN ('manager', ?) AND (SELECT COUNT(*) FROM manager_board AS open "
+            "WHERE open.project_id = fleet_agent.project_id AND open.closed_at IS NULL) > 1 "
+            f"AND {whose} IN (SELECT open.name FROM manager_board AS open "
+            "WHERE open.project_id = fleet_agent.project_id AND open.closed_at IS NULL)",
+            (BOSSMAN,),
+        ).rowcount
+
+
 _PREPARE: dict[int, Callable[[sqlite3.Connection], None]] = {
     11: _retire_v1_metric_table,
     12: _converge_v11_fork,
@@ -661,6 +703,7 @@ _PREPARE: dict[int, Callable[[sqlite3.Connection], None]] = {
     45: _redate_team_meta,
     51: _own_new_rows,
     53: _bossman_is_nobodys,
+    54: _own_by_short_ids,
 }
 
 
@@ -1623,12 +1666,13 @@ CREATE INDEX IF NOT EXISTS memory_use_fact ON memory_use (fact, at);
 # v52: several managers in one project (MM1): whose a task, an agent and an event is
 # (``manager``, NULL while the project has one), and a row per manager once it has had two.
 # The older releases that open this store after it (0.10.6 and before read a newer one) write
-# rows that name no manager, so two triggers (:data:`_OWNER_TRIGGERS`, made in
-# :data:`_PREPARE` where their tables are) say whose a new agent and a new task are. They do
-# nothing in a project with one open manager board, or none. An event from such a release keeps
-# NULL, which every manager reads.
+# rows that name no manager, so two triggers (:data:`_AGENT_OWNER_TRIGGER`, v55's, and
+# :data:`_TASK_OWNER_TRIGGER`, made in :data:`_PREPARE` where their tables are) say whose a new
+# agent and a new task are. They do nothing in a project with one open manager board, or none.
+# An event from such a release keeps NULL, which every manager reads.
 # A store in use has had this step since 2026-12-24, so it is as good as released: what comes
-# later goes in a step of its own (tests/test_managers.py holds it to the text it ran with).
+# later goes in a step of its own (tests/test_managers.py holds what a store ends up with to the
+# text it ran with).
 _SCHEMA_V52 = """
 CREATE TABLE IF NOT EXISTS manager_board (
     project_id     TEXT NOT NULL,
@@ -1654,6 +1698,10 @@ _SCHEMA_V53 = ""
 # otherwise put right, both where the table is (:func:`_bossman_is_nobodys`). A step of its own,
 # as v52 stays as it ran.
 _SCHEMA_V54 = ""
+# v55: an agent whose starter is written by the start of its session's id is its manager's too
+# (:func:`_own_by_short_ids`): a trigger in the place of v52's, and the agents that one left with
+# nobody.
+_SCHEMA_V55 = ""
 # Ordered migrations; index i upgrades the db from user_version i to i+1.
 _MIGRATIONS = (
     _SCHEMA_V1,
@@ -1710,6 +1758,7 @@ _MIGRATIONS = (
     _SCHEMA_V52,
     _SCHEMA_V53,
     _SCHEMA_V54,
+    _SCHEMA_V55,
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 
@@ -1816,7 +1865,7 @@ _PRODUCTS: dict[int, _Products] = {
     49: _Products(columns=(("usage_session", "agent", "TEXT"),)),
     50: _Products(("memory_use", "memory_use_fact")),
     51: _Products(
-        ("manager_board", "fleet_agent_manager", "team_task_manager"),
+        ("manager_board", "team_task_manager"),
         (
             ("team_task", "manager", "TEXT"),
             ("team_event", "manager", "TEXT"),
@@ -1831,6 +1880,7 @@ _PRODUCTS: dict[int, _Products] = {
         )
     ),
     53: _Products(("fleet_agent_bossman",)),
+    54: _Products(("fleet_agent_owner",)),
 }
 
 _PROJECT_COLUMNS = (
@@ -2403,6 +2453,7 @@ class ContextStore(Protocol):
     def mark_fleet_agent_paused(
         self, agent_id: str, *, over_a_stop: bool = False
     ) -> FleetAgent | None: ...
+    def end_fleet_agent_again(self, agent_id: str) -> FleetAgent | None: ...
     def forget_fleet_agent_server_start(self, agent_id: str, started: datetime) -> bool: ...
     def record_fleet_agent_branch(self, agent_id: str, branch: str | None) -> None: ...
     # The Claude account registry (v15, #145): the arrangement of the slots.
@@ -7939,6 +7990,17 @@ class SqliteStore:
         self._conn.commit()
         return self.get_fleet_agent(agent_id) if cursor.rowcount == 1 else None
 
+    def end_fleet_agent_again(self, agent_id: str) -> FleetAgent | None:
+        """Move an ENDED row's end to now: one that a restart stopped and was cut off, found so
+        late that no list of what just ended shows it (``services.fleet.never_came_back``).
+        ``None`` for a live row, or none."""
+        cursor = self._conn.execute(
+            "UPDATE fleet_agent SET ended_at = ? WHERE id = ? AND ended_at IS NOT NULL",
+            (_now_iso(), agent_id),
+        )
+        self._conn.commit()
+        return self.get_fleet_agent(agent_id) if cursor.rowcount == 1 else None
+
     def forget_fleet_agent_server_start(self, agent_id: str, started: datetime) -> bool:
         """Clear a LIVE row's recorded server start while it is still ``started``; whether it did.
 
@@ -8500,12 +8562,17 @@ def _just_past(prefix: str) -> str:
     return prefix[:-1] + chr(ord(prefix[-1]) + 1)
 
 
-_FLEET_LABEL_MOVES: tuple[str, ...] = ("before-limit:", "before-limit-warned:", "fleet-launched:")
+_FLEET_LABEL_MOVES: tuple[str, ...] = (
+    "before-limit:",
+    "before-limit-warned:",
+    "fleet-launched:",
+    "one-model-agent:",
+)
 """The ``ui_state`` keys kept per fleet label as ``<prefix><project id>:<label>``: the turn
 end that last started a before-limit move, the crossing a ``warn`` has named
-(``services.hooks``), and the row's model record (``services.model_memory``, #16). They are
-the agent's, so a relabel moves them to its new label
-(:meth:`SqliteStore.relabel_fleet_agent`)."""
+(``services.hooks``), the row's model record (``services.model_memory``, #16), and what the one
+model for every agent keeps of it (``services.one_model``, UM1). They are the agent's, so a
+relabel moves them to its new label (:meth:`SqliteStore.relabel_fleet_agent`)."""
 
 RETIRED_LABEL = "~"
 """Before a label, an ENDED row whose label a relabel gave another agent

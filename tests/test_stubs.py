@@ -123,6 +123,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("hook", "hand-over"),
     ("hook", "auto-stop"),
     ("hook", "wrap-up"),
+    ("hook", "one-model"),
     ("project", "group", "parent"),
     ("project", "group", "route"),
     ("project", "group", "cap"),

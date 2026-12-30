@@ -66,3 +66,17 @@ rlx config unset ui.manager_line      # back to the default
 
 A value rlx does not know draws the thin line. A project with one manager has no line, whatever the
 setting says.
+
+## Going back to an older rlx
+
+rlx 0.10.6 and older know one manager a project. Those that run stay in the list, still answer you,
+and the agents they start there are theirs when you update again. Two things are different until
+then:
+
+- **Do not restart a manager there.** It is stopped, and its start is refused, as the project
+  "already has a manager".
+- *Quit rlx and stop agents…* brings back one manager of each project, not the others.
+
+Nothing is lost: every manager, its board, its tasks and its agents are kept. When you update again,
+the managers that did not come back start by themselves. One you restarted is under *needs you*,
+with *Start again*.
