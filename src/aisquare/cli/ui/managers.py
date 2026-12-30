@@ -35,6 +35,7 @@ __all__ = [
     "manager_id_of",
     "not_up",
     "now_words",
+    "only_removes",
     "over_words",
     "running_of",
     "seat_of",
@@ -116,6 +117,14 @@ class Place(NamedTuple):
 def manager_id_of(agent: FleetAgent) -> str | None:
     """Whose agent it is (a manager's own row names itself); ``None`` where nothing says."""
     return agent.manager
+
+
+def only_removes(status: FleetAgentStatus) -> bool:
+    """Whether the plain stop of ``status``'s row is one of several managers that has ended: it
+    takes the row off the list, and its button says so (:data:`REMOVE`)."""
+    agent = status.agent
+    ended = status.state in ("exited", "lost")
+    return ended and agent.is_manager and manager_id_of(agent) is not None
 
 
 def running_of(rows: Iterable[FleetAgentStatus], name: str) -> int:

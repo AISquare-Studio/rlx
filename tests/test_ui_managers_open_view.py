@@ -25,6 +25,7 @@ from textual.widgets import (
     DataTable,
     Footer,
     Input,
+    OptionList,
     RadioButton,
     Select,
     Static,
@@ -32,6 +33,7 @@ from textual.widgets import (
 )
 from textual.widgets._footer import FooterKey
 
+from aisquare.cli.ui.agent_menu import AgentMenu
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.board import BoardPanel, TeamBlock, ended_words
 from aisquare.cli.ui.manager_dialogs import (
@@ -2443,6 +2445,96 @@ def test_one_that_ended_with_no_agent_left_is_removed_from_its_line(
         assert "s Start again  m Board" in manager_lines(app)["docs"][1]
 
     run(go, size=size)
+
+
+def _entries(app: FleetApp) -> list[str]:
+    menu = app.screen
+    assert isinstance(menu, AgentMenu), type(menu).__name__
+    options = menu.query_one(OptionList)
+    return [str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
+
+
+async def _row_menu(pilot: Pilot[None], label: str) -> list[str]:
+    """The entries of the menu on ``label``'s row, opened by the right button."""
+    app = fleet_app(pilot)
+    await pilot.click(row_of(app, label), button=3)
+    await until(pilot, lambda: isinstance(app.screen, AgentMenu))
+    await settle(app)
+    return _entries(app)
+
+
+@pytest.mark.parametrize("how", ["not restarted", "crashed"])
+@pytest.mark.parametrize("size", [(160, 48), (80, 24)])
+def test_the_menu_of_its_row_says_remove_as_the_question_it_opens_does(
+    script: Rows,  # noqa: F811
+    stops: list[tuple[str, Any]],
+    how: str,
+    size: tuple[int, int],
+) -> None:
+    row = ended_row(how)
+    script[PID] = [row, *(each for each in two() if each.agent.manager == "api")]
+    in_store(script[PID])
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = await frame(pilot)
+        entries = await _row_menu(pilot, "docs")
+        assert "■ Remove" in entries and not any("Stop" in entry for entry in entries), entries
+        options = app.screen.query_one(OptionList)
+        options.highlighted = entries.index("■ Remove")
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, StopAgentScreen))
+        await pilot.pause()
+        assert str(app.screen.query_one("#stop-confirm", Button).label) == "Remove"
+        assert stops == [], "it asks first"
+        await pilot.click("#stop-confirm")
+        await until(pilot, lambda: bool(stops) and not isinstance(app.screen, StopAgentScreen))
+        assert stops == [("docs", row.agent.id)]
+
+    run(go, size=size)
+
+
+def test_the_menu_says_stop_wherever_something_is_left_to_stop(
+    script: Rows,  # noqa: F811
+) -> None:
+    """One that has ended while an agent of its runs is asked about as *Stop now*; one that
+    runs, one that is paused and an agent that has exited are stopped as ever."""
+    seen: dict[str, list[str]] = {}
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        others = [each for each in two() if each.agent.label not in ("docs", "coder-routes")]
+        exited = owned("coder-routes", "coder", "api", "exited", minute=2)
+        for name, row in (
+            ("ended, an agent runs on", ended_row("crashed")),
+            ("running", two()[0]),
+            ("paused", owned("docs", "manager", "docs", "paused")),
+        ):
+            script[PID] = [row, exited, *others]
+            in_store(script[PID])
+            await frame(pilot)
+            seen[name] = await _row_menu(pilot, "docs")
+            await pilot.press("escape")
+            await settle(app)
+        seen["an exited agent"] = await _row_menu(pilot, "coder-routes")
+
+    run(go)
+    assert len(seen) == 4
+    for name, entries in seen.items():
+        assert "■ Stop" in entries and "■ Remove" not in entries, (name, entries)
+
+
+def test_the_menu_of_a_manager_that_never_had_another_beside_it_says_stop_once_it_has_exited(
+    script: Rows,  # noqa: F811
+) -> None:
+    script[PID] = [owned("manager", "manager", None, "exited")]
+    seen: list[str] = []
+
+    async def go(pilot: Pilot[None]) -> None:
+        await frame(pilot)
+        seen.extend(await _row_menu(pilot, "manager"))
+
+    run(go, seats=())
+    assert "■ Stop" in seen and "■ Remove" not in seen
 
 
 @pytest.mark.parametrize("whose", ["an agent", "a manager that never had another beside it"])

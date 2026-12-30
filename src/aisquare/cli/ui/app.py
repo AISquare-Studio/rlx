@@ -108,6 +108,7 @@ from aisquare.cli.ui.managers import (
     ManagerSeat,
     grouped,
     not_up,
+    only_removes,
     running_of,
     seat_of,
     seats_of,
@@ -4953,7 +4954,14 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
                 from_menu(self, status, choice, menu.offer)
 
-        menu = AgentMenu(status, event.anchor, pausable=pausable(status), rename_refusal=refusal)
+        menu = AgentMenu(
+            status,
+            event.anchor,
+            pausable=pausable(status),
+            rename_refusal=refusal,
+            # With an agent of its running, Stop asks about those (``_ask_how_to_stop``).
+            removes=only_removes(status) and not self._own_running(status),
+        )
         self.push_screen(menu, chosen)
 
     def _rename_from_menu(self, agent_id: str) -> None:
