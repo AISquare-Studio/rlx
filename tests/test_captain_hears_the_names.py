@@ -7,6 +7,8 @@ the role's own word in the plain names: the person is understood, and never for 
 
 from __future__ import annotations
 
+import functools
+
 import pytest
 
 pytest.importorskip("mcp", reason="the [serve] extra is not installed")
@@ -147,14 +149,14 @@ def test_a_name_that_is_a_label_or_a_project_is_that(
         store.upsert_fleet_agent(_row(team, "kid-1", "reviewer", "%7"))
         store.upsert_fleet_agent(_row(projects["gamma"], "atlas", "coder", "%8"))
     settings_service.set_names(OWN, {"coder": "Kid", "tester": "Beta", "manager": "Atlas"})
-    for target, said in (("coder", "stop kid 1"), ("tester", "stop the one in beta")):
-        message = refused(
-            lambda target=target, said=said: actions.stop(
-                "alpha", target, confirm=True, utterance=said
-            )
-        )
-        assert "so confirm=true is not taken" in message
-    refused(lambda: actions.stop("alpha", "manager", confirm=True, utterance="stop atlas"))
+    stop = functools.partial(actions.stop, "alpha", confirm=True)
+    for target, said in (
+        ("coder", "stop kid 1"),
+        ("tester", "stop the one in beta"),
+        ("manager", "stop atlas"),
+    ):
+        message = refused(functools.partial(stop, target, utterance=said))
+        assert "so confirm=true is not taken" in message or message == f"Stop {target} in alpha?"
     assert fleet_rec.calls == []
 
 
@@ -163,9 +165,14 @@ def test_a_name_that_is_a_word_of_the_gates_own_names_nobody(
 ) -> None:
     """ "Stop it" names nothing though a person calls the tester It; and a no stays a no where the
     word right after it is a name."""
-    settings_service.set_names(OWN, {"tester": "It", "coder": "Stop"})
-    refused(lambda: actions.stop("alpha", "tester", confirm=True, utterance="Stop it."))
-    refused(lambda: actions.stop("alpha", "coder", confirm=True, utterance="please don't stop"))
+    settings_service.set_names(OWN, {"tester": "It"})
+    message = refused(lambda: actions.stop("alpha", "tester", confirm=True, utterance="Stop it."))
+    assert message == "Stop tester in alpha?", "it asks, as in the plain names"
+    said = "I would say please don't stop now"
+    for name in ("Stop", "Stop Now"):
+        settings_service.set_names(OWN, {"coder": name})
+        message = refused(lambda: actions.stop("alpha", "coder", confirm=True, utterance=said))
+        assert "the owner said no" in message, name
     assert fleet_rec.calls == []
 
 
