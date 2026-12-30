@@ -179,7 +179,7 @@ def session_dir(
                     FleetAgent(
                         id=f"agt_{uuid.uuid4().hex[:26]}",
                         project_id=BOARD,
-                        label="reviewer-ended",
+                        label=f"reviewer-ended-{name[:8]}",  # an agent of its own
                         role="reviewer",
                         pane_id="%8",
                         session_id=name,

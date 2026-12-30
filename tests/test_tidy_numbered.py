@@ -13,7 +13,10 @@ for word. Here is what only a number brings.
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import sys
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -22,9 +25,9 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import cachedir, claude_accounts
+from aisquare.core import cachedir, claude_accounts, orchestrator
 from aisquare.core.store import FLEET_HELD, store_session
-from aisquare.models import ProjectInfo, TeamEvent
+from aisquare.models import FleetAgent, ProjectInfo, TeamEvent
 from aisquare.services import fleet as fleet_service
 from aisquare.services import tidy
 from tests import test_tidy as by_id
@@ -188,6 +191,131 @@ def test_a_live_paused_or_resting_agents_folder_is_kept(
     assert planned(tmp_path).items == []
 
 
+# --- its agent, which may go on ----------------------------------------------------------------
+
+
+def _agent(project: ProjectInfo, session: str, began: timedelta, **how: Any) -> FleetAgent:
+    """A row of coder-7, made ``began`` ago; with ``ended``, stopped that long ago."""
+    ended = how.pop("ended", None)
+    now = datetime.now(UTC)
+    if ended is not None:
+        how |= {"ended_at": now - ended, "ended_by": how.get("ended_by", "stopped")}
+    how.setdefault("label", "coder-7")
+    return row(project, session, role="coder", created_at=now - began, **how)
+
+
+def _left(folder: Path, agent: FleetAgent) -> None:
+    """``agent`` ran ``folder``'s session, and left it by a ``/clear`` or a hand-over."""
+    with store_session() as store:
+        store.set_meta(f"{FLEET_HELD}{_session(folder)}", agent.id)
+
+
+def _before_a_clear(ago: timedelta = OLD) -> Path:
+    return _over(ago, fleet_row=False)
+
+
+@pytest.mark.parametrize("state", ["live", "paused", "resting"])
+@pytest.mark.parametrize("how", ["resumed", "resumed after another clear", "afresh"])
+def test_the_folder_from_before_a_clear_stays_while_its_agent_goes_on(
+    tmp_path: Path, project: ProjectInfo, how: str, state: str
+) -> None:
+    """The tie to the folder stays on the row that was there; a restart makes a new one."""
+    folder = _before_a_clear()
+    now = datetime.now(UTC)
+    over: dict[str, Any] = {"ended_at": now - OLD, "ended_by": "stopped", "paused_at": now - OLD}
+    goes_on = {} if state == "live" else over
+    second = str(uuid.uuid4())
+    first = _agent(project, second, OLD + DAY, ended=6 * DAY + 12 * HOUR)
+    _left(folder, first)
+    assert set(rules(planned(tmp_path))) == {_cache(folder)}, "over, and not for 7 days"
+    if how == "resumed":
+        _agent(project, second, 6 * DAY, label="coder-8", **goes_on)
+    elif how == "afresh":
+        _agent(project, str(uuid.uuid4()), 6 * DAY, **goes_on)
+    else:
+        between = _agent(project, str(uuid.uuid4()), 6 * DAY, label="coder-8", ended=5 * DAY)
+        with store_session() as store:
+            store.set_meta(f"{FLEET_HELD}{second}", between.id)
+        assert between.session_id is not None
+        _agent(project, between.session_id, 5 * DAY, label="coder-9", **goes_on)
+    assert planned(tmp_path).items == []
+
+
+def test_another_agents_going_on_keeps_nothing(tmp_path: Path, project: ProjectInfo) -> None:
+    """Nor one that had the label before it, nor its namesake in another project."""
+    folder = _before_a_clear()
+    first = _agent(project, str(uuid.uuid4()), OLD + DAY, ended=OLD)
+    _left(folder, first)
+    _agent(project, str(uuid.uuid4()), 6 * DAY, label="coder-8")
+    with store_session() as store:
+        other = store.onboard_project(ProjectInfo(id="prj_other", root=tmp_path / "other"))
+    _agent(other, str(uuid.uuid4()), 6 * DAY)
+    _agent(project, str(uuid.uuid4()), OLD + 2 * DAY)
+    assert set(rules(planned(tmp_path))) == {folder}
+
+
+def test_a_day_counts_from_the_agents_end_where_a_clear_came_before(
+    tmp_path: Path, project: ProjectInfo
+) -> None:
+    folder = _before_a_clear()
+    agent = _agent(project, str(uuid.uuid4()), OLD + DAY, ended=HOUR)
+    _left(folder, agent)
+    made = planned(tmp_path)
+    assert made.items == [], "Restart is offered for it"
+    assert _cache(folder).is_dir()
+
+
+@pytest.mark.parametrize("killed", [HOUR, 2 * DAY])
+def test_a_day_counts_from_the_agents_end_where_team_prune_came_before(
+    tmp_path: Path, project: ProjectInfo, killed: timedelta
+) -> None:
+    """Idle, its session ended by ``team prune`` 8 days ago, and killed by a reboot since."""
+    folder = _before_a_clear()
+    _agent(project, _session(folder), OLD + DAY, ended=killed, ended_by="died")
+    made = planned(tmp_path)
+    if killed == HOUR:
+        assert made.items == []
+    else:
+        assert rules(made) == {_cache(folder): tidy.SESSION_CACHE}, "not whole: not 7 days over"
+
+
+def test_an_agent_whose_end_nobody_told_is_taken_to_go_on(
+    tmp_path: Path, project: ProjectInfo
+) -> None:
+    folder = _before_a_clear()
+    second = str(uuid.uuid4())
+    _left(folder, _agent(project, second, OLD + DAY, ended=OLD))
+    _agent(project, second, 6 * DAY, ended=5 * DAY, ended_by=None)
+    assert planned(tmp_path).items == []
+
+
+@pytest.mark.parametrize("what", ["goes on", "ended again"])
+def test_an_agent_that_came_back_after_the_plan_keeps_its_folder(
+    tmp_path: Path, project: ProjectInfo, what: str
+) -> None:
+    folder = _before_a_clear()
+    second = str(uuid.uuid4())
+    _left(folder, _agent(project, second, OLD + DAY, ended=2 * DAY))
+    made = planned(tmp_path)
+    assert set(rules(made)) == {_cache(folder)}
+    _agent(project, second, HOUR, **({} if what == "goes on" else {"ended": HOUR / 2}))
+    report = tidy.apply(made)
+    assert _cache(folder).is_dir() and not report.freed and not report.failed
+    [(_item, why)] = report.not_freed
+    assert ("no longer ended" if what == "goes on" else "can still be restarted") in why
+
+
+def test_a_link_in_place_of_the_scratch_root_is_not_followed(tmp_path: Path) -> None:
+    folder = _over()
+    assert set(rules(planned(tmp_path))) == {folder}
+    root = folder.parent
+    elsewhere = tmp_path / "elsewhere"
+    shutil.move(root, elsewhere)
+    root.symlink_to(elsewhere, target_is_directory=True)
+    made = planned(tmp_path)
+    assert made.items == [] and not made.whose
+
+
 # --- the first pass lists, and frees none -----------------------------------------------------
 
 
@@ -200,6 +328,10 @@ def passes(monkeypatch: pytest.MonkeyPatch) -> None:
 def _lines() -> list[TeamEvent]:
     with store_session() as store:
         return [e for e in store.events_since(BOARD, 0, limit=100) if "tidy" in (e.text or "")]
+
+
+def _said() -> list[str]:
+    return [str(e.text) for e in _lines() if "scratch folders" in (e.text or "")]
 
 
 @pytest.mark.usefixtures("passes")
@@ -215,7 +347,7 @@ def test_the_first_pass_lists_what_would_go_and_why_and_frees_it_a_day_later(
     assert first is not None and first.freed == {tidy.SESSION_DIR: 1} and not old.exists()
     assert folder.is_dir() and _cache(recent).is_dir(), "listed, not freed"
     said = tidy.first_list_path().read_text(encoding="utf-8")
-    assert "reviewer-ended, over since " in said
+    assert re.search(r"reviewer-ended-\w{8}, over since ", said)
     assert tidy.LISTED_WHY[tidy.SESSION_DIR] in said and tidy.LISTED_WHY[tidy.SESSION_CACHE] in said
     assert folder.parts[-1] in said and recent.parts[-1] in said
     [line] = [e for e in _lines() if "scratch folders" in (e.text or "")]
@@ -233,19 +365,81 @@ def test_the_first_pass_lists_what_would_go_and_why_and_frees_it_a_day_later(
 
 
 @pytest.mark.usefixtures("passes")
-def test_nothing_is_freed_where_the_list_cannot_be_written(
+def test_what_cannot_be_listed_stays_and_every_other_rule_frees_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A full disk writes no list, and is where Tidy is needed most: the whole pass failed, so it
+    freed nothing by any rule (review of #1080)."""
+    folder = _over()
+    now = datetime.now(UTC)
+    tidy._write_stamp({})
+    with monkeypatch.context() as full:
+        full.setattr(tidy, "first_list_path", lambda: tidy.stamp_path() / "under" / "a-file")
+        for hours in (0, 30):
+            other = BY_ID(ended=OLD)
+            aged(other, OLD)
+            done = tidy.periodic_pass(now + hours * HOUR)
+            assert done is not None and done.freed == {tidy.SESSION_DIR: 1}, hours
+            assert folder.is_dir() and not other.exists()
+            stamp = tidy.read_stamp()
+            assert not stamp.get("failed") and "numbered_from" not in stamp and stamp["unlisted"]
+            assert tidy.disk_use(budget_s=30, now=now + hours * HOUR).would_free > 0, "said"
+    assert _said() == []
+    assert tidy.periodic_pass(now + 32 * HOUR) is not None and folder.is_dir()
+    assert tidy.first_list_path().is_file() and len(_said()) == 1, "the day begins once it is"
+
+
+@pytest.mark.usefixtures("passes")
+def test_a_first_pass_that_fails_after_its_list_says_it_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     folder = _over()
-    monkeypatch.setattr(tidy, "first_list_path", lambda: tidy.stamp_path() / "under" / "a-file")
     now = datetime.now(UTC)
-    tidy._write_stamp({})
-    with pytest.raises(OSError):
-        tidy.periodic_pass(now)
-    assert tidy.read_stamp().get("failed") and "numbered_from" not in tidy.read_stamp()
-    with pytest.raises(OSError):
-        tidy.periodic_pass(now + 30 * HOUR)
-    assert folder.is_dir()
+    with monkeypatch.context() as broken:
+        broken.setattr(tidy, "apply", lambda *a, **k: 1 / 0)
+        for hours in (0, 2, 4):
+            with pytest.raises(ZeroDivisionError):
+                tidy.periodic_pass(now + hours * HOUR)
+    assert len(_said()) == 1
+    assert tidy.periodic_pass(now + 23 * HOUR) is not None and folder.is_dir()
+    assert tidy.periodic_pass(now + 25 * HOUR) is not None and not folder.exists()
+
+
+@pytest.mark.usefixtures("passes")
+def test_the_day_begins_once_the_board_took_the_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = _over()
+    now = datetime.now(UTC)
+    with monkeypatch.context() as shut:
+        shut.setattr(tidy, "_say", lambda board, text: False)
+        assert tidy.periodic_pass(now) is not None and "numbered_from" not in tidy.read_stamp()
+    assert tidy.periodic_pass(now + 25 * HOUR) is not None and folder.is_dir(), "nobody was told"
+    assert len(_said()) == 1
+    assert tidy.periodic_pass(now + 50 * HOUR) is not None and not folder.exists()
+
+
+@pytest.mark.usefixtures("passes")
+def test_with_teams_off_there_is_no_board_to_wait_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = _over()
+    now = datetime.now(UTC)
+    monkeypatch.setattr(orchestrator, "team_enabled", lambda: False)
+    assert tidy.periodic_pass(now) is not None and "numbered_from" in tidy.read_stamp()
+    assert tidy.periodic_pass(now + 25 * HOUR) is not None and not folder.exists()
+
+
+@pytest.mark.usefixtures("passes")
+def test_the_doctor_says_what_the_list_says_until_it_is_freed() -> None:
+    """The pass had freed all it planned, so the row said that nothing would go, beside a list
+    of it (review of #1080)."""
+    folder = _over()
+    now = datetime.now(UTC)
+    whole = cachedir.allocated_bytes(folder)
+    assert tidy.disk_use(budget_s=30, now=now).would_free == whole
+    assert tidy.periodic_pass(now) is not None
+    for hours in (0.5, 1.5):
+        assert tidy.disk_use(budget_s=30, now=now + hours * HOUR).would_free == whole, hours
+    assert tidy.periodic_pass(now + 25 * HOUR) is not None and not folder.exists()
+    after = tidy.disk_use(budget_s=30, now=now + 25 * HOUR)
+    assert after.would_free == 0 and after.as_of is not None, "by the pass again"
 
 
 @pytest.mark.usefixtures("passes")
@@ -285,12 +479,13 @@ def test_a_persons_own_tidy_says_whose_each_is_and_frees_it_now(tmp_path: Path) 
     folder = _over()
     shown = CliRunner().invoke(app, ["tidy", "--dry-run"], env={"COLUMNS": "400"})
     assert shown.exit_code == 0, shown.output
-    assert folder.parts[-1] in shown.output and "reviewer-ended, over since" in shown.output
+    assert folder.parts[-1] in shown.output
+    assert re.search(r"reviewer-ended-\w{8}, over since", shown.output)
     assert folder.is_dir()
     told = json.loads(CliRunner().invoke(app, ["--json", "tidy", "--dry-run"]).stdout)
     assert any(found["path"].endswith(folder.parts[-1]) for found in told["paths"])
     [(where, whose)] = told["whose"].items()
-    assert where.endswith(folder.parts[-1]) and whose.startswith("reviewer-ended, over since")
+    assert where.endswith(folder.parts[-1]) and re.match(r"reviewer-ended-\w{8}, over since", whose)
     assert CliRunner().invoke(app, ["tidy"]).exit_code == 0 and not folder.exists()
 
 
@@ -363,5 +558,6 @@ def test_a_held_numbered_folder_is_named_by_its_agent(tmp_path: Path) -> None:
     made = planned(tmp_path)
     began = tidy._Began(None, False, None, None, None, ((folder.resolve(), 10**9),))
     [held] = tidy._held(made, tidy.Report(), began)
-    assert held.name == "reviewer-ended's session temp" and held.project == BOARD
-    assert "live sessions' work" not in held.why and "reviewer-ended ended" in held.why
+    label = f"reviewer-ended-{_session(folder)[:8]}"
+    assert held.name == f"{label}'s session temp" and held.project == BOARD
+    assert "live sessions' work" not in held.why and f"{label} ended" in held.why

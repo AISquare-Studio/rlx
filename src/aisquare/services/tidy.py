@@ -28,7 +28,8 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    Claude slot (``claude-<uid>/<project>/<session id>/``; slot 1 and Codex have none of rlx's).
    A session is ENDED on CURRENT positive evidence alone: its board row's ``ended_at``, set and
    not cleared by a resume; every row naming it ended (``fleet-held:`` ids included) and none
-   made after; no live or paused row working in its directory; no running process naming it;
+   made after; no live or paused row working in its directory, or carrying on the agent that
+   ran it (:func:`_carried_on`); no running process naming it;
    and nothing of it moved for :data:`ENDED_IDLE`. Then its caches go: ``CACHEDIR.TAG``
    folders strictly inside it, holding no repository at any depth, in no tag-at-a-root, and
    tracking nothing in a checkout around them. Each LINKED worktree in it (hub #4443,
@@ -46,8 +47,8 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    Claude Code now names a session's scratch folder by a number instead
    (``claude-<uid>/s/<number>/``, DK1). It is judged by the same rules under the one session
    the number follows from (:func:`_numbers`), and by three that keep more: nothing of it goes
-   before that session has been over for :data:`RESUMABLE`; a process that names the folder
-   keeps it; and the first periodic pass that would free any frees none, and lists them
+   before that session and its agent have been over for :data:`RESUMABLE`; a process that names
+   the folder keeps it; and the first periodic pass that would free any frees none, and lists them
    (:func:`_announce_numbered`). A number that follows from no session, or from two, is never
    judged.
 3. **Idle live coders' build output**: a live coder whose board session has waited
@@ -106,6 +107,7 @@ one that no longer holds skipped and said so, never swapped for another.
 from __future__ import annotations
 
 import contextlib
+import functools
 import getpass
 import json
 import os
@@ -513,12 +515,12 @@ def plan(*, now: datetime | None = None, size_kept: bool = True, into: Plan | No
     return result
 
 
-def _every_row(store: ContextStore) -> list[FleetAgent]:
-    return [
+def _every_row(store: ContextStore) -> _Rows:
+    return _Rows(
         row
         for project in store.list_projects(all=True, include_forgotten=True)
         for row in store.fleet_agents(project.id)
-    ]
+    )
 
 
 def apply(made: Plan, *, down_to: tuple[int, int] | None = None) -> Report:
@@ -783,11 +785,14 @@ class _Liveness:
 
     held: bool
     """A live or paused row names it (its own id, or one it held before a ``/clear``:
-    ``fleet-held:``), or works in its directory (review of #58, M-c)."""
+    ``fleet-held:``), carries on the agent that did (:func:`_carried_on`), or works in its
+    directory (review of #58, M-c)."""
     ended_at: datetime | None
     """CURRENT positive evidence it ended (review of #58, M1 and M-a): its board row's
     ``ended_at``, set and not cleared by a resume, every row naming it ended, and none made
-    after it ended (a resume names it again). ``None``: not ended, whatever its idleness."""
+    after it ended (a resume names it again). ``None``: not ended, whatever its idleness. When
+    its agent ended, where that was later (review of #1080): a ``/clear`` ends a session days
+    before its agent, and so does ``team prune``, and a restart takes the agent up again."""
     running: bool | None
     """A running process names it; ``None`` when the processes could not be read."""
     wrote: datetime | None
@@ -796,10 +801,30 @@ class _Liveness:
     """The board its own row is on, which what tidy frees of it counts to (#59)."""
 
 
-def _naming(store: ContextStore, session_id: str, every: list[FleetAgent]) -> list[FleetAgent]:
+class _Rows(list[FleetAgent]):
+    """Every project's fleet rows (:func:`_every_row`), by what ties them to each other. Read
+    once, never changed."""
+
+    @functools.cached_property
+    def by_session(self) -> dict[str, list[FleetAgent]]:
+        found: dict[str, list[FleetAgent]] = {}
+        for row in self:
+            if row.session_id is not None:
+                found.setdefault(row.session_id, []).append(row)
+        return found
+
+    @functools.cached_property
+    def by_label(self) -> dict[tuple[str, str], list[FleetAgent]]:
+        found: dict[tuple[str, str], list[FleetAgent]] = {}
+        for row in self:
+            found.setdefault((row.project_id, row.label), []).append(row)
+        return found
+
+
+def _naming(store: ContextStore, session_id: str, every: _Rows) -> list[FleetAgent]:
     """The rows naming ``session_id``: its own, and the row it was before a ``/clear`` or a
     hand-over moved that row to another session (``store.FLEET_HELD``)."""
-    rows = [row for row in every if row.session_id == session_id]
+    rows = list(every.by_session.get(session_id, ()))
     known = {row.id for row in rows}
     # Read by its id too, whatever project lists it: a purged project's rows are listed by none.
     found = store.fleet_agent_for_session(session_id)
@@ -816,6 +841,34 @@ def _naming(store: ContextStore, session_id: str, every: list[FleetAgent]) -> li
     return rows
 
 
+def _carried_on(store: ContextStore, named: list[FleetAgent], every: _Rows) -> list[FleetAgent]:
+    """The rows that carry on the agent of ``named``, the rows naming a session (review of
+    #1080): what it left its folder to may still be used by. A restart or an account's move that
+    resumes makes a new row on the session the last one was on, wherever a ``/clear`` had taken
+    that since. One that starts afresh may leave no tie but the label, which a new agent may have
+    been given too: which it is cannot be told, so it counts. The first that is live or paused is
+    all there is to know."""
+    found = {row.id: row for row in named}
+    pending, asked = list(named), set[str]()
+    while pending:
+        row = pending.pop()
+        more = [
+            later
+            for later in every.by_label.get((row.project_id, row.label), ())
+            if later.created_at >= row.created_at
+        ]
+        if not _held_by(more) and row.session_id is not None and row.session_id not in asked:
+            asked.add(row.session_id)
+            more += _naming(store, row.session_id, every)
+        for each in more:
+            if each.id not in found:
+                if _held_by([each]):
+                    return [each]
+                found[each.id] = each
+                pending.append(each)
+    return [row for row in found.values() if row not in named]
+
+
 class _HeldUnread(Exception):
     """A ``fleet-held:`` row that cannot be read: it HOLDS its session (review of #58)."""
 
@@ -824,11 +877,12 @@ def _liveness(
     store: ContextStore,
     session_id: str,
     directory: Path,
-    every: list[FleetAgent],
+    every: _Rows,
     commands: list[str] | None,
 ) -> _Liveness:
     try:
         rows = _naming(store, session_id, every)
+        carried = _carried_on(store, rows, every)
     except _HeldUnread:
         return _Liveness(held=True, ended_at=None, running=None, wrote=None)
     inside = _real(directory)
@@ -854,15 +908,16 @@ def _liveness(
                 row.ended_at is not None and row.ended_by in EXPLICIT_ENDS and row.created_at <= end
                 for row in rows
             )
+            and all(row.ended_by in EXPLICIT_ENDS for row in carried)
         ):
-            ended_at = end
+            ended_at = max(end, *(row.ended_at for row in (*rows, *carried) if row.ended_at))
     known = [moment for moment in wrote if moment is not None]
     running = _named_running(session_id, commands)
     if running is False and _is_numbered(directory):
         # The old name had the id in it, so a program run out of the folder named the session.
         running = _named_running(f"{directory.parent.name}/{directory.name}", commands)
     return _Liveness(
-        held=_held_by(rows) or working_there,
+        held=_held_by([*rows, *carried]) or working_there,
         ended_at=ended_at,
         running=running,
         wrote=max(known) if known else None,
@@ -872,7 +927,7 @@ def _liveness(
 
 def _session_trees(
     store: ContextStore,
-    every: list[FleetAgent],
+    every: _Rows,
     commands: list[str] | None,
     at: datetime,
     result: Plan,
@@ -922,7 +977,9 @@ def _numbered_dirs(root: Path, numbers: Mapping[str, str]) -> list[Path]:
         for slot in _subdirs(root)
         for user in _subdirs(slot)
         if user.name.startswith("claude-")
-        for path in _subdirs(user / claude_accounts.SCRATCH)
+        for scratch in _subdirs(user)
+        if scratch.name == claude_accounts.SCRATCH
+        for path in _subdirs(scratch)
         if path.name in numbers
     ]
 
@@ -963,7 +1020,7 @@ def _numbered_trees(commands: list[str] | None, at: datetime, result: Plan) -> N
             if not any(found.why == PROCESSES_UNREAD for found in result.kept):
                 result.kept.append(Kept(SESSION_DIR, root, PROCESSES_UNREAD))
             return
-        every = _every_row(store) if folders else []
+        every = _every_row(store) if folders else _Rows()
         if how is not None:
             here = set(folders)
             how.looked = {path: seen for path, seen in how.looked.items() if path in here}
@@ -994,9 +1051,7 @@ def _numbered_trees(commands: list[str] | None, at: datetime, result: Plan) -> N
                 how.looked[directory] = _Looked(at, tuple(found.kept))
 
 
-def _whose(
-    store: ContextStore, session_id: str, every: list[FleetAgent], ended_at: datetime
-) -> str:
+def _whose(store: ContextStore, session_id: str, every: _Rows, ended_at: datetime) -> str:
     row, _project = _session_of(store, session_id, every)
     name = row.label if row is not None else f"session {session_id[:8]}"
     return f"{name}, over since {ended_at.astimezone():%d %b %H:%M}"
@@ -1018,8 +1073,11 @@ def _announce_numbered(at: datetime, made: Plan) -> str | None:
     """Write what the first pass would free of numbered folders (:attr:`Plan.listed`) to
     :func:`first_list_path`, largest first, each with its size, whose it is and the rule, and
     say it once: one plain note on the board most of it counts to, which wakes no one. Returns
-    when freeing begins, for the stamp; ``None`` where there was nothing to list. A list that
+    when freeing begins, for the stamp; ``None`` where there was nothing to list, or where the
+    board did not take the line: the next pass lists again, as nobody was told. A list that
     cannot be written raises: nothing is freed that was not listed."""
+    from aisquare.core import orchestrator
+
     if not made.listed:
         return None
     begins = at + ANNOUNCED
@@ -1043,13 +1101,15 @@ def _announce_numbered(at: datetime, made: Plan) -> str | None:
     for item in made.listed:
         if item.board is not None:
             boards[item.board] = boards.get(item.board, 0) + item.bytes
-    if boards:
-        _say(
+    if boards and orchestrator.team_enabled():
+        told = _say(
             max(sorted(boards), key=lambda board: boards[board]),
             f"tidy now knows the scratch folders of Claude Code sessions that are over. From {when}"
             f" on it frees {total} of them by itself. The list, with why each may go: "
             f"{paths.shown(file)}",
         )
+        if not told:
+            return None
     return begins.isoformat(timespec="seconds")
 
 
@@ -1467,6 +1527,8 @@ def _guarded(
             return "skipped: the session is no longer ended"
         if alive.wrote is not None and now - alive.wrote < (RESUMABLE if numbered else ENDED_IDLE):
             return "skipped: the session is no longer ended"
+        if numbered and now - alive.ended_at < RESUMABLE:
+            return "skipped: its agent can still be restarted"
         return run()
 
     return checked
@@ -2140,9 +2202,13 @@ def periodic_pass(
                     made = plan(now=at, size_kept=False)
             finally:
                 _NUMBERED.reset(token)
-            begins = _announce_numbered(at, made)
+            unlisted = None
+            try:
+                begins = _announce_numbered(at, made)
+            except OSError as exc:  # a full disk: none of them goes, and the rest does (#1080)
+                begins, unlisted = None, f"{type(exc).__name__}: {exc}"
             if begins is not None:
-                kept["numbered_from"] = stamp["numbered_from"] = begins
+                failed["numbered_from"] = stamp["numbered_from"] = begins
             began = _begin(at, made.roots, stamp)  # OA6: under the lock, one walk at a time
             if began.over:
                 _pytest_runs(at, made, dict(began.sizes))  # A7: only while over the limit
@@ -2168,6 +2234,7 @@ def periodic_pass(
                     **_totals(report),
                     **said,
                     **{key: stamp[key] for key in ("numbered_from",) if key in stamp},
+                    **({"unlisted": unlisted} if unlisted is not None else {}),
                     "not_freed_paths": failing,
                     **({"early": True} if early else {}),
                 }
@@ -2467,7 +2534,8 @@ def fresh_pass(at: datetime) -> _Fresh | None:
     pass frees nothing, :data:`DELETES`), or the stamp is stale, failed or torn, or its pass
     left anything (reviewer #4085, MINOR 2): what it left may be what its re-check declined (an
     agent back, a repository there now), which tidy would not free, so a dry run says what it
-    would."""
+    would. Nor one from before numbered folders are freed (:func:`_listing_stage`): it planned
+    none of what it listed, or could not list (DK1)."""
     if not DELETES:
         return None
     every = _settings().every_minutes
@@ -2478,6 +2546,9 @@ def fresh_pass(at: datetime) -> _Fresh | None:
     if last is None or stamp.get("failed") or last > at:
         return None
     if at - last >= timedelta(minutes=2 * every):
+        return None
+    begins = _last_pass_at(stamp, "numbered_from")
+    if stamp.get("unlisted") or (begins is not None and last < begins):
         return None
     freed, left = stamp.get("freed_bytes"), stamp.get("not_freed")
     if type(freed) is not int or type(left) is not int or left:
@@ -3214,7 +3285,7 @@ def _a_session_folder(entry: Path, accounts: Path | None) -> bool:
 
 
 def _session_of(
-    store: ContextStore, session_id: str, every: list[FleetAgent]
+    store: ContextStore, session_id: str, every: _Rows
 ) -> tuple[FleetAgent | None, str | None]:
     """The fleet row whose session's temp folder is named ``session_id``: the rows naming it
     (its own, and the one it was before a ``/clear``, :func:`_naming`), a live one first, then
