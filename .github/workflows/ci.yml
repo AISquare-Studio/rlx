@@ -40,10 +40,10 @@ permissions:
 #            ran on every leg, and mypy checks python_version 3.11 whatever runs it.
 #   test     each leg's suite in shards: pytest-split (`--splits N --group k`) splits
 #            it by the per-test times in .test_durations (CI's own, from the
-#            shards' notes), and each shard runs on every core (`-n auto`). 4 shards
-#            per Linux leg, 10 on Windows, where the suite takes about three times as
-#            long (61 minutes of test time on 4 cores, against 19 on Linux, run
-#            40226083784). The two ambient legs are folded in
+#            shards' notes), and each shard runs on every core (`-n auto`). 8 shards
+#            for py3.12, whose coverage makes the suite take about 1.6 times as long, 5
+#            for each other Linux leg and 10 on Windows ("HOW MANY SHARDS" below). The
+#            two ambient legs are folded in
 #            (owner decision): py3.11 runs in the proxy-down ambient and py3.13 in
 #            proxy-up, sharded and parallel like the rest, so the full matrix runs
 #            the suite 5 times rather than 7.
@@ -83,6 +83,17 @@ permissions:
 # slower than its tests' last run took 16.2 (run 40240227553); at 10, the slowest
 # Windows shard ran 12.1 (run 40246673512).
 #
+# HOW MANY SHARDS (2026-12-30). Until 0.10.6 every Linux leg had 4. Its suite, 38-40k
+# tests, then took a py3.12 shard 27-45 minutes, and one was cut at its limit of 50, 98%
+# through (runs 52736502973, 52740260048, 52742866627 and 52747280751); the other Linux
+# legs' took 16-31 of their 35. With every test of 0.10.7 in, by those runs' own times:
+#   py3.12   4 shards: the slowest usually 39 minutes, 51 on a slow runner
+#            6: 27 and 35    8: 20 and 27
+#   others   4 shards: 24-27 and 31-35    5: 19-21 and 25-27
+# A slow runner is the slowest of the 63 that finished, 1.3 times its tests' mean. So the
+# suite can grow by about a quarter before a slow one takes 35 minutes. Add shards then:
+# the limit is for a shard that hangs.
+#
 # Every job has a timeout of about twice its usual time, so a hung shard fails in
 # minutes, not at GitHub's six hours. Installs are uv's, not pip's, compiled as
 # pip compiles them: 3-5 s against 13 on Linux and 26-38 against 50 on Windows
@@ -90,7 +101,7 @@ permissions:
 #
 # LEAN CI FOR A TRAIN'S SUB-PRS (owner decision 2026-10-23). A pull request into
 # rc/** — one workstream of a release train — runs lint, the py3.12 leg (captain
-# on, no ambient) in its 4 shards, the shard check, the Linux package job and
+# on, no ambient) in its 8 shards, the shard check, the Linux package job and
 # ci-ok. Shared runners give about 21 concurrent jobs, and ten-job runs of
 # 45-minute legs per sub-PR queued for hours. Everything else keeps the FULL
 # matrix: a push to rc/** or main (every sub-PR's merge, so the full matrix runs on
@@ -188,14 +199,15 @@ jobs:
     # shard lands 15-30% off its leg's mean whatever the split (#47). Linux gets 25, as
     # Windows has. The coverage leg had 35 until 0.10.4, whose suite takes 22-32 minutes a
     # green py3.12 shard, and 35 cut shard 2/4 99% through, twice (runs 48817457855 and
-    # 48847733638): it gets 50.
+    # 48847733638): it gets 50. 0.10.7 has more shards instead ("HOW MANY SHARDS" above).
     # The others get 35: py3.13-ambient-proxy-up reached 24.2 of 25 minutes on rc, and 25 cut it 3 times.
     timeout-minutes: ${{ matrix.leg == 'py3.12' && 50 || 35 }}
     strategy:
       fail-fast: false
       # Each leg's suite as `shards` jobs: `leg` x `shard`, each leg's settings added
-      # by `include`, and Windows' shards past 4 as entries of their own (an `include`
-      # entry extends a leg x shard combination only, never one another entry added).
+      # by `include`, and the shards past 5 of py3.12 and of Windows as entries of their
+      # own (an `include` entry extends a leg x shard combination only, never one another
+      # entry added).
       #
       # Full: ubuntu on 3.11-3.13, plus two legs. The suite runs with the experimental
       # captain ON (tests/conftest.py's autouse captain_on), so every leg tests the
@@ -210,16 +222,18 @@ jobs:
       # Lean (a sub-PR into rc/**): ubuntu, py3.12, captain on, no ambient.
       matrix: >-
         ${{ fromJSON((github.event_name == 'pull_request' && startsWith(github.base_ref, 'rc/'))
-        && '{"leg": ["py3.12"], "shard": [1, 2, 3, 4],
-        "include": [{"leg": "py3.12", "os": "ubuntu-latest", "python": "3.12", "captain": "on", "ambient": "none", "shards": 4}]}'
+        && '{"leg": ["py3.12"], "shard": [1, 2, 3, 4, 5, 6, 7, 8],
+        "include": [{"leg": "py3.12", "os": "ubuntu-latest", "python": "3.12", "captain": "on", "ambient": "none", "shards": 8}]}'
         || '{"leg": ["py3.11-ambient-proxy-down", "py3.12", "py3.13-ambient-proxy-up", "py3.12-captain-off", "windows-py3.12"],
-        "shard": [1, 2, 3, 4],
-        "include": [{"leg": "py3.11-ambient-proxy-down", "os": "ubuntu-latest", "python": "3.11", "captain": "on", "ambient": "proxy-down", "shards": 4},
-        {"leg": "py3.12", "os": "ubuntu-latest", "python": "3.12", "captain": "on", "ambient": "none", "shards": 4},
-        {"leg": "py3.13-ambient-proxy-up", "os": "ubuntu-latest", "python": "3.13", "captain": "on", "ambient": "proxy-up", "shards": 4},
-        {"leg": "py3.12-captain-off", "os": "ubuntu-latest", "python": "3.12", "captain": "off", "ambient": "none", "shards": 4},
+        "shard": [1, 2, 3, 4, 5],
+        "include": [{"leg": "py3.11-ambient-proxy-down", "os": "ubuntu-latest", "python": "3.11", "captain": "on", "ambient": "proxy-down", "shards": 5},
+        {"leg": "py3.12", "os": "ubuntu-latest", "python": "3.12", "captain": "on", "ambient": "none", "shards": 8},
+        {"leg": "py3.13-ambient-proxy-up", "os": "ubuntu-latest", "python": "3.13", "captain": "on", "ambient": "proxy-up", "shards": 5},
+        {"leg": "py3.12-captain-off", "os": "ubuntu-latest", "python": "3.12", "captain": "off", "ambient": "none", "shards": 5},
         {"leg": "windows-py3.12", "os": "windows-latest", "python": "3.12", "captain": "on", "ambient": "none", "shards": 10},
-        {"leg": "windows-py3.12", "shard": 5, "os": "windows-latest", "python": "3.12", "captain": "on", "ambient": "none", "shards": 10},
+        {"leg": "py3.12", "shard": 6, "os": "ubuntu-latest", "python": "3.12", "captain": "on", "ambient": "none", "shards": 8},
+        {"leg": "py3.12", "shard": 7, "os": "ubuntu-latest", "python": "3.12", "captain": "on", "ambient": "none", "shards": 8},
+        {"leg": "py3.12", "shard": 8, "os": "ubuntu-latest", "python": "3.12", "captain": "on", "ambient": "none", "shards": 8},
         {"leg": "windows-py3.12", "shard": 6, "os": "windows-latest", "python": "3.12", "captain": "on", "ambient": "none", "shards": 10},
         {"leg": "windows-py3.12", "shard": 7, "os": "windows-latest", "python": "3.12", "captain": "on", "ambient": "none", "shards": 10},
         {"leg": "windows-py3.12", "shard": 8, "os": "windows-latest", "python": "3.12", "captain": "on", "ambient": "none", "shards": 10},
@@ -577,7 +591,7 @@ jobs:
         run: python3 -m tests.shards check "$RUNNER_TEMP/shards"
 
   coverage:
-    # The py3.12 leg's four shards measured line and branch coverage (`--cov`); this
+    # The py3.12 leg's eight shards measured line and branch coverage (`--cov`); this
     # combines them, puts per-module figures for core/agent_adapters and the shared seam
     # in the run's summary, and fails when Claude Code's adapter (claude_*.py) or a seam
     # module reads under its floor (tests/coverage_floors.py).
@@ -601,7 +615,7 @@ jobs:
           path: ${{ runner.temp }}/shards
           merge-multiple: true
       - name: Report the figures and hold the floors
-        run: python -m tests.coverage_floors "$RUNNER_TEMP/shards/py3.12" --shards 4
+        run: python -m tests.coverage_floors "$RUNNER_TEMP/shards/py3.12" --shards 8
 
   codex:
     # Each release the Codex beta holds (tests/run_codex_native.py's CODEX_VERSIONS): the
