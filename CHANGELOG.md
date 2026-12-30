@@ -84,10 +84,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   because agents still use what is in them, the watcher counted them all again every few minutes,
   and that took up to a third of a CPU core all day. It still frees what it may every hour. But a
   count that took ten minutes is now taken again after about three hours, and files that Tidy has
-  read once are not read again until they change. So when the folders grow while they are over the
-  limit, the manager can be asked to make room up to about three hours later than before. The
-  watcher also asks tmux once a look, not once for each agent. What it finds, whom it wakes and
-  what it frees are as before.
+  read once are not read again until they change. It is taken sooner, once, when the folders first
+  go over the limit, when you set a lower one, or when enough room was made to bring them under.
+  So only when they grow while they are over the limit already does something come later: the
+  manager can be asked again up to about three hours later than before, and what may be freed by
+  then goes at the hourly pass, not within ten minutes. The watcher also asks tmux once a look, not
+  once for each agent. Whom it wakes, and what it never frees, are as before.
 
 ### For contributors
 

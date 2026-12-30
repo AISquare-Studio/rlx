@@ -223,7 +223,9 @@ def test_a_pass_counts_rlx_s_folders_in_full_and_keeps_the_count_in_its_stamp(
     assert isinstance(count["seconds"], float) and count["seconds"] >= 0
     assert count["free_bytes"] == stamp["free_bytes"] == 267 * GB
     assert stamp["limit_bytes"] == 25 * GB
-    assert tidy.last_count() == tidy.Count(counted.bytes, T0, count["seconds"], 267 * GB)
+    assert tidy.last_count() == tidy.Count(
+        counted.bytes, T0, count["seconds"], 267 * GB, limit=25 * GB
+    )
 
 
 def test_the_walk_is_skipped_while_the_last_count_holds(
