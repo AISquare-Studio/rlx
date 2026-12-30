@@ -28,6 +28,7 @@ again.
 An agent that rlx labelled itself has your name with its number. In Family `coder-1` is *Kid 1* and
 `tester-2` is *Baby 2*, and *Kid 1* is always `coder-1`, also when it is the only one. The first
 manager is *Big Sis*. An agent with a label of its own, such as `coder-cart`, keeps it.
+Where a long name does not fit, it is cut and its number stays: *Button Ma… 1*.
 
 The app says that name wherever it names the agent: on its row, in its header, on the board, under
 *Needs you* and in the line that says it has stopped. The question before a stop, a pause, a restart

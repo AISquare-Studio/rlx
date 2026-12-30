@@ -173,13 +173,19 @@ class BoardLine(Horizontal):
         yield Static(self._words(), id="board-whose")
         yield Button(TO_PROJECT_BOARD, id="to-project-board", compact=True)
 
+    def on_mount(self) -> None:
+        names.follow(self, self._say_whose)
+
     def show(self, seat: ManagerSeat, state: str) -> None:
         """Whose it is by now, and ``state``, how that manager is where it has ended."""
         said = (seat.name, state, seat.work)
         if said != self.said:
             self.said = said
             if self.is_mounted:  # else it is composed with them
-                self.query_one("#board-whose", Static).update(self._words())
+                self._say_whose()
+
+    def _say_whose(self) -> None:
+        self.query_one("#board-whose", Static).update(self._words())
 
     def _words(self) -> Text:
         name, state, work = self.said

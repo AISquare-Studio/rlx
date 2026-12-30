@@ -17,7 +17,10 @@ from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 from weakref import WeakMethod, ref
 
-from aisquare.core.role_names import RoleNames
+from rich.cells import cell_len
+from rich.text import Text
+
+from aisquare.core.role_names import RoleNames, number_of
 
 if TYPE_CHECKING:
     from textual.widget import Widget
@@ -94,6 +97,27 @@ def labelled(label: str, role: str) -> str:
 def shown_as(agent: FleetAgent) -> str:
     """``agent`` in a line that points the person to it: the name its row has."""
     return _drawn.labelled(agent.label, agent.role)
+
+
+def cut(name: str, cells: int) -> str:
+    """``name`` as a row says it, in ``cells``: a name longer than that gives way and its number
+    stays, *Button Ma… 1*, for two agents of a role differ in nothing else. Any other is cut at
+    its end, as ever."""
+    number = number_of(name)
+    if not number or cell_len(name) <= cells:
+        return _shortened(name, cells)
+    left = cells - len(number)
+    if left > 2:  # a letter, the ellipsis and the space
+        return f"{_shortened(name.removesuffix(f' {number}'), left - 1)} {number}"
+    if left > 0:
+        return f"{_shortened(name, left)}{number}"
+    return f"…{number[1 - cells :]}" if left < 0 < cells - 1 else number[-cells:]
+
+
+def _shortened(name: str, cells: int) -> str:
+    line = Text(name)
+    line.truncate(cells, overflow="ellipsis")
+    return line.plain
 
 
 def reword(words: str, *buttons: Button) -> None:

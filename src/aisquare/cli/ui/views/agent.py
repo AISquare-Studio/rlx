@@ -239,7 +239,7 @@ def info_line(
     rest = 1 if text.cell_len > essential else 0
     room = width - rest - (essential - label.cell_len)
     if label.cell_len > room:
-        label.truncate(max(room, LABEL_KEEP + 1), overflow="ellipsis")
+        label = Text(names.cut(label.plain, max(room, LABEL_KEEP + 1)), style=LABEL_STYLE)
         text, _ = _info_line(status, label, *fields)
     return text
 

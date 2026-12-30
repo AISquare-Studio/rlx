@@ -2086,10 +2086,9 @@ class BoardPanel(Vertical):
                     _number_cell(task),
                     status_icon(task.status, waiting=waiting, styles=icon_styles),
                     title.append(task.title, "not dim"),
-                    Text(owner, style="dim", no_wrap=True, overflow="ellipsis"),
+                    Text(names.cut(owner, OWNER_CELLS), "dim", no_wrap=True, overflow="ellipsis"),
                     Text(team_service.age_text(task.updated_at, now), style="dim"),
                 ]
-                cells[3].truncate(OWNER_CELLS, overflow="ellipsis")
                 rows.append((task.id, cells))
         if not open_count:
             # The empty state: where tasks come from, wrapped to the room the table has.
@@ -2326,9 +2325,15 @@ class BoardPanel(Vertical):
 
     def _name_sessions(self, sessions: Sequence[TeamSession]) -> None:
         """What each of ``sessions`` is called now: by its label, in the names the person picked."""
-        cells = board_names.BOARD_NAME_CELLS
-        labels = self._fleet_labels
-        self._rename(board_names.board_names(sessions, labels, cells=cells, called=names.labelled))
+        self._rename(
+            board_names.board_names(
+                sessions,
+                self._fleet_labels,
+                cells=board_names.BOARD_NAME_CELLS,
+                called=names.labelled,
+                cut=names.cut,
+            )
+        )
 
     def _name_sessions_again(self) -> None:
         self._name_sessions(list(self._sessions.values()))

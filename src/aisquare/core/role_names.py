@@ -291,6 +291,13 @@ class RoleNames:
         return one or [label for label, role in there if _heard_as(self.names.get(role, ""), typed)]
 
 
+def number_of(name: str) -> str:
+    """The number of *Kid 1*, by which it is not *Kid 2*; ``""`` where there is none. A label has
+    no space, so it has none here."""
+    _, space, last = name.rpartition(" ")
+    return last if space and _GIVEN.fullmatch(last) else ""
+
+
 def listed(words: Sequence[str]) -> str:
     """``one, two and three``."""
     return f"{', '.join(words[:-1])} and {words[-1]}" if len(words) > 1 else "".join(words)

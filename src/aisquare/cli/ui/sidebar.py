@@ -632,7 +632,8 @@ def agent_row_text(
     on the account, and at the default width the two did not fit beside each other.
 
     ``width`` is the row's content width once it has one. The label gives way first,
-    ellipsised, so the chip and the ``#N·NN%`` after it are never what is cut.
+    ellipsised (*Kid 1* in its name, never its number: ``names.cut``), so the chip and the
+    ``#N·NN%`` after it are never what is cut.
 
     The persona badge is the row's (what the agent was spawned with) or, for an
     agent the row does not know one for, its session's (what it launched as) —
@@ -747,7 +748,7 @@ def agent_row_text(
                 badge = Text()
         label.pad_right(min(LABEL_WIDTH, room - badge.cell_len) - label.cell_len)
     else:
-        label.truncate(room, overflow="ellipsis")
+        label = Text(names.cut(label.plain, room), style=label.style)
         badge = Text()
     if after is not None:
         name = Text(label.plain.rstrip(), style=label.style)

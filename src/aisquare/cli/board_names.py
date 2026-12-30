@@ -27,8 +27,8 @@ BOARD_NAME_CELLS = 24
 so a feed line or a sessions row keeps its chip, as ``role·<id>`` (at most 17) did."""
 
 
-def _fit(name: str, cells: int | None) -> str:
-    return name if cells is None or len(name) <= cells else name[: max(cells - 1, 1)] + "…"
+def _cut(name: str, cells: int) -> str:
+    return name[: max(cells - 1, 1)] + "…"
 
 
 def board_names(
@@ -37,6 +37,7 @@ def board_names(
     *,
     cells: int | None = None,
     called: Callable[[str, str], str] | None = None,
+    cut: Callable[[str, int], str] = _cut,
 ) -> dict[str, str]:
     """Session id → ``team.board_name``, what the human board calls each session, in place of
     ``role·<id>``. Two sessions of one name (a restarted agent, an earlier round's agent of the
@@ -44,7 +45,12 @@ def board_names(
     each other gets the time it started, ``coder-1 (14:02)``, or its short id where that time
     is shared too. ``cells`` caps each (:data:`BOARD_NAME_CELLS` for a view), the name shortened
     and never what tells it apart. ``called`` says a name and its role as the app shows it
-    (``ui.names.labelled``); a command has none, and prints the label."""
+    (``ui.names.labelled``), and ``cut`` shortens that; a command has none, and prints the
+    label."""
+
+    def fit(name: str, cells: int | None) -> str:
+        return name if cells is None or len(name) <= cells else cut(name, cells)
+
     names = {session.id: team_service.board_name(session, fleet_labels) for session in sessions}
     if called is not None:
         names = {session.id: called(names[session.id], session.role) for session in sessions}
@@ -64,10 +70,10 @@ def board_names(
             shared = sum(1 for other in stamps.values() if other == stamp) > 1
             suffix = f" ({team_service.short_id(session.id) if shared else stamp})"
             room = None if cells is None else cells - len(suffix)
-            names[session.id] = _fit(name, room) + suffix
+            names[session.id] = fit(name, room) + suffix
             told_apart.add(session.id)
         names[kept.id] = name
-    return {sid: name if sid in told_apart else _fit(name, cells) for sid, name in names.items()}
+    return {sid: name if sid in told_apart else fit(name, cells) for sid, name in names.items()}
 
 
 def read_board_names(sessions: Sequence[TeamSession]) -> dict[str, str]:

@@ -19,6 +19,7 @@ from weakref import ref
 
 import pytest
 from rich.cells import cell_len
+from rich.text import Text
 from textual.color import Color
 from textual.events import Paste
 from textual.pilot import Pilot
@@ -27,17 +28,20 @@ from textual.widgets import Button, Input, OptionList, Select, Static, TabbedCon
 from textual.widgets._select import SelectOverlay
 from textual.widgets._tabs import Underline
 
+from aisquare.cli import board_names
 from aisquare.cli.ui import icons
 from aisquare.cli.ui import names as shown_names
 from aisquare.cli.ui.agent_menu import AgentMenu
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.attach import agent_text
 from aisquare.cli.ui.board import (
+    OWNER_CELLS,
     BoardPanel,
     empty_tasks,
     nothing_needs_you,
 )
 from aisquare.cli.ui.manager_dialogs import AddManagerScreen, StopManagerScreen
+from aisquare.cli.ui.managers import ManagerSeat
 from aisquare.cli.ui.names_dialog import OwnNamesScreen
 from aisquare.cli.ui.sidebar import (
     AgentRow,
@@ -47,12 +51,13 @@ from aisquare.cli.ui.sidebar import (
     ProjectSelected,
     SettingsSelected,
     SpawnAgent,
+    agent_row_text,
 )
 from aisquare.cli.ui.spawn import SpawnDialog, source_choice
 from aisquare.cli.ui.stop import StopAgentScreen
 from aisquare.cli.ui.terminal import TerminalPane
 from aisquare.cli.ui.theme import contrast_ratio
-from aisquare.cli.ui.views.agent import InfoLine, pause_question, restart_question
+from aisquare.cli.ui.views.agent import InfoLine, info_line, pause_question, restart_question
 from aisquare.cli.ui.views.app_settings import (
     DISPLAY_TAB,
     NAMES_CHOICE,
@@ -1147,6 +1152,94 @@ def test_a_page_that_follows_the_names_is_let_go_of_when_it_is_removed(tmp_path:
     assert seen["stayed"] == ["Kid", "M"], "the other one goes on"
 
 
+LONG = {role: letter * 20 for role, letter in zip(ROLES, "ABCDEF", strict=True)}
+"""Names of a person's own, as long as the form takes them."""
+
+
+def _in_every_state(label: str, role: str) -> list[tuple[str, FleetAgentStatus, str | None]]:
+    """An agent in each state a row can show, the long ones with the most they say, and the word
+    of a manager that wraps up."""
+    found: list[tuple[str, FleetAgentStatus, str | None]] = []
+    for state in ("working", "waiting", "attention", "limited", "lost", "paused", "unknown"):
+        one = status(PID, label, role, state)
+        slot = one.agent.model_copy(update={"account_slot": 12, "persona": "skeptic"})
+        found.append((state, one.model_copy(update={"agent": slot}), None))
+    found.append(("exited", status(PID, label, role, "exited", exit_status=137), None))
+    stopped = status(PID, label, role, "working").model_copy(update={"suspended": True})
+    found.append(("suspended", stopped, None))
+    found.append(("wraps up", status(PID, label, role, "working"), "wrapping up"))
+    return found
+
+
+@pytest.mark.parametrize("theme", [theme for theme in CHOICES if theme != PLAIN])
+def test_a_cut_name_keeps_its_number_so_no_two_agents_read_the_same(theme: str) -> None:
+    """The row in every state, as narrow as the sidebar goes and with the mark of its agent, the
+    agent's header, and the board's names and owners. In Plain a label that is cut is cut at its
+    end, as it was."""
+    picked = names_of(theme, LONG)
+    shown_names.draw(picked)
+    try:
+        for role in ("manager", "coder", "tester", "reviewer"):
+            labels = [f"{role}-{number}" for number in (1, 2, 12, 21)]
+            told = [_in_every_state(label, role) for label in labels]
+            for at, (state, _, word) in enumerate(told[0]):
+                agents = [each[at][1] for each in told]
+                for width in range(18, 31):
+                    for mark in (None, Text(">_")):
+                        rows = [
+                            agent_row_text(one, 100.0, width=width, mark=mark, word=word).plain
+                            for one in agents
+                        ]
+                        assert len({*rows}) == len(labels), (state, width, rows)
+                        assert max(map(cell_len, rows)) <= width, (state, width, rows)
+                for width in range(24, 80, 5):
+                    lines = [info_line(one, width=width, word=word).plain for one in agents]
+                    assert len({*lines}) == len(labels), (state, width, lines)
+            for cells in (OWNER_CELLS, board_names.BOARD_NAME_CELLS):
+                for label in (*labels, f"{role}-01mb2pb9"):
+                    shown = shown_names.cut(picked.labelled(label, role), cells)
+                    assert cell_len(shown) <= cells
+                    if cells > OWNER_CELLS or not label.endswith("9"):
+                        assert shown.endswith(f" {label.partition('-')[2]}"), shown
+    finally:
+        shown_names.draw(RoleNames())
+    assert [shown_names.cut(plain, 6) for plain in ("coder-1", "coder", "Button Masher")] == [
+        "coder…",
+        "coder",
+        "Butto…",
+    ]
+
+
+def test_the_line_over_a_managers_board_follows_the_names(
+    tmp_path: Path, script: dict[str, list[FleetAgentStatus]]
+) -> None:
+    """It is written again when what it says of the manager changes, and a name is no part of
+    that: after a change it said *manager's board* until the app was started again."""
+    seed(tmp_path, (PID, "shop", None))
+    script[PID] = [
+        owned("manager", "manager", "manager", "waiting", 0),
+        owned("docs", "manager", "docs", "waiting", 1),
+    ]
+    said: list[str] = []
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        app.post_message(AgentSelected(PID, row_of(app, "manager").status.agent.id))
+        await settle(app)
+        await pilot.click("#manager-tab-board")
+        await settle(app)
+        for theme in ("plain", "family", "school", "plain"):
+            settings_service.set_names(theme)
+            app.post_message(UiSettingsChanged(load_config().ui))
+            await settle(app)
+            page = app.current_view()
+            assert page is not None
+            said.append(str(page.query_one("#board-whose", Static).render()).partition(" · ")[0])
+
+    run(go, seats=(ManagerSeat("manager", "manager", "the web shop"), *SEATS[:1]))
+    assert said == ["manager's board", "Big Sis's board", "Teacher's board", "manager's board"]
+
+
 def _reached(start: object) -> list[object]:
     """What ``start`` keeps alive: itself, what a function closes over and a method's object."""
     found: dict[int, object] = {}
@@ -1202,9 +1295,12 @@ def test_no_kind_of_page_is_kept_by_the_names_it_follows(
     async def go(pilot: Pilot[None]) -> None:
         app = fleet_app(pilot)
         await open_project(pilot)
-        for label in ("manager", "coder-1"):
+        for label in ("docs", "coder-1"):
             app.post_message(AgentSelected(PID, row_of(app, label).status.agent.id))
             await settle(app)
+            if label == "docs":
+                await pilot.click("#manager-tab-board")  # its board, with the line over it
+                await settle(app)
         app.post_message(AppSettingsSelected())
         await settle(app)
         await app.action_welcome()
