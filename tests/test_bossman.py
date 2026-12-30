@@ -261,7 +261,6 @@ def test_it_writes_no_code_and_its_cycle_says_what_it_is_for() -> None:
         ("task", "add", "write the guide"),
         ("task", "next", "--claim"),
         ("fleet", "spawn", "coder"),
-        ("fleet", "adopt", "0b0e4a4e-3f0c-4b7e-9a55-0c5a5b1f2d11"),
         ("fleet", "stop", "coder-1"),
         ("fleet", "tell", "coder-1", "go on"),
         ("fleet", "stop", "docs"),
@@ -277,6 +276,11 @@ def test_what_is_the_managers_it_does_not_do(
     code, said = _as(pair, BOSSMAN, *command)
     assert code != 0, said
     assert {label: row.ended_at for label, row in pair.now().items()} == before
+
+
+def test_it_adopts_no_agent(pair: Pair, boss: FleetAgent) -> None:
+    code, said = _as(pair, BOSSMAN, "fleet", "adopt", "0b0e4a4e-3f0c-4b7e-9a55-0c5a5b1f2d11")
+    assert code != 0 and "adopting an agent is a manager's to do" in " ".join(said.split()), said
 
 
 def test_a_post_stands_when_its_writers_record_cannot_be_read(pair: Pair) -> None:
