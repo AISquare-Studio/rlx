@@ -2490,9 +2490,15 @@ class Count:
     unreadable: tuple[str, ...] = ()
     """Roots that could not be listed: nothing in them was counted."""
     limit: int | None = None
-    """The limit it was read against, which says whether it found them over it."""
+    """The limit it was read against."""
     out_of_turn: bool = False
-    """Taken while the one before it still rested (:func:`_rest_ends`): it rests in full."""
+    """Taken while the one before it still rested (:func:`_rest_ends`), and it gave the same
+    answer, over the limit or under it: it rests in full."""
+
+    @property
+    def over(self) -> bool:
+        """Whether it left them over the limit it was read against."""
+        return self.limit is not None and self.bytes > self.limit
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -2563,11 +2569,12 @@ def _rest_ends(last: Count, free: int | None, limit: int) -> bool:
     """Whether a new count could say something else than ``last``, so that its rest is over
     (review of #1079): by the free space it found them under the limit and they are over it now,
     a first crossing or a limit set lower; or it found them over it, and enough room was made
-    since to bring them under. Once: the free space is the whole disk's, and one another program
-    fills and empties would else have them counted at every pass again."""
+    since to bring them under. A count that says the same after all ends no second rest: the
+    free space is the whole disk's, and one another program fills and empties would else have
+    them counted at every pass again."""
     if last.out_of_turn:
         return False
-    if last.limit is None or last.bytes <= last.limit:
+    if not last.over:
         return estimate(last, free) > limit
     made = free - last.free if free is not None and last.free is not None else 0
     return last.bytes - made <= limit
@@ -2629,14 +2636,15 @@ def _begin(at: datetime, roots: Roots, stamp: dict[str, Any]) -> _Began:
         started = time.monotonic()
         trees = _measure(roots.trees, float("inf"))
         temp = _measure((*roots.temp, *roots.runs), float("inf"))  # one total: runs with temp
+        size = trees.bytes + temp.bytes
         walked = Count(
-            bytes=trees.bytes + temp.bytes,
+            bytes=size,
             at=at,
             seconds=round(time.monotonic() - started, 1),
             free=free,
             unreadable=tuple(str(root) for root in (*trees.unreadable, *temp.unreadable)),
             limit=limit,
-            out_of_turn=resting,
+            out_of_turn=last is not None and resting and last.over == (size > limit),
         )
     except Exception:
         return _Began(last)
@@ -2717,18 +2725,20 @@ def _while_it_rests(
     what it freed beyond what came since, which that count never held (review of #1079), and its
     free space that much higher, so that the tick's :func:`estimate` goes on from both; and,
     still over the limit by that estimate, the last pass's ``over`` and its ask, which nothing
-    new was learned about. Under it, neither: the next time over is a new crossing."""
+    new was learned about. Under it, neither: the next time over is a new crossing. The estimate
+    decides, and only the count's own figure is said (:func:`held_said`): what another program
+    wrote is in the one and not in the other."""
     came = estimate(last, began.free) - last.bytes
     counted = max(0, done.bytes - came)
     free = None if last.free is None else last.free + counted
     count = replace(last, bytes=max(0, last.bytes - counted), free=free)
     said: dict[str, Any] = {"count": count.for_stamp()}
-    ended = max(0, began.total - done.bytes)
-    if began.limit is not None and ended > began.limit:
-        kept = {key: stamp.get(key) for key in ("over", "ask")}
-        said.update({key: value for key, value in kept.items() if isinstance(value, dict)})
-        if "over" in said:
-            said["over"] = {**said["over"], "ended": ended}
+    if began.limit is not None and began.total - done.bytes > began.limit:
+        over, asked = stamp.get("over"), stamp.get("ask")
+        if isinstance(over, dict) and count.bytes > began.limit:
+            said["over"] = {**over, "ended": count.bytes}
+        if isinstance(asked, dict):
+            said["ask"] = asked
     return said
 
 
@@ -2824,7 +2834,7 @@ and stops there. The next early pass needs the estimate over the limit again, so
 around the line."""
 EARLY_FLOOR = timedelta(minutes=10)
 """The least time between a pass's end and an early pass's start: the file-events line's cadence
-(``services.file_events.LOOK_EVERY_S``). Counted from the start until 0.10.7, it was over before
+(``services.file_events.LOOK_EVERY_S``). Counted from the start before 0.10.8, it was over before
 a pass of 13 minutes was, and the next one followed at once, all day (WT1)."""
 RISE_BYTES = 10**9
 """After a pass that ended over its limit, how far the estimate must rise above where it left
