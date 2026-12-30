@@ -24,6 +24,7 @@ from aisquare.cli.app import app
 from aisquare.cli.ui.attach import NewAccountRequested, ReturnTo
 from aisquare.cli.ui.sidebar import AgentHeadroom, status_line_text
 from aisquare.cli.ui.views.accounts import AccountsView, OwnHome, account_cells
+from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as core
 from aisquare.core import experimental
 from aisquare.core.agent_adapters import opencode_home
@@ -65,6 +66,9 @@ INSTALLED = {
     core.AGENT: ClaudeInstall(installed=True, binary="/opt/bin/claude", version="2.1.358"),
     AGENT: ClaudeInstall(installed=True, binary="/opt/bin/opencode", version="2.7.0"),
 }
+
+RUNS_HERE = pytest.mark.skipif("sys.platform == 'win32'", reason="its agents run in WSL2 there")
+"""On Windows outside WSL2 rlx signs no opencode in: the page says so, and opens nothing."""
 
 
 @pytest.fixture(autouse=True)
@@ -111,6 +115,7 @@ async def _ways(pilot: Pilot[None]) -> OptionList:
     return fleet_app(pilot).screen.query_one("#account-sign-in-options", OptionList)
 
 
+@RUNS_HERE
 def test_adding_opencode_asks_how_it_signs_in_and_opens_that_sign_in(
     machine: list[dict[str, Any]],
 ) -> None:
@@ -159,6 +164,7 @@ def test_adding_one_that_rlx_does_not_start_says_why(
     assert not machine and not _slots()
 
 
+@RUNS_HERE
 def test_leaving_the_question_makes_nothing(machine: list[dict[str, Any]]) -> None:
     async def go(pilot: Pilot[None]) -> None:
         await open_accounts(pilot)
@@ -192,6 +198,7 @@ def test_a_new_account_asked_for_elsewhere_asks_how_too(
     assert (back is None) is (choice == "escape")
 
 
+@RUNS_HERE
 def test_a_second_add_while_one_signs_in_says_so_and_asks_nothing(
     machine: list[dict[str, Any]],
 ) -> None:
@@ -209,6 +216,7 @@ def test_a_second_add_while_one_signs_in_says_so_and_asks_nothing(
     assert len(machine) == 1
 
 
+@RUNS_HERE
 @pytest.mark.parametrize("size", [(80, 24), (120, 40), (190, 50)], ids=lambda s: f"{s[0]}x{s[1]}")
 def test_the_persons_own_opencode_is_shown_and_left_alone(
     machine: list[dict[str, Any]], size: tuple[int, int]
@@ -315,7 +323,7 @@ def stub_opencode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return script
 
 
-@pytest.mark.skipif("sys.platform == 'win32'", reason="its agents run in WSL2 there")
+@RUNS_HERE
 @pytest.mark.parametrize(
     ("given", "asked", "who"),
     [
@@ -362,7 +370,7 @@ def test_the_help_has_opencode_and_its_provider_only_while_it_is_on(
     assert "--provider" not in said() and "opencode" not in said()
 
 
-@pytest.mark.skipif("sys.platform == 'win32'", reason="its agents run in WSL2 there")
+@RUNS_HERE
 def test_an_account_opened_by_hand_may_use_what_it_is_signed_in_to(
     stub_opencode: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -397,7 +405,8 @@ def test_a_launch_never_runs_on_the_persons_own_opencode(
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(app, ["launch", "coder", "--agent", AGENT])
     assert result.exit_code != 0
-    assert "there is no opencode account yet" in " ".join(result.output.split())
+    why = agent_core.only_in_wsl(AGENT) or "there is no opencode account yet"
+    assert why in " ".join(result.output.split())
     assert {path: path.read_bytes() for path in own.rglob("*") if path.is_file()} == held
 
 
