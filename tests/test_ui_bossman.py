@@ -16,14 +16,19 @@ from aisquare.cli.ui import names as shown_names
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.managers import ManagerSeat, running_of
+from aisquare.cli.ui.sidebar import AgentSelected
 from aisquare.cli.ui.spawn import role_choices
 from aisquare.cli.ui.terminal import TerminalPane
 from aisquare.cli.ui.views import app_settings
+from aisquare.cli.ui.views.agent import AgentRestarted
+from aisquare.cli.ui.views.bossman import BossmanView
 from aisquare.cli.ui.views.project import ProjectView
-from aisquare.core.config import FleetRoleSettings, FleetSettings
+from aisquare.core.config import FleetRoleSettings, FleetSettings, load_config
 from aisquare.models import BOSSMAN, DoctorCheck, FleetAgentStatus
 from aisquare.services import bossman as bossman_service
 from aisquare.services import diagnostics
+from aisquare.services import fleet as fleet_service
+from aisquare.services import managers as managers_service
 from aisquare.services import settings as settings_service
 from tests.test_tui_login import _found
 from tests.test_ui_managers import (
@@ -239,8 +244,9 @@ def _said_on(view: ProjectView) -> str:
 
 
 @pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("keys", [["enter"], ["left", "right", "enter"]], ids=["again", "round"])
 def test_the_enter_of_a_sentence_typed_to_one_that_ends_is_no_order(
-    script: Script, starts: list[bool]
+    keys: list[str], script: Script, starts: list[bool]
 ) -> None:
     script[PID] = with_bossman()
 
@@ -259,10 +265,134 @@ def test_the_enter_of_a_sentence_typed_to_one_that_ends_is_no_order(
         await pilot.press("enter")
         await settle(app)
         assert starts == []
-        for key in ("left", "right", "enter"):  # its person's own way there
+        for key in keys:  # its person's own way there
             await pilot.press(key)
             await settle(app)
         assert starts == [True]
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop", "starts")
+def test_the_tab_says_that_it_was_stopped(script: Script, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its row leaves the list with its window, whoever stopped it and wherever."""
+    script[PID] = with_bossman()
+    said = "Bossman is stopped. Its conversation is kept."
+    stopped = _ended(ended_by="stopped").agent
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        view = await opened(pilot, await open_project(pilot)) and app.current_view()
+        assert isinstance(view, ProjectView) and said not in _said_on(view)
+        script[PID] = two()
+        app.refresh_data()
+        await settle(app)
+        assert said in _said_on(view)
+        script[PID] = with_bossman()
+        app.refresh_data()
+        await settle(app)
+        script[PID] = [*two(), _ended(ended_by="died")]
+        app.refresh_data()
+        await settle(app)
+        assert "Bossman exited." in _said_on(view) and said not in _said_on(view)
+
+    run(go)
+    script[PID] = two()
+    monkeypatch.setattr(bossman_service, "stopped_bossman", lambda _project: stopped)
+
+    async def later(pilot: Pilot[None]) -> None:
+        view = await open_project(pilot)
+        assert said not in _said_on(view)
+        await opened(pilot, view)
+        assert said in _said_on(view), "its tab opened after that, and nothing started"
+
+    run(later)
+
+
+@pytest.mark.usefixtures("shop")
+@pytest.mark.parametrize("rests", [True, False], ids=["by rlx", "by someone"])
+def test_its_page_says_what_became_of_it(
+    rests: bool, script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script[PID] = with_bossman()
+    row = script[PID][-1].agent
+    rows = [row, *(row.model_copy(update={"id": f"agt_{again}"}) for again in ("again", "third"))]
+    last = [row]
+    monkeypatch.setattr(managers_service, "gone_row", lambda _project, name: last[0])
+    monkeypatch.setattr(bossman_service, "is_resting", lambda _row: rests)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        app.post_message(AgentSelected(PID, row.id))
+        await settle(app)
+        page = app.current_view()
+        assert isinstance(page, BossmanView)
+        before = page.pane.placeholder
+        script[PID] = two()
+        set_boards(SEATS[: 1 if rests else 2])
+        app.refresh_data()
+        await settle(app)
+        said = page.pane.placeholder
+        assert said != before and ("so Bossman rests" in said) == rests
+        assert ("Restart brings it back" in said) != rests
+        assert page.query_one("#agent-restart", GuardedButton).display != rests
+        assert not page.query_one("#agent-stop", GuardedButton).display
+        again = owned(BOSSMAN, BOSSMAN, None, minute=10)
+        script[PID] = [
+            *two(),
+            again.model_copy(update={"agent": again.agent.model_copy(update={"id": "agt_again"})}),
+        ]
+        app.refresh_data()
+        await settle(app)
+        assert page.pane.placeholder == "Bossman is back. Its row in the sidebar opens it."
+        script[PID] = two()
+        for last[0] in rows[1:]:  # and once more, with no frame that has it running
+            app.refresh_data()
+            await settle(app)
+            assert ("Restart brings it back" in page.pane.placeholder) != rests
+            assert page.status.agent.id == last[0].id, "the one that Restart starts again"
+            assert not page.query_one("#agent-stop", GuardedButton).display
+        set_boards(SEATS)
+        app.refresh_data()
+        await settle(app)
+        assert "Restart brings it back" in page.pane.placeholder, "there are several again"
+        fourth = row.model_copy(update={"id": "agt_fourth"})
+        script[PID] = [*two(), again.model_copy(update={"agent": fourth})]
+        receipt = fleet_service.RestartReceipt(last[0], fourth, True, False, "asq")
+        page.post_message(AgentRestarted(receipt))
+        await settle(app)
+        shown_now = app.current_view()
+        assert isinstance(shown_now, BossmanView) and shown_now.status.agent.id == "agt_fourth"
+
+    run(go)
+
+
+@pytest.mark.usefixtures("shop")
+def test_what_its_page_says_of_it_goes_by_the_name_its_row_has(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At once, too, where the names change while the page says it."""
+    monkeypatch.setattr(shown_names, "_drawn", shown_names.drawn())  # put back after the test
+    script[PID] = with_bossman()
+    row = script[PID][-1].agent
+    monkeypatch.setattr(managers_service, "gone_row", lambda _project, name: row)
+    monkeypatch.setattr(bossman_service, "is_resting", lambda _row: False)
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        app.post_message(AgentSelected(PID, row.id))
+        await settle(app)
+        script[PID] = two()
+        app.refresh_data()
+        await settle(app)
+        page = app.current_view()
+        assert isinstance(page, BossmanView)
+        assert page.pane.placeholder.startswith("Bossman is stopped.")
+        for theme, name in (("family", "Mom"), ("space", "Sun"), ("plain", "Bossman")):
+            settings_service.set_names(theme)
+            app.post_message(app_settings.UiSettingsChanged(load_config().ui))
+            await settle(app)
+            assert page.pane.placeholder.startswith(f"{name} is stopped."), theme
 
     run(go)
 

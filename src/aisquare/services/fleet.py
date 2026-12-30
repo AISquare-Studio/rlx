@@ -32,6 +32,7 @@ import contextlib
 import contextvars
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -205,6 +206,8 @@ from aisquare.services.delivery import prompt_typed_json as prompt_typed_json
 
 if TYPE_CHECKING:
     from aisquare.services.net_back import NetRead
+
+_log = logging.getLogger(__name__)
 
 FLEET_ROLES: tuple[str, ...] = ("manager", "coder", "tester", "reviewer", "validator", "ui-tester")
 """The fleet's own roles (§3.3). Any harness or ``team bind`` role is accepted too."""
@@ -1263,7 +1266,7 @@ def _typeable(text: str) -> str:
     (``paste-buffer`` sanitises only since): an ``ESC [201~`` in it ended the bracketed
     paste, and what followed arrived as keys, a ``\\r!cmd\\r`` running ``cmd`` in Claude
     Code's shell mode (review r9 of #113, finding 3). C0, DEL and C1 all go."""
-    return "".join(char for char in text if char in "\n\t" or unicodedata.category(char) != "Cc")
+    return delivery.without_controls(text).replace("\r", "")
 
 
 @dataclass(frozen=True)
@@ -14300,8 +14303,12 @@ def tell(
     sender: str | None = None,
     agent_id: str | None = None,
     note: bool = True,
+    passed_on: bool = False,
 ) -> TellResult:
     """Type ``text`` into a WAITING agent; otherwise file it as a board note to it.
+
+    No agent's text may read as what Bossman passes on (``managers.refuse_as_signed``), through
+    whichever door it comes here, but one that ``bossman.passed_on`` has looked at (``passed_on``).
 
     Typing into a working agent would interleave with its turn; into one that
     needs the human, it could answer a permission prompt. So anything but
@@ -14396,6 +14403,8 @@ def tell(
     is the word that it was sent.
     """
     _refuse_an_agents_setting_command(project, label, text, sender)
+    if not passed_on:
+        refuse_what_reads_as_signed((text,), sender)
     woken = _tell_a_parked_agent(project, label, text, sender=sender, agent_id=agent_id, note=note)
     if woken is not None:
         return woken
@@ -14540,11 +14549,12 @@ def tell(
             # on it, its prompt or a blank one, is typed into as before.
             return TellResult("no", noted(_at_a_dialog(shown, adapter, project), agent))
         # One store connection for the acknowledgement wait (`delivery.prompted_since`).
+        typed = _typeable(text)
         with store_session() as store:
-            managers.tell_waits(store, agent, text)
+            managers.tell_waits(store, agent, typed)
             try:
                 done = pane.deliver_typed(
-                    text,
+                    typed,
                     label,
                     press="press Enter in its pane",
                     # A session no hook reported will send no `UserPromptSubmit` either: its
@@ -14564,10 +14574,10 @@ def tell(
                     claude_box=claude_box_of(adapter),
                 )
             except delivery.TypedCommand as exc:  # the text as typed, its controls gone
-                managers.tell_is_over(store, agent.session_id, text)
+                managers.tell_is_over(store, agent.session_id, typed)
                 raise FleetError(f"not told to {label}: {exc}") from exc
             if done.told.typed == "no" and not done.in_box:
-                managers.tell_is_over(store, agent.session_id, text)
+                managers.tell_is_over(store, agent.session_id, typed)
         if done.dialog is not None:
             # A dialog came up between the look above and the paste, and nothing was typed; or
             # as the text went in (`in_box`), and no Enter followed it (TL1).
@@ -14976,6 +14986,8 @@ def attach_persona(
         persona = personas.resolve(name, personas.project_root(project))
     except personas.PersonaError as exc:
         raise FleetError(exc.rule) from exc
+    briefing = personas.briefing(persona)
+    refuse_what_reads_as_signed(("\n".join(briefing),), sender)  # before anything is recorded
     with store_session() as store:
         agent = _live_agent(store, project, label)
     replaced = agent.persona if agent.persona and agent.persona != persona.name else None
@@ -15013,7 +15025,7 @@ def attach_persona(
     typed = tell(
         project,
         label,
-        "\n".join([preface, *personas.briefing(persona)]),
+        "\n".join([preface, *briefing]),
         sender=sender,
         agent_id=agent.id,
         note=False,
@@ -15051,6 +15063,19 @@ def setting_command(text: str | None) -> str | None:
     visible = "".join(char for char in text if unicodedata.category(char) != "Cf")
     found = _SETTING_COMMAND.match(visible)
     return f"/{found.group(1)}" if found is not None else None
+
+
+def refuse_what_reads_as_signed(texts: Iterable[str | None], sender: str | None) -> None:
+    """Refuse an agent, ``sender``'s or the one around this process, to have another agent handed
+    one of ``texts`` that reads as what Bossman passes on (``managers.refuse_as_signed``)."""
+    signed = [text for text in texts if text and managers.reads_as_signed(text)]
+    if not signed:
+        return
+    try:
+        with store_session() as store:
+            managers.refuse_as_signed(store, signed[0], sender)
+    except managers.NotYours as exc:
+        raise FleetError(str(exc)) from exc
 
 
 def _refuse_an_agents_setting_command(
@@ -15973,7 +15998,8 @@ class WrappingUp(NamedTuple):
 
     board: ManagerBoard
     begun: bool
-    """``False``: it was wrapping up already, and was told nothing more."""
+    """``False``: it was wrapping up already, and was told nothing more, but what its person says
+    now where Bossman asked (``heard``)."""
     agents: tuple[str, ...]
     """Its agents that run now, by label."""
     tasks: int
@@ -15984,6 +16010,8 @@ class WrappingUp(NamedTuple):
     """What it means, for the manager that ran the command itself and is sent no note."""
     waits_for: str | None = None
     """What it waits for before it quits, in words that follow "waits for"."""
+    heard: bool = False
+    """It was wrapping up already, and is handed what its person has said to Bossman since."""
 
 
 class StoppedManager(NamedTuple):
@@ -16071,19 +16099,35 @@ def _open_board(
     return board, row
 
 
-def _tell_for_a_person(text: str, name: str, board_id: str, actor: str) -> None:
+def _tell_for_a_person(
+    text: str, name: str, board_id: str, actor: str, *, changes: bool = True
+) -> bool:
     """Post ``text`` to the manager ``name``, for a command of a person's that ``actor`` ran. From
     Bossman's window it goes out as what Bossman passes on, with its person's words
-    (``bossman.with_its_persons_word``)."""
+    (``bossman.with_its_persons_word``). One that ``changes`` nothing, the manager being told so
+    already, goes out for those words alone, and once for each message of theirs
+    (``bossman.handed_with``). Whether it was."""
     from aisquare.services import bossman  # lazy: it imports this module
 
     session_id = _session_of(actor)
     with store_session() as store:
-        said = bossman.with_its_persons_word(store, text, session_id)
+        # Which message it is first: one that comes between the two is handed on twice, not never.
+        handed = bossman.handed_with(store, name, session_id)
+        last = store.get_meta(handed[0]) if handed is not None else None
+        if not changes and (handed is None or last == handed[1]):
+            return False
+        said = bossman.with_its_persons_word(store, text, session_id, since=last)
     if said is None:
         _team().add_note(text, to_role=name, board_id=board_id)
-        return
+        return True
     _team().add_note(said, session_ref=session_id, to_role=name, board_id=board_id, passed_on=True)
+    if handed is not None:
+        try:
+            with store_session() as store:
+                store.set_meta(*handed)
+        except Exception as exc:  # it is told, and is told so once more at the most
+            _log.warning("which message %s was handed could not be kept: %s", name, exc)
+    return True
 
 
 def _running_agents(store: ContextStore, project: ProjectInfo, name: str) -> list[FleetAgent]:
@@ -16104,7 +16148,8 @@ def wrap_up(
     in a turn its person's message started. ``managers.NotYours`` for another manager.
     ``said_by_a_person``: the caller has read their word for it itself (the captain, which is no
     manager, and whose tools take the owner's own words). It is told first: one that could not be
-    is not wrapping up, and would hang there, knowing nothing of it."""
+    is not wrapping up, and would hang there, knowing nothing of it. One that wraps up already is
+    handed what its person says now, through Bossman."""
     from aisquare.services import wrap_up as wrapping  # lazy: it imports this module
 
     with store_session() as store:
@@ -16115,9 +16160,11 @@ def wrap_up(
             )
         asked_by = managers.acting(store, _session_of(actor))
     itself = asked_by is not None and asked_by.id == row.id
-    if board.wrapping_since is None and not itself:
+    heard = False
+    if not itself:
         told = f"A person tells you to wrap up: {wrapping.what_it_means(name)}."
-        _tell_for_a_person(told, name, board.board_id, actor)
+        new = board.wrapping_since is None
+        heard = _tell_for_a_person(told, name, board.board_id, actor, changes=new) and not new
     with store_session() as store:
         begun = wrapping.begin(store, board, row)
         agents = tuple(one.label for one in _running_agents(store, project, name))
@@ -16129,7 +16176,7 @@ def wrap_up(
     waits = "it is paused: it wraps up once it is resumed" if row.ended_at is not None else None
     if waits is None and status_of(row).state == "limited":
         waits = "it is at its usage limit: it wraps up once that resets"
-    return WrappingUp(board, begun, agents, tasks, waits, waits_for=waits_for)
+    return WrappingUp(board, begun, agents, tasks, waits, waits_for=waits_for, heard=heard)
 
 
 def manager_that_asks(actor: str) -> str | None:
@@ -16149,6 +16196,8 @@ class CarriedOn(NamedTuple):
     said: str | None = None
     """Which they are, and what brings them back, for its person: a command, or in the app the
     manager, who is told the command. ``None`` where none was."""
+    heard: bool = False
+    """It was not wrapping up, and is handed what its person has said to Bossman."""
 
     def __bool__(self) -> bool:
         return self.was
@@ -16193,19 +16242,22 @@ def carry_on(project: ProjectInfo, name: str, *, actor: str = "user") -> Carried
             was = store.set_manager_wrapping(project.id, name, None)
             stopped = tuple(wrapping.stopped_so_far(store, row, board)) if was else ()
         asked_by = managers.acting(store, _session_of(actor))
-    said, told = None, "A person tells you to carry on: you are not wrapping up any more."
+    said, told = None, "A person tells you to carry on: you are not wrapping up"
+    told += " any more." if was else "."
     if stopped:
         ask = f"; ask {name} to bring {'it' if len(stopped) == 1 else 'them'} back"
         said = _cost(stopped) + prog.shell_advice(_way_back(project, stopped), app=ask)
         told = f"{told} {stopped_by_then(project, stopped)}."
-    if was and (asked_by is None or asked_by.id != row.id):
+    heard = False
+    if asked_by is None or asked_by.id != row.id:
         try:
-            _tell_for_a_person(told, name, board.board_id, actor)
+            heard = _tell_for_a_person(told, name, board.board_id, actor, changes=was) and not was
         except BaseException:
-            with store_session() as store:
-                store.set_manager_wrapping(project.id, name, board.wrapping_since)
+            if was:
+                with store_session() as store:
+                    store.set_manager_wrapping(project.id, name, board.wrapping_since)
             raise
-    return CarriedOn(was, stopped, said)
+    return CarriedOn(was, stopped, said, heard)
 
 
 def stop_manager(

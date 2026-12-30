@@ -7,7 +7,7 @@ and the managers go on talking to each other as they do without it.
 
 **Whose word it is.** All it writes to a manager is a ``fleet tell``, and rlx says in it who
 speaks (:func:`passed_on`): its person, in their whole message, which rlx has looked up in its
-conversation, or the whole paragraph of a long one; or Bossman itself. It posts nothing else on
+conversation, of a long one what stands around them; or Bossman itself. It posts nothing else on
 the board (``managers.refuse_note``), and does to a manager only what its person asks for in that
 turn (``managers.refuse_agent``).
 
@@ -38,11 +38,14 @@ from aisquare.services import team as team_service
 
 __all__ = [
     "BOSSMAN",
+    "handed_with",
+    "is_resting",
     "on_top",
     "passed_on",
     "running_bossman",
     "settle_bossman",
     "start_bossman",
+    "stopped_bossman",
     "unread_by_bossman",
     "wake_bossmen",
     "with_its_persons_word",
@@ -51,6 +54,10 @@ __all__ = [
 RESTS: Final = "bossman-rests:"
 """``team_meta`` key prefix, then a fleet row's id: rlx stopped that Bossman, as one manager was
 left, and no person did (:func:`settle_bossman`)."""
+
+HANDED: Final = "bossman-handed:"
+"""``team_meta`` key prefix, then Bossman's session and a manager's name: which message of its
+person's a note handed that manager last (:func:`handed_with`)."""
 
 A_TURN: Final = timedelta(minutes=30)
 """How long a turn that has said nothing since is waited for before it is stopped."""
@@ -132,6 +139,22 @@ def stop_bossman(row: FleetAgent) -> None:
                 store.delete_meta(RESTS + row.id)
 
 
+def stopped_bossman(project: ProjectInfo) -> FleetAgent | None:
+    """``project``'s last Bossman where it does not run because it was stopped, by its person or by
+    rlx, and not of itself."""
+    with store_session() as store:
+        row = store.fleet_agent_by_label(project.id, BOSSMAN, live_only=False)
+    stopped = row is not None and row.is_bossman and fleet_service.stopped_for_good(row)
+    return row if stopped else None
+
+
+def is_resting(row: FleetAgent) -> bool:
+    """Whether rlx stopped the Bossman ``row``, for want of a second manager
+    (:func:`stop_bossman`)."""
+    with store_session() as store:
+        return store.get_meta(RESTS + row.id) is not None
+
+
 def _held_by(row: FleetAgent) -> str | None:
     """Why ``row`` is not stopped now, as its window shows it, or ``None``: nobody pressed Stop,
     so what its person is asked there, or has half typed, is not taken from them. What auto-stop
@@ -202,8 +225,11 @@ def wake_bossmen(project_ids: Iterable[str]) -> int:
 
 # --- whose word it is ---------------------------------------------------------------------------
 
-SHORT: Final = 1000
+SHORT: Final = 4000
 """How many characters a message of its person's has at the most that is always passed on whole."""
+_IN_A_LINE: Final = 180
+"""What they may cost at the most to stand in the one line that a manager is handed of a note
+(``team.short_line``, ``team.output_cost``), with the beginning of what rlx says after them."""
 
 _PASTE: Final = re.compile(r"<pasted_content\b[^>]*>(.*?)</pasted_content[^>]*>", re.DOTALL)
 _MARKS: Final = str.maketrans("\u2018\u2019\u201c\u201d", "''\"\"")
@@ -213,6 +239,9 @@ _AN_ITEM: Final = re.compile(
     r"[^\S\n]|(?:[-*+\u2022\u2023\u25e6\u00b7\u2013\u2014]|\(?\w{1,3}[.)]|\[[ xX]?\])\s"
 )
 """How a paragraph begins that is an item of a list, or goes on under one."""
+_A_LINE: Final = 160
+"""How many characters a paragraph has at the most that goes with those around it: one that says "Do
+none of this until I say so.", and each thing that follows it, may be a paragraph of its own."""
 _LEFT_OUT: Final = "…"
 
 
@@ -268,22 +297,54 @@ def _refuse_as_another(
         raise fleet_service.FleetError(str(exc)) from exc
 
 
-def with_its_persons_word(store: ContextStore, text: str, session_id: str | None) -> str | None:
+def with_its_persons_word(
+    store: ContextStore, text: str, session_id: str | None, *, since: str | None = None
+) -> str | None:
     """``text``, which rlx writes to a manager for a command that a person decides and Bossman,
-    ``session_id``, ran for its person; with it, that person's own words where rlx has them: the
-    message its turn answers, whole, if it is short (:data:`SHORT`). ``None`` where another ran
-    it."""
+    ``session_id``, ran for its person. That person's own words come first, where rlx has them: the
+    message its turn answers, whole, if it is short (:data:`SHORT`). A manager is handed the note's
+    first line, and a "not before" in them is there; or that they said more, or something that rlx
+    cannot pass on; and whether that turn has read others of theirs before this one, but for what
+    the manager was handed by then, up to ``since`` (:func:`handed_with`). ``None`` where another
+    ran it."""
     row = managers.bossman_acting(store, session_id)
     if row is None:
         return None
-    asked = managers.persons_message(store, row.session_id or "")
+    read = managers.persons_messages(store, row.session_id or "")
+    asked, before = next(read, None), next(read, None)
+    more = before is not None and (since is None or before > datetime.fromisoformat(since))
+    earlier = f" They wrote more before this: ask {BOSSMAN}." if more else ""
     wrote = next(managers.what_a_person_wrote(store, row.session_id or ""), None)
     if asked is not None and wrote is not None and wrote.at >= asked and wrote.words is not None:
         every = _paragraphs(prompt_origin.HARNESS_BLOCK.sub(" ", wrote.words))
         typed = [at for at, one in enumerate(every) if not one.pasted]
         if typed and sum(len(every[at].text) for at in typed) <= SHORT:
-            return f"{text}\n{_quoted(managers.PERSONS_THROUGH, _lines_of(every, typed))}"
-    return f"{text}\nYour person decided this, through {BOSSMAN}."
+            lines = _lines_of(every, typed)
+            words = " / ".join(line.strip() for line in lines if line.strip())
+            left_out = f"They pasted more, which is not here: ask {BOSSMAN}."
+            beside = f" {left_out}" if len(typed) < len(every) else ""
+            if team_service.output_cost(words + beside + earlier) <= _IN_A_LINE:
+                return f'{managers.PERSONS_THROUGH}: "{words}"{beside}{earlier} {text}'
+            return (
+                f"{managers.MORE_THROUGH}: read it before you begin.{earlier} "
+                f"{text}\n{_quoted(managers.PERSONS_THROUGH, lines)}"
+                + (f"\n{left_out}" if beside else "")
+            )
+    return (
+        f"{managers.DECIDED_THROUGH}. What else they said cannot be passed on here: ask "
+        f"{BOSSMAN}. {text}"
+    )
+
+
+def handed_with(store: ContextStore, name: str, session_id: str | None) -> tuple[str, str] | None:
+    """What ``team_meta`` holds, by its key, once the manager ``name`` was handed the message that
+    the turn of Bossman, ``session_id``, answers: which one it is, by when it was sent, as two may
+    read alike. ``None`` where another runs the command."""
+    row = managers.bossman_acting(store, session_id)
+    asked = managers.persons_message(store, row.session_id or "") if row is not None else None
+    if row is None or asked is None:
+        return None
+    return f"{HANDED}{row.session_id}:{name}", asked.isoformat()
 
 
 def _persons_word(store: ContextStore, row: FleetAgent, quote: str) -> str:
@@ -353,11 +414,13 @@ def _paragraphs(words: str) -> list[_Paragraph]:
 
 
 def _goes_on(above: _Paragraph, below: _Paragraph) -> bool:
-    """Whether ``below`` may say what it says only with ``above``: it is a list, or goes on under
-    one, or in the middle of a sentence; or no sentence ends there ("Only when it is green:")."""
+    """Whether ``below`` may say what it says only with ``above``, or the other way round: it is a
+    list, or goes on under one, or in the middle of a sentence; no sentence ends above it ("Only
+    when it is green:"); or one of the two is a line or two (:data:`_A_LINE`)."""
     begins = below.text[0]
     return (
-        _ENDED.search(above.text) is None
+        min(len(above.text), len(below.text)) <= _A_LINE
+        or _ENDED.search(above.text) is None
         or _AN_ITEM.match(below.text) is not None
         or begins.islower()
     )
@@ -376,6 +439,12 @@ def _holding(every: Sequence[_Paragraph], having: Collection[int], wanted: str) 
     return held
 
 
+def _with_those_beside(having: Sequence[int], hit: Collection[int]) -> set[int]:
+    """``hit``, with the one before it and the one after, of those in ``having``."""
+    beside = [pair for pair in itertools.pairwise(having) if pair[0] in hit or pair[1] in hit]
+    return {*hit, *itertools.chain.from_iterable(beside)}
+
+
 def _spread(every: Sequence[_Paragraph], having: Sequence[int], hit: Collection[int]) -> set[int]:
     """``hit``, with all that goes on from one of them, or that one of them goes on from."""
     kept = set(hit)
@@ -389,11 +458,11 @@ def _spread(every: Sequence[_Paragraph], having: Sequence[int], hit: Collection[
 
 def _with_what_belongs(words: str, wanted: str) -> tuple[bool, list[str]] | None:
     """The lines of the message ``words`` that pass on ``wanted``, folded, and whether they are out
-    of a paste; ``None`` where it is not there. No "not" or "only when" is lost: never less than
-    the whole paragraph, with what it goes on from and what goes on from it, and a short message
-    (:data:`SHORT`) whole. What was typed is looked in first, and passed on without the pastes in
-    it; a paste goes with what was typed just before it and after. … stands for what is left
-    out."""
+    of a paste; ``None`` where it is not there. So that a "not" or an "only when" goes with what
+    it is about, a short message (:data:`SHORT`) is passed on whole, and of another never less than
+    the paragraph with the one before it and the one after, what those go on from and what goes on
+    from them. What was typed is looked in first, and passed on without the pastes in it; a paste
+    goes with what was typed just before it and after. … stands for what is left out."""
     every = _paragraphs(words)
     typed = [at for at, one in enumerate(every) if not one.pasted]
     having, hit = typed, _holding(every, typed, wanted)
@@ -403,12 +472,14 @@ def _with_what_belongs(words: str, wanted: str) -> tuple[bool, list[str]] | None
         hit = _holding(every, having, wanted)
         if not hit:
             return None
-        # "Do none of this:", and a paste of ten paragraphs.
+    if sum(len(every[at].text) for at in having) <= SHORT:
+        return pasted, _lines_of(every, set(having))
+    kept = _with_those_beside(having, hit)
+    if pasted:  # "Do none of this:", and a paste of ten paragraphs
         before = [at for at in typed if at < min(hit)]
         after = [at for at in typed if at > max(hit)]
-        hit |= {*before[-1:], *after[:1]}
-    whole = sum(len(every[at].text) for at in having) <= SHORT
-    return pasted, _lines_of(every, set(having) if whole else _spread(every, having, hit))
+        kept |= {*before[-1:], *after[:1]}
+    return pasted, _lines_of(every, _spread(every, having, kept))
 
 
 def _lines_of(every: Sequence[_Paragraph], kept: Collection[int]) -> list[str]:

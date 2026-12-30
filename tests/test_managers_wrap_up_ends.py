@@ -483,7 +483,7 @@ def test_carry_on_just_before_an_agent_is_stopped_keeps_it(
 
     monkeypatch.setattr(wrap_up, "_seen_on_screens", they_cancel_meanwhile)
     assert _look(pair.docs) == "it is not wrapping up"
-    assert said == [(True, (), None)], "it cost nothing"
+    assert [one[:3] for one in said] == [(True, (), None)], "it cost nothing"
     assert all(pair.now()[label].ended_at is None for label in ("docs", "coder-2"))
 
 

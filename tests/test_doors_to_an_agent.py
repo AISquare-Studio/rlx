@@ -200,6 +200,27 @@ def test_every_place_that_types_to_an_agent_says_whose_words_they_are() -> None:
     assert sorted(set(RLX_TYPES) - found) == [], "no longer a way in"
 
 
+def test_each_way_for_an_agents_text_asks_whether_it_reads_as_a_persons() -> None:
+    """Where another agent's text is typed at a manager's prompt or Bossman's (``tell_waits``) it is
+    asked first whether it reads as what Bossman passes on. ``fleet.tell`` asks for whoever calls
+    it, but for the command, which has asked (``bossman.passed_on``)."""
+    asks = _callers(frozenset({"refuse_as_signed", "refuse_what_reads_as_signed"}))
+    assert {"cli/fleet.py::spawn", "services/fleet.py::attach_persona"} <= asks, "before they start"
+    step = "services/fleet.py::_queue_message"
+    assert _callers(frozenset({"tell_waits"})) - asks == {step}
+    assert _callers(frozenset({"_queue_message"})) <= asks, "a step of one that asks"
+    has_asked = [
+        path.relative_to(SRC).as_posix()
+        for path in sorted(SRC.rglob("*.py"))
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(call, ast.Call)
+        and ast.unparse(call.func) in {*TELLS, "tell"}
+        and any(word.arg in ("passed_on", None) for word in call.keywords)
+    ]
+    assert has_asked == ["cli/fleet.py"]
+    assert "bossman.passed_on" in _calls()["cli/fleet.py::tell"]
+
+
 def test_only_what_a_person_writes_says_so() -> None:
     """The other way round: a door listed as theirs says it, and one that is not does not."""
     theirs = {place for place, door in RLX_TYPES.items() if door.whose in (PERSONS, AT_A_SHELL)}

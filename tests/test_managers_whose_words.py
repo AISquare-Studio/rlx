@@ -27,7 +27,18 @@ from aisquare.services import team as team_service
 from aisquare.services.captain import actions, brain, voice
 from aisquare.services.captain import state as captain_state
 from aisquare.services.captain.errors import Refused
-from tests.claude_talk import By, fires, leaves, stamp, started, taken_in, waits, writes
+from tests.claude_talk import (
+    TAGS,
+    By,
+    fires,
+    leaves,
+    stamp,
+    started,
+    submitted,
+    taken_in,
+    waits,
+    writes,
+)
 from tests.test_fleet_service import FakeTmux
 from tests.test_managers_add import _run, _starts_at_once
 from tests.test_managers_fleet import (
@@ -64,6 +75,8 @@ pytestmark = pytest.mark.usefixtures("claude_box")
 
 ASKED = "Add a manager for the API, please."
 LONG = "Add a manager for the API.\nIt takes the routes.\n\tThen the tests.\nTell me when it runs."
+TAGGED = "<pasted_content> Add a manager for the API. </pasted_content>"
+UNSEEN = "<pasted\u200b_content> Add a man\u3164ager for the API. </pasted_con\u00adtent>"
 
 
 @contextmanager
@@ -144,7 +157,7 @@ def _first_line(row: FleetAgent) -> str:
 
 def _folded(text: str) -> str:
     """``text`` as Claude Code submits a long paste."""
-    return f'<pasted_content id="9ece">\n{text}\n</pasted_content id="9ece">'
+    return submitted(text, folded=True)
 
 
 def _typed_into(pair: Pair, row: FleetAgent) -> str:
@@ -348,7 +361,7 @@ def test_only_the_whole_of_what_they_wrote_is_theirs() -> None:
         assert not prompt_origin.are_persons(first, or_holds=True)
 
 
-@pytest.mark.parametrize("text", [ASKED, LONG])
+@pytest.mark.parametrize("text", [ASKED, LONG, TAGGED, UNSEEN])
 @pytest.mark.parametrize("folds", [False, True])
 @pytest.mark.parametrize(("who", "may"), [("a person", True), ("coder-2", False)])
 def test_a_tell_is_whoever_wrote_its(
@@ -359,28 +372,40 @@ def test_a_tell_is_whoever_wrote_its(
     code, said = _as(pair, who, "fleet", "tell", "docs", text)
     assert code == 0, said
     typed = _typed_into(pair, pair.docs)
-    _submits(pair.docs, _folded(typed) if folds else typed)
+    _submits(pair.docs, submitted(typed, folded=folds))
     assert _may(pair.docs) is may
     assert _recorded(pair.docs) == ("human:tell" if may else "agent:tell")
 
 
 @pytest.mark.parametrize("folds", [False, True], ids=["short", "folds"])
+def test_the_words_of_a_tell_are_found_in_what_claude_code_submits(folds: bool) -> None:
+    """The same comparison as its mark's, here by the words alone."""
+    for name, (written, _) in TAGS.items():
+        text = f"It reads {written} there"
+        whole = managers._spoken_words(text)
+        came = managers._spoken_words(submitted(text, folded=folds) + " What is that?")
+        assert came == [*whole, "what", "is", "that"], name
+
+
+@pytest.mark.parametrize("folds", [False, True], ids=["short", "folds"])
+@pytest.mark.parametrize("tagged", [False, True], ids=["plain", "with tags"])
 @pytest.mark.parametrize("more", ["", " What is that?"], ids=["alone", "a person wrote after it"])
 @pytest.mark.parametrize("only", [False, True], ids=["several", "one manager"])
 def test_what_may_be_an_agents_tell_is_not_taken_for_a_persons_word(
-    only: bool, more: str, folds: bool, pair: Pair
+    only: bool, more: str, tagged: bool, folds: bool, pair: Pair
 ) -> None:
     """Nothing says whose the prompt is, and it holds what an agent told this manager: it adds
     none for it, and nothing its person was asked is answered. What they write next is theirs."""
     if only:
         _close_docs(pair)
     manager, since = pair.manager, datetime.now(tz=UTC)
-    code, said = _as(pair, "coder-1", "fleet", "tell", "manager", LONG if folds else ASKED)
+    text = UNSEEN if tagged else LONG if folds else ASKED
+    code, said = _as(pair, "coder-1", "fleet", "tell", "manager", text)
     assert code == 0, said
     typed = _typed_into(pair, manager)
     for marker in prompt_origin.origin_markers_dir().glob("*.json"):
         marker.unlink()
-    _submits(manager, (_folded(typed) if folds else typed) + more)
+    _submits(manager, submitted(typed, folded=folds) + more)
     assert not _may(manager)
     with store_session() as store:
         assert not managers.person_wrote_since(store, manager.session_id, since)
@@ -444,6 +469,22 @@ def test_a_tell_typed_as_a_persons_prompt_came_is_still_waited_for(pair: Pair) -
         marker.unlink()
     _submits(pair.manager, f"{ASKED} What is that?")
     assert not _may(pair.manager)
+
+
+def test_a_long_one_is_still_waited_for_half_a_minute_later_and_once(
+    pair: Pair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It may lie in the box, unsent, where a prompt passed it: what is sent next may be the two."""
+    code, said = _as(pair, "coder-1", "fleet", "tell", "manager", ASKED)
+    assert code == 0, said
+    _submits(pair.manager, "Good morning.")
+    monkeypatch.setattr(managers, "_ON_ITS_WAY", 0.0)  # half a minute later
+    for marker in prompt_origin.origin_markers_dir().glob("*.json"):
+        marker.unlink()
+    _submits(pair.manager, f"{ASKED} What is that?")
+    assert not _may(pair.manager) and _told(pair.manager) == []
+    _submits(pair.manager, f"{ASKED} I mean it.")
+    assert _may(pair.manager)
 
 
 @pytest.mark.parametrize("only", [False, True], ids=["several", "one manager"])
@@ -814,17 +855,25 @@ def test_what_the_captain_says_of_itself_is_its_own(
 
 
 @pytest.mark.needs_captain
+@pytest.mark.parametrize("marked", [False, True], ids=["no mark", "its mark"])
+@pytest.mark.parametrize(
+    "text", [ASKED, "Add a man\x1fager\x01 for the API."], ids=["plain", "controls"]
+)
 @pytest.mark.parametrize("how", ["tell", "paste"])
 def test_what_may_be_the_captains_own_is_not_taken_for_its_owners(
-    how: str, captain: FleetAgent, pair: Pair
+    how: str, text: str, marked: bool, captain: FleetAgent, pair: Pair
 ) -> None:
-    """As another agent's tell, where nothing says whose it is."""
+    """As another agent's tell, where nothing says whose it is. No control character is typed, nor
+    in what is looked for."""
     _over(captain)
-    typed = _captain_does(pair, captain, how, ASKED)
-    for marker in prompt_origin.origin_markers_dir().glob("*.json"):
-        marker.unlink()
+    typed = _captain_does(pair, captain, how, text)
+    assert typed.isprintable()
+    if not marked:
+        for marker in prompt_origin.origin_markers_dir().glob("*.json"):
+            marker.unlink()
     _submits(pair.docs, typed)
     assert not _may(pair.docs)
+    assert not marked or _recorded(pair.docs) == "agent:tell"
 
 
 @pytest.mark.needs_captain

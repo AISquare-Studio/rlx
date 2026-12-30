@@ -508,14 +508,13 @@ class _Tell(NamedTuple):
 
 
 _A_WORD: Final = re.compile(r"\w+")
-_FOLDED_IN: Final = re.compile(
-    r"<\\?\s*(?:/\s*)?pasted_content(?: id=\"[^\"\n]*\")?>?", re.IGNORECASE
-)
-"""What Claude Code puts around a paste that it folds, and how it writes the same in the paste."""
 _TELLS_KEPT = 24
 _ON_ITS_WAY: Final = 30.0
 """How many seconds a tell may take to come: the hook of a person's prompt that was sent just before
 it was typed may run after that."""
+_MORE_THAN_A_FEW: Final = 5
+"""From how many words on a tell is looked for however late it comes: it may still lie in the
+box."""
 
 
 def _digest_of(words: Sequence[str]) -> str:
@@ -523,9 +522,9 @@ def _digest_of(words: Sequence[str]) -> str:
 
 
 def _spoken_words(text: str) -> list[str]:
-    """``text``'s words as two copies of it compare, whatever stands around and between them, and
-    whether Claude Code folded it or not."""
-    return _A_WORD.findall(prompt_origin.as_kept(_FOLDED_IN.sub(" ", text)).casefold())
+    """``text``'s words as two copies of it compare (``prompt_origin.as_compared``), whatever
+    stands around and between them."""
+    return _A_WORD.findall(prompt_origin.as_compared(text).casefold())
 
 
 def _tells_waiting(kept: str | None) -> list[_Tell]:
@@ -606,7 +605,9 @@ def _tells_came(
 
     def still(told: list[_Tell]) -> list[_Tell]:
         nonlocal holds
-        waiting = [one for one in told if not one.past or young(one)]
+        waiting = [
+            one for one in told if not one.past or young(one) or one.long >= _MORE_THAN_A_FEW
+        ]
         found = _tells_in(said, waiting)
         holds = bool(found)
         if found:  # what was typed before it has come before it, or never will
@@ -749,7 +750,14 @@ def in_a_persons_turn(store: ContextStore, session_id: str) -> bool:
 
 def persons_message(store: ContextStore, session_id: str) -> datetime | None:
     """When a person sent the message that the turn ``session_id`` runs now began with, or the
-    newest that it has taken in; ``None`` where that turn is none of theirs. A message counts
+    newest that it has taken in; ``None`` where that turn is none of theirs
+    (:func:`persons_messages`)."""
+    return next(persons_messages(store, session_id), None)
+
+
+def persons_messages(store: ContextStore, session_id: str) -> Iterator[datetime]:
+    """When a person sent each message that the turn ``session_id`` runs now has read, the newest
+    first; none where that turn is none of theirs. A message counts
     from where the transcript has it, which is when the agent read it: one that waits is of no
     turn yet, and what it was sent before says nothing of it. rlx's own first line starts none,
     nor do its notes, whoever ran the command and whatever the turn is recorded as
@@ -758,21 +766,22 @@ def persons_message(store: ContextStore, session_id: str) -> datetime | None:
     another agent's message, leaves it theirs."""
     session = store.get_session(session_id)
     if session is None:
-        return None
+        return
     turns = store.turn_metrics(session_id=session_id, limit=_TURNS_READ)
     prompts = _newest(store, session_id, turns)
     for back, came in enumerate(reversed(prompts), 1):
         if came.whose == "others":
-            return None  # any of them may have begun a turn
+            return  # any of them may have begun a turn
         found = _who_typed(session, came, wait=True)
         if found.is_unread:
             continue
         if _is_a_persons(came, found):
             began = {one.at for one in prompts[-back:]}
-            return came.at if _runs_since(session, found.read_at or came.at, began, turns) else None
-        if found.opened_a_turn is not False:
-            return None
-    return None
+            if not _runs_since(session, found.read_at or came.at, began, turns):
+                return
+            yield came.at
+        elif found.opened_a_turn is not False:
+            return
 
 
 def _runs_since(
@@ -1047,20 +1056,57 @@ def refuse_task(store: ContextStore, task: TeamTask, session_id: str | None) -> 
 PERSONS_THROUGH: Final = f"Your person, through {BOSSMAN}"
 PASTED_THROUGH: Final = f"Pasted by your person, through {BOSSMAN}"
 ITS_OWN: Final = f"{BOSSMAN} asks, not your person"
-_SIGNED: Final = tuple(text.lower() for text in (PERSONS_THROUGH, PASTED_THROUGH, ITS_OWN))
-"""How what Bossman passes on begins: rlx says there whose word it is (``services.bossman``)."""
+MORE_THROUGH: Final = f"Your person says more on this, through {BOSSMAN}"
+DECIDED_THROUGH: Final = f"Your person decided this, through {BOSSMAN}"
+_PLAIN_WORD: Final = re.compile(r"[^\W_]+")
+
+
+def _plain_words(text: str) -> list[str]:
+    return _PLAIN_WORD.findall(text.casefold())
+
+
+_SIGNED: Final = [
+    _plain_words(text)
+    for text in (PERSONS_THROUGH, PASTED_THROUGH, ITS_OWN, MORE_THROUGH, DECIDED_THROUGH)
+]
+"""How what Bossman passes on begins, by its words: rlx says there whose word it is
+(``services.bossman``)."""
+_SIGNED_IN: Final = max(map(len, _SIGNED))
+_LISTED: Final = re.compile(r"(?:[\W_]+|\d+|(?:[a-z]|[ivx]+)(?=[.)\]]))+", re.IGNORECASE)
+"""What a line of a list, a quote or a heading begins with, before its words: ``> ``, ``1. ``,
+``b) ``."""
+
+
+def opens_with_a_persons(text: str) -> bool:
+    """Whether ``text`` opens with what a person said through Bossman: no agent else writes so."""
+    return text.startswith((PERSONS_THROUGH, PASTED_THROUGH))
 
 
 def reads_as_signed(text: str) -> bool:
-    """Whether a line of ``text`` begins as those do by which rlx says whose word it is."""
-    lines = (" ".join(line.split()) for line in prompt_origin.as_kept(text).splitlines())
-    return any(re.sub(r"^\W+", "", line).lower().startswith(_SIGNED) for line in lines)
+    """Whether a line of ``text`` begins with the words by which rlx says whose word it is, whatever
+    stands around and between them, a line break too. The lines are those it has as it is, and
+    those that are left once what has no width is out of it."""
+    kept = prompt_origin.as_kept
+    for lines in ([kept(line) for line in text.splitlines()], kept(text).splitlines()):
+        for at, line in enumerate(lines):
+            said = _plain_words(" ".join([line[_begins(line) :], *lines[at + 1 : at + _SIGNED_IN]]))
+            if any(said[: len(signed)] == signed for signed in _SIGNED):
+                return True
+    return False
+
+
+def _begins(line: str) -> int:
+    marked = _LISTED.match(line)
+    return marked.end() if marked is not None else 0
 
 
 def refuse_as_signed(store: ContextStore, text: str, session_id: str | None) -> None:
     """Refuse (:class:`NotYours`) an agent ``text`` that reads as what Bossman passes on: who gets
-    it would take it for a person's word. A person writes what they like."""
-    if reads_as_signed(text) and acting(store, session_id) is not None:
+    it would take it for a person's word. A person writes what they like, from the phone too,
+    whoever started its server (``prompt_origin.sends_for_a_person``)."""
+    if not reads_as_signed(text) or prompt_origin.sends_for_a_person():
+        return
+    if acting(store, session_id) is not None:
         raise NotYours(f"only {BOSSMAN} passes on what a person said: write as you")
 
 

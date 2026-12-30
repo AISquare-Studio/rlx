@@ -179,53 +179,86 @@ def origin_markers_dir() -> Path:
     return paths.run_dir() / "origin"
 
 
-_NOT_KEPT = frozenset({"Cf", "Cc"})
+_NOT_KEPT = frozenset({"Cf", "Cc", "Cn"})
 """The Unicode categories of characters Claude Code drops from a paste, or draws nothing for
 (:func:`as_kept`): a zero-width space or joiner, a byte-order mark, a soft hyphen, a direction
-mark, a bell."""
-_STANDS_FOR_ONE = "\ufffd"
-"""What its input box shows for a character that sets or ends a run's direction (U+2068, U+202A):
-left out with them."""
+mark, a bell, and the four separators (U+001C to U+001F) that Python calls blank. And those that
+this Python does not know (``Cn``)."""
+_NOT_DRAWN = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8"
+    "\U0001107f\U00016fe4\U000e0000-\U000e0fff\ufffd]"
+)
+"""The characters of other categories that it drops: fillers, joiners, the marks that pick an
+emoji's or a letter's form. And what its input box shows for a character that sets or ends a run's
+direction (U+2068, U+202A), the replacement character: left out with them."""
 
 
 def as_kept(text: str) -> str:
     """``text`` as two copies of it compare once Claude Code had one: its characters with no
-    width out (:data:`_NOT_KEPT`, :data:`_STANDS_FOR_ONE`, the marks that pick an emoji's form)
-    and composed (NFC), its whitespace as it was. Claude Code 2.1.352 draws, and submits, a letter
-    and its combining accent (as macOS spells a file's name) as one letter, and a zero-width
-    space not at all (GS1, measured)."""
+    width out (:data:`_NOT_KEPT`, :data:`_NOT_DRAWN`) and composed (NFC), its whitespace as it
+    was. Claude Code 2.1.352 draws, and submits, a letter and its combining accent (as macOS spells
+    a file's name) as one letter, and a zero-width space not at all (GS1, measured); what 2.1.358
+    drops was measured with every character there is (PC1)."""
     import unicodedata  # lazy: every hook imports this module
+
+    kept = (
+        char
+        for char in _NOT_DRAWN.sub("", text)
+        if (char.isspace() and not "\x1c" <= char <= "\x1f")
+        or unicodedata.category(char) not in _NOT_KEPT
+    )
+    return unicodedata.normalize("NFC", "".join(kept))
+
+
+_OPENS = re.compile(
+    "[<\u02c2\u1438\u16b2\u2039\u226a\u226e\u227a\u2280\u22d6\u22d8\u2329\u276c\u276e\u2770\u27e8"
+    "\u27ea\u2991\u2993\u29fc\u2a79\u2aa1\u2aa6\u2af7\u3008\ufe3d\ufe3f\ufe64\uff1c\U0001d236]"
+    "[\\\\\u0338]*"
+)
+"""A ``<`` as Claude Code 2.1.358 reads one, with the backslash it writes after it where a tag like
+its own follows, and with a stroke through it."""
+_AROUND_A_PASTE = re.compile(r"</?pasted_content id=\"[0-9a-f]{4}\"(?: path=\"[^\"\s]+\")?>")
+"""What it puts around a paste that it folds in its input box (three line breaks or more, or over
+800 characters), in the prompt it submits (PC1). The id is four digits."""
+
+
+def as_compared(text: str) -> str:
+    """``text`` as two copies of it compare, one as it was written and one as Claude Code submitted
+    it: as it keeps it (:func:`as_kept`), each ``<`` alike (:data:`_OPENS`), its whitespace folded,
+    and nothing around a paste (:data:`_AROUND_A_PASTE`), in that order. The one way to compare
+    them, for a marker's name here and for ``services.managers``."""
+    alike = " ".join(_OPENS.sub("<", as_kept(text)).split())
+    return " ".join(_AROUND_A_PASTE.sub(" ", alike).split())
+
+
+def _compared_before(text: str) -> str:
+    """``text`` as 0.10.6 compared it. A marker lives for a day at the most (:data:`MAX_AGE`), so
+    this can go in a later version."""
+    import unicodedata
 
     kept = (
         char
         for char in text
         if char.isspace()
         or not (
-            char == _STANDS_FOR_ONE
-            or unicodedata.category(char) in _NOT_KEPT
+            char == "\ufffd"
+            or unicodedata.category(char) in {"Cf", "Cc"}
             or "\ufe00" <= char <= "\ufe0f"
         )
     )
-    return unicodedata.normalize("NFC", "".join(kept))
-
-
-_PASTED = re.compile(r"</?pasted_content(?: id=\"[^\"\n]*\")?>")
-"""What Claude Code puts around a paste it folds in its input box (three line breaks or more, or
-over 800 characters), in the prompt it submits (PC1)."""
-
-
-def _said(text: str) -> str:
-    """``text`` as two copies of it compare: as Claude Code keeps it (:func:`as_kept`), with
-    nothing around a paste it folded, and its whitespace folded."""
-    return " ".join(as_kept(_PASTED.sub(" ", text)).split())
+    return " ".join(unicodedata.normalize("NFC", "".join(kept)).split())
 
 
 def origin_digest(text: str) -> str:
     """The marker's name for ``text``: whitespace folded, so a paste the input box re-wrapped is
-    the same text, and compared as Claude Code keeps it (:func:`_said`), so a tell with an
+    the same text, and compared as Claude Code submits it (:func:`as_compared`), so a tell with an
     accent macOS spells in two characters, or a long one that it folds, is still the tell, not a
     prompt a person typed."""
-    return hashlib.sha256(_said(text).encode()).hexdigest()[:32]
+    return _digest(as_compared(text))
+
+
+def _digest(compared: str) -> str:
+    return hashlib.sha256(compared.encode()).hexdigest()[:32]
 
 
 def origin_sender() -> str:
@@ -267,6 +300,12 @@ def sent_by(by: str) -> Iterator[None]:
         _SENDER.reset(token)
 
 
+def sends_for_a_person() -> bool:
+    """Whether what is sent here is a person's by :func:`sent_by`'s word, an agent's process or
+    not."""
+    return _SENDER.get() == HUMAN
+
+
 @contextlib.contextmanager
 def persons_words(*texts: str | None) -> Iterator[None]:
     """A person wrote ``texts``, and they come in here: a prompt or a note written inside that is
@@ -283,8 +322,8 @@ _BLANK_LINE = re.compile(r"\n[^\S\n]*\n")
 
 
 def _paragraphs(text: str) -> tuple[str, ...]:
-    """The paragraphs of ``text`` with a word in them, each as :func:`_said` compares it."""
-    return tuple(said for part in _BLANK_LINE.split(text) if (said := _said(part)))
+    """The paragraphs of ``text`` with a word in them, each as :func:`as_compared` has it."""
+    return tuple(said for part in _BLANK_LINE.split(text) if (said := as_compared(part)))
 
 
 def are_persons(text: str, *, or_holds: bool = False) -> bool:
@@ -384,16 +423,20 @@ def _take(prompt: str | None, now: datetime | None) -> Began | None:
     """What the oldest live marker for ``prompt`` says of it, that marker gone (claimed by a
     rename, so two prompts never take the same one); ``None`` when there is none. A marker that
     no longer waits (:func:`_waits`: older than :data:`MAX_AGE`, unless a queue still holds its
-    text) is removed and passed over."""
+    text) is removed and passed over. One that 0.10.6 left, before an update, has the name it gave
+    it."""
     if not prompt or not prompt.strip():
         return None
     folder = origin_markers_dir()
-    digest = origin_digest(prompt)
+    digests = {origin_digest(prompt), _digest(_compared_before(prompt))}
     try:
         names = sorted(
-            entry.name
-            for entry in os.scandir(folder)
-            if entry.name.startswith(f"{digest}.") and entry.name.endswith(".json")
+            (
+                entry.name
+                for entry in os.scandir(folder)
+                if entry.name.partition(".")[0] in digests and entry.name.endswith(".json")
+            ),
+            key=lambda name: name.partition(".")[2],
         )
     except OSError:
         return None

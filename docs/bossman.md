@@ -16,7 +16,7 @@ code, and has no agents and no tasks of its own.
 - Stop it like any agent. Opening its tab does not start it again then; *Start Bossman* does.
 - When one manager is left, the *Manager* tab is back and rlx stops Bossman, once it is idle and
   nothing is asked or half typed there. Its conversation is kept, and goes on when you open the
-  tab with several managers again.
+  tab with several managers again. If you are looking at Bossman's own page then, it says so.
 - When it has ended, its tab says how, and opening the tab again brings it back with its
   conversation.
 - It restarts, pauses, moves to another account at a limit, and comes back with rlx as a manager
@@ -30,15 +30,17 @@ A manager always reads who speaks:
 | --- | --- |
 | your words | `Your person, through bossman: "…"` |
 | words from a text you pasted | `Pasted by your person, through bossman: "…"` |
+| words from an earlier message of yours | `Your person, through bossman (14:05): "…"`, with the time you wrote them |
 | a question or a remark of its own | `bossman asks, not your person: …` |
 
 Bossman picks the words with `rlx fleet tell <manager> --quote "<your words>"`, which no other
 agent can use. rlx looks them up in what you wrote to Bossman, and passes on more than was picked,
-so that a "don't" is never lost:
+so that a "don't" goes with what it is about:
 
-- A message of up to 1,000 characters goes on whole.
-- Of a longer one, the whole paragraph goes on. A list always has the line above it, and
-  *Only when the tests are green:* always has what comes under it.
+- A message of up to 4,000 characters goes on whole.
+- Of a longer one, the whole paragraph goes on, with the one before it and the one after. A list
+  always has the line above it, *Only when the tests are green:* always has what comes under it,
+  and a paragraph of a line or two always goes with those around it.
 - Words out of a text you pasted go on with what you typed just before and after it.
 - A `…` stands where something was left out.
 
@@ -53,14 +55,21 @@ Your person, through bossman:
 
 Words you did not write are refused. So is a message that rlx cannot read, as one with a picture
 in it, or cannot tell from what another agent told Bossman. The refusal says so, and Bossman asks
-you to write it again as plain text.
+you to write it again as plain text. An answer without a word in it, as a thumb, reaches Bossman, but
+it cannot quote it.
 
 It stops, restarts or adds a manager only in a turn that a message of yours started. A manager
 that it tells to [wrap up](several-managers.md), to carry on, or that a part of its work goes to a
-new manager, reads your message with that, if it is a short one that rlx can read. A manager that
-could not be told is not wrapping up.
+new manager, reads your own words first: a "not before Tuesday" is in the line it is handed. If
+your message is too long for that line, or rlx cannot pass it on, the line says that you said more.
+The words are those of the message that Bossman is answering, so say a condition in that one, not
+in one before it: of what else you wrote while it worked, the line says only that there was more.
+A manager that was told the same before is handed what you say now as well. One that could not be
+told is not wrapping up.
 
-No other agent can write to a manager as if it passed on your words, in a message or on the board.
+No other agent can write to a manager as if it passed on your words, in a message, as the first
+message of an agent it starts, or on the board: rlx refuses a text that has a line which begins as
+those above do.
 
 ## What wakes it
 
