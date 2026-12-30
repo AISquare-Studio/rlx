@@ -8,7 +8,9 @@ notes opens nothing.
 
 - **When it opens.** Once for each release, as rlx starts, in one window even when two open
   together. Never on a fresh install, and never after going back to an older release. If you skipped
-  releases, you get the newest notes and one line with the titles of the ones in between.
+  releases, you get the newest notes and one line with the titles of the ones in between. Coming
+  from a release before 0.10.3, which kept no record of itself, you are taken for a fresh install
+  and get none; *See it again*, below, has them.
 - **When it waits.** While another dialog or a card is open, while an agent waits for your answer,
   while you type, and for a few seconds after any key. If a minute passes with no good moment, it
   leaves you alone and tries at the next start. It does not open in a window it does not fit whole
@@ -21,7 +23,7 @@ notes opens nothing.
 - ***Restart agents…*** shows while an agent runs that was started before the update. It is the one
   under `Q`, and asks first.
 - **See it again:** ⚙ Settings ▸ *What's new*, or *What's new* in the command palette (`F1`).
-- **Turn it off:** App settings ▸ User preferences ▸ *Show what's new after an update*
+- **Turn it off:** App settings ▸ User preferences ▸ *Show what's new*
   (`[ui] show_whats_new`). Settings still shows it when you ask.
 
 It is part of rlx: nothing is fetched and nothing is sent.

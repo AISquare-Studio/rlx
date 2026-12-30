@@ -210,8 +210,8 @@ Its small scenes are calm as well. One plays once, for ten seconds at most, and 
 picture; none blinks, and none starts by itself after the first. With power saver on, or animation
 off, nothing moves.
 
-**Turning it off.** App settings ▸ User preferences ▸ *Show what's new after an
-update* (`[ui] show_whats_new`). *What's new* stays in Settings and in the command palette while the
+**Turning it off.** App settings ▸ User preferences ▸ *Show what's new*
+(`[ui] show_whats_new`). *What's new* stays in Settings and in the command palette while the
 release has notes. How to write them: [What's new](whats-new.md).
 
 ## A pull request that adds a kind

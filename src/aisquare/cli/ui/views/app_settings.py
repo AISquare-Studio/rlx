@@ -1116,7 +1116,9 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
     )
     # One line: at 80x24, beside the sidebar, three pushed the tab's Advanced one scroll down.
     UPDATES_CHECK_ABOUT: ClassVar[str] = "Off: no PyPI lookup, no ⬆ row in the sidebar."
-    SHOW_WHATS_NEW_ABOUT: ClassVar[str] = "Off: it opens only from Settings ▸ What's new."
+    SHOW_WHATS_NEW_ABOUT: ClassVar[str] = (
+        "Once, after an update. Off: it opens only from Settings ▸ What's new."
+    )
     DISK_SECTION: ClassVar[tuple[str, str]] = ("Disk", "how much rlx's folders may take")
     LIMIT_LABEL: ClassVar[str] = "Free space by itself when rlx's folders take more than"
     LIMIT_TYPED_LABEL: ClassVar[str] = "or another size, in GB"
@@ -1710,7 +1712,8 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
 
         yield PowerSaverSection(id="settings-power-saver")
         yield Section(*self.UPDATES_SECTION)
-        # Packed: a blank line between them pushed the fold below off an 80x24 screen.
+        # Packed, and a label of one line there: a blank line between them, or a second one of
+        # the label's on Linux, where power saver says a line more, pushes a row off at 80x24.
         yield RowGroup(
             SettingRow(
                 "Check for a new release daily",
@@ -1718,7 +1721,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
                 help=self.UPDATES_CHECK_ABOUT,
             ),
             SettingRow(
-                "Show what's new after an update",
+                "Show what's new",
                 Switch(self.ui.show_whats_new, id=SHOW_WHATS_NEW),
                 help=self.SHOW_WHATS_NEW_ABOUT,
             ),

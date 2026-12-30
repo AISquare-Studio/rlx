@@ -1,12 +1,13 @@
-# A second manager comes, with its own agents and its own board.
+# A second manager comes, with its own agents and its own board. The line beside a manager and its
+# agents comes with the second one, as in the sidebar.
 
 [[frame]]
 seconds = 1
 rows = '''
  shop         [muted] 3[/] │
-╷✦ checkout    ▶ │
-│λ coder-cart  ▶ │
-╵✓ tester-cart ▶ │
+ ✦ checkout    ▶ │
+ λ coder-cart  ▶ │
+ ✓ tester-cart ▶ │
                  │
                  │
                  │
@@ -16,10 +17,10 @@ rows = '''
 seconds = 1
 rows = '''
  shop         [muted] 3[/] │
-╷✦ checkout    ▶ │
-│λ coder-cart  ▶ │
-╵✓ tester-cart ▶ │
-                 │ [accent]+ Add manager[/]
+ ✦ che╭───────────────────╮
+ λ cod│ [accent]✚ Add a manager…[/]  │
+ ✓ tes╰───────────────────╯
+                 │
                  │
                  │
 '''

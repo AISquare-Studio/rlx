@@ -231,6 +231,16 @@ def problems(notes: Notes) -> list[str]:
     return found
 
 
+def _fit_to_show(news: News | None) -> News | None:
+    """``news``, or ``None`` where its notes have :func:`problems`: the package's tests refuse such
+    a file, and should one get past them, a colour rlx does not have, say, shows nothing rather
+    than end the app as it is drawn. Off the UI thread: it reads every frame."""
+    try:
+        return news if news is not None and not problems(news.notes) else None
+    except Exception:
+        return None
+
+
 # --- how much room it takes -----------------------------------------------------------------
 
 LINK_GAP = 2
@@ -719,7 +729,7 @@ def open_again(app: App[Any]) -> None:
         if news is not None and not any(isinstance(s, WhatsNewScreen) for s in app.screen_stack):
             show_news(app, news, by_itself=False)
 
-    _off_ui(app, lambda: _on_ui(app, show, whats_new.news_again()))
+    _off_ui(app, lambda: _on_ui(app, show, _fit_to_show(whats_new.news_again())))
 
 
 # --- once, by itself ------------------------------------------------------------------------
@@ -739,7 +749,7 @@ class WhatsNew:
         """At the app's start, after its first frame."""
         if not self._wanted():
             return
-        _off_ui(self.app, lambda: _on_ui(self.app, self._found, whats_new.news_due()))
+        _off_ui(self.app, lambda: _on_ui(self.app, self._found, _fit_to_show(whats_new.news_due())))
 
     def _wanted(self) -> bool:
         """Whether a person sits here who wants it: the setting, a terminal, no agent's rlx."""

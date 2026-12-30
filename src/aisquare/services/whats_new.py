@@ -13,7 +13,8 @@ written by the first start after an update), and the release that last showed it
 none ever was, than the release before) and no newer than the one that runs. So:
 
 - a home that never ran another release, a fresh install, is told nothing: Welcome is for that;
-- going back to an older release shows nothing, and coming forward again shows nothing twice;
+- going back to an older release shows nothing, whatever that home was shown before, and coming
+  forward again shows nothing twice;
 - someone who skipped releases gets the newest notes, and the titles of the ones in between.
 
 **Once per person and release** (:func:`claim_news`): the window that shows them first writes
@@ -24,6 +25,7 @@ record.
 
 from __future__ import annotations
 
+import math
 import tomllib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -203,8 +205,20 @@ def _frames(where: str, listed: object) -> tuple[Frame, ...]:
         if isinstance(seconds, bool) or not isinstance(seconds, int | float):
             raise NotesError(f"{frame}: no seconds")
         lines = rows.removesuffix("\n").split("\n")
-        found.append(Frame(tuple(line.rstrip() for line in lines), float(seconds)))
+        found.append(Frame(tuple(line.rstrip() for line in lines), _stays(frame, seconds)))
     return tuple(found)
+
+
+def _stays(where: str, seconds: float) -> float:
+    """``seconds``, where a timer can wait for them: TOML also has nan, inf and whole numbers of any
+    size, and with less than none Textual's timer goes round without ever waiting, so rlx hangs."""
+    try:
+        stays = float(seconds)
+    except OverflowError:
+        stays = math.inf
+    if not 0 < stays < math.inf:
+        raise NotesError(f"{where}: no number of seconds to stay: {stays:g}")
+    return stays
 
 
 def _only(where: str, data: Mapping[str, Any], known: set[str]) -> None:
@@ -240,6 +254,8 @@ def news_due() -> News | None:
             before = updates.release_before(store)
     except Exception:
         return None
+    if before is not None and install_route.is_newer(before.version, __version__) is True:
+        return None  # the person went back: what this release brought is not new to them
     since = seen if seen is not None else (before.version if before is not None else None)
     if since is None:
         return None  # no release before this one on record: a fresh install

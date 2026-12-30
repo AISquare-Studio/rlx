@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
 import shutil
+import threading
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -82,6 +84,33 @@ def updated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return folder
 
 
+AT_MOST = 120.0
+"""Seconds one rlx here runs. Each takes about one, and a few on a slow machine."""
+
+
+class Stuck(KeyboardInterrupt):
+    """The app went on past :data:`AT_MOST`. A ``KeyboardInterrupt``: the loop lets no other out."""
+
+
+@contextlib.contextmanager
+def limited() -> Iterator[None]:
+    """At most :data:`AT_MOST`, from another thread: a loop that hangs ends no wait of its own."""
+    here = ctypes.c_ulong(threading.get_ident())
+
+    def stop() -> None:
+        ctypes.pythonapi.PyThreadState_SetAsyncExc(here, ctypes.py_object(Stuck))
+
+    timer = threading.Timer(AT_MOST, stop)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    except Stuck:
+        pytest.fail(f"rlx hangs: still busy after {AT_MOST:g} seconds")
+    finally:
+        timer.cancel()
+
+
 def drive(
     fn: Callable[[Pilot[None], FleetApp], Awaitable[T]],
     *,
@@ -101,7 +130,8 @@ def drive(
             await settle(app)
             return await fn(pilot, app)
 
-    return asyncio.run(run())
+    with limited():
+        return asyncio.run(run())
 
 
 def dialog(app: App[Any]) -> WhatsNewScreen | None:
@@ -213,6 +243,60 @@ def test_a_release_without_notes_starts_as_ever(
 
     drive(go)
     assert (looked, seen()) == ([], None)
+
+
+GOOD = 'title = "T"\n[[highlight]]\nname = "N"\ntext = "Words."\n'
+
+
+def _acts(rows: str, *seconds: str) -> str:
+    """Notes whose scene has ``rows`` for each of ``seconds``."""
+    return GOOD + "".join(
+        f"[[highlight.frame]]\nseconds = {one}\nrows = '''{rows}'''\n" for one in seconds
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "title = ",
+        _acts("[gren]ok[/]", "1"),
+        _acts("ok", "nan", "1"),
+        _acts("ok", "-1", "1"),
+        _acts("a tab\there, \u200b and \U0001f389", "1"),
+        _acts("\n".join(["x" * 300] * 40), "1"),
+        GOOD + 'key = "no such key"\n',
+        GOOD + 'place = "nowhere"\n',
+        GOOD.replace("Words.", "[/] [bold] [@click=app.quit()]x[/] " * 60),
+        'title = "T"\n' + GOOD.partition("\n")[2] * 30,
+    ],
+    ids=[
+        "no TOML",
+        "a colour rlx does not have",
+        "no number of seconds",
+        "less than none",
+        "no cells",
+        "far too large",
+        "no such key",
+        "no such place",
+        "markup",
+        "far too many",
+    ],
+)
+def test_whatever_is_wrong_with_a_file_rlx_opens_and_runs_without_it(
+    updated: Path, text: str
+) -> None:
+    """The package's own tests refuse such a file. One that got past them ended the app as the
+    dialog was drawn, from Settings each time; and with less than no seconds the app hung."""
+    (updated / EXAMPLE.name).write_text(text, encoding="utf-8")
+
+    async def go(pilot: Pilot[None], app: FleetApp) -> None:
+        await stays_away(app, pilot)
+        app.action_whats_new()
+        await stays_away(app, pilot)
+        assert app.is_running and len(app.screen_stack) == 1
+
+    drive(go)
+    assert seen() is None, "not shown, not on record"
 
 
 def test_a_fresh_install_opens_nothing(updated: Path) -> None:

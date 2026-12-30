@@ -153,6 +153,17 @@ GOOD = 'title = "T"\n[[highlight]]\nname = "N"\ntext = "Words."\n'
         (GOOD + "[[highlight.frame]]\nseconds = 1\n", "highlight 1, frame 1: no rows"),
         (GOOD + '[[highlight.frame]]\nrows = "x"\n', "highlight 1, frame 1: no seconds"),
         (GOOD + '[[highlight.frame]]\nrows = "x"\nseconds = "1"\n', "frame 1: no seconds"),
+        *(
+            (GOOD + f'[[highlight.frame]]\nrows = "x"\nseconds = {given}\n', f"to stay: {said}")
+            for given, said in [
+                ("nan", "nan"),
+                ("inf", "inf"),
+                ("0", "0"),
+                ("-0.5", "-0.5"),
+                ("-1", "-1"),
+                ("9" * 400, "inf"),
+            ]
+        ),
         (GOOD + '[[highlight.frame]]\nrows = "x"\nsecond = 1\n', "unknown second"),
         ('tilte = "T"\n' + GOOD, "unknown tilte"),
         ("title = \n", "Invalid value"),
@@ -339,6 +350,24 @@ def test_going_back_before_any_notes_were_seen_shows_nothing(ship: Callable[...,
     _open_rlx()
     ship("0.10.6", "0.10.5", "0.10.6")
     assert _open_rlx() is None
+
+
+def test_going_back_shows_nothing_where_the_newer_release_never_got_to_show_its_notes(
+    ship: Callable[..., None],
+) -> None:
+    ship("0.10.6")
+    _open_rlx()
+    ship("0.10.7", "0.10.7")
+    assert _title(_open_rlx()) == "Title of 0.10.7"
+    ship("0.10.9", "0.10.8", "0.10.9")
+    updates.restart_after_update(False)  # opened, and no good moment came
+    ship("0.10.8", "0.10.9")
+    assert _open_rlx() is None, "back on 0.10.8, whose notes nobody saw"
+    assert _open_rlx() is None, "and at each start there"
+    ship("0.10.9")
+    news = _open_rlx()
+    assert news is not None and news.notes.title == "Title of 0.10.9"
+    assert news.skipped == ("Title of 0.10.8",)
 
 
 def test_someone_who_skipped_releases_gets_the_newest_and_the_other_titles(
