@@ -20,9 +20,11 @@ from aisquare.cli.ui.views import app_settings
 from aisquare.cli.ui.views import bossman as bossman_view
 from aisquare.cli.ui.views.project import ProjectView
 from aisquare.core.config import FleetRoleSettings, FleetSettings
-from aisquare.models import BOSSMAN, FleetAgentStatus
+from aisquare.models import BOSSMAN, DoctorCheck, FleetAgentStatus
 from aisquare.services import bossman as bossman_service
+from aisquare.services import diagnostics
 from aisquare.services import settings as settings_service
+from tests.test_tui_login import _found
 from tests.test_ui_managers import (
     SEATS,
     open_project,
@@ -91,6 +93,33 @@ def test_the_tabs_of_a_project(
         assert starts == [], "a look at the project starts nothing"
 
     run(go, seats=seats)
+
+
+@pytest.mark.usefixtures("shop", "starts")
+def test_none_of_the_tabs_runs_the_doctor_or_shows_the_aisquare_login(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As on the tabs of a project with one manager (``ProjectView.TAB_IDS``), which the
+    doctor's and the login's own tests open one by one."""
+    ran: list[object] = []
+
+    def doctor(*, cwd: Path | None = None) -> list[DoctorCheck]:
+        ran.append(cwd)
+        return []
+
+    monkeypatch.setattr(diagnostics, "doctor", doctor)
+
+    async def go(pilot: Pilot[None]) -> None:
+        view = await open_project(pilot)
+        app = fleet_app(pilot)
+        for tab in ("tab-bossman", "tab-board", "tab-settings", "tab-bossman"):
+            view.active = tab
+            await settle(app)
+            assert view.active == tab
+            assert _found(app) == set()
+        assert ran == []
+
+    run(go)
 
 
 @pytest.mark.usefixtures("shop")

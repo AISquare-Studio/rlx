@@ -745,11 +745,12 @@ class ProjectView(TabbedContent):
     """
 
     TAB_IDS: ClassVar[tuple[str, ...]] = (
-        "tab-bossman",
         "tab-manager",
         "tab-board",
         "tab-settings",
     )
+    """Those of a project with one manager. With several, *Bossman* is first, and there is no
+    *Manager*."""
 
     def __init__(
         self,

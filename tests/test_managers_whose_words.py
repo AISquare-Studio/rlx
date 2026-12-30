@@ -45,6 +45,7 @@ from tests.test_managers_fleet import (
     repo,
     tmux,
 )
+from tests.test_managers_heard import _close_docs
 from tests.test_managers_limits import _as
 
 __all__ = [
@@ -351,6 +352,42 @@ def test_a_tell_is_whoever_wrote_its(
     _submits(pair.docs, _folded(typed) if folds else typed)
     assert _may(pair.docs) is may
     assert _recorded(pair.docs) == ("human:tell" if may else "agent:tell")
+
+
+@pytest.mark.parametrize("folds", [False, True], ids=["short", "folds"])
+@pytest.mark.parametrize("more", ["", " What is that?"], ids=["alone", "a person wrote after it"])
+@pytest.mark.parametrize("only", [False, True], ids=["several", "one manager"])
+def test_what_may_be_an_agents_tell_is_not_taken_for_a_persons_word(
+    only: bool, more: str, folds: bool, pair: Pair
+) -> None:
+    """Nothing says whose the prompt is, and it holds what an agent told this manager: it adds
+    none for it, and nothing its person was asked is answered. What they write next is theirs."""
+    if only:
+        _close_docs(pair)
+    manager, since = pair.manager, datetime.now(tz=UTC)
+    code, said = _as(pair, "coder-1", "fleet", "tell", "manager", LONG if folds else ASKED)
+    assert code == 0, said
+    typed = _typed_into(pair, manager)
+    for marker in prompt_origin.origin_markers_dir().glob("*.json"):
+        marker.unlink()
+    _submits(manager, (_folded(typed) if folds else typed) + more)
+    assert not _may(manager)
+    with store_session() as store:
+        assert not managers.person_wrote_since(store, manager.session_id, since)
+    _submits(manager, "Yes, one for the docs too.")
+    assert _may(manager)
+    if not only:  # what answers its question is kept for one of several, which may wrap up
+        with store_session() as store:
+            assert managers.person_wrote_since(store, manager.session_id, since)
+
+
+def test_a_person_may_ask_in_the_words_an_agent_used_before(pair: Pair) -> None:
+    code, said = _as(pair, "coder-1", "fleet", "tell", "manager", ASKED)
+    assert code == 0, said
+    _submits(pair.manager, _typed_into(pair, pair.manager))
+    assert not _may(pair.manager)
+    _submits(pair.manager, ASKED)
+    assert _may(pair.manager)
 
 
 def test_a_tell_under_a_sessions_name_is_that_sessions(pair: Pair) -> None:
@@ -683,6 +720,20 @@ def test_what_the_captain_says_of_itself_is_its_own(
 ) -> None:
     turn(captain)
     _submits(pair.docs, _captain_does(pair, captain, how, ASKED))
+    assert not _may(pair.docs)
+
+
+@pytest.mark.needs_captain
+@pytest.mark.parametrize("how", ["tell", "paste"])
+def test_what_may_be_the_captains_own_is_not_taken_for_its_owners(
+    how: str, captain: FleetAgent, pair: Pair
+) -> None:
+    """As another agent's tell, where nothing says whose it is."""
+    _over(captain)
+    typed = _captain_does(pair, captain, how, ASKED)
+    for marker in prompt_origin.origin_markers_dir().glob("*.json"):
+        marker.unlink()
+    _submits(pair.docs, typed)
     assert not _may(pair.docs)
 
 

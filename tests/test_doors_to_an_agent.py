@@ -123,6 +123,7 @@ RLX_TYPES: dict[str, Door] = {
     "services/fleet.py::_tell_a_parked_agent.filed": Door(PASSES, "the same: it was not woken"),
     "services/fleet.py::_type_at_its_start": Door(PASSES, "a first prompt that was not typed"),
     "services/managers.py::note_came": Door(PASSES, "what a note may answer"),
+    "services/managers.py::tell_waits": Door(PASSES, "what is typed for an agent, until it came"),
     "services/fleet.py::_queue_message": Door(PASSES, "a tell to an agent with a queue"),
     "services/fleet.py::_typed_prompt": Door(PASSES, "a first message that is typed"),
     "services/fleet.py::type_then_enter": Door(PASSES, "delivery's own, with the fleet's pause"),

@@ -243,8 +243,8 @@ def _persons_line(store: ContextStore, row: FleetAgent, quote: str) -> str:
                 when = "" if now else f" ({event_time.stamp(wrote.at)})"
                 return f'{head}{when}: "{whole}"'
     raise fleet_service.FleetError(
-        "those words are in none of your person's last messages to you: quote them as they wrote "
-        "them, or leave --quote out and ask it as your own question"
+        "those words are in none of the last messages that are surely your person's: quote them as "
+        "they wrote them, or leave --quote out and say it as your own"
     )
 
 

@@ -9,9 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **A project can have several managers.** Each has its own part of the work, its own board and its
-  own agents, and one more board is shared by all of them. Add one from the project's menu or its
-  board, starting empty or split off from a manager that is running. The sidebar lists each
-  manager's agents under it. *Stop* on a manager with work left asks: *Wrap up* lets it finish what
+  own agents, and one more board is shared by all of them. Add one from the project's menu,
+  starting empty or split off from a manager that is running. The sidebar lists each manager's
+  agents under it. *Stop* on a manager with work left asks: *Wrap up* lets it finish what
   it has and quit, *Stop now* stops it and its agents. A project with one manager works as before.
 - **You choose the line that joins a manager to its agents in the sidebar.** App settings ▸ Display
   ▸ *Managers' line*, right under *Icons*, shows each choice as it looks: *Thin*, the default,

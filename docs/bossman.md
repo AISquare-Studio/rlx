@@ -1,9 +1,9 @@
 # Bossman
 
-A project with two or more managers has a *Bossman* tab, first on its page, where a project
-with one manager has *Manager*. Bossman is one agent who talks to all of the managers for you.
-Say what you want there. It passes it to the right manager or managers, asks them for you, and
-answers you in one short message.
+A project with [two or more managers](several-managers.md) has a *Bossman* tab, first on its page,
+where a project with one manager has *Manager*. Bossman is one agent who talks to all of the
+managers for you. Say what you want there. It passes it to the right manager or managers, asks
+them for you, and answers you in one short message.
 
 It is no gate. You can still talk to any manager yourself, the managers write to each other as
 before, and all of it goes on while Bossman is stopped, at a usage limit or gone. It writes no
@@ -29,8 +29,9 @@ A manager always reads who speaks:
 | a question or a remark of its own | `bossman asks, not your person: …` |
 
 Your words are looked up in what you wrote to Bossman, and passed on with the whole sentence they
-are in, so that a "don't" is never lost. Words you did not write are refused. For this Bossman
-uses `rlx fleet tell <manager> --quote "<your words>"`, which no other agent can.
+are in, so that a "don't" is never lost. Words you did not write are refused, and so is a message
+that rlx cannot tell from what another agent told Bossman. For this Bossman uses
+`rlx fleet tell <manager> --quote "<your words>"`, which no other agent can.
 
 It stops, restarts or adds a manager only in a turn that a message of yours started.
 
