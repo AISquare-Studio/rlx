@@ -65,8 +65,8 @@ agent gets another one, and a second manager, Bossman or captain is refused.
 ## What wins
 
 1. **A model you name for one agent**: in the Spawn dialog, with `rlx fleet spawn --model` or `rlx
-   fleet restart --model`, or with `/model` in its window. The agent keeps it until you change the
-   choice for all.
+   fleet restart --model`, or with Claude Code's `/model` in its window. The agent keeps it until
+   you change the choice for all.
 2. **The one model for every agent.** An agent that names another model for a teammate is passed over
    and told so, unless you asked it to.
 3. **A role's own model** from your settings. rlx keeps it, and does not use it while the tick is on.

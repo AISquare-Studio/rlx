@@ -724,6 +724,67 @@ def test_no_end_is_recorded_while_tmux_does_not_answer(fleet: Fleet, asked: str)
     assert fleet.row(agent.label).session_id == agent.session_id and _left() is None
 
 
+# --- cut off between its window and its row ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "then",
+    [
+        "the worker looks",
+        "a restart by hand",
+        "a stop",
+        "a pause",
+        "pause all",
+        "a quit",
+        "more than a day goes by",
+    ],
+)
+def test_a_start_that_was_cut_off_before_its_row_leaves_no_second_copy(
+    fleet: Fleet, then: str
+) -> None:
+    """Its window is there and starts the agent by itself, on no list. Whatever ends the switch
+    closes it: beside the next start there were two on one conversation, and after a stop one
+    that no stop reached."""
+    fleet.tmux.box_at_once = True
+    fleet.a_killed_worker_is_gone()
+    agent = _due(fleet)
+    fleet.spawn(model="sonnet", effort="low")  # tmux's server runs on
+    _killed_in(fleet, "_record")
+    [stray] = fleet.strays()
+    runs = then in ("the worker looks", "a restart by hand")
+    if then == "a restart by hand":
+        fleet_service.restart(fleet.project, agent.label)
+    elif then == "a stop":
+        fleet_service.stop(fleet.project, agent.label)
+    elif then == "a pause":
+        fleet_service.pause_agent(fleet.project, agent.label)
+    elif then == "pause all":
+        fleet_service.bulk("pause")
+    elif then == "a quit":
+        assert one_model.left_stopped() is not None
+    elif then == "more than a day goes by":
+        fleet.later((one_model.CUT_OFF_FOR + timedelta(minutes=1)).total_seconds())
+    fleet.work()
+    assert fleet.strays() == [] and stray in fleet.tmux.killed
+    assert _left() is None
+    again = [row.session_id for row in _live(fleet) if row.label == agent.label]
+    assert again == ([agent.session_id] if runs else [])
+
+
+def test_a_rename_does_not_take_the_name_of_one_that_is_on_its_way_back(fleet: Fleet) -> None:
+    """Under it, that one was taken for back, and its switch for another's restart: it was left
+    stopped, and nothing said so."""
+    fleet.tmux.box_at_once = True
+    agent = _due(fleet)
+    other = fleet.spawn(model="sonnet", effort="low")
+    _killed_in(fleet, "_respawn")
+    renamed = fleet_service.relabel(fleet.project, other.label, agent.label)
+    assert renamed.agent.label == f"{agent.label}-2"
+    assert f"{agent.label} is a switching agent's label" in renamed.notes[0]
+    fleet.work()
+    assert fleet.row(agent.label).session_id == agent.session_id and _left() is None
+
+
 # --- cut off, and the only agent there was -------------------------------------------------------
 
 

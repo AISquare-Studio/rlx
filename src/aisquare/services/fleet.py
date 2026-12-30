@@ -20914,9 +20914,10 @@ def undo_a_cut_off_stop(agent: FleetAgent, state: str) -> None:
 def end_cut_off_starts(agent: FleetAgent, since: datetime) -> int:
     """Close each window a start of ``agent`` left when it was cut off after it opened the
     window and before it wrote the row; how many. For rlx's own quit and restart of every agent
-    (``services.quit_choices``), about to start ``agent`` again: that window runs a second copy
-    of it, resuming the same session, on no list, and the next start made the project a second
-    tmux session beside it.
+    (``services.quit_choices``) and for a switch to another model that was cut off
+    (``services.one_model``), about to start ``agent`` again or to leave it stopped: that window
+    runs a second copy of it, resuming the same session, on no list, and the next start made the
+    project a second tmux session beside it.
 
     A start is cut off when the launch record it wrote before its window, since ``since`` and
     for this project and label, has no row in the store and the process that ran it is gone
@@ -25076,7 +25077,9 @@ def relabel(
     label another LIVE agent of the project holds takes the next free suffix
     (``login-fix-2``), and a note says so; the agent's own label is no change. So does one a
     PAUSED agent keeps for its resume (:func:`_paused_heads`): retired as another agent's
-    history, its pause was lost, and ``fleet resume`` found nothing under its label. The
+    history, its pause was lost, and ``fleet resume`` found nothing under its label. And one
+    of an agent that a switch to another model has stopped
+    (``one_model.stopped_for_a_switch``), which is started again under it. The
     write is one compare-and-set against the partial ``fleet_agent_live_label`` index
     (``store.relabel_fleet_agent``): a rename or a spawn that takes the label meanwhile
     trips it, and the next suffix is tried, so two live rows never share a label.
@@ -25124,6 +25127,7 @@ def relabel(
             paused = {
                 row.label for row in _paused_heads(store.fleet_label_heads(project.id)).values()
             }
+            switched = one_model.stopped_for_a_switch(store, project.id)
             others = paused | {
                 row.label
                 for row in store.fleet_agents(project.id, live_only=True)
@@ -25131,6 +25135,10 @@ def relabel(
             }
             named = {board.name for board in store.manager_boards(project.id)} - others
             whose = "a paused agent's" if wanted in paused else "another live agent's"
+            if switched is not None:
+                others.add(switched.label)
+                if wanted == switched.label:
+                    whose = "a switching agent's"
             if wanted in named:
                 whose = "a manager's of this project"
             others |= named

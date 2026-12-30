@@ -217,6 +217,7 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ("services/fleet.py", "_refuse_an_agents_setting_command"): _FLEET_OP,
     ("services/fleet.py", "_refuse_an_agents_opening_command"): _FLEET_OP,
     ("services/fleet.py", "spawn"): _FLEET_OP,
+    ("services/fleet.py", "_refuse_a_seat_that_is_switched"): _FLEET_OP,
     ("services/fleet.py", "_refuse_by_group"): _FLEET_OP,
     ("services/fleet.py", "_in_place_of_recorded"): _FLEET_OP,
     ("services/fleet.py", "_exited_ways"): "each exited row's own ``project_id``",

@@ -20,6 +20,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
+from aisquare.core import launch_seal
 from aisquare.core.config import load_config
 from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
 from aisquare.core.store import store_session
@@ -187,6 +188,19 @@ class Fleet:
         )
 
     # --- the worker
+
+    def a_killed_worker_is_gone(self) -> None:
+        """The process of a worker that a test kills is this one, which runs on: a start of it
+        that has no row reads as cut off all the same, and by this fleet's clock."""
+        since = launch_seal.written_since
+        self.monkeypatch.setattr(launch_seal, "starter_gone", lambda record: True)
+        self.monkeypatch.setattr(launch_seal, "written_since", lambda at: since(at - self.ahead))
+
+    def strays(self) -> list[str]:
+        """The windows with an agent in them that is on no list, so that no stop reaches it."""
+        with store_session() as store:
+            listed = {row.pane_id for row in store.fleet_agents(self.project.id, live_only=False)}
+        return sorted(set(self.tmux.facts) - listed)
 
     def work(self) -> int:
         """Run the worker, as the hooks' detached one would."""

@@ -111,6 +111,7 @@ FAULTS = (
     "killed before the stop",
     "killed before its end is kept",
     "killed between",
+    "killed before its row is written",
     "refused before the stop",
     "refused after the mark",
     "refused for the moment",
@@ -205,6 +206,7 @@ class Walk:
         self.working = False
         self.moving: one_model.Look | None = None
         fleet.tmux.started = datetime.now(tz=UTC) - timedelta(minutes=5)  # as every tmux says
+        fleet.a_killed_worker_is_gone()
         self._watch_the_switches()
 
     # --- the switches, watched and disturbed
@@ -213,7 +215,7 @@ class Walk:
         patch, switch = self.fleet.monkeypatch, one_model._switch_one
         restart, stop = fleet_service.restart, fleet_service.stop
         respawn, unmark = fleet_service._respawn, fleet_service._unmark_handing_over
-        records = fleet_service._record_the_branch
+        records, writes = fleet_service._record_the_branch, fleet_service._record
 
         def switching(project: ProjectInfo, found: one_model.Look) -> bool:
             self.moving = found
@@ -264,6 +266,11 @@ class Walk:
                 raise fleet_service.FleetError("no room")
             return respawn(*args, **kwargs)
 
+        def writing(*args: Any, **kwargs: Any) -> Any:
+            if self._now_comes("killed before its row is written"):
+                raise Killed  # its window is there, and starts the agent by itself
+            return writes(*args, **kwargs)
+
         def unmarking(session: Any) -> None:
             if self.fault != "killed":
                 unmark(session)  # a kill leaves the mark
@@ -273,6 +280,7 @@ class Walk:
         patch.setattr(fleet_service, "stop", stopping)
         patch.setattr(fleet_service, "_record_the_branch", ending)
         patch.setattr(fleet_service, "_respawn", between)
+        patch.setattr(fleet_service, "_record", writing)
         patch.setattr(fleet_service, "_unmark_handing_over", unmarking)
 
     def _now_comes(self, fault: str) -> bool:
@@ -652,6 +660,11 @@ class Walk:
         found += [f"{key} back: {count}" for key, count in self.backs.items() if count > 1]
         return found + [f"{one}, back on the same" for one in self.pointless]
 
+    def lost(self) -> list[str]:
+        """Those that nobody stopped and that do not run, where nothing said that they are down."""
+        told = {key[0] for key in self.said if key[1] == fleet_service.HANDOVER_FAILED}
+        return sorted(set(self.runs) - self.down - set(self.live()) - told)
+
     def said_twice(self) -> list[str]:
         """What was said of one agent more than once for the same moment."""
         return [f"{key}: {count}" for key, count in self.said.items() if count > 1]
@@ -667,7 +680,9 @@ def test_whatever_happens_to_an_agent_it_is_where_somebody_put_it(
     assert walk.nobody_chose() == [], walk.steps
     assert walk.stopped_too_often() == [], walk.steps
     assert walk.said_twice() == [], walk.steps
+    assert walk.lost() == [], walk.steps
     assert walk.taken == [], walk.steps
+    assert fleet.strays() == [], walk.steps
     lost = set(walk.runs) - walk.down - set(walk.live())
     told = {label for label, what, _ in walk.said if what == fleet_service.HANDOVER_FAILED}
     assert lost <= told, ("stopped and not said", walk.steps)

@@ -1902,7 +1902,6 @@ def stays_down(
     """For a stop or a pause of ``these`` agents, which ``actor`` asked for: the one that a
     cut-off switch left stopped, if it is one of them. It is not brought back after it; what a
     stop gives back and says of it is the caller's."""
-    from aisquare.services import fleet
 
     if under_way():
         return None
@@ -1916,7 +1915,7 @@ def stays_down(
         _runs_on(row, left.key)  # it was not stopped: what was asked for now stops it
     if runs is not False:
         return None
-    row = fleet.end_as_stopped(row)
+    row = _ends_as_stopped(row, left)
     if paused:
         _is_paused(row, actor=actor)
     with store_session() as store:
@@ -1929,7 +1928,6 @@ def left_stopped() -> FleetAgent | None:
     """The agent that a cut-off switch left stopped, if one did, with its record gone: for a
     quit, which puts it on its own list of who comes back. Under the quit's lock, which no
     switch goes beside (``fleet.beside_no_quit``)."""
-    from aisquare.services import fleet
 
     with store_session() as store:
         left = _switching(store)
@@ -1946,7 +1944,7 @@ def left_stopped() -> FleetAgent | None:
         return None
     with store_session() as store:
         _note_switching(store, None)
-    return fleet.end_as_stopped(row)
+    return _ends_as_stopped(row, left)
 
 
 def _came_back(store: ContextStore, row: FleetAgent) -> FleetAgent | None:
@@ -1986,9 +1984,12 @@ def _finish_the_cut_off() -> bool:
 
     with store_session() as store:
         left = _switching(store)
-        if left is None:
-            return True
-        row = store.get_fleet_agent(left.row)
+        row = store.get_fleet_agent(left.row) if left is not None else None
+    if left is None:
+        return True
+    if row is not None:
+        fleet.end_cut_off_starts(row, left.at)  # whoever starts it, or has: it runs once
+    with store_session() as store:
         project = store.get_project(row.project_id) if row is not None else None
         back = _came_back(store, row) if row is not None else None
         if row is None or project is None or (back is None and row.paused_at is not None):
@@ -2048,6 +2049,16 @@ def _finish_the_cut_off() -> bool:
         return True
     _is_back(receipt.started, left.key)
     return True
+
+
+def _ends_as_stopped(row: FleetAgent, left: _Switching) -> FleetAgent:
+    """``row``, which the cut-off switch ``left`` stopped and nothing brings back, with its end
+    on record (``fleet.end_as_stopped``). A start of it that was cut off too, between its window
+    and its row, is closed: it would run on, with its conversation and on no list."""
+    from aisquare.services import fleet
+
+    fleet.end_cut_off_starts(row, left.at)
+    return fleet.end_as_stopped(row)
 
 
 def _still_runs(row: FleetAgent) -> bool | None:
