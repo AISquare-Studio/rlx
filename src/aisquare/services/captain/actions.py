@@ -422,8 +422,9 @@ def _restarted(receipt: fleet.RestartReceipt, label: str) -> Callable[[TeamEvent
 def _live(target: ProjectInfo, label: str) -> FleetAgent:
     with store_session() as store:
         agent = store.fleet_agent_by_label(target.id, label, live_only=True)
+        known = "" if agent else fleet.called_that(store, target, label)
     if agent is None:
-        raise Refused(f"no live agent {label} in {_name(target)}")
+        raise Refused(f"no live agent {label} in {_name(target)}{known}")
     return _placed(agent)
 
 

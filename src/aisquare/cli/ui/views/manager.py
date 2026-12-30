@@ -315,7 +315,8 @@ class ManagerView(AgentView):
         if now is not None and self._busy():
             return  # its own restart: the new row's view takes this one's place
         self.seat, self.wrapped = seat or self.seat, wrapped
-        words = over_words(self.status.agent.label, running, wrapped=wrapped, now=now)
+        called = names.shown_as(self.status.agent)
+        words = over_words(called, running, wrapped=wrapped, now=now)
         if (words, now) == (self.over, self.now):
             return
         self.over, self.now = words, now

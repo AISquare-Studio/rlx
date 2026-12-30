@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import tomllib
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +24,8 @@ from aisquare.core import config as config_mod
 from aisquare.core import paths, role_names
 from aisquare.core.config import UiSettings, load_config
 from aisquare.core.harness import ROLE_PROFILES
-from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
+from aisquare.core.ids import new_agent_id, new_task_id
+from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR, team_project
 from aisquare.core.role_names import (
     BACK_TO_PLAIN,
     CHOICES,
@@ -42,6 +45,7 @@ from aisquare.core.role_names import (
     refused,
 )
 from aisquare.core.store import store_session
+from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
@@ -144,7 +148,52 @@ def test_an_agents_own_label_stays_and_one_that_is_only_its_role_is_named() -> N
     assert names.labelled("checkout", "manager") == "checkout"
     assert names.labelled("manager", "manager") == "Big Sis"
     assert names.labelled("coder", "manager") == "coder", "another role's id is a label"
+    assert names.labelled("coder-1", "tester") == "coder-1", "and so is one numbered so"
     assert RoleNames().labelled("manager", "manager") == "manager"
+    assert RoleNames().labelled("coder-1", "coder") == "coder-1"
+
+
+@pytest.mark.parametrize("theme", THEMED)
+def test_a_label_rlx_gave_says_the_name_with_its_number(theme: str, tmp_path: Path) -> None:
+    """``rlx fleet spawn coder`` with no label is *coder-1*, and the next *coder-2*: *Kid 1* and
+    *Kid 2*, each always the same agent. With a task the label ends in the start of its id. All
+    three as rlx makes them here, so that a change of how it makes them is seen."""
+    names = names_of(theme)
+    project = ProjectInfo(id="prj_numbers", root=tmp_path)
+    for role in ("coder", "tester", "reviewer"):
+        called = names.called(role)
+        first = fleet_service.next_label(project, role)
+        second = fleet_service.next_label(project, role, held=[first])
+        task = fleet_service.next_label(project, role, task_id=new_task_id())
+        assert (first, second) == (f"{role}-1", f"{role}-2")
+        assert names.labelled(first, role) == f"{called} 1"
+        assert names.labelled(second, role) == f"{called} 2"
+        assert names.labelled(task, role) == f"{called} {task.removeprefix(f'{role}-')}"
+    for own in ("coder-cart", "coder-2b", "coder-1-2", "coder-", "coders", "mycoder-1", "coder1"):
+        assert names.labelled(own, "coder") == own
+
+
+def test_a_name_with_its_number_gives_way_to_an_agent_labelled_so_too() -> None:
+    names = names_of("family").among(["coder-1", "coder-2", "kid-1", "baby"])
+    assert names.labelled("coder-1", "coder") == "coder-1", "kid-1 is another agent"
+    assert names.labelled("coder-2", "coder") == "Kid 2"
+    assert names.labelled("tester", "tester") == "tester"
+    assert names.labelled("tester-1", "tester") == "Baby 1"
+
+
+def test_what_a_person_may_mean_by_a_name_they_typed() -> None:
+    """The one agent whose row says it, however it is spelt; by a role's name every agent of it."""
+    agents = [("manager", "manager"), ("coder-1", "coder"), ("coder-cart", "coder"),
+              ("tester-1", "tester"), ("tester-2", "tester")]  # fmt: skip
+    names = names_of("family")
+    for typed in ("Kid 1", "kid-1", "KID 1"):
+        assert names.meant(typed, agents) == ["coder-1"]
+    assert names.meant("Kid", agents) == ["coder-1", "coder-cart"]
+    assert names.meant("Big Sis", agents) == ["manager"]
+    for typed in ("Kid 3", "Auntie", "cart", "coder", ""):
+        assert names.meant(typed, agents) == []
+    assert RoleNames().meant("Kid 1", agents) == []
+    assert names.meant("Kid 1", [*agents, ("kid-1", "reviewer")]) == [], "that is kid-1's own"
 
 
 def test_a_row_keeps_its_own_label_where_the_name_is_some_agents_label() -> None:
@@ -209,6 +258,12 @@ def test_a_name_is_cleaned_in_one_place_to_one_short_plain_line(typed: str, kept
         ({"tester": "UI Tester"}, "tester", "UI Tester is a role of its own."),
         ({"tester": "docs-writer"}, "tester", "docs-writer is a role of its own."),
         ({"coder": "Kid!"}, "coder", "Coder: letters, digits, spaces and - ' . & only."),
+        ({"coder": "---"}, "coder", "Coder: a letter or a digit comes first."),
+        ({"coder": "-Bix"}, "coder", "Coder: a letter or a digit comes first."),
+        ({"coder": "Kid", "tester": "Kid 2"}, "tester", "Kid 2 is what a coder is called."),
+        ({"coder": "Kid-2", "tester": "kid"}, "coder", "Kid-2 is what a tester is called."),
+        ({"tester": "Coder 1"}, "tester", "Coder 1 is what a coder is called."),
+        ({"tester": "Runner 1"}, "tester", "Runner 1 is a role of its own."),
     ],
 )
 def test_a_name_that_cannot_be_one_is_refused_and_says_why(
@@ -258,6 +313,17 @@ def test_two_roles_never_have_one_name_even_where_a_file_says_so() -> None:
     names = names_of(OWN, {"captain": "Pip", "coder": "pip", "tester": "Coder", "reviewer": "Fern"})
     assert names.names == {"captain": "Pip", "reviewer": "Fern"}
     assert names.called("coder") == "Coder" and names.called("tester") == "Tester"
+
+
+@pytest.mark.parametrize("typed", [{"coder": "Kid", "tester": "kid 2"},
+                                   {"coder": "Kid 2", "tester": "kid"},
+                                   {"coder": "Kid", "tester": "Coder 2"}])  # fmt: skip
+def test_no_role_has_the_name_of_one_of_anothers_agents_even_where_a_file_says_so(
+    typed: dict[str, str],
+) -> None:
+    """Two rows would read *Kid 2*. The first of the two keeps its name."""
+    names = names_of(OWN, typed)
+    assert names.names == {"coder": typed["coder"]}
 
 
 # --- the setting ---------------------------------------------------------------------------------
@@ -363,7 +429,26 @@ def test_a_role_that_leads_is_told_the_names_are_only_for_the_person(
         " only when you speak with that person. With other agents, and in commands, tasks, notes, "
         "files and commits, say the role. Nothing else changes in how you work or write."
     )
-    assert " them" not in line and line.startswith("The person you work for may call ")
+    assert " them" not in line and line.startswith("Your person may call ")
+    said, numbered = names.names.get("coder"), re.findall(r"\((\S+)-1 \"([^\"]+) 1\"\)", line)
+    assert numbered == ([("coder", said)] if said else []), "how it knows which of several is meant"
+
+
+@pytest.mark.parametrize("theme", THEMED)
+def test_an_agent_is_told_the_name_its_own_row_says(theme: str) -> None:
+    """*Kid 1* for ``coder-1``; the role's name for one that has a label of its own, whose row says
+    that label. No theme's line is over the room a start keeps for it."""
+    names = names_of(theme)
+    given = {role: [role, f"{role}-12", f"{role}-01mb2pb9"] for role in ROLES}
+    # A project has one of the first two, and no manager is started for a task.
+    given |= {"captain": ["captain"], "bossman": ["bossman"], "manager": ["manager", "manager-12"]}
+    for role in ROLES:
+        for label in given[role]:
+            assert f'you "{names.labelled(label, role)}"' in agent_line(role, names, label)
+        assert f'you "{names.called(role)}"' in agent_line(role, names, f"{role}-cart")
+        for label in (*given[role], f"{role}-cart", ""):
+            line = agent_line(role, names, label)
+            assert team_service._lines_size([line]) <= team_service._NAMES_ROOM, line
 
 
 def _same_but_one_line(plain: str, themed: str, line: str) -> None:
@@ -458,6 +543,31 @@ def test_a_running_agent_hears_of_a_change_once_with_its_next_message(
     assert typed == []
 
 
+def test_a_numbered_agent_hears_its_number_from_its_start_and_after_a_rename_its_new_name(
+    monkeypatch: pytest.MonkeyPatch, work: Path
+) -> None:
+    """By the row its window names as it starts, which records no session yet; by the row it is
+    recorded on with a message. A rename changes what its row says, so it is told once."""
+    _team(work)
+    settings_service.set_names("family")
+    with store_session() as store:
+        row = FleetAgent(
+            id=new_agent_id(), project_id=team_project(work).id, label="coder-1",
+            role="coder", pane_id="%90", cwd=work, created_at=datetime.now(tz=UTC),
+        )  # fmt: skip
+        store.upsert_fleet_agent(row)
+    with monkeypatch.context() as patch:
+        patch.setenv(FLEET_AGENT_ENV_VAR, row.id)
+        assert 'may call you "Kid 1".' in _start(patch, work, "coder")
+        assert "may call you" not in _prompt(work)
+    with store_session() as store:
+        bound = store.get_fleet_agent(row.id)
+        assert bound is not None and bound.session_id == ME
+        assert store.relabel_fleet_agent(row.id, "coder-1", "coder-cart") is not None
+    assert _prompt(work).count('may call you "Kid".') == 1
+    assert "may call you" not in _prompt(work)
+
+
 def test_a_start_that_said_it_is_not_followed_by_the_same_line(
     monkeypatch: pytest.MonkeyPatch, work: Path
 ) -> None:
@@ -510,7 +620,7 @@ def test_a_config_that_cannot_be_read_says_nothing_and_costs_no_start(
         with store_session() as store:
             session = store.get_session(ME)
             assert session is not None
-            assert team_service._names_line(session) is None
+            assert team_service._names_line(store, session) is None
             assert team_service._owed_names(store, session) == ""
     assert _prompt(work) == "", "and it is not told the same again after it"
 

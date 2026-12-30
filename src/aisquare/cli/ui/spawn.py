@@ -629,7 +629,7 @@ def source_choice(status: FleetAgentStatus) -> str:
         else ""
     )
     task = agent.task_id or "no task"
-    called = names.labelled(agent.label, agent.role)
+    called = names.shown_as(agent)
     return f"{called} · {status.state} · {names.said(agent.role)} · {task} · {slot}{off}"
 
 
@@ -2441,16 +2441,17 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             prompt.disabled = False
             self._relabel(self._role)
             submit.label = "Fork"
+            called = names.shown_as(agent)  # nothing of it ends: as *Continue from* says it
             where = (
-                f"its own worktree, cut at {agent.label}'s commit"
+                f"its own worktree, cut at {called}'s commit"
                 if self._git
-                else f"{agent.label}'s folder (not a git repository)"
+                else f"{called}'s folder (not a git repository)"
             )
             note = (
-                f"{agent.label} keeps running. The fork takes a new label, {where}, and no "
+                f"{called} keeps running. The fork takes a new label, {where}, and no "
                 "claims, and resumes its conversation unless Start fresh is checked."
                 if onto is None
-                else f"{agent.label} keeps running. The fork takes a new label, {where}, and "
+                else f"{called} keeps running. The fork takes a new label, {where}, and "
                 f"no claims, and starts{across}."
             )
         task.disabled = True

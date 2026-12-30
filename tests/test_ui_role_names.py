@@ -9,13 +9,18 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from rich.cells import cell_len
+from textual.color import Color
+from textual.events import Paste
 from textual.pilot import Pilot
-from textual.widgets import Button, Input, Select, Static, TabbedContent, Tabs
+from textual.theme import BUILTIN_THEMES
+from textual.widgets import Button, Input, OptionList, Select, Static, TabbedContent, Tabs
 from textual.widgets._select import SelectOverlay
 from textual.widgets._tabs import Underline
 
@@ -23,7 +28,12 @@ from aisquare.cli.ui import icons
 from aisquare.cli.ui import names as shown_names
 from aisquare.cli.ui.agent_menu import AgentMenu
 from aisquare.cli.ui.app import FleetApp
-from aisquare.cli.ui.board import BoardPanel, empty_tasks, nothing_needs_you
+from aisquare.cli.ui.attach import agent_text
+from aisquare.cli.ui.board import (
+    BoardPanel,
+    empty_tasks,
+    nothing_needs_you,
+)
 from aisquare.cli.ui.manager_dialogs import AddManagerScreen, StopManagerScreen
 from aisquare.cli.ui.names_dialog import OwnNamesScreen
 from aisquare.cli.ui.sidebar import (
@@ -35,26 +45,51 @@ from aisquare.cli.ui.sidebar import (
     SettingsSelected,
     SpawnAgent,
 )
-from aisquare.cli.ui.spawn import SpawnDialog
+from aisquare.cli.ui.spawn import SpawnDialog, source_choice
+from aisquare.cli.ui.stop import StopAgentScreen
+from aisquare.cli.ui.terminal import TerminalPane
+from aisquare.cli.ui.theme import contrast_ratio
+from aisquare.cli.ui.views.agent import InfoLine, pause_question, restart_question
 from aisquare.cli.ui.views.app_settings import (
     DISPLAY_TAB,
     NAMES_CHOICE,
     OWN_NAMES_BUTTON,
     THEME_TITLES,
+    NamesSelect,
     UiSettingsChanged,
 )
 from aisquare.cli.ui.views.doctor import DoctorView
-from aisquare.cli.ui.views.fleet_bulk import ConfirmBulk, row_text
+from aisquare.cli.ui.views.fleet_bulk import (
+    ConfirmBulk,
+    agent_toast,
+    not_started_said,
+    row_text,
+)
 from aisquare.cli.ui.views.project import ProjectView, no_manager_text
 from aisquare.cli.ui.views.settings_captain import CaptainToggle
+from aisquare.cli.ui.views.tmux_page import shown_name, stop_question
+from aisquare.cli.ui.views.welcome import step_line
 from aisquare.core import experimental, paths
 from aisquare.core.config import load_config
 from aisquare.core.role_names import CHOICES, OWN, PLAIN, ROLES, THEMES, RoleNames, names_of
-from aisquare.models import BOSSMAN, DoctorCheck, FleetAgentStatus, ProjectInfo
+from aisquare.core.store import store_session
+from aisquare.models import (
+    BOSSMAN,
+    DoctorCheck,
+    FleetAgent,
+    FleetAgentStatus,
+    ProjectInfo,
+    TeamEvent,
+    TeamSession,
+    TeamTask,
+)
 from aisquare.services import bossman as bossman_service
 from aisquare.services import fleet as fleet_service
+from aisquare.services import needs as needs_model
 from aisquare.services import settings as settings_service
+from aisquare.services import tmux_panes
 from aisquare.services.captain import state as captain_state
+from aisquare.services.first_run import FleetStep
 from aisquare.services.fleet import Leaves
 from tests import toast_log
 from tests.test_ui_managers import PID, SEATS, open_project, owned, row_of, run, text_of
@@ -507,7 +542,7 @@ def _draws_names(node: ast.ClassDef) -> bool:
 def test_no_other_dialog_says_a_name_but_the_ones_that_start_an_agent() -> None:
     """Each dialog of the app that draws a role's name, listed: two that start an agent, the help,
     and the menu under a row, whose title is that row's. A question that ends or changes one is
-    none of them, and its module does not know the names."""
+    none of them, and its module does not know the names, or only for the news after it."""
     ui = Path(shown_names.__file__).parent
     found = set()
     for path in ui.rglob("*.py"):
@@ -517,9 +552,17 @@ def test_no_other_dialog_says_a_name_but_the_ones_that_start_an_agent() -> None:
                 if any("Screen" in base or "_Dialog" in base for base in bases):
                     found.add(node.name)
     assert found == {"SpawnDialog", "AddManagerScreen", "HelpScreen", "AgentMenu"}
-    for asks in ("stop.py", "fresh.py", "confirm_action.py", "quit_menu.py", "views/fleet_bulk.py"):
+    for asks in ("stop.py", "fresh.py", "confirm_action.py", "quit_menu.py"):
         assert "aisquare.cli.ui import names" not in (ui / asks).read_text(encoding="utf-8")
         assert "icons, names" not in (ui / asks).read_text(encoding="utf-8")
+    bulk = ast.parse((ui / "views/fleet_bulk.py").read_text(encoding="utf-8"))
+    users = {
+        node.name
+        for node in ast.walk(bulk)
+        if isinstance(node, ast.FunctionDef | ast.ClassDef)
+        and any(isinstance(each, ast.Name) and each.id == "names" for each in ast.walk(node))
+    }
+    assert users == {"named_as_shown"}, "what is said once it is done"
 
 
 @pytest.mark.usefixtures("shop")
@@ -590,6 +633,215 @@ def test_a_row_keeps_its_label_while_another_agent_is_called_what_its_role_is(
     assert seen["tab"] == "Api"
     manager, bossman = seen["alone"]
     assert " Api " in manager and "coder cart" in bossman
+
+
+# --- an agent, by the name its row has ----------------------------------------------------------
+
+NOW = datetime.now(tz=UTC)
+GIVEN = {"coder-1": "Kid 1", "tester-2": "Baby 2", "manager": "Big Sis", "coder-cart": "coder-cart"}
+"""Each label, and what its row says in Family: as rlx gives them itself, and one of its own."""
+
+
+def given(state: str = "attention") -> list[FleetAgentStatus]:
+    """:data:`GIVEN`'s agents. One waits for its person, as the manager does."""
+    return [
+        owned("manager", "manager", None, state, minute=0),
+        owned("coder-1", "coder", None, state, minute=1),
+        owned("coder-cart", "coder", None, minute=2),
+        owned("tester-2", "tester", None, minute=3),
+    ]
+
+
+def on_the_board() -> None:
+    """Each of them on the project's board: its session, a task it holds, and a line it wrote."""
+    with store_session() as store:
+        for number, (label, row) in enumerate(zip(["manager", "coder-1", "coder-cart", "tester-2"],
+                                                  given(), strict=True), 1):  # fmt: skip
+            sid = f"ses_{label}"
+            store.upsert_session(
+                TeamSession(
+                    id=sid,
+                    project_id=PID,
+                    role=row.agent.role,
+                    label=label,
+                    started_at=NOW,
+                    last_seen_at=NOW,
+                    state="working",
+                )
+            )
+            store.upsert_task(
+                TeamTask(
+                    id=f"tsk_{number}",
+                    project_id=PID,
+                    number=number,
+                    key=f"k{number}",
+                    title=f"work {number}",
+                    status="doing",
+                    claimed_by=sid,
+                    created_at=NOW,
+                    updated_at=NOW,
+                )
+            )
+            store.add_team_event(
+                TeamEvent(
+                    id=f"evt_{number}",
+                    project_id=PID,
+                    session_id=sid,
+                    kind="note",
+                    text=f"line {number}",
+                    created_at=NOW,
+                )
+            )
+
+
+def test_every_place_that_names_an_agent_says_the_name_its_row_has(
+    shop: dict[str, list[FleetAgentStatus]],
+) -> None:
+    """The row, *Needs you*, the board's team, Work's owner and the Stream's author: *Kid 1* is
+    ``coder-1`` in all of them, at once when the names change, and the label is nowhere left. A
+    label of its own stays. The Stream's filter finds an agent by both."""
+    seen: dict[str, Any] = {}
+    shop[PID] = given()
+    on_the_board()
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        view = await open_project(pilot)
+        view.active = "tab-board"
+        for theme in ("family", "sizes", "plain", "family"):
+            settings_service.set_names(theme)
+            app.post_message(UiSettingsChanged(load_config().ui))
+            seen[theme] = "\n".join(await still(pilot))
+            feed = view.query_one(BoardPanel).query_one("#feed", OptionList)
+            seen[f"{theme} stream"] = [str(option.prompt) for option in feed.options]
+        board = view.query_one(BoardPanel)
+        event = next(one for one in board._events_by_id.values() if one.text == "line 2")
+        for typed in ("kid 1", "coder-1", "baby", "tester-2"):
+            board.stream_filter = typed
+            seen[typed] = board._shows(event)
+        board.stream_filter = ""
+        await open_the_agent(pilot, "coder-1")
+        page = app.current_view()
+        assert page is not None
+        seen["header"] = str(page.query_one("#agent-header", InfoLine).render())
+        seen["pane"] = page.query_one("#agent-pane", TerminalPane).label
+
+    run(go, seats=SEATS[:1], size=(170, 48))
+    for label, name in GIVEN.items():
+        times = seen["plain"].lower().count(label)  # the tab's Manager too
+        assert times >= 4, (label, seen["plain"])
+        assert seen["family"].count(name) == times, (label, seen["family"])
+        if name != label:
+            assert not re.search(rf"\b{label}\b(?! runs)", seen["family"]), seen["family"]
+    for label, name in GIVEN.items():
+        for theme, author in (("plain", label), ("family", name)):
+            lines = [line for line in seen[f"{theme} stream"] if f" {author} " in line]
+            assert len(lines) == 1, (author, seen[f"{theme} stream"])
+    assert "Kid 1 waits for you in its pane" in seen["family"]
+    assert "Big Sis waits for you in its pane" in seen["family"]
+    assert "M 1 waits for you in its pane" in seen["sizes"]
+    assert [seen[typed] for typed in ("kid 1", "coder-1", "baby", "tester-2")] == [
+        True,
+        True,
+        False,
+        False,
+    ]
+    assert seen["header"].startswith("Kid 1") or " Kid 1 " in seen["header"][:20], seen["header"]
+    assert seen["pane"] == "Kid 1"
+
+
+async def open_the_agent(pilot: Pilot[None], label: str) -> None:
+    app = fleet_app(pilot)
+    app.post_message(AgentSelected(PID, row_of(app, label).status.agent.id))
+    await settle(app)
+
+
+@pytest.mark.usefixtures("shop")
+def test_needs_you_says_a_managers_name_where_it_said_the_manager(
+    shop: dict[str, list[FleetAgentStatus]],
+) -> None:
+    """A project's one manager is *the manager* there in the plain names, for a need of its own."""
+    seen: dict[str, tuple[str, str]] = {}
+    shop[PID] = given()
+
+    async def go(pilot: Pilot[None]) -> None:
+        view = await open_project(pilot)
+        board = view.query_one(BoardPanel)
+        board.needs.said[(needs_model.MANAGER_DOWN, "manager")] = needs_model.MANAGER_DOWN_SAID
+        board.needs.said[(needs_model.LOST, "gone")] = "gone is lost: open it to see why"
+        for theme in ("plain", "family"):
+            shown_names.draw(names_of(theme))
+            seen[theme] = board._need_words(needs_model.MANAGER_DOWN, "manager")
+        seen["gone"] = board._need_words(needs_model.LOST, "gone")
+
+    run(go, seats=SEATS[:1])
+    assert seen["plain"] == ("the manager", "the manager is down: open it to restart it")
+    assert seen["family"] == ("Big Sis", "Big Sis is down: open it to restart it")
+    assert seen["gone"][0] == "gone", "one the panel has no row of keeps what the need says"
+
+
+def test_news_of_an_agent_says_the_name_its_row_has(
+    shop: dict[str, list[FleetAgentStatus]], tmp_path: Path
+) -> None:
+    """The line after a stop or a start, the persona's list of agents, the welcome page's steps, the
+    tmux page. An error keeps the label, as the service's words after it do."""
+    shop[PID] = given()
+    agent = shop[PID][1].agent
+    project = ProjectInfo(id=PID, root=tmp_path / "shop")
+    receipt = fleet_service.BulkReceipt(project, agent, "failed", "coder-1 is busy")
+    told: list[str] = []
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        told.extend(["", *()])
+        said = toast_log.record(app)
+        app.stop_finished(agent)
+        await settle(app)
+        agent_toast(app, receipt, "stop")
+        await settle(app)
+        told[:] = said
+
+    settings_service.set_names("family")
+    run(go, seats=SEATS[:1])
+    assert told[0] == f"✓ stopped Kid 1 ({agent.id})"
+    assert told[1] == "could not stop coder-1 (shop): coder-1 is busy"
+    shown_names.draw(names_of("family"))
+    held = replace(receipt, held=None, outcome="done", why=None)
+    assert not_started_said([held, held]) == "Not started: Kid 1 (shop) and Kid 1 (shop)."
+    assert agent_text(shop[PID][1]) == "Kid 1 · coder · attention"
+    assert source_choice(shop[PID][1]).startswith("Kid 1 · attention · ")
+    step = FleetStep("coder-1", "coder", "running", agent.id, agent)
+    assert step_line(step).plain == "✓ Kid 1 — running"
+    assert shown_name(window(agent)) == "Kid 1"
+    assert shown_name(window(None)) == window(None).label
+
+
+def window(agent: FleetAgent | None) -> tmux_panes.Pane:
+    return tmux_panes.Pane(
+        session="asq-shop", window_id="@1", window_name="w", pane_id="%1", server_started=None,
+        project=None, purpose=None, agent=agent, command="claude", runs=None, started=None,
+        dead=False, dead_status=None, pid=None,
+    )  # fmt: skip
+
+
+def test_a_question_before_a_change_says_the_agents_own_label() -> None:
+    """Stop, pause, restart, a closed window: the label, which only that agent has. (The lists of
+    several agents are above.)"""
+    row = given("working")[1]
+    asked = {
+        "pause": pause_question(row).plain,
+        "restart": restart_question(row).plain,
+        "stop": StopAgentScreen(ProjectInfo(id=PID, root=Path("/w")), row).label,
+        "close": stop_question(window(row.agent)).plain,
+    }
+    shown_names.draw(names_of("family"))
+    assert asked == {
+        "pause": pause_question(row).plain,
+        "restart": restart_question(row).plain,
+        "stop": StopAgentScreen(ProjectInfo(id=PID, root=Path("/w")), row).label,
+        "close": stop_question(window(row.agent)).plain,
+    }
+    assert all("coder-1" in said for said in asked.values())
 
 
 # --- the setting ------------------------------------------------------------------------------
@@ -713,6 +965,60 @@ def test_your_own_asks_for_the_names_and_nothing_changes_until_they_are_saved() 
     assert " Momo " in tester and " reviewer " in reviewer, "an empty one keeps the plain name"
     assert seen["again"] == 1
     assert seen["undone"] == ("family", dict.fromkeys(ROLES, ""), "family", 0)
+
+
+@pytest.mark.usefixtures("shop")
+def test_a_name_that_is_too_long_stays_in_its_field_and_says_so_at_once() -> None:
+    """Pasted or typed: it was left out, or cut, without a word (tester of #1070)."""
+    seen: dict[str, Any] = {}
+    long = "Wolfgang the Magnificent"
+
+    async def go(pilot: Pilot[None]) -> None:
+        app = fleet_app(pilot)
+        app.push_screen(OwnNamesScreen({}))
+        await settle(app)
+        field = app.screen.query_one("#own-name-coder", Input)
+        line = app.screen.query_one("#own-names-status", Static)
+
+        def said() -> tuple[str, bool, str]:
+            return field.value, line.display, str(line.render())
+
+        field.focus()
+        field.post_message(Paste(long))
+        await settle(app)
+        seen["pasted"] = said()
+        await pilot.press("enter")
+        await settle(app)
+        seen["open"] = isinstance(app.screen, OwnNamesScreen)
+        field.value = ""
+        await pilot.press(*"abcdefghijklmnopqrst")
+        await settle(app)
+        seen["twenty"] = said()
+        await pilot.press("u")
+        await settle(app)
+        seen["typed"] = said()
+
+    run(go)
+    why = "Coder: at most 20 characters."
+    assert seen["pasted"] == (long, True, why)
+    assert seen["open"], "and it is not saved so"
+    assert seen["twenty"][:2] == ("abcdefghijklmnopqrst", False)
+    assert seen["typed"] == ("abcdefghijklmnopqrstu", True, why)
+
+
+def test_the_names_in_the_list_read_in_every_theme_of_colours() -> None:
+    """They are what one picks by. Rich's ``dim`` took them to 2.3:1 in solarized-light."""
+    checked = []
+    for theme in BUILTIN_THEMES.values():
+        ink = NamesSelect._ink(theme)
+        if theme.ansi:
+            assert ink == "dim", "the terminal's own colours, whose ratio no one can know"
+            continue
+        ground = Color.parse(theme.to_color_system().generate()["surface"])
+        assert contrast_ratio(Color.parse(ink), ground) >= 4.5, theme.name
+        checked.append(theme.name)
+    assert {"atom-one-light", "solarized-light", "textual-dark"} <= set(checked)
+    assert NamesSelect._ink(None) == "", "on the highlight bar, the bar's own"
 
 
 @pytest.mark.usefixtures("shop")

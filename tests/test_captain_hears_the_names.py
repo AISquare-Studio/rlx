@@ -8,18 +8,23 @@ the role's own word in the plain names: the person is understood, and never for 
 from __future__ import annotations
 
 import functools
+from datetime import UTC, datetime
+from typing import NoReturn
 
 import pytest
+from typer.testing import CliRunner
 
 pytest.importorskip("mcp", reason="the [serve] extra is not installed")
 
+from aisquare.cli.app import app
 from aisquare.core.role_names import OWN, PLAIN, ROLES, THEMES, names_of
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
+from aisquare.services import fleet
 from aisquare.services import settings as settings_service
 from aisquare.services.captain import actions
 from aisquare.services.captain import state as captain_state
-from aisquare.services.captain.errors import Ask
+from aisquare.services.captain.errors import Ask, Refused
 from tests.test_captain_actions import Fleet, _row, agents, alpha, fleet_rec, ok, projects, refused
 
 __all__ = ["agents", "alpha", "fleet_rec", "projects"]
@@ -158,6 +163,110 @@ def test_a_name_that_is_a_label_or_a_project_is_that(
         message = refused(functools.partial(stop, target, utterance=said))
         assert "so confirm=true is not taken" in message or message == f"Stop {target} in alpha?"
     assert fleet_rec.calls == []
+
+
+NUMBERED = ("coder-1", "coder-2", "coder-cart", "tester-1")
+
+
+@pytest.fixture
+def numbered(alpha: ProjectInfo) -> ProjectInfo:
+    """alpha with agents as rlx labels them itself, and one with a label of its own."""
+    with store_session() as store:
+        for number, label in enumerate(NUMBERED):
+            store.upsert_fleet_agent(_row(alpha, label, label.partition("-")[0], f"%{number}"))
+    return alpha
+
+
+@pytest.mark.parametrize("theme", [*THEMED, OWN])
+def test_the_name_a_row_says_stops_that_agent_and_no_other(
+    numbered: ProjectInfo, theme: str
+) -> None:
+    """The row of ``coder-1`` says *Kid 1*, and so does its person."""
+    names = names_of(theme, MIXED)
+    settings_service.set_names(theme, MIXED if theme == OWN else None)
+    for target in ("coder-1", "coder-2"):
+        said = names.labelled(target, "coder")
+        assert said != target
+        for other in ("coder-1", "coder-2", "coder-cart", "tester-1"):
+            verdict = _verdict(numbered, other, f"Stop {said}.")
+            assert (verdict == "taken") is (other == target), (said, other, verdict)
+        assert _verdict(numbered, target, f"no, leave {said} alone").startswith("refused")
+
+
+@pytest.mark.parametrize(
+    ("typed", "said"),
+    [
+        ("Kid 1", ": that is coder-1"),
+        ("kid-2", ": that is coder-2"),
+        ("Kid", ": that is coder-1 or coder-2 or coder-cart"),
+        ("Baby", ": that is tester-1"),
+        ("Kid 3", ""),
+        ("Auntie", ""),
+        ("coder-9", ""),
+    ],
+)
+def test_a_command_given_the_name_answers_with_the_label(
+    numbered: ProjectInfo, monkeypatch: pytest.MonkeyPatch, typed: str, said: str
+) -> None:
+    """A command takes labels only, and its answer says the label, at a shell and to the captain.
+    In the plain names it answers what it always did."""
+
+    def none_is_asked(*_a: object, **_kw: object) -> NoReturn:
+        raise AssertionError("no agent is called that, so no tmux is asked")
+
+    monkeypatch.setattr(fleet, "server", none_is_asked)
+
+    def answers() -> list[str]:
+        cli = CliRunner().invoke(app, ["fleet", "tell", typed, "hi", "--project", "alpha"])
+        assert cli.exit_code != 0
+        got = [" ".join(cli.output.split())]
+        for act in (
+            lambda: fleet.tell(numbered, typed, "hi"),
+            lambda: fleet.relabel(numbered, typed, "login fix"),
+            lambda: fleet.restart(numbered, typed),
+        ):
+            with pytest.raises(fleet.NoSuchAgent) as told:
+                act()
+            got.append(str(told.value))
+        with pytest.raises(Refused) as to_the_captain:
+            actions._live(numbered, typed)
+        got.append(str(to_the_captain.value))
+        return got
+
+    plain = answers()
+    assert not [one for one in plain if "that is" in one]
+    settings_service.set_names("family")
+    for before, after in zip(plain, answers(), strict=True):
+        assert after.replace(said, "", 1) == before
+        assert f"{typed!r} in " in after or f"agent {typed} in " in after
+        assert (" that is " in after) is bool(said)
+
+
+def test_a_role_with_many_agents_is_answered_with_three_and_those_that_run_come_first(
+    numbered: ProjectInfo,
+) -> None:
+    settings_service.set_names("family")
+    ended = datetime.now(tz=UTC)
+    with store_session() as store:
+        for number in range(3, 7):
+            store.upsert_fleet_agent(_row(numbered, f"coder-{number}", "coder", f"%2{number}"))
+        gone = _row(numbered, "reviewer-1", "reviewer", "%40")
+        store.upsert_fleet_agent(gone.model_copy(update={"ended_at": ended}))
+        many = fleet.called_that(store, numbered, "Kid")
+        assert many.count(" or ") == 2 and many.endswith(", …")
+        assert fleet.called_that(store, numbered, "Auntie 1") == ": that is reviewer-1"
+
+
+def test_names_that_cannot_be_read_leave_the_answer_as_it_was(
+    numbered: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_a: object, **_kw: object) -> None:
+        raise OSError("unreadable")
+
+    settings_service.set_names("family")
+    with store_session() as store:
+        monkeypatch.setattr(fleet, "load_config", broken)
+        assert fleet.called_that(store, numbered, "Kid 1") == ""
 
 
 def test_a_name_that_is_a_word_of_the_gates_own_names_nobody(

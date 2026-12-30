@@ -971,7 +971,8 @@ def said_held_restart(
         return True
     if not isinstance(error, fleet_service.BusyHeld):
         return False
-    left = f"Nothing was started: {agent.label} is as it was."  # a Restart, or a Resume of one done
+    # A Restart, or a Resume of one done.
+    left = f"Nothing was started: {names.shown_as(agent)} is as it was."
     offer_spawn_anyway(app, error, left, RESTART_VIA, press_again)
     return True
 
@@ -985,7 +986,8 @@ def said_paused(node: Widget | App[Any], agent: FleetAgent, event: Worker.StateC
         receipt = event.worker.result
         if receipt.killed:
             node.notify(receipt.killed, severity="warning", timeout=8, markup=False)
-        node.notify(f"{icons.PAUSED_ICON} {agent.label} paused: {KEPT}.", timeout=6, markup=False)
+        said = f"{icons.PAUSED_ICON} {names.shown_as(agent)} paused: {KEPT}."
+        node.notify(said, timeout=6, markup=False)
     elif event.state is WorkerState.ERROR:
         error = event.worker.error
         why = str(error) if isinstance(error, fleet_service.FleetError) else repr(error)
@@ -1134,7 +1136,7 @@ class AgentView(Vertical):
             escape_key=self.escape_key,
             placeholder=pane_words(self.status),
             agent=True,
-            label=self.status.agent.label,
+            label=names.shown_as(self.status.agent),
             id="agent-pane",
         )
         tell_pane(pane, self.status)
@@ -1161,11 +1163,16 @@ class AgentView(Vertical):
         yield from ()
 
     def on_mount(self) -> None:
+        names.follow(self, self._name_the_pane)
         self._paint_actions()
         self._paint_offer()
         self.labels.ask(self)
         self.current_task.ask(self, self.status)
         self._ask_offer()
+
+    def _name_the_pane(self) -> None:
+        """What the pane's own lines call the agent: the name its row has."""
+        self.pane.label = names.shown_as(self.status.agent)
 
     def _ask_offer(self) -> None:
         """Ask where *Move* would take the agent, in a thread worker, while it is limited: at
@@ -1287,7 +1294,7 @@ class AgentView(Vertical):
         self.labels.ask(self)
         self.current_task.ask(self, status)
         self._ask_offer()
-        self.pane.label = status.agent.label
+        self._name_the_pane()
         if (words := pane_words(status)) != self.pane.placeholder:
             self.pane.placeholder = words
             self.pane.refresh()

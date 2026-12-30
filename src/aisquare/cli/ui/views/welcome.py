@@ -553,7 +553,8 @@ def step_line(step: FleetStep) -> Text:
         text.append(f"{step.label}: {step.detail}")
     else:
         text.append("✓ ", style="green")
-        text.append(f"{step.label} — {'started' if step.outcome == 'started' else 'running'}")
+        called = names.shown_as(step.agent) if step.agent is not None else step.label
+        text.append(f"{called} — {'started' if step.outcome == 'started' else 'running'}")
     for note in step.notes:
         text.append(f"\n    note: {note}", style="dim")
     return text
@@ -1872,7 +1873,8 @@ class WelcomeView(VerticalScroll):
                 continue
             shown.add(label)
             if not row.counts_as_running:
-                lines.append(state_line(label, row.state or "unknown", row.detail))
+                called = names.shown_as(row.agent)
+                lines.append(state_line(called, row.state or "unknown", row.detail))
                 continue
             agent = row.agent
             step = self.steps.get(label)
@@ -1893,7 +1895,7 @@ class WelcomeView(VerticalScroll):
             elif step.agent is not None and step.agent.id in ended:
                 # Exited since this page started it. Left out, the card read as if nothing
                 # had been pressed, and each press started one more that exited unseen.
-                line = state_line(label, *ended[step.agent.id])
+                line = state_line(names.shown_as(step.agent), *ended[step.agent.id])
                 line.append("\n    its last screen is on its row in the sidebar", style="dim")
                 lines.append(line)
         return lines

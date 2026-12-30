@@ -158,7 +158,7 @@ from aisquare.cli.ui.settings_kit import (
     whole_number,
 )
 from aisquare.cli.ui.sidebar import rail_text, short_path
-from aisquare.cli.ui.theme import rich_ink, role_ink
+from aisquare.cli.ui.theme import icon_ink, rich_ink, role_ink
 from aisquare.cli.ui.views.settings_captain import ExperimentalSection
 from aisquare.cli.ui.views.start_at_login import StartAtLogin
 from aisquare.core import claude_accounts as accounts_core
@@ -762,7 +762,7 @@ class NamesSelect(LookSelect):
         return role_names.CHOICES
 
     def said(self, look: str, theme: Theme | None = None) -> Text:
-        return Text.assemble(self._title(look), "  ", (self._names(look), "dim" if theme else ""))
+        return Text.assemble(self._title(look), "  ", (self._names(look), self._ink(theme)))
 
     def offered(self, look: str, theme: Theme | None) -> Text:
         """The theme, and its names under it, each line of them set in and no name cut in two.
@@ -775,7 +775,13 @@ class NamesSelect(LookSelect):
         said = textwrap.fill(
             whole, room, initial_indent="  ", subsequent_indent="  ", break_on_hyphens=False
         ).replace("\xa0", " ")
-        return Text.assemble(self._title(look), "\n", (said, "dim" if theme else ""))
+        return Text.assemble(self._title(look), "\n", (said, self._ink(theme)))
+
+    @staticmethod
+    def _ink(theme: Theme | None) -> str:
+        """The names' own, under their theme's title: muted, and readable in a light theme too, as
+        Rich's ``dim`` is not (2.3:1 in solarized-light)."""
+        return icon_ink(theme) if theme is not None else ""
 
     def on_resize(self) -> None:
         self._paint_choices()

@@ -42,9 +42,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **You choose what your agents are called.** App settings ▸ Display ▸ *Names* has eight themes, each
   shown with its names: *Plain*, the default, *Corporate*, *Family*, *Rides*, *Video game*, *School*,
   *Space* and *Sizes*. With *Your own* you type a name for each role. The app's tabs, buttons and
-  rows say it at once, and an agent may answer to it when you speak with it. Only the names change:
-  how agents work, what they write, commands and the board stay as they are. `rlx config set
-  ui.names family` does the same. See [What you call your agents](docs/names.md).
+  rows say it at once: in Family, `coder-1` is *Kid 1*. An agent may answer to its name when you
+  speak with it. Only the names change: how agents work, what they write and what commands print
+  stay as they are. `rlx config set ui.names family` does the same. See [What you call your
+  agents](docs/names.md).
 
 ## [0.10.6] - 2026-12-30
 

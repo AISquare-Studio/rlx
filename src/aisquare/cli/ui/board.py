@@ -1311,7 +1311,8 @@ class BoardPanel(Vertical):
         self._tasks_by_id: dict[str, TeamTask] = {}
         self._roles: dict[str, str] = {}
         self._names: dict[str, str] = {}
-        """Each session's name as asq's left pane gives its agent (``cli.board_names``, #140)."""
+        """Each session's name as asq's left pane gives its agent (``cli.board_names``, #140): *Kid
+        1* for ``coder-1`` where the person calls coders that (NT1)."""
         self._fleet_labels: dict[str, str] = {}
         """Each session's fleet row's label, live or ended (``team.fleet_labels``), the last
         refresh's."""
@@ -1447,6 +1448,8 @@ class BoardPanel(Vertical):
         self._restore_view()
         self.refresh_data()
         self.set_interval(self.interval, self._tick)
+        # Before the blocks below draw again: they say these names.
+        names.follow(self, lambda: self._name_sessions(list(self._sessions.values())))
         # Doing's and done's icons are worked out from the theme (BF11): drawn again as it
         # changes, as a person browses themes, not at the next tick.
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self._rework())
@@ -1612,11 +1615,7 @@ class BoardPanel(Vertical):
             return
         self._roles = {s.id: s.role for s in sessions}
         self._fleet_labels = dict(read.fleet_labels)
-        self._rename(
-            board_names.board_names(
-                sessions, self._fleet_labels, cells=board_names.BOARD_NAME_CELLS
-            )
-        )
+        self._name_sessions(sessions)
         self._sessions = {s.id: s for s in sessions}
         statuses = {t.id: str(t.status) for t in tasks}
         statuses.update(read.statuses)  # and those of the tasks it names but did not read
@@ -1851,21 +1850,12 @@ class BoardPanel(Vertical):
                 self._labels,
                 role_styles=self._role_styles(),
                 switches=self._switches,
-                names=self._called(),
+                names=self._names,
                 fleet=self._drawn_agents() or (),
                 standing=self._standing,
                 styles={"attention": needs_you_style(self.app)},
             )
         )
-
-    def _called(self) -> dict[str, str]:
-        """:attr:`_names` with each role called as the person picked, where a session's name is only
-        its role (NT1). The team block's alone: the Stream and Work show the board's own lines."""
-        return {
-            session.id: names.labelled(self._names[session.id], session.role)
-            for session in self._sessions.values()
-            if session.id in self._names
-        }
 
     def _manager_lines(self) -> Text:
         """The shared board's managers: each one's state, how many agents it has, and what it
@@ -2221,8 +2211,7 @@ class BoardPanel(Vertical):
         why" (a row whose key selects nobody, ``fleet_down``) said it again on each. The
         needs-you dot is in its theme's ink (OA3); ✗, ❗, ⊘ and ◌ are in the row's own."""
         ink = needs_you_style(self.app) if glyph == needs_model.MARK else ""
-        said = self._agent_said(kind, target)
-        name = needs_model.named(kind, target, said)
+        name, said = self._need_words(kind, target)
         if said.startswith(name):
             short = needs_model.short_said(said).removeprefix(name)
             return NeedRow(glyph, name, said.removeprefix(name), short, ink=ink)
@@ -2237,6 +2226,17 @@ class BoardPanel(Vertical):
         if kind == needs_model.HANDOVER:
             return team_service.handover_failed_said(label)
         return f"{label} waits for you in its pane"
+
+    def _need_words(self, kind: str, label: str) -> tuple[str, str]:
+        """The name a lane row starts with, and all it says: the agent's row to go to has that name
+        (NT1), so *the manager* is *Big Sis* here too, and ``coder-1`` *Kid 1*."""
+        said = self._agent_said(kind, label)
+        name = needs_model.named(kind, label, said)
+        status = self._agent_named(label)
+        shown = names.shown_as(status.agent) if status is not None else label
+        if shown == label or not said.startswith(name):
+            return name, said
+        return shown, f"{shown}{said.removeprefix(name)}"
 
     def _failure_cause(self, kind: str, label: str) -> str:
         """A fleet failure's cause (RA4, RA5), for a pick's detail, from the last fleet rows the
@@ -2324,6 +2324,12 @@ class BoardPanel(Vertical):
         except Exception:
             return None
 
+    def _name_sessions(self, sessions: Sequence[TeamSession]) -> None:
+        """What each of ``sessions`` is called now: by its label, in the names the person picked."""
+        cells = board_names.BOARD_NAME_CELLS
+        labels = self._fleet_labels
+        self._rename(board_names.board_names(sessions, labels, cells=cells, called=names.labelled))
+
     def _rename(self, names: dict[str, str]) -> None:
         """Take this refresh's names (#140), and redraw each feed line whose author's name moved:
         a restart that gave an earlier session's name to a new one tells the earlier's lines
@@ -2410,15 +2416,17 @@ class BoardPanel(Vertical):
     def _shows(self, event: TeamEvent) -> bool:
         """Whether the Stream's filter lets ``event`` through: read over the whole line
         (:func:`stream_filter_text`), never the line as drawn, whose folds leave out its
-        author on a run's later lines (B2) and what the B3 folds leave out (BF1). No filter, no
-        line is built."""
+        author on a run's later lines (B2) and what the B3 folds leave out (BF1); its author's
+        label too, where the line says another name for it (NT1). No filter, no line is built."""
         wanted = self.stream_filter.casefold()
         if not wanted:
             return True
         text = stream_filter_text(
             event, self._roles, self._names, self._statuses, quiet=silenced(self)
         )
-        return wanted in text.casefold()
+        author = self._sessions.get(event.session_id or "")
+        label = team_service.board_name(author, self._fleet_labels) if author is not None else ""
+        return wanted in text.casefold() or wanted in label.casefold()
 
     def _last_shown(self, feed: OptionList) -> TeamEvent | None:
         """The event of the Stream's last line, which a new line's run continues or not."""

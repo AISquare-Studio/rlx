@@ -448,7 +448,7 @@ class ManagerTab(Vertical):
         self.labels.ask(self)
         button.display = False
         pane.display = True
-        pane.label = status.agent.label
+        pane.label = names.shown_as(status.agent)
         if (wanted := shown_pane(status)) != pane.pane_id:
             if wanted is not None:
                 # The row's own server, where its spawn said it listened: `-L` by the name
@@ -707,7 +707,7 @@ class ManagerTab(Vertical):
                 # Named as the Spawn dialog's toast names it (app.py's ``spawn_finished``): no
                 # agent id, tmux session or pane id, which are nobody's words but tmux's (Q2;
                 # finding 5 of #4295: with the Manager tab as home, this is the toast most see).
-                named = agent_name(receipt.agent.label, self.project)
+                named = agent_name(names.shown_as(receipt.agent), self.project)
                 self.notify(f"✓ spawned {named}", timeout=6, markup=False)
                 for note in receipt.notes:
                     done = note in receipt.shared

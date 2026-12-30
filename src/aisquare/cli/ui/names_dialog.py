@@ -62,7 +62,6 @@ class OwnNamesScreen(ModalScreen[dict[str, str] | None]):
                         yield Input(
                             self.held[role],
                             placeholder=plain,
-                            max_length=role_names.LONGEST,
                             id=f"own-name-{role}",
                         )
             yield Static(id="own-names-status")
@@ -71,8 +70,16 @@ class OwnNamesScreen(ModalScreen[dict[str, str] | None]):
                 yield Button("Cancel", id="own-names-cancel")
 
     @on(Input.Changed)
-    def _typed(self) -> None:
-        self.query_one("#own-names-status", Static).display = False
+    def _typed(self, event: Input.Changed) -> None:
+        """What was wrong is gone; a name that is too long says so as it is typed or pasted, and
+        stays whole in its field."""
+        role = (event.input.id or "").removeprefix("own-name-")
+        self._say(role_names.too_long(role, event.value))
+
+    def _say(self, wrong: str) -> None:
+        status = self.query_one("#own-names-status", Static)
+        status.update(Text(wrong))
+        status.display = bool(wrong)
 
     @on(Input.Submitted)
     @on(Button.Pressed, "#own-names-save")
@@ -86,9 +93,7 @@ class OwnNamesScreen(ModalScreen[dict[str, str] | None]):
             self.dismiss(typed)
             return
         role, why = wrong
-        status = self.query_one("#own-names-status", Static)
-        status.update(Text(why))
-        status.display = True
+        self._say(why)
         self.query_one(f"#own-name-{role}", Input).focus()
 
     @on(Button.Pressed, "#own-names-cancel")

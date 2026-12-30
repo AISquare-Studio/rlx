@@ -5,8 +5,10 @@ draws, never at import, and one whose words are set once follows it (:func:`foll
 shows at once. The themes and their names are ``core.role_names``'.
 
 Plain on purpose, whatever the person picked: a warning, a stop, pause or delete question, Doctor
-and an error, where a name of theirs could be unclear, and whatever a command prints. ``board -w``
-is a command: it never calls :func:`draw`, so its board reads the plain names.
+and an error, where a name of theirs could be unclear, and whatever a command prints. Such a line
+says an agent's label, any other that points the person to one agent the name its row has
+(:func:`shown_as`). ``board -w`` is a command: it never calls :func:`draw`, so its board reads the
+plain names.
 """
 
 from __future__ import annotations
@@ -19,6 +21,8 @@ from aisquare.core.role_names import RoleNames
 if TYPE_CHECKING:
     from textual.widget import Widget
     from textual.widgets import Button
+
+    from aisquare.models import FleetAgent
 
 _drawn = RoleNames()
 _labels: frozenset[str] = frozenset()
@@ -81,9 +85,14 @@ def beside(role: str, plain: str | None = None) -> str:
 
 
 def labelled(label: str, role: str) -> str:
-    """An agent's ``label`` as a row shows it: its own, or the role's name where the label is only
-    the role's id, as the first manager's and the captain's are, and no agent is called that."""
+    """An agent's ``label`` as a row shows it: its own, or the role's name where rlx gave the label
+    (*Big Sis* the first manager, *Kid 1* ``coder-1``) and no agent is called that."""
     return _drawn.labelled(label, role)
+
+
+def shown_as(agent: FleetAgent) -> str:
+    """``agent`` in a line that points the person to it: the name its row has."""
+    return _drawn.labelled(agent.label, agent.role)
 
 
 def reword(words: str, *buttons: Button) -> None:

@@ -13,7 +13,7 @@ The agent-facing text keeps ids (``services.team.authors_of``, ``event_line`` wi
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from aisquare.core import event_time
 from aisquare.core.store import store_session
@@ -36,14 +36,18 @@ def board_names(
     fleet_labels: Mapping[str, str] | None = None,
     *,
     cells: int | None = None,
+    called: Callable[[str, str], str] | None = None,
 ) -> dict[str, str]:
     """Session id → ``team.board_name``, what the human board calls each session, in place of
     ``role·<id>``. Two sessions of one name (a restarted agent, an earlier round's agent of the
     same label) are told apart only then: the live one, else the newest, keeps the name, and
     each other gets the time it started, ``coder-1 (14:02)``, or its short id where that time
     is shared too. ``cells`` caps each (:data:`BOARD_NAME_CELLS` for a view), the name shortened
-    and never what tells it apart."""
+    and never what tells it apart. ``called`` says a name and its role as the app shows it
+    (``ui.names.labelled``); a command has none, and prints the label."""
     names = {session.id: team_service.board_name(session, fleet_labels) for session in sessions}
+    if called is not None:
+        names = {session.id: called(names[session.id], session.role) for session in sessions}
     told_apart: set[str] = set()
     groups: dict[str, list[TeamSession]] = {}
     for session in sessions:

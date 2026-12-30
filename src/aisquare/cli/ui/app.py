@@ -4280,7 +4280,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         name = event.manager
 
         def told(answer: fleet_service.CarriedOn) -> None:
-            said = f"{name} carries on" if answer else f"{name} was not wrapping up any more"
+            called = names.labelled(name, "manager")
+            said = f"{called} carries on" if answer else f"{called} was not wrapping up any more"
             self.notify(said, timeout=6, markup=False)
             if answer.said:  # which of its agents were stopped by then, and what brings them back
                 self.notify(answer.said, title=name, severity="warning", timeout=12, markup=False)
@@ -4298,7 +4299,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """*Wrap up*: the manager finishes what it has, and rlx quits it once it has."""
 
         def told(answer: fleet_service.WrappingUp) -> None:
-            said = f"{name} is wrapping up. It quits by itself when it has finished."
+            called = names.labelled(name, "manager")
+            said = f"{called} is wrapping up. It quits by itself when it has finished."
             self.notify(said, timeout=8, markup=False)
             if answer.waits:
                 self.notify(answer.waits, title=name, severity="warning", timeout=8, markup=False)
@@ -4314,6 +4316,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def _stop_with_its_agents(self, project: ProjectInfo, name: str) -> None:
         """*Stop now*: the manager and its running agents, their conversations kept."""
+        called = names.labelled(name, "manager")
 
         def stopped(answer: fleet_service.StoppedManager) -> None:
             from aisquare.cli.ui.stop import warn_release_failed
@@ -4329,11 +4332,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             if not ended:
                 self.refresh_data()
             elif itself is None:  # it had stopped before, and they ran on
-                said = f"✓ stopped {counted(len(ended), 'agent')} of {name}"
+                said = f"✓ stopped {counted(len(ended), 'agent')} of {called}"
                 self.stop_finished(ended[0], said=said)
             else:
                 agents = f" and {counted(len(ended) - 1, 'agent')}" if ended[1:] else ""
-                self.stop_finished(itself, said=f"✓ stopped {name}{agents}")
+                self.stop_finished(itself, said=f"✓ stopped {called}{agents}")
 
         self._of_a_manager(
             MANAGER_WORKER,
@@ -4341,7 +4344,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             lambda: fleet_service.stop_manager(project, name),
             stopped,
             f"{name} not stopped",
-            doing=f"stopping {name}, and its agents if any run …",
+            doing=f"stopping {called}, and its agents if any run …",
         )
 
     def on_stop_gone(self, event: StopGone) -> None:
@@ -4392,6 +4395,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """*Start again* on the project board, for a manager that has stopped: the restart its
         menu has while it has a row, its conversation with it."""
         project_id, name = event.project_id, event.manager
+        called = names.labelled(name, "manager")
 
         lost = next(  # one whose window is gone has not ended, for the store
             (
@@ -4404,10 +4408,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
         def found(agent: FleetAgent | None) -> None:
             if agent is None:  # the line is a frame old: another start brought it back
-                self.notify(f"{name} is not stopped any more", timeout=6, markup=False)
+                self.notify(f"{called} is not stopped any more", timeout=6, markup=False)
                 self.refresh_data()
                 return
-            self.notify(f"starting {name} …", timeout=4, markup=False)
+            self.notify(f"starting {called} …", timeout=4, markup=False)
             self._menu_start(agent, RESTART)
 
         self._of_a_manager(
@@ -4448,7 +4452,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             elif status is not None:
                 self._ask_to_stop(project, status, ask=ask)
             else:
-                self.notify(f"{seat.name} has no agent left running", timeout=6, markup=False)
+                called = names.labelled(seat.name, "manager")
+                self.notify(f"{called} has no agent left running", timeout=6, markup=False)
                 self.refresh_data()
 
         self._of_a_manager(
@@ -4559,7 +4564,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         receipt = event.receipt
         started = event.agent
         project = self.snapshot.project(started.project_id) if self.snapshot else None
-        named = agent_name(started.label, project)
+        named = agent_name(names.shown_as(started), project)
         if event.moved_to is None and isinstance(receipt, fleet_service.RestartReceipt):
             said = f"✓ {restart_word(receipt)} {named} — {receipt.how}"
         else:
@@ -4586,7 +4591,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 else "moved"  # a Move's switch (#14)
             )
             self.notify(
-                f"{started.label} {done} — its row appears on the next refresh",
+                f"{names.shown_as(started)} {done} — its row appears on the next refresh",
                 timeout=5,
                 markup=False,
             )
@@ -5414,7 +5419,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # Named as a restart's toast names it: no agent id, tmux session or pane, which are
         # nobody's words but tmux's (0.10.1's exploratory test).
         project = self.snapshot.project(agent.project_id) if self.snapshot else None
-        self.notify(f"✓ spawned {agent_name(agent.label, project)}", timeout=6, markup=False)
+        named = agent_name(names.shown_as(agent), project)
+        self.notify(f"✓ spawned {named}", timeout=6, markup=False)
         for note in receipt.notes:
             self.notify(note, severity="warning", timeout=8, markup=False)
         # Selected off a frame read after the spawn (``refresh_data(then=)``): the read is
@@ -5437,7 +5443,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return  # the user is elsewhere: nothing of theirs moves
         if self.snapshot is None or self.snapshot.agent(agent.project_id, agent.id) is None:
             self.notify(
-                f"{agent.label} spawned — its row appears on the next refresh",
+                f"{names.shown_as(agent)} spawned — its row appears on the next refresh",
                 timeout=5,
                 markup=False,
             )
@@ -5507,7 +5513,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         from aisquare.cli.ui.stop import start_stop
 
-        toast = Notification(f"stopping {agent.label} …", timeout=STOPPING_TOAST_CAP)
+        said = f"stopping {names.shown_as(agent)} …"
+        toast = Notification(said, timeout=STOPPING_TOAST_CAP)
         self.post_message(Notify(toast))
         self._quick_stops[start_stop(self, project, agent, force=False)] = (agent, toast)
 
@@ -5554,7 +5561,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """
         if agent is None:
             return
-        words = said or f"✓ stopped {agent.label} ({agent.id})"
+        words = said or f"✓ stopped {names.shown_as(agent)} ({agent.id})"
         self.notify(words, timeout=6, markup=False)
         self.refresh_data()
         view = self.current_view()

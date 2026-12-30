@@ -276,17 +276,18 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
             note.update("It reads the project and starts from what you wrote above.")
             return
         brief = self.query_one("#add-manager-brief", TextArea)
+        called = names.labelled(source.name, "manager")
         if source.id in self.down:
             brief.placeholder = "what it needs to know"
             note.update(
-                f"{cannot_write(source.name)}. The new manager gets yours, and a link "
-                f"to {source.name}'s conversation to read if it needs more."
+                f"{cannot_write(called)}. The new manager gets yours, and a link "
+                f"to {called}'s conversation to read if it needs more."
             )
             return
-        brief.placeholder = f"what it needs to know · empty: {source.name} writes it"
+        brief.placeholder = f"what it needs to know · empty: {called} writes it"
         note.update(
-            f"It gets the brief, and a link to {source.name}'s conversation to read if it "
-            f"needs more. {source.name} carries on with the rest."
+            f"It gets the brief, and a link to {called}'s conversation to read if it "
+            f"needs more. {called} carries on with the rest."
         )
 
     @on(RadioSet.Changed, "#add-manager-start")
@@ -329,7 +330,8 @@ class AddManagerScreen(ModalScreen[fleet_service.SpawnReceipt | None]):
         source = self._source() if self.splitting else None
         brief = self.query_one("#add-manager-brief", TextArea)
         if source is not None and source.id in self.down and not brief.text.strip():
-            self._say(f"{cannot_write(source.name)}: write what {name} needs to know.")
+            called = names.labelled(source.name, "manager")
+            self._say(f"{cannot_write(called)}: write what {name} needs to know.")
             brief.focus()
             return
         new = NewManager(

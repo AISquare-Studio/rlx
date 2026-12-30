@@ -532,11 +532,12 @@ def project_name(project: ProjectInfo) -> str:
     return display_name(project)
 
 
-def agent_name(label: str, project: ProjectInfo | None) -> str:
-    """``coder-1 (alpha)``: an agent's label, with the project that tells one ``manager``
-    from another; the label alone when the project is not known. The one way a toast names
-    an agent across projects: the agent view's restart and Settings ▸ Fleet's alike."""
-    return f"{label} ({project_name(project)})" if project is not None else label
+def agent_name(name: str, project: ProjectInfo | None) -> str:
+    """``coder-1 (alpha)``: an agent's name (``names.shown_as``; in an error its label), with the
+    project that tells one ``manager`` from another; the name alone when the project is not known.
+    The one way a toast names an agent across projects: the agent view's restart and Settings ▸
+    Fleet's alike."""
+    return f"{name} ({project_name(project)})" if project is not None else name
 
 
 def short_path(path: Path, home: Path | None = None) -> str:
@@ -1893,7 +1894,7 @@ def rename_refusal_words(agent: FleetAgent) -> str | None:
     the command that resumes it (R17's agent menu put them on screen)."""
     refusal = fleet_service.relabel_refusal(agent)
     if refusal is not None and agent.ended_at is not None and agent.paused_at is not None:
-        return f"{agent.label} is paused; once it is resumed it can be renamed"
+        return f"{names.shown_as(agent)} is paused; once it is resumed it can be renamed"
     return refusal
 
 
